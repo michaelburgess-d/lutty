@@ -205,21 +205,25 @@ final class MomentsController: ObservableObject {
         cacheToken = token
         inFlightCacheURLs = Set(targets)
         cacheTask = Task { [weak self] in
-            let worker = Task.detached(priority: .utility) { () -> (hits: [(URL, MomentAnalyzer.Result)], forcedMisses: [URL]) in
+            let worker = Task.detached(priority: .utility) { () -> (hits: [(URL, MomentAnalyzer.Result)], forcedMisses: [URL], marked: [URL: [Moment]]) in
                 var hits: [(URL, MomentAnalyzer.Result)] = []
+                var marked: [URL: [Moment]] = [:]
                 var forcedMisses: [URL] = []
                 // Throws only when cancelled, and then the caller drops the result.
                 try? MomentAnalyzer.visitCachedSignals(for: specs.map { ($0.url, $0.inputProfile) }) { index, signals in
                     let spec = specs[index]
                     if let signals {
                         hits.append((spec.url, MomentAnalyzer.cachedResult(
-                            signals: signals, committed: spec.committed, timeline: spec.timeline
+                            signals: signals, for: spec.url, committed: spec.committed, timeline: spec.timeline
                         )))
-                    } else if spec.forceReload {
-                        forcedMisses.append(spec.url)
+                    } else {
+                        if spec.forceReload { forcedMisses.append(spec.url) }
+                        // Shot Marks show without an analysis. The clip still counts as not analysed.
+                        let marks = ShotMarkMoments.suggestions(for: spec.url, timeline: spec.timeline)
+                        if !marks.isEmpty { marked[spec.url] = marks }
                     }
                 }
-                return (hits, forcedMisses)
+                return (hits, forcedMisses, marked)
             }
             let outcome = await withTaskCancellationHandler {
                 await worker.value
@@ -255,6 +259,11 @@ final class MomentsController: ObservableObject {
                         changed = true
                         if workspace.selection == url { affectsSelection = true }
                     }
+                }
+                for (url, marks) in outcome.marked where retained.contains(url) && suggestedByFile[url] != marks {
+                    suggestedByFile[url] = marks
+                    changed = true
+                    if workspace.selection == url { affectsSelection = true }
                 }
                 if changed {
                     self.suggestedByFile = suggestedByFile

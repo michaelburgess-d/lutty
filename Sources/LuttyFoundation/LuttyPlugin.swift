@@ -18,6 +18,7 @@ public struct LuttyPluginID: RawRepresentable, Hashable, Codable, Sendable, Expr
     public static let generation = LuttyPluginID(rawValue: "lutty.plugin.generation")
     public static let record = LuttyPluginID(rawValue: "lutty.plugin.record")
     public static let timeline = LuttyPluginID(rawValue: "lutty.plugin.timeline")
+    public static let camera = LuttyPluginID(rawValue: "lutty.plugin.camera")
 }
 
 /// Capabilities that a feature plugin can contribute to host applications (`LuttyApp`, `LuttyCLI`).

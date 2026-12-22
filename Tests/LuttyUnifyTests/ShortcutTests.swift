@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import LuttyCamera
 @testable import LuttyCore
 import Testing
 import LuttyUnify
@@ -141,6 +142,21 @@ struct ShortcutTests {
         }
     }
 
+    /// The camera desk covers the project and has its own keys. No default of the project's may get past it, or a key
+    /// would do one thing in the desk and another underneath, unseen.
+    @Test func theCameraDeskLetsNoProjectShortcutThrough() {
+        for action in ShortcutAction.allCases {
+            for chord in action.defaults {
+                let key = DeskKey(code: .max, character: chord.key, command: chord.modifiers.contains(.command),
+                                  shift: chord.modifiers.contains(.shift), option: chord.modifiers.contains(.option),
+                                  control: chord.modifiers.contains(.control))
+                #expect(!key.isForSystem, "\(action.title) would run under the desk with \(chord.display)")
+            }
+        }
+        let owners = ShortcutAction.allCases.filter { $0.defaults.contains(ShortcutChord("k", [.command, .shift])) }
+        #expect(owners == [.openCamera])
+    }
+
     /// Data-driven property test: zero unintended collisions via `ShortcutScope.canOverlap` across EVERY
     /// `ShortcutAction.allCases` in both the legacy scheme (v1) and current scheme (v2).
     @Test func allDefaultShortcutsHaveZeroUnintendedCollisions() {
@@ -192,6 +208,7 @@ struct ShortcutTests {
             .trimStartToPlayhead, .trimEndToPlayhead,
             .trimStartEarlier, .trimStartLater, .trimEndEarlier, .trimEndLater,
             .toggleSnapping, .timelineZoomIn, .timelineZoomOut, .timelineFit, .expandPreview, .fullScreenPreview,
+            .openCamera,
         ]
         let browserYieldActions: Set<ShortcutAction> = [.selectVisible, .clearSelection, .toggleGroupStacks]
         let encoder = JSONEncoder()

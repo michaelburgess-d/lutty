@@ -255,6 +255,9 @@ enum MediaInfoFormatting {
         if let camera = cameraText(make: metadata.make, model: metadata.model) {
             core.append(Row(title: "Camera", value: camera))
         }
+        if let lens = metadata.lens { core.append(Row(title: "Lens", value: lens)) }
+        if let exposure = exposureText(metadata) { core.append(Row(title: "Exposure", value: exposure)) }
+        if let profile = metadata.pictureProfile { core.append(Row(title: "Picture Profile", value: profile)) }
         if let size = metadata.pixelSize {
             let orientation = metadata.orientation.map { " · \($0.rawValue.capitalized)" } ?? ""
             let source = "\(size.width) × \(size.height)"
@@ -381,6 +384,15 @@ enum MediaInfoFormatting {
         case let (nil, model?): return model
         case (nil, nil): return nil
         }
+    }
+
+    static func exposureText(_ metadata: MediaMetadata) -> String? {
+        func text(_ value: Double) -> String { value.formatted(.number.precision(.fractionLength(0...1))) }
+        let shutter = metadata.shutterSeconds.map { $0 < 0.3 ? "1/\((1 / $0).formatted(.number.precision(.fractionLength(0)).grouping(.never))) s" : "\(text($0)) s" }
+        let parts = [shutter, metadata.aperture.map { "f/\(text($0))" },
+                     metadata.iso.map { "ISO \($0.formatted(.number.precision(.fractionLength(0)).grouping(.never)))" },
+                     metadata.focalLength.map { "\(text($0)) mm" }].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     static func coordinateText(latitude: Double, longitude: Double) -> String {

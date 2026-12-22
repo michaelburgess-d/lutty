@@ -1159,6 +1159,8 @@ final class LuttySettings: ObservableObject {
             "general.recentFolders.limit",
             ValueScrollChoice.settingKey,
             "appearance.tips.enabled",
+            "camera.onConnect",
+            "camera.importFolder",
         ])
     }
 

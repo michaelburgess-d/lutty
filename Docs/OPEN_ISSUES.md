@@ -35,6 +35,53 @@ Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md), and the audits and plan in `Pl
 - The Composite preview's sound on a retimed clip with a dissolve, while playing, seeking, shuttling and changing speed.
 - The menu bar popover's tooltips.
 
+## Sony A7C II · 22 December 2026
+
+Plans and evidence are in `Plans/sony-a7c2/`. How to run the camera checks: `Plans/sony-a7c2/camera-checks.md`.
+
+**Existing bug, in shared code**
+
+- Video with a 90° or 270° rotation flag comes out upside down in frame extraction and export. `preferredTransform` counts y downwards and is applied to a Core Image picture, which counts upwards. Places: `ViewerPresentation.swift` (`VideoFrameGeometry`), `Video.swift` (`GradeEngine.videoFrame`), `ContentComplexity.swift` and `UnifyMedia.swift`. `StabilisationAnalyzer.swift` and `StabilisationCameraMotion.swift` read `VideoFrameGeometry.orientation`, so they follow only if that value is what changes. Being fixed on the integration branch.
+
+**Not tested with the camera**
+
+- Lutty's own receiver over a real network. The camera's side was tested with a separate test receiver, and Lutty's own setup and removal were tested on the camera by USB. The receiver itself has only had connections from this Mac.
+- A phone that is locked, a hotspot that has gone to sleep, and a pause between photos longer than 4 minutes.
+- `camera detect` with the camera in Mass Storage, USB Streaming and MTP.
+- The app asking macOS for access to the card as a removable disk.
+- Pulling the cable during a copy, ejecting while the card is being read, and sleep and wake.
+- One photo having the same ID by USB, on the card and over Wi-Fi when the camera and Mac are in different time zones.
+- Protected photos, and any clip with a real Shot Mark.
+- A few copies were far slower than the rest: a first photo at 4 to 5 seconds, one RAW at 29 seconds. The Mac was busy. Repeat with a release build on a quiet Mac.
+
+**Built, but seen only with a simulated camera**
+
+- Everything on the Camera screen. The receiving screens ran with a pretend receiver, and the real one passed its own tests, but the two have not run together with a camera.
+- Pasting into WhatsApp, Save to Photos, Share, Import and Open in Lutty, started from the Camera screen.
+- Putting the camera's settings back, and closing the receiver, on quit, on sleep and when the window closes. The code that holds back sleep for up to 10 seconds has only been compiled.
+- A real `.HIF` photo, above all one shot in HLG, whose colours are not tested.
+- The notice when a camera is connected while a project is open, and the ⇧⌘K shortcut.
+
+**Limits**
+
+- `Scripts/ui-capture/lutty_ui.py` separates files but not preferences, so a captured Lutty can change the real app's preferences. A pretend camera no longer does. Other features may.
+- The crop shown on a proof in Shoot can differ slightly from the delivered file, which places it again on the full picture.
+- Receiving is tied to one address of the Mac. When that changes, set it up again by USB.
+- Turning receiving off leaves a "Lutty" entry without a password in the camera's server list. The camera cannot clear an entry over USB.
+- The macOS firewall can block receiving. With it on, a connection to `camera receive` on this Mac's network address opened but got no answer, while the same build worked on loopback. Lutty was not in the firewall's list, so that is the likely cause, not a proven one. Someone has to press Allow, or add Lutty in System Settings › Network › Firewall › Options. Lutty has no Apple signing identity, so macOS may ask again after each update.
+- Lutty puts the camera's settings back after a lost cable once the camera is connected again. If Lutty quits before that, the original values are lost. If a setting was changed on the camera in between, Lutty's older value replaces it.
+- Received files must prove that they are complete. On 110 real JPEG, RAW and MP4 files from the camera the check accepted every whole one and refused all 330 cut copies. HEIF was tested with a made-up file only.
+- Gyro stabilisation corrects turning, not travel. A long lens on a close subject while walking stays shaky.
+- S&Q clips carry no motion data and use picture analysis.
+
+**Failing on this branch, not in camera code**
+
+- `loudnessNormalizationMeasuresAfterEQAndHandlesIsolatedPeak`, `translatingSquareOcclusionMarksLostGapRejectsDistractorAndResumes` and `retimedSpeedAndFreezeMediaParityAcrossPreviewMultiCaptureAndExport`. Known on `main`, being fixed on `integration/bug-fixes`.
+- CLI scenarios `automation_workflow_graph`, `instagram_grid_cover_notes`, `media_missing` and `record_tray_integration`. The same.
+- `audioWaveformAndProductionExportUseEditedSound` reaches its 60 second limit, also on its own. Not compared with `main`. To be checked on the merged build.
+
+**Clips that would settle open questions,** handheld, 10 to 15 seconds each: 24 to 35 mm walking with everything beyond 10 m, the same with Active SteadyShot, quick pans at 1/500 s, 70 mm or longer standing still, the camera held upright, and any clip with two or three Shot Marks.
+
 ## Find Frames verification · 16 December 2026
 
 - **Viewer** — The native debug app builds. Exercise Still Colour & Looks, the four-way comparison sheet, sequence controls, the credit strip, search, timeline dragging, pinned replacements, changing tracks, keyboard and VoiceOver navigation, and closing the temporary inspector on macOS. Compare an edited selection saved by the app with CLI replay, especially when a project has text tokens or temporal effects. The headless tests cover edited CLI replay and exact retimed output ticks.

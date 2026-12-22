@@ -155,29 +155,7 @@ extension WorkspaceOperation {
                     if decoded.featurePrintData == nil,
                        let fpKey = lookup.featurePrintKey,
                        let fpData = snapshot.hits[fpKey] {
-                        cachedCullAnalyses[file] = CullAnalysis(
-                            version: decoded.version,
-                            aestheticsScore: decoded.aestheticsScore,
-                            isUtility: decoded.isUtility,
-                            sharpnessScore: decoded.sharpnessScore,
-                            faceSharpnessScore: decoded.faceSharpnessScore,
-                            isBlurry: decoded.isBlurry,
-                            clippedHighlights: decoded.clippedHighlights,
-                            crushedShadows: decoded.crushedShadows,
-                            meanLuminance: decoded.meanLuminance,
-                            isOverexposed: decoded.isOverexposed,
-                            isUnderexposed: decoded.isUnderexposed,
-                            faces: decoded.faces,
-                            compositeScore: decoded.compositeScore,
-                            featurePrintData: fpData,
-                            captureDate: decoded.captureDate,
-                            analysisFailed: decoded.analysisFailed,
-                            failureReason: decoded.failureReason,
-                            anyChannelClippedHighlights: decoded.anyChannelClippedHighlights,
-                            achromaticClippedHighlights: decoded.achromaticClippedHighlights,
-                            faceMedianLuminance: decoded.faceMedianLuminance,
-                            faceClippedHighlights: decoded.faceClippedHighlights
-                        )
+                        cachedCullAnalyses[file] = decoded.withFeaturePrintData(fpData)
                     } else {
                         cachedCullAnalyses[file] = decoded
                     }
@@ -204,7 +182,7 @@ extension WorkspaceOperation {
                 if GradeEngine.isVideo(file) {
                     let decision = state.decision(file.path)
                     let cached = momentSignals[file].map {
-                        MomentAnalyzer.cachedResult(signals: $0, committed: committed,
+                        MomentAnalyzer.cachedResult(signals: $0, for: file, committed: committed,
                                                     timeline: decision.timeline ?? TimelineEdits())
                     }
                     if let cached {

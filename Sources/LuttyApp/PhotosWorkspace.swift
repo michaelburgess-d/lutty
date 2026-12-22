@@ -284,7 +284,7 @@ final class PhotosWorkspace: ObservableObject {
 
     private static func resource(for url: URL) -> PHAssetResourceType? {
         switch url.pathExtension.lowercased() {
-        case "jpg", "jpeg", "png", "tif", "tiff", "heic", "heif": .photo
+        case "jpg", "jpeg", "png", "tif", "tiff", "heic", "heif", "hif": .photo
         case "mov", "mp4", "m4v": .video
         default: nil
         }

@@ -1,9 +1,9 @@
 import Foundation
 import LuttyCore
 
-/// Camera log tags (Apple Log) for the CLI. Each run is a new process, so the workspace stores every tag with the
+/// Camera log tags (Apple Log, Sony S-Log3) for the CLI. Each run is a new process, so the workspace stores every tag with the
 /// file revision it was read from (`WorkspaceState.cameraLogTags`). A command loads them into the shared cache and
-/// reads only new files and files changed at the same path, so `Decision(file:)` gives a never-opened clip the
+/// reads only new files, files changed at the same path and tags an older detector stored, so `Decision(file:)` gives a never-opened clip the
 /// same default input the app's viewer gives it.
 extension WorkspaceState {
     /// Videos whose input comes from their default: no saved decision and no explicit inherited input (a folder

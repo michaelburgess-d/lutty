@@ -44,6 +44,8 @@ public actor StabilisationAnalyzer {
         let workingLongEdge: Int
         let includeRollingShutter: Bool
         let stripCount: Int
+        /// Left out for picture analysis, so tracks saved before other sources existed are still found.
+        let motionSource: String?
     }
 
     private struct SchedulerKeyParameters: Encodable {
@@ -113,6 +115,7 @@ public actor StabilisationAnalyzer {
     private var memoryOrder: [String] = []
     private let inFlight = SingleFlightGroup<String, StabilisationMotionTrack>()
     private var digestGeneration: [String: UInt64] = [:]
+    private var motionSources: [SourceFingerprint: StabilisationCameraMotion.Source] = [:]
 
     package init(cache: AnalysisCache? = .shared) {
         self.cache = cache
@@ -127,18 +130,29 @@ public actor StabilisationAnalyzer {
         }
     }
 
+    /// Whether the clip carries its camera's motion data. Reads a few kilobytes the first time.
+    private func motionSource(for fingerprint: SourceFingerprint, _ source: URL) async -> StabilisationCameraMotion.Source {
+        if let known = motionSources[fingerprint] { return known }
+        let found = await StabilisationCameraMotion.source(of: source)
+        if motionSources.count >= 256 { motionSources.removeAll() }
+        motionSources[fingerprint] = found
+        return found
+    }
+
     /// Read-only lookup: returns a cached motion track from memory or `AnalysisCache` without running Vision.
     /// Runs `AnalysisCache` disk I/O off the actor in `Task.detached`.
     public func cachedTrack(for source: URL, includeRollingShutter: Bool = false) async -> StabilisationMotionTrack? {
-        let keysToCheck: [AnalysisCacheKey]
-        if includeRollingShutter {
-            guard let key = try? Self.cacheKey(for: source, includeRollingShutter: true) else { return nil }
-            keysToCheck = [key]
-        } else {
-            let exact = try? Self.cacheKey(for: source, includeRollingShutter: false)
-            let withRS = try? Self.cacheKey(for: source, includeRollingShutter: true)
-            keysToCheck = [exact, withRS].compactMap { $0 }
-        }
+        guard let fingerprint = SourceFingerprint(source) else { return nil }
+        let motion = await motionSource(for: fingerprint, source)
+        let track = await storedTrack(for: fingerprint, includeRollingShutter: includeRollingShutter, motion: motion)
+        if case .unavailable(let reason) = motion { return track?.noting(reason) }
+        return track
+    }
+
+    private func storedTrack(for fingerprint: SourceFingerprint, includeRollingShutter: Bool,
+                             motion: StabilisationCameraMotion.Source) async -> StabilisationMotionTrack? {
+        let variants = includeRollingShutter ? [true] : [false, true]
+        let keysToCheck = variants.compactMap { try? Self.cacheKey(for: fingerprint, includeRollingShutter: $0, motion: motion) }
         for key in keysToCheck {
             if let mem = memoryCache[key.digest] {
                 return mem
@@ -178,14 +192,20 @@ public actor StabilisationAnalyzer {
         guard let fingerprint = SourceFingerprint(source) else {
             throw StabilisationError.missingSource(source.lastPathComponent)
         }
-        let key = try Self.cacheKey(for: fingerprint, includeRollingShutter: includeRollingShutter)
+        let motion = await motionSource(for: fingerprint, source)
+        try Task.checkCancellation()
+        let key = try Self.cacheKey(for: fingerprint, includeRollingShutter: includeRollingShutter, motion: motion)
         let digest = key.digest
+        func result(_ track: StabilisationMotionTrack, cached: Bool) -> AnalysisResult {
+            var track = track
+            if case .unavailable(let reason) = motion { track = track.noting(reason) }
+            return AnalysisResult(track: track, cached: cached, elapsedMilliseconds: Self.milliseconds(since: started))
+        }
 
         if !force {
-            if let cached = await cachedTrack(for: source, includeRollingShutter: includeRollingShutter) {
+            if let cached = await storedTrack(for: fingerprint, includeRollingShutter: includeRollingShutter, motion: motion) {
                 await progress?(1.0)
-                let elapsed = Self.milliseconds(since: started)
-                return AnalysisResult(track: cached, cached: true, elapsedMilliseconds: elapsed)
+                return result(cached, cached: true)
             }
         } else {
             memoryCache.removeValue(forKey: digest)
@@ -215,9 +235,10 @@ public actor StabilisationAnalyzer {
                 hubs.checkpoint.remove(id: waiterID)
             },
             operation: { [weak self] hubs in
-                let track = try await Self.analyzeUncached(
+                let track = try await Self.analyzeMotion(
                     source: source,
                     includeRollingShutter: includeRollingShutter,
+                    motion: motion,
                     progress: { fraction in
                         await hubs.progress.broadcast(fraction)
                     },
@@ -241,9 +262,31 @@ public actor StabilisationAnalyzer {
                 return track
             }
         )
-        let track = try await inFlight.awaitFlight(registered)
-        let elapsed = Self.milliseconds(since: started)
-        return AnalysisResult(track: track, cached: false, elapsedMilliseconds: elapsed)
+        return result(try await inFlight.awaitFlight(registered), cached: false)
+    }
+
+    /// Takes the camera's own motion data when the clip has it and it fits the picture, and analyses the picture
+    /// otherwise.
+    static func analyzeMotion(
+        source: URL,
+        includeRollingShutter: Bool,
+        motion: StabilisationCameraMotion.Source,
+        progress: @escaping @Sendable (Double) async -> Void,
+        checkpoint: @escaping @Sendable () async throws -> Void
+    ) async throws -> StabilisationMotionTrack {
+        var note: String?
+        if motion == .available {
+            do {
+                return try await StabilisationCameraMotion.track(for: source, progress: progress, checkpoint: checkpoint)
+            } catch is StabilisationCameraMotion.Mismatch {
+                note = StabilisationCameraMotion.mismatch
+            } catch let failure as SonyCameraMotion.Failure {
+                note = failure.reason
+            }
+        }
+        let track = try await analyzeUncached(source: source, includeRollingShutter: includeRollingShutter,
+                                              progress: progress, checkpoint: checkpoint)
+        return note.map(track.noting) ?? track
     }
 
     private func isCurrentGeneration(_ generation: UInt64, for digest: String) -> Bool {
@@ -296,15 +339,17 @@ public actor StabilisationAnalyzer {
         )
     }
 
-    package static func cacheKey(
+    static func cacheKey(
         for fingerprint: SourceFingerprint,
-        includeRollingShutter: Bool
+        includeRollingShutter: Bool,
+        motion: StabilisationCameraMotion.Source = .none
     ) throws -> AnalysisCacheKey {
         let params = CacheParameters(
             analyzerVersion: analyzerVersion,
             workingLongEdge: workingLongEdge,
             includeRollingShutter: includeRollingShutter,
-            stripCount: rollingShutterStripCount
+            stripCount: rollingShutterStripCount,
+            motionSource: motion == .available ? StabilisationCameraMotion.sonySource : nil
         )
         return try AnalysisCacheKey(
             source: fingerprint,
@@ -1044,6 +1089,14 @@ public actor StabilisationAnalyzer {
         return pool
     }
 
+    /// One work frame, for `StabilisationCameraMotion`, which needs only two at a time.
+    static func makeWorkPixelBuffer(width: Int, height: Int) -> CVPixelBuffer? {
+        guard let pool = makeWorkPixelBufferPool(width: width, height: height) else { return nil }
+        var buffer: CVPixelBuffer?
+        CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer)
+        return buffer
+    }
+
     #if LUTTY_HAS_VT_FRAME_PROCESSOR
     private static func makeOpticalFlowBuffer(
         width: Int,
@@ -1088,7 +1141,7 @@ public actor StabilisationAnalyzer {
     }
     #endif
 
-    private static func renderNormalizedWorkFrame(
+    static func renderNormalizedWorkFrame(
         from pixelBuffer: CVPixelBuffer,
         geometry: VideoFrameGeometry,
         into target: CVPixelBuffer,

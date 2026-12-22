@@ -1381,7 +1381,7 @@ private struct RecordStudioKeyMonitorView: NSViewRepresentable {
             guard box.monitor == nil else { return }
             box.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 let handled = MainActor.assumeIsolated { () -> Bool in
-                    guard let self, self.isEnabled, let handler = self.onKeyEvent else { return false }
+                    guard let self, self.isEnabled, !CameraDesk.coversWindow, let handler = self.onKeyEvent else { return false }
                     guard let window = event.window,
                           window === NSApp.mainWindow,
                           window.isKeyWindow,

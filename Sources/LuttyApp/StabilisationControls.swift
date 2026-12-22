@@ -93,9 +93,19 @@ struct StabilisationControls: View {
 
     // MARK: - State Router
 
+    private var usesCameraData: Bool { session.cachedTrack?.camera != nil }
+
+    /// Which motion data is in use, for clips from a camera that can record its own.
+    private var motionNote: String? {
+        if usesCameraData { return "Using camera motion data." }
+        return session.cachedTrack?.motionNote.map { "Using picture analysis. \($0)" }
+    }
+
     /// Engine detail for the shared status row's `OnDeviceBadge` tooltip (UX-201).
     private var badgeDetail: String {
-        "Camera motion is analysed with Vision registration."
+        usesCameraData
+            ? "Camera motion comes from the gyro data your camera recorded with this clip."
+            : "Camera motion is analysed with Vision registration."
     }
 
     @ViewBuilder
@@ -181,6 +191,7 @@ struct StabilisationControls: View {
             if let input = AnalysisStatusInput(stabilisation: session.state) {
                 AnalysisInspectorStatusRow(input: input, badgeDetail: badgeDetail)
             }
+            if let motionNote { LuttyRowNote(motionNote) }
 
             Toggle("Enable Stabilisation", isOn: enableBinding)
                 .font(LuttyTheme.secondaryFont)
@@ -279,24 +290,29 @@ struct StabilisationControls: View {
                 LuttyDisclosure("Rolling Shutter & Lock", id: "picture.stabilisation.advanced",
                                 detail: advancedDetail, level: .group) {
                     VStack(alignment: .leading, spacing: 8) {
-                        LuttyFormRow("Rolling Shutter") {
-                            LuttySegments(
-                                title: "Rolling shutter reduction",
-                                selection: rollingShutterBinding,
-                                choices: [
-                                    LuttyChoice(.off, "Off"),
-                                    LuttyChoice(.low, "Low"),
-                                    LuttyChoice(.medium, "Med"),
-                                    LuttyChoice(.high, "High"),
-                                ],
-                                showsTitle: true,
-                                detail: { _ in
-                                    "Reduces diagonal CMOS skew (jello) from fast horizontal shake. Re-runs optical-flow strip analysis when turned on."
-                                }
-                            )
+                        if usesCameraData {
+                            // The camera recorded its exact readout time, so there is no amount to choose.
+                            LuttyRowNote("Rolling shutter is corrected from the camera's own data.")
+                        } else {
+                            LuttyFormRow("Rolling Shutter") {
+                                LuttySegments(
+                                    title: "Rolling shutter reduction",
+                                    selection: rollingShutterBinding,
+                                    choices: [
+                                        LuttyChoice(.off, "Off"),
+                                        LuttyChoice(.low, "Low"),
+                                        LuttyChoice(.medium, "Med"),
+                                        LuttyChoice(.high, "High"),
+                                    ],
+                                    showsTitle: true,
+                                    detail: { _ in
+                                        "Reduces diagonal CMOS skew (jello) from fast horizontal shake. Re-runs optical-flow strip analysis when turned on."
+                                    }
+                                )
+                            }
+                            .optionTooltip("Rolling Shutter",
+                                           detail: "Reduces diagonal CMOS skew (jello) from fast horizontal shake. Re-runs optical-flow strip analysis when turned on.")
                         }
-                        .optionTooltip("Rolling Shutter",
-                                       detail: "Reduces diagonal CMOS skew (jello) from fast horizontal shake. Re-runs optical-flow strip analysis when turned on.")
 
                         if settings.mode == .tripod {
                             LuttyFormRow("Tripod Ref") {

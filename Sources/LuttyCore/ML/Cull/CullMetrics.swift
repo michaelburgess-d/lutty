@@ -92,14 +92,14 @@ public struct CullFace: Codable, Equatable, Sendable {
 
 /// Cached, per-asset quality and feature-print analysis produced by `CullAnalyzer`.
 public struct CullAnalysis: Codable, Equatable, Sendable {
-    public static let currentVersion = 2
+    public static let currentVersion = 3
 
     public let version: Int
     /// Neural aesthetics score in `[-1, 1]` on macOS 15+, or `nil` on macOS 14 / fallback.
     public let aestheticsScore: Float?
     /// True when Vision (macOS 15+) or the technical fallback heuristic classifies the image as a utility shot.
     public let isUtility: Bool?
-    /// Normalized sharpness score in `[0, 1]` (70% face / 30% frame when faces are present).
+    /// Normalized sharpness score in `[0, 1]`: 70% focus area or face and 30% frame, or the frame alone when neither is known.
     public let sharpnessScore: Float
     /// Normalized sharpness score in `[0, 1]` for the primary face eye ROIs (or upper-face fallback) when faces are present.
     public let faceSharpnessScore: Float?
@@ -131,6 +131,10 @@ public struct CullAnalysis: Codable, Equatable, Sendable {
     public let faceMedianLuminance: Float?
     /// Fraction of pixels with `max(R, G, B) >= 253` inside the primary face ROI when a prominent face is detected.
     public let faceClippedHighlights: Float?
+    /// Where the camera focused, in Vision's coordinates, when the file says so.
+    public let focusRegion: CGRect?
+    /// Sharpness in `[0, 1]` of that area, when it was used for `sharpnessScore`.
+    public let focusSharpnessScore: Float?
 
     public init(
         version: Int = CullAnalysis.currentVersion,
@@ -153,7 +157,9 @@ public struct CullAnalysis: Codable, Equatable, Sendable {
         anyChannelClippedHighlights: Float? = nil,
         achromaticClippedHighlights: Float? = nil,
         faceMedianLuminance: Float? = nil,
-        faceClippedHighlights: Float? = nil
+        faceClippedHighlights: Float? = nil,
+        focusRegion: CGRect? = nil,
+        focusSharpnessScore: Float? = nil
     ) {
         self.version = version
         self.aestheticsScore = aestheticsScore
@@ -176,6 +182,8 @@ public struct CullAnalysis: Codable, Equatable, Sendable {
         self.achromaticClippedHighlights = achromaticClippedHighlights
         self.faceMedianLuminance = faceMedianLuminance
         self.faceClippedHighlights = faceClippedHighlights
+        self.focusRegion = focusRegion
+        self.focusSharpnessScore = focusSharpnessScore
     }
 
     public static func failed(captureDate: Date? = nil, reason: String? = nil) -> CullAnalysis {
@@ -222,6 +230,7 @@ public struct CullAnalysis: Codable, Equatable, Sendable {
         case clippedHighlights, crushedShadows, meanLuminance, isOverexposed, isUnderexposed
         case faces, compositeScore, featurePrintData, captureDate, analysisFailed, failureReason
         case anyChannelClippedHighlights, achromaticClippedHighlights, faceMedianLuminance, faceClippedHighlights
+        case focusRegion, focusSharpnessScore
     }
 
     public init(from decoder: Decoder) throws {
@@ -247,6 +256,8 @@ public struct CullAnalysis: Codable, Equatable, Sendable {
         achromaticClippedHighlights = try container.decodeIfPresent(Float.self, forKey: .achromaticClippedHighlights)
         faceMedianLuminance = try container.decodeIfPresent(Float.self, forKey: .faceMedianLuminance)
         faceClippedHighlights = try container.decodeIfPresent(Float.self, forKey: .faceClippedHighlights)
+        focusRegion = try container.decodeIfPresent(CGRect.self, forKey: .focusRegion)
+        focusSharpnessScore = try container.decodeIfPresent(Float.self, forKey: .focusSharpnessScore)
     }
 }
 

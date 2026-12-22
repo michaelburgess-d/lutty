@@ -27,6 +27,8 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
     }
     /// Files opened from Finder are waiting for launch to finish, so launch shouldn't reopen the last project.
     private(set) static var hasPendingOpenURLs = false
+    /// Files opened from Finder started Lutty. They are what the person wants to see, so a camera only gets its notice.
+    private(set) static var wasLaunchedWithFiles = false
 
     /// Activates Lutty and brings an existing main window forward, or opens a fresh one if all were closed.
     func showMainWindow() {
@@ -57,6 +59,7 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
         if let workspace, workspace.loadedExamples {
             handleOpenURLs(urls, workspace: workspace)
         } else {
+            Self.wasLaunchedWithFiles = true
             pendingOpenURLs.append(contentsOf: urls)
         }
     }
@@ -154,7 +157,8 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
         guard hasUnsavedScratch || hasPendingExports else {
             let hasActiveModels = workspace.modelsLoaded && workspace.models.hasActiveDownloads
             let hasActiveProject = workspace.projectSession.hasActiveProject
-            guard hasActiveProject || workspace.hasDirtyLibrary || hasActiveModels || workspace.saveEnabled else {
+            let holdsCamera = CameraDesk.loaded?.holdsCamera == true
+            guard hasActiveProject || workspace.hasDirtyLibrary || hasActiveModels || workspace.saveEnabled || holdsCamera else {
                 RecordWorkspace.loaded?.stream.goOffAirSynchronously()
                 return .terminateNow
             }
@@ -253,6 +257,9 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
         }
+        // Every question has been answered, so Lutty quits now. A camera gets its settings back first, within a few
+        // seconds. A quit cancelled earlier leaves the camera connected.
+        if let desk = CameraDesk.loaded, desk.holdsCamera { await desk.letGoForQuit() }
         if hadActiveProject {
             await workspace.closeProjectForQuit(disposal: disposal)
         }

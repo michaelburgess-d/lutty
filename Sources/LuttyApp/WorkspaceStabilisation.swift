@@ -387,7 +387,7 @@ extension Workspace {
             if checkStabilisationSourceStaleness() {
                 return
             }
-            if grade.stabilisation.rollingShutter != .off && track.shearSlopes == nil {
+            if grade.stabilisation.rollingShutter != .off && !track.includesRollingShutter {
                 // Revert picker cleanly to `.off` without recording a bogus undo transaction.
                 let wasApplying = applyingEditHistory
                 applyingEditHistory = true
@@ -439,7 +439,7 @@ extension Workspace {
            grade.stabilisation.enabled,
            stabilisationSession.source == asset,
            let track = stabilisationSession.cachedTrack,
-           track.shearSlopes == nil {
+           !track.includesRollingShutter {
             // Delay committing the new rolling-shutter level until strip-flow analysis finishes
             // so cancelling analysis leaves the picker at `.off` with zero bogus undo entries.
             stabilisationSession.pendingRollingShutterLevel = level
@@ -502,7 +502,7 @@ extension Workspace {
         let needsRollingShutter = grade.stabilisation.rollingShutter != .off
         if let track = stabilisationSession.cachedTrack,
            stabilisationSession.source == asset {
-            if needsRollingShutter && track.shearSlopes == nil {
+            if needsRollingShutter && !track.includesRollingShutter {
                 // Turning Rolling Shutter on requires optical-flow strip slopes; run strip-flow analysis.
                 startStabilisationAnalysis(
                     for: asset,

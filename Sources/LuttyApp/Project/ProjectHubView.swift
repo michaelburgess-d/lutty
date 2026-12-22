@@ -650,6 +650,21 @@ private struct ProjectHubPrimaryActionsRow: View {
                     detail: "Opens a new project with sample photos and videos, so you can try Lutty before adding your own."
                 )
             }
+
+            Button { workspace.perform(.openCamera) } label: {
+                Label("Camera", systemImage: "camera")
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                    .lineLimit(1)
+                    .frame(minHeight: Self.buttonHeight)
+            }
+            .buttonStyle(LuttyButtonStyle())
+            .disabled(isBusy)
+            .accessibilityIdentifier("lutty.project.hub.camera")
+            .optionTooltip(
+                "Camera",
+                detail: "Pick, finish and copy pictures from a connected Sony camera, or shoot from here.",
+                action: .openCamera
+            )
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)

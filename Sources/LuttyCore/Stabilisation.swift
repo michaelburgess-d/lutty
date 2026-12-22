@@ -326,6 +326,12 @@ public struct StabilisationMotionTrack: Codable, Equatable, Sendable {
     /// Sorted indices (`1..<frameCount`) where an internal hard scene cut begins a new shot.
     public let sceneCuts: [Int]
     public let reliableFrameRatio: Double
+    /// Where the camera pointed in each frame, when it recorded that itself. Nil when the motion was worked out from
+    /// the picture.
+    public let camera: [CameraFrame]?
+    /// Why the camera's own motion data was not used, in plain words. Nil when it was, and for clips from cameras
+    /// that never record it.
+    public private(set) var motionNote: String?
 
     public init(
         schemaVersion: Int = Self.currentSchemaVersion,
@@ -335,7 +341,9 @@ public struct StabilisationMotionTrack: Codable, Equatable, Sendable {
         deltas: [FrameMotionDelta],
         shearSlopes: [Float]? = nil,
         sceneCuts: [Int] = [],
-        reliableFrameRatio: Double = 1.0
+        reliableFrameRatio: Double = 1.0,
+        camera: [CameraFrame]? = nil,
+        motionNote: String? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.sourceDimensions = sourceDimensions
@@ -356,10 +364,19 @@ public struct StabilisationMotionTrack: Codable, Equatable, Sendable {
         self.shearSlopes = shearSlopes
         self.sceneCuts = sceneCuts
         self.reliableFrameRatio = reliableFrameRatio
+        self.camera = camera
+        self.motionNote = motionNote
     }
 
     public var frameCount: Int { frameTimestamps.count }
-    public var includesRollingShutter: Bool { shearSlopes != nil }
+    /// Camera motion data always corrects the rolling shutter, by the readout time the camera recorded.
+    public var includesRollingShutter: Bool { shearSlopes != nil || camera != nil }
+
+    func noting(_ reason: String) -> Self {
+        var track = self
+        track.motionNote = reason
+        return track
+    }
 }
 
 /// Immutable, `Sendable` solved per-frame warp table read lock-free by both Preview and Export.

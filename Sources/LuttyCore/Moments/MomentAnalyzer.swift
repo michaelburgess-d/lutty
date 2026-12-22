@@ -75,13 +75,14 @@ public enum MomentAnalyzer {
         cache: AnalysisCache? = .shared
     ) -> Result? {
         cachedSignals(for: url, inputProfile: inputProfile, cache: cache).map {
-            cachedResult(signals: $0, committed: committed, timeline: timeline, parameters: parameters)
+            cachedResult(signals: $0, for: url, committed: committed, timeline: timeline, parameters: parameters)
         }
     }
 
     /// The result `cachedResult(for:)` gives for a clip whose cached signals are already loaded.
     package static func cachedResult(
         signals bundle: MomentSignalBundle,
+        for url: URL,
         committed: ClipMoments = ClipMoments(),
         timeline: TimelineEdits = TimelineEdits(),
         parameters: MomentDetector.Parameters = .init()
@@ -92,13 +93,13 @@ public enum MomentAnalyzer {
             timeline: timeline,
             parameters: parameters
         )
-        return Result(
+        return ShotMarkMoments.adding(to: Result(
             signals: bundle,
             suggested: detected.suggested,
             interest: detected.interest,
             usedAudioCache: true,
             usedVisualCache: true
-        )
+        ), for: url, committed: committed, timeline: timeline)
     }
 
     /// Both cached signal tracks, or nil unless both are cached. This answers whether `cachedResult` would find a
@@ -313,13 +314,13 @@ public enum MomentAnalyzer {
             parameters: parameters
         )
         context?.reportProgress(AnalysisProgress(fraction: 1.0, stage: "Finished", detail: url.lastPathComponent))
-        return Result(
+        return ShotMarkMoments.adding(to: Result(
             signals: bundle,
             suggested: detected.suggested,
             interest: detected.interest,
             usedAudioCache: usedAudioCache,
             usedVisualCache: usedVisualCache
-        )
+        ), for: url, committed: committed, timeline: timeline)
     }
 
     // MARK: - Cache Helpers

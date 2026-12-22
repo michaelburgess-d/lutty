@@ -1,0 +1,231 @@
+"""Camera commands, run against the simulated camera built into lutty-cli."""
+
+from __future__ import annotations
+
+import ftplib
+import hashlib
+import io
+import json
+import signal
+import socket
+import subprocess
+import time
+
+from .harness import scenario
+
+SIMULATED = {"LUTTY_CAMERA": "simulated"}
+
+
+def camera(cli, *args, expected=None, kind="simulated"):
+    return cli.call("camera", *args, without_workspace=True, env_overrides={"LUTTY_CAMERA": kind}, expected=expected)
+
+
+def write_clip(folder, name, second, marked):
+    """A file with only what Lutty reads from a clip on a card: the metadata at its end."""
+    mark = "0B5F53686F744D61726B31" if marked else "095F5265635374617274"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_bytes(b"\0" * 70_000 + f"""<NonRealTimeMeta><CreationDate value="2026-12-22T10:00:{second:02d}+00:00"/>
+        <KlvPacket key="1" lengthValue="{mark}"/></NonRealTimeMeta>""".encode())
+
+
+def write_cube(path, size=17, points=None):
+    rows = [f"{r / (size - 1):.6f} {g / (size - 1):.6f} {b / (size - 1):.6f}"
+            for b in range(size) for g in range(size) for r in range(size)]
+    path.write_text(f"LUT_3D_SIZE {size}\n" + "\n".join(rows[:points]) + "\n")
+    return path
+
+
+@scenario(name="camera-settings", tier="full", tags=("camera",))
+def camera_settings(cli, root):
+    guide = camera(cli, "help")
+    assert "camera shoot" in guide["guide"] and "iso" in str(guide["settings"]), guide.keys()
+    status = camera(cli, "status")
+    assert status["model"] == "ILCE-7CM2" and status["mode"] == "photo-m" and status["log"] == "off", status
+    assert "serial" not in str(status).lower(), status
+    iso = camera(cli, "settings", "iso")["settings"][0]
+    assert iso["writable"] and "400" in iso["allowed"], iso
+    changed = camera(cli, "set", "iso", "400")
+    assert (changed["previous"], changed["value"], changed["kept"]) == ("auto", "400", True), changed
+    assert camera(cli, "set", "log", "on")["value"] == "on"
+    assert "Choose from" in camera(cli, "set", "iso", "7", expected=("E_CAMERA_SETTING", 1))
+    camera(cli, "set", "sharpness", "1", expected=("E_USAGE", 2))
+    focus = camera(cli, "focus", "0.25", "0.5", "--frame", root / "focus.jpg")
+    assert focus["focus"] == "focused" and abs(focus["focusBoxes"][0]["x"] - 0.25) < 0.01, focus
+    assert (root / "focus.jpg").read_bytes().startswith(b"\xff\xd8")
+    camera(cli, "focus", "0.25", expected=("E_USAGE", 2))
+    live = camera(cli, "live", root / "live", "--frames", "3")
+    assert live["frames"] == 3 and len(live["files"]) == 3, live
+
+
+@scenario(name="camera-capture", tier="full", tags=("camera",))
+def camera_capture(cli, root):
+    shot = camera(cli, "shoot", root / "one", "--count", "2", "--save-proofs")
+    assert shot["count"] == 2 and shot["originals"] == 4 and shot["missing"] == [], shot
+    assert len(list((root / "one").glob("*-proof.jpg"))) == 2
+    for row in shot["shots"]:
+        for file in row["files"]:
+            data = open(file["file"], "rb").read()
+            assert len(data) == file["bytes"] and hashlib.sha256(data).hexdigest() == file["sha256"], file
+    burst = camera(cli, "shoot", root / "burst", "--burst", "0.3", "--set", "drive=continuous-hi", "--originals", "raw")
+    names = [row["name"] for row in burst["shots"]]
+    assert burst["count"] > 2 and len(set(names)) == burst["count"] == burst["originals"], burst
+    clip = camera(cli, "record", root / "clips", "--seconds", "0.5", "--log", "on")
+    assert clip["files"][0]["sLog3"] and clip["copied"][0]["outcome"] == "copied", clip
+    # Ctrl-C ends a watch early and still answers in full.
+    process = subprocess.Popen([cli.binary, "--json", "camera", "shoot", str(root / "watch"), "--watch", "60"],
+                               stdout=subprocess.PIPE, text=True, env=cli.env(SIMULATED))
+    time.sleep(2)
+    process.send_signal(signal.SIGINT)
+    output, _ = process.communicate(timeout=20)
+    assert process.returncode == 0 and '"ok":true' in output, output
+
+
+@scenario(name="camera-card-and-looks", tier="full", tags=("camera",))
+def camera_card_and_looks(cli, root):
+    assert len(camera(cli, "card", "days")["days"]) == 1
+    listed = camera(cli, "card", "list")
+    assert listed["count"] == 3, listed
+    clips = camera(cli, "card", "list", "--kind", "clip")
+    assert [row["name"] for row in clips["entries"]] == ["C9001"], clips
+    folder = root / "selects"
+    planned = camera(cli, "card", "pull", folder, "DSC90001", "--dry-run")
+    assert planned["dryRun"] and planned["count"] == 2 and not folder.exists(), planned
+    assert {f["outcome"] for f in camera(cli, "card", "pull", folder, "DSC90001")["files"]} == {"copied"}
+    assert {f["outcome"] for f in camera(cli, "card", "pull", folder, "DSC90001")["files"]} == {"alreadyThere"}
+    (folder / "DSC90001.JPG").write_bytes(b"mine")
+    camera(cli, "card", "pull", folder, "DSC90001")
+    assert (folder / "DSC90001.JPG").read_bytes() == b"mine" and (folder / "DSC90001 (2).JPG").exists()
+    assert not [f for f in folder.iterdir() if f.name.startswith(".")]
+    camera(cli, "card", "pull", folder, "NOPE", expected=("E_CARD", 1))
+
+    slots = camera(cli, "looks", "list")["slots"]
+    assert len(slots) == 16 and all(slot["empty"] for slot in slots), slots
+    cube = write_cube(root / "Film.cube")
+    assert camera(cli, "looks", "send", cube, "--slot", "16")["slot"] == 16
+    camera(cli, "looks", "send", write_cube(root / "Short.cube", points=100), expected=("E_LOOK", 1))
+    camera(cli, "looks", "send", write_cube(root / "Odd.cube", size=9), expected=("E_LOOK", 1))
+    camera(cli, "looks", "remove", "16", expected=("E_LOOK", 1))
+
+
+@scenario(name="camera-desk", tier="full", tags=("camera",))
+def camera_desk(cli, root):
+    # What is connected, without opening it.
+    found = camera(cli, "detect")
+    assert found["count"] == 1 and found["connections"][0]["mode"] == "remote", found
+    assert found["connections"][0]["name"] == "Sony A7C II", found
+    for kind, mode in [("simulated-streaming", "streaming"), ("simulated-transfer", "transfer"), (f"simulated-storage:{root}", "storage")]:
+        assert camera(cli, "detect", kind=kind)["connections"][0]["mode"] == mode, kind
+    nothing = camera(cli, "detect", "--timeout", "0.2", kind="simulated-none")
+    assert nothing["count"] == 0 and "USB" in nothing["next"], nothing
+
+    # From the camera to a finished file: five stars first, then only what is new.
+    share = root / "share"
+    latest = camera(cli, "latest", share, "--look", "warm", "--new")
+    first = latest["files"][0]
+    assert (latest["source"], latest["chosen"], first["name"], first["rating"]) == ("camera", "five-stars", "DSC90001", 5), latest
+    picture = open(first["file"], "rb").read()
+    assert picture.startswith(b"\xff\xd8") and b"2026:12:" in picture and b"SIMULATED" not in picture, first
+    second = camera(cli, "latest", share, "--new")
+    assert (second["chosen"], second["files"][0]["name"]) == ("newest", "DSC90002"), second
+    camera(cli, "latest", share, "--new", expected=("E_NO_PHOTO", 1))
+    assert camera(cli, "latest", share, "--newest")["files"][0]["name"] == "DSC90002"
+    many = camera(cli, "latest", share, "--count", "9", "--newest", "--target", "instagram-feed")
+    assert [f["name"] for f in many["files"]] == ["DSC90002", "DSC90001"], many
+    for kind in ("simulated-transfer", "simulated-streaming"):
+        assert "USB Connection Mode" in camera(cli, "latest", share, expected=("E_CAMERA", 1), kind=kind)
+    camera(cli, "latest", share, "--timeout", "0.2", expected=("E_NO_CAMERA", 1), kind="simulated-none")
+
+    # The same from a card, found by itself or named.
+    card = root / "card"
+    (card / "DCIM/100MSDCF").mkdir(parents=True)
+    (card / "DCIM/100MSDCF/DSC00007.JPG").write_bytes(picture)
+    write_clip(card / "PRIVATE/M4ROOT/CLIP", "C0001.MP4", 1, marked=False)
+    write_clip(card / "PRIVATE/M4ROOT/CLIP", "C0002.MP4", 2, marked=True)
+    for args, kind in [((), f"simulated-storage:{card}"), (("--card", card), "simulated-none")]:
+        got = camera(cli, "latest", share, *args, "--target", "instagram-story", kind=kind)
+        assert got["source"] == "card" and got["files"][0]["from"] == "DSC00007.JPG", got
+    assert (card / "DCIM/100MSDCF/DSC00007.JPG").read_bytes() == picture
+    camera(cli, "latest", share, "--card", root / "missing", expected=("E_CARD", 1))
+    (root / "empty/DCIM").mkdir(parents=True)
+    camera(cli, "latest", share, "--card", root / "empty", expected=("E_NO_PHOTO", 1))
+    # A clip without a Shot Mark still has two flags on the camera's list, both zero.
+    remote = f"simulated:{card}"
+    assert [row["name"] for row in camera(cli, "card", "list", "--kind", "clip", kind=remote)["entries"]] == ["C0001", "C0002"]
+    assert [row["name"] for row in camera(cli, "card", "list", "--marked", kind=remote)["entries"]] == ["C0002"]
+
+    # A look becomes a table for the camera, with what it cannot hold named.
+    recipe = root / "Warm Film.json"
+    recipe.write_text('{"look": "warm", "strength": 0.5, "picture": {"contrast": 0.2, "vignette": 0.4}}')
+    planned = camera(cli, "looks", "bake", root / "looks", "--recipe-file", recipe, "--dry-run")
+    assert [row["id"] for row in planned["leftOut"]] == ["vignette"] and not (root / "looks").exists(), planned
+    baked = camera(cli, "looks", "bake", root / "looks", "--recipe-file", recipe, "--points", "17", "--send", "--slot", "3")
+    assert baked["slot"] == 3 and baked["points"] == 17 and open(baked["file"]).read().count("\n") > 4913, baked
+    camera(cli, "looks", "bake", root / "looks", "--recipe-file", recipe, expected=("E_EXISTS", 1))
+    cube = write_cube(root / "Identity.cube", size=2)
+    assert camera(cli, "looks", "bake", root / "looks", "--look", cube)["name"] == "Identity.cube"
+    camera(cli, "looks", "bake", root / "looks", expected=("E_USAGE", 2))
+    camera(cli, "latest", share, "--look", "no-such-look", expected=("E_LOOK", 1))
+
+
+@scenario(name="camera-receive", tier="full", tags=("camera",))
+def camera_receive(cli, root):
+    """A camera on this Mac's loopback address. Each command makes a new simulated camera, so only this Mac's part lasts."""
+    folder, state = root / "incoming", root / "receiver-state"
+    env = {**SIMULATED, "LUTTY_STATE_DIR": str(state)}
+
+    def call(*args, expected=None, kind="simulated"):
+        return cli.call("camera", "receive", *args, without_workspace=True, env_overrides={**env, "LUTTY_CAMERA": kind}, expected=expected)
+
+    assert "setup" in call(folder, "--seconds", "1", expected=("E_NOT_SET_UP", 1))
+    assert call("status", kind="simulated-none") == {"setUp": False, "camera": "not connected by USB"}
+    call("setup", "--interface", "no-such", expected=("E_USAGE", 2))
+    call("setup", "--interface", "lo0", "--timeout", "0.2", expected=("E_NO_CAMERA", 1), kind="simulated-none")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    ready = call("setup", "--interface", "lo0", "--port", str(port))
+    assert (ready["address"], ready["port"], ready["sending"], ready["kept"]) == ("127.0.0.1", port, True, True), ready
+    saved = state / "camera-receiver.json"
+    login = json.loads(saved.read_text())
+    assert saved.stat().st_mode & 0o777 == 0o600 and login["password"] not in str(ready), "the password is private"
+    status = call("status")
+    assert status["setUp"] and status["addressIsCurrent"] and status["camera"]["connection"] == "off", status
+
+    process = subprocess.Popen([cli.binary, "--json", "camera", "receive", str(folder), "--seconds", "30"],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=cli.env(env))
+    client = ftplib.FTP(timeout=10)
+    for _ in range(100):
+        try:
+            client.connect("127.0.0.1", port)
+            break
+        except OSError:
+            time.sleep(0.1)
+    try:
+        client.login(login["user"], "wrong")
+        raise AssertionError("a wrong password was accepted")
+    except ftplib.error_perm:
+        pass
+    client.login(login["user"], login["password"])
+    photo = b"\xff\xd8" + bytes(range(256)) * 400 + b"\xff\xd9"
+    for name in ("DSC00001.JPG", "DSC00001.JPG", "DSC00002.JPG"):
+        assert client.storbinary(f"STOR {name}", io.BytesIO(photo)).startswith("226")
+    assert client.nlst() == []
+    try:
+        client.storbinary("STOR ../DSC00003.JPG", io.BytesIO(photo))
+        raise AssertionError("a path was accepted")
+    except ftplib.error_perm:
+        pass
+    client.quit()
+    process.send_signal(signal.SIGINT)
+    output, errors = process.communicate(timeout=20)
+    result = json.loads(output)["result"]
+    assert [row["name"] for row in result["files"]] == ["DSC00001", "DSC00002"] and result["cameraConnected"], result
+    assert len(result["alreadyThere"]) == 1 and result["stoppedEarly"] and login["password"] not in output + errors, result
+    assert sorted(f.name for f in folder.iterdir()) == ["DSC00001.JPG", "DSC00002.JPG"]
+    assert (folder / "DSC00001.JPG").read_bytes() == photo
+
+    # This Mac moved to another network.
+    saved.write_text(json.dumps({**login, "address": "192.0.2.7"}))
+    assert "set receiving up again" in call(folder, "--seconds", "1", expected=("E_NETWORK", 1))
+    assert call("status", kind="simulated-none")["addressIsCurrent"] is False
+    assert call("off")["sending"] is False and not saved.exists()

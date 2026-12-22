@@ -1730,7 +1730,7 @@ public enum ProjectPackageStore: Sendable {
         let projectName = trimmed.isEmpty ? ProjectKind.composite.untitledName : trimmed
         let audioExtensions: Set<String> = ["wav", "m4a", "mp3", "aac", "aif", "aiff", "flac", "caf"]
         let imageExtensions: Set<String> = [
-            "png", "jpg", "jpeg", "heic", "heif", "tif", "tiff", "webp",
+            "png", "jpg", "jpeg", "heic", "heif", "hif", "tif", "tiff", "webp",
             "arw", "cr2", "cr3", "nef", "dng", "raf", "orf", "rw2",
         ]
 

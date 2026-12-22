@@ -852,7 +852,7 @@ struct StyleBrushCanvas: View {
                         self.redrawTick &+= 1
                         return true
                     }
-                    guard !LuttySettings.shared.isRecordingShortcut,
+                    guard !LuttySettings.shared.isRecordingShortcut, !CameraDesk.coversWindow,
                           let window = event.window, window === NSApp.mainWindow, window.isKeyWindow,
                           !(window is NSPanel), !window.isSheet, window.attachedSheet == nil,
                           NSApp.modalWindow == nil else {

@@ -490,29 +490,7 @@ public struct WorkflowMediaContext: Sendable {
             if decoded.featurePrintData == nil,
                let fpKey = lookup.featurePrintKey,
                let fpData = snapshot.hits[fpKey] {
-                analyses[item.url] = CullAnalysis(
-                    version: decoded.version,
-                    aestheticsScore: decoded.aestheticsScore,
-                    isUtility: decoded.isUtility,
-                    sharpnessScore: decoded.sharpnessScore,
-                    faceSharpnessScore: decoded.faceSharpnessScore,
-                    isBlurry: decoded.isBlurry,
-                    clippedHighlights: decoded.clippedHighlights,
-                    crushedShadows: decoded.crushedShadows,
-                    meanLuminance: decoded.meanLuminance,
-                    isOverexposed: decoded.isOverexposed,
-                    isUnderexposed: decoded.isUnderexposed,
-                    faces: decoded.faces,
-                    compositeScore: decoded.compositeScore,
-                    featurePrintData: fpData,
-                    captureDate: decoded.captureDate,
-                    analysisFailed: decoded.analysisFailed,
-                    failureReason: decoded.failureReason,
-                    anyChannelClippedHighlights: decoded.anyChannelClippedHighlights,
-                    achromaticClippedHighlights: decoded.achromaticClippedHighlights,
-                    faceMedianLuminance: decoded.faceMedianLuminance,
-                    faceClippedHighlights: decoded.faceClippedHighlights
-                )
+                analyses[item.url] = decoded.withFeaturePrintData(fpData)
             } else {
                 analyses[item.url] = decoded
             }

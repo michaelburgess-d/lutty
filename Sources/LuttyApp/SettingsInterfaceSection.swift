@@ -20,6 +20,8 @@ struct SettingsInterfaceSection: View {
         "general.recentFolders.limit",
         ValueScrollChoice.settingKey,
         "appearance.tips.enabled",
+        "camera.onConnect",
+        "camera.importFolder",
     ]
     private static let menuBarKeys = [
         "record.menuBar.enabled",
@@ -171,6 +173,12 @@ struct SettingsInterfaceSection: View {
                 title: "Show tips in the status bar"
             )
             .accessibilityIdentifier("lutty.settings.general.timelyTips")
+            ForEach(["camera.onConnect", "camera.importFolder"], id: \.self) { key in
+                if let descriptor = SettingsRegistry.descriptor(for: key) {
+                    LuttyRegistrySettingRow(descriptor: descriptor)
+                        .accessibilityIdentifier("lutty.settings.\(key)")
+                }
+            }
         }
     }
 

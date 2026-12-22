@@ -42,6 +42,15 @@ public struct MediaMetadata: Codable, Sendable, Equatable {
     public internal(set) var audioTracks: [AudioTrack]?
     public internal(set) var make: String?
     public internal(set) var model: String?
+    public internal(set) var lens: String?
+    /// Exposure settings; for a video, those of its first frame.
+    public internal(set) var iso: Double?
+    public internal(set) var shutterSeconds: Double?
+    public internal(set) var aperture: Double?
+    /// The lens's own focal length in millimetres, not the 35 mm equivalent.
+    public internal(set) var focalLength: Double?
+    /// The curve and gamut a Sony video was recorded with, such as `S-Log3 / S-Gamut3.Cine`.
+    public internal(set) var pictureProfile: String?
     public internal(set) var fileSize: Int64?
 
     /// A subsecond clip is flagged for review without changing its mark.
@@ -266,7 +275,7 @@ public enum MediaMetadataReader {
     private static func catalogKeys(for files: [URL]) -> CatalogKeys {
         let os = ProcessInfo.processInfo.operatingSystemVersion
         // Bump the reader revision when derivation or payload semantics change.
-        let version = "macOS-\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)-rev1"
+        let version = "macOS-\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)-rev2"
         var keys: CatalogKeys = [:]
         keys.reserveCapacity(files.count)
         for start in stride(from: 0, to: files.count, by: 256) {
@@ -372,6 +381,11 @@ public enum MediaMetadataReader {
         }
         result.make = text(tiff?[kCGImagePropertyTIFFMake as String])
         result.model = text(tiff?[kCGImagePropertyTIFFModel as String])
+        result.lens = text(exif?[kCGImagePropertyExifLensModel as String])
+        result.iso = positive((exif?[kCGImagePropertyExifISOSpeedRatings as String] as? [Any])?.first)
+        result.shutterSeconds = positive(exif?[kCGImagePropertyExifExposureTime as String])
+        result.aperture = positive(exif?[kCGImagePropertyExifFNumber as String])
+        result.focalLength = positive(exif?[kCGImagePropertyExifFocalLength as String])
         if let latitude = gpsCoordinate(gps?[kCGImagePropertyGPSLatitude as String],
                                         reference: gps?[kCGImagePropertyGPSLatitudeRef as String],
                                         positive: "N", negative: "S"),
@@ -396,11 +410,28 @@ public enum MediaMetadataReader {
         let asset = AVURLAsset(url: file, options: [
             AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue,
         ])
-        return await withTaskCancellationHandler {
+        let result = await withTaskCancellationHandler {
             await readVideo(asset, startingWith: metadata)
         } onCancel: {
             asset.cancelLoading()
         }
+        // AVFoundation names no camera for a Sony clip.
+        guard result.make == nil, !Task.isCancelled, let sony = try? await SonyClipInfo.read(file) else { return result }
+        return adding(sony, to: result)
+    }
+
+    private static func adding(_ sony: SonyClipInfo, to metadata: MediaMetadata) -> MediaMetadata {
+        var result = metadata
+        // As in the EXIF data of Sony stills, so both count as one camera.
+        result.make = sony.manufacturer.map { $0 == "Sony" ? "SONY" : $0 }
+        result.model = result.model ?? sony.model
+        result.lens = sony.lens
+        result.iso = sony.iso.map(Double.init)
+        result.shutterSeconds = sony.shutterSeconds
+        result.aperture = sony.aperture.map { ($0 * 10).rounded() / 10 }
+        result.focalLength = sony.focalLengthMillimetres.map { ($0 * 10).rounded() / 10 }
+        result.pictureProfile = sony.pictureProfile
+        return result
     }
 
     private static func readVideo(_ asset: AVURLAsset, startingWith metadata: MediaMetadata) async -> MediaMetadata {
@@ -603,6 +634,8 @@ public enum MediaMetadataReader {
               number.doubleValue.isFinite else { return nil }
         return number.doubleValue
     }
+
+    private static func positive(_ value: Any?) -> Double? { number(value).flatMap { $0 > 0 ? $0 : nil } }
 
     private static func text(_ value: Any?) -> String? {
         guard let text = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty

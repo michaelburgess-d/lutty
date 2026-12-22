@@ -46,6 +46,32 @@ public enum SettingsRegistry {
             kind: .choice(ValueScrollChoice.settingChoices),
             defaultValue: .string(ValueScrollChoice.standard.rawValue)
         ),
+        SettingDescriptor(
+            key: "camera.onConnect",
+            section: .general,
+            order: 40,
+            title: "When a camera connects",
+            summary: "Open Camera takes over the window at launch and on the Project Hub. With a project open, or while Lutty is recording, streaming or exporting, it shows a notice instead.",
+            searchTerms: ["camera", "sony", "usb", "connect", "tether", "card", "open", "notice"],
+            kind: .choice([
+                SettingChoice(value: "open", title: "Open Camera"),
+                SettingChoice(value: "notice", title: "Show a Notice"),
+                SettingChoice(value: "nothing", title: "Do Nothing"),
+            ]),
+            defaultValue: .string("open"),
+            affectsRendering: false
+        ),
+        SettingDescriptor(
+            key: "camera.importFolder",
+            section: .general,
+            order: 45,
+            title: "Camera import folder",
+            summary: "Where pictures copied from a camera go, in a folder for each day. Automatic is Pictures/Lutty.",
+            searchTerms: ["camera", "sony", "import", "copy", "card", "folder", "pictures"],
+            kind: .optionalString(maxBytes: 4096),
+            defaultValue: .null,
+            affectsRendering: false
+        ),
 
         // MARK: - Media
         SettingDescriptor(
@@ -1033,7 +1059,8 @@ public enum SettingsRegistry {
         default:
             break
         }
-        if key.hasPrefix("general.") || key.hasPrefix("appearance.") || key.hasPrefix("interface.") {
+        if key.hasPrefix("general.") || key.hasPrefix("appearance.") || key.hasPrefix("interface.")
+            || key.hasPrefix("camera.") {
             return "interface"
         }
         if key.hasPrefix("media.placeNames.") {

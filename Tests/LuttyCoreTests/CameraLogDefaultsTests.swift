@@ -6,7 +6,7 @@ import Testing
 @testable import LuttyCore
 
 // The default input of a clip nobody has opened must match what the viewer gives it when it opens the clip.
-// The viewer records the tag from the format descriptions it loads (`CameraLogTags.record`); library ingest, batch
+// The viewer reads the tag with the format descriptions it loads (`CameraLogTags.tag(of:descriptions:)`); library ingest, batch
 // export, Automation, Unify, generation and the CLI read it with `CameraLogTags.inspect`. Both feed
 // `PreviewMedia.defaultInput`, which `resolvedGrade` (app) and `Decision(file:)` (CLI) use.
 @Suite(.timeLimit(.minutes(1)))
@@ -133,6 +133,40 @@ struct CameraLogDefaultsTests {
         #expect(try cache.stats().entries == 1)
     }
 
+    /// The cache key covers the clip and not the XML the camera writes beside it, which can be copied later.
+    @Test(.tags(.media), .mediaTest) func aSidecarThatArrivesLaterChangesTheCachedAnswer() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "lutty-sidecar-cache-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let clip = folder.appending(path: "C0001.MOV"), sidecar = folder.appending(path: "C0001M01.XML")
+        try await Self.writeClip(to: clip, appleLog: false)
+        let cache = AnalysisCache(directory: folder.appending(path: "cache", directoryHint: .isDirectory))
+        // Each run starts as a new launch does: with nothing but the cache on disk.
+        func inspected() async -> PreviewMedia.CameraLogTags {
+            let tags = PreviewMedia.CameraLogTags()
+            await tags.inspect([clip], cache: cache, readOnly: false)
+            return tags
+        }
+
+        #expect(await inspected().profile(for: clip) == .some(nil))
+        let untagged = try cache.stats()
+        #expect(untagged.entries == 1)
+
+        try Data(SonyFixture.xml(frames: 10, format: "10p")).write(to: sidecar)
+        let first = await inspected()
+        #expect(first.profile(for: clip) == .some(.slog3Cine))
+        // The stale answer is replaced, so the next launch does not read the clip again.
+        let tagged = try cache.stats()
+        #expect(tagged.entries == 1 && tagged.bytes != untagged.bytes)
+        let second = await inspected()
+        #expect(second.record(for: clip) == first.record(for: clip))
+        #expect(try cache.stats().bytes == tagged.bytes)
+
+        try FileManager.default.removeItem(at: sidecar)
+        #expect(await inspected().profile(for: clip) == .some(nil))
+        #expect(try cache.stats().entries == 1)
+    }
+
     @Test(.tags(.media), .mediaTest) func neverOpenedTaggedClipDefaultsLikeTheViewer() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "lutty-camera-tags-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -145,8 +179,11 @@ struct CameraLogDefaultsTests {
         guard #available(macOS 14.2, *) else { return }
         // The viewer path: descriptions loaded with the track when the clip opens.
         let viewer = PreviewMedia.CameraLogTags()
-        #expect(viewer.record(try await Self.descriptions(tagged), for: tagged) == .appleLog)
-        #expect(viewer.record(try await Self.descriptions(plain), for: plain) == nil)
+        for clip in [tagged, plain] {
+            viewer.record(await viewer.tag(of: clip, descriptions: try await Self.descriptions(clip)), for: clip)
+        }
+        #expect(viewer.profile(for: tagged) == .some(.appleLog))
+        #expect(viewer.profile(for: plain) == .some(nil))
 
         // The never-opened path: ingest, batch, Unify and the CLI.
         let library = PreviewMedia.CameraLogTags()
@@ -191,6 +228,57 @@ struct CameraLogDefaultsTests {
         #expect(PreviewMedia.defaultInput(for: shared, inherited: nil) == .display, "unknown until inspected")
         await PreviewMedia.CameraLogTags.shared.inspect(shared)
         #expect(PreviewMedia.defaultInput(for: shared, inherited: nil) == .appleLog)
+    }
+
+    // Sony names S-Log3 only in its own metadata, which AVFoundation does not show.
+    @Test(.tags(.media), .fastTest) func sonyLogClipDefaultsToItsProfileEverywhere() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "lutty-sony-tags-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let clip = folder.appending(path: "C0001.MOV"), sidecar = folder.appending(path: "C0001M01.XML")
+        try await Self.writeClip(to: clip, appleLog: false)
+        let untagged = try Data(contentsOf: clip)
+        let xml = SonyFixture.xml(frames: 10, format: "10p")
+        let meta = SonyFixture.box("meta", SonyFixture.be(0, 4), SonyFixture.box("hdlr", SonyFixture.be(0, 8), Array("nrtm".utf8)),
+                                   SonyFixture.box("xml ", SonyFixture.be(0, 4), xml))
+        try (untagged + Data(meta)).write(to: clip)
+
+        // A clip nobody opened, then the viewer, whose descriptions name no log profile and must not erase the tag.
+        let tags = PreviewMedia.CameraLogTags()
+        #expect(await tags.inspect([clip]) == [clip])
+        #expect(tags.profile(for: clip) == .some(.slog3Cine))
+        let descriptions = try await Self.descriptions(clip)
+        #expect(!tags.record(await tags.tag(of: clip, descriptions: descriptions), for: clip))
+        #expect(tags.profile(for: clip) == .some(.slog3Cine))
+        // The viewer is first to see it.
+        let viewer = PreviewMedia.CameraLogTags()
+        #expect(await viewer.tag(of: clip, descriptions: descriptions) == tags.record(for: clip))
+        #expect(PreviewMedia.defaultInput(for: clip, inherited: nil, detected: tags.profile(for: clip)) == .slog3Cine)
+        #expect(PreviewMedia.defaultInput(for: clip, inherited: .display, detected: tags.profile(for: clip)) == .display)
+
+        // "No tag", saved by a version that could not read Sony files, is read again. A current record is not.
+        var old = PreviewMedia.CameraLogTags.Record(profile: nil, revision: UnifyFileFingerprint.resolved(clip))
+        let current = PreviewMedia.CameraLogTags()
+        current.seed(old, for: clip)
+        #expect(await current.inspect([clip]).isEmpty)
+        old.detector = nil
+        let upgraded = PreviewMedia.CameraLogTags()
+        upgraded.seed(try JSONDecoder().decode(PreviewMedia.CameraLogTags.Record.self, from: JSONEncoder().encode(old)), for: clip)
+        #expect(await upgraded.inspect([clip]) == [clip])
+        #expect(upgraded.profile(for: clip) == .some(.slog3Cine))
+
+        // Replaced by a copy that lost its metadata: no tag, until the camera's XML arrives beside it, or goes.
+        try untagged.write(to: clip)
+        #expect(await tags.inspect([clip]) == [clip])
+        #expect(tags.profile(for: clip) == .some(nil))
+        #expect(await tags.inspect([clip]).isEmpty)
+        try Data(xml).write(to: sidecar)
+        #expect(await tags.inspect([clip]) == [clip])
+        #expect(tags.profile(for: clip) == .some(.slog3Cine))
+        #expect(await tags.inspect([clip]).isEmpty)
+        try FileManager.default.removeItem(at: sidecar)
+        #expect(await tags.inspect([clip]) == [clip])
+        #expect(tags.profile(for: clip) == .some(nil))
     }
 
     private static func descriptions(_ url: URL) async throws -> [CMFormatDescription] {

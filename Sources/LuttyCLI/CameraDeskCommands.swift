@@ -1,0 +1,254 @@
+import Foundation
+import LuttyCamera
+import LuttyCore
+
+/// The camera commands that go from a connected camera or card to a finished file: detect, latest and looks bake.
+extension CameraCommands {
+    private static let lookOptions = "[--look LOOK] [--strength NUMBER] [--recipe-file PATH | --saved NAME_OR_ID]"
+    private static let lookValues = ["look", "strength", "recipe-file", "saved"]
+
+    static let latestCommand = Command(
+        "camera latest DIR [--card VOLUME] \(lookOptions) [--auto default|auto|color|tone|off] [--target whatsapp|whatsapp-hd|instagram-feed|instagram-story|full-size] [--count N] [--new] [--newest] [--raw]",
+        1...1, values: common + lookValues + ["card", "auto", "target", "count"], flags: ["new", "newest", "raw"])
+
+    static let bakeCommand = Command(
+        "camera looks bake DIR \(lookOptions) [--name NAME] [--points 17|33] [--input cine|sgamut3] [--send [--slot 1-16] [--replace]] [--dry-run]",
+        1...1, values: common + lookValues + ["name", "points", "input", "slot"], flags: ["send", "replace", "dry-run"], nameWords: 3)
+
+    // MARK: Detect
+
+    static func detect(_ c: Invocation) async throws -> Any {
+        let found = await CameraHardware.current.watcher.found(within: .seconds(try timeout(c)))
+        var result: [String: Any] = ["count": found.count, "connections": found.map(presenceJSON)]
+        if found.isEmpty {
+            result["next"] = "Connect the camera by USB and switch it on, or put its card in a reader. "
+                + "On the camera, USB Connection Mode decides what Lutty can do."
+        }
+        return result
+    }
+
+    private static func presenceJSON(_ presence: CameraPresence) -> [String: Any] {
+        var row: [String: Any] = ["name": presence.name]
+        switch presence.link {
+        case .remote:
+            row["mode"] = "remote"
+            row["next"] = "Every camera command works."
+        case .storage(let volume):
+            row["mode"] = "storage"
+            row["volume"] = volume.path(percentEncoded: false)
+            row["next"] = "camera latest reads this card. To control the camera, choose Remote Shoot (PC Remote) on it."
+        case .streaming:
+            row["mode"] = "streaming"
+            row["next"] = "The camera is a webcam now, so record commands can use it. \(chooseRemote)"
+        case .transferOnly:
+            row["mode"] = "transfer"
+            row["next"] = "Lutty cannot use this mode. \(chooseRemote)"
+        }
+        return row
+    }
+
+    private static let chooseRemote = "For its photos, set USB Connection Mode on the camera to Remote Shoot (PC Remote) or Mass Storage."
+
+    // MARK: Latest
+
+    /// A photo on this Mac, ready to be finished.
+    private struct Fetched: Sendable {
+        var item: RollItem
+        var file: URL
+        var seconds: Double
+    }
+
+    private struct Choice: Sendable {
+        var count: Int
+        var onlyNew: Bool
+        var ignoresStars: Bool
+        var which: RollFile
+
+        /// Stops listing as soon as the answer cannot change: lists arrive newest first.
+        func fetch(from roll: some CameraRoll) async throws -> (photos: [Fetched], reason: String, listing: Double) {
+            let start = ContinuousClock.now
+            var photos: [RollItem] = [], starred: [RollItem] = []
+            for try await items in roll.items() {
+                photos = items.filter { $0.kind == .photo }
+                if onlyNew {
+                    let new = await RollHistoryStore.standard.isNew(photos)
+                    photos.removeAll { !new.contains($0.id) }
+                }
+                starred = ignoresStars ? [] : photos.filter { $0.rating == 5 }
+                if starred.count >= count || (ignoresStars && photos.count >= count) { break }
+            }
+            let chosen = (starred.isEmpty ? photos : starred).prefix(count)
+            guard !chosen.isEmpty else {
+                throw CLIError.failed("E_NO_PHOTO", onlyNew ? "Every photo on the card was already delivered." : "The card has no photos.")
+            }
+            let listing = CameraCommands.seconds(.now - start)
+            var fetched: [Fetched] = []
+            for item in chosen {
+                let start = ContinuousClock.now
+                guard let file = try await roll.files(item, which, progress: { _ in }).first else {
+                    throw CameraError.card("\(item.name) has no file Lutty can use.")
+                }
+                fetched.append(Fetched(item: item, file: file, seconds: CameraCommands.seconds(.now - start)))
+            }
+            return (fetched, starred.isEmpty ? "newest" : "five-stars", listing)
+        }
+    }
+
+    static func latest(_ c: Invocation, workspace: String?) async throws -> Any {
+        let names = QuickDelivery.Target.allCases.map(\.rawValue)
+        let target = QuickDelivery.Target(rawValue: try c.choice(c["target"] ?? "whatsapp", from: names, label: "target")) ?? .whatsApp
+        let auto = try c["auto"].map { try c.choice($0, from: AutoMode.allCases.map(\.rawValue), label: "auto") }
+        let choice = Choice(count: try c.integer(c["count"] ?? "1", in: 1...100, label: "count"), onlyNew: c["new"] != nil,
+                            ignoresStars: c["newest"] != nil, which: c["raw"] != nil ? .best : .quick)
+        // A mistake in the look must show before the camera is opened.
+        let look = try LookChoice(c, workspace: workspace)
+        let folder = url(c.arguments[0])
+
+        let source: String, notRestored: [String]
+        let found: (photos: [Fetched], reason: String, listing: Double)
+        if let volume = try await cardVolume(c) {
+            source = "card"
+            notRestored = []
+            do { found = try await choice.fetch(from: VolumeRoll(volume: volume)) } catch { throw failure(error) }
+        } else {
+            source = "camera"
+            (found, notRestored) = try await withSession(c) { session, _ in try await choice.fetch(from: RemoteRoll(session: session)) }
+        }
+
+        let engine = GradeEngine()
+        var rows: [[String: Any]] = []
+        for photo in found.photos {
+            let start = ContinuousClock.now
+            var decision = Decision(file: photo.file.path)
+            decision.auto = auto ?? (photo.item.startsWithAuto || c["raw"] != nil && photo.item.hasRAW ? "auto" : "off")
+            let grade = try await look.apply(to: decision, file: photo.file, keepsAuto: auto != nil)
+            let file = try await QuickDelivery.write(photo.file, grade: grade, target: target, into: folder, engine: engine)
+            await RollHistoryStore.standard.markHandled([photo.item.id])
+            rows.append(["file": file.path, "name": photo.item.name, "from": photo.file.lastPathComponent,
+                         "taken": photo.item.taken.description, "rating": photo.item.rating,
+                         "fetchSeconds": round(photo.seconds, 2), "finishSeconds": round(seconds(.now - start), 2)])
+        }
+        var result: [String: Any] = ["files": rows, "count": rows.count, "source": source, "chosen": found.reason,
+                                     "target": target.rawValue, "listSeconds": round(found.listing, 2)]
+        if !notRestored.isEmpty { result["notRestored"] = notRestored }
+        return result
+    }
+
+    /// The card to read, or nil for a camera in Remote Shoot mode.
+    private static func cardVolume(_ c: Invocation) async throws -> URL? {
+        if let path = c["card"] {
+            let volume = url(path)
+            var isFolder: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: volume.path, isDirectory: &isFolder), isFolder.boolValue else {
+                throw CLIError.failed("E_CARD", "\(path) is not a mounted card.")
+            }
+            return volume
+        }
+        let found = await CameraHardware.current.watcher.found(within: .seconds(try timeout(c)), grace: .milliseconds(200))
+        guard let best = DeskArrivals.best(found) else { throw failure(CameraError.notFound) }
+        switch best.link {
+        case .remote: return nil
+        case .storage(let volume):
+            let cards = found.filter { if case .storage = $0.link { true } else { false } }
+            guard cards.count == 1 else { throw CLIError.usage("Several cards are mounted. Choose one with --card VOLUME.") }
+            return volume
+        case .streaming, .transferOnly: throw failure(CameraError.unsupported("The camera is in another USB mode. \(chooseRemote)"))
+        }
+    }
+
+    // MARK: Looks
+
+    /// The look and recipe options, read the way the workspace commands read them, with no workspace needed.
+    private struct LookChoice {
+        private var state = WorkspaceState()
+        private var recipe: EditRecipe?
+        private var look: String??
+        private var strength: Double?
+        /// A name for the look, for a file named after it.
+        var title: String
+
+        init(_ c: Invocation, workspace: String?) throws {
+            if let workspace { state = try WorkspaceLock.loadSnapshot(at: CameraCommands.url(workspace)) }
+            title = "Lutty"
+            if let name = c["saved"] {
+                guard c["recipe-file"] == nil else { throw CLIError.usage("Use --recipe-file or --saved, not both.") }
+                guard let entry = RecipeLibraryStore.shared.find(nameOrID: name) else {
+                    throw CLIError.failed("E_OPERATION", "No saved recipe matches “\(name)”.")
+                }
+                recipe = try EditRecipe(portable: entry.recipe, groups: nil, state: state)
+                title = name
+            } else if let path = c["recipe-file"], let encoded = try BatchInput.jsonOption(c, name: "recipe") {
+                recipe = try EditRecipe(encoded, groups: nil, state: state)
+                title = CameraCommands.url(path).deletingPathExtension().lastPathComponent
+            }
+            if let name = c["look"] {
+                let path = WorkspaceState.path(name)
+                // Built-in names first, so a file in the current folder never hides one.
+                if StockLook(rawValue: name) == nil, FileManager.default.fileExists(atPath: path) {
+                    for entry in try state.importLooks([path]) where entry.status == "unsupported" {
+                        throw CLIError.failed("E_LOOK", entry.reason ?? "This look file cannot be used.")
+                    }
+                    look = .some(try state.creative(path))
+                } else {
+                    look = .some(try state.creative(name))
+                }
+                title = CameraCommands.url(name).deletingPathExtension().lastPathComponent
+            }
+            strength = try c["strength"].map { try c.number($0, in: 0...1, label: "strength") }
+            guard strength == nil || look != nil || recipe != nil else { throw CLIError.usage("--strength needs --look or a recipe.") }
+        }
+
+        var isEmpty: Bool { recipe == nil && look == nil }
+
+        /// Defaults first, then the recipe, then the options that name one thing.
+        func apply(to base: Decision, file: URL, keepsAuto: Bool = false) async throws -> Grade {
+            var decision = base
+            if let recipe {
+                decision = try await recipe.apply(to: base, state: state, file: file.path, isVideo: GradeEngine.isVideo(file))
+                // The photo decides what it is. A recipe made on a log clip must not change that.
+                decision.input = base.input
+                if keepsAuto { decision.auto = base.auto }
+            }
+            if let look { decision.look = look }
+            if let strength { decision.strength = strength }
+            return try decision.grade(library: state.styleURLs)
+        }
+    }
+
+    static func bakeLook(_ c: Invocation, workspace: String?) async throws -> Any {
+        let look = try LookChoice(c, workspace: workspace)
+        guard !look.isEmpty else { throw CLIError.usage("Name a look with --look, --recipe-file or --saved.") }
+        let input = LookInput(rawValue: try c.choice(c["input"] ?? "cine", from: LookInput.allCases.map(\.rawValue), label: "input")) ?? .cine
+        let size = LookBake.Size(rawValue: try c.integer(c["points"] ?? "33", in: 17...33, label: "points"))
+        guard let size else { throw CLIError.usage("--points takes 17 or 33.") }
+        let sends = c["send"] != nil, replaces = c["replace"] != nil, slot = try c["slot"].map { try lookSlot(c, $0) }
+        guard sends || (slot == nil && !replaces) else { throw CLIError.usage("--slot and --replace need --send.") }
+        guard !replaces || slot != nil else { throw CLIError.usage("--replace needs --slot N.") }
+
+        let profile: InputProfile = input == .cine ? .slog3Cine : .slog3Gamut3
+        let clip = URL(filePath: "/S-Log3.mp4")
+        var decision = Decision(file: clip.path)
+        decision.input = profile.rawValue
+        decision.auto = "off"
+        let baked = try LookBake.bake(try await look.apply(to: decision, file: clip), name: c["name"] ?? look.title,
+                                      options: .init(input: profile, size: size))
+        var result: [String: Any] = ["name": baked.fileName, "points": size.rawValue, "input": input.rawValue, "bytes": baked.fileData.count,
+                                     "leftOut": baked.omissions.map { ["id": $0.rawValue, "title": $0.title] }]
+        guard c["dry-run"] == nil else {
+            result["dryRun"] = true
+            return result
+        }
+        let folder = url(c.arguments[0]), file = folder.appending(path: baked.fileName)
+        guard !FileManager.default.fileExists(atPath: file.path) else { throw failure(CameraError.fileExists(baked.fileName)) }
+        try makeFolder(folder)
+        result["file"] = try baked.write(to: folder).path
+        guard sends else { return result }
+        do {
+            let cube = try CameraCube(contentsOf: file, name: nil)
+            let sent = try await withCamera(c) { session, _ in
+                Report(slotJSON(try await session.sendLook(cube, to: slot, input: input, replacing: replaces)))
+            }
+            return result.merging(sent) { $1 }
+        } catch { throw failure(error) }
+    }
+}

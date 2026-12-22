@@ -54,6 +54,7 @@ enum StabilisationCommands {
                 "analysisMilliseconds": 0.0,
                 "settings": try json(originalSettings),
                 "solution": solutionJSON,
+                "motion": formatMotion(track),
             ] as [String: Any], nil)
         }
 
@@ -67,16 +68,17 @@ enum StabilisationCommands {
                 nextDecision.stabilisation = nextSettings.isDefault ? nil : nextSettings
                 nextState.decisions[file] = nextDecision
             }
-            let cached = await StabilisationAnalyzer.shared.cachedTrack(
+            let track = await StabilisationAnalyzer.shared.cachedTrack(
                 for: url,
                 includeRollingShutter: nextSettings.rollingShutter != .off
-            ) != nil
+            )
             return ([
                 "file": file,
-                "cached": cached,
+                "cached": track != nil,
                 "analysisMilliseconds": 0.0,
                 "settings": try json(nextSettings),
                 "solution": NSNull(),
+                "motion": formatMotion(track),
             ] as [String: Any], changed ? nextState : nil)
         }
 
@@ -174,8 +176,16 @@ enum StabilisationCommands {
             "analysisMilliseconds": (analysis.elapsedMilliseconds * 10).rounded() / 10,
             "settings": try json(settings),
             "solution": formatSolution(solution),
+            "motion": formatMotion(analysis.track),
         ]
         return (payload, changed ? nextState : nil)
+    }
+
+    /// Where the motion came from: `camera` for data the camera recorded, `picture` for analysis of the frames. `note`
+    /// says why a clip that could have had camera data uses the picture. Null before the clip is analysed.
+    private static func formatMotion(_ track: StabilisationMotionTrack?) -> Any {
+        guard let track else { return NSNull() }
+        return ["source": track.camera != nil ? "camera" : "picture", "note": track.motionNote ?? NSNull()] as [String: Any]
     }
 
     static func formatSolution(_ solution: StabilisationSolution) -> [String: Any] {

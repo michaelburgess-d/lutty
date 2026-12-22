@@ -10,6 +10,8 @@ See [`Docs/CHANGELOG.md`](../Docs/CHANGELOG.md) for shipped features and [`Docs/
 - [Find Frames](frame-finder/implementation.md) — search subtitles, timecodes and Moments, review nearby frames and extract stills from the CLI or viewer.
 - [UX overhaul](ux-overhaul/PLAN.md) — criteria, audits and staged fixes on `experiment/ux-overhaul`.
 
+- [Sony A7C II](sony-a7c2/README.md) — shoot, pick, grade and share from a connected camera, and receive its photos over a hotspot. Next: [checks with the camera](sony-a7c2/camera-checks.md) and the [iPhone app plan](sony-a7c2/iphone-app.md).
+
 ## Upcoming (`-NEXT`)
 
 | Plan | Summary | Size |

@@ -61,7 +61,10 @@ struct MediaMetadataTests {
             kCGImagePropertyExifDictionary: [
                 kCGImagePropertyExifDateTimeOriginal: "2026:01:23 12:09:00",
                 kCGImagePropertyExifOffsetTimeOriginal: "+05:30",
-            ],
+                kCGImagePropertyExifLensModel: "Example 85mm", kCGImagePropertyExifISOSpeedRatings: [800],
+                kCGImagePropertyExifExposureTime: 0.01, kCGImagePropertyExifFNumber: 1.8,
+                kCGImagePropertyExifFocalLength: 85,
+            ] as [CFString: Any],
             kCGImagePropertyTIFFDictionary: [
                 kCGImagePropertyTIFFMake: "Example Camera",
                 kCGImagePropertyTIFFModel: "Example Model",
@@ -81,6 +84,12 @@ struct MediaMetadataTests {
         #expect(metadata.longitude == -117.25)
         #expect(metadata.make == "Example Camera")
         #expect(metadata.model == "Example Model")
+        #expect(metadata.lens == "Example 85mm")
+        #expect(metadata.iso == 800)
+        #expect(metadata.shutterSeconds == 0.01)
+        #expect(metadata.aperture == 1.8)
+        #expect(metadata.focalLength == 85)
+        #expect(metadata.pictureProfile == nil)
         #expect(metadata.pixelSize?.width == 36)
         #expect(metadata.pixelSize?.height == 64)
         #expect(metadata.orientation == .portrait)
@@ -91,6 +100,24 @@ struct MediaMetadataTests {
 
         let encoded = try JSONEncoder().encode(metadata)
         #expect(try JSONDecoder().decode(MediaMetadata.self, from: encoded) == metadata)
+    }
+
+    @Test func sonyClipNamesItsCameraAndSettings() async throws {
+        let directory = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "C0001.mp4")
+        try await writeTestVideo(to: file)
+        #expect(try await MediaMetadataReader.read(file).make == nil)
+        // The clip's own header, then the parts that hold Sony's metadata.
+        let handler = SonyFixture.box("hdlr", SonyFixture.be(0, 8), Array("nrtm".utf8))
+        let meta = SonyFixture.box("meta", SonyFixture.be(0, 4), handler, SonyFixture.box("xml ", SonyFixture.be(0, 4), SonyFixture.xml()))
+        try (Data(contentsOf: file) + Data(meta)).write(to: file)
+        let metadata = try await MediaMetadataReader.read(file)
+        #expect(metadata.make == "SONY", "spelled as in Sony stills, so both group as one camera")
+        #expect(metadata.model == "ILCE-7CM2")
+        #expect(metadata.lens == "FE 35mm F1.8")
+        #expect(metadata.pictureProfile == "S-Log3 / S-Gamut3.Cine")
+        #expect(metadata.duration != nil)
     }
 
     @Test func untaggedStillKeepsFileCreationDateSeparate() async throws {

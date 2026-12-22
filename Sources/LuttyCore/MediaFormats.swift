@@ -164,7 +164,7 @@ public enum MediaFormats {
 
     public static let videoExtensions: Set<String> = Set(VideoContainer.allCases.map(\.rawValue)).union(["m4v"])
     public static let stillExtensions: Set<String> = Set(StillFormat.allCases.map(\.fileExtension))
-        .union(["arw", "jpeg", "heic", "heif", "tif"])
+        .union(["arw", "jpeg", "heic", "heif", "hif", "tif"])
 
     public static func isVideo(_ url: URL) -> Bool { videoExtensions.contains(url.pathExtension.lowercased()) }
     public static func isStill(_ url: URL) -> Bool { stillExtensions.contains(url.pathExtension.lowercased()) }

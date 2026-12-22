@@ -1,3 +1,4 @@
+import LuttyCamera
 import LuttyFoundation
 import LuttyGeneration
 import LuttyRecord
@@ -9,6 +10,7 @@ enum LuttyBuiltInPlugins {
         GenerationPlugin.self,
         TimelinePlugin.self,
         RecordPlugin.self,
+        CameraPlugin.self,
     ]
 
     static func registerAll(into registry: LuttyPluginRegistry = .shared) {

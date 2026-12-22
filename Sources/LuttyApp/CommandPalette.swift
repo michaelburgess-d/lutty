@@ -593,7 +593,7 @@ extension Workspace {
             return true
         case .action(let action):
             return [.openFolder, .importMedia, .importStyles, .fullScreenPreview, .openSegmentSpeed, .pasteEditsSpecial, .showHistory, .focusSearch,
-                    .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch, .openModels].contains(action)
+                    .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch, .openModels, .openCamera].contains(action)
         case .recentFolder, .control, .inspectorSection, .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew,
              .findFrames, .goToTime:
             // A jump needs the palette gone to show the control, setting or help view it opens.
@@ -926,7 +926,7 @@ extension Workspace {
     /// Project-level availability check for shortcut actions shown in the Command Palette.
     func projectShortcutPaletteUnavailableReason(for action: ShortcutAction) -> String? {
         switch action {
-        case .settingsTab, .helpTab, .updatesTab, .openModels, .openFolder, .importMedia,
+        case .settingsTab, .helpTab, .updatesTab, .openModels, .openCamera, .openFolder, .importMedia,
              .quickCaptureLast, .quickCaptureDesktop, .quickCaptureAllSources, .quickCaptureWindow,
              .toggleRecordMicrophoneMute,
              .newProject, .openProject, .saveProject, .saveProjectAs, .projectSettings, .closeProject:

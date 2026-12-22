@@ -1191,6 +1191,7 @@ struct NavigationRail: View {
 
             // Bottom-pinned App group outside the ScrollView (`UX-133`): always reachable at a fixed bottom edge.
             VStack(spacing: Self.tabSpacing) {
+                CameraRailButton(desk: workspace.cameraDesk, tooltipPlacement: tooltipPlacement)
                 ForEach(Self.appTabs, id: \.self) { railTab($0, policy: policy, editedScopes: editedScopes) }
             }
             .padding(.top, Self.tabSpacing)

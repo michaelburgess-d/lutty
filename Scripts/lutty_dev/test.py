@@ -99,6 +99,11 @@ FAST_SERIAL_PATTERNS: tuple[str, ...] = (
     "exportPreviewAtViewerSize",
     "complexityProbeDeadline",
     "autoFrame",
+    "LookBakeTests",
+    # The simulated camera answers against real deadlines, which a full parallel pass starves.
+    "CameraSessionTests",
+    "CameraCaptureTests",
+    "CardPullTests",
 )
 
 FAST_SERIAL_FILTER = "(" + "|".join(FAST_SERIAL_PATTERNS) + ")"
@@ -219,7 +224,7 @@ def run_swift_tests(
             if not any(a == "--filter" or a.startswith("--filter=") for a in probe_args):
                 probe_args = ["--filter", r"^LuttyProbesTests\.", *probe_args]
             env_extra["LUTTY_INCLUDE_PROBES"] = "1"
-            manifest_flags = ["--manifest-caching", "none"]
+            manifest_flags = ["--manifest-cache", "none"]
         else:
             targets_to_build = graph.non_probe_test_targets
             probe_args = list(extra_args)

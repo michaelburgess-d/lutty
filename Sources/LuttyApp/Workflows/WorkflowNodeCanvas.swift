@@ -74,7 +74,7 @@ struct WorkflowNodeCanvas: View {
             onZoom: (CGFloat) -> Void,
             onPanDelta: (CGFloat, CGFloat) -> Void
         ) -> NSEvent? {
-            guard event.window?.isKeyWindow == true else { return event }
+            guard event.window?.isKeyWindow == true, !CameraDesk.coversWindow else { return event }
             switch event.type {
             case .scrollWheel:
                 guard isCanvasHovered else { return event }

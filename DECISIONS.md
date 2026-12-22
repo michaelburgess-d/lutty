@@ -57,3 +57,15 @@ The owner approved the behaviour changes listed in [Plans/ux-overhaul/PLAN.md](P
 - **Volume for each shot is separate work.** It gets its own plan, because it probably changes the saved project format and the audio renderer. The overhaul adds only the one-step "Clearer Speech" button. [Plan 140](Plans/140-volume-for-each-shot-NEXT.md) and its recommended choices are accepted, to be built after the overhaul and not in this release (relayed by the coordinator).
 - **Release scope** (relayed by the coordinator): all three rounds of the overhaul, the settings above, and fixes for trims that delete transitions and Normalise exports that lose sound edits. No other new features. Anything else found goes in `Docs/OPEN_ISSUES.md`, unless it loses work or gives wrong output.
 - **Not decided:** how long tooltips stay (F20), and always-saved projects (A-structure S3). Leave both as they are.
+
+## 6. Sony A7C II and sharing (2026-12-22)
+
+Experimental work on `experiment/sony-a7c2`. Plan and research: [`Plans/sony-a7c2/`](Plans/sony-a7c2/README.md).
+
+- **An iPhone app is in scope.** A small companion, working name Lutty Snap, fetches the newest camera photo, applies a Lutty look and opens the iOS share sheet. The paid Apple developer account is not bought yet.
+- **Never make the owner join the camera's own Wi-Fi,** on the phone or the Mac. It breaks the internet connection and the workflow. The camera joins a network the owner already uses: home Wi-Fi, or the iPhone's Personal Hotspot when out. Prove that route on the owner's camera before buying the account or building the app.
+- **Five stars on the camera means "share this one".** When nothing is starred, use the newest photo.
+- **The main case is away from home with only the camera and phone.** Offer the same flow on the Mac when the laptop is open.
+- **Camera checks wait until everything is on `main`.** Development does not stop for them. Each one is written down in [`camera-checks.md`](Plans/sony-a7c2/camera-checks.md).
+- **Features before transfer speed.** Design for the current USB 2 cable.
+- **Lutty reacts when the camera is connected.** It opens a dedicated camera mode at launch, a fast pick, look and send flow for mass storage, and a shooting mode for remote control. When the app is already open there is a way to detect the camera. Aim for great results in a few clicks. Design: [`Plans/sony-a7c2/camera-desk.md`](Plans/sony-a7c2/camera-desk.md).

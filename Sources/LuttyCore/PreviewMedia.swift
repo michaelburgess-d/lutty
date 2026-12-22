@@ -138,7 +138,7 @@ public enum PreviewMedia {
     /// Returns the default input profile for a media file when opening or resetting edits.
     /// A still never develops as video log: it stays Display unless it is a Sony RAW whose folder default
     /// is RAW scene development. For video an explicit inherited input wins, then the log profile the
-    /// camera tagged (Apple Log), then the bundled-sample names. `detected` defaults to what
+    /// camera tagged (Apple Log, Sony S-Log3), then the bundled-sample names. `detected` defaults to what
     /// `CameraLogTags` has recorded for the file, so library grades, exports and resets agree with the
     /// viewer once the file has been opened.
     public static func defaultInput(for source: URL, inherited: InputProfile?,
@@ -148,8 +148,8 @@ public enum PreviewMedia {
         return (inherited ?? tagged ?? MediaFiles.input(for: source)).supported(for: source)
     }
 
-    /// Log profiles read from video format descriptions, keyed by file. `defaultInput` is synchronous,
-    /// while reading a track's format descriptions is not. The viewer records each tag when it opens a
+    /// Log profiles read from video format descriptions and Sony's in-file metadata, keyed by file.
+    /// `defaultInput` is synchronous, while reading them is not. The viewer records each tag when it opens a
     /// clip, and library ingest, batch export, Unify, generation and the CLI call `inspect` first, so a
     /// clip nobody has opened gets the same default the viewer would give it.
     ///
@@ -165,10 +165,28 @@ public enum PreviewMedia {
         public struct Record: Codable, Equatable, Sendable {
             public var profile: InputProfile?
             public var revision: UnifyFileFingerprint?
+            /// `SonyClipInfo.currentDetectorVersion` when the tag was read. Older or nil: read the file again.
+            var detector: Int?
+            /// True when the clip itself names no curve, so the tag comes from the Sony XML beside it, if there is one.
+            var usesSidecar: Bool?
+            var sidecar: UnifyFileFingerprint?
 
             public init(profile: InputProfile?, revision: UnifyFileFingerprint?) {
                 self.profile = profile
                 self.revision = revision
+                detector = revision == nil ? nil : SonyClipInfo.currentDetectorVersion
+            }
+
+            init(_ tag: SonyLogTag, revision: UnifyFileFingerprint?) {
+                self.init(profile: tag.profile, revision: revision)
+                usesSidecar = tag.usesSidecar ? true : nil
+                sidecar = tag.sidecar
+            }
+
+            /// True while the file, the detector and any sidecar are those this tag was read with.
+            func isCurrent(for source: URL, revision: UnifyFileFingerprint) -> Bool {
+                self.revision == revision && detector == SonyClipInfo.currentDetectorVersion
+                    && (usesSidecar != true || SonySidecar.find(for: source)?.revision == sidecar)
             }
         }
 
@@ -200,21 +218,33 @@ public enum PreviewMedia {
                 let key = source.standardizedFileURL
                 let known = records[key]
                 // A tag recorded without a revision (the viewer's descriptions) keeps the revision of an equal record.
-                let kept = revision ?? (known.map { $0.profile == profile } == true ? known?.revision : nil)
-                let updated = Record(profile: profile, revision: kept)
+                let updated = if revision == nil, let known, known.profile == profile { known }
+                    else { Record(profile: profile, revision: revision) }
                 let changed = known.map { $0.profile != updated.profile } ?? true
                 insertLocked(updated, for: key)
                 return changed
             }
         }
 
-        /// Records the tag in already loaded format descriptions.
+        /// Records a tag from `tag(of:descriptions:)` and returns true when the profile differs from what was known.
         @discardableResult
-        public func record(_ descriptions: [CMFormatDescription], for source: URL,
-                           revision: UnifyFileFingerprint? = nil) -> InputProfile? {
-            let profile = GradeEngine.detectedLogProfile(in: descriptions)
-            record(profile, for: source, revision: revision)
-            return profile
+        public func record(_ tag: Record, for source: URL) -> Bool { store(tag, for: source) }
+
+        /// The current tag of a clip whose format descriptions the viewer has already loaded, without recording it. The
+        /// descriptions never name a Sony profile, so Sony's own metadata is read too, off the caller's actor.
+        public func tag(of source: URL, descriptions: [CMFormatDescription]) async -> Record {
+            let known = record(for: source)
+            let tagged = GradeEngine.detectedLogProfile(in: descriptions)
+            guard !MediaFormats.isMatroska(source), let (revision, isCurrent) = await Self.state(of: source, known: known) else {
+                return Record(profile: tagged, revision: nil)
+            }
+            if let known, isCurrent { return known }
+            if let tagged { return Record(profile: tagged, revision: revision) }
+            guard let sony = try? await SonyLogTag.read(source) else {
+                return Record(profile: known?.profile?.usesSonyCodeValues == true ? known?.profile : nil, revision: nil)
+            }
+            let stable = await Self.revision(of: source) == revision
+            return Record(sony, revision: stable ? revision : nil)
         }
 
         /// Adds a record saved earlier (a CLI workspace) unless this process already knows the file.
@@ -239,9 +269,9 @@ public enum PreviewMedia {
             lock.withLock { recordLimit = max(recordLimit, 2 * count) }
         }
 
-        /// The tag of the file at `source` as it is now. Reads the format descriptions only when the file was
-        /// never inspected or has changed at the same path; a missing or unreadable file keeps its last known
-        /// tag (or none). Stills and Matroska files have no tag. Runs off the caller's actor.
+        /// The tag of the file at `source` as it is now. Reads the format descriptions, and Sony's metadata when they
+        /// name no log profile, only when the file was never inspected or has changed at the same path; a missing or
+        /// unreadable file keeps its last known tag (or none). Stills and Matroska files have no tag. Runs off the caller's actor.
         @discardableResult
         public func inspect(_ source: URL) async -> Record {
             await read(source)
@@ -294,7 +324,8 @@ public enum PreviewMedia {
             }
             let os = ProcessInfo.processInfo.operatingSystemVersion
             // Bump the revision when tag detection or the payload changes.
-            let version = "macOS-\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)-rev1"
+            let version = "macOS-\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)-rev2"
+                + "-sony\(SonyClipInfo.currentDetectorVersion)"
             let keys = concurrentMap(unknown) { source in
                 SourceFingerprint(source).flatMap {
                     try? AnalysisCacheKey(source: $0, featureID: "media.cameraLogTag", modelID: "native-reader",
@@ -311,10 +342,13 @@ public enum PreviewMedia {
             }
             seed(found)
             await inspect(sources)
-            guard !readOnly, let snapshot, found.count < unknown.count, !Task.isCancelled else { return }
+            guard !readOnly, let snapshot, !Task.isCancelled else { return }
+            // The key covers the clip and not a Sony XML beside it, so a saved tag can be out of date. Save what was read
+            // again as well as what is new.
+            let saved = Dictionary(found.map { ($0.source, $0.record) }, uniquingKeysWith: { first, _ in first })
             let encoder = JSONEncoder()
             let read = zip(unknown, keys).compactMap { source, key -> (key: AnalysisCacheKey, payload: Data)? in
-                guard let key, snapshot.hits[key] == nil, let record = self.record(for: source), record.revision != nil,
+                guard let key, let record = self.record(for: source), record.revision != nil, record != saved[source],
                       let payload = try? encoder.encode(record) else { return nil }
                 return (key, payload)
             }
@@ -323,15 +357,22 @@ public enum PreviewMedia {
 
         /// True when the recorded tag was read from the file as it is now.
         private func isCurrent(_ source: URL) -> Bool {
-            guard let revision = record(for: source)?.revision else { return false }
-            return UnifyFileFingerprint.resolved(source) == revision
+            guard let record = record(for: source), record.revision != nil,
+                  let revision = UnifyFileFingerprint.resolved(source) else { return false }
+            return record.isCurrent(for: source, revision: revision)
         }
 
-        /// Runs on a dispatch queue because `stat` can block for a long time on a network volume.
         private static func revision(of source: URL) async -> UnifyFileFingerprint? {
+            await state(of: source, known: nil)?.revision
+        }
+
+        /// The file's revision, and whether `known` still holds for the file and any sidecar.
+        /// Runs on a dispatch queue because `stat` can block for a long time on a network volume.
+        private static func state(of source: URL, known: Record?) async -> (revision: UnifyFileFingerprint, isCurrent: Bool)? {
             await withCheckedContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
-                    continuation.resume(returning: UnifyFileFingerprint.resolved(source))
+                    let revision = UnifyFileFingerprint.resolved(source)
+                    continuation.resume(returning: revision.map { ($0, known?.isCurrent(for: source, revision: $0) == true) })
                 }
             }
         }
@@ -345,20 +386,20 @@ public enum PreviewMedia {
                 if known != none { store(none, for: source) }
                 return none
             }
-            guard let revision = await Self.revision(of: source) else {
+            guard let (revision, isCurrent) = await Self.state(of: source, known: known) else {
                 // Missing: keep what was known until the file returns.
                 if let known { return known }
                 let none = Record(profile: nil, revision: nil)
                 store(none, for: source)
                 return none
             }
-            if let known, known.revision == revision { return known }
-            let profile: InputProfile?
+            if let known, isCurrent { return known }
+            let tag: SonyLogTag
             do {
                 try await beforeRead?(source)
                 try Task.checkCancellation()
                 let asset = AVURLAsset(url: source)
-                profile = try await withTaskCancellationHandler {
+                let tagged: InputProfile? = try await withTaskCancellationHandler {
                     try Task.checkCancellation()
                     guard let track = try await asset.loadTracks(withMediaType: .video).first else { return nil }
                     try Task.checkCancellation()
@@ -367,6 +408,7 @@ public enum PreviewMedia {
                     asset.cancelLoading()
                 }
                 try Task.checkCancellation()
+                tag = if let tagged { SonyLogTag(profile: tagged) } else { try await SonyLogTag.read(source) }
             } catch {
                 if Task.isCancelled { return known ?? unread }
                 // Unreadable now (for example still being copied): keep the last tag and try again next time.
@@ -375,7 +417,7 @@ public enum PreviewMedia {
             }
             // A file replaced while it was read is read again next time.
             let stable = await Self.revision(of: source) == revision
-            let result = Record(profile: profile, revision: stable ? revision : nil)
+            let result = Record(tag, revision: stable ? revision : nil)
             store(result, for: source)
             return result
         }
