@@ -127,7 +127,7 @@ struct CameraRollTests {
             try CardFolder.entries(card.dcim, on: card.root) { _ throws(CardFolder.Failure) in throw .init(code: EIO) }
         }
         var turn = 0
-        #expect(throws: CameraError.self) {
+        #expect(throws: CameraError.card("The card's folder keeps changing. Try again in a moment.")) {
             try CardFolder.entries(card.dcim, on: card.root) { _ throws(CardFolder.Failure) in
                 turn += 1
                 return ["\(turn).JPG"]

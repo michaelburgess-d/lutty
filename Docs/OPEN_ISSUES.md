@@ -25,6 +25,7 @@ Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md), and the audits and plan in `Pl
 - **Relinking a missing file in the app** moves its edits and marks, but nothing found updates a Reel or Composite that uses it. Not tested; the CLI does it.
 - **Small targets on an edited timeline** — Title and moment bars are 15–16 pt tall, effect chips 16 pt tall and cut buttons 16 pt wide, below the 24 pt in the criteria.
 - **Recent Folders starts empty at each launch.** The list is read once at startup from the shared library, but an open project saves it to its own database, which is never read back.
+- **Missing from the command line** — Picture adjustments for a single shot, clearing the selection, and clearing a file's remembered Auto. The shot commands are written in `ShotGradingCommands.swift` but not connected. `Scripts/dev test parity` doesn't catch this: it checks that commands match their documentation. `CLIParityTests` compares the app with the command line, but reports gaps without failing.
 - **Quitting during a long media copy** waits for the copy to finish.
 - **Volume for each shot** is planned separately ([Plan 140](../Plans/140-volume-for-each-shot-NEXT.md)).
 - **Dead code** to remove after the performance branch is merged: `TimelineEditor`, `TimelineEditorLeadingControls`, `AudioTimeline`, `centreStatusText` and the progress slot in `InfoTray`.

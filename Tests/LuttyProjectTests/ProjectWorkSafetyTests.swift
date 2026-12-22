@@ -365,6 +365,18 @@ struct ProjectWorkSafetyTests {
             let afterFailure = try await look(at: old)
             #expect(afterFailure == "new")
             #expect(try names() == beforeFailure)
+
+            // And when a new project made from a selection takes its place, but the source's edits can't be read.
+            let source = try await make("Source", look: "source")
+            let unreadableEdits = LibraryStore(file: root)
+            await #expect(throws: (any Error).self) {
+                try await ProjectPackageStore.spawn(
+                    from: source, sourceLibraryStore: unreadableEdits, to: old, kind: .reel, name: "Reel",
+                    selectedURLs: [photo], overwrite: true)
+            }
+            let afterSpawn = try await look(at: old)
+            #expect(afterSpawn == "new")
+            #expect(try names() == (beforeFailure + ["Source.luttyproj"]).sorted())
         }
     }
 

@@ -121,9 +121,9 @@ enum ProjectCommands {
             ? ProjectBatchState()
             : nil
 
-        var opened: OpenedProjectPackage
+        let opened: OpenedProjectPackage
         do {
-            opened = try await ProjectPackageStore.create(
+            let created = try await ProjectPackageStore.create(
                 at: packageURL,
                 manifest: manifest,
                 exportConfiguration: ProjectExportConfiguration.newProject(kind),
@@ -131,14 +131,11 @@ enum ProjectCommands {
                 compositeProject: compositeProject,
                 recordState: recordState,
                 batchState: batchState,
-                overwrite: force
+                overwrite: force,
+                keepsReplaced: true
             )
-        } catch {
-            throw ProjectWorkspaceBridge.mapProjectError(error)
-        }
-
-        do {
-            if mediaMode == .managed && !mediaItems.isEmpty {
+            opened = try await ProjectPackageStore.complete(created) { opened in
+                guard mediaMode == .managed && !mediaItems.isEmpty else { return }
                 let consolidated = try await ProjectPackageStore.consolidateMedia(
                     in: opened.packageURL,
                     libraryStore: opened.libraryStore,
@@ -152,7 +149,6 @@ enum ProjectCommands {
             }
             await opened.libraryStore.checkpointAndClose()
         } catch {
-            await opened.libraryStore.checkpointAndClose()
             throw ProjectWorkspaceBridge.mapProjectError(error)
         }
 

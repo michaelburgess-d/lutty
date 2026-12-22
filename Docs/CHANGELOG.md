@@ -67,6 +67,7 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 - **Remove from Project** — Take files out of a project from a tile's menu or Media › Selection. Originals and edits are kept, so ⌘Z, Put Back in Media › Library or adding a file again brings it back as it was. A file the Reel or Composite uses is not removed.
 - **Files you add stay when you open another folder** — Only the previous folder's own files make way. The command line does the same with `media open`.
 - **Move or rename a project freely** — Everything inside it, takes included, is found again. Renaming, copying and Save As wait until a recording, broadcast or export has finished.
+- **Replacing a project is safe** — If making a project over an existing one fails, the existing project is put back.
 - **Keep working during Save As** — Changes you make while Lutty copies a project are in the copy too.
 - **Closing asks before it stops anything** — Lutty asks about unsaved work, recordings and exports first, and Cancel leaves them all running.
 - **Read-only means read-only** — A project opened read-only is never written to, and the window says so.

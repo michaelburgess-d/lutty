@@ -190,6 +190,9 @@ public enum ProjectPackageStore: Sendable {
 
     /// Creates a new `.luttyproj` package at `packageURL`, writes `project.json`, `export.json`, optional
     /// sidecars, and initializes the project-scoped `edits.sqlite` database.
+    ///
+    /// With `overwrite`, a project already there is put back if this fails. When there is more to fill in, pass
+    /// `keepsReplaced` and finish with `complete(_:_:)`.
     public static func create(
         at packageURL: URL,
         manifest: ProjectManifest,
@@ -198,21 +201,26 @@ public enum ProjectPackageStore: Sendable {
         compositeProject: CompositeProject? = nil,
         recordState: ProjectRecordState? = nil,
         batchState: ProjectBatchState? = nil,
-        overwrite: Bool = false
+        overwrite: Bool = false,
+        keepsReplaced: Bool = false
     ) async throws -> OpenedProjectPackage {
         let standardizedPackage = packageURL.standardizedFileURL
         var validatedManifest = try validateManifest(manifest, supportedCapabilities: ProjectCapability.supported)
         validatedManifest.packagePath = storedPackagePath(standardizedPackage)
         let effectiveExport = exportConfiguration ?? ProjectExportConfiguration.newProject(validatedManifest.kind)
 
-        try preparePackageDirectoryForCreate(at: standardizedPackage, overwrite: overwrite)
+        try validateDestinationForReplace(at: standardizedPackage, overwrite: overwrite)
+        try ensureNonSymlinkDirectory(at: standardizedPackage.deletingLastPathComponent())
+        let replaced = overwrite ? try setAside(standardizedPackage) : nil
 
         var createdFresh = true
         defer {
             if createdFresh {
                 try? FileManager.default.removeItem(at: standardizedPackage)
+                putBack(replaced, at: standardizedPackage)
             }
         }
+        try createPrivateDirectory(at: standardizedPackage)
 
         try writeJSON(
             validatedManifest,
@@ -270,7 +278,7 @@ public enum ProjectPackageStore: Sendable {
         }
 
         createdFresh = false
-        return OpenedProjectPackage(
+        var opened = OpenedProjectPackage(
             packageURL: standardizedPackage,
             manifest: validatedManifest,
             exportConfiguration: effectiveExport,
@@ -284,6 +292,9 @@ public enum ProjectPackageStore: Sendable {
             remappedEditCount: 0,
             isReadOnly: false
         )
+        opened.replacedPackageURL = replaced
+        if !keepsReplaced { finishReplacing(&opened) }
+        return opened
     }
 
     /// Opens an existing `.luttyproj` package, validates its manifest and capabilities, loads sidecars,
@@ -768,17 +779,7 @@ public enum ProjectPackageStore: Sendable {
             in: stagingURL
         )
 
-        var replaced: URL?
-        if overwrite, FileStatIdentity.stat(at: standardizedDestination) != nil {
-            let aside = destinationParent.appending(
-                path: ".lutty-replaced-\(UUID().uuidString).tmp", directoryHint: .isDirectory)
-            do {
-                try FileManager.default.moveItem(at: standardizedDestination, to: aside)
-            } catch {
-                throw ProjectError.ioFailed("Could not replace existing project: \(error.localizedDescription)")
-            }
-            replaced = aside
-        }
+        let replaced = overwrite ? try setAside(standardizedDestination) : nil
         do {
             try FileManager.default.moveItem(at: stagingURL, to: standardizedDestination)
         } catch {
@@ -830,6 +831,34 @@ public enum ProjectPackageStore: Sendable {
         await copy.libraryStore.retire()
         try? FileManager.default.removeItem(at: copy.packageURL)
         putBack(copy.replacedPackageURL, at: copy.packageURL)
+    }
+
+    /// Fills in a project made with `keepsReplaced`. If that fails, it is removed and the project it replaced is back.
+    public static func complete(
+        _ project: OpenedProjectPackage, _ fill: (inout OpenedProjectPackage) async throws -> Void
+    ) async throws -> OpenedProjectPackage {
+        var project = project
+        do {
+            try await fill(&project)
+        } catch {
+            await discardCopy(project)
+            throw error
+        }
+        finishReplacing(&project)
+        return project
+    }
+
+    /// Moves the project at `destination` out of the way, if there is one. `putBack` returns it.
+    private static func setAside(_ destination: URL) throws -> URL? {
+        guard FileStatIdentity.stat(at: destination) != nil else { return nil }
+        let aside = destination.deletingLastPathComponent().appending(
+            path: ".lutty-replaced-\(UUID().uuidString).tmp", directoryHint: .isDirectory)
+        do {
+            try FileManager.default.moveItem(at: destination, to: aside)
+        } catch {
+            throw ProjectError.ioFailed("Could not replace existing project: \(error.localizedDescription)")
+        }
+        return aside
     }
 
     /// Puts a replaced project back, in place of anything that got as far as its old address.
@@ -1105,7 +1134,8 @@ public enum ProjectPackageStore: Sendable {
 
     /// Creates a new `.luttyproj` of `kind` seeded from `selectedURLs`, copying their persisted edits,
     /// marks, moments, enhance settings, and post notes from `sourceLibraryStore`, and initializing
-    /// `unify.json` or `composite.json` when appropriate. A Reel starts with `reelOptions`.
+    /// `unify.json` or `composite.json` when appropriate. A Reel starts with `reelOptions`. With `overwrite`, a project
+    /// already at the destination is put back if anything fails.
     public static func spawn(
         from sourceURL: URL,
         sourceLibraryStore: LibraryStore,
@@ -1148,22 +1178,23 @@ public enum ProjectPackageStore: Sendable {
             ? makeSeededCompositeProject(name: name, mediaURLs: canonicalURLs)
             : nil
 
-        let opened = try await create(
+        let created = try await create(
             at: standardizedDestination,
             manifest: manifest,
             exportConfiguration: ProjectExportConfiguration.newProject(kind),
             unifyState: unifyState,
             compositeProject: compositeProject,
-            overwrite: overwrite
+            overwrite: overwrite,
+            keepsReplaced: true
         )
 
-        if !canonicalURLs.isEmpty {
+        return try await complete(created) { opened in
+            guard !canonicalURLs.isEmpty else { return }
             let paths = canonicalURLs.map(\.path)
             let slice: LibraryFolderSlice
             do {
                 slice = try await sourceLibraryStore.loadFiles(paths)
             } catch {
-                await opened.libraryStore.close()
                 throw ProjectError.ioFailed("Could not read edits from source project: \(error.localizedDescription)")
             }
 
@@ -1180,12 +1211,9 @@ public enum ProjectPackageStore: Sendable {
             do {
                 try await opened.libraryStore.importSlice(slice, folderDefaults: folderDefaults)
             } catch {
-                await opened.libraryStore.close()
                 throw ProjectError.ioFailed("Could not import edits into new project: \(error.localizedDescription)")
             }
         }
-
-        return opened
     }
 
     // MARK: - Validation & Disk Usage
@@ -1541,19 +1569,6 @@ public enum ProjectPackageStore: Sendable {
                 throw ProjectError.corruptFile(name: url.lastPathComponent, detail: "Expected a regular file.")
             }
         }
-    }
-
-    private static func preparePackageDirectoryForCreate(at packageURL: URL, overwrite: Bool) throws {
-        try validateDestinationForReplace(at: packageURL, overwrite: overwrite)
-        if overwrite, FileStatIdentity.stat(at: packageURL) != nil {
-            do {
-                try FileManager.default.removeItem(at: packageURL)
-            } catch {
-                throw ProjectError.ioFailed("Could not remove existing project package: \(error.localizedDescription)")
-            }
-        }
-        try ensureNonSymlinkDirectory(at: packageURL.deletingLastPathComponent())
-        try createPrivateDirectory(at: packageURL)
     }
 
     private static func validateDestinationForReplace(at destinationURL: URL, overwrite: Bool) throws {

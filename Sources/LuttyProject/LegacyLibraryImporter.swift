@@ -261,21 +261,17 @@ public enum LegacyLibraryImporter: Sendable {
         let exportConfiguration = ProjectExportConfiguration.newProject(.reel)
         let unifyState = ProjectUnifyState(commit: commit)
 
-        let opened = try await ProjectPackageStore.create(
+        let created = try await ProjectPackageStore.create(
             at: packageURL,
             manifest: manifest,
             exportConfiguration: exportConfiguration,
             unifyState: unifyState,
-            overwrite: overwrite
+            overwrite: overwrite,
+            keepsReplaced: true
         )
-
-        try await copyPerFileLegacyEdits(
-            forPaths: filePathsToImport,
-            from: legacyStore,
-            into: opened.libraryStore
-        )
-
-        return opened
+        return try await ProjectPackageStore.complete(created) {
+            try await copyPerFileLegacyEdits(forPaths: filePathsToImport, from: legacyStore, into: $0.libraryStore)
+        }
     }
 
     // MARK: - Private Helpers
@@ -371,21 +367,17 @@ public enum LegacyLibraryImporter: Sendable {
         )
         let exportConfiguration = ProjectExportConfiguration.newProject(.composite)
 
-        let opened = try await ProjectPackageStore.create(
+        let created = try await ProjectPackageStore.create(
             at: packageURL,
             manifest: manifest,
             exportConfiguration: exportConfiguration,
             compositeProject: normalizedComposite,
-            overwrite: overwrite
+            overwrite: overwrite,
+            keepsReplaced: true
         )
-
-        try await copyPerFileLegacyEdits(
-            forPaths: filePathsToImport,
-            from: legacyStore,
-            into: opened.libraryStore
-        )
-
-        return opened
+        return try await ProjectPackageStore.complete(created) {
+            try await copyPerFileLegacyEdits(forPaths: filePathsToImport, from: legacyStore, into: $0.libraryStore)
+        }
     }
 
     private static func copyPerFileLegacyEdits(

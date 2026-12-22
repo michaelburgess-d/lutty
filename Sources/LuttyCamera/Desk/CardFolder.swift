@@ -32,6 +32,7 @@ enum CardFolder {
                     let names = try list(path)
                     if names == last { return names }
                     last = names
+                    code = 0
                 } catch {
                     code = error.code
                     if [ENOENT, ENOTDIR, EPERM, EACCES].contains(code) { break }
@@ -39,7 +40,7 @@ enum CardFolder {
             }
             try requireVolume(volume)
             if code == ENOENT || code == ENOTDIR { return [] }
-            guard code == 0, last == nil else { throw CardAccess.error(code == 0 ? EIO : code, at: folder) }
+            guard code == 0 else { throw CardAccess.error(code, at: folder) }
             throw CameraError.card("The card's folder keeps changing. Try again in a moment.")
         }
         return names.compactMap { name in
