@@ -28,6 +28,8 @@ public struct SingleClipNLEInput: Sendable {
     public var selectedSegmentID: UUID?
     public var selectedTransitionSectionID: UUID?
     public var selectedVideoFXID: UUID?
+    /// The selected motion or effect keyframe's item identifier.
+    public var selectedKeyframeID: String?
     public var moments: [Moment]
     public var selectedMomentID: UUID?
     public var selectedTextOverlayID: UUID?
@@ -51,6 +53,7 @@ public struct SingleClipNLEInput: Sendable {
         selectedSegmentID: UUID? = nil,
         selectedTransitionSectionID: UUID? = nil,
         selectedVideoFXID: UUID? = nil,
+        selectedKeyframeID: String? = nil,
         moments: [Moment] = [],
         selectedMomentID: UUID? = nil,
         selectedTextOverlayID: UUID? = nil,
@@ -73,6 +76,7 @@ public struct SingleClipNLEInput: Sendable {
         self.selectedSegmentID = selectedSegmentID
         self.selectedTransitionSectionID = selectedTransitionSectionID
         self.selectedVideoFXID = selectedVideoFXID
+        self.selectedKeyframeID = selectedKeyframeID
         self.moments = moments
         self.selectedMomentID = selectedMomentID
         self.selectedTextOverlayID = selectedTextOverlayID
@@ -325,7 +329,8 @@ public enum SingleClipNLEAdapter {
         if input.isVideo && grade.clipMotion.hasKeyframes {
             fxAndKeyframeItems.append(contentsOf: Self.projectMotionKeyframes(
                 grade.clipMotion,
-                totalDuration: totalDuration
+                totalDuration: totalDuration,
+                selectedID: input.selectedKeyframeID
             ))
         }
         if !input.depthFocusKeyframes.isEmpty {
@@ -1399,22 +1404,24 @@ public enum SingleClipNLEAdapter {
 
     private static func projectMotionKeyframes(
         _ motion: ClipMotion,
-        totalDuration: Double
+        totalDuration: Double,
+        selectedID: String?
     ) -> [NLEOverlayItem] {
         let posix = Locale(identifier: "en_US_POSIX")
         return motion.allKeyframeTimes.enumerated().map { index, time in
             let t = min(totalDuration, max(0, time))
             let sample = motion.sample(at: t)
             let detail = String(format: "%.2f×", locale: posix, sample.scale)
+            let id = "mkf:\(index):\(Int((t * 1000).rounded()))"
             return NLEOverlayItem(
-                id: "mkf:\(index):\(Int((t * 1000).rounded()))",
+                id: id,
                 entityUUID: nil,
                 title: motion.preset != .none ? motion.preset.displayName : "Motion",
                 detail: detail,
                 timeRange: NLETimeRange(start: t, end: t),
                 anchorTime: t,
                 category: .motionKeyframe,
-                isSelected: false,
+                isSelected: id == selectedID,
                 isSuggested: false,
                 isClipped: false,
                 isEnabled: true

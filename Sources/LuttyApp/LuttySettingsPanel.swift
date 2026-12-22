@@ -422,10 +422,12 @@ struct LuttySettingsPanel: View {
         "appearance.notifications.longJobs",
         // Interface › General
         "interface.reopenLastProject",
-        "general.startPage",
-        "general.reopenLastFolder",
+        DontSaveChoice.settingKey,
         "general.recentFolders.limit",
+        ValueScrollChoice.settingKey,
         "appearance.tips.enabled",
+        // Shortcuts › Global Recording Cues
+        StopCueChoice.settingKey,
         // Interface › Menu Bar Companion
         "record.menuBar.enabled",
         "record.menuBar.afterCapture",
@@ -448,6 +450,8 @@ struct LuttySettingsPanel: View {
         "appearance.layout.profileGridAspect",
         "appearance.layout.infoOverlayAnchor",
         "appearance.layout.infoOverlayHidden",
+        ExpandPreviewChoice.settingKey,
+        MediaOpeningZoom.settingKey,
         // Interface › Advanced
         "appearance.viewer.sdrViewingTransform",
         "appearance.viewer.surface",
@@ -479,6 +483,9 @@ struct LuttySettingsPanel: View {
         "export.photosAlbum",
         "export.copyCaptionAfterExport",
         "export.revealInFinderAfterExport",
+        ExportLocationChoice.settingKey,
+        FirstExportPreset.photoSettingKey,
+        FirstExportPreset.videoSettingKey,
         // Editing › Advanced (including folded FFmpeg/FFprobe paths)
         "editing.timeline.rippleDelete",
         "editing.crop.guide",
@@ -724,10 +731,11 @@ struct LuttySettingsPanel: View {
                 var prefs = settings.record
                 prefs.globalCues = nil
                 settings.record = prefs
+                _ = try? settings.reset(key: StopCueChoice.settingKey)
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Reset all \(RecordCueAction.allCases.count) global recording cue hot keys to their defaults? This can’t be undone.")
+            Text("Reset all \(RecordCueAction.allCases.count) global recording cue hot keys, and what Stop ends while on air, to their defaults? This can’t be undone.")
         }
     }
 
@@ -892,8 +900,8 @@ struct LuttySettingsPanel: View {
                 globalCueControls
             }
             .resetAction(title: "Reset Global Recording Cues",
-                         detail: "Restore default global cue keys and enabled state.",
-                         disabled: settings.record.globalCues == nil) {
+                         detail: "Restore the default global cue keys, enabled state and what Stop ends while on air.",
+                         disabled: settings.record.globalCues == nil && !settings.isOverridden(StopCueChoice.settingKey)) {
                 model.confirmingResetAllCues = true
             }
         }
@@ -1367,6 +1375,7 @@ struct LuttySettingsPanel: View {
                 }
             }
             .opacity(profile.enabled ? 1.0 : 0.5)
+            LuttyChoiceSettingRow(key: StopCueChoice.settingKey)
         }
     }
 
@@ -1477,7 +1486,7 @@ struct LuttySettingsPanel: View {
     private func write(_ chord: ShortcutChord?, for action: ShortcutAction) {
         cancelRecording()
         guard let chord else { return }
-        guard chord.isValid && !chord.isReserved else {
+        guard chord.isValid && !chord.isReserved(for: action) else {
             model.message = "That key combination is reserved."
             return
         }

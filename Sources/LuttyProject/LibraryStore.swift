@@ -16,6 +16,7 @@ public actor LibraryStore {
     private let supportedCapabilities: Set<String>
     private let busyTimeoutMilliseconds: Int32
     private var database: LibraryDatabase?
+    private var isRetired = false
 
     public init(
         file: URL = URL.applicationSupportDirectory.appending(path: "Lutty/library.sqlite"),
@@ -39,6 +40,13 @@ public actor LibraryStore {
     public func checkpointAndClose() {
         database?.checkpointAndClose()
         database = nil
+    }
+
+    /// Closes the database for good. Used before its project is moved or deleted: the store normally reopens on
+    /// the next call and creates its folder, so a late save would bring an empty copy of the project back.
+    public func retire() {
+        checkpointAndClose()
+        isRetired = true
     }
 
     public func loadGlobalState() throws -> LibraryGlobalState {
@@ -107,6 +115,9 @@ public actor LibraryStore {
     }
 
     private func withDatabase<T>(_ operation: (LibraryDatabase) throws -> T) throws -> T {
+        guard !isRetired else {
+            throw LibraryStoreError.unavailable("this project was closed and moved")
+        }
         let db: LibraryDatabase
         if let existing = database {
             db = existing

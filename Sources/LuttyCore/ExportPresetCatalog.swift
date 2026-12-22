@@ -49,6 +49,7 @@ public enum ExportMediaKind: String, CaseIterable, Codable, Hashable, Identifiab
 
 /// Functional grouping for built-in export presets.
 public enum ExportPresetCategory: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+    case general
     case social
     case web
     case print
@@ -60,6 +61,7 @@ public enum ExportPresetCategory: String, CaseIterable, Codable, Hashable, Ident
 
     public var title: String {
         switch self {
+        case .general: "General"
         case .social: "Social"
         case .web: "Web"
         case .print: "Print"
@@ -72,6 +74,7 @@ public enum ExportPresetCategory: String, CaseIterable, Codable, Hashable, Ident
     /// Section heading shown in Photo and Video preset grids.
     public func sectionTitle(for kind: ExportMediaKind) -> String {
         switch (kind, self) {
+        case (_, .general): "General"
         case (.photo, .social), (.video, .social): "Social & Messaging"
         case (.photo, .web): "Web & Portfolio"
         case (.video, .web): "YouTube & Web"
@@ -86,8 +89,8 @@ public enum ExportPresetCategory: String, CaseIterable, Codable, Hashable, Ident
     /// Ordered UI sections for a given media kind.
     public static func uiCategories(for kind: ExportMediaKind) -> [ExportPresetCategory] {
         switch kind {
-        case .photo: [.social, .web, .print, .master, .custom]
-        case .video: [.social, .web, .master, .custom]
+        case .photo: [.general, .social, .web, .print, .master, .custom]
+        case .video: [.general, .social, .web, .master, .custom]
         }
     }
 }
@@ -133,6 +136,8 @@ public struct ExportPresetDefinition: Codable, Equatable, Hashable, Identifiable
     public let aspect: String
     public let fps: [Int]?
     public let audioKbps: Int?
+    /// Whether the preset writes the place a file was taken unless told otherwise. No built-in preset does:
+    /// location is left out until a person asks for it.
     public let defaultIncludeLocation: Bool
     public let autoOrientFixedSize: Bool
     public let isLegacyAlias: Bool
@@ -195,6 +200,8 @@ public struct ExportPresetDefinition: Codable, Equatable, Hashable, Identifiable
     /// Full pixel dimensions remain in `summary` for tooltips.
     public func tileSubtitle(for kind: ExportMediaKind) -> String {
         switch id {
+        case ExportPresetCatalog.originalID:
+            return kind == .photo ? "Full size · JPEG" : "Full size · MP4"
         case "instagram-feed":
             return kind == .photo ? "4:5 · JPEG" : "4:5 · 30 fps · MP4"
         case "instagram-portrait":
@@ -255,8 +262,35 @@ public struct ExportPresetDefinition: Codable, Equatable, Hashable, Identifiable
 
 /// Authoritative catalog of all built-in Photo, Video, and utility export presets.
 public enum ExportPresetCatalog {
+    /// The preset a new project starts with: the picture's own shape and size, with nothing padded or cropped.
+    public static let originalID = "original"
+
+    /// Presets that included location by default before location became opt-in. Export sets and workflows saved
+    /// then recorded no choice of their own, so reading one still means "include" for these presets.
+    public static let includedLocationBeforeOptIn: Set<String> = [
+        "high-def-image", "archival-tiff", "hdr-heif", "high-def-video",
+    ]
+
     /// All built-in presets, including legacy alias `"custom"` and utility `"prototype"`.
     public static let all: [ExportPresetDefinition] = [
+        // MARK: General
+        ExportPresetDefinition(
+            id: originalID,
+            title: "Original Size",
+            tileTitle: "Original",
+            summary: "Same shape and size · JPEG / MP4",
+            detail: "Keeps the picture’s own shape and full size: JPEG for photos, MP4 for video.",
+            category: .general,
+            supportedKinds: [.photo, .video],
+            uiSection: .photo,
+            stillExtensions: ["jpg"],
+            videoExtensions: ["mp4"],
+            container: "jpg / mp4",
+            dimensions: .init(label: "Cropped source"),
+            aspect: "original",
+            audioKbps: 320
+        ),
+
         // MARK: Photo & Dual-mode Social
         ExportPresetDefinition(
             id: "instagram-feed",
@@ -502,8 +536,7 @@ public enum ExportPresetCatalog {
             videoExtensions: [],
             container: "tiff + jpg",
             dimensions: .init(label: "Cropped source"),
-            aspect: "original",
-            defaultIncludeLocation: true
+            aspect: "original"
         ),
         ExportPresetDefinition(
             id: "archival-tiff",
@@ -518,8 +551,7 @@ public enum ExportPresetCatalog {
             videoExtensions: [],
             container: "tiff",
             dimensions: .init(label: "Cropped source"),
-            aspect: "original",
-            defaultIncludeLocation: true
+            aspect: "original"
         ),
         ExportPresetDefinition(
             id: "hdr-heif",
@@ -534,8 +566,7 @@ public enum ExportPresetCatalog {
             videoExtensions: [],
             container: "heic",
             dimensions: .init(label: "Cropped source"),
-            aspect: "original",
-            defaultIncludeLocation: true
+            aspect: "original"
         ),
         ExportPresetDefinition(
             id: "custom-photo",
@@ -652,8 +683,7 @@ public enum ExportPresetCatalog {
             videoExtensions: ["mov"],
             container: "mov",
             dimensions: .init(label: "Cropped source"),
-            aspect: "original",
-            defaultIncludeLocation: true
+            aspect: "original"
         ),
         ExportPresetDefinition(
             id: "poster-frame",
@@ -725,6 +755,7 @@ public enum ExportPresetCatalog {
     )
 
     private static let photoPresetIDs: [String] = [
+        originalID,
         "instagram-feed",
         "instagram-portrait",
         "instagram-square",
@@ -746,6 +777,7 @@ public enum ExportPresetCatalog {
     ]
 
     private static let videoPresetIDs: [String] = [
+        originalID,
         "instagram-reel",
         "instagram-story",
         "instagram-feed",
@@ -759,7 +791,7 @@ public enum ExportPresetCatalog {
         "custom-video",
     ]
 
-    /// Curated UI presets for Photo (18) or Video (11), excluding legacy aliases and utility presets.
+    /// Curated UI presets for Photo (19) or Video (12), excluding legacy aliases and utility presets.
     public static func presets(for kind: ExportMediaKind) -> [ExportPresetDefinition] {
         let ids = kind == .photo ? photoPresetIDs : videoPresetIDs
         return ids.compactMap { byID[$0] }

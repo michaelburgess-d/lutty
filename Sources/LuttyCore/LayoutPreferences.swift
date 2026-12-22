@@ -126,7 +126,8 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
     /// Show the clip's moments, video and audio lanes below the transport row. While they are hidden the status line
     /// offers Show Timeline (`PreviewLayout.lanesCollapsed`).
     public var lanes: Bool
-    /// Show the inspector. The rail always shows. Expand Preview, below the preview, turns it off and on.
+    /// Show the inspector. The rail always shows. Expand Preview hides it, with the lanes and the selector unless
+    /// the person chose otherwise.
     public var inspector: Bool
     public var arrangement: PreviewArrangement
     /// Cells per Multi page: 2, 4, 6 or 9.
@@ -360,7 +361,71 @@ public enum LayoutRegion: String, CaseIterable, Sendable {
     case selector, lanes, inspector
 }
 
+/// The regions Expand Preview hid, so using it again puts them back. Kept while the app runs, not saved.
+public struct PreviewExpansion: Equatable, Sendable {
+    public var selector: SelectorSize
+    public var lanes: Bool
+    public var inspector: Bool
+
+    public init(selector: SelectorSize, lanes: Bool, inspector: Bool) {
+        self.selector = selector
+        self.lanes = lanes
+        self.inspector = inspector
+    }
+
+    /// Whether `layout` shows everything this hid, so there is nothing left to put back.
+    public func isRestored(in layout: LayoutPreferences) -> Bool {
+        (selector == .hidden || layout.selector != .hidden)
+            && (!lanes || layout.lanes) && (!inspector || layout.inspector)
+    }
+}
+
 extension LayoutPreferences {
+    /// The inspector, timeline and media selector are all hidden.
+    public var isPreviewExpanded: Bool { isPreviewExpanded(hiding: .everything) }
+
+    /// Expand Preview is on: everything it hides is hidden.
+    public func isPreviewExpanded(hiding choice: ExpandPreviewChoice) -> Bool {
+        switch choice {
+        case .everything: !inspector && !lanes && selector == .hidden
+        case .inspector: !inspector
+        }
+    }
+
+    /// Expand Preview: hides what `choice` names, or puts back what it hid. Regions that were already hidden stay
+    /// hidden. When some came back by themselves since `saved`, the rest are still remembered. With nothing
+    /// remembered, such as after a restart, everything `choice` names shows. Returns what to remember next.
+    public mutating func togglePreviewExpansion(
+        saved: PreviewExpansion?, hiding choice: ExpandPreviewChoice = .standard
+    ) -> PreviewExpansion? {
+        if isPreviewExpanded(hiding: choice) {
+            let remembered = saved.flatMap { $0.isRestored(in: self) ? nil : $0 }
+            if choice == .inspector {
+                // Something remembered from when Expand Preview hid more comes back too.
+                if let remembered, selector == .hidden { selector = remembered.selector }
+                lanes = lanes || remembered?.lanes == true
+                inspector = true
+                return nil
+            }
+            let restored = remembered ?? PreviewExpansion(selector: .strip, lanes: true, inspector: true)
+            selector = restored.selector
+            lanes = restored.lanes
+            inspector = restored.inspector
+            return nil
+        }
+        if choice == .inspector {
+            inspector = false
+            return PreviewExpansion(selector: .hidden, lanes: false, inspector: true)
+        }
+        let hidden = PreviewExpansion(selector: selector == .hidden ? saved?.selector ?? .hidden : selector,
+                                      lanes: lanes || saved?.lanes == true,
+                                      inspector: inspector || saved?.inspector == true)
+        selector = .hidden
+        lanes = false
+        inspector = false
+        return hidden
+    }
+
     public static let gridFractionStep = 0.05
 
     public func isShown(_ region: LayoutRegion) -> Bool {

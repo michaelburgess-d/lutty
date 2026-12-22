@@ -217,6 +217,7 @@ private struct EnhancePopover: View {
                             .font(LuttyTheme.captionFont.monospacedDigit())
                             .foregroundStyle(LuttyTheme.secondary)
                     }
+                    .frame(minHeight: 24)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

@@ -566,13 +566,13 @@ def photo_export_presets(cli, root):
     assert all_presets == default_presets
 
     expected_photo_ids = [
-        "instagram-feed", "instagram-portrait", "instagram-square", "instagram-story",
+        "original", "instagram-feed", "instagram-portrait", "instagram-square", "instagram-story",
         "whatsapp", "social-wide", "web-2048", "web-email", "portfolio-4k", "png-alpha",
         "print-4x6", "print-5x7", "print-8x10", "print-a4",
         "high-def-image", "archival-tiff", "hdr-heif", "custom-photo",
     ]
     expected_video_ids = [
-        "instagram-reel", "instagram-story", "instagram-feed", "vertical-hd",
+        "original", "instagram-reel", "instagram-story", "instagram-feed", "vertical-hd",
         "youtube-1080p", "youtube-4k", "whatsapp", "whatsapp-480p",
         "high-def-video", "poster-frame", "custom-video",
     ]

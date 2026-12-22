@@ -18,7 +18,8 @@ extension Workspace {
             changeLayout { $0.setShown(next, .lanes) }
             return
         }
-        if region == .selector && page == .media && layout.selector == .hidden {
+        if region == .selector && page == .media && layout.selector == .hidden
+            && !expandedPreviewHidesSelector {
             if effectiveSelectorOverride != nil {
                 mediaVisitManuallyHidTray = true
             } else {
@@ -42,6 +43,37 @@ extension Workspace {
             mediaVisitManuallyHidTray = false
         }
         changeLayout { $0.setShown(true, region) }
+    }
+
+    /// Expand Preview is on, by the person's choice of what it hides.
+    var isPreviewExpanded: Bool {
+        layout.isPreviewExpanded(hiding: LuttySettings.shared.choice(ExpandPreviewChoice.self))
+    }
+
+    /// The media selector is hidden by Expand Preview, so arriving on the Media tab must not bring it back.
+    var expandedPreviewHidesSelector: Bool {
+        LuttySettings.shared.choice(ExpandPreviewChoice.self) == .everything && isPreviewExpanded
+    }
+
+    /// What Expand Preview does now, for its tooltip and menu item.
+    var expandPreviewDetail: String {
+        switch (LuttySettings.shared.choice(ExpandPreviewChoice.self), isPreviewExpanded) {
+        case (.everything, true): "Puts back the Inspector, timeline and media selector that were showing before."
+        case (.everything, false): "Hides the Inspector, timeline and media selector so the picture takes the window."
+        case (.inspector, true): "Puts back the Inspector."
+        case (.inspector, false): "Hides the Inspector to give the picture more room. Change what it hides in Settings › Interface."
+        }
+    }
+
+    /// Expand Preview: hides what the person chose in Settings so the picture has more room, or puts back what it hid.
+    func toggleExpandedPreview() {
+        inspectorAutoRevealed = false
+        mediaVisitManuallyHidTray = false
+        var saved = previewExpansion
+        let hides = LuttySettings.shared.choice(ExpandPreviewChoice.self)
+        changeLayout { saved = $0.togglePreviewExpansion(saved: saved, hiding: hides) }
+        previewExpansion = saved
+        luttyAnnounce(isPreviewExpanded ? "Preview expanded" : "Preview restored")
     }
 
     func setLayoutSide(_ side: LayoutSide) {
@@ -116,6 +148,7 @@ extension Workspace {
     func resetLayout() {
         inspectorAutoRevealed = false
         surfaceLanesOverride = nil
+        previewExpansion = nil
         mediaVisitManuallyHidTray = false
         nleTimelineState.resetHeightClassOverrides()
         if unifyLoaded {

@@ -16,45 +16,35 @@ public enum SettingsRegistry {
             defaultValue: .int(10)
         ),
         SettingDescriptor(
-            key: "general.startPage",
-            section: .general,
-            order: 20,
-            title: "Start page",
-            summary: "Tab shown when Lutty opens without a file or folder argument.",
-            searchTerms: ["start", "startup", "launch", "page", "tab", "landing", "media", "last used", "styles", "picture", "audio", "text", "batch", "export", "compose", "unify"],
-            kind: .choice([
-                SettingChoice(value: "media", title: "Media", summary: "Open Media as the default front door."),
-                SettingChoice(value: "lastUsed", title: "Last Used Tab", summary: "Reopen the tab used last time, excluding Record and Settings."),
-                SettingChoice(value: "looks", title: "Styles"),
-                SettingChoice(value: "picture", title: "Picture"),
-                SettingChoice(value: "audio", title: "Audio"),
-                SettingChoice(value: "text", title: "Text"),
-                SettingChoice(value: "batch", title: "Batch"),
-                SettingChoice(value: "export", title: "Export"),
-                SettingChoice(value: "unify", title: "Unify"),
-            ]),
-            defaultValue: .string("media")
-        ),
-        SettingDescriptor(
             key: "interface.reopenLastProject",
             section: .general,
             order: 25,
-            title: "Reopen last project on launch",
-            summary: "Skip the Project Hub at startup and open your most recent saved project automatically.",
-            searchTerms: ["reopen", "last", "project", "launch", "startup", "hub", "recent", "open"],
+            title: "Reopen the last project when Lutty opens",
+            summary: "Turn this off to start in the Project Hub. Hold ⌥ while Lutty opens to see the Project Hub once.",
+            searchTerms: ["reopen", "last", "project", "launch", "start", "startup", "start page", "folder", "hub", "recent", "open"],
             kind: .bool,
-            defaultValue: .bool(false),
+            defaultValue: .bool(true),
             affectsRendering: false
         ),
         SettingDescriptor(
-            key: "general.reopenLastFolder",
+            key: DontSaveChoice.settingKey,
             section: .general,
             order: 30,
-            title: "Reopen last folder",
-            summary: "Automatically reopens the most recently opened folder when Lutty launches.",
-            searchTerms: ["reopen", "last", "folder", "launch", "startup", "library", "open"],
-            kind: .bool,
-            defaultValue: .bool(true)
+            title: "When you choose Don’t Save",
+            summary: "Chooses what happens to a project you never saved when you close it or quit. Your original photos and videos aren’t affected.",
+            searchTerms: ["don't save", "dont save", "unsaved", "close", "quit", "trash", "bin", "recover", "copy", "delete", "discard"],
+            kind: .choice(DontSaveChoice.settingChoices),
+            defaultValue: .string(DontSaveChoice.standard.rawValue)
+        ),
+        SettingDescriptor(
+            key: ValueScrollChoice.settingKey,
+            section: .general,
+            order: 40,
+            title: "Scrolling over a value control",
+            summary: "Chooses what scrolling does with the pointer over a slider or number. ⌥-scroll always changes the value.",
+            searchTerms: ["scroll", "wheel", "mouse", "trackpad", "slider", "value", "number", "panel", "inspector", "accident"],
+            kind: .choice(ValueScrollChoice.settingChoices),
+            defaultValue: .string(ValueScrollChoice.standard.rawValue)
         ),
 
         // MARK: - Media
@@ -397,6 +387,41 @@ public enum SettingsRegistry {
             kind: .bool,
             defaultValue: .bool(true)
         ),
+        SettingDescriptor(
+            key: ExportLocationChoice.settingKey,
+            section: .export,
+            order: 40,
+            title: "Location in exports",
+            summary: "Chooses whether exported files say where a photo or video was taken. You can change it for any export.",
+            searchTerms: ["location", "gps", "place", "coordinates", "metadata", "privacy", "strip", "share", "where"],
+            kind: .choice(ExportLocationChoice.settingChoices),
+            defaultValue: .string(ExportLocationChoice.standard.rawValue),
+            appliesToNote: "Applies to new projects and new command-line exports. Projects you already have keep their own choice."
+        ),
+        SettingDescriptor(
+            key: FirstExportPreset.photoSettingKey,
+            section: .export,
+            order: 50,
+            title: "First photo preset",
+            summary: "The photo export preset a new project starts with.",
+            searchTerms: ["preset", "export", "photo", "image", "default", "last used", "original", "instagram", "print", "new project"],
+            kind: .choice(FirstExportPreset.photoChoices),
+            defaultValue: .string(FirstExportPreset.standard.settingValue),
+            appliesToNote: "Applies to new projects.",
+            openChoicePrefix: FirstExportPreset.savedPresetPrefix
+        ),
+        SettingDescriptor(
+            key: FirstExportPreset.videoSettingKey,
+            section: .export,
+            order: 60,
+            title: "First video preset",
+            summary: "The video export preset a new project starts with.",
+            searchTerms: ["preset", "export", "video", "movie", "clip", "default", "last used", "original", "reel", "youtube", "new project"],
+            kind: .choice(FirstExportPreset.videoChoices),
+            defaultValue: .string(FirstExportPreset.standard.settingValue),
+            appliesToNote: "Applies to new projects.",
+            openChoicePrefix: FirstExportPreset.savedPresetPrefix
+        ),
 
         // MARK: - Record
         SettingDescriptor(
@@ -461,11 +486,21 @@ public enum SettingsRegistry {
             searchTerms: ["menu bar", "option click", "alt click", "quick capture", "on air", "stream", "open lutty", "icon"],
             kind: .choice([
                 SettingChoice(value: "recordLast", title: "Record 'til Stop", summary: "Start or stop a quick capture with your last sources."),
-                SettingChoice(value: "toggleOnAir", title: "Toggle On Air", summary: "Start or stop Lutty Stream's virtual display."),
+                SettingChoice(value: "toggleOnAir", title: "Go Off Air, or Show Live Controls", summary: "Go off air if you’re live. Otherwise open the live controls."),
                 SettingChoice(value: "openLutty", title: "Open Lutty", summary: "Bring the main Lutty window to the front."),
             ]),
             defaultValue: .string("recordLast"),
             affectsRendering: false
+        ),
+        SettingDescriptor(
+            key: StopCueChoice.settingKey,
+            section: .record,
+            order: 60,
+            title: "Stop cue while on air",
+            summary: "Chooses what the Stop cue key ends when you record while on air. The Stop button only ends the recording.",
+            searchTerms: ["stop", "cue", "hot key", "record", "recording", "on air", "off air", "broadcast", "stream", "meeting"],
+            kind: .choice(StopCueChoice.settingChoices),
+            defaultValue: .string(StopCueChoice.standard.rawValue)
         ),
 
         // MARK: - Models
@@ -840,6 +875,26 @@ public enum SettingsRegistry {
             legacyStorage: .preferencesV1("layout.overlays.info.hidden")
         ),
         SettingDescriptor(
+            key: ExpandPreviewChoice.settingKey,
+            section: .appearance,
+            order: 132,
+            title: "Expand Preview hides",
+            summary: "Chooses what Expand Preview hides to make room for the picture.",
+            searchTerms: ["expand", "preview", "hide", "inspector", "timeline", "media strip", "selector", "layout", "room"],
+            kind: .choice(ExpandPreviewChoice.settingChoices),
+            defaultValue: .string(ExpandPreviewChoice.standard.rawValue)
+        ),
+        SettingDescriptor(
+            key: MediaOpeningZoom.settingKey,
+            section: .appearance,
+            order: 134,
+            title: "Media opens at",
+            summary: "Chooses how large a photo or video first appears in the preview, and what Fit does. Exports aren’t affected.",
+            searchTerms: ["zoom", "fit", "actual size", "100%", "enlarge", "small", "preview", "viewer", "open", "pixels"],
+            kind: .choice(MediaOpeningZoom.settingChoices),
+            defaultValue: .string(MediaOpeningZoom.standard.rawValue)
+        ),
+        SettingDescriptor(
             key: "appearance.viewer.sdrViewingTransform",
             section: .appearance,
             order: 140,
@@ -952,6 +1007,9 @@ public enum SettingsRegistry {
             return "models"
         case "tools.developerMode", "tools.ffmpegPath", "tools.ffprobePath":
             return "editing"
+        // Beside the global recording cues it changes.
+        case StopCueChoice.settingKey:
+            return "shortcuts"
         default:
             break
         }

@@ -1734,14 +1734,12 @@ extension Workspace {
         let session = retouchSession
         let delta = Double(event.scrollingDeltaY)
         if event.modifierFlags.contains(.command) {
-            zoom = min(8, max(1, zoom * exp(delta / 150)))
+            magnifyViewer(by: exp(delta / 150), at: retouchPointer)
             return
         }
         if !event.modifierFlags.contains(.option), zoom > 1, event.hasPreciseScrollingDeltas {
-            pan.width += event.scrollingDeltaX
-            pan.height -= event.scrollingDeltaY
+            panViewer(by: CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY))
             session.revision &+= 1
-            requestViewerRedraw()
             return
         }
         guard event.momentumPhase.isEmpty else { return }
@@ -1764,15 +1762,20 @@ extension Workspace {
     }
 
     func retouchMagnify(_ event: NSEvent) {
-        zoom = min(8, max(1, zoom * (1 + event.magnification)))
+        magnifyViewer(by: 1 + event.magnification, at: retouchPointer)
+    }
+
+    /// The pointer over the Retouch canvas, in viewer points from the lower-left corner.
+    private var retouchPointer: CGPoint? {
+        retouchSession.hover.map {
+            CGPoint(x: $0.x, y: viewportSize.height / viewportStore.backingScale - $0.y)
+        }
     }
 
     func retouchPan(by delta: CGSize) {
         guard zoom > 1 else { return }
-        pan.width += delta.width
-        pan.height -= delta.height
+        panViewer(by: delta)
         retouchSession.revision &+= 1
-        requestViewerRedraw()
     }
 
     // MARK: Keys

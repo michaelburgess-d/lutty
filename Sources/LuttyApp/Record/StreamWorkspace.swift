@@ -80,7 +80,10 @@ final class StreamWorkspace: ObservableObject {
     @Published private(set) var availableRealDisplays: [StreamDisplayTargetInfo] = []
     @Published private(set) var virtualDisplaySupported: Bool = false
     @Published private(set) var fallbackNotice: String?
+    /// Why going on air last failed or was refused. Show `goOnAirError`, which goes once the cause is fixed.
     @Published private(set) var errorMessage: String?
+    /// The broadcast ended without the person asking, until it is closed or they are on air again.
+    @Published private(set) var offAirNotice: UnexpectedOffAir?
     @Published private(set) var onAirElapsedSeconds: Int = 0
     @Published private(set) var activeContentIndex: Int?
     @Published private(set) var isContentPlaying: Bool = false
@@ -91,6 +94,10 @@ final class StreamWorkspace: ObservableObject {
     private var syncingCompositeOutput = false
     private var startedRecordingWithStream = false
     private var streamStageVisible = false
+    /// What people could see when it was last checked on air, so only a change for the worse is announced.
+    private var announcedReadinessLevel: StreamReadiness.Level = .ready
+    /// Going on air was refused because nothing would show.
+    private var wasRefused = false
     private var tapsAttached = false
     private var appliedCueProfile: RecordGlobalCueProfile?
     private var settingsCancellables: Set<AnyCancellable> = []
@@ -224,7 +231,129 @@ final class StreamWorkspace: ObservableObject {
             let routeLabel = activeRoute?.summary ?? "\(displaySize.formatted) · \(frameRate.title)"
             return "\(routeLabel) · \(onAirElapsedText)"
         }
-        return "Ready · \(displaySize.formatted) · \(frameRate.title)"
+        let state = switch readiness.level {
+        case .ready: "Ready"
+        case .partial: "Partly ready"
+        case .blocked: "Not ready"
+        }
+        return "\(state) · \(displaySize.formatted) · \(frameRate.title)"
+    }
+
+    /// What people would see now, and what is missing. Every place that offers Go On Air uses this.
+    var readiness: StreamReadiness {
+        guard let record else {
+            return StreamReadiness.evaluate(.init(camera: .notChosen, screen: .notChosen, isOnAir: isOnAir))
+        }
+        let layout = record.activeLayout
+        let roles = Set(layout.slots.filter { !$0.isHidden }.map(\.role))
+        let hasVisiblePart = layout.customParts?.contains { !$0.isHidden } ?? false
+        return StreamReadiness.evaluate(.init(
+            camera: cameraState(record),
+            screen: screenState(record),
+            hasContent: record.content1 != nil || record.content2 != nil,
+            layoutShowsCamera: roles.contains(.camera),
+            layoutShowsScreenOrContent: roles.contains(.focus) || roles.contains(.secondary),
+            hasOwnPicture: hasVisiblePart || roles.contains(.card)
+                || (roles.contains(.background) && record.background != nil),
+            outputProblem: isOnAir ? nil : outputProblem,
+            isOnAir: isOnAir))
+    }
+
+    private func cameraState(_ record: RecordWorkspace) -> StreamReadiness.SourceState {
+        guard record.cameraID != nil else {
+            guard let missing = record.deviceSubstitutions[.camera] else { return .notChosen }
+            return .missing(name: missing.wantedName ?? "The camera you chose")
+        }
+        let name = record.selectedCamera?.name ?? "Camera"
+        switch record.permission(.camera) {
+        case .authorized: return record.cameraPreview.failure == nil ? .ready(name: name) : .missing(name: name)
+        case .notDetermined: return .notAsked(name: name)
+        case .denied, .restricted: return .notAllowed(name: name)
+        }
+    }
+
+    private func screenState(_ record: RecordWorkspace) -> StreamReadiness.SourceState {
+        let name = record.screenDisplayLabel
+        switch record.screen {
+        case .none:
+            return .notChosen
+        case .picker:
+            // The system picker gives access to what was picked, so it needs no other permission.
+            return record.pickerScreenFilter == nil ? .notChosen : .ready(name: name)
+        case .display, .window, .application:
+            guard record.permission(.screen) == .authorized else {
+                // macOS never says that screen recording was refused, so asking once is the best clue.
+                return record.screenPermissionRequested ? .notAllowed(name: name) : .notAsked(name: name)
+            }
+            if record.screenPreview.state != .running, let targets = record.screenTargets {
+                switch record.screen {
+                case .display(let id) where targets.display(withID: id) == nil:
+                    return .missing(name: "The display you chose")
+                case .window(let id) where targets.window(withID: id) == nil:
+                    return .missing(name: "The window you chose")
+                case .application(let bundle, _) where targets.application(bundleIdentifier: bundle) == nil:
+                    return .missing(name: "The app you chose")
+                default:
+                    break
+                }
+            }
+            return .ready(name: name)
+        }
+    }
+
+    private var outputProblem: String? {
+        switch outputModePreference {
+        case .realDisplay where secondaryRealDisplays.isEmpty:
+            "No second display is connected. Connect one, or choose another output."
+        case .virtualDisplay where !virtualDisplaySupported:
+            "This Mac can’t make a virtual display. Choose another output."
+        default:
+            nil
+        }
+    }
+
+    /// Does the one thing the checklist asks for. The caller brings Stream into view first when it isn't.
+    func perform(_ fix: StreamReadiness.Fix) {
+        guard let record else { return }
+        switch fix {
+        case .allowCamera: record.requestPermission(.camera)
+        case .allowScreen: record.requestPermission(.screen)
+        case .openCameraSettings: record.openPrivacySettings(.camera)
+        case .openScreenSettings: record.openPrivacySettings(.screen)
+        case .chooseCamera: record.revealSources()
+        case .chooseScreen: record.presentScreenPicker()
+        case .chooseLayout: record.revealAndHighlightSection(record.section == .stream ? "record.stream" : "record.layout")
+        case .chooseOutput:
+            if record.section == .stream {
+                record.revealAndHighlightSection("record.stream.display")
+            } else {
+                // Only Stream has the output settings. Automatic always finds an output that works.
+                outputModePreference = .automatic
+                let notice = "Output mode is now Automatic."
+                record.onStatusNotice?(notice)
+                luttyAnnounce(notice)
+            }
+        }
+    }
+
+    /// Why the person isn't on air after asking to be, until it is closed, fixed or tried again.
+    var goOnAirError: String? {
+        guard !isOnAir, let errorMessage else { return nil }
+        guard wasRefused else { return errorMessage }
+        let readiness = self.readiness
+        return readiness.canGoOnAir ? nil : readiness.message
+    }
+
+    func dismissError() {
+        errorMessage = nil
+        MenuBarCompanion.shared.refreshFromRecord()
+    }
+
+    func dismissFallbackNotice() { fallbackNotice = nil }
+
+    func dismissOffAirNotice() {
+        offAirNotice = nil
+        MenuBarCompanion.shared.refreshFromRecord()
     }
 
     // MARK: - Display Discovery & Stage Visibility
@@ -264,9 +393,24 @@ final class StreamWorkspace: ObservableObject {
         if record?.screen == RecordScreenSelection.none || record == nil {
             compositor.clearScreenFrame()
         }
+        // The take that going on air started has ended, so going off air has nothing to stop. A later take is its own.
+        if record?.phase == .idle || record?.phase == .review { startedRecordingWithStream = false }
         syncCompositorConfiguration()
         syncCompositorLifecycle()
         syncStreamHotKeys()
+        announceReadinessLoss()
+    }
+
+    /// Says when people stop seeing something they were seeing.
+    private func announceReadinessLoss() {
+        guard isOnAir else { return }
+        let now = readiness
+        let isWorse = now.level != announcedReadinessLevel
+            && (now.level == .blocked || announcedReadinessLevel == .ready)
+        announcedReadinessLevel = now.level
+        if isWorse, let message = now.message {
+            luttyAnnounce(RecordNotice.spoken(.warning, message: message), urgent: now.level == .blocked)
+        }
     }
 
     func syncInitialOutputWithComposite() {
@@ -316,13 +460,24 @@ final class StreamWorkspace: ObservableObject {
 
     func goOnAir() {
         guard !isOnAir else { return }
+        wasRefused = false
         errorMessage = nil
         fallbackNotice = nil
+        offAirNotice = nil
         pendingOnAirResize = nil
         pendingOnAirFrameRate = nil
 
+        record?.refreshPermissions()
         refreshAvailableDisplays()
         syncCompositorConfiguration()
+
+        // Nobody should find out from the meeting that they are showing a black picture.
+        let ready = self.readiness
+        guard ready.canGoOnAir else {
+            wasRefused = true
+            reportGoOnAirFailure(ready.message ?? "People would see a black picture.")
+            return
+        }
 
         do {
             let outcome = try outputRouter.startOutput(
@@ -345,33 +500,44 @@ final class StreamWorkspace: ObservableObject {
             record?.refreshMonitors()
             syncStreamHotKeys()
 
+            announcedReadinessLevel = ready.level
+            startedRecordingWithStream = false
             if recordToo, let record {
                 if record.phase == .review {
                     record.recordAnotherTake()
                 }
-                if record.canRecord {
-                    startedRecordingWithStream = true
+                // A take that is already running keeps going and stays its own.
+                if record.phase == .idle {
+                    startedRecordingWithStream = record.canRecord
+                    // When it can't record, Record says why, here and in the menu bar.
                     record.startRecordingForStream()
-                } else {
-                    startedRecordingWithStream = false
-                    let reason = record.recordUnavailableReason ?? "Recording couldn't start."
-                    let note = "Record too couldn't start: \(reason)"
-                    fallbackNotice = fallbackNotice.map { "\($0) \(note)" } ?? note
                 }
-            } else {
-                startedRecordingWithStream = false
             }
 
-            AccessibilityNotification.Announcement("Stream is On Air on \(currentShareTargetName).").post()
+            luttyAnnounce("On air on \(currentShareTargetName).")
+            MenuBarCompanion.shared.refreshFromRecord()
         } catch {
-            errorMessage = error.localizedDescription
             isOnAir = false
             activeRoute = nil
             compositor.setOutputWindowActive(false)
             pointerGuard.deactivate()
             streamHotKeys.stop()
             appliedCueProfile = nil
+            reportGoOnAirFailure(error.localizedDescription)
         }
+    }
+
+    private func reportGoOnAirFailure(_ message: String) {
+        errorMessage = message
+        luttyAnnounce(RecordNotice.spoken(.error, title: Self.notOnAirTitle, message: message), urgent: true)
+        MenuBarCompanion.shared.streamDidNotGoOnAir(message)
+    }
+
+    static let notOnAirTitle = "You are not on air"
+
+    func goOnAirAgain() {
+        offAirNotice = nil
+        goOnAir()
     }
 
     func goOffAir() {
@@ -386,7 +552,8 @@ final class StreamWorkspace: ObservableObject {
 
         record?.refreshScreenTargets()
         record?.refreshMonitors()
-        AccessibilityNotification.Announcement("Stream is Off Air.").post()
+        luttyAnnounce("Off air.")
+        MenuBarCompanion.shared.refreshFromRecord()
     }
 
     /// Synchronous idempotent teardown called on application termination (`applicationWillTerminate` / `finishForQuit`)
@@ -426,14 +593,20 @@ final class StreamWorkspace: ObservableObject {
 
     private func handleVirtualDisplayTerminatedExternally(displayID: CGDirectDisplayID) {
         guard isOnAir, activeRoute?.displayID == displayID else { return }
-        goOffAir()
-        fallbackNotice = "The virtual display was closed by macOS, so Stream went Off Air."
+        goOffAirUnexpectedly(.virtualDisplayClosed)
     }
 
     private func handleOutputWindowClosedByUser() {
         guard isOnAir, case .outputWindow = activeRoute else { return }
+        goOffAirUnexpectedly(.outputWindowClosed)
+    }
+
+    private func goOffAirUnexpectedly(_ reason: UnexpectedOffAir) {
         goOffAir()
-        fallbackNotice = "The Lutty Output window was closed, so Stream went Off Air."
+        fallbackNotice = nil
+        offAirNotice = reason
+        luttyAnnounce(RecordNotice.spoken(.error, title: UnexpectedOffAir.title, message: reason.message), urgent: true)
+        MenuBarCompanion.shared.streamWentOffAirUnexpectedly(reason)
     }
 
     // MARK: - Size & Frame Rate Controls
@@ -548,8 +721,7 @@ final class StreamWorkspace: ObservableObject {
             record?.refreshScreenTargets()
             record?.refreshMonitors()
         } catch {
-            errorMessage = error.localizedDescription
-            goOffAir()
+            goOffAirUnexpectedly(.outputFailed(error.localizedDescription))
         }
     }
 
@@ -664,12 +836,23 @@ final class StreamWorkspace: ObservableObject {
                 record?.recordCueFromStream(.redoFromHere, label: "Redo")
             }
         case .stop:
-            if isOnAir {
-                goOffAir()
-            } else if record?.phase == .recording {
+            switch StopCueOutcome.resolve(
+                recording: record?.liveState.recording ?? .idle, isOnAir: isOnAir,
+                whileOnAir: LuttySettings.shared.choice(StopCueChoice.self)
+            ) {
+            case .stopRecording:
                 Task { @MainActor [weak record] in
-                    await record?.stopRecording()
+                    await record?.stopOrCancelRecordingForStream()
                 }
+            case .stopRecordingAndGoOffAir:
+                Task { @MainActor [weak record] in
+                    await record?.stopOrCancelRecordingForStream()
+                }
+                goOffAir()
+            case .goOffAir:
+                goOffAir()
+            case .nothing:
+                break
             }
         }
     }
@@ -704,9 +887,8 @@ final class StreamWorkspace: ObservableObject {
         case .redoFromHere:
             lastCueFeedback = "Redo"
         case .stop:
-            if isOnAir {
-                goOffAir()
-            }
+            // `applyCue` decides what Stop ends.
+            break
         }
     }
 
@@ -767,7 +949,7 @@ final class StreamWorkspace: ObservableObject {
     }
 
     /// Synchronous capture-thread entry point forwarding live recorded frames into `LiveCompositor`
-    /// while simultaneous `"Record too"` owns camera/screen capture hardware.
+    /// while "Record while on air" owns camera/screen capture hardware.
     nonisolated func ingestRecordedVideoFrame(kind: RecordStreamKind, box: RecordVideoFrameTapBox) {
         switch kind {
         case .camera:

@@ -43,3 +43,11 @@ The owner requested implementation of Find Frames across Lutty and `lutty-cli`, 
 Support a single still, a sequence of actual video frames and samples across an interval. The owner requested a compact translucent label in the top right, sized to its film title and whole-second clock. Place larger italic grey subtitles at the bottom centre with a black outline and no background bar. Both fonts are independently selectable. Retain exact presentation timestamps for replay.
 
 The owner requested independent per-film photographic treatment and an optional second look across a book, with reversible overrides. Match SDR source brightness for new Find Frames extractions, retain managed sRGB replay for old plans, and apply credits after both looks. Keep clean masters available for grading proofs.
+
+## 5. UX overhaul (2026-12-22)
+
+The owner approved the behaviour changes listed in [Plans/ux-overhaul/PLAN.md](Plans/ux-overhaul/PLAN.md) ("Choices that change behaviour") and the guide amendments in [Docs/UX-CRITERIA.md](Docs/UX-CRITERIA.md): "yes to all -- but make relaunch behaviour, save-at-quit, etc. as configuration variables in the settings menu". The coordinator relayed the decision.
+
+- **Workflow preferences are settings.** Relaunch behaviour and Don't Save at quit are user settings, with the approved behaviour as the default. Other choices that are preferences rather than fixes follow the same rule. All go through `SettingsRegistry`, so `lutty-cli settings` can read and set them.
+- **This reverses the Plan 131 zoom default.** Media opens fitted to the viewer.
+- **Not decided:** how long tooltips stay (F20), and always-saved projects (A-structure S3). Leave both as they are.

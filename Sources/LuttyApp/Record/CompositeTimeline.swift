@@ -132,7 +132,7 @@ struct CompositeTransportBar: View {
             }
             .buttonStyle(LuttyButtonStyle(compact: true))
             .disabled(composite.project.sources.isEmpty)
-            .help("Cycle focus source (N, or Tab while playing).")
+            .help("Cycle focus source (N).")
 
             Button {
                 composite.cutSceneAtPlayhead()
@@ -472,6 +472,11 @@ struct CompositeTimeline: View {
                 }
                 .offset(x: x + 1)
                 .help("Suggested scene: \(suggested.layoutName) (\(suggested.reason)). Right-click to Accept or Remove.")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Suggested scene, \(suggested.layoutName)")
+                .accessibilityValue(suggested.reason)
+                .accessibilityAction(named: Text("Accept")) { composite.acceptSuggestedScene(id: suggested.id) }
+                .accessibilityAction(named: Text("Remove")) { composite.removeSuggestedScene(id: suggested.id) }
                 .luttyContextMenu(isEnabled: true) {
                     let menu = LuttyNativeMenu.menu(title: suggested.layoutName)
                     LuttyNativeMenu.addItem(to: menu, title: "Accept") {

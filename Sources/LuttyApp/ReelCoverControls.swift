@@ -114,7 +114,7 @@ struct ReelCoverControls: View {
                     ) {
                         workspace.jumpToReelCover()
                     }
-                    .disabled(cover == nil)
+                    .luttyDisabled(reason: cover == nil ? "This clip has no Reel Cover yet." : nil)
                     LuttyIconButton(
                         title: "Clear",
                         systemImage: "xmark",
@@ -122,22 +122,20 @@ struct ReelCoverControls: View {
                     ) {
                         workspace.clearReelCover()
                     }
-                    .disabled(cover == nil)
+                    .luttyDisabled(reason: cover == nil ? "This clip has no Reel Cover yet." : nil)
                 }
 
                 if cover != nil {
-                    VStack(alignment: .leading, spacing: 2) {
-                        LuttySliderHeader(
-                            title: "Cover grid offset",
-                            value: gridOffset.formatted(.percent.precision(.fractionLength(0)))
-                        )
-                        Slider(value: offsetBinding, in: -1...1, onEditingChanged: workspace.sliderEditing) {
-                            Text("Cover grid offset")
-                        }
-                        .labelsHidden()
-                        .accessibilityValue(gridOffset.formatted(.percent.precision(.fractionLength(0))))
-                        .sliderReset("Cover grid offset", value: offsetBinding, to: 0.0)
-                    }
+                    LuttySlider(
+                        title: "Cover grid offset",
+                        value: offsetBinding,
+                        range: -1...1,
+                        step: 0.01,
+                        readout: gridOffset.formatted(.percent.precision(.fractionLength(0))),
+                        resetTo: 0,
+                        defaultLabel: "centred",
+                        onEditingChanged: workspace.sliderEditing
+                    )
                 }
 
                 Button("Preview in Profile Grid →") {

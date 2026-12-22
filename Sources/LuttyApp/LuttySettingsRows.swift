@@ -88,7 +88,7 @@ struct LuttySettingOverriddenDot: View {
 }
 
 /// Inline per-row `↺` reset button for Settings rows (`UXP-7`, `UX-122`, Plan 100).
-/// Renders `LuttyResetButton` only when overridden; reserves a quiet `17 × 19` clear spacer at default so
+/// Renders `LuttyResetButton` only when overridden; reserves a quiet `24 × 24` clear spacer at default so
 /// controls stay horizontally aligned with zero dimmed ghost glyphs.
 struct LuttySettingRowResetButton: View {
     let title: String
@@ -102,13 +102,13 @@ struct LuttySettingRowResetButton: View {
                 title: title,
                 target: defaultLabel,
                 undoable: false,
-                width: 17,
-                height: 19,
+                width: 24,
+                height: 24,
                 action: action
             )
         } else {
             Color.clear
-                .frame(width: 17, height: 19)
+                .frame(width: 24, height: 24)
                 .accessibilityHidden(true)
         }
     }
@@ -555,6 +555,31 @@ struct LuttySettingLinkRow: View {
     }
 }
 
+/// A setting that chooses between a few ways to behave, with what the current choice does written below it.
+struct LuttyChoiceSettingRow: View {
+    let key: String
+
+    @ObservedObject private var settings = LuttySettings.shared
+
+    var body: some View {
+        if let descriptor = SettingsRegistry.descriptor(for: key) {
+            VStack(alignment: .leading, spacing: 4) {
+                LuttyRegistrySettingRow(descriptor: descriptor)
+                if let summary = chosenSummary(descriptor) {
+                    LuttyRowNote(summary)
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("lutty.settings.\(key)")
+        }
+    }
+
+    private func chosenSummary(_ descriptor: SettingDescriptor) -> String? {
+        let chosen = settings.value(forKey: key)?.stringValue
+        return descriptor.choices?.first { $0.value == chosen }?.summary
+    }
+}
+
 /// Generic registry-driven row for any `SettingDescriptor` in `SettingsRegistry.all` (`UX-119`, `UX-122`).
 /// Used both in cross-section Search / `"Changed only"` results and for dynamically surfaced Advanced descriptors.
 struct LuttyRegistrySettingRow: View {
@@ -666,8 +691,21 @@ struct LuttyRegistrySettingRow: View {
                 key: key,
                 selection: binding,
                 choices: choices.map { LuttyChoice($0.value, $0.title) }
+                    + savedPresetChoices(key: key, current: binding.wrappedValue)
             )
         }
+    }
+
+    /// The export presets the person saved, for the settings that also take one of those.
+    private func savedPresetChoices(key: String, current: String) -> [LuttyChoice<String>] {
+        guard let prefix = descriptor.openChoicePrefix else { return [] }
+        let kind: ExportMediaKind = key == FirstExportPreset.videoSettingKey ? .video : .photo
+        let saved = workspace.userExportPresets.filter { $0.mediaKind == kind }
+        var choices = saved.map { LuttyChoice($0.id, $0.name) }
+        if current.hasPrefix(prefix), !saved.contains(where: { $0.id == current }) {
+            choices.append(LuttyChoice(current, "Deleted preset (uses Original)"))
+        }
+        return choices
     }
 
     private func intControl(key: String, minVal: Int, maxVal: Int, allowed: [Int]?, unit: String?) -> some View {

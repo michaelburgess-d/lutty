@@ -92,6 +92,8 @@ final class CanvasView: MTKView {
     fileprivate var hoverTextTargets: [TextOverlayHitTarget] = []
     private var hoverTrackingArea: NSTrackingArea?
     private var previewPress: (location: CGPoint, source: URL)?
+    /// What the last click did to playback, so a double-click can put it back.
+    private var clickPlayback: (source: URL, wasPlaying: Bool, playhead: Double)?
 
     override var acceptsFirstResponder: Bool { !cleanExternalOutput }
 
@@ -194,6 +196,9 @@ final class CanvasView: MTKView {
             super.mouseDown(with: event)
             return
         }
+        // The first click of a double-click already played or paused. Put that back before doing anything else.
+        if event.clickCount == 2 { undoClickPlayback(in: workspace) }
+        clickPlayback = nil
         let allowsDirectTextEdit = workspace.page == .text || workspace.isEditingTextOnCanvas
         if (allowsDirectTextEdit || event.clickCount == 2),
            textInteraction.begin(at: textPoint(for: event), clickCount: event.clickCount, workspace: workspace) {
@@ -215,14 +220,9 @@ final class CanvasView: MTKView {
                 workspace.openInspectorSection("export.settings")
                 return
             }
-            if workspace.viewportStore.zoomMode != .fitToActual {
-                workspace.fit()
+            if workspace.selection != nil {
+                workspace.toggleViewerZoom(at: textPoint(for: event))
                 needsDisplay = true
-                return
-            }
-            if !workspace.isVideo, workspace.selection != nil,
-               let actual = workspace.actualPixelsZoomFactor, actual > 1.05 {
-                workspace.zoomViewerToActualPixels()
                 return
             }
         }
@@ -231,6 +231,14 @@ final class CanvasView: MTKView {
             return
         }
         super.mouseDown(with: event)
+    }
+
+    /// Returns playback to how it was before the first click of a double-click.
+    private func undoClickPlayback(in workspace: Workspace) {
+        guard let click = clickPlayback, workspace.selection == click.source,
+              workspace.playing != click.wasPlaying else { return }
+        workspace.togglePlayback()
+        if !click.wasPlaying { workspace.scrub(to: click.playhead, precise: true) }
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -245,6 +253,7 @@ final class CanvasView: MTKView {
                   workspace.isVideo,
                   bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
             // Immediate click-to-play across all non-modal tabs with zero doubleClickInterval delay (`UX-030`).
+            clickPlayback = (press.source, workspace.playing, workspace.playhead)
             workspace.togglePlayback()
             CanvasPlaybackGlyphNotifier.shared.flash(playing: workspace.playing)
             return
@@ -369,20 +378,28 @@ final class CanvasView: MTKView {
     /// Trackpad pinch zooms the viewer even while crop editing (`UX-030`).
     override func magnify(with event: NSEvent) {
         guard !cleanExternalOutput, let workspace = renderer?.workspace else { return }
-        workspace.viewportStore.zoomMode = .custom
-        workspace.zoom = min(8, max(workspace.minimumInteractiveZoom, workspace.zoom * (1 + event.magnification)))
+        workspace.magnifyViewer(by: 1 + event.magnification, at: textPoint(for: event))
     }
 
     /// `⌘`-scroll zooms the viewer (including while crop editing, `UX-030`); plain vertical scroll
-    /// never alters Preview Speed (`UX-030`). Two-finger scroll pans when zoomed.
+    /// never alters Preview Speed (`UX-030`). Two fingers or a mouse wheel pan a zoomed picture; ⇧ turns a wheel sideways.
     override func scrollWheel(with event: NSEvent) {
         guard !cleanExternalOutput, let workspace = renderer?.workspace else { return }
         if event.modifierFlags.contains(.command) {
-            workspace.viewportStore.zoomMode = .custom
-            workspace.zoom = min(8, max(workspace.minimumInteractiveZoom, workspace.zoom * exp(event.scrollingDeltaY / 150)))
-        } else if workspace.zoom > 1, event.hasPreciseScrollingDeltas {
-            workspace.pan.width += event.scrollingDeltaX
-            workspace.pan.height -= event.scrollingDeltaY
+            // A mouse wheel reports lines, not points, so one notch is about 10% and a trackpad stays smooth.
+            let points = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 14
+            let clamped = Double(min(60, max(-60, points)))
+            workspace.magnifyViewer(by: exp(clamped / 150), at: textPoint(for: event))
+        } else if workspace.zoom > 1 {
+            var delta = CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY)
+            if !event.hasPreciseScrollingDeltas {
+                delta = CGSize(width: delta.width * 14, height: delta.height * 14)
+                // AppKit already turns a ⇧-scroll sideways for most mice; do it here for the rest.
+                if event.modifierFlags.contains(.shift), delta.width == 0 {
+                    delta = CGSize(width: delta.height, height: 0)
+                }
+            }
+            workspace.panViewer(by: delta)
             needsDisplay = true
         }
     }
@@ -398,8 +415,7 @@ final class CanvasView: MTKView {
             return
         }
         guard let workspace = renderer?.workspace, workspace.zoom > 1 else { return }
-        workspace.pan.width += event.deltaX
-        workspace.pan.height -= event.deltaY
+        workspace.panViewer(by: CGSize(width: event.deltaX, height: event.deltaY))
         needsDisplay = true
     }
 }
@@ -782,7 +798,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         if !cleanExternalOutput {
             workspace.viewportSize = size
-            workspace.syncDefaultZoomIfNeeded()
+            let scale = Double(view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
+            if workspace.viewportStore.backingScale != scale { workspace.viewportStore.backingScale = scale }
+            workspace.syncViewerZoomIfNeeded()
             scheduleMetricsUpdate(for: view)
         }
         view.needsDisplay = true

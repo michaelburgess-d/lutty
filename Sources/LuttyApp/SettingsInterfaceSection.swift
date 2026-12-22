@@ -15,10 +15,10 @@ struct SettingsInterfaceSection: View {
 
     private static let appearanceKeys = ["appearance.theme", "appearance.showArt", "appearance.notifications.longJobs"]
     private static let generalKeys = [
-        "general.startPage",
         "interface.reopenLastProject",
-        "general.reopenLastFolder",
+        DontSaveChoice.settingKey,
         "general.recentFolders.limit",
+        ValueScrollChoice.settingKey,
         "appearance.tips.enabled",
     ]
     private static let menuBarKeys = [
@@ -34,6 +34,7 @@ struct SettingsInterfaceSection: View {
         "appearance.layout.side", "appearance.layout.previewArrangement", "appearance.layout.multiPerPage",
         "appearance.layout.multiStyle", "appearance.layout.profileGridAspect",
         "appearance.layout.infoOverlayAnchor", "appearance.layout.infoOverlayHidden",
+        ExpandPreviewChoice.settingKey, MediaOpeningZoom.settingKey,
     ]
     private static let interfaceAdvancedKeys = [
         "appearance.viewer.sdrViewingTransform", "appearance.viewer.surface", "cache.preview.maxMB", "cache.mkv.maxMB",
@@ -59,7 +60,6 @@ struct SettingsInterfaceSection: View {
         let allInterfaceAdvancedKeys = Self.interfaceAdvancedKeys + extraAdvanced.map(\.key)
         let interfaceAdvancedOverrides = settings.overriddenCount(forKeys: allInterfaceAdvancedKeys)
         let layoutSummary = "\(MediaSelector.title(layout.current.selector.resolvedAppSize)) · \(layout.current.side == .left ? "Left" : "Right")"
-        let startPageTitle = startPageChoices.first { $0.id == settings.startPage }?.title ?? "Media"
 
         VStack(alignment: .leading, spacing: LuttyTheme.sectionSpacing) {
             LuttyDisclosure("Appearance", id: "settings.ui.appearance", systemImage: "circle.lefthalf.filled",
@@ -75,11 +75,13 @@ struct SettingsInterfaceSection: View {
             }
 
             LuttyDisclosure("General", id: "settings.interface.general", systemImage: "gearshape",
-                            detail: LuttySettingsPanel.disclosureDetail(startPageTitle, overrides: generalOverrides)) {
+                            detail: LuttySettingsPanel.disclosureDetail(
+                                settings.reopenLastProject ? "Opens last project" : "Opens Project Hub",
+                                overrides: generalOverrides)) {
                 generalControls
             }
             .resetAction(title: "Reset General",
-                         detail: "Restore Media start page, Reopen Last Project, Reopen Last Folder, Recent Folders limit, and Timely Tips.",
+                         detail: "Restore the defaults for reopening your last project, Don’t Save, recent folders, scrolling and tips.",
                          disabled: generalOverrides == 0) {
                 onRequestSectionReset("General", generalOverrides) {
                     settings.resetGeneral()
@@ -115,10 +117,11 @@ struct SettingsInterfaceSection: View {
                 layoutControls
             }
             .resetAction(title: "Reset Workspace Layout",
-                         detail: "Restore the default selector, lanes, inspector, preview and overlays.",
+                         detail: "Restore the default selector, lanes, inspector, preview, overlays, opening zoom and Expand Preview.",
                          disabled: layout.current == LayoutPreferences.defaults && layoutOverrides == 0) {
                 onRequestSectionReset("Workspace Layout", layoutOverrides) {
                     layout.change { $0.reset() }
+                    _ = try? settings.reset(keys: [ExpandPreviewChoice.settingKey, MediaOpeningZoom.settingKey])
                 }
             }
 
@@ -136,45 +139,15 @@ struct SettingsInterfaceSection: View {
         }
     }
 
-    private var startPageChoices: [LuttyChoice<String>] {
-        if let choices = SettingsRegistry.descriptor(for: "general.startPage")?.choices, !choices.isEmpty {
-            return choices.map { LuttyChoice($0.value, $0.title) }
-        }
-        return [
-            LuttyChoice("media", "Media"),
-            LuttyChoice("lastUsed", "Last Used Tab"),
-            LuttyChoice("looks", "Styles"),
-            LuttyChoice("picture", "Picture"),
-            LuttyChoice("audio", "Audio"),
-            LuttyChoice("text", "Text"),
-            LuttyChoice("unify", "Unify"),
-            LuttyChoice("batch", "Batch"),
-            LuttyChoice("export", "Export"),
-        ]
-    }
-
     private var generalControls: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
-            LuttySettingPickerRow(
-                key: "general.startPage",
-                selection: $settings.startPage,
-                choices: startPageChoices,
-                title: "Start Page"
-            )
-            .accessibilityIdentifier("lutty.settings.general.startPage")
-            LuttyRowNote("Record and Settings are never restored automatically on launch.")
             LuttySettingToggleRow(
                 key: "interface.reopenLastProject",
-                isOn: $settings.reopenLastProject,
-                title: "Reopen last project on launch"
+                isOn: $settings.reopenLastProject
             )
             .accessibilityIdentifier("lutty.settings.interface.reopenLastProject")
-            LuttySettingToggleRow(
-                key: "general.reopenLastFolder",
-                isOn: $settings.reopenLastFolder,
-                title: "Reopen Last Folder"
-            )
-            .accessibilityIdentifier("lutty.settings.general.reopenLastFolder")
+            LuttyChoiceSettingRow(key: DontSaveChoice.settingKey)
+            LuttyChoiceSettingRow(key: ValueScrollChoice.settingKey)
             LuttySettingIntRow(
                 key: "general.recentFolders.limit",
                 value: Binding(
@@ -326,8 +299,8 @@ struct SettingsInterfaceSection: View {
                                   isOverriddenOverride: abs(preferences.gridFraction - LayoutPreferences.defaultGridFraction) > 0.001) {
                 $0.formatted(.percent.precision(.fractionLength(0)))
             }
-            .disabled(preferences.selector != .grid)
-            .opacity(preferences.selector == .grid ? 1.0 : 0.5)
+            .luttyDisabled(reason: preferences.selector == .grid
+                ? nil : "Choose the Grid media selector to set its share.")
             if preferences.selector == .grid {
                 LuttyRowNote("The grid takes " + preferences.gridFraction.formatted(.percent.precision(.fractionLength(0)))
                              + " of the column. The preview keeps at least 120 points.")
@@ -365,6 +338,8 @@ struct SettingsInterfaceSection: View {
                                   title: "Profile Grid aspect",
                                   isOverriddenOverride: preferences.profileGridAspect != LayoutPreferences.defaults.profileGridAspect,
                                   onReset: { layout.change { $0.setProfileGridAspect(LayoutPreferences.defaults.profileGridAspect) } })
+            LuttyChoiceSettingRow(key: MediaOpeningZoom.settingKey)
+            LuttyChoiceSettingRow(key: ExpandPreviewChoice.settingKey)
             ForEach(PreviewOverlay.allCases, id: \.self) { overlay in
                 overlayRow(overlay)
             }

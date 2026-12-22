@@ -282,7 +282,7 @@ struct TutorialPanel: View {
     @ViewBuilder
     private var firstRunChecklist: some View {
         let steps: [(id: String, title: String, detail: String, action: () -> Void)] = [
-            ("openFolder", "Open a Folder", "Choose a folder of photos and videos to browse.", { workspace.openFolder() }),
+            ("openFolder", "Add photos or videos", "Choose files, or drop files or a folder on the window. Examples count too.", { workspace.importMedia() }),
             ("enhance", "Try Enhance (E)", "Run automatic colour and tone enhancement on the current file.", {
                 if workspace.selection != nil {
                     workspace.triggerEnhanceShortcut()
@@ -302,7 +302,7 @@ struct TutorialPanel: View {
                 : "Quick Start · \(doneCount)/\(steps.count)"
             VStack(alignment: .leading, spacing: 6) {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
+                    luttyWithAnimation(.easeInOut(duration: 0.16)) {
                         panelState.quickStartExpanded.toggle()
                     }
                 } label: {

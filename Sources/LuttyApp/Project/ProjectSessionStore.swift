@@ -54,6 +54,8 @@ final class ProjectSessionStore {
     var lockHandle: ProjectPackageLockHandle? = nil
     var recentProjects: [ResolvedRecentProject] = []
     var recoverableScratchProjects: [ScratchProjectSummary] = []
+    /// Hides the Hub's unsaved-projects banner until the next launch.
+    var recoveryBannerDismissed = false
     var legacyCompositeProjects: [CompositeProject] = []
     var selectedHubKind: ProjectKind = .mediaEdit
     var showingProjectSettings: Bool = false
@@ -82,19 +84,13 @@ final class ProjectSessionStore {
         activeProject?.displayName ?? "Lutty"
     }
 
-    /// Native window subtitle: empty on the Project Hub; omits repeating the project kind when the
-    /// project still carries its default untitled name (`"Unsaved"` for scratch, `""` for saved);
-    /// otherwise shows the kind name, appending `" · Unsaved"` for a changed scratch project.
+    /// Native window subtitle: empty on the Project Hub, otherwise `ProjectKind.windowSubtitle`.
     var windowSubtitle: String {
         guard let project = activeProject else { return "" }
-        if project.displayName == project.kind.untitledName {
-            return project.isScratch ? "Unsaved" : ""
-        }
-        let kindName = project.kind.displayName
-        if project.isScratch && project.hasUserMutations {
-            return "\(kindName) · Unsaved"
-        }
-        return kindName
+        return project.kind.windowSubtitle(
+            projectName: project.displayName,
+            neverSaved: project.isScratch,
+            hasUserChanges: project.hasUserMutations)
     }
 
     var representedURL: URL? {
@@ -131,4 +127,40 @@ final class ProjectSessionStore {
         activeLibraryStore = nil
         activeProject = nil
     }
+}
+
+/// Unsaved projects the person answered Don’t Save for while Lutty keeps a copy. They wait in the Project Hub, and
+/// opening Lutty doesn't bring them back by itself. Restoring one takes it off the list.
+@MainActor
+enum DeclinedProjects {
+    private static let key = "project.keptAfterDontSave"
+
+    static var ids: Set<UUID> {
+        Set((UserDefaults.standard.stringArray(forKey: key) ?? []).compactMap(UUID.init(uuidString:)))
+    }
+
+    static func insert(_ id: UUID) { write(ids.union([id])) }
+
+    static func remove(_ id: UUID) { write(ids.subtracting([id])) }
+
+    static func keep(only present: [UUID]) { write(ids.intersection(present)) }
+
+    private static func write(_ next: Set<UUID>) {
+        guard next != ids else { return }
+        if next.isEmpty {
+            UserDefaults.standard.removeObject(forKey: key)
+        } else {
+            UserDefaults.standard.set(next.map(\.uuidString).sorted(), forKey: key)
+        }
+    }
+}
+
+/// Undo for projects moved to the Trash, shown on the Project Hub.
+@MainActor
+enum ProjectUndoNotices {
+    static let shared: UndoNoticeCenter = {
+        let center = UndoNoticeCenter()
+        center.lifetime = .seconds(12)
+        return center
+    }()
 }

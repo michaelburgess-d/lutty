@@ -465,7 +465,7 @@ private struct FrameFinderCandidateTile: View {
                         Text(item.pinned ? "Pinned" : "Pin")
                             .font(LuttyTheme.microFont)
                     }
-                    .foregroundStyle(item.pinned ? LuttyTheme.accent : LuttyTheme.muted)
+                    .foregroundStyle(item.pinned ? LuttyTheme.accent : LuttyTheme.secondary)
                     .padding(.horizontal, 4)
                     .padding(.vertical, 1.5)
                     .background {

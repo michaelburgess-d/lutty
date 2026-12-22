@@ -172,7 +172,18 @@ struct PrivacySettingsView: View {
     }
 
     private var privacyHeaderBanner: some View {
-        LuttyRowNote("Everything that can use the network or a macOS permission is listed here. Network features default to off, and viewing this page never asks for permission.")
+        VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+            LuttyRowNote("Everything that can use the network or a macOS permission is listed here. Network features default to off, and viewing this page never asks for permission.")
+            // Not a network feature or a permission, but a person checking what they share looks here.
+            LuttySettingLinkRow(
+                key: ExportLocationChoice.settingKey,
+                title: "Location in exports",
+                valueText: settings.choice(ExportLocationChoice.self).title,
+                caption: settings.choice(ExportLocationChoice.self).summary,
+                showControlTitle: "Open Section",
+                onShowControl: { onOpenSection(.editing, "settings.editing.export") }
+            )
+        }
     }
 
     private var networkSummaryDetail: String {

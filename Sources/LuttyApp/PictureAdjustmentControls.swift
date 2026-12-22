@@ -14,7 +14,7 @@ struct PictureAdjustmentControls: View {
 
     @Binding var adjustments: PictureAdjustments
     var onEditingChanged: (Bool) -> Void = { _ in }
-    /// Runs Auto for one control from its context menu. Nil hides the per-control Auto actions.
+    /// Runs Auto for one control, from its pill or context menu. Nil hides the per-control Auto actions.
     var onAuto: ((StyleAutoControl) -> Void)?
     /// Why Auto chose each value, appended to the control's tooltip.
     var autoNotes: [StyleAutoControl: String] = [:]
@@ -40,9 +40,6 @@ struct PictureAdjustmentControls: View {
     /// PICTURE tutorials (round 2): marks the Light and Colour groups for the `adjust-light` and `adjust-colour`
     /// tutorial steps. Only Styles › Look's Whole Picture Adjustments sets it; the marker never changes per instance.
     var marksTutorialGroups = false
-    /// The control that takes the arrow keys. An AppKit slider only takes keyboard focus when Full Keyboard Access
-    /// is on, so a click on a slider or its title focuses the control's row here instead.
-    @FocusState private var focusedControl: PaletteDestination?
     /// Latches widened slider scales for the duration of a drag gesture so crossing ±1 or ±4 EV never jumps the knob.
     /// Uses `@StateObject` rather than `@State`, since Command Line Tools builds omit Xcode's `SwiftUIMacros` plugin.
     @StateObject private var draggedScales = DraggedScaleState()
@@ -96,7 +93,7 @@ struct PictureAdjustmentControls: View {
                                ? "Shot offset in stops (0 keeps the clip value). Adjusts exposure on top of the clip."
                                : (isVideo || mode == .adjustmentLayer)
                                    ? "Adjusts digital exposure in stops."
-                                   : "Adjusts digital exposure in stops. ISO \(adjustments.isoEquivalent) equivalent relative to ISO 100.")
+                                   : "Adjusts digital exposure in stops, equal to ISO \(adjustments.isoEquivalent) relative to ISO 100.")
                     slider("Brilliance", value: $adjustments.brilliance, control: .brilliance, auto: .brilliance,
                            palette: .brilliance,
                            detail: "Lifts midtones and softens bright areas.")
@@ -111,7 +108,7 @@ struct PictureAdjustmentControls: View {
                            detail: "Adjusts the darkest tones.")
                     slider("Black Point", value: $adjustments.blackPoint, control: .blackPoint, auto: .blackPoint,
                            palette: .blackPoint,
-                           detail: "Deepens the darkest tones toward black, or lifts them for a faded look. Midtones and highlights stay put.")
+                           detail: "Deepens the darkest tones toward black, or lifts them for a faded look, leaving midtones and highlights alone.")
                 }
             }
             .resetAction(title: "Reset Light",
@@ -154,11 +151,12 @@ struct PictureAdjustmentControls: View {
                 .resetAction(title: "Reset All Ranges",
                              detail: "Resets All, Shadows, Midtones and Highlights RGB to neutral. ⌘Z restores it.",
                              disabled: adjustments.rgb.isIdentity) {
-                    onEditingChanged(false)
                     if let onResetRGB {
                         onResetRGB(nil, nil)
                     } else {
+                        onEditingChanged(true)
                         adjustments.rgb.resetAll()
+                        onEditingChanged(false)
                     }
                 }
             }
@@ -209,7 +207,6 @@ struct PictureAdjustmentControls: View {
     }
 
     private func resetGroup(_ group: PictureAdjustmentGroup) {
-        onEditingChanged(false)
         draggedScales.scales.removeAll()
         if let onResetGroup {
             onResetGroup(group)
@@ -220,6 +217,7 @@ struct PictureAdjustmentControls: View {
             case .color: next.resetColor()
             case .detail: next.resetDetail(includeVignette: mode != .adjustmentLayer)
             }
+            onEditingChanged(true)
             adjustments = next
             onEditingChanged(false)
         }
@@ -290,8 +288,8 @@ struct PictureAdjustmentControls: View {
 
     private func twoColumnGrid<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         let columns = [
-            GridItem(.flexible(minimum: 120), spacing: 7),
-            GridItem(.flexible(minimum: 120), spacing: 7),
+            GridItem(.flexible(minimum: 120), spacing: 7, alignment: .top),
+            GridItem(.flexible(minimum: 120), spacing: 7, alignment: .top),
         ]
         return LazyVGrid(columns: columns, spacing: 7, content: content)
     }
@@ -310,45 +308,33 @@ struct PictureAdjustmentControls: View {
             detail = baseDetail
         }
         let displayValue = readout ?? percentReadout(value.wrappedValue)
-        let nudge = keyStep ?? step
-        let move: (Int) -> Void = { steps in
-            let next = scale.nudged(value.wrappedValue, by: steps, step: nudge)
-            if next != value.wrappedValue { value.wrappedValue = next }
-        }
         let note = auto.flatMap { autoNotes[$0] }
         let runAuto: (() -> Void)? = {
             guard let auto, let onAuto else { return nil }
             return { onAuto(auto) }
         }()
+        // The control reports one began and one ended around this, so the reset is one undo step.
         let reset = {
-            onEditingChanged(false)
             draggedScales.scales.removeValue(forKey: palette)
             if let onResetControl {
                 onResetControl(control, title)
             } else {
                 value.wrappedValue = scale.neutral
-                onEditingChanged(false)
             }
         }
-        let focused = focusedControl == palette
-        let fullKeyboardAccess = NSApp.isFullKeyboardAccessEnabled
-        let resolvedAccent = accent ?? LuttyTheme.railAccent(for: .looks)
-        let isBipolar = baseScale != .amount || isShotDelta
 
         return LuttyScrubberPill(
             title: title,
             value: value,
             scale: scale,
             step: step,
-            keyStep: nudge,
+            keyStep: keyStep ?? step,
             displayValue: displayValue,
-            accent: resolvedAccent,
-            isBipolar: isBipolar,
-            isFocused: focused,
-            onFocus: { focusedControl = palette },
+            accent: accent ?? LuttyTheme.railAccent(for: .looks),
+            isBipolar: baseScale != .amount || isShotDelta,
+            onAuto: runAuto,
             onEditingChanged: { editing in
                 if editing {
-                    focusedControl = palette
                     draggedScales.scales[palette] = scale
                 } else {
                     draggedScales.scales.removeValue(forKey: palette)
@@ -357,58 +343,23 @@ struct PictureAdjustmentControls: View {
             },
             onReset: reset
         )
-        .modifier(OptionalAccessibilityAction(name: runAuto == nil ? nil : "Auto \(title)", action: runAuto))
-        .focusable(interactions: .edit)
-        .focused($focusedControl, equals: palette)
-        .focusEffectDisabled(!fullKeyboardAccess)
-        .onKeyPress(phases: [.down, .repeat]) { press in
-            let steps = press.modifiers.contains(.shift) ? 10 : 1
-            switch press.key {
-            case .rightArrow, .upArrow: move(steps)
-            case .leftArrow, .downArrow: move(-steps)
-            case .home: value.wrappedValue = scale.range.lowerBound
-            case .end: value.wrappedValue = scale.range.upperBound
-            default: return .ignored
-            }
-            return .handled
-        }
         .contextMenu {
             if let auto, let runAuto {
                 Button("Auto \(auto.title)", action: runAuto)
             }
-            Button("Reset \(title)", action: reset)
-                .disabled(value.wrappedValue == scale.neutral)
+            Button("Reset \(title)") {
+                onEditingChanged(true)
+                reset()
+                onEditingChanged(false)
+            }
+            .disabled(value.wrappedValue == scale.neutral)
         }
-        .optionTooltip(title, detail: sliderTooltip(base: detail, control: control, auto: auto, hasAuto: runAuto != nil, note: note))
+        .optionTooltip(title, detail: sliderTooltip(base: detail, note: note))
         .paletteTarget(paletteAnchors ? palette : nil)
     }
 
-    private func sliderTooltip(
-        base: String,
-        control: ShotPictureDelta.Control,
-        auto: StyleAutoControl?,
-        hasAuto: Bool,
-        note: String?
-    ) -> String {
-        let keyHint = control == .exposure
-            ? "Drag or scroll pill (⌥ fine) · Arrow keys: 0.1 EV · Double-click resets."
-            : "Drag or scroll pill (⌥ fine) · Arrow keys: 1% · Double-click resets."
-        let autoHint = (hasAuto && auto != nil) ? " Right-click for Auto \(auto!.title)." : ""
-        let combined = "\(base)\n\(keyHint)\(autoHint)"
-        return note.map { combined + "\n\nAuto Adjust: " + $0 } ?? combined
-    }
-}
-
-/// Adds a named VoiceOver action only when there is one to run.
-private struct OptionalAccessibilityAction: ViewModifier {
-    let name: String?
-    let action: (() -> Void)?
-
-    func body(content: Content) -> some View {
-        if let name, let action {
-            content.accessibilityAction(named: name, action)
-        } else {
-            content
-        }
+    private func sliderTooltip(base: String, note: String?) -> String {
+        let help = isShotDelta ? base : base + "\nDrag with ⌥ or ⇧ for fine movement, or double-click to reset."
+        return note.map { help + "\n\nAuto Adjust: " + $0 } ?? help
     }
 }

@@ -99,10 +99,7 @@ struct WorkspaceStage: View {
                                      pendingStickyStrokes: { workspace.pendingStickyStrokesForActiveLayer },
                                      onStrokeBegan: { workspace.pausePendingStickyCommit() },
                                      onPanDelta: { delta in
-                                         guard workspace.zoom > 1 else { return }
-                                         workspace.pan.width += delta.width
-                                         workspace.pan.height -= delta.height
-                                         workspace.viewerRedraw.send()
+                                         workspace.panViewer(by: delta)
                                      },
                                      canSpacePan: { workspace.zoom > 1 || !workspace.isVideo },
                                      onStroke: workspace.addStroke)

@@ -239,7 +239,8 @@ struct VideoFXControls: View {
                     resetTo: 0.6,
                     accessibilityTitle: "\(span.kind.displayName) intensity",
                     isOverridden: !keyframeTimes.isEmpty,
-                    defaultLabel: "60%"
+                    defaultLabel: "60%",
+                    onEditingChanged: workspace.sliderEditing
                 )
 
                 Button {
@@ -317,7 +318,7 @@ struct VideoFXControls: View {
                         set: { nextRate in
                             var updated = span
                             updated.rate = nextRate
-                            workspace.updateVideoFXSpan(updated)
+                            workspace.updateVideoFXSpan(updated, control: "rate")
                         }
                     ),
                     range: VideoFXSpan.rateRange,
@@ -325,7 +326,8 @@ struct VideoFXControls: View {
                     readout: String(format: "%.1f×", locale: Self.posix, span.clampedRate),
                     resetTo: 1.0,
                     accessibilityTitle: "\(span.kind.displayName) rate",
-                    defaultLabel: "1.0×"
+                    defaultLabel: "1.0×",
+                    onEditingChanged: workspace.sliderEditing
                 )
             }
 
@@ -425,7 +427,8 @@ struct VideoFXControls: View {
                             set: { nextFade in
                                 var updated = span
                                 updated.fadeIn = nextFade
-                                workspace.updateVideoFXSpan(updated, label: "Adjust \(span.kind.displayName) Fade In")
+                                workspace.updateVideoFXSpan(updated, label: "Adjust \(span.kind.displayName) Fade In",
+                                                            control: "fadeIn")
                             }
                         ),
                         range: Self.fadeRange,
@@ -433,7 +436,8 @@ struct VideoFXControls: View {
                         readout: LuttyTimeFormat.seconds(span.fadeIn, decimals: 2),
                         resetTo: 0.25,
                         accessibilityTitle: "\(span.kind.displayName) fade in",
-                        defaultLabel: "0.25s"
+                        defaultLabel: "0.25s",
+                        onEditingChanged: workspace.sliderEditing
                     )
 
                     LuttySlider(
@@ -443,7 +447,8 @@ struct VideoFXControls: View {
                             set: { nextFade in
                                 var updated = span
                                 updated.fadeOut = nextFade
-                                workspace.updateVideoFXSpan(updated, label: "Adjust \(span.kind.displayName) Fade Out")
+                                workspace.updateVideoFXSpan(updated, label: "Adjust \(span.kind.displayName) Fade Out",
+                                                            control: "fadeOut")
                             }
                         ),
                         range: Self.fadeRange,
@@ -451,7 +456,8 @@ struct VideoFXControls: View {
                         readout: LuttyTimeFormat.seconds(span.fadeOut, decimals: 2),
                         resetTo: 0.25,
                         accessibilityTitle: "\(span.kind.displayName) fade out",
-                        defaultLabel: "0.25s"
+                        defaultLabel: "0.25s",
+                        onEditingChanged: workspace.sliderEditing
                     )
                 }
             }
@@ -531,7 +537,7 @@ struct VideoFXControls: View {
                 tolerance: Self.keyframeTolerance
             )
         }
-        workspace.updateVideoFXSpan(updated)
+        workspace.updateVideoFXSpan(updated, control: "intensity")
     }
 
     private func toggleIntensityKeyframe(for span: VideoFXSpan) {

@@ -222,7 +222,12 @@ final class Workspace: ObservableObject {
     }
     var previewMode: PreviewMode {
         get { layoutStore.previewMode }
-        set { layoutStore.previewMode = newValue }
+        set {
+            guard layoutStore.previewMode != newValue else { return }
+            layoutStore.previewMode = newValue
+            // Full Screen Preview fits by its own rule.
+            syncViewerZoomIfNeeded()
+        }
     }
     /// The left column's layout preferences (plan 56), stored per user in `LuttySettings` and tracked in
     /// `layoutStore` so layout mutations do not invalidate unrelated workspace views.
@@ -242,6 +247,9 @@ final class Workspace: ObservableObject {
     /// Cleared when leaving `Media`, showing the selector, or calling `resetLayout()`.
     @Published var mediaVisitManuallyHidTray = false
 
+    /// What Expand Preview hid, for putting it back. Cleared once all of it shows again.
+    var previewExpansion: PreviewExpansion?
+
     /// Temporary per-visit selector reveal on `Media` when `layout.selector == .hidden` (Plan 115 Decision 2A),
     /// or while Find Frames temporarily replaces the media selector with candidate thumbnails,
     /// never mutating the user's saved hidden preference on other tabs.
@@ -252,6 +260,7 @@ final class Workspace: ObservableObject {
         guard page == .media,
               layout.selector == .hidden,
               !mediaVisitManuallyHidTray,
+              !expandedPreviewHidesSelector,
               showsTraySelector else {
             return nil
         }
@@ -352,8 +361,10 @@ final class Workspace: ObservableObject {
         if layout.lanes != previousLanes {
             surfaceLanesOverride = WorkspaceSurface.lanesStartHidden(page: page.automationName) ? layout.lanes : nil
         }
+        if previewExpansion?.isRestored(in: layout) == true { previewExpansion = nil }
     }
     private var cropGuideObserver: AnyCancellable?
+    private var openingZoomObserver: AnyCancellable?
     private var brushDefaultsObserver: AnyCancellable?
     private var lastObservedBrushDefaults = LuttySettings.shared.brushDefaults
     private var retouchBrushDefaultsObserver: AnyCancellable?
@@ -839,7 +850,7 @@ final class Workspace: ObservableObject {
     }
     @Published var showEditHistory = false
     var applyingEditHistory = false
-    var editIntent: (label: String, scope: EditScope, resetCuts: Bool)?
+    var editIntent: (label: String, scope: EditScope, resetCuts: Bool, mergeKey: String?)?
     let posters = MediaPosters()
     var posterCache = PinnedLRUCache<URL>()
     let rawPreviewCache = PreviewMedia.RawPreviewCache()
@@ -1121,7 +1132,12 @@ final class Workspace: ObservableObject {
         automation.sliderEditing(editing)
     }
     @Published var selectedTextOverlay: UUID? {
-        didSet { if selectedTextOverlay != nil { selectedMomentID = nil } }
+        didSet {
+            if selectedTextOverlay != nil { keepOnlyTimelineSelection(.title) }
+            if case .textOverlay(let id) = videoEditDrillTarget, id != selectedTextOverlay {
+                videoEditDrillTarget = selectedTextOverlay.map { .textOverlay($0) } ?? .clip
+            }
+        }
     }
     @Published var styleBrush = StyleBrushSettings(defaults: LuttySettings.shared.brushDefaults)
     /// Transient notice shown when the user clicks a Style Library tile while actively brush painting.
@@ -1597,17 +1613,22 @@ final class Workspace: ObservableObject {
     @Published var exportMediaMode: ExportMediaKind = .photo
     var exportMediaModeManuallyPinned = false
     var lastAutoFollowedMediaKind: ExportMediaKind? = nil
-    var lastPhotoExportTarget: ExportTarget = .instagramFeed
-    var lastVideoExportTarget: ExportTarget = .instagramReel
+    var lastPhotoExportTarget: ExportTarget = .original
+    var lastVideoExportTarget: ExportTarget = .original
     var isApplyingSavedExportPreset = false
-    @Published var exportTarget = ExportTarget.instagramFeed {
+    /// The first preset for each kind in a project created just now, until a file of that kind is selected or the
+    /// person picks a preset.
+    var newProjectExportPresetIDs: [ExportMediaKind: String] = [:]
+    @Published var exportTarget = ExportTarget.original {
         didSet {
             if !isApplyingSavedExportPreset {
+                newProjectExportPresetIDs = [:]
                 let wasUserPreset = selectedUserExportPresetID != nil
                 if wasUserPreset {
                     selectedUserExportPresetID = nil
                 }
-                exportLocation = exportTarget.defaultIncludeLocation
+                // Choosing a preset never turns location on: a project keeps leaving it out until the person says so.
+                exportLocation = exportLocation && exportTarget.defaultIncludeLocation
                 if wasUserPreset {
                     exportDPI = nil
                     exportIncludeMetadata = true
@@ -1797,7 +1818,6 @@ final class Workspace: ObservableObject {
     @Published var batchPhotoPresetID: String = ExportTarget.web2048.rawValue
     @Published var batchVideoPresetID: String = ExportTarget.youtubeHD.rawValue
     @Published var batchPhotoIncludeMetadata = true
-    @Published var batchPhotoStripGPS = true
     @Published var batchPhotoDPI: Int? = nil
     @Published var highDefCodec = "prores" {
         didSet { if !isApplyingSavedExportPreset && oldValue != highDefCodec { detachUserExportPresetIfNeeded() } }
@@ -1884,11 +1904,41 @@ final class Workspace: ObservableObject {
     let transitionMailbox = TransitionFrameMailbox()
 
     /// Incoming `Section.id` of the currently selected cut-boundary transition in `Video › Edit` / NLE timeline.
-    @Published var selectedTransitionSectionID: UUID? = nil
+    /// The inspector and the timeline's highlight follow it.
+    @Published var selectedTransitionSectionID: UUID? = nil {
+        didSet {
+            if let id = selectedTransitionSectionID {
+                keepOnlyTimelineSelection(.cut)
+                if videoEditDrillTarget != .transition(id) { videoEditDrillTarget = .transition(id) }
+            } else if case .transition = videoEditDrillTarget {
+                videoEditDrillTarget = .clip
+            }
+            let joinID = selectedTransitionSectionID.flatMap { timelineJoinID(forIncomingSectionID: $0) }
+            if nleTimelineState.selectedTransitionID != joinID { nleTimelineState.selectedTransitionID = joinID }
+        }
+    }
     /// Currently selected `VideoFXSpan.id` in `Video › Effects` / NLE timeline.
-    @Published var selectedVideoFXID: UUID? = nil
+    @Published var selectedVideoFXID: UUID? = nil {
+        didSet { if selectedVideoFXID != nil { keepOnlyTimelineSelection(.effect) } }
+    }
+    /// The selected keyframe's timeline item. An effect's keyframe keeps its effect selected as well, because the
+    /// inspector shows that effect; Delete then acts on the keyframe.
+    @Published var selectedTimelineKeyframeID: String? = nil {
+        didSet { if selectedTimelineKeyframeID != nil { keepOnlyTimelineSelection(.keyframe) } }
+    }
     /// Active two-level drill-in target inside `Video › Edit` (Plan 109 / 110 / 112).
-    @Published var videoEditDrillTarget: VideoEditDrillTarget = .clip
+    /// Going into a shot, cut or title selects it, so the inspector never shows one thing while the speed control
+    /// and Delete act on another.
+    @Published var videoEditDrillTarget: VideoEditDrillTarget = .clip {
+        didSet {
+            switch videoEditDrillTarget {
+            case .clip: break
+            case .shot(let id): if selectedTimelineSegment != id { selectedTimelineSegment = id }
+            case .transition(let id): if selectedTransitionSectionID != id { selectedTransitionSectionID = id }
+            case .textOverlay(let id): if selectedTextOverlay != id { selectedTextOverlay = id }
+            }
+        }
+    }
     /// True when direct on-canvas text drag/resize mode (`CanvasModeBar.textEdit`) is active across tabs (Plan 112).
     @Published var isEditingTextOnCanvas: Bool = false
 
@@ -1897,19 +1947,43 @@ final class Workspace: ObservableObject {
 
     @Published var selectedTimelineSegment: UUID? {
         didSet {
-            if selectedTimelineSegment != nil {
-                selectedMomentID = nil
-                if shots.selected != nil { shots.selected = nil }
+            if selectedTimelineSegment != nil { keepOnlyTimelineSelection(.shot) }
+            if case .shot(let id) = videoEditDrillTarget, id != selectedTimelineSegment {
+                videoEditDrillTarget = selectedTimelineSegment.map { .shot($0) } ?? .clip
             }
         }
     }
-    @Published var selectedMomentID: UUID?
-    var momentMarkerFocused = false
+    @Published var selectedMomentID: UUID? {
+        didSet { if selectedMomentID != nil { keepOnlyTimelineSelection(.moment) } }
+    }
+
+    enum TimelineSelectionKind { case shot, cut, title, effect, keyframe, moment, suggestedCut }
+
+    /// The timeline has one selection: choosing one kind of thing lets go of the others.
+    func keepOnlyTimelineSelection(_ kind: TimelineSelectionKind?) {
+        if kind != .shot, selectedTimelineSegment != nil { selectedTimelineSegment = nil }
+        if kind != .cut, selectedTransitionSectionID != nil { selectedTransitionSectionID = nil }
+        if kind != .title, selectedTextOverlay != nil { selectedTextOverlay = nil }
+        if kind != .effect, kind != .keyframe, selectedVideoFXID != nil { selectedVideoFXID = nil }
+        if kind != .keyframe, selectedTimelineKeyframeID != nil { selectedTimelineKeyframeID = nil }
+        if kind != .moment, selectedMomentID != nil { selectedMomentID = nil }
+        if kind != .suggestedCut, shots.selected != nil { shots.selected = nil }
+    }
+
+    /// The timeline's identifier for the cut where `sectionID` starts.
+    func timelineJoinID(forIncomingSectionID sectionID: UUID) -> String? {
+        guard let index = timelineSegments.firstIndex(where: { $0.sectionID == sectionID }), index > 0 else { return nil }
+        return "join:\(timelineSegments[index - 1].id):\(timelineSegments[index].id)"
+    }
     var lastMomentSkipTarget: Double?
     var gapFrame = false
     var showingTimelineGap: Bool { gapFrame }
 
     private(set) var timelineSegments: [TimelineSegment] = []
+    /// Waits for a pause in a transition slider's drag before preparing playback again.
+    var transitionReloadTask: Task<Void, Never>? {
+        didSet { teardownBag.track("transitionReloadTask", task: transitionReloadTask) }
+    }
 
     // MARK: Shot suggestions (WorkspaceShotDetection.swift). Session-only, in exact source time, never saved.
     @Published var shots = ShotSuggestionState()
@@ -1917,8 +1991,6 @@ final class Workspace: ObservableObject {
         didSet { teardownBag.track("shotTask", task: shotTask) }
     }
     var shotRequest = 0
-    var shotMarkerFocused = false
-    var styleLayerRowFocused = false
 
     // MARK: Shot Picture grading (WorkspaceShotGrading.swift)
     struct DisplayedFrameStamp: Equatable {
@@ -1944,7 +2016,6 @@ final class Workspace: ObservableObject {
     @Published var shotMatchState = ShotMatchWorkspaceState()
     @Published var matchReferenceSession: MatchReferenceSession?
     @Published var isActiveShotMatchStale = false
-    var matchWipeHandleFocused = false
     let shotMatchRuntime = ShotMatchRuntime()
 
     func refreshTimelineSegments() {
@@ -2119,10 +2190,11 @@ final class Workspace: ObservableObject {
                 oldValue.retouch != grade.retouch || oldValue.retouchOperations != grade.retouchOperations ||
                 oldValue.styleLayers != grade.styleLayers || oldValue.textOverlays != grade.textOverlays ||
                 oldValue.timeline != grade.timeline || oldValue.audio != grade.audio ||
+                oldValue.clipMotion != grade.clipMotion || oldValue.videoFX != grade.videoFX ||
                 oldValue.reelCover != grade.reelCover {
                 if !switchingMedia, !applyingEditHistory, let selection {
                     let intent = editIntent.map { (label: $0.label, scope: $0.scope) } ?? labelEdit(from: oldValue)
-                    let merge = editIntent == nil ? continuousEditKey(from: oldValue) : nil
+                    let merge: String? = if let editIntent { editIntent.mergeKey } else { continuousEditKey(from: oldValue) }
                     let gesture = merge == nil ? nil : sliderGesture
                     if editHistory.record([EditHistoryChange(media: selection, before: oldValue, after: grade)],
                                           label: intent.label, scope: intent.scope, coalescingKey: merge,
@@ -2150,6 +2222,10 @@ final class Workspace: ObservableObject {
                 updateSavedDecision()
             }
             stabilisationGradeDidChange(from: oldValue)
+            if oldValue.crop != grade.crop || oldValue.cropRectangle != grade.cropRectangle ||
+                oldValue.customCropRatio != grade.customCropRatio || oldValue.geometry != grade.geometry {
+                syncViewerZoomIfNeeded()
+            }
         }
     }
     var zoom: Double {
@@ -2177,6 +2253,7 @@ final class Workspace: ObservableObject {
             if cropEditing, depthSession.isPickingFocus { endPickingDepthFocus() }
             if cropEditing, depthSession.depthMaskPickLayerID != nil { endPickingDepthMask() }
             if cropEditing, smartMaskSession.clickMaskEditing { setClickMaskEditing(false) }
+            if cropEditing != oldValue { syncViewerZoomIfNeeded() }
         }
     }
     /// Picture › Retouch is open: the viewer shows the delivered picture with spot guides and takes clicks.
@@ -2466,6 +2543,11 @@ final class Workspace: ObservableObject {
                     guard let self, self.cropGuide != next else { return }
                     self.cropGuide = next
                 }
+            }
+        // "Media opens at" also decides what Fit does, so an open picture follows it at once.
+        openingZoomObserver = LuttySettings.shared.objectWillChange
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.syncViewerZoomIfNeeded() }
             }
         brushDefaultsObserver = LuttySettings.shared.$brushDefaults.dropFirst().removeDuplicates()
             .sink { [weak self] next in

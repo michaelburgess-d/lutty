@@ -137,7 +137,6 @@ struct MomentsLaneActions {
     var keep: ((UUID) -> Void)? = nil
     /// Cuts the timeline down to just this moment.
     var cutToMoment: ((UUID) -> Void)? = nil
-    var markerFocusChanged: ((Bool) -> Void)? = nil
 }
 
 enum MomentsLaneLayout {
@@ -375,8 +374,7 @@ struct MomentsLaneTrack: View {
         let base = track(width: width, height: height)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Moments")
-            .onChange(of: focusedMomentID) { _, id in actions.markerFocusChanged?(id != nil) }
-            .onDisappear { actions.markerFocusChanged?(false) }
+            .luttyOwnsKeys([.space, .returnKey, .modifiedArrows, .delete], focused: focusedMomentID != nil)
         if let accessibilityIdentifier {
             base.accessibilityIdentifier(accessibilityIdentifier)
         } else {
@@ -396,7 +394,7 @@ struct MomentsLaneTrack: View {
             if visible.isEmpty {
                 Text("Moments mark the parts to keep. Find Moments suggests them; M adds one around the playhead (2 s before, 3 s after).")
                     .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary.opacity(0.85))
+                    .foregroundStyle(LuttyTheme.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .padding(.horizontal, 6)

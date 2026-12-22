@@ -517,7 +517,8 @@ extension WorkspaceOperation {
                 let memberPreset = try Preset.named(rawMember.preset)
                 let memberAspect = overrideAspect ?? rawMember.aspect
                 let memberLocation = effectiveLocationOverride
-                    ?? (rawMember.resolvedLocation(defaultLocation: memberPreset.location == "include") ? "include" : "omit")
+                    ?? (rawMember.resolvedLocation(
+                        defaultLocation: rawMember.defaultLocation(following: ExportLocationDefault.choice)) ? "include" : "omit")
                 var updatedMember = rawMember
                 updatedMember.aspect = memberAspect
                 updatedMember.location = memberLocation == "include"
@@ -1515,7 +1516,9 @@ extension WorkspaceOperation {
         }
 
         let aspect = try command.choice(command["aspect"] ?? "keep", from: ["keep", "set"], label: "aspect")
-        let location = try command.choice(command["location"] ?? "omit", from: ["include", "omit"], label: "location")
+        let standardLocation = command["strip-gps"] == nil ? ExportLocationDefault.choice : .omit
+        let location = try command.choice(
+            command["location"] ?? standardLocation.rawValue, from: ["include", "omit"], label: "location")
         let numberPrefix = try command.choice(command["number-prefix"] ?? "on", from: ["on", "off"], label: "number-prefix") == "on"
         var extraSettings = try exportSettings().mapValues { String(describing: $0) }
         if extraSettings["carouselSlides"] != nil || extraSettings["carouselAlign"] != nil {

@@ -18,6 +18,11 @@ package final class NLETimelineViewState: ObservableObject {
     @Published package var activeSnapGuide: NLESnapResult? = nil
     /// Currently selected transition join ID (for interactive transition editing).
     @Published package var selectedTransitionID: String? = nil
+    /// The cut the Transitions controls act on while none is selected, marked so it's clear which one that is.
+    @Published package var highlightedTransitionID: String? = nil
+    /// Edited time under the pointer on the video lane, for menus that act where you click. Not published: nothing
+    /// redraws when it changes.
+    package var pointerTime: Double? = nil
     /// Item ID temporarily highlighted while hovering a targeted action button (`UX-082`).
     @Published package var highlightedItemID: String? = nil
     /// Live floating trim readout while dragging a clip/freeze edge or rolling a cut (`UX-080`).

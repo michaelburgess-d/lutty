@@ -460,12 +460,33 @@ struct LayoutPreferencesTests {
 
     @Test func cycleSelectorMatchesCycled() {
         var layout = LayoutPreferences(selector: .hidden)
-        let expected: [SelectorSize] = [.strip, .rows, .grid, .strip]
+        let expected: [SelectorSize] = [.strip, .grid, .strip, .grid]
         for next in expected {
             let fromProperty = layout.selector.cycled
             layout.cycleSelector()
             #expect(layout.selector == next && layout.selector == fromProperty)
         }
+    }
+
+    @Test func expandPreviewHidesEveryRegionAndPutsBackWhatItHid() {
+        var layout = LayoutPreferences(selector: .grid, lanes: false, inspector: true)
+        var saved = layout.togglePreviewExpansion(saved: nil)
+        #expect(layout.isPreviewExpanded)
+        saved = layout.togglePreviewExpansion(saved: saved)
+        #expect(saved == nil && layout.selector == .grid && !layout.lanes && layout.inspector)
+
+        // Bringing one region back and expanding again still remembers the others.
+        saved = layout.togglePreviewExpansion(saved: nil)
+        layout.setShown(true, .inspector)
+        saved = layout.togglePreviewExpansion(saved: saved)
+        #expect(layout.isPreviewExpanded)
+        saved = layout.togglePreviewExpansion(saved: saved)
+        #expect(layout.selector == .grid && !layout.lanes && layout.inspector)
+
+        // With nothing remembered, such as after a restart, everything shows.
+        var restarted = LayoutPreferences(selector: .hidden, lanes: false, inspector: false)
+        let remembered = restarted.togglePreviewExpansion(saved: nil)
+        #expect(remembered == nil && restarted.selector == .strip && restarted.lanes && restarted.inspector)
     }
 
     @Test func setGridFractionClampsAndHandlesNonFiniteValues() {
@@ -1185,5 +1206,29 @@ struct LayoutPreferencesTests {
         for size in SelectorSize.appCases {
             #expect(LayoutPreferences(selector: size).appNormalized().selector == size)
         }
+    }
+
+    @Test func expandPreviewCanHideTheInspectorOnly() {
+        var layout = LayoutPreferences(selector: .grid)
+        let saved = layout.togglePreviewExpansion(saved: nil, hiding: .inspector)
+        #expect(!layout.inspector && layout.lanes && layout.selector == .grid)
+        #expect(layout.isPreviewExpanded(hiding: .inspector) && !layout.isPreviewExpanded)
+        #expect(layout.togglePreviewExpansion(saved: saved, hiding: .inspector) == nil)
+        #expect(layout == LayoutPreferences(selector: .grid))
+
+        // A timeline the person hid stays hidden.
+        var withoutLanes = LayoutPreferences(lanes: false)
+        let kept = withoutLanes.togglePreviewExpansion(saved: nil, hiding: .inspector)
+        _ = withoutLanes.togglePreviewExpansion(saved: kept, hiding: .inspector)
+        #expect(withoutLanes == LayoutPreferences(lanes: false))
+    }
+
+    @Test func changingWhatExpandPreviewHidesNeverStrandsARegion() {
+        var layout = LayoutPreferences(selector: .grid)
+        let saved = layout.togglePreviewExpansion(saved: nil, hiding: .everything)
+        #expect(layout.isPreviewExpanded)
+        // The setting changed while the preview was expanded: everything that was hidden still comes back.
+        _ = layout.togglePreviewExpansion(saved: saved, hiding: .inspector)
+        #expect(layout == LayoutPreferences(selector: .grid))
     }
 }

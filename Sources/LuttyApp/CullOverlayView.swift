@@ -38,8 +38,22 @@ private struct CullOverlayContent: View {
                     CompareBestView(cull: cull, current: current, best: group.bestURL)
                 }
                 VStack(alignment: .leading, spacing: 0) {
-                    if cull.showOverlay {
-                        hud(current, analysis: analysis, group: group)
+                    HStack(alignment: .top, spacing: 8) {
+                        if cull.showOverlay {
+                            hud(current, analysis: analysis, group: group)
+                        } else {
+                            Spacer(minLength: 0)
+                        }
+                        LuttyChip(
+                            "Done (Esc)",
+                            icon: "checkmark",
+                            detail: "Leaves Cull mode. Your marks stay.",
+                            overImage: true,
+                            action: { workspace.setCullMode(false) }
+                        )
+                        .fixedSize()
+                        .accessibilityLabel("Done culling")
+                        .accessibilityIdentifier("lutty.stage.cullDone")
                     }
                     Spacer(minLength: 0)
                     HStack {

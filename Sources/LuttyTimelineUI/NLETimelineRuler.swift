@@ -247,7 +247,8 @@ private struct NLETimelineRulerTicksCanvas: View {
 
             let majorTickHeight: CGFloat = compact ? 6 : 8
             let minorTickHeight: CGFloat = compact ? 3 : 4
-            let labelFontSize: CGFloat = compact ? 8.5 : 9.5
+            // 11 pt monospaced digits are under 7 pt wide.
+            let labelCharacterWidth: CGFloat = 7
 
             for tick in ticks {
                 let globalX = CGFloat(NLETimelineGeometry.x(
@@ -266,10 +267,11 @@ private struct NLETimelineRulerTicksCanvas: View {
                     with: .color(tick.isMajor ? LuttyTheme.secondary.opacity(0.75) : LuttyTheme.secondary.opacity(0.32)),
                     lineWidth: 1
                 )
-                if tick.isMajor, let label = tick.label, globalX < totalContentWidth - 28 {
+                if tick.isMajor, let label = tick.label,
+                   globalX + 3 + CGFloat(label.count) * labelCharacterWidth <= totalContentWidth {
                     let text = Text(label)
-                        .font(.system(size: labelFontSize, weight: .medium, design: .monospaced))
-                        .foregroundStyle(LuttyTheme.secondary.opacity(0.9))
+                        .font(LuttyTheme.captionFont.weight(.medium).monospacedDigit())
+                        .foregroundStyle(LuttyTheme.secondary)
                     context.draw(
                         text,
                         at: CGPoint(x: tx + 3, y: compact ? 1 : 2),

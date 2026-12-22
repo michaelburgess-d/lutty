@@ -69,8 +69,18 @@ public enum ProjectKind: String, Codable, CaseIterable, Hashable, Identifiable, 
         switch self {
         case .mediaEdit: "Organise, grade and export individual photos and clips."
         case .reel: "Arrange photos and clips into one finished reel."
-        case .composite: "Record and combine camera, screen and media into one programme."
-        case .stream: "Present a live programme feed to a virtual display."
+        case .composite: "Record and combine your camera, screen and clips into one video."
+        case .stream: "Show your camera and screen together in Zoom, Teams or Meet."
+        }
+    }
+
+    /// The Project Hub's main button: what the person does first to start this kind of project.
+    public var startTitle: String {
+        switch self {
+        case .mediaEdit: "Choose Photos & Videos…"
+        case .reel: "Choose Clips…"
+        case .composite: "Add Sources…"
+        case .stream: "Set Up Stream"
         }
     }
 
@@ -79,8 +89,8 @@ public enum ProjectKind: String, Codable, CaseIterable, Hashable, Identifiable, 
         switch self {
         case .mediaEdit: "Edited photos, clips, carousels, or export sets"
         case .reel: "One finished Reel movie"
-        case .composite: "One multi-source Composite movie"
-        case .stream: "Live virtual display programme feed (On Air)"
+        case .composite: "One finished video that combines your camera, screen and clips"
+        case .stream: "A live picture you can share in a video call"
         }
     }
 
@@ -90,7 +100,7 @@ public enum ProjectKind: String, Codable, CaseIterable, Hashable, Identifiable, 
         case .mediaEdit: "Files"
         case .reel: "1 Reel"
         case .composite: "1 Video"
-        case .stream: "On Air"
+        case .stream: "Live"
         }
     }
 

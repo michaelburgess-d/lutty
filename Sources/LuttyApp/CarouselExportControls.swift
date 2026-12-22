@@ -135,16 +135,15 @@ struct CarouselSplitControls: View {
                         .monospacedDigit()
                     if split.overflowAxis != .none {
                         let axisTitle = split.overflowAxis == .horizontal ? "Horizontal framing" : "Vertical framing"
-                        VStack(alignment: .leading, spacing: 2) {
-                            LuttySliderHeader(
-                                title: axisTitle,
-                                value: workspace.carouselSplitAlignment.formatted(.percent.precision(.fractionLength(0)))
-                            )
-                            Slider(value: alignmentBinding, in: -1...1) { Text(axisTitle) }
-                                .labelsHidden()
-                                .accessibilityValue(workspace.carouselSplitAlignment.formatted(.percent.precision(.fractionLength(0))))
-                                .sliderReset(axisTitle, value: $workspace.carouselSplitAlignment, to: 0.0)
-                        }
+                        LuttySlider(
+                            title: axisTitle,
+                            value: $workspace.carouselSplitAlignment,
+                            range: -1...1,
+                            step: 0.01,
+                            readout: workspace.carouselSplitAlignment.formatted(.percent.precision(.fractionLength(0))),
+                            resetTo: 0,
+                            defaultLabel: "centred"
+                        )
                     }
                     HStack(spacing: 6) {
                         LuttyIconButton(
@@ -188,17 +187,6 @@ struct CarouselSplitControls: View {
             }
             .onAppear {
                 workspace.ensureValidCarouselSplitSlideCount()
-            }
-        }
-    }
-
-    private var alignmentBinding: Binding<Double> {
-        Binding {
-            workspace.carouselSplitAlignment
-        } set: { proposed in
-            let snapped = min(1.0, max(-1.0, (proposed * 100).rounded() / 100))
-            if snapped != workspace.carouselSplitAlignment {
-                workspace.carouselSplitAlignment = snapped
             }
         }
     }
@@ -261,17 +249,15 @@ struct BatchCarouselExportControls: View {
                     .optionTooltip("Fill Colour", detail: "The colour around a slide when its shape differs from the carousel frame.")
                 }
                 if options.fill == .matte {
-                    VStack(alignment: .leading, spacing: 2) {
-                        LuttySliderHeader(
-                            title: "Matte border",
-                            value: options.matteWidth.formatted(.percent.precision(.fractionLength(0)))
-                        )
-                        Slider(value: matteWidthBinding, in: 0...0.2) { Text("Matte border") }
-                            .labelsHidden()
-                            .accessibilityValue(options.matteWidth.formatted(.percent.precision(.fractionLength(0))))
-                            .sliderReset("Matte border", value: $workspace.batchCarouselOptions.matteWidth,
-                                         to: ProductionExport.defaultMatteWidth)
-                    }
+                    LuttySlider(
+                        title: "Matte border",
+                        value: $workspace.batchCarouselOptions.matteWidth,
+                        range: 0...0.2,
+                        step: 0.01,
+                        readout: options.matteWidth.formatted(.percent.precision(.fractionLength(0...1))),
+                        resetTo: ProductionExport.defaultMatteWidth,
+                        defaultLabel: ProductionExport.defaultMatteWidth.formatted(.percent.precision(.fractionLength(0...1)))
+                    )
                     LuttyFormRow("Matte colour") {
                         ColorPicker("Matte colour", selection: matteColorBinding, supportsOpacity: false).labelsHidden()
                     }
@@ -452,7 +438,7 @@ struct BatchCarouselExportControls: View {
                     ) {
                         workspace.reorderBatchCarouselSlides(from: targets, moving: focusedURL, toIndex: focusedIndex - 1)
                     }
-                    .disabled(focusedIndex == 0)
+                    .luttyDisabled(reason: focusedIndex == 0 ? "This slide is already first." : nil)
                     LuttyIconButton(
                         title: "Move Later",
                         systemImage: "chevron.right",
@@ -460,19 +446,8 @@ struct BatchCarouselExportControls: View {
                     ) {
                         workspace.reorderBatchCarouselSlides(from: targets, moving: focusedURL, toIndex: focusedIndex + 1)
                     }
-                    .disabled(focusedIndex + 1 >= targets.count)
+                    .luttyDisabled(reason: focusedIndex + 1 >= targets.count ? "This slide is already last." : nil)
                 }
-            }
-        }
-    }
-
-    private var matteWidthBinding: Binding<Double> {
-        Binding {
-            workspace.batchCarouselOptions.matteWidth
-        } set: { proposed in
-            let next = min(0.2, max(0, (proposed * 100).rounded() / 100))
-            if next != workspace.batchCarouselOptions.matteWidth {
-                workspace.batchCarouselOptions.matteWidth = next
             }
         }
     }

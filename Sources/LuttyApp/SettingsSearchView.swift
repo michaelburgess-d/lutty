@@ -295,6 +295,7 @@ struct SettingsSearchView: View {
         case "settings.privacy.network": "Network & Cloud Services"
         case "settings.privacy.permissions": "macOS Permissions"
         case "settings.keys.search": "Filter & Profile"
+        case "settings.keys.recordCues": "Global Recording Cues"
         default: nil
         }
     }

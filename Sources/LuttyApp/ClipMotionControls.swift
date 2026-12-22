@@ -319,7 +319,8 @@ struct ClipMotionControls: View {
                         updateTrackValue(
                             keyPath: keyPath,
                             value: nextVal,
-                            defaultValue: defaultValue
+                            defaultValue: defaultValue,
+                            channel: title
                         )
                     }
                 ),
@@ -329,7 +330,8 @@ struct ClipMotionControls: View {
                 resetTo: defaultValue,
                 accessibilityTitle: "Clip motion \(title.lowercased())",
                 isOverridden: !currentTrack.isEmpty,
-                defaultLabel: defaultLabel
+                defaultLabel: defaultLabel,
+                onEditingChanged: workspace.sliderEditing
             )
 
             Button {
@@ -520,7 +522,8 @@ struct ClipMotionControls: View {
     private func updateTrackValue(
         keyPath: WritableKeyPath<ClipMotion, KeyframedTrack>,
         value: Double,
-        defaultValue: Double
+        defaultValue: Double,
+        channel: String
     ) {
         let playhead = workspace.playhead
         var updated = workspace.grade.clipMotion
@@ -541,7 +544,7 @@ struct ClipMotionControls: View {
             )
         }
         updated[keyPath: keyPath] = track
-        workspace.setClipMotion(updated, label: "Adjust Clip Motion")
+        workspace.setClipMotion(updated, label: "Adjust Clip Motion", mergeKey: "clipMotion.\(channel)")
     }
 
     private func toggleTrackKeyframe(

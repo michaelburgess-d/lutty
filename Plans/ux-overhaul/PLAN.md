@@ -20,12 +20,16 @@ Agents edit files they own in the shared checkout and don't build. The coordinat
 
 ### Wave 2: workflow
 
-| Stream | Findings |
-|---|---|
-| 2A Styles | D1–D8 D11 D13–D33 D36 F24, G8 (scope line) |
-| 2B Media, batch, export | B1 B2 B5–B32, C28, G2 G6 G7 |
-| 2C Reel, Composite, Cloud AI, Find Frames | E16–E31 E43–E50 E53–E58 E60 A11 A13 F26 (those panels) |
-| 2D Shell, tray, settings | A9 A10 A14 A16 A18 A20 A28 A29 A32–A34 A36–A39, C10 C11 C18 C20 C21 C24 C25 C27 C29 C30, E32, F21 F22 F25 F26 F30 F32, G3 G4 G11 |
+Each stream also closes the lines in [FOLLOWUPS.md](FOLLOWUPS.md) marked with its name, and in its own files: raw `.help(` becomes the shared tooltip (F30), hand-made × buttons become `LuttyCloseButton` (F31), shrinking text keeps an 11 pt floor (F32), colours come from the theme (F22), state isn't shown by colour alone (F21), and picker arrows and small buttons meet A3 (E32).
+
+| Stream | Findings | Owns (in `LuttyApp` unless stated) |
+|---|---|---|
+| 2A Styles | D1–D8 D11 D13–D33 D36 F24 G8 | `Style*`, `Look*`, `Suggested*`, `AddMask*`, `AdjustmentBrush*`, `Retouch*`, `TouchUpPanel`, `PicturePanel`, `PictureAdjustmentControls`, `CropOverlay`, `Depth*`, `Enhance*`, `ShotMatch*`, `ShotPictureControls`, `SectionCompare`, `PersonalAuto*`, `PhotoStyleCarousel`, `Frame*Controls`, `SmartMaskOverlay`, `CanvasModeBar`, `SemanticSearchController`, `Workspace{Styles,Enhance,SmartMasks,Brushes,Retouch,Framing,Depth,ShotMatch,ShotGrading,SectionResets,PersonalAuto}` |
+| 2B Media, batch, export | B1 B2 B4 (rest) B5–B32 C28 G2 G6 G7 | `Media*`, `Cull*`, `Batch*`, `ApplyEditsToPopover`, `EditClipboard`, `RecipeControls`, `Automation*`, `Workflow*`, `Workflows/*`, `Export*`, `Carousel*`, `PostNotesSection`, `Photos*`, `MultiPreview*`, `BackgroundJobsTray`, `Project/UnifiedExportQueueView`, `Workspace{Export*,Carousel,Library,Marks,Cull,Folder*,Instagram,Batch*,Versions,WorkflowGraph}`, `LuttyWorkflow*`, export types in `LuttyCore` |
+| 2C Reel, Composite, Cloud AI, Find Frames | E16–E31 E42 (rest) E43–E50 E53–E58 E60 A11 A13 F26 | `Unify*`, `ReelCoverControls`, `Project/{ReelExportView,CompositeExportView}`, `Record/Composite*`, `WorkspaceComposite`, `Generation*`, `FrameFinder/*`, `ML/*`, `LuttyGeneration`, `LuttyComposite`, `LuttyUnify`, `LuttySemantic`, `LuttyMLUI` |
+| 2D Shell, tray, settings, video, text, audio | A9 A10 A14 A16 A18 A20 A28 A29 A32–A34 A36–A39 C10 C11 C18 C20 C21 C24 C25 C27 C29 C30 C31 F25 G3 G4 G11 | `Workspace{Tray,Pane,View,Layout,Stage,ResetUI,Editing,Playback}`, `PreviewTopStrip`, `PreviewTray`, `PreviewOverlays`, `InfoTray`, `StatusTrayModel`, `HistoryBar`, `TabArtwork`, `LuttyDisclosure`, `Text*`, `Audio*`, `Video*`, `Moments*`, `Transition*`, `Timeline*`, `SegmentSpeedPopover`, `LuttySettings*`, `Settings*`, `PrivacySettingsView`, `CommandPalette`, `PaletteJump`, `UpdatesPanel`, `Tutorial*`, `TimelyTips`, `LuttyApp.swift`, `LuttyTimelineUI`, `LuttyDesignSystem`, `PreviewLayout` in `LuttyCore` |
+
+Wave 1's Record, Live Stream, menu bar and Hub files have no owner in wave 2: 2D takes small edits there. The slim media row (A9, C10) is a new file from 2D; 2B keeps `MediaSelector`.
 
 ### Wave 3: pieces that cross every file
 
@@ -51,7 +55,7 @@ Stream 1A adds these first. Others may call them exactly as written.
 
 ## Choices that change behaviour
 
-Made on this branch so they can be tried. Each needs the owner's yes or no before a merge.
+Approved by the owner on 2026-12-22 (see `DECISIONS.md` §5), except the last two rows, which weren't put to them. Those that are preferences become settings: see "Settings for these choices".
 
 | Choice | Was | Now |
 |---|---|---|
@@ -63,14 +67,39 @@ Made on this branch so they can be tried. Each needs the owner's yes or no befor
 | Scrolling over a value control | Changes the value | Scrolls the panel, unless ⌥ is held or the control has focus |
 | Compare keys | Opposite to their labels | Match their labels |
 | `,` and `.` | Trim when a shot is selected | Always step one frame |
+| ⇧⌘S and ⌥⌘S | ⇧⌘S meant Save Project As or Save Frame, depending on the file | ⇧⌘S is Save Project As only; Save Frame is ⌥⌘S |
+| Arrow keys on a video | No timeline meaning | ← → step a frame (⇧ for ten), ↑ ↓ move between cuts, Home and End go to the ends |
+| New editing keys | – | Q and W trim to the playhead, N toggles snapping, ⌘B splits, ⇧Z fits the timeline |
+| ⌘W | Closed the window | Closes the project |
+| Stop cue on air | Ended the recording and the broadcast | Ends the recording only |
+| Option-click on the menu bar icon | Could go on air | Can only go off air |
+| Expand Preview | Hid the inspector | Also hides the timeline and media strip |
 | Main button on red | White text | Dark text |
 | `muted`, `secondary`, Graphite accent | See F4 | Lighter, to meet 4.5 : 1 |
 | Tooltips | Fade after 3 seconds | Not changed: the owner chose this. F20 proposes that they stay |
 | Always-saved projects (A, S3) | – | Not started: touches storage and migration |
+
+### Settings for these choices
+
+Stream 1F, after wave 1 compiles. The default is always the approved behaviour.
+
+| Setting | Values (default first) |
+|---|---|
+| When Lutty opens | Reopen the last project · Show the Project Hub |
+| Don't Save | Move the project to the Trash · Keep a copy to recover |
+| Media opens at | Fit · Actual size, never enlarged |
+| Location in exports, for new projects | Leave out · Include |
+| First export preset, for new projects | Original · Last used · any photo or video preset |
+| Scrolling over a value control | Scrolls the panel · Changes the value |
+| Stop cue while on air | Ends the recording only · Also ends the broadcast |
+| Expand Preview hides | Inspector, timeline and media strip · Inspector only |
+
+Not settings, because they are fixes: contrast, text sizes, Compare keys, `,` and `.`, what Delete acts on, Option-click never going on air. Shortcuts are already editable in Keys.
 
 ## Progress
 
 | Wave | State |
 |---|---|
 | Criteria, audits | Done |
-| Wave 1 | In progress |
+| Wave 1 and settings (1A–1F) | Written; app compiles; tests running |
+| Wave 2 | Not started |

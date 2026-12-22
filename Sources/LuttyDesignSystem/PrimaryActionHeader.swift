@@ -194,7 +194,6 @@ package struct PrimaryActionHeaderView<TopAccessory: View, TrailingActions: View
                         if let shortcutHint = config.shortcutHint {
                             Text(shortcutHint)
                                 .font(LuttyTheme.captionFont.monospacedDigit())
-                                .foregroundStyle((config.prominentTint == nil ? LuttyTheme.accentInk : Color.white).opacity(0.72))
                                 .accessibilityHidden(true)
                         }
                     }
@@ -204,9 +203,10 @@ package struct PrimaryActionHeaderView<TopAccessory: View, TrailingActions: View
                 .disabled(config.blockedReason != nil)
                 .accessibilityLabel(config.title)
                 .accessibilityValue(config.blockedReason?.message ?? "")
-                .accessibilityHint(config.blockedReason.map { $0.detail ?? $0.message } ?? config.consequence)
                 .accessibilityIdentifier(config.identifier + ".button")
-                .optionTooltip(config.title, detail: config.blockedReason.map { $0.detail ?? $0.message } ?? config.consequence)
+                .optionTooltip(config.title,
+                               detail: config.blockedReason.map { $0.detail ?? $0.message } ?? config.consequence,
+                               spokenShortcut: config.blockedReason == nil ? config.shortcutHint : nil)
 
                 if let trailingActions {
                     trailingActions
@@ -225,9 +225,9 @@ package struct PrimaryActionHeaderView<TopAccessory: View, TrailingActions: View
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .luttyPressFocus(cornerRadius: LuttyTheme.microCornerRadius)
                     .foregroundStyle(LuttyTheme.accent)
                     .accessibilityLabel(blockedReason.message)
-                    .accessibilityHint(blockedReason.detail ?? "Open the section that fixes this.")
                     .accessibilityIdentifier(config.identifier + ".blockedReason")
                     .optionTooltip(blockedReason.message,
                                    detail: blockedReason.detail ?? "Open the section that fixes this.")

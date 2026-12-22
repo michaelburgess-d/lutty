@@ -7,13 +7,17 @@ import LuttyRecord
 // MARK: - Stream Stage
 
 /// Main stage for `Record › Stream` (Plan 83):
-/// - Flat edge-to-edge `PreviewTopStripBar` with live status, Layout template picker (1–9), Focus (Tab), Safe Area, and On Air toggle.
+/// - Flat edge-to-edge `PreviewTopStripBar` with live status, Layout template picker (1–9), Focus (N) and Safe Area.
 /// - Full-width aspect-locked Programme monitor showing exact `LiveCompositor` frames plus preview-only safe-area overlay.
 /// Sources live in `StreamPanel`'s collapsible `Sources` inspector section (`record.stream.sources`).
 struct StreamStage: View {
     let workspace: Workspace
     @ObservedObject var record: RecordWorkspace
     @ObservedObject var stream: StreamWorkspace
+    @FocusState private var stageFocused: Bool
+
+    /// The same key as Next Focus in Composite. Tab stays the key that moves between controls.
+    static let focusKey = "N"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -23,7 +27,9 @@ struct StreamStage: View {
         }
         .background(LuttyTheme.canvas)
         .focusable(true)
+        .focused($stageFocused)
         .focusEffectDisabled()
+        .luttyFocusRing(stageFocused, cornerRadius: 0)
         .onKeyPress { press in
             handleStageKeyPress(press)
         }
@@ -48,25 +54,22 @@ struct StreamStage: View {
 
     private var topBar: some View {
         PreviewTopStripBar(compactProjectPill: true) {
+            // On Air has its own pill in the strip, on every page. This is what the output is, or whether it's ready.
             HStack(spacing: 6) {
-                if stream.isOnAir {
-                    LuttyStatusPill("ON AIR", icon: "dot.radiowaves.left.and.right", tint: LuttyTheme.live, style: .capsule)
-                        .fixedSize()
-                } else {
-                    Circle()
-                        .fill(LuttyTheme.secondary.opacity(0.45))
-                        .frame(width: 7, height: 7)
+                if !stream.isOnAir {
+                    let level = stream.readiness.level
+                    Image(systemName: level == .ready ? "checkmark.circle" : "exclamationmark.triangle")
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .foregroundStyle(level == .ready ? LuttyTheme.success : LuttyTheme.warning)
                         .accessibilityHidden(true)
                 }
                 Text(stream.statusSummary)
                     .font(LuttyTheme.secondaryFont.monospacedDigit())
                     .foregroundStyle(stream.isOnAir ? LuttyTheme.primary : LuttyTheme.secondary)
                     .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
             }
-            .fixedSize(horizontal: true, vertical: false)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel(stream.isOnAir ? "On Air, \(stream.statusSummary)" : stream.statusSummary)
+            .accessibilityLabel(stream.isOnAir ? "On air, \(stream.statusSummary)" : "Off air, \(stream.statusSummary)")
 
             PreviewTopStripDivider()
 
@@ -92,18 +95,19 @@ struct StreamStage: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Layout")
             .accessibilityValue(currentLayoutTitle)
-            .help("Switch Stream layout (keys 1–9).")
+            .optionTooltip("Layout", detail: "Switch the Stream layout. Keys 1–9 switch it while the stage has focus.")
 
             PreviewTopStripButton(
                 "Focus",
                 systemImage: "arrow.triangle.2.circlepath",
                 isSelected: stream.focusedRole != .focus,
-                accessibilityLabel: "Cycle Focus (Tab)"
+                accessibilityLabel: "Cycle Focus"
             ) {
                 stream.cycleFocus()
             }
             .fixedSize()
-            .help("Cycle focus source (Tab).")
+            .optionTooltip("Cycle Focus",
+                           detail: "Feature the next source. \(Self.focusKey) does it while the stage has focus.")
         } trailing: {
             PreviewTopStripButton(
                 "Safe Area",
@@ -146,6 +150,9 @@ struct StreamStage: View {
                             .strokeBorder(LuttyTheme.live.opacity(0.75), lineWidth: 1.5)
                             .allowsHitTesting(false)
                     }
+                    if !stream.readiness.canGoOnAir {
+                        emptyStage(stream.readiness)
+                    }
                 }
                 .frame(width: geometry.size.width, height: geometry.size.height)
             }
@@ -160,13 +167,6 @@ struct StreamStage: View {
                         .foregroundStyle(LuttyTheme.accent)
                 }
                 Spacer(minLength: 0)
-                if let notice = stream.fallbackNotice {
-                    Text(notice)
-                        .font(LuttyTheme.captionFont)
-                        .foregroundStyle(LuttyTheme.warning)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
@@ -176,12 +176,55 @@ struct StreamStage: View {
         }
     }
 
+    /// Why the programme is black, with the button that fixes it. Drawn over the preview only, never on the output.
+    private func emptyStage(_ readiness: StreamReadiness) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: "video.slash")
+                .font(LuttyTheme.emptyStateGlyphFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .accessibilityHidden(true)
+            Text(readiness.message ?? "")
+                .font(LuttyTheme.bodyFont)
+                .foregroundStyle(LuttyTheme.primary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 360)
+            HStack(spacing: LuttyTheme.rowSpacing) {
+                ForEach(Self.fixes(readiness), id: \.self) { fix in
+                    Button(fix.title) {
+                        workspace.showLayoutRegion(.inspector)
+                        stream.perform(fix)
+                    }
+                    .buttonStyle(LuttyButtonStyle(prominent: fix == readiness.fix))
+                }
+            }
+        }
+        .padding(20)
+        .background(LuttyTheme.panel.opacity(0.92), in: RoundedRectangle(cornerRadius: LuttyTheme.panelCornerRadius))
+        .padding(12)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.stream.stage.empty")
+    }
+
+    /// The main fix, then the others the layout could use.
+    private static func fixes(_ readiness: StreamReadiness) -> [StreamReadiness.Fix] {
+        var fixes: [StreamReadiness.Fix] = []
+        for fix in [readiness.fix] + readiness.items.map(\.fix) {
+            if let fix, !fixes.contains(fix) { fixes.append(fix) }
+        }
+        return fixes
+    }
+
     private func handleStageKeyPress(_ press: KeyPress) -> KeyPress.Result {
         if let responder = NSApp.keyWindow?.firstResponder, responder is NSTextView {
             return .ignored
         }
         guard press.modifiers.isEmpty else { return .ignored }
-        if press.key == .tab {
+        if press.key == .escape, stageFocused {
+            stageFocused = false
+            return .handled
+        }
+        if press.characters.uppercased() == Self.focusKey {
             stream.cycleFocus()
             return .handled
         }
@@ -199,7 +242,7 @@ private func handleStreamAttachmentDrop(
     providers: [NSItemProvider],
     slot: RecordAttachmentSlot?
 ) -> Bool {
-    guard record.phase == .idle else { return false }
+    guard record.canChangeSetup else { return false }
     let matching = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
     guard let provider = matching.first else { return false }
     let rec = record
@@ -222,7 +265,7 @@ private func handleStreamAttachmentDrop(
         guard isStill || isVideo else { return }
         if slot == .overlay && !isStill { return }
         Task { @MainActor in
-            guard rec.phase == .idle else { return }
+            guard rec.canChangeSetup else { return }
             if let slot {
                 rec.setAttachment(standardized, for: slot)
             } else if isStill && rec.background == nil {
@@ -272,8 +315,8 @@ private struct StreamSafeAreaOverlay: View {
 
 // MARK: - Stream Inspector Panel
 
-/// Inspector sections for `Record › Stream` (Plan 83 / Plan 100).
-/// Ordered macro-to-micro: Display → Sources → Connect to… → Stream → Sound.
+/// Inspector sections for `Record › Stream` (Plan 83 / Plan 100): what to show, where it goes, and how the meeting
+/// app picks it up. Everything the broadcast needs is here, since a Live Stream project has no Capture tab.
 struct StreamPanel: View {
     let workspace: Workspace
     @ObservedObject var record: RecordWorkspace
@@ -292,19 +335,24 @@ struct StreamPanel: View {
             displaySection
         }
         .resetAction(title: "Reset Output Display Settings",
-                     detail: "Restore 1080p, 30 fps, Automatic output mode, Pointer Guard on and Safe Area off.",
+                     detail: stream.isOnAir
+                         ? "Go off air to change this."
+                         : "Restore 1080p, 30 fps, Automatic output mode, Pointer Guard on and Safe Area off.",
                      disabled: stream.isOnAir || stream.isDisplaySettingsDefault) {
             stream.resetDisplaySettings()
         }
+        .overlay { highlight("record.stream.display") }
 
         LuttyDisclosure(
             "Sources",
             id: "record.stream.sources",
             systemImage: "rectangle.stack",
-            detail: sourcesSummaryDetail
+            detail: sourcesSummaryDetail,
+            revealed: !stream.readiness.canGoOnAir
         ) {
             sourcesSection
         }
+        .overlay { highlight("record.stream.sources") }
 
         LuttyDisclosure(
             "Connect to…",
@@ -324,37 +372,49 @@ struct StreamPanel: View {
             streamSection
         }
         .paletteTarget(.recordStream)
+        .overlay { highlight("record.stream") }
 
         LuttyDisclosure(
             "Sound",
             id: "record.stream.sound",
             systemImage: "speaker.wave.2",
-            detail: soundSummaryDetail
+            detail: "Voice: your meeting app"
         ) {
             soundSection
+        }
+    }
+
+    @ViewBuilder private func highlight(_ sectionID: String) -> some View {
+        if record.highlightedSectionID == sectionID {
+            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                .strokeBorder(LuttyTheme.accent, lineWidth: 1.5)
+                .allowsHitTesting(false)
         }
     }
 
     // MARK: - Pinned Stream Readiness Header (Plan 100 / A4-01, A4-10, A4-18)
 
     private var streamReadinessHeader: some View {
+        let readiness = stream.readiness
         let consequence = stream.isOnAir
-            ? "ON AIR · \(stream.onAirElapsedText) · \(stream.activeRoute?.summary ?? stream.currentShareTargetName)"
-            : "Off Air · \(stream.currentShareTargetName) · \(stream.displaySize.formatted) · \(stream.frameRate.title)"
+            ? "On air · \(stream.onAirElapsedText) · \(stream.activeRoute?.summary ?? stream.currentShareTargetName)"
+            : "Off air · \(stream.currentShareTargetName) · \(stream.displaySize.formatted) · \(stream.frameRate.title)"
+        let blocked: PrimaryActionHeader.BlockedReason? = stream.isOnAir || readiness.canGoOnAir ? nil : .init(
+            message: readiness.message ?? "Nothing would show.",
+            detail: readiness.fix.map { "\($0.title) to go on air." },
+            openFixingSection: readiness.fix.map { fix in { stream.perform(fix) } })
 
         return PrimaryActionHeader(
-            title: stream.isOnAir ? "Off Air" : "On Air",
+            title: stream.isOnAir ? "Go Off Air" : "Go On Air",
             systemImage: stream.isOnAir ? "stop.circle.fill" : "dot.radiowaves.left.and.right",
             consequence: consequence,
+            blockedReason: blocked,
             identifier: "lutty.stream.inspector.onAir",
             prominentTint: stream.isOnAir ? LuttyTheme.live : nil,
-            action: stream.toggleOnAir
+            action: { stream.toggleOnAir() }
         )
-        .banner {
-            if stream.hasPendingDisplayChange {
-                pendingDisplayChangeBanner
-            }
-        }
+        .topAccessory { broadcastNotices }
+        .banner { readinessDetails(readiness) }
         .padding(.bottom, 8)
         .overlay(alignment: .bottom) {
             LuttyDivider()
@@ -362,27 +422,100 @@ struct StreamPanel: View {
         .accessibilityIdentifier("lutty.stream.readinessHeader")
     }
 
+    /// Failures and changes, above the button and outside every section, so nothing goes wrong out of sight.
+    @ViewBuilder private var broadcastNotices: some View {
+        if let error = stream.goOnAirError {
+            LuttyBanner(severity: .error, title: StreamWorkspace.notOnAirTitle, message: error,
+                        dismissAction: { stream.dismissError() })
+        }
+        if let offAir = stream.offAirNotice {
+            RecordNoticeBanner(notice: .offAir(offAir, stream: stream))
+        }
+        if stream.hasPendingDisplayChange {
+            pendingDisplayChangeBanner
+        }
+        if let fallback = stream.fallbackNotice {
+            LuttyBanner(severity: .warning, message: fallback, systemImage: "info.circle",
+                        dismissAction: { stream.dismissFallbackNotice() })
+        }
+        RecordNoticeList(notices: record.notices(in: .stream))
+        if record.phase == .review, let take = record.review {
+            savedTakeNotice(take)
+        }
+    }
+
+    private func savedTakeNotice(_ take: RecordTakeSummary) -> some View {
+        var actions: [RecordNotice.Action] = []
+        if let directory = take.takeDirectory {
+            actions = [
+                .init(title: "Edit This Take", isProminent: !stream.isOnAir) {
+                    Task { await workspace.spawnCompositeProjectFromTake(take) }
+                },
+                .init(title: "Show in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([directory])
+                },
+            ]
+        }
+        return RecordNoticeBanner(notice: RecordNotice(
+            id: "saved", severity: .info, title: "Recording finished", message: take.title,
+            symbol: "checkmark.circle", actions: actions, dismiss: { record.recordAnotherTake() }))
+    }
+
+    /// What the current layout needs and whether it's there. Hidden once everything is.
+    @ViewBuilder private func readinessDetails(_ readiness: StreamReadiness) -> some View {
+        if readiness.level != .ready {
+            VStack(alignment: .leading, spacing: 4) {
+                if readiness.level == .partial || stream.isOnAir, let message = readiness.message {
+                    LuttyBanner(severity: .warning, message: message)
+                }
+                ForEach(readiness.items) { item in
+                    HStack(spacing: 8) {
+                        Image(systemName: item.isReady ? "checkmark.circle.fill" : "exclamationmark.circle")
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(item.isReady ? LuttyTheme.success : LuttyTheme.warning)
+                            .accessibilityHidden(true)
+                        Text(item.title)
+                            .font(LuttyTheme.secondaryFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                        Spacer(minLength: 6)
+                        Text(item.value)
+                            .font(LuttyTheme.secondaryFont)
+                            .foregroundStyle(LuttyTheme.primary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if let fix = item.fix {
+                            Button(fix.title) { stream.perform(fix) }
+                                .buttonStyle(LuttyButtonStyle(compact: true))
+                                .fixedSize()
+                        }
+                    }
+                    .frame(minHeight: 28)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("\(item.title), \(item.isReady ? "ready" : "not ready")")
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("lutty.stream.readiness")
+        }
+    }
+
     private var pendingDisplayChangeBanner: some View {
         let nextSize = stream.pendingOnAirResize ?? stream.displaySize
         let nextRate = stream.pendingOnAirFrameRate ?? stream.frameRate
         let warningDetail: String = switch stream.activeRoute {
         case .virtualDisplay:
-            "Changing to \(nextSize.formatted) · \(nextRate.title) while On Air will recreate the virtual display and briefly interrupt screen sharing."
+            "Changing to \(nextSize.formatted) · \(nextRate.title) while on air will recreate the virtual display and briefly interrupt screen sharing."
         case .realDisplay:
-            "Changing to \(nextSize.formatted) · \(nextRate.title) while On Air will update the composition canvas (secondary display stays at its native resolution)."
+            "Changing to \(nextSize.formatted) · \(nextRate.title) while on air will update the composition canvas (secondary display stays at its native resolution)."
         case .outputWindow:
-            "Changing to \(nextSize.formatted) · \(nextRate.title) while On Air will resize the Lutty Output window."
+            "Changing to \(nextSize.formatted) · \(nextRate.title) while on air will resize the Lutty Output window."
         case nil:
-            "Changing to \(nextSize.formatted) · \(nextRate.title) while On Air will recreate the display and briefly interrupt screen sharing."
+            "Changing to \(nextSize.formatted) · \(nextRate.title) while on air will recreate the display and briefly interrupt screen sharing."
         }
         return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            LuttyBanner(
-                severity: .warning,
-                message: warningDetail,
-                dismissAction: { stream.cancelPendingDisplayChange() }
-            )
+            LuttyBanner(severity: .warning, message: warningDetail)
             HStack(spacing: LuttyTheme.rowSpacing) {
-                Button("Apply & Recreate") {
+                Button("Apply and Reopen") {
                     stream.confirmPendingDisplayChange()
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: true, compact: true))
@@ -399,13 +532,6 @@ struct StreamPanel: View {
 
     private var streamSection: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            if let fallback = stream.fallbackNotice {
-                LuttyBanner(severity: .warning, message: fallback, systemImage: "info.circle")
-            }
-            if let error = stream.errorMessage {
-                LuttyBanner(severity: .error, message: error)
-            }
-
             LuttyPicker(
                 "Layout",
                 selection: Binding(
@@ -417,13 +543,13 @@ struct StreamPanel: View {
                     return LuttyChoice(option.id, key.map { "\(option.name)  \($0)" } ?? "\(option.number)  \(option.name)")
                 }
             )
-            .optionTooltip("Layout", detail: "Switch the live Stream layout. Keys 1–9 also switch layouts on stage.")
+            .optionTooltip("Layout", detail: "Switch the Stream layout. Keys 1–9 switch it while the stage has focus.")
 
             LuttyFormRow("Focus") {
                 LuttyIconButton(
-                    title: "Cycle Focus (Tab)",
+                    title: "Cycle Focus",
                     systemImage: "arrow.triangle.2.circlepath",
-                    detail: "Cycle which source is featured in the focus slot (Tab).",
+                    detail: "Feature the next source. \(StreamStage.focusKey) does it while the stage has focus.",
                     prominent: stream.focusedRole != .focus,
                     showsTitle: true
                 ) {
@@ -431,12 +557,17 @@ struct StreamPanel: View {
                 }
             }
 
-            Toggle("Record too", isOn: $stream.recordToo)
-                .disabled(stream.isOnAir)
+            Toggle(RecordWhileOnAirRule.title, isOn: $stream.recordToo)
                 .optionTooltip(
-                    "Record Too",
-                    detail: "Save raw streams and cues alongside live streaming. Stops recording when you go Off Air."
+                    "Record While On Air",
+                    detail: "Going on air also starts a recording, with each source in its own file. Going off air stops it."
                 )
+                .luttyDisabled(reason: RecordWhileOnAirRule.disabledReason(isOnAir: stream.isOnAir))
+            if stream.recordToo {
+                RecordDevicePicker(record: record, device: .microphone, title: "Recording mic")
+                RecordSaveFolderRow(record: record)
+                    .luttyDisabled(reason: record.setupLockedReason)
+            }
 
             LuttyRowNote(
                 "Nothing leaves your Mac except the display or window you explicitly share inside your meeting app.",
@@ -458,41 +589,23 @@ struct StreamPanel: View {
 
     private var sourcesSection: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            streamSourceRow(
-                symbol: "video",
-                title: "Camera",
-                detail: record.selectedCamera?.name,
-                active: record.cameraID != nil
-            )
-            streamSourceRow(
-                symbol: "display",
-                title: "Screen",
-                detail: record.screen == .none ? nil : record.screenDisplayLabel,
-                active: record.screen != .none
-            )
-            streamContentSourceRow(index: 0, title: "Content 1", url: record.content1)
+            RecordDevicePicker(record: record, device: .camera)
+            RecordScreenPicker(record: record)
+            contentRow(index: 0, slot: .content1, url: record.content1)
+            contentRow(index: 1, slot: .content2, url: record.content2)
+            RecordAttachmentRow(workspace: workspace, record: record, slot: .background)
+                .luttyDisabled(reason: record.setupLockedReason)
                 .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-                    handleStreamAttachmentDrop(record: record, providers: providers, slot: .content1)
+                    handleStreamAttachmentDrop(record: record, providers: providers, slot: .background)
                 }
-            streamContentSourceRow(index: 1, title: "Content 2", url: record.content2)
-                .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-                    handleStreamAttachmentDrop(record: record, providers: providers, slot: .content2)
-                }
-            streamSourceRow(
-                symbol: "photo",
-                title: "Background",
-                detail: record.background?.lastPathComponent,
-                active: record.background != nil
-            )
-            .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-                handleStreamAttachmentDrop(record: record, providers: providers, slot: .background)
-            }
+            RecordArmedAttachmentHint(record: record)
 
             if let feedback = stream.lastCueFeedback {
                 HStack(spacing: 6) {
                     Image(systemName: "bolt.fill")
                         .font(LuttyTheme.captionFont)
                         .foregroundStyle(LuttyTheme.accent)
+                        .accessibilityHidden(true)
                     Text(feedback)
                         .font(LuttyTheme.captionFont)
                         .foregroundStyle(LuttyTheme.secondary)
@@ -500,91 +613,40 @@ struct StreamPanel: View {
                         .truncationMode(.tail)
                 }
             }
-
-            LuttyIconButton(
-                title: "Edit in Capture",
-                systemImage: "slider.horizontal.3",
-                detail: "Switch to Capture to change camera, microphone, screen, or attachments.",
-                showsTitle: true
-            ) {
-                record.section = .capture
-            }
-            .accessibilityIdentifier("lutty.stream.editInCapture")
         }
     }
 
-    private func streamSourceRow(symbol: String, title: String, detail: String?, active: Bool) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: symbol)
-                .font(LuttyTheme.captionFont)
-                .foregroundStyle(active ? LuttyTheme.accent : LuttyTheme.secondary)
-                .frame(width: 16)
-                .accessibilityHidden(true)
-            Text(title)
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-            Spacer(minLength: 6)
-            Text(detail ?? "None")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(active ? LuttyTheme.primary : LuttyTheme.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Image(systemName: active ? "checkmark.circle.fill" : "circle.dashed")
-                .font(LuttyTheme.captionFont)
-                .foregroundStyle(active ? LuttyTheme.success : LuttyTheme.secondary.opacity(0.5))
-                .accessibilityHidden(true)
-        }
-        .padding(.vertical, 2)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(title), \(detail ?? "None")")
-    }
-
-    private func streamContentSourceRow(index: Int, title: String, url: URL?) -> some View {
+    /// A content file with the button that shows or plays it on the stream.
+    private func contentRow(index: Int, slot: RecordAttachmentSlot, url: URL?) -> some View {
         let isSelected = stream.activeContentIndex == index
         let isPlaying = isSelected && stream.isContentPlaying
         let isVideo = url.map(MediaFormats.isVideo) ?? false
-
-        return HStack(spacing: 8) {
-            Image(systemName: isVideo ? "film" : "photo.on.rectangle")
-                .font(LuttyTheme.captionFont)
-                .foregroundStyle(url != nil ? LuttyTheme.accent : LuttyTheme.secondary)
-                .frame(width: 16)
-                .accessibilityHidden(true)
-            Text(title)
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-            Spacer(minLength: 6)
-            Text(url?.lastPathComponent ?? "None")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(url != nil ? LuttyTheme.primary : LuttyTheme.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
+        let verb = isPlaying ? "Stop" : (isVideo ? "Play" : (isSelected ? "Hide" : "Show"))
+        return VStack(alignment: .trailing, spacing: 4) {
+            RecordAttachmentRow(workspace: workspace, record: record, slot: slot)
+                .luttyDisabled(reason: record.setupLockedReason)
             if url != nil {
-                Button {
+                Button("\(verb) \(slot.title)", systemImage: isPlaying ? "stop.fill" : (isVideo ? "play.fill" : "photo")) {
                     stream.toggleContentPlayback(index: index)
-                } label: {
-                    Image(systemName: isPlaying ? "stop.fill" : (isSelected && !isVideo ? "checkmark.circle.fill" : "play.fill"))
-                        .font(LuttyTheme.captionFont.weight(.semibold))
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: isPlaying || isSelected, compact: true))
-                .accessibilityLabel(isPlaying ? "Stop \(title)" : "Play \(title)")
                 .optionTooltip(
-                    isPlaying ? "Stop \(title)" : "Play \(title)",
+                    "\(verb) \(slot.title)",
                     detail: isPlaying
-                        ? "Stop playing this content slot on the stream."
-                        : "Show or play this content slot on the stream."
-                )
-            } else {
-                Image(systemName: "circle.dashed")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary.opacity(0.5))
-                    .accessibilityHidden(true)
+                        ? "Stop playing this file on the stream."
+                        : (isVideo ? "Play this video on the stream." : "Choose whether this picture leads on the stream."))
             }
         }
-        .padding(.vertical, 2)
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            handleStreamAttachmentDrop(record: record, providers: providers, slot: slot)
+        }
     }
 
     // MARK: - 2. Display
+
+    private var outputLockedReason: String? {
+        stream.isOnAir ? "Go off air to change this." : nil
+    }
 
     private var displaySection: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
@@ -635,9 +697,9 @@ struct StreamPanel: View {
             LuttyPicker(
                 "Output mode",
                 selection: $stream.outputModePreference,
-                choices: StreamOutputModePreference.allCases.map { LuttyChoice($0, $0.title) }
+                choices: StreamOutputModePreference.allCases.map { LuttyChoice($0, $0.title) },
+                disabledReason: outputLockedReason
             )
-            .disabled(stream.isOnAir)
 
             if stream.outputModePreference == .realDisplay || !stream.secondaryRealDisplays.isEmpty {
                 let secondary = stream.secondaryRealDisplays
@@ -656,9 +718,9 @@ struct StreamPanel: View {
                         ),
                         choices: secondary.map { display in
                             LuttyChoice(display.displayID, "\(display.name) (\(display.resolvedStreamSize.formatted))")
-                        }
+                        },
+                        disabledReason: outputLockedReason
                     )
-                    .disabled(stream.isOnAir)
                 }
             }
 
@@ -685,102 +747,49 @@ struct StreamPanel: View {
 
     // MARK: - 3. Sound (`Plan 113`)
 
-    private var soundSummaryDetail: String {
-        if let mic = record.selectedMicrophone {
-            return mic.name
-        }
-        return "Shared via \(stream.selectedConnectApp.title)"
-    }
-
     private var soundSection: some View {
-        let mic = record.selectedMicrophone
-        let contentVideos = [record.content1, record.content2]
-            .compactMap { $0 }
-            .filter(MediaFormats.isVideo)
-        let contentAudioStatus: String = if contentVideos.isEmpty {
-            "No content video attached"
-        } else if stream.isContentPlaying {
-            "Playing via system output"
-        } else if contentVideos.count == 1 {
-            "1 video ready (routes via \(stream.selectedConnectApp.title))"
-        } else {
-            "\(contentVideos.count) videos ready (route via \(stream.selectedConnectApp.title))"
-        }
-
+        let app = stream.selectedConnectApp == .other ? "your meeting app" : stream.selectedConnectApp.title
+        let hasContentVideo = [record.content1, record.content2].contains { $0.map(MediaFormats.isVideo) ?? false }
+        let steps = [
+            "Choose your microphone in \(app). It alone sends your voice.",
+            hasContentVideo
+                ? "Turn on sound sharing in \(app), so people hear your content video."
+                : "Turn on sound sharing in \(app) if you play a video with sound.",
+        ]
         return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            VStack(alignment: .leading, spacing: 6) {
-                LuttyGroupLabel("Live Sound & Routing")
-
-                streamSourceRow(
-                    symbol: "mic.fill",
-                    title: "Microphone",
-                    detail: mic?.name ?? "None selected",
-                    active: mic != nil
-                )
-                .accessibilityIdentifier("lutty.stream.sound.microphone")
-
-                streamSourceRow(
-                    symbol: "film",
-                    title: "Content Audio",
-                    detail: contentAudioStatus,
-                    active: !contentVideos.isEmpty
-                )
-                .accessibilityIdentifier("lutty.stream.sound.contentAudio")
-
-                streamSourceRow(
-                    symbol: "video.bubble",
-                    title: "Meeting App",
-                    detail: stream.selectedConnectApp.title,
-                    active: stream.isOnAir
-                )
+            LuttyBanner(severity: .info,
+                        message: "Lutty sends the picture, not your voice. Mute yourself in \(app).",
+                        systemImage: "mic")
                 .accessibilityIdentifier("lutty.stream.sound.meetingApp")
-
-                LuttyIconButton(
-                    title: "Configure Mic in Capture",
-                    systemImage: "mic",
-                    detail: "Switch to Capture to select a microphone input and verify live audio levels.",
-                    showsTitle: true
-                ) {
-                    record.section = .capture
-                    LuttySectionRegistry.open("record.sources")
-                }
-                .accessibilityIdentifier("lutty.stream.sound.configureMic")
-            }
-            .padding(LuttyTheme.rowSpacing)
-            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("lutty.stream.sound.routingCard")
-
-            LuttyGroupLabel("Share Sound Checklist")
+            LuttyGroupLabel("To share sound")
             VStack(alignment: .leading, spacing: 5) {
-                streamSoundChecklistItem(
-                    "Select your microphone directly inside \(stream.selectedConnectApp.title) so your voice is not doubled."
-                )
-                streamSoundChecklistItem(
-                    "Enable \"Share sound\" / \"Include sound\" inside \(stream.selectedConnectApp.title) when playing Content videos with audio."
-                )
-                if stream.recordToo {
-                    streamSoundChecklistItem(
-                        "Record Too is enabled: Lutty records your configured Capture microphone alongside the live stream."
-                    )
+                ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+                    numberedStep(index + 1, step)
                 }
+            }
+            if stream.recordToo {
+                LuttyRowNote(
+                    record.selectedMicrophone.map { "Your recording uses \($0.name). Muting it in Lutty changes the recording only." }
+                        ?? "Your recording has no microphone. Choose one in Stream, under \(RecordWhileOnAirRule.title).",
+                    font: LuttyTheme.captionFont)
+                    .accessibilityIdentifier("lutty.stream.sound.microphone")
             }
             LuttyRowNote(StreamConnectGuide.sharedAudioNote, font: LuttyTheme.captionFont)
         }
     }
 
-    private func streamSoundChecklistItem(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: 6) {
-            Image(systemName: "checkmark.circle")
-                .font(LuttyTheme.captionFont)
+    private func numberedStep(_ number: Int, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 7) {
+            Text("\(number).")
+                .font(LuttyTheme.secondaryFont.weight(.semibold).monospacedDigit())
                 .foregroundStyle(LuttyTheme.accent)
-                .padding(.top, 2)
-                .accessibilityHidden(true)
+                .frame(width: 16, alignment: .trailing)
             Text(text)
-                .font(LuttyTheme.captionFont)
+                .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.primary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - 4. Connect to…
@@ -796,16 +805,7 @@ struct StreamPanel: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(guide.steps.enumerated()), id: \.offset) { index, step in
-                    HStack(alignment: .top, spacing: 7) {
-                        Text("\(index + 1).")
-                            .font(LuttyTheme.secondaryFont.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(LuttyTheme.accent)
-                            .frame(width: 16, alignment: .trailing)
-                        Text(step)
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(LuttyTheme.primary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    numberedStep(index + 1, step)
                 }
             }
 

@@ -176,9 +176,6 @@ struct DepthEffectsControls: View {
 
     private var cinematicFocusGroup: some View {
         let cf = session.cinematicFocus
-        let range = cf.apertureRange
-        let recordedFraction = min(1, max(0, (cf.recordedAperture - range.lowerBound)
-            / max(0.01, range.upperBound - range.lowerBound)))
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text("Cinematic Focus")
@@ -217,46 +214,27 @@ struct DepthEffectsControls: View {
                 }
                 .font(LuttyTheme.secondaryFont.weight(.medium))
                 .buttonStyle(LuttyButtonStyle())
-                .disabled(!cf.isEdited)
                 .optionTooltip(
                     "Revert to Recorded Focus",
-                    detail: cf.isEdited
-                        ? "Restores the camera's recorded focus decisions and aperture. ⌘Z undoes."
-                        : "Nothing to reset"
+                    detail: "Restores the camera's recorded focus decisions and aperture. ⌘Z undoes."
                 )
+                .luttyDisabled(reason: cf.isEdited ? nil : "This clip already uses its recorded focus.")
             }
 
-            VStack(alignment: .leading, spacing: 2) {
-                LuttySliderHeader(title: "Aperture", value: cf.formattedAperture)
-                ZStack(alignment: .leading) {
-                    Slider(
-                        value: Binding(
-                            get: { session.cinematicFocus.aperture },
-                            set: { workspace.setCinematicAperture($0) }
-                        ),
-                        in: range,
-                        step: 0.1
-                    ) {
-                        Text("Cinematic Aperture")
-                    }
-                    .labelsHidden()
-                    .accessibilityValue(cf.formattedAperture)
-
-                    // Subtle tick marking the camera's recorded aperture along the track (UX-253).
-                    GeometryReader { geo in
-                        Rectangle()
-                            .fill(LuttyTheme.accent.opacity(0.85))
-                            .frame(width: 2, height: 8)
-                            .position(
-                                x: 8 + max(0, geo.size.width - 16) * recordedFraction,
-                                y: geo.size.height / 2
-                            )
-                    }
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                }
-                .frame(height: 20)
-            }
+            LuttySlider(
+                title: "Aperture",
+                value: Binding(
+                    get: { session.cinematicFocus.aperture },
+                    set: { workspace.setCinematicAperture($0) }
+                ),
+                range: cf.apertureRange,
+                step: 0.1,
+                marker: cf.recordedAperture,
+                readout: cf.formattedAperture,
+                resetTo: cf.recordedAperture,
+                accessibilityTitle: "Cinematic aperture",
+                defaultLabel: "the recorded f/\(String(format: "%.1f", cf.recordedAperture))"
+            )
             .optionTooltip(
                 "Aperture",
                 detail: "Adjust simulated depth-of-field f-stop. The tick marks the camera's recorded f/\(String(format: "%.1f", cf.recordedAperture)) aperture."

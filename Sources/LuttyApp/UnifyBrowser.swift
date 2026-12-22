@@ -453,7 +453,7 @@ private struct GhostStoryboardStrip: View {
                     if offset > 0 {
                         Image(systemName: "chevron.right")
                             .font(LuttyTheme.captionFont.weight(.semibold))
-                            .foregroundStyle(LuttyTheme.secondary.opacity(0.45))
+                            .foregroundStyle(LuttyTheme.muted)
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         ZStack {
@@ -465,7 +465,7 @@ private struct GhostStoryboardStrip: View {
                                 }
                             Image(systemName: tile.symbol)
                                 .font(LuttyTheme.bodyFont)
-                                .foregroundStyle(LuttyTheme.secondary.opacity(0.5))
+                                .foregroundStyle(LuttyTheme.muted)
                         }
                         .frame(width: 96, height: 54)
                         .overlay(alignment: .topLeading) {
@@ -479,7 +479,7 @@ private struct GhostStoryboardStrip: View {
                         }
                         Text(tile.label)
                             .font(LuttyTheme.microFont)
-                            .foregroundStyle(LuttyTheme.secondary.opacity(0.65))
+                            .foregroundStyle(LuttyTheme.muted)
                     }
                     .padding(5)
                     .background(LuttyTheme.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))

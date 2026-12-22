@@ -38,6 +38,9 @@ struct SettingsEditingSection: View {
         "export.photosAlbum",
         "export.copyCaptionAfterExport",
         "export.revealInFinderAfterExport",
+        ExportLocationChoice.settingKey,
+        FirstExportPreset.photoSettingKey,
+        FirstExportPreset.videoSettingKey,
     ]
     private static let editingAdvancedKeys = [
         "editing.timeline.rippleDelete",
@@ -171,7 +174,7 @@ struct SettingsEditingSection: View {
                 exportAndPhotosSettings
             }
             .resetAction(title: "Reset Export & Photos",
-                         detail: "Restore None (Recents) album, turn off automatic caption copy, and turn on Finder reveal after export.",
+                         detail: "Start new projects at the original size without location, restore None (Recents) album, turn off automatic caption copy, and turn on Finder reveal after export.",
                          disabled: !photosAlbumState.customMode && exportOverrides == 0) {
                 onRequestSectionReset("Export & Photos", exportOverrides) {
                     photosAlbumState.customMode = false
@@ -179,6 +182,7 @@ struct SettingsEditingSection: View {
                     settings.photosDestinationAlbum = nil
                     settings.copyCaptionAfterExport = false
                     settings.revealInFinderAfterExport = true
+                    _ = try? settings.reset(keys: Self.exportKeys)
                 }
             }
 
@@ -203,7 +207,7 @@ struct SettingsEditingSection: View {
         return VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
             LuttySettingLinkRow(
                 key: "editing.timeline.rippleDelete",
-                title: "Close Gap (Ripple)",
+                title: "Close Gap After Delete",
                 valueText: settings.rippleDelete ? "On" : "Off",
                 scope: "App",
                 caption: "Toggle directly on the Timeline toolbar when editing video cuts.",
@@ -443,6 +447,9 @@ struct SettingsEditingSection: View {
     private var exportAndPhotosSettings: some View {
         let albumOverridden = settings.isOverridden("export.photosAlbum")
         return VStack(alignment: .leading, spacing: 10) {
+            LuttyChoiceSettingRow(key: FirstExportPreset.photoSettingKey)
+            LuttyChoiceSettingRow(key: FirstExportPreset.videoSettingKey)
+            LuttyChoiceSettingRow(key: ExportLocationChoice.settingKey)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 4) {
                     LuttySettingOverriddenDot(isOverridden: albumOverridden)

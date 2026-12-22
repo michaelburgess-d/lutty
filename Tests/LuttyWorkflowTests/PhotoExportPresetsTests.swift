@@ -149,16 +149,16 @@ struct PhotoExportPresetsTests {
 
     // MARK: - Catalog & Preset Coverage
 
-    @Test(.fastTest) func catalogLists18PhotoAnd11VideoPresetsAndPreservesLegacyAliases() throws {
+    @Test(.fastTest) func catalogLists19PhotoAnd12VideoPresetsAndPreservesLegacyAliases() throws {
         let photoPresets = ExportPresetCatalog.presets(for: .photo)
         let videoPresets = ExportPresetCatalog.presets(for: .video)
 
-        #expect(photoPresets.count == 18)
-        #expect(videoPresets.count == 11)
+        #expect(photoPresets.count == 19)
+        #expect(videoPresets.count == 12)
         #expect(Set(ExportPresetCatalog.all.map(\.id)).count == ExportPresetCatalog.all.count)
 
         let expectedPhotoIDs = [
-            "instagram-feed", "instagram-portrait", "instagram-square", "instagram-story",
+            "original", "instagram-feed", "instagram-portrait", "instagram-square", "instagram-story",
             "whatsapp", "social-wide", "web-2048", "web-email", "portfolio-4k", "png-alpha",
             "print-4x6", "print-5x7", "print-8x10", "print-a4",
             "high-def-image", "archival-tiff", "hdr-heif", "custom-photo",
@@ -166,7 +166,7 @@ struct PhotoExportPresetsTests {
         #expect(photoPresets.map(\.id) == expectedPhotoIDs)
 
         let expectedVideoIDs = [
-            "instagram-reel", "instagram-story", "instagram-feed", "vertical-hd",
+            "original", "instagram-reel", "instagram-story", "instagram-feed", "vertical-hd",
             "youtube-1080p", "youtube-4k", "whatsapp", "whatsapp-480p",
             "high-def-video", "poster-frame", "custom-video",
         ]
@@ -215,10 +215,8 @@ struct PhotoExportPresetsTests {
         #expect(!ExportSet.validPresetIDs.contains("prototype"))
         #expect(ExportSet.presetTitle(for: "print-8x10") == "Print 8×10 in")
         #expect(ExportSet.presetTitle(for: "vertical-hd") == "Shorts / TikTok 9:16")
-        #expect(ExportSetMember.defaultLocation(forPreset: "high-def-image"))
-        #expect(ExportSetMember.defaultLocation(forPreset: "archival-tiff"))
-        #expect(ExportSetMember.defaultLocation(forPreset: "hdr-heif"))
-        #expect(!ExportSetMember.defaultLocation(forPreset: "web-2048"))
+        // Location is left out of every built-in preset until a person asks for it.
+        #expect(ExportPresetCatalog.all.allSatisfy { !ExportSetMember.defaultLocation(forPreset: $0.id, following: .omit) })
 
         // Section titles and QuickExportValidation dpi integer typing.
         #expect(ExportPresetCategory.web.sectionTitle(for: .photo) == "Web & Portfolio")
@@ -227,6 +225,31 @@ struct PhotoExportPresetsTests {
         let typed = QuickExportValidation.typedSettings(from: ["dpi": "300", "longEdge": "2048"])
         #expect(typed["dpi"] == .int(300))
         #expect(typed["longEdge"] == .int(2048))
+    }
+
+    /// New projects export with this preset, so it must never pad, crop or shrink.
+    @Test(.fastTest) func originalPresetKeepsShapeAndSize() throws {
+        let grade = Grade()
+        let photo = try ProductionExport.Configuration(source: Self.syntheticPhoto, preset: "original", settings: [:])
+        #expect(photo.extensions == ["jpg"])
+        for size in [CGSize(width: 6000, height: 4000), CGSize(width: 48, height: 64)] {
+            let plan = try photo.resolve(bounds: CGRect(origin: .zero, size: size), grade: grade, aspect: "keep", ext: "jpg")
+            #expect(plan.width == Int(size.width) && plan.height == Int(size.height))
+        }
+
+        let video = try ProductionExport.Configuration(source: Self.syntheticVideo, preset: "original", settings: [:])
+        #expect(video.extensions == ["mp4"])
+        func videoPlan(_ width: Int, _ height: Int) throws -> ProductionExport.Plan {
+            try video.resolve(bounds: CGRect(x: 0, y: 0, width: width, height: height), grade: grade,
+                              aspect: "keep", ext: "mp4", duration: 10, fps: 30)
+        }
+        let hd = try videoPlan(1920, 1080)
+        #expect(hd.width == 1920 && hd.height == 1080 && hd.codec == "h264" && hd.videoBitrate == 9_331_200)
+        let vertical = try videoPlan(2160, 3840)
+        #expect(vertical.width == 2160 && vertical.height == 3840 && vertical.codec == "h264")
+        // H.264 stops at 4096 pixels a side.
+        let large = try videoPlan(5760, 3240)
+        #expect(large.width == 5760 && large.height == 3240 && large.codec == "hevc")
     }
 
     // MARK: - Auto-Orientation & Sizing
@@ -623,7 +646,8 @@ struct PhotoExportPresetsTests {
         #expect(ExportPresetCatalog.supports(presetID: saved1.id, isVideo: false))
         #expect(!ExportPresetCatalog.supports(presetID: saved1.id, isVideo: true))
         #expect(ExportSet.presetTitle(for: saved1.id) == "Client Web 150 DPI")
-        #expect(!ExportSetMember.defaultLocation(forPreset: saved1.id))
+        // A saved preset's own choice wins over the setting.
+        #expect(!ExportSetMember.defaultLocation(forPreset: saved1.id, following: .include))
 
         // Slug deduplication when two distinct names slugify identically.
         let dup1 = try store.save(UserExportPreset(

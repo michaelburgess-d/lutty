@@ -4,36 +4,6 @@ import SwiftUI
 import LuttyUnify
 import LuttyProject
 
-/// View-only NLE timeline commands surfaced in the Command Palette (`⌘K`).
-enum NLETimelineCommand: String, CaseIterable, Sendable {
-    case zoomIn
-    case zoomOut
-    case fit
-    case toggleSnapping
-
-    var entryID: String { "nle.timeline.\(rawValue)" }
-
-    var title: String {
-        switch self {
-        case .zoomIn: "Timeline: Zoom In"
-        case .zoomOut: "Timeline: Zoom Out"
-        case .fit: "Timeline: Fit Timeline"
-        case .toggleSnapping: "Timeline: Toggle Magnetic Snapping"
-        }
-    }
-
-    var keywords: [String] {
-        switch self {
-        case .zoomIn: ["timeline", "nle", "zoom", "magnify", "ruler"]
-        case .zoomOut: ["timeline", "nle", "zoom", "ruler"]
-        case .fit: ["timeline", "nle", "zoom", "fit", "reset"]
-        case .toggleSnapping: ["timeline", "nle", "snap", "magnetic", "cuts", "markers"]
-        }
-    }
-
-    var suggestedAction: String { "Run" }
-}
-
 /// View-only shell layout commands surfaced in the Command Palette (`⌘K`) (`UX-134`, `UX-022`).
 enum ShellLayoutCommand: String, CaseIterable, Sendable {
     case inspectorLeft
@@ -92,14 +62,16 @@ enum ProjectPaletteCommand: String, CaseIterable, Sendable {
         }
     }
 
-    var shortcutText: String? {
+    /// The shortcut action this row stands for. Its key comes from the person's shortcuts, and the action gets no
+    /// second row of its own.
+    var shortcutAction: ShortcutAction? {
         switch self {
-        case .newProject: "⇧⌘N"
-        case .openProject: "⇧⌘O"
-        case .saveProject: "⌘S"
-        case .saveProjectAs: "⇧⌘S"
-        case .projectSettings: "⌥⌘,"
-        case .closeProject: "⌘W"
+        case .newProject: .newProject
+        case .openProject: .openProject
+        case .saveProject: .saveProject
+        case .saveProjectAs: .saveProjectAs
+        case .projectSettings: .projectSettings
+        case .closeProject: .closeProject
         case .consolidateMedia, .createReelFromSelection, .createCompositeFromSelection: nil
         }
     }
@@ -162,8 +134,6 @@ enum PaletteCommand: Sendable {
     case helpTopic(String)
     /// Opens Updates (`What's New`), optionally expanding the matching release disclosure (`UX-126`). Changes no edits.
     case whatsNew(releaseID: String?)
-    /// Runs an NLE timeline view control (zoom, fit, magnetic snapping). Changes no edits.
-    case nleTimeline(NLETimelineCommand)
     /// Runs a shell layout preference command (Inspector side, Collapse/Expand All Sections). Changes no edits.
     case shellLayout(ShellLayoutCommand)
     /// Routes the clean external viewer to a secondary display (`nil` returns to Main Window Only, `UX-252`).
@@ -500,7 +470,7 @@ extension Workspace {
         case .project, .recentProject:
             return true
         case .action(let action):
-            return [.openFolder, .importMedia, .importStyles, .grabFrame, .pasteEditsSpecial, .showHistory, .focusSearch,
+            return [.openFolder, .importMedia, .importStyles, .fullScreenPreview, .openSegmentSpeed, .pasteEditsSpecial, .showHistory, .focusSearch,
                     .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch, .openModels].contains(action)
         case .recentFolder, .control, .inspectorSection, .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew,
              .findFrames, .goToTime:
@@ -508,7 +478,7 @@ extension Workspace {
             return true
         case .tab, .exportPreset, .userExportPreset, .textPreset, .unifyStyle, .media:
             return cropDraftNeedsConfirmation
-        case .style, .recipe, .nleTimeline, .shellLayout, .externalViewerDisplay, .recordSteps, .selectPicks:
+        case .style, .recipe, .shellLayout, .externalViewerDisplay, .recordSteps, .selectPicks:
             return false
         }
     }
@@ -678,13 +648,6 @@ extension Workspace {
                 LuttySectionRegistry.open("updates.history")
                 LuttySectionRegistry.open("updates.release.\(releaseID)")
             }
-        case .nleTimeline(let command):
-            switch command {
-            case .zoomIn: zoomInTimeline()
-            case .zoomOut: zoomOutTimeline()
-            case .fit: fitTimeline()
-            case .toggleSnapping: toggleTimelineSnapping()
-            }
         case .shellLayout(let command):
             switch command {
             case .inspectorLeft: setLayoutSide(.left)
@@ -732,7 +695,7 @@ extension Workspace {
             setPreviewArrangement(.single)
         }
         let readout = viewerZoomReadout
-        let notice = "Viewer Zoom (\(readout)) — in the Preview controls below (1 Fit, 2 Actual Size)"
+        let notice = "Viewer Zoom (\(readout)) — in the Preview controls below"
         lastCommandNotice = notice
         status = notice
         AccessibilityNotification.Announcement("Viewer Zoom, \(readout), in the Preview controls below the viewer.").post()
@@ -842,7 +805,8 @@ extension Workspace {
         switch action {
         case .settingsTab, .helpTab, .updatesTab, .openModels, .openFolder, .importMedia,
              .quickCaptureLast, .quickCaptureDesktop, .quickCaptureAllSources, .quickCaptureWindow,
-             .toggleRecordMicrophoneMute:
+             .toggleRecordMicrophoneMute,
+             .newProject, .openProject, .saveProject, .saveProjectAs, .projectSettings, .closeProject:
             return nil
         case .recordCaptureTab:
             return projectNavigationUnavailableReason(forTab: .recordCapture)
@@ -866,7 +830,7 @@ extension Workspace {
             return projectNavigationUnavailableReason(forTab: .export)
         case .exportBatch:
             return projectNavigationUnavailableReason(forTab: .batch)
-        case .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab,
+        case .mediaTab, .stylesTab, .pictureTab, .videoTab, .audioTab, .textTab, .exportTab,
              .unifyTab, .batchTab, .generationTab, .automationTab, .workflowsTab, .recordTab:
             guard let targetPage = ShortcutContext.shortcutPages[action],
                   let destination = Page.allCases.first(where: { $0.automationName == targetPage }) else {
@@ -1014,39 +978,6 @@ extension Workspace {
             return nil
         case .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew:
             return nil
-        case .nleTimeline(let nleCommand):
-            guard canUseNLETimelineControls else {
-                return "Needs a video, Unify, or Composite timeline with visible lanes"
-            }
-            let activeState: NLETimelineViewState
-            let activeDuration: Double
-            let activeFPS: Double
-            if columnRegions.transport == .storyboard, let plan = unify.plan {
-                activeState = unifyNLETimelineState
-                activeDuration = plan.duration
-                activeFPS = Double(max(1, plan.fps))
-            } else if columnRegions.transport == .composite, let composite = loadedRecord?.composite {
-                activeState = compositeNLETimelineState
-                activeDuration = composite.duration
-                activeFPS = composite.project.output.frameRate.value
-            } else {
-                activeState = nleTimelineState
-                activeDuration = duration
-                activeFPS = effectiveTimelineFPS
-            }
-            switch nleCommand {
-            case .zoomIn:
-                let canZoomIn = activeState.canZoomIn(
-                    duration: activeDuration,
-                    viewportWidth: activeState.lastViewportWidth,
-                    frameRate: activeFPS
-                )
-                return canZoomIn ? nil : "Timeline is already at maximum zoom"
-            case .zoomOut, .fit:
-                return activeState.isFitted ? "Timeline is already fitted to view" : nil
-            case .toggleSnapping:
-                return nil
-            }
         case .shellLayout(let shellCommand):
             switch shellCommand {
             case .inspectorLeft:
@@ -1145,11 +1076,11 @@ extension Workspace {
         case .grabFrame:
             (entry.title, ["grab frame"])
         case .openSegmentSpeed:
-            ("Shot Speed", ["segment speed", "shot speed", "section", "segment", "clip"])
+            (entry.title, ["shot speed", "section", "segment", "clip"])
         case .resetSegmentSpeed:
-            ("Reset Shot Speed", ["reset segment speed", "segment speed", "section", "segment", "clip"])
+            (entry.title, ["reset shot speed", "section", "segment", "clip"])
         case .deleteSection:
-            ("Delete Shot", ["delete section", "delete segment", "delete cut", "close gap", "section", "segment", "clip"])
+            (entry.title, ["delete segment", "delete cut", "delete title", "delete effect", "section", "segment", "clip"])
         case .rippleDelete:
             (entry.title, ["ripple", "ripple delete", "close gap", "section", "segment", "clip"])
         case .split:
@@ -1165,7 +1096,7 @@ extension Workspace {
         case .toggleMediaSelector:
             (entry.title, ["hide media selector", "show media selector"])
         case .toggleInspector:
-            (entry.title, ["expand preview", "hide inspector", "show inspector"])
+            (entry.title, ["hide inspector", "show inspector"])
         case .addSelectionToComposite:
             (entry.title, ["add selected media to composite", "add selected files to composite", "compose selected"])
         case .returnToComposite:
@@ -1200,12 +1131,13 @@ extension Workspace {
 
         // Project lifecycle command group (Plan 102 §5.2).
         for projectCmd in ProjectPaletteCommand.allCases {
+            let keys = projectCmd.shortcutAction.map { profile.bindings(for: $0).map(\.display) } ?? []
             let entry = PaletteEntry(
                 id: projectCmd.entryID,
                 kind: .action,
                 title: projectCmd.title,
                 keywords: projectCmd.keywords,
-                shortcutText: projectCmd.shortcutText,
+                shortcutText: keys.isEmpty ? nil : keys.joined(separator: ", "),
                 suggestedAction: projectCmd.suggestedAction,
                 disabledReason: paletteUnavailableReason(.project(projectCmd)),
                 subtitle: "Project"
@@ -1237,21 +1169,10 @@ extension Workspace {
             profile: profile,
             disabledReason: { paletteUnavailableReason(.action($0)) }
         ) {
-            if let action = entry.shortcutAction {
+            // Project commands are listed above, with their recent projects.
+            if let action = entry.shortcutAction, !ShortcutAction.projectActions.contains(action) {
                 entries.append((Self.paletteGlossaryEntry(entry, action: action), .action(action)))
             }
-        }
-
-        for timelineCmd in NLETimelineCommand.allCases {
-            let entry = PaletteEntry(
-                id: timelineCmd.entryID,
-                kind: .action,
-                title: timelineCmd.title,
-                keywords: timelineCmd.keywords,
-                suggestedAction: timelineCmd.suggestedAction,
-                disabledReason: paletteUnavailableReason(.nleTimeline(timelineCmd))
-            )
-            entries.append((entry, .nleTimeline(timelineCmd)))
         }
 
         for shellCmd in ShellLayoutCommand.allCases {
@@ -1695,7 +1616,7 @@ struct CommandPaletteOverlay: View {
         case .recipe: "Recipe"
         case .exportPreset: "Export"
         case .textPreset: "Text"
-        case .unifyStyle: "Unify"
+        case .unifyStyle: "Reel"
         case .control: "Control"
         case .setting: "Setting"
         case .tutorial: "Tutorial"

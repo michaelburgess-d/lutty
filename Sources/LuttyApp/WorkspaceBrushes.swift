@@ -981,7 +981,7 @@ extension Workspace {
 
     // MARK: Coalescing & Formatting Helpers
 
-    /// Returns a continuous edit key when exactly one scalar or tonal-RGB slider changed in `PictureAdjustments`.
+    /// Returns a continuous edit key when exactly one scalar or one tonal-RGB range changed in `PictureAdjustments`.
     func pictureContinuousEditKey(
         from old: PictureAdjustments,
         to next: PictureAdjustments,
@@ -999,10 +999,10 @@ extension Workspace {
             changed.append(name)
         }
         if old.rgb != next.rgb {
-            for range in TonalRGBRange.allCases {
-                for channel in TonalRGBChannel.allCases where old.rgb[range, channel] != next.rgb[range, channel] {
-                    changed.append("rgb.\(range.rawValue).\(channel.rawValue)")
-                }
+            // One key for the range, not each channel: the colour wheel moves all three in one drag.
+            for range in TonalRGBRange.allCases
+            where TonalRGBChannel.allCases.contains(where: { old.rgb[range, $0] != next.rgb[range, $0] }) {
+                changed.append("rgb.\(range.rawValue)")
             }
         }
         if old.temporalNoiseReduction != next.temporalNoiseReduction {

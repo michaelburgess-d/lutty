@@ -355,7 +355,7 @@ struct MediaPanel: View {
                             Image(systemName: "xmark.circle.fill")
                                 .font(LuttyTheme.captionFont)
                                 .foregroundStyle(LuttyTheme.secondary)
-                                .frame(width: 20, height: 20)
+                                .frame(width: 24, height: 24)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)

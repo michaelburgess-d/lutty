@@ -186,20 +186,25 @@ enum TimelyTipEngine {
         }
 
         // Priority 3: First-run tour prompt (`UX-129`)
-        if !context.firstRunTourPromptDismissed,
-           !context.isFirstRunChecklistComplete,
-           !context.hasCompletedAnyTutorial {
-            return InfoTip(
-                id: firstRunTourTipID,
-                kind: .firstRunTour,
-                text: "New here? 2-min tour",
-                detail: "New here? Start the 2-minute tour in Help › Start Here for the quick checklist and starter tutorials.",
-                actionLabel: "Start Tour",
-                symbol: "book.pages"
-            )
-        }
+        return offersFirstRunTour(context) ? firstRunTourTip : nil
+    }
 
-        return nil
+    static let firstRunTourTip = InfoTip(
+        id: firstRunTourTipID,
+        kind: .firstRunTour,
+        text: "New here? 2-min tour",
+        detail: "New here? Start the 2-minute tour in Help › Start Here for the quick checklist and starter tutorials.",
+        actionLabel: "Start Tour",
+        symbol: "book.pages"
+    )
+
+    /// Whether to offer the tour, on the Project Hub and in the Info Area: until it's dismissed, or the
+    /// checklist or any tutorial is finished.
+    static func offersFirstRunTour(_ context: TimelyTipContext) -> Bool {
+        !context.isSuppressed
+            && !context.firstRunTourPromptDismissed
+            && !context.isFirstRunChecklistComplete
+            && !context.hasCompletedAnyTutorial
     }
 
     /// Evaluates the 6 one-time contextual tips in priority order, returning the first eligible non-dismissed tip.
@@ -514,7 +519,7 @@ struct TimelyTipObserver: View {
     }
 
     private func checkFolderMilestone() {
-        guard !workspace.isCaptureSession, workspace.currentFolder != nil else { return }
+        guard !workspace.isCaptureSession, !workspace.media.isEmpty else { return }
         settings.markFirstRunStepCompleted("openFolder")
     }
 

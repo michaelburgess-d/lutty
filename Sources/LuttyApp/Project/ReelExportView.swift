@@ -744,7 +744,7 @@ private struct UnifyReelCoverControls: View {
                 ) {
                     unify.scrub(to: coverTime)
                 }
-                .disabled(!hasCoverTime)
+                .luttyDisabled(reason: hasCoverTime ? nil : "This Reel has no chosen cover yet.")
 
                 LuttyIconButton(
                     title: "Clear",
@@ -757,19 +757,18 @@ private struct UnifyReelCoverControls: View {
                         config.reel.exportReelCover = false
                     }
                 }
-                .disabled(!hasCoverTime && !reelSettings.exportReelCover)
+                .luttyDisabled(reason: hasCoverTime || reelSettings.exportReelCover ? nil : "This Reel has no chosen cover yet.")
             }
 
-            VStack(alignment: .leading, spacing: 2) {
-                LuttySliderHeader(
-                    title: "Cover grid offset",
-                    value: gridOffset.formatted(.percent.precision(.fractionLength(0)))
-                )
-                Slider(value: offsetBinding, in: -1...1) { Text("Cover grid offset") }
-                    .labelsHidden()
-                    .accessibilityValue(gridOffset.formatted(.percent.precision(.fractionLength(0))))
-                    .sliderReset("Cover grid offset", value: offsetBinding, to: 0.0)
-            }
+            LuttySlider(
+                title: "Cover grid offset",
+                value: offsetBinding,
+                range: -1...1,
+                step: 0.01,
+                readout: gridOffset.formatted(.percent.precision(.fractionLength(0))),
+                resetTo: 0,
+                defaultLabel: "centred"
+            )
 
             Toggle("Export Cover JPEG", isOn: Binding(
                 get: { reelSettings.exportReelCover },

@@ -51,7 +51,8 @@ package struct LuttyIconButton: View {
 
 /// The app's button (`DESIGN-GUIDE.md §5.1`):
 /// - Regular: calm borderless `LuttyTheme.surface` fill lifting to `elevated` on hover/press.
-/// - Prominent (strict 1-CTA budget): solid `accent` fill with high-contrast dark ink text (or white on deep live red).
+/// - Prominent (strict 1-CTA budget): solid `accent` or tinted fill with high-contrast dark ink text on every tint.
+///   Disabled, it is an `elevated` fill with `secondary` text, so people can still read what they can't do yet.
 package struct LuttyButtonStyle: ButtonStyle {
     package var prominent = false
     package var compact = false
@@ -84,11 +85,10 @@ private struct LuttyButtonBody: View {
         let minSize: CGFloat = compact ? 26 : LuttyTheme.actionMinSize
         let resolvedAccent = tint ?? LuttyTheme.accent
         let emphasise = differentiateWithoutColor || contrast == .increased
-        let isDarkInkSolid = prominent && configuration.role != .destructive && tint == nil
-        let foreground: Color = if configuration.role == .destructive {
+        let foreground: Color = if prominent {
+            enabled ? LuttyTheme.accentInk : LuttyTheme.secondary
+        } else if configuration.role == .destructive {
             LuttyTheme.error
-        } else if prominent {
-            isDarkInkSolid ? LuttyTheme.accentInk : Color.white
         } else {
             LuttyTheme.primary
         }
@@ -101,7 +101,11 @@ private struct LuttyButtonBody: View {
             .background {
                 if prominent {
                     ZStack {
-                        shape.fill(resolvedAccent.opacity(configuration.isPressed ? 0.84 : (hover.isHovered && enabled ? 0.94 : 1.0)))
+                        if enabled {
+                            shape.fill(resolvedAccent.opacity(configuration.isPressed ? 0.84 : (hover.isHovered ? 0.94 : 1.0)))
+                        } else {
+                            shape.fill(LuttyTheme.elevated)
+                        }
                         if emphasise {
                             shape.strokeBorder(LuttyTheme.primary, lineWidth: 1.5)
                         }
@@ -125,9 +129,9 @@ private struct LuttyButtonBody: View {
                 }
             }
             .contentShape(Rectangle())
-            .opacity(enabled ? 1 : LuttyTheme.disabledOpacity)
+            .luttyDisabledLook(enabled: enabled, dims: !prominent)
             .onHover { hover.isHovered = $0 }
-            .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
+            .modifier(LuttyStyledButtonFocus(cornerRadius: radius))
     }
 }
 
@@ -155,7 +159,7 @@ package struct LuttySplitButton<MenuContent: View>: View {
     package var body: some View {
         let resolvedAccent = tint ?? LuttyTheme.accent
         let shape = RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-        let foreground: Color = prominent ? (tint == nil ? LuttyTheme.accentInk : Color.white) : LuttyTheme.primary
+        let foreground: Color = prominent ? (enabled ? LuttyTheme.accentInk : LuttyTheme.secondary) : LuttyTheme.primary
         let separatorColor: Color = prominent ? foreground.opacity(0.22) : Color.white.opacity(0.08)
         let emphasise = differentiateWithoutColor || contrast == .increased
 
@@ -184,7 +188,7 @@ package struct LuttySplitButton<MenuContent: View>: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
+            .luttyPressFocus()
             .onHover { hoverAction.isHovered = $0 }
             .accessibilityLabel(title)
             .modifier(OptionalAccessibilityIdentifier(id: actionIdentifier))
@@ -210,8 +214,8 @@ package struct LuttySplitButton<MenuContent: View>: View {
             .menuIndicator(.hidden)
             .menuStyle(.button)
             .buttonStyle(.plain)
-            .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
             .fixedSize()
+            .luttyPressFocus()
             .onHover { hoverMenu.isHovered = $0 }
             .accessibilityLabel(menuTitle)
             .modifier(OptionalAccessibilityIdentifier(id: menuIdentifier))
@@ -219,7 +223,7 @@ package struct LuttySplitButton<MenuContent: View>: View {
         }
         .background {
             if prominent {
-                shape.fill(resolvedAccent)
+                shape.fill(enabled ? resolvedAccent : LuttyTheme.elevated)
                     .shadow(
                         color: (LuttyTheme.isNeon && enabled) ? resolvedAccent.opacity(0.22) : .clear,
                         radius: 8,
@@ -236,7 +240,7 @@ package struct LuttySplitButton<MenuContent: View>: View {
             }
         }
         .clipShape(shape)
-        .opacity(enabled ? 1 : LuttyTheme.disabledOpacity)
+        .luttyDisabledLook(enabled: enabled, dims: !prominent)
     }
 
     package init(
@@ -281,6 +285,8 @@ package struct LuttyIconMenu<Content: View>: View {
     package let title: String
     package let systemImage: String
     package var detail: String?
+    /// Why the menu can't be used now. Disables and dims it, and replaces its tooltip and spoken hint.
+    package var disabledReason: String?
     @ViewBuilder package let content: () -> Content
     @StateObject private var hover = LuttyHoverBox()
 
@@ -299,22 +305,25 @@ package struct LuttyIconMenu<Content: View>: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
         .fixedSize()
+        .luttyPressFocus()
         .onHover { hover.isHovered = $0 }
         .accessibilityLabel(title)
         .optionTooltip(title, detail: detail ?? "")
+        .luttyDisabled(reason: disabledReason, title: title)
     }
 
     package init(
         title: String,
         systemImage: String,
         detail: String? = nil,
+        disabledReason: String? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.title = title
         self.systemImage = systemImage
         self.detail = detail
+        self.disabledReason = disabledReason
         self.content = content
     }
 }
@@ -428,6 +437,9 @@ package struct LuttyPicker<Value: Hashable>: View {
     package let accessibilityTitle: String?
     package let isActive: Bool
     package let placeholder: String
+    /// Why the picker can't be used now, as an instruction. Disables and dims it, and becomes its tooltip and spoken
+    /// hint: "Turn on Normalise Loudness to choose a target."
+    package let disabledReason: String?
 
     package init(
         _ title: String,
@@ -435,7 +447,8 @@ package struct LuttyPicker<Value: Hashable>: View {
         choices: [LuttyChoice<Value>],
         showsTitle: Bool = true,
         accessibilityTitle: String? = nil,
-        isActive: Bool = false
+        isActive: Bool = false,
+        disabledReason: String? = nil
     ) {
         self.title = title
         _selection = selection
@@ -444,6 +457,7 @@ package struct LuttyPicker<Value: Hashable>: View {
         self.accessibilityTitle = accessibilityTitle
         self.isActive = isActive
         self.placeholder = "Choose"
+        self.disabledReason = disabledReason
     }
 
     package init<Selection: Hashable>(
@@ -454,7 +468,8 @@ package struct LuttyPicker<Value: Hashable>: View {
         clearTitle: String? = nil,
         showsTitle: Bool = true,
         accessibilityTitle: String? = nil,
-        isActive: Bool = false
+        isActive: Bool = false,
+        disabledReason: String? = nil
     ) where Value == Selection? {
         self.title = title
         _selection = selection
@@ -467,6 +482,7 @@ package struct LuttyPicker<Value: Hashable>: View {
         self.accessibilityTitle = accessibilityTitle
         self.isActive = isActive
         self.placeholder = placeholder
+        self.disabledReason = disabledReason
     }
 
     package var body: some View {
@@ -495,6 +511,8 @@ package struct LuttyPicker<Value: Hashable>: View {
                 if fills { Spacer(minLength: 0) }
                 Image(systemName: "chevron.up.chevron.down").font(LuttyTheme.microFont.weight(.semibold))
                     .foregroundStyle(isActive ? LuttyTheme.accent : LuttyTheme.secondary)
+                    // The menu exposes each part of its label, so visible arrows would be a second control.
+                    .accessibilityHidden(true)
             }
             .foregroundStyle(isActive ? LuttyTheme.accent : LuttyTheme.primary)
             .padding(.horizontal, 9)
@@ -505,9 +523,11 @@ package struct LuttyPicker<Value: Hashable>: View {
         .menuIndicator(.hidden)
         .menuStyle(.button)
         .buttonStyle(.plain)
+        .luttyPressFocus(cornerRadius: LuttyTheme.fieldCornerRadius)
         .accessibilityLabel(accessibilityTitle ?? title)
         .accessibilityValue(current)
-        .disabled(choices.isEmpty)
+        .luttyDisabled(reason: disabledReason ?? (choices.isEmpty ? "There is nothing to choose from yet." : nil),
+                       title: accessibilityTitle ?? title)
     }
 }
 
@@ -595,7 +615,7 @@ package struct LuttySegments<Value: Hashable>: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
+                .luttyPressFocus(cornerRadius: LuttyTheme.fieldCornerRadius - 1)
                 .accessibilityLabel(choice.title)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .optionTooltip(choice.title, detail: detail(choice.id), action: shortcut(choice.id))
@@ -637,6 +657,18 @@ package struct LuttyTextFieldStyle: TextFieldStyle {
 
 package struct LuttyToggleStyle: ToggleStyle {
     package func makeBody(configuration: Configuration) -> some View {
+        LuttyToggleBody(configuration: configuration)
+    }
+
+    package init() {}
+}
+
+private struct LuttyToggleBody: View {
+    let configuration: ToggleStyle.Configuration
+    @StateObject private var hover = LuttyHoverBox()
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
         Button {
             configuration.isOn.toggle()
         } label: {
@@ -645,16 +677,26 @@ package struct LuttyToggleStyle: ToggleStyle {
                     .foregroundStyle(configuration.isOn ? LuttyTheme.accent : LuttyTheme.secondary)
                 configuration.label
             }
+            .frame(minHeight: 24)
+            .background {
+                if hover.isHovered && enabled {
+                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                        .fill(LuttyTheme.surface)
+                        // Drawn past the words so they keep their place on the form's edge.
+                        .padding(.horizontal, -4)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .luttyPressFocus(cornerRadius: LuttyTheme.badgeCornerRadius)
+        .luttyDisabledLook(enabled: enabled)
+        .onHover { hover.isHovered = $0 }
         .accessibilityRepresentation {
             Toggle(isOn: configuration.$isOn) { configuration.label }
                 .toggleStyle(.checkbox)
         }
     }
-
-    package init() {}
 }
 
 extension View {
@@ -724,7 +766,8 @@ package struct TrayIconButton: View {
             TrayIconGlyph(systemImage: systemImage, active: active, size: size)
         }
         .buttonStyle(.plain)
-        .opacity(enabled ? 1 : 0.4)
+        .luttyPressFocus(cornerRadius: LuttyTheme.badgeCornerRadius)
+        .luttyDisabledLook(enabled: enabled)
         .accessibilityLabel(title)
         .optionTooltip(title, detail: detail, action: shortcut)
     }
@@ -825,12 +868,14 @@ private struct LuttyLinkButtonBody: View {
             .foregroundStyle(quiet ? (hover.isHovered ? LuttyTheme.primary : LuttyTheme.secondary) : LuttyTheme.accent)
             .frame(minHeight: 24)
             .contentShape(Rectangle())
-            .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : LuttyTheme.disabledOpacity)
+            .opacity(isEnabled && configuration.isPressed ? 0.75 : 1)
+            .luttyDisabledLook(enabled: isEnabled)
             .onHover { hover.isHovered = $0 }
+            .modifier(LuttyStyledButtonFocus(cornerRadius: LuttyTheme.microCornerRadius))
     }
 }
 
-/// Shared inline text-link button style: accent by default, muted secondary when `quiet: true`, underline on hover.
+/// Shared inline text-link button style: accent by default, secondary when `quiet: true`, underline on hover.
 package struct LuttyLinkButtonStyle: ButtonStyle {
     package var quiet: Bool = false
 
@@ -851,6 +896,8 @@ package struct LuttyTitleMenu<Content: View>: View {
     package var fillsWidth: Bool = false
     package var detail: String = ""
     package var accessibilityLabel: String? = nil
+    /// Why the menu can't be used now. Disables and dims it, and replaces its tooltip and spoken hint.
+    package var disabledReason: String? = nil
     @ViewBuilder package let content: () -> Content
 
     package init(
@@ -860,6 +907,7 @@ package struct LuttyTitleMenu<Content: View>: View {
         fillsWidth: Bool = false,
         detail: String = "",
         accessibilityLabel: String? = nil,
+        disabledReason: String? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.title = title
@@ -868,6 +916,7 @@ package struct LuttyTitleMenu<Content: View>: View {
         self.fillsWidth = fillsWidth
         self.detail = detail
         self.accessibilityLabel = accessibilityLabel
+        self.disabledReason = disabledReason
         self.content = content
     }
 
@@ -901,7 +950,9 @@ package struct LuttyTitleMenu<Content: View>: View {
         .menuIndicator(.hidden)
         .menuStyle(.button)
         .buttonStyle(.plain)
+        .luttyPressFocus(cornerRadius: LuttyTheme.fieldCornerRadius)
         .accessibilityLabel(accessibilityLabel ?? title)
         .optionTooltip(accessibilityLabel ?? title, detail: detail)
+        .luttyDisabled(reason: disabledReason, title: accessibilityLabel ?? title)
     }
 }

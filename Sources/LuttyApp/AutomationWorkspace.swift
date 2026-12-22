@@ -1728,7 +1728,7 @@ enum WorkflowRecordingCommand: Equatable, Sendable {
         switch self {
         case .pause: "Pause Recording Steps"
         case .recordCurrentFile: "Record Steps"
-        case .recordUnify: "Record Unify Steps"
+        case .recordUnify: "Record Reel Steps"
         case .recordComposite: "Record Composite Steps"
         }
     }

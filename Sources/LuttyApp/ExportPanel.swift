@@ -4,6 +4,8 @@ import SwiftUI
 import LuttyWorkflow
 
 enum ExportTarget: String, CaseIterable, Identifiable {
+    // The photo or video's own shape and size
+    case original
     // Photo & Dual-mode Social
     case instagramFeed = "instagram-feed"
     case instagramPortrait = "instagram-portrait"
@@ -50,7 +52,8 @@ enum ExportTarget: String, CaseIterable, Identifiable {
     var detail: String { definition?.detail ?? "" }
     var supportedKinds: [ExportMediaKind] { definition?.supportedKinds ?? [.photo, .video] }
     var category: ExportPresetCategory { definition?.category ?? .custom }
-    var defaultIncludeLocation: Bool { definition?.defaultIncludeLocation ?? false }
+    /// The person's setting for location, for this preset.
+    var defaultIncludeLocation: Bool { ExportSetMember.defaultLocation(forPreset: rawValue) }
     var isPrintPreset: Bool { category == .print }
     var isSocialPreset: Bool { definition?.isSocialPreset ?? (category == .social) }
     var isDualMedia: Bool { definition?.isDualMedia ?? (supportedKinds.count > 1) }
@@ -91,6 +94,7 @@ enum ExportTarget: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
+        case .original: "photo.on.rectangle"
         case .instagramFeed: "camera"
         case .instagramPortrait: "rectangle.portrait"
         case .instagramSquare: "square"
@@ -128,7 +132,7 @@ enum ExportTarget: String, CaseIterable, Identifiable {
         case .verticalHD: .indigo
         case .highDefVideo: .purple
         case .posterFrame: .orange
-        case .customPhoto, .customVideo, .custom: .secondary
+        case .original, .customPhoto, .customVideo, .custom: .secondary
         }
     }
 }
@@ -475,7 +479,6 @@ struct ExportPanel: View {
                     workspace.persistExportConfigurationChange()
                 }
                 .onChange(of: workspace.exportLocation) { _, next in
-                    if workspace.batchPhotoStripGPS != !next { workspace.batchPhotoStripGPS = !next }
                     if workspace.batchCarouselOptions.includeLocation != next { workspace.batchCarouselOptions.includeLocation = next }
                     workspace.persistExportConfigurationChange()
                 }
@@ -646,7 +649,7 @@ struct ExportPanel: View {
             Toggle("Include Location (GPS)", isOn: $workspace.exportLocation)
                 .optionTooltip(
                     "Include Location (GPS)",
-                    detail: "Keep GPS location coordinates in exported carousel slides. Off by default for social privacy."
+                    detail: "Keep the place each photo or video was taken in the exported slides. Off by default, so anyone you share with can't see it."
                 )
                 .accessibilityIdentifier("lutty.export.carousel.includeLocation")
         }
@@ -675,7 +678,7 @@ struct ExportPanel: View {
             Toggle("Include Location (GPS)", isOn: $workspace.exportLocation)
                 .optionTooltip(
                     "Include Location (GPS)",
-                    detail: "Default GPS preference for members of this Export Set that do not override location."
+                    detail: "Keep the place each photo or video was taken. Presets in the set with their own location choice keep it."
                 )
                 .accessibilityIdentifier("lutty.export.sets.includeLocation")
             Toggle("Write caption .txt sidecar", isOn: $workspace.exportWriteCaptionSidecar)
@@ -1173,8 +1176,8 @@ struct ExportPanel: View {
             .optionTooltip(
                 "Include Location (GPS)",
                 detail: workspace.outputsStillInExportInspector
-                    ? "Keep GPS coordinates in exported photo metadata. Turn off to strip location for privacy."
-                    : "Keep GPS location metadata in the exported video file."
+                    ? "Keep the place the photo was taken in the exported file. Off by default, so anyone you share with can't see it."
+                    : "Keep the place the video was taken in the exported file. Off by default, so anyone you share with can't see it."
             )
             .accessibilityIdentifier("lutty.export.includeLocation")
     }

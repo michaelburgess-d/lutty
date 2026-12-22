@@ -15,6 +15,7 @@ package final class LongJobNotifier {
 
     package nonisolated static let categoryWithOutputID = "com.lutty.longJob.withOutput"
     package nonisolated static let categoryDefaultID = "com.lutty.longJob.default"
+    package nonisolated static let categoryLiveID = "com.lutty.live"
     package nonisolated static let showInFinderActionID = "com.lutty.action.showInFinder"
     package nonisolated static let showJobsActionID = "com.lutty.action.showJobs"
     package nonisolated static let outputPathUserInfoKey = "outputPath"
@@ -41,9 +42,12 @@ package final class LongJobNotifier {
         }
 
         private let onShowJobs: @Sendable @MainActor () -> Void
+        private let onOpenLiveNotice: @Sendable @MainActor () -> Void
 
-        init(onShowJobs: @escaping @Sendable @MainActor () -> Void) {
+        init(onShowJobs: @escaping @Sendable @MainActor () -> Void,
+             onOpenLiveNotice: @escaping @Sendable @MainActor () -> Void) {
             self.onShowJobs = onShowJobs
+            self.onOpenLiveNotice = onOpenLiveNotice
         }
 
         func userNotificationCenter(
@@ -53,10 +57,16 @@ package final class LongJobNotifier {
         ) {
             let actionID = response.actionIdentifier
             let outputPath = response.notification.request.content.userInfo[LongJobNotifier.outputPathUserInfoKey] as? String
+            let isLiveNotice = response.notification.request.content.categoryIdentifier == LongJobNotifier.categoryLiveID
             let showJobs = onShowJobs
+            let openLiveNotice = onOpenLiveNotice
             let finish = CompletionBox(call: completionHandler)
             Task { @MainActor in
                 defer { finish.call() }
+                if isLiveNotice {
+                    if actionID == UNNotificationDefaultActionIdentifier { openLiveNotice() }
+                    return
+                }
                 switch actionID {
                 case LongJobNotifier.showInFinderActionID:
                     if let outputPath {
@@ -110,6 +120,9 @@ package final class LongJobNotifier {
     /// Optional callback invoked when the user clicks the notification or its `Show Activity` action.
     /// Defaults to posting `BackgroundJobs.showJobsRequestedNotification`.
     package var onShowJobs: (@Sendable @MainActor () -> Void)?
+
+    /// Called when the person clicks a notice posted with `postLiveNotice(title:body:)`.
+    package var onOpenLiveNotice: (@Sendable @MainActor () -> Void)?
 
     /// Records active jobs entering `BackgroundJobs` so elapsed batch and job durations can be measured.
     package func recordStarted(_ ids: [UUID], now: Date = .now) {
@@ -215,13 +228,16 @@ package final class LongJobNotifier {
         if let existing = notificationDelegate {
             delegate = existing
         } else {
-            let created = NotificationDelegate { [weak self] in
-                if let handler = self?.onShowJobs {
-                    handler()
-                } else {
-                    NotificationCenter.default.post(name: BackgroundJobs.showJobsRequestedNotification, object: nil)
-                }
-            }
+            let created = NotificationDelegate(
+                onShowJobs: { [weak self] in
+                    if let handler = self?.onShowJobs {
+                        handler()
+                    } else {
+                        NotificationCenter.default.post(name: BackgroundJobs.showJobsRequestedNotification, object: nil)
+                    }
+                },
+                onOpenLiveNotice: { [weak self] in self?.onOpenLiveNotice?() }
+            )
             notificationDelegate = created
             delegate = created
         }
@@ -251,6 +267,33 @@ package final class LongJobNotifier {
         )
         center.setNotificationCategories([withOutput, defaultCategory])
         center.delegate = delegate
+    }
+
+    /// Tells someone working in another app that a recording or broadcast failed. It never asks for permission: it
+    /// returns `false` when notifications are off or not allowed yet, so the caller can say it another way.
+    package func postLiveNotice(title: String, body: String) async -> Bool {
+        guard !notificationsUnavailable, SystemFeedbackEnvironment.supportsUserNotifications,
+              SettingsStore.shared.bool(for: Self.settingKey) else { return false }
+        configureCenterIfNeeded()
+        return await Self.deliverLiveNotice(title: title, body: body)
+    }
+
+    private nonisolated static func deliverLiveNotice(title: String, body: String) async -> Bool {
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        guard settings.authorizationStatus == .authorized, settings.alertSetting == .enabled else { return false }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        content.categoryIdentifier = categoryLiveID
+        do {
+            try await center.add(UNNotificationRequest(
+                identifier: "lutty.live.\(UUID().uuidString)", content: content, trigger: nil))
+            return true
+        } catch {
+            return false
+        }
     }
 
     private func deliver(_ payload: NotificationPayload) {

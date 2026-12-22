@@ -22,7 +22,11 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
     /// Wired by `LuttyWindowRoot` so the Menu Bar Companion can reopen a main window after `⌘W`.
     var openMainWindowHandler: (() -> Void)?
     private var deciding = false
-    private var pendingOpenURLs: [URL] = []
+    private var pendingOpenURLs: [URL] = [] {
+        didSet { Self.hasPendingOpenURLs = !pendingOpenURLs.isEmpty }
+    }
+    /// Files opened from Finder are waiting for launch to finish, so launch shouldn't reopen the last project.
+    private(set) static var hasPendingOpenURLs = false
 
     /// Activates Lutty and brings an existing main window forward, or opens a fresh one if all were closed.
     func showMainWindow() {
@@ -98,42 +102,50 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !deciding else { return .terminateLater }
         guard let workspace else {
+            if let question = RecordWorkspace.loaded?.liveWorkQuestion(before: .quit), !Self.confirm(question) {
+                return .terminateCancel
+            }
             RecordWorkspace.loaded?.stream.goOffAirSynchronously()
             return .terminateNow
         }
-        // A recording asks first, then finishes its files before the other quit checks run (plan 82).
-        if let record = RecordWorkspace.loaded, record.blocksQuit {
+        // Anything live asks first, in one question. A recording then finishes its files before the other quit
+        // checks run (plan 82). The programme stays on air until Lutty really quits, in case a later check is
+        // cancelled.
+        if let record = RecordWorkspace.loaded, let question = record.liveWorkQuestion(before: .quit) {
             deciding = true
             Task { @MainActor in
-                let alert = NSAlert()
-                if record.phase == .finalising {
-                    // Already stopped: only the files are being finished.
-                    alert.messageText = "Lutty is finishing the recording…"
-                    alert.informativeText = "This take’s files are still being written. Lutty can quit as soon as "
-                        + "they are done."
-                    alert.addButton(withTitle: "Don’t Quit")
-                    alert.addButton(withTitle: "Quit When Finished")
-                } else {
-                    alert.messageText = "Stop recording and quit?"
-                    alert.informativeText = "Lutty will stop the recording and finish writing this take’s files "
-                        + "before quitting. Nothing recorded so far is lost."
-                    alert.addButton(withTitle: "Keep Recording")
-                    alert.addButton(withTitle: "Stop Recording and Quit")
-                }
-                guard alert.runModal() == .alertSecondButtonReturn else {
+                guard Self.confirm(question) else {
                     deciding = false
                     sender.reply(toApplicationShouldTerminate: false)
                     return
                 }
-                await record.finishForQuit()
+                if record.blocksQuit { await record.finishForQuit() }
                 deciding = false
-                // Exports and unsaved library changes still get their own questions; those flows reply later.
-                if applicationShouldTerminate(sender) == .terminateNow {
+                // Exports and unsaved projects still get their own questions; those flows reply later.
+                if continueTermination(sender, workspace: workspace) == .terminateNow {
                     sender.reply(toApplicationShouldTerminate: true)
                 }
             }
             return .terminateLater
         }
+        return continueTermination(sender, workspace: workspace)
+    }
+
+    private static func confirm(_ question: LiveWorkQuestion) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = question.title
+        alert.informativeText = question.message
+        // The safe choice is first, so Return never stops something live.
+        alert.addButton(withTitle: question.cancelTitle)
+        alert.addButton(withTitle: question.confirmTitle)
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    /// The quit checks after anything live has been dealt with: an unsaved project, then running exports.
+    private func continueTermination(
+        _ sender: NSApplication, workspace: Workspace
+    ) -> NSApplication.TerminateReply {
         let hasUnsavedScratch = workspace.projectSession.hasUnsavedScratchProject
         let hasPendingExports = workspace.hasPendingExports
             || RecordWorkspace.loaded?.composite.isExporting == true
@@ -152,9 +164,10 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
         }
         deciding = true
         Task { @MainActor in
+            var choice: UnsavedProjectChoice?
             if workspace.projectSession.hasUnsavedScratchProject {
-                let canContinue = await confirmUnsavedScratchBeforeQuit(workspace: workspace)
-                guard canContinue else {
+                choice = await askToSaveBeforeQuit(workspace: workspace)
+                if choice == .cancel {
                     deciding = false
                     sender.reply(toApplicationShouldTerminate: false)
                     return
@@ -196,37 +209,22 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
                 let remaining = workspace.jobs.finishQuitRequest()
                 if !remaining.isEmpty { Self.showRemaining(remaining) }
             }
-            await finishQuit(sender, workspace: workspace)
+            await finishQuit(sender, workspace: workspace, choice: choice)
         }
         return .terminateLater
     }
 
-    private func confirmUnsavedScratchBeforeQuit(workspace: Workspace) async -> Bool {
-        guard workspace.projectSession.hasUnsavedScratchProject else { return true }
-        let rawTitle = workspace.projectSession.activeProject?.displayName ?? workspace.projectSession.windowTitle
-        let projectTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Untitled Project" : rawTitle
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Do you want to save changes to ‘\(projectTitle)’ before quitting?"
-        alert.informativeText = "Your changes will be lost if you don’t save them."
-        alert.addButton(withTitle: "Save…")
-        let dontSaveButton = alert.addButton(withTitle: "Don’t Save")
-        dontSaveButton.hasDestructiveAction = true
-        let cancelButton = alert.addButton(withTitle: "Cancel")
-        cancelButton.keyEquivalent = "\u{1b}"
-
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
-            await workspace.saveProject()
-            return !workspace.projectSession.hasUnsavedScratchProject
-        case .alertSecondButtonReturn:
-            return true
-        default:
-            return false
-        }
+    /// Returns `.cancel` when the person backs out, including from the save panel, or when saving fails.
+    private func askToSaveBeforeQuit(workspace: Workspace) async -> UnsavedProjectChoice {
+        let title = workspace.projectSession.activeProject?.displayName ?? "Untitled Project"
+        let choice = workspace.presentUnsavedProjectAlert(displayName: title, quitting: true)
+        guard choice == .save else { return choice }
+        return await workspace.saveUnsavedProject() ? .save : .cancel
     }
 
-    private func finishQuit(_ sender: NSApplication, workspace: Workspace) async {
+    private func finishQuit(
+        _ sender: NSApplication, workspace: Workspace, choice: UnsavedProjectChoice? = nil
+    ) async {
         if workspace.modelsLoaded && workspace.models.hasActiveDownloads {
             await workspace.models.pauseAllDownloadsAndWait(timeout: .seconds(2))
         } else {
@@ -234,14 +232,16 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
         }
         let hadActiveProject = workspace.projectSession.hasActiveProject
         let activeStore = workspace.activeLibraryStore
-        if hadActiveProject {
+        let disposal = workspace.projectDisposal(after: choice)
+        if hadActiveProject, disposal.keepsFiles {
             guard await workspace.flushProject() else {
                 deciding = false
                 sender.reply(toApplicationShouldTerminate: false)
                 return
             }
         }
-        while workspace.hasDirtyLibrary {
+        // A project that isn't being kept must not stop Lutty quitting because a last write failed.
+        while disposal.keepsFiles, workspace.hasDirtyLibrary {
             guard await workspace.flushLibrary() else {
                 deciding = false
                 sender.reply(toApplicationShouldTerminate: false)
@@ -249,7 +249,7 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         if hadActiveProject {
-            await workspace.closeProjectForQuit()
+            await workspace.closeProjectForQuit(disposal: disposal)
         }
         let sharedLibraryPath = await LibraryStore.shared.file.path
         if workspace.saveEnabled,
@@ -277,5 +277,16 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
         if alert.runModal() == .alertFirstButtonReturn {
             NSWorkspace.shared.activateFileViewerSelecting(remaining.map(\.url))
         }
+    }
+}
+
+extension RecordWorkspace {
+    /// The one question to ask before `action` stops a recording or takes the programme off air. Nil when
+    /// nothing is live.
+    func liveWorkQuestion(before action: LiveWorkQuestion.Action) -> LiveWorkQuestion? {
+        let recording: LiveWorkQuestion.Recording = phase == .finalising
+            ? .finishing
+            : (blocksQuit || isRecording ? .running : .none)
+        return LiveWorkQuestion(action: action, recording: recording, isOnAir: stream.isOnAir)
     }
 }

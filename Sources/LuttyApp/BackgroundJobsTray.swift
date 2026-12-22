@@ -404,7 +404,7 @@ struct JobsStatusItem: View {
                             entries: matching,
                             isExpanded: isExpanded,
                             toggleExpanded: {
-                                withAnimation(.easeInOut(duration: 0.16)) {
+                                luttyWithAnimation(.easeInOut(duration: 0.16)) {
                                     if isExpanded {
                                         presentation.expandedPausedReasons.remove(reason)
                                     } else {
@@ -461,7 +461,7 @@ struct JobsStatusItem: View {
         if !entries.isEmpty {
             let isExpanded = presentation.isRecentExpanded(for: filter)
             Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
+                luttyWithAnimation(.easeInOut(duration: 0.16)) {
                     presentation.toggleRecentExpanded(for: filter)
                 }
             } label: {

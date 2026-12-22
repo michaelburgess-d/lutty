@@ -222,9 +222,6 @@ extension Workspace {
             if value("--capture-file") != nil { generation.clearJobPreview() }
         }
         let explicitURLs = Self.explicitLaunchURLs(from: arguments)
-        // HCI-A2: `routeStartupProject` already routed any active project's starting page
-        // (`configureWorkspaceForKind` / `applyProjectViewState`) and linked folder, so legacy
-        // `general.startPage` and `general.reopenLastFolder` overrides are skipped here.
         if !explicitURLs.isEmpty {
             _ = dropFiles(explicitURLs)
         }
@@ -237,8 +234,7 @@ extension Workspace {
         }
     }
 
-    /// Saves the active tab into `libraryGlobal.page` so `general.startPage = lastUsed` can restore it safely
-    /// on the next launch (`UX-256`). Ignored during captures or before startup finishes.
+    /// Saves the active tab into `libraryGlobal.page`. Ignored during captures or before startup finishes.
     func recordLastUsedPage(_ next: Page) {
         guard !isCaptureSession, saveEnabled, loadedExamples else { return }
         let pageName = next.automationName
@@ -248,46 +244,9 @@ extension Workspace {
         scheduleLibraryWrite()
     }
 
-    /// Resolves the startup landing tab from `general.startPage` and the saved `LibraryGlobalState.page` (`UX-256`).
-    /// Safely excludes `.record` and `.settings` even under `lastUsed`; when Record was last open, lands on `.media`
-    /// with a quiet non-blocking hint showing Record's shortcut.
-    static func resolveStartupPage(
-        configured: String,
-        lastSavedPage: String?
-    ) -> (page: Page, hint: String?) {
-        let normalized = configured.trimmingCharacters(in: .whitespacesAndNewlines)
-        if normalized == "lastUsed" || normalized == "last-used" || normalized == "last_used" {
-            let saved = lastSavedPage?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if saved == Page.record.automationName {
-                let recordKey = LuttySettings.shared.shortcuts.bindings(for: .recordTab).first?.display ?? "⌘6"
-                return (.media, "Record was open last time — press \(recordKey) or Go › Record to return.")
-            }
-            if saved == Page.settings.automationName || saved == nil || saved?.isEmpty == true {
-                return (.media, nil)
-            }
-            if let matched = Page.allCases.first(where: {
-                $0.automationName == saved || $0.rawValue.lowercased() == saved
-            }), matched != .record && matched != .settings {
-                return (matched, nil)
-            }
-            return (.media, nil)
-        }
-
-        let lowered = normalized.lowercased()
-        if lowered.isEmpty || lowered == Page.record.automationName || lowered == Page.settings.automationName {
-            return (.media, nil)
-        }
-        if let matched = Page.allCases.first(where: {
-            $0.automationName == lowered || $0.rawValue.lowercased() == lowered
-        }), matched != .record && matched != .settings {
-            return (matched, nil)
-        }
-        return (.media, nil)
-    }
-
     /// Extracts explicit file or folder paths passed on the command line (Finder/CLI launch), ignoring flags and
     /// macOS launch arguments (`-psn_*`, `-NS*`, `-Apple*`).
-    private static func explicitLaunchURLs(from arguments: [String]) -> [URL] {
+    static func explicitLaunchURLs(from arguments: [String]) -> [URL] {
         let valueFlags: Set<String> = [
             "--samples", "--capture-receipt", "--capture-content", "--capture-time", "--capture-page",
             "--capture-section", "--capture-file", "--capture-look", "--capture-text-preset",
@@ -1078,15 +1037,10 @@ extension Workspace {
         cancelCrop()
         cancelStylePreview()
         selectedStyleLayer = nil
-        selectedTextOverlay = nil
-        selectedTimelineSegment = nil
-        selectedTransitionSectionID = nil
-        selectedVideoFXID = nil
+        keepOnlyTimelineSelection(nil)
         videoEditDrillTarget = .clip
         isEditingTextOnCanvas = false
         transitionMailbox.clear()
-        selectedMomentID = nil
-        momentMarkerFocused = false
         endBrushing()
         frameRevision += 1
         loadedAutoKey = nil
@@ -1140,7 +1094,7 @@ extension Workspace {
         showingSegmentSpeedPopover = false
         gapFrame = false
         playhead = 0
-        fitToActualSize()
+        fit()
         selection = url
         grade = Grade()
         matroskaOpenFailed = false
@@ -1190,7 +1144,7 @@ extension Workspace {
                 stillInput = input
                 frameRevision += 1
                 sourceSize = image.extent.size
-                syncDefaultZoomIfNeeded()
+                syncViewerZoomIfNeeded()
                 requestViewerRedraw()
                 outcome = "ready"
             } catch where !Task.isCancelled {
@@ -1302,7 +1256,7 @@ extension Workspace {
                 hasAudioTrack = !audioTracks.isEmpty
                 videoFrameRate = timeline.conformedFrameRate?.value ?? nativeFPS
                 sourceSize = geometry.bounds.size
-                syncDefaultZoomIfNeeded()
+                syncViewerZoomIfNeeded()
                 sourceDurationTime = sourceLength
                 retimedCarrier = carrier
                 sourceDuration = length.isFinite ? max(0, length) : 0

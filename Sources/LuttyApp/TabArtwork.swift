@@ -907,7 +907,6 @@ struct LuttySectionsChevron: View {
     @ObservedObject var tracker: LuttySectionTracker
     let page: Page
     @EnvironmentObject private var workspace: Workspace
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var hover = LuttyHoverBox()
 
     var body: some View {
@@ -923,7 +922,7 @@ struct LuttySectionsChevron: View {
             ? "Open every section on this tab."
             : "Close every section on this tab. Reset UI reopens the starting section."
         Button {
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+            luttyWithAnimation(.easeInOut(duration: 0.16)) {
                 workspace.setAllSections(action.expands, in: scope)
             }
         } label: {
@@ -936,7 +935,7 @@ struct LuttySectionsChevron: View {
                     .lineLimit(1)
                     .fixedSize()
             }
-            .foregroundStyle(hover.isHovered ? LuttyTheme.primary : LuttyTheme.muted)
+            .foregroundStyle(hover.isHovered ? LuttyTheme.primary : LuttyTheme.secondary)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
             .background {
@@ -1191,15 +1190,14 @@ private struct LuttySwitcherWord<Value: Hashable>: View {
                             current
                                 ? (emphasise ? LuttyTheme.primary : accent)
                                 : (highlighted ? LuttyTheme.primary.opacity(0.88)
-                                   : LuttyTheme.secondary.opacity(emphasise ? 1 : 0.72))
+                                   : LuttyTheme.secondary)
                         )
                         .fixedSize()
                         .accessibilityHidden(true)
                 }
                 Text(word.title)
                     .font(LuttyTheme.wordSwitcherFont(size: fit.size, width: fit.width))
-                    .foregroundStyle(current || highlighted ? LuttyTheme.primary
-                        : LuttyTheme.secondary.opacity(emphasise ? 1 : 0.72))
+                    .foregroundStyle(current || highlighted ? LuttyTheme.primary : LuttyTheme.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 if word.hasLiveDot {

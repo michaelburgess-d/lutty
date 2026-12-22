@@ -237,9 +237,9 @@ enum SettingsCommands {
         ]
         if descriptor.flags.contains(.appliesToNewEdits) {
             result["appliesTo"] = "new-edits"
-            if let note = descriptor.effectiveAppliesToNote {
-                result["appliesToNote"] = note
-            }
+        }
+        if let note = descriptor.effectiveAppliesToNote {
+            result["appliesToNote"] = note
         }
         switch descriptor.kind {
         case .bool, .string, .optionalString:
@@ -260,6 +260,7 @@ enum SettingsCommands {
                 if let summary = choice.summary { entry["summary"] = summary }
                 return entry
             }
+            if let prefix = descriptor.openChoicePrefix { result["alsoAccepts"] = "\(prefix)<name>" }
         case .stringList(let allowedValues, let maxItems):
             if let allowedValues { result["allowed"] = allowedValues }
             result["maxItems"] = maxItems

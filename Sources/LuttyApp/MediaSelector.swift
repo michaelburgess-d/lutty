@@ -246,16 +246,11 @@ struct MediaSelector: View {
                     .buttonStyle(.plain)
                     .font(LuttyTheme.captionFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.accent)
-                    Button {
+                    LuttyCloseButton(label: "Dismiss Grid suggestion", detail: "Hide this hint. You can still choose Grid yourself.") {
                         interaction.dismissedLargeFolderHint = true
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(LuttyTheme.miniGlyphFont)
-                            .foregroundStyle(LuttyTheme.secondary)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Dismiss Grid suggestion")
-                    .help("Dismiss this hint.")
+                    // The target reaches past the chip, so the strip's bar keeps its height.
+                    .padding(.vertical, -5)
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2)
@@ -313,7 +308,10 @@ struct MediaSelector: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+            .frame(minHeight: 24)
             .contentShape(Rectangle())
+            // The target reaches 3 pt past the chip on each side, so the strip's bar keeps its height.
+            .padding(.vertical, -3)
         }
         .buttonStyle(.plain)
         .disabled(revealTarget == nil)
@@ -414,7 +412,7 @@ struct MediaSelector: View {
                 }
                 .onChange(of: interaction.revealCurrentToken) { _, _ in
                     if let target = MediaSelectorHelpers.currentRevealTarget(in: displayedMedia, role: role, workspace: workspace) {
-                        withAnimation(.easeOut(duration: 0.18)) {
+                        luttyWithAnimation(.easeOut(duration: 0.18)) {
                             proxy.scrollTo(target, anchor: .center)
                         }
                     }
@@ -568,7 +566,7 @@ struct MediaSelector: View {
     private func arrow(_ title: String, detail: String, icon: String, enabled: Bool,
                        action: @escaping () -> Void) -> some View {
         TrayIconButton(title: title, systemImage: icon, detail: detail,
-                       size: CGSize(width: 21, height: 30), action: action)
+                       size: CGSize(width: 24, height: 30), action: action)
             .disabled(!enabled)
     }
 
@@ -985,6 +983,7 @@ private struct MediaSelectorTileBadge: View {
                     .foregroundStyle(selected ? Color.accentColor : .white)
                     .background(Color.black.opacity(0.65), in: Circle())
                     .padding(large ? 4 : 3)
+                    .frame(minWidth: 24, minHeight: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1060,6 +1059,8 @@ private struct MediaSelectorTileBadge: View {
                     .foregroundStyle(!existing.isEmpty ? LuttyTheme.accent : .white)
                     .background(Color.black.opacity(0.68), in: Circle())
                     .padding(large ? 4 : 3)
+                    .frame(minWidth: 24, minHeight: 24)
+                    .contentShape(Rectangle())
             }
             .menuIndicator(.hidden)
             .menuStyle(.borderlessButton)
@@ -1526,7 +1527,7 @@ private struct MediaSelectorGridBody: View {
                             }
                             .onChange(of: interaction.revealCurrentToken) { _, _ in
                                 if let target = MediaSelectorHelpers.currentRevealTarget(in: displayedMedia, role: role, workspace: workspace) {
-                                    withAnimation(.easeOut(duration: 0.18)) {
+                                    luttyWithAnimation(.easeOut(duration: 0.18)) {
                                         proxy.scrollTo(target, anchor: .center)
                                     }
                                 }
@@ -1596,6 +1597,8 @@ private struct MediaSelectorGridBody: View {
                         Text(summaryText)
                             .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                             .lineLimit(1)
+                            .frame(minHeight: 24)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .optionTooltip("Reveal Current", detail: "\(summaryText). Click to scroll the current file into view.")

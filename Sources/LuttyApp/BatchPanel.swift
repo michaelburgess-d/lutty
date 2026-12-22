@@ -615,6 +615,8 @@ struct BatchPanel: View {
                             .font(LuttyTheme.captionFont.weight(.semibold))
                     }
                     .foregroundStyle(LuttyTheme.primary)
+                    .frame(minHeight: 24)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Inline Enhance Steps")

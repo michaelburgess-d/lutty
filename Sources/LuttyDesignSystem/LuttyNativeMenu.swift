@@ -92,17 +92,20 @@ package struct LuttyNativeContextMenuOverlay: NSViewRepresentable {
     package var hitTest: ((CGPoint, CGSize) -> Bool)? = nil
     package var onOpen: (@MainActor () -> Void)? = nil
     package let makeMenu: @MainActor () -> NSMenu?
+    package var presenter: LuttyContextMenuPresenter?
 
     package init(
         isEnabled: Bool = true,
         hitTest: ((CGPoint, CGSize) -> Bool)? = nil,
         onOpen: (@MainActor () -> Void)? = nil,
-        makeMenu: @escaping @MainActor () -> NSMenu?
+        makeMenu: @escaping @MainActor () -> NSMenu?,
+        presenter: LuttyContextMenuPresenter? = nil
     ) {
         self.isEnabled = isEnabled
         self.hitTest = hitTest
         self.onOpen = onOpen
         self.makeMenu = makeMenu
+        self.presenter = presenter
     }
 
     package func makeNSView(context: Context) -> ContextMenuSurface {
@@ -121,6 +124,7 @@ package struct LuttyNativeContextMenuOverlay: NSViewRepresentable {
         view.customHitTest = hitTest
         view.onOpen = onOpen
         view.makeMenu = makeMenu
+        presenter?.surface = view
     }
 
     package final class ContextMenuSurface: NSView {
@@ -178,6 +182,12 @@ package struct LuttyNativeContextMenuOverlay: NSViewRepresentable {
             return menu.items.isEmpty ? nil : menu
         }
 
+        /// Opens the menu under the element. It isn't limited by `customHitTest`, which answers for a pointer position.
+        fileprivate func presentWithoutPointer() {
+            guard let menu = buildMenu(), !menu.items.isEmpty else { return }
+            menu.popUp(positioning: nil, at: NSPoint(x: bounds.minX, y: bounds.maxY), in: self)
+        }
+
         private func presentContextMenu(for event: NSEvent) -> Bool {
             guard let menu = buildMenu(), !menu.items.isEmpty else { return false }
             NSMenu.popUpContextMenu(menu, with: event, for: self)
@@ -195,14 +205,55 @@ extension View {
         onOpen: (@MainActor () -> Void)? = nil,
         makeMenu: @escaping @MainActor () -> NSMenu?
     ) -> some View {
-        overlay {
-            LuttyNativeContextMenuOverlay(
-                isEnabled: isEnabled,
-                hitTest: hitTest,
-                onOpen: onOpen,
-                makeMenu: makeMenu
-            )
-            .accessibilityHidden(true)
-        }
+        modifier(LuttyContextMenu(isEnabled: isEnabled, hitTest: hitTest, onOpen: onOpen, makeMenu: makeMenu))
+    }
+}
+
+/// The right-click overlay, plus the ways in without a pointer: VoiceOver's Show Menu action, and ⌃Return while the
+/// view or something in it has focus. Both open the same `NSMenu` under the element.
+private struct LuttyContextMenu: ViewModifier {
+    let isEnabled: Bool
+    let hitTest: ((CGPoint, CGSize) -> Bool)?
+    let onOpen: (@MainActor () -> Void)?
+    let makeMenu: @MainActor () -> NSMenu?
+    @StateObject private var presenter = LuttyContextMenuPresenter()
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                LuttyNativeContextMenuOverlay(
+                    isEnabled: isEnabled,
+                    hitTest: hitTest,
+                    onOpen: onOpen,
+                    makeMenu: makeMenu,
+                    presenter: presenter
+                )
+                .accessibilityHidden(true)
+            }
+            .onKeyPress(keys: [.return], phases: .down) { press in
+                guard isEnabled, press.modifiers.contains(.control),
+                      press.modifiers.isDisjoint(with: [.command, .option, .shift]) else { return .ignored }
+                return presenter.present() ? .handled : .ignored
+            }
+            .accessibilityActions {
+                if isEnabled {
+                    Button("Show Menu") { presenter.present() }
+                }
+            }
+    }
+}
+
+/// Reaches the overlay's AppKit view from a key press or a VoiceOver action, which have no mouse event to open from.
+@MainActor
+package final class LuttyContextMenuPresenter: ObservableObject {
+    fileprivate weak var surface: LuttyNativeContextMenuOverlay.ContextMenuSurface?
+
+    /// Opens the menu under the element, after the current event. Returns false when there is nothing to show it from.
+    @discardableResult
+    fileprivate func present() -> Bool {
+        guard let surface, surface.window != nil else { return false }
+        // The menu runs its own event loop, so it can't open inside the action that asked for it.
+        Task { @MainActor [weak surface] in surface?.presentWithoutPointer() }
+        return true
     }
 }

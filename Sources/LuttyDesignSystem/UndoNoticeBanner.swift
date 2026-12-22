@@ -59,7 +59,7 @@ package final class UndoNoticeCenter: ObservableObject {
             self.current = nil
             self.expiry = nil
         }
-        AccessibilityNotification.Announcement("\(notice.message). Undo available.").post()
+        luttyAnnounce("\(notice.message). Undo available.")
     }
 
     /// Dismisses the current notice and runs its standard undo. Safe when nothing is shown.
@@ -106,23 +106,18 @@ package struct UndoNoticeBanner: View {
             Button("Undo") {
                 if let onUndo { onUndo() } else { notice.onUndo() }
             }
-            .buttonStyle(LuttyButtonStyle(prominent: true))
+            .buttonStyle(LuttyButtonStyle())
             .font(LuttyTheme.secondaryFont.weight(.semibold))
             .accessibilityLabel("Undo")
             .accessibilityHint("Restore the state before: \(notice.message).")
             .accessibilityIdentifier("lutty.undoNotice.undo")
             if let onDismiss {
-                Button(action: onDismiss) {
-                    Image(systemName: "xmark")
-                        .font(LuttyTheme.captionFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Dismiss")
-                .accessibilityHint("Hide this notice. Undo stays available in History.")
-                .accessibilityIdentifier("lutty.undoNotice.dismiss")
+                LuttyCloseButton(
+                    label: "Dismiss",
+                    detail: "Hide this notice.",
+                    accessibilityIdentifier: "lutty.undoNotice.dismiss",
+                    action: onDismiss
+                )
             }
         }
         .padding(.horizontal, 10)

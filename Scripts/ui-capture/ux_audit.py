@@ -23,6 +23,7 @@ PRESSABLE = INTERACTIVE - {"AXSlider", "AXTextField", "AXTextArea"}
 LINE = re.compile(r"^(?P<indent> *)(?P<role>AX\w+)\|(?P<rest>.*)\|h=(?P<help>.*?)\|v=(?P<value>.*?)"
                   r"\|@(?P<x>-?\d+),(?P<y>-?\d+) (?P<w>\d+)x(?P<h>\d+)(?P<off>\|disabled)?$")
 SYMBOL_NAME = re.compile(r"^[a-z0-9]+(\.[a-z0-9]+)+$")
+PICTURE_STATES = ("00-launch", "video-looks", "photo-looks")  # two 16:9 clips and a photo
 WINDOW_BUTTONS = {"close button", "minimise button", "minimize button", "zoom button", "full screen button"}
 
 
@@ -74,9 +75,9 @@ def contrast(a: int, b: int) -> float:
     return (hi + 0.05) / (lo + 0.05)
 
 
-def theme_contrast() -> dict[str, float]:
+def theme_contrast(theme: Path) -> dict[str, float]:
     """Lowest contrast of each text token over the surfaces text sits on, in both surface ramps."""
-    src = THEME.read_text()
+    src = theme.read_text()
     surfaces = {}
     for name in ("canvas", "chrome", "panel", "surface", "elevated", "popoverSurface"):
         m = re.search(rf"static var {name}: Color \{{ surfaceColor\(obsidian: 0x(\w+), graphite: 0x(\w+)\)", src)
@@ -96,12 +97,40 @@ def theme_contrast() -> dict[str, float]:
     return result
 
 
-def audit(capture: Path) -> dict:
+def picture_share(shot: Path, items: list[dict], window: dict, stage: dict) -> float | None:
+    """Share of the window the picture covers, in percent. The stage's own frame includes the strip above it and any
+    unused background, so this looks for the rows and columns of the stage that aren't background in the screenshot."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    if not shot.exists():
+        return None
+    image = Image.open(shot).convert("L")
+    scale = image.width / window["w"]
+    if abs(image.height / window["h"] - scale) > 0.05:
+        return None  # a tall capture: its frames don't match the image
+    strip = [c["y"] + c["h"] for c in items if c["id"].startswith("lutty.stage.") and c["y"] + c["h"] < stage["y"] + 80]
+    top = max(strip, default=stage["y"]) + 5
+    left, right = stage["x"] + 2, stage["x"] + stage["w"] - 2
+    area = image.crop([round(v * scale) for v in (left - window["x"], top - window["y"], right - window["x"],
+                                                  stage["y"] + stage["h"] - window["y"])])
+    lit = area.point(lambda v: 255 if v > 20 else 0)
+    columns = [v > 12 for v in lit.resize((area.width, 1), Image.BOX).tobytes()]
+    rows = [v > 12 for v in lit.resize((1, area.height), Image.BOX).tobytes()]
+    if not any(columns) or not any(rows):
+        return None
+    width = area.width - columns.index(True) - columns[::-1].index(True)
+    height = area.height - rows.index(True) - rows[::-1].index(True)
+    return round(100 * width * height / (image.width * image.height), 1)
+
+
+def audit(capture: Path, theme: Path = THEME) -> dict:
     files = sorted((capture / "ax").glob("*.txt"))
     if not files:
         raise SystemExit(f"No accessibility trees in {capture / 'ax'}")
     seen: dict[tuple, dict] = {}
-    stage_share = {}
+    stage_share, picture = {}, {}
     duplicates: dict[str, set[str]] = defaultdict(set)
     for f in files:
         items = controls(f.read_text())
@@ -109,6 +138,8 @@ def audit(capture: Path) -> dict:
         stage = next((c for c in items if c["id"] == "lutty.stage"), None)
         if window and stage and window["w"] and window["h"]:
             stage_share[f.stem] = round(100 * stage["w"] * stage["h"] / (window["w"] * window["h"]), 1)
+            if f.stem in PICTURE_STATES:
+                picture[f.stem] = picture_share(capture / "shots" / f"{f.stem}.png", items, window, stage)
         names = Counter()
         for c in items:
             if c["role"] not in INTERACTIVE or not c["w"] or not c["h"] or c["name"].lower() in WINDOW_BUTTONS:
@@ -150,12 +181,13 @@ def audit(capture: Path) -> dict:
     for name, states in sorted(duplicates.items(), key=lambda kv: -len(kv[1])):
         found["A10 same name and identifier twice in one state"].append(f"{name} in {len(states)} states, e.g. {sorted(states)[0]}")
 
-    tokens = theme_contrast()
+    tokens = theme_contrast(theme)
     for token, ratio in tokens.items():
         if ratio < (7 if token == "primary" else 4.5):
             found["A1 text token below its contrast floor"].append(f"{token}: lowest {ratio} : 1")
     default = stage_share.get("00-launch") or (sorted(stage_share.values())[len(stage_share) // 2] if stage_share else None)
     return {"capture": str(capture), "states": len(files), "controls": len(seen), "stage_share_percent": default,
+            "picture_share_percent": picture,
             "contrast": tokens, "counts": {k: len(v) for k, v in sorted(found.items())}, "found": found}
 
 
@@ -165,12 +197,16 @@ def main() -> None:
     ap.add_argument("--json", type=Path, help="write the full result here")
     ap.add_argument("--compare", type=Path, help="an earlier --json result to compare with")
     ap.add_argument("--list", metavar="RULE", help="print every hit for rules starting with this, e.g. A3")
+    ap.add_argument("--theme", type=Path, default=THEME, help="LuttyTheme.swift from the captured build, if it has changed since")
     a = ap.parse_args()
-    r = audit(a.capture)
+    r = audit(a.capture, a.theme)
     before = json.loads(a.compare.read_text()) if a.compare else None
     print(f"{r['states']} states, {r['controls']} distinct controls"
           + (f" (before: {before['states']} states, {before['controls']} controls)" if before else ""))
-    print(f"L3 picture share of the window: {r['stage_share_percent']} %"
+    for state, share in r["picture_share_percent"].items():
+        old = (before or {}).get("picture_share_percent", {}).get(state)
+        print(f"L3 picture share of the window, {state}: {share} %" + (f" (before {old} %)" if old else ""))
+    print(f"   stage share, with its top strip: {r['stage_share_percent']} %"
           + (f" (before {before['stage_share_percent']} %)" if before else ""))
     print("A1 lowest contrast: " + ", ".join(f"{k} {v}" for k, v in r["contrast"].items()))
     for rule in sorted(set(r["counts"]) | set(before["counts"] if before else {})):

@@ -106,19 +106,6 @@ final class StylePreviewStore {
     @ObservationIgnored var onHoverChanged: (() -> Void)?
 }
 
-/// Viewer zoom behaviour mode (`Plan 131`):
-/// - `.fitToActual` (default): crisp 100% actual pixels when media fits inside the Retina viewport without upscaling,
-///   or full-viewport Fit (`1.0`) when larger. Stays dynamically synced as source/viewport size settles.
-/// - `.fit`: explicit fill-viewport Fit (`1.0`), upscaling smaller media if requested.
-/// - `.actualPixels`: explicit 100% actual pixels (`actualPixelsZoomFactor`).
-/// - `.custom`: user-driven magnification via pinch, ⌘-scroll, or preset factor (`200%`, `400%`).
-enum ViewerZoomMode: String, Equatable, Sendable {
-    case fitToActual
-    case fit
-    case actualPixels
-    case custom
-}
-
 /// High-frequency viewer zoom, pan, scrubbing, and geometry-drag flags isolated from `Workspace.objectWillChange`.
 ///
 /// Pinch/scroll zoom and interactive timeline/geometry dragging mutate at up to 60 fps. Keeping them on an
@@ -126,7 +113,9 @@ enum ViewerZoomMode: String, Equatable, Sendable {
 /// unrelated inspector panels while still notifying the Metal viewer via `onRedrawNeeded`.
 @MainActor @Observable
 final class ViewportZoomStore {
-    var zoomMode: ViewerZoomMode = .fitToActual
+    var zoomMode: ViewerZoomMode = .fit
+    /// Screen pixels per point in the viewer, set with `Workspace.viewportSize`.
+    var backingScale: Double = 2
     var zoom: Double = 1.0 {
         didSet {
             if zoom != oldValue {

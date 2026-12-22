@@ -210,7 +210,7 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
+                .luttyPressFocus(cornerRadius: LuttyTheme.badgeCornerRadius)
                 .accessibilityLabel(detail.map { "\(title), \($0)" } ?? title)
                 .accessibilityValue(open ? "Expanded" : "Collapsed")
                 .accessibilityAddTraits(.isHeader)
@@ -224,8 +224,8 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
                         undoable: reset.target != nil,
                         shortcut: reset.shortcut,
                         glyphFont: section ? LuttyTheme.captionFont.weight(.medium) : LuttyTheme.microFont.weight(.medium),
-                        width: section ? 22 : 20,
-                        height: section ? 24 : 20,
+                        width: 24,
+                        height: 24,
                         accessibilityIdentifier: "lutty.disclosure.reset.\(id)",
                         action: reset.action
                     )
@@ -236,8 +236,8 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
                         config: compare,
                         tint: sectionTint ?? LuttyTheme.accent,
                         glyphFont: section ? LuttyTheme.captionFont.weight(.medium) : LuttyTheme.microFont.weight(.medium),
-                        width: section ? 22 : 20,
-                        height: section ? 24 : 20,
+                        width: 24,
+                        height: 24,
                         accessibilityIdentifier: "lutty.disclosure.compare.\(id)"
                     )
                     .tutorialTarget(compare.tutorialTarget)
@@ -249,7 +249,8 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
+                // The title is the same button, so the chevron isn't a second stop for the keyboard or VoiceOver.
+                .focusable(false)
                 .accessibilityHidden(true)
             }
             if open {
@@ -313,7 +314,7 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
             ? LuttySectionRegistry.isStartingSection(id, state: startingState)
             : command.expanded
         guard expanded.wrappedValue != target else { return }
-        withAnimation(.easeInOut(duration: 0.16)) { expanded.wrappedValue = target }
+        luttyWithAnimation(.easeInOut(duration: 0.16)) { expanded.wrappedValue = target }
     }
 
     private func chevron(_ open: Bool) -> some View {
@@ -336,7 +337,7 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
 
     private func toggle() {
         let next = !isExpanded
-        withAnimation(.easeInOut(duration: 0.16)) {
+        luttyWithAnimation(.easeInOut(duration: 0.16)) {
             if let expanded {
                 expanded.wrappedValue = next
             } else {
@@ -402,7 +403,7 @@ private struct LuttyDisclosureCompareButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
+        .luttyPressFocus(cornerRadius: LuttyTheme.badgeCornerRadius)
         .opacity(config.active || hover.isHovered ? 1.0 : 0.85)
         .onHover { hover.isHovered = $0 }
         .onKeyPress(.escape) {
@@ -412,7 +413,6 @@ private struct LuttyDisclosureCompareButton: View {
         }
         .accessibilityLabel("Before/After \(sectionTitle)")
         .accessibilityValue(config.active ? "Before" : "After")
-        .accessibilityHint(config.help)
         .accessibilityAddTraits(config.active ? .isSelected : [])
         .accessibilityIdentifier(accessibilityIdentifier)
         .optionTooltip("Before/After \(sectionTitle)", detail: config.help)

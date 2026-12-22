@@ -120,7 +120,8 @@ struct PaletteIndexTests {
         #expect(split.suggestedAction == "Run")
         #expect(split.disabledReason == "Needs a video")
         #expect(!split.isEnabled)
-        #expect(index.search("trim").first?.shortcutAction == .deleteSection)
+        let trims = index.search("trim").prefix(2).compactMap(\.shortcutAction)
+        #expect(Set(trims) == [.trimStartToPlayhead, .trimEndToPlayhead])
         #expect(index.search("directory").first?.isEnabled == true)
     }
 
@@ -274,7 +275,7 @@ struct PaletteIndexTests {
         #expect(PaletteDestination.retouch.pageName == "touchup")
         #expect(PaletteDestination.cropPresets.pageName == "picture")
         #expect(PaletteDestination.stabilisation.pageName == "picture")
-        #expect(ShortcutAction.pictureTab.title == "Go to Styles › Frame")
+        #expect(ShortcutAction.pictureTab.title == "Go to Frame")
     }
 
     @Test func sharedIndexHasUniqueIDsAcrossAllRegistryKindsAndSearchSettingsParity() throws {
@@ -401,8 +402,8 @@ struct PaletteIndexTests {
         #expect(index.search("feedback").contains { $0.id == "help:last-tutorial-help" && $0.kind == .helpTopic })
         #expect(index.search("feedback").contains { $0.shortcutAction == .helpTab })
         #expect(index.search("template").contains { $0.id == "unify:slideshow" && $0.kind == .unifyStyle })
-        #expect(index.search("grab frame").contains { $0.shortcutAction == .grabFrame && $0.title == "Save Frame" })
-        #expect(index.search("expand preview").contains { $0.shortcutAction == .toggleInspector })
+        #expect(index.search("grab frame").contains { $0.shortcutAction == .grabFrame && $0.title == ShortcutAction.grabFrame.title })
+        #expect(index.search("expand preview").first?.shortcutAction == .expandPreview)
     }
 
     private func entry(_ id: String, _ title: String, keywords: [String] = []) -> PaletteEntry {

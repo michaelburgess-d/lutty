@@ -378,11 +378,8 @@ struct ViewerReferenceOverlay: View {
         .focusable()
         .focused($handleKeyboardFocus)
         .focusEffectDisabled()
-        .onChange(of: handleKeyboardFocus) { _, focused in
-            workspace.matchWipeHandleFocused = focused
-        }
+        .luttyOwnsKeys(.arrows, focused: handleKeyboardFocus)
         .onDisappear {
-            if workspace.matchWipeHandleFocused { workspace.matchWipeHandleFocused = false }
             if hoverState.resizeCursorShown {
                 NSCursor.pop()
                 hoverState.resizeCursorShown = false

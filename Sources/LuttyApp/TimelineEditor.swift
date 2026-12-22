@@ -182,39 +182,11 @@ struct TimelineEditorLeadingControls: View {
     }
 
     var body: some View {
-        let segments = workspace.timelineSegments
-        let selected = segments.first { $0.id == workspace.selectedTimelineSegment }
         let canSplit = workspace.playhead > 0 && workspace.playhead < workspace.duration
-        let canDelete = workspace.canDeleteTimelineSegment || (selected?.isGap == true)
+        let deleteTarget = workspace.timelineDeleteTarget
         let freeze = workspace.selectedFreezeFrame
         let speedTarget = workspace.speedTarget
         let canOpenSpeed = speedTarget != nil || freeze != nil
-
-        let deleteTitle: String = if let selected {
-            if selected.isFreeze {
-                "Remove Freeze"
-            } else if selected.isGap {
-                "Close Gap"
-            } else {
-                "Delete \(SingleClipShotNaming.shotTitle(for: selected, in: segments))"
-            }
-        } else {
-            "Delete Shot"
-        }
-
-        let deleteDetail: String = if let selected {
-            if selected.isFreeze {
-                "Remove the selected freeze frame from the timeline."
-            } else if selected.isGap {
-                "Close the selected gap and pull following shots earlier."
-            } else if canDelete {
-                "Delete \(SingleClipShotNaming.shotTitle(for: selected, in: segments)) from the timeline."
-            } else {
-                "Split the clip before deleting a shot."
-            }
-        } else {
-            "Select a shot to delete it from the timeline."
-        }
 
         let speedTitle = freeze != nil ? "Freeze Length…" : "Shot Speed…"
         let speedDetail = freeze != nil
@@ -242,19 +214,17 @@ struct TimelineEditorLeadingControls: View {
                 .tutorialTarget(.split)
 
                 LuttyRailCell(
-                    title: deleteTitle,
-                    detail: deleteDetail,
+                    title: workspace.timelineDeleteTitle,
+                    detail: workspace.timelineDeleteUnavailableReason ?? Self.deleteDetail(for: deleteTarget),
                     shortcut: .deleteSection,
-                    isDestructive: selected?.isGap != true
+                    isDestructive: true
                 ) {
-                    if let selected {
-                        workspace.deleteTimelineShotWithConfirmation(selected.id)
-                    }
+                    workspace.deleteSelectedTimelineItem()
                 } label: {
                     Image(systemName: "trash")
                         .font(LuttyTheme.iconSmallFont)
                 }
-                .disabled(!canDelete)
+                .disabled(deleteTarget == nil)
                 .accessibilityIdentifier("lutty.timeline.delete")
             }
 
@@ -334,10 +304,25 @@ struct TimelineEditorLeadingControls: View {
         }
         .frame(width: 54)
     }
+
+    private static func deleteDetail(for target: TimelineDeleteTarget?) -> String {
+        switch target {
+        case .shot: LuttySettings.shared.rippleDelete
+            ? "Later shots move earlier to close the gap." : "Leaves a black, silent gap in its place."
+        case .freeze: "The shot plays on without holding this frame."
+        case .gap: "Later shots move earlier to close it."
+        case .title: "Takes the selected title off this clip."
+        case .keyframe: "Takes away only the selected keyframe."
+        case .effect: "Takes the selected effect and its keyframes off this clip."
+        case .transition: "The cut stays, with no transition or audio split."
+        case .cut: "Joins the two shots back together."
+        case nil: ""
+        }
+    }
 }
 
 /// Trailing timeline configuration menu popup (`gearshape`): **Fit Timeline to View**, **Magnetic Snapping**,
-/// **Close Gap (Ripple)**, **High-FPS Conform**, and **Reset Cuts**. (`Detect Shots` and `Find Moments` live
+/// **Close Gap After Delete**, **High-FPS Conform**, and **Reset Cuts**. (`Detect Shots` and `Find Moments` live
 /// directly in `StagePreviewTopStrip`.)
 struct TimelineEditorTrailingControls: View {
     @ObservedObject var workspace: Workspace
@@ -365,7 +350,7 @@ struct TimelineEditorTrailingControls: View {
             LuttyIconMenu(
                 title: "Timeline Settings",
                 systemImage: "gearshape",
-                detail: "Fit timeline to view, magnetic snapping, ripple close gap, frame rate conform, and reset cuts."
+                detail: "Fit the timeline, choose how snapping and deleting work, conform the frame rate, and reset cuts."
             ) {
                 Button("Fit Timeline to View", systemImage: "arrow.up.left.and.arrow.down.right") {
                     nleState.fitToView()
@@ -390,9 +375,9 @@ struct TimelineEditorTrailingControls: View {
                         workspace.rippleDelete.toggle()
                     } label: {
                         if workspace.rippleDelete {
-                            Label("Close Gap (Ripple)", systemImage: "checkmark")
+                            Label("Close Gap After Delete", systemImage: "checkmark")
                         } else {
-                            Text("Close Gap (Ripple)")
+                            Text("Close Gap After Delete")
                         }
                     }
                 }
@@ -445,7 +430,8 @@ struct ShotContextMenuItems: View {
     let segment: TimelineSegment
 
     @MainActor
-    static func nsMenu(workspace: Workspace, segment: TimelineSegment) -> NSMenu {
+    /// `time` is where on the timeline the menu was opened, when it was opened with the pointer.
+    static func nsMenu(workspace: Workspace, segment: TimelineSegment, at time: Double? = nil) -> NSMenu {
         let segments = workspace.timelineSegments
         let header = SingleClipShotNaming.contextMenuHeader(for: segment, in: segments)
         let menu = LuttyNativeMenu.menu(title: header)
@@ -471,6 +457,19 @@ struct ShotContextMenuItems: View {
             let canSplit = workspace.playhead > 0 && workspace.playhead < workspace.duration
             let canDelete = segments.filter { !$0.isGap && !$0.isFreeze }.count > 1
             let splitKey = LuttySettings.shared.shortcuts.bindings(for: .split).first.map { " (\($0.display))" } ?? ""
+            if let time {
+                let canSplitHere = time > segment.start && time < segment.end
+                LuttyNativeMenu.addItem(
+                    to: menu,
+                    title: "Split Here",
+                    symbol: "scissors",
+                    enabled: canSplitHere,
+                    toolTip: canSplitHere ? "Add a cut where you clicked, at \(MomentsLaneFormat.timecode(time))."
+                        : "Click inside the shot to cut there."
+                ) {
+                    workspace.splitTimeline(at: time)
+                }
+            }
             LuttyNativeMenu.addItem(
                 to: menu,
                 title: "Split at Playhead\(splitKey)",
@@ -580,8 +579,18 @@ struct EmptyTimelineLaneContextMenuItems: View {
     let nleState: NLETimelineViewState
 
     @MainActor
-    static func nsMenu(workspace: Workspace, nleState: NLETimelineViewState) -> NSMenu {
+    static func nsMenu(workspace: Workspace, nleState: NLETimelineViewState, at time: Double? = nil) -> NSMenu {
         let menu = LuttyNativeMenu.menu(title: "Timeline")
+        if let time, TimelineSegment.containing(time, in: workspace.timelineSegments)?.kind == .clip {
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Split Here",
+                symbol: "scissors",
+                toolTip: "Add a cut where you clicked, at \(MomentsLaneFormat.timecode(time))."
+            ) {
+                workspace.splitTimeline(at: time)
+            }
+        }
         let canSplit = workspace.playhead > 0 && workspace.playhead < workspace.duration
         LuttyNativeMenu.addItem(
             to: menu,

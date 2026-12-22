@@ -1389,7 +1389,7 @@ struct RetouchControls: View {
     }
 
     private var footerRow: some View {
-        let zoomText = workspace.zoom <= 1.001 ? "Fit" : workspace.zoom.formatted(.percent.precision(.fractionLength(0)))
+        let zoomText = workspace.viewerZoomReadout
         let sizeText = workspace.retouchBrush.displayedSize(for: workspace.sourceSize)
             .formatted(.percent.precision(.fractionLength(0...1)))
         return HStack(spacing: 6) {

@@ -7,7 +7,11 @@ public struct ExportSetMember: Codable, Equatable, Hashable, Identifiable, Senda
     public var id: UUID
     public var preset: String
     public var aspect: String
+    /// The person's own choice, or nil to follow the surrounding export.
     public var location: Bool?
+    /// Set only on members saved before location became opt-in, whose preset then included it by default.
+    /// Written on every save, so a member without it on disk is known to be from before.
+    public private(set) var includedLocationBeforeOptIn: Bool
     public var settings: [String: String]
     public var stillSettings: [String: String]?
     public var videoSettings: [String: String]?
@@ -21,6 +25,7 @@ public struct ExportSetMember: Codable, Equatable, Hashable, Identifiable, Senda
         stillSettings: [String: String]? = nil,
         videoSettings: [String: String]? = nil
     ) {
+        self.includedLocationBeforeOptIn = false
         self.id = id
         self.preset = preset
         self.aspect = aspect
@@ -31,7 +36,7 @@ public struct ExportSetMember: Codable, Equatable, Hashable, Identifiable, Senda
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, preset, aspect, location, settings, stillSettings, videoSettings
+        case id, preset, aspect, location, includedLocationBeforeOptIn, settings, stillSettings, videoSettings
     }
 
     public init(from decoder: Decoder) throws {
@@ -40,6 +45,8 @@ public struct ExportSetMember: Codable, Equatable, Hashable, Identifiable, Senda
         preset = try container.decode(String.self, forKey: .preset)
         aspect = try container.decodeIfPresent(String.self, forKey: .aspect) ?? "set"
         location = try container.decodeIfPresent(Bool.self, forKey: .location)
+        includedLocationBeforeOptIn = try container.decodeIfPresent(Bool.self, forKey: .includedLocationBeforeOptIn)
+            ?? ExportPresetCatalog.includedLocationBeforeOptIn.contains(preset)
         settings = try container.decodeIfPresent([String: String].self, forKey: .settings) ?? [:]
         stillSettings = try container.decodeIfPresent([String: String].self, forKey: .stillSettings)
         videoSettings = try container.decodeIfPresent([String: String].self, forKey: .videoSettings)
@@ -55,10 +62,21 @@ public struct ExportSetMember: Codable, Equatable, Hashable, Identifiable, Senda
         location ?? defaultLocation
     }
 
-    /// Default location metadata policy for a canonical preset ID.
-    public static func defaultLocation(forPreset preset: String) -> Bool {
+    /// What this member does when neither it nor the export around it says: the person's setting, except for a
+    /// saved preset, which has its own choice, or a member kept from before location became opt-in.
+    public func defaultLocation(following choice: ExportLocationChoice = .current()) -> Bool {
+        (includedLocationBeforeOptIn && ExportPresetCatalog.includedLocationBeforeOptIn.contains(preset))
+            || Self.defaultLocation(forPreset: preset, following: choice)
+    }
+
+    /// Whether an export with this preset includes location when nothing around it says. The one place that reads
+    /// the setting: the app, the command line and export sets all ask here.
+    public static func defaultLocation(
+        forPreset preset: String, following choice: ExportLocationChoice = .current()
+    ) -> Bool {
         if let definition = ExportPresetCatalog.definition(for: preset) {
-            return definition.defaultIncludeLocation
+            // The prototype preset can't carry location, so asking it to would fail the export.
+            return definition.id != "prototype" && (definition.defaultIncludeLocation || choice.includesLocation)
         }
         if preset.hasPrefix(UserExportPreset.idPrefix),
            let saved = UserExportPresetStore.shared.preset(id: preset) {

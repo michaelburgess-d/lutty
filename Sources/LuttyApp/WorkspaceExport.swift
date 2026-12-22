@@ -268,7 +268,10 @@ extension Workspace {
             photoPresetTitle: exportPresetTitle(for: effectiveBatchPhotoPresetID),
             videoPresetTitle: exportPresetTitle(for: effectiveBatchVideoPresetID),
             activePresetTitle: activeExportPresetTitle,
-            isBundledExample: isBundledExampleMedia(targetURL)
+            isBundledExample: isBundledExampleMedia(targetURL),
+            exportSetIncludesLocation: set.map { set in
+                set.members.contains { $0.resolvedLocation(defaultLocation: exportLocation) }
+            }
         )
         if batchExportMode == .carousel && effectiveCarouselDeliveryMode == .splitPanorama {
             let slideCount = CarouselSplitPlan.slideRange.contains(carouselSplitSlides)
@@ -276,8 +279,9 @@ extension Workspace {
                 : recommendedCarouselSplitSlides
             let frameTitle = carouselSplitPresetTarget == .instagramPortrait ? "3:4 Portrait" : "4:5 Feed"
             plan.actionTitle = "Export \(slideCount)-Slide Split"
+            let locationNote = plan.includesLocation ? "\(ProjectExportPlan.includesLocationNote) · " : ""
             if let fileName = selection?.lastPathComponent, carouselSplitUnavailableReason == nil {
-                plan.consequenceLine = "\(fileName) · \(frameTitle) · \(slideCount) slides · → \(plan.destinationLabel)"
+                plan.consequenceLine = "\(fileName) · \(frameTitle) · \(slideCount) slides · \(locationNote)→ \(plan.destinationLabel)"
             } else if let reason = carouselSplitUnavailableReason {
                 plan.consequenceLine = "\(reason) · → \(plan.destinationLabel)"
             }
@@ -375,7 +379,7 @@ extension Workspace {
         case .composite:
             exportCompositeProject()
         case .stream:
-            status = "Live Stream projects present On Air; use Record too to capture a take."
+            status = "Live Stream projects go on air instead of exporting. Turn on Record while on air to capture a take."
         }
     }
 
@@ -409,7 +413,7 @@ extension Workspace {
         case .reel, .composite:
             exportCurrentProject()
         case .stream:
-            status = "Live Stream projects present On Air; use Record too to capture a take."
+            status = "Live Stream projects go on air instead of exporting. Turn on Record while on air to capture a take."
         }
     }
 
@@ -885,7 +889,7 @@ extension Workspace {
                 return
             }
             enqueueExports(readySources, preset: batchTarget, aspect: .keep,
-                           location: batchTarget.defaultIncludeLocation, batch: true,
+                           location: exportLocation && batchTarget.defaultIncludeLocation, batch: true,
                            tutorialBatch: true)
             return
         }
@@ -1535,6 +1539,12 @@ extension Workspace {
                     presetID: completedJob.effectivePresetID,
                     isExportSet: completedJob.isExportSetGroup
                 )
+                // Sets and carousels pick their own presets, so only a plain export says what the person used last.
+                if completedJob.groupID == nil, completedJob.carouselSplitOutputs.isEmpty, !isCaptureSession {
+                    LastExportPresets.record(
+                        completedJob.effectivePresetID,
+                        kind: GradeEngine.isVideo(completedJob.source) ? .video : .photo)
+                }
             }
             // A finished export keeps a receipt: name, size, location and any leftover file, not its grade.
             if result == .done {

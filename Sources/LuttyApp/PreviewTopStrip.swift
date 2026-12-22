@@ -49,6 +49,9 @@ struct PreviewTopStripBar<Leading: View, Trailing: View>: View {
                     PreviewTopStripDivider()
                 }
             }
+            // On every page, so nobody forgets that they are live.
+            LiveIndicators(workspace: workspace, compact: compactProjectPill)
+                .layoutPriority(1)
             leading
             Spacer(minLength: 6)
                 .layoutPriority(-1)
@@ -332,7 +335,7 @@ struct StagePreviewTopStrip: View {
             "No edits to reset."
         }
 
-        let expanded = !regions.showsInspector
+        let expanded = workspace.isPreviewExpanded
 
         PreviewTopStripBar(showsProjectDivider: showsAddMedia, compactProjectPill: compactProjectPill) {
             if showsAddMedia {
@@ -389,16 +392,14 @@ struct StagePreviewTopStrip: View {
                         isSelected: expanded,
                         accessibilityLabel: "Expand Preview"
                     ) {
-                        workspace.toggleLayoutRegion(.inspector)
+                        workspace.toggleExpandedPreview()
                     }
                     .accessibilityValue(expanded ? "Expanded" : "Not expanded")
                     .accessibilityIdentifier("lutty.stage.expandPreview")
                     .optionTooltip(
                         "Expand Preview",
-                        detail: expanded
-                            ? "Hides the Inspector. The Inspector is hidden; click to show it beside the preview again."
-                            : "Hides the Inspector so the preview takes the width. Click again to show it.",
-                        action: .toggleInspector
+                        detail: workspace.expandPreviewDetail,
+                        action: .expandPreview
                     )
                 }
 
@@ -414,7 +415,8 @@ struct StagePreviewTopStrip: View {
                         "Full Screen Preview",
                         detail: workspace.selection == nil
                             ? "Select media before opening full-screen preview."
-                            : "Fills the screen with the picture. Esc returns."
+                            : "Fills the screen with the picture. Esc returns.",
+                        action: .fullScreenPreview
                     )
                 }
 

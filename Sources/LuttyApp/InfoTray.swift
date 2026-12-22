@@ -680,7 +680,7 @@ struct InfoTray: View {
             let tooltipDetail = active.versionTooltip ?? "Click for What’s New & About."
             let text = Text(label)
                 .font(LuttyTheme.secondaryFont.monospacedDigit())
-                .foregroundStyle(LuttyTheme.secondary.opacity(0.85))
+                .foregroundStyle(LuttyTheme.secondary)
                 .lineLimit(1)
                 .frame(minHeight: 24)
                 .contentShape(Rectangle())

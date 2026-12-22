@@ -2190,7 +2190,7 @@ extension Workspace {
         _ = targetLayer
     }
 
-    /// Seeks the video playhead from an interactive timeline coverage bar click, optionally surfacing `Track Segment`.
+    /// Seeks the video playhead from an interactive timeline coverage bar click, optionally surfacing Follow Motion.
     func seekToSmartMaskTime(_ editedTime: Double, promptTrack: Bool = false) {
         guard isVideo, duration > 0, editedTime.isFinite else { return }
         if playing {
@@ -2203,7 +2203,7 @@ extension Workspace {
                 smartMaskSession.dismissedCutBanners[layerID] = nil
             }
             LuttySectionRegistry.open("styles.mask")
-            status = "Playhead moved to untracked span — click Track Segment to extend the mask."
+            status = "Playhead moved to untracked span — use Follow Motion to extend the mask."
         }
     }
 
@@ -2473,14 +2473,14 @@ extension Workspace {
             smartMaskSession.dismissedCutBanners[layerID] = nil
             if let activeSegmentID, config.excludedSegments.contains(activeSegmentID) {
                 config.excludedSegments.removeAll { $0 == activeSegmentID }
-                _ = updateStyleLayer(layerID, "Re-track Segment") { layer in
+                _ = updateStyleLayer(layerID, "Re-track Shot") { layer in
                     SmartMaskEditing.apply(config, to: &layer)
                 }
             }
             selectedStyleLayer = layerID
             if styleBrush.enabled { endBrushing() }
             setClickMaskEditing(true)
-            status = "Click or brush the object in this shot, then click Track Segment."
+            status = "Click or brush the object in this shot, then turn on Follow Motion."
             announceSmartMaskStatus("Select the object in this shot to re-track.")
             viewerRedraw.send()
             return
@@ -2502,7 +2502,7 @@ extension Workspace {
         }
 
         let runID = UUID()
-        let initialStage = scope == .clip ? "Tracking whole clip…" : "Tracking segment…"
+        let initialStage = scope == .clip ? "Tracking whole clip…" : "Tracking shot…"
         smartMaskSession.trackingProgress[layerID] = SmartMaskTrackingProgress(
             fraction: 0,
             stage: initialStage,

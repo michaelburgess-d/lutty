@@ -151,32 +151,11 @@ final class LuttySettings: ObservableObject {
             _ = try? store.set(.bool(showTimelyTips), for: "appearance.tips.enabled")
         }
     }
-    /// Tab opened on launch (`general.startPage`, `UX-256`). Defaults to `"media"`.
-    @Published var startPage: String {
-        didSet {
-            guard !syncingFromStore else { return }
-            if (try? store.set(.string(startPage), for: "general.startPage")) == nil {
-                let authoritative = store.string(for: "general.startPage") ?? "media"
-                if startPage != authoritative {
-                    syncingFromStore = true
-                    startPage = authoritative
-                    syncingFromStore = false
-                }
-            }
-        }
-    }
-    /// Whether launching Lutty skips the Project Hub and reopens the most recent saved project (`interface.reopenLastProject`, Plan 101 D-5). Off by default.
+    /// Whether launching Lutty reopens the last project instead of showing the Project Hub (`interface.reopenLastProject`). On by default.
     @Published var reopenLastProject: Bool {
         didSet {
             guard !syncingFromStore else { return }
             _ = try? store.set(.bool(reopenLastProject), for: "interface.reopenLastProject")
-        }
-    }
-    /// Whether launching Lutty reopens the last opened folder (`general.reopenLastFolder`, `UX-256`). On by default.
-    @Published var reopenLastFolder: Bool {
-        didSet {
-            guard !syncingFromStore else { return }
-            _ = try? store.set(.bool(reopenLastFolder), for: "general.reopenLastFolder")
         }
     }
     /// Whether the persistent macOS Menu Bar Companion icon is shown (`record.menuBar.enabled`, Plan 118). On by default.
@@ -859,9 +838,7 @@ final class LuttySettings: ObservableObject {
         appearance = store.string(for: "appearance.theme").flatMap(LuttyAppearance.init(rawValue:)) ?? .neon
         showArt = store.bool(for: "appearance.showArt")
         showTimelyTips = store.value(for: "appearance.tips.enabled")?.boolValue ?? true
-        startPage = store.string(for: "general.startPage") ?? "media"
-        reopenLastProject = store.value(for: "interface.reopenLastProject")?.boolValue ?? false
-        reopenLastFolder = store.value(for: "general.reopenLastFolder")?.boolValue ?? true
+        reopenLastProject = store.value(for: "interface.reopenLastProject")?.boolValue ?? true
         menuBarEnabled = store.value(for: "record.menuBar.enabled")?.boolValue ?? true
         menuBarAfterCapture = store.string(for: "record.menuBar.afterCapture") ?? "review"
         menuBarCountdown = store.value(for: "record.menuBar.countdown")?.boolValue ?? false
@@ -952,6 +929,9 @@ final class LuttySettings: ObservableObject {
         prefs.stylePreviewDelayProvider = { [weak self] in
             self?.stylePreviewDelay ?? Self.defaultStylePreviewDelay
         }
+        prefs.valueScrollProvider = { [weak self] in
+            self?.choice(ValueScrollChoice.self) ?? .standard
+        }
     }
 
     func configureMediaTools(ffmpeg: String, ffprobe: String) {
@@ -972,6 +952,11 @@ final class LuttySettings: ObservableObject {
 
     func value(for key: String) -> SettingValue? {
         store.value(for: key)
+    }
+
+    /// The person's choice for one of the `WorkflowChoice` settings. Changing it updates every view of these settings.
+    func choice<Choice: WorkflowChoice>(_ type: Choice.Type) -> Choice {
+        Choice.current(in: store)
     }
 
     func value(forKey key: String) -> SettingValue? {
@@ -1071,6 +1056,9 @@ final class LuttySettings: ObservableObject {
             if let raw = value.stringValue, let choice = choices.first(where: { $0.value == raw }) {
                 return choice.title
             }
+            if let raw = value.stringValue, raw.hasPrefix(UserExportPreset.idPrefix) {
+                return UserExportPresetStore.shared.preset(id: raw)?.name ?? "Deleted preset"
+            }
             return value.stringValue ?? "Default"
         case .int(_, _, _, let unit):
             let number = value.intValue ?? 0
@@ -1164,10 +1152,10 @@ final class LuttySettings: ObservableObject {
 
     func resetGeneral() {
         _ = try? reset(keys: [
-            "general.startPage",
             "interface.reopenLastProject",
-            "general.reopenLastFolder",
+            DontSaveChoice.settingKey,
             "general.recentFolders.limit",
+            ValueScrollChoice.settingKey,
             "appearance.tips.enabled",
         ])
     }
@@ -1270,12 +1258,8 @@ final class LuttySettings: ObservableObject {
         if showArt != nextShowArt { showArt = nextShowArt }
         let nextShowTips = store.value(for: "appearance.tips.enabled")?.boolValue ?? true
         if showTimelyTips != nextShowTips { showTimelyTips = nextShowTips }
-        let nextStartPage = store.string(for: "general.startPage") ?? "media"
-        if startPage != nextStartPage { startPage = nextStartPage }
-        let nextReopenLastProject = store.value(for: "interface.reopenLastProject")?.boolValue ?? false
+        let nextReopenLastProject = store.value(for: "interface.reopenLastProject")?.boolValue ?? true
         if reopenLastProject != nextReopenLastProject { reopenLastProject = nextReopenLastProject }
-        let nextReopenLast = store.value(for: "general.reopenLastFolder")?.boolValue ?? true
-        if reopenLastFolder != nextReopenLast { reopenLastFolder = nextReopenLast }
         let nextMenuBarEnabled = store.value(for: "record.menuBar.enabled")?.boolValue ?? true
         if menuBarEnabled != nextMenuBarEnabled { menuBarEnabled = nextMenuBarEnabled }
         let nextMenuBarAfterCapture = store.string(for: "record.menuBar.afterCapture") ?? "review"

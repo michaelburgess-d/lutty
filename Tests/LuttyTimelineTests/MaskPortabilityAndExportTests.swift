@@ -131,7 +131,7 @@ struct MaskPortabilityAndExportTests {
         #expect(ShortcutAction.toggleBrush.scope == .styles)
         // The neighbours that ruled out plain K and B keep their bindings.
         #expect(ShortcutAction.stop.defaults == [ShortcutChord("k")])
-        #expect(ShortcutAction.split.defaults == [ShortcutChord("b")])
+        #expect(ShortcutAction.split.defaults == [ShortcutChord("b"), ShortcutChord("b", .command)])
         let profile = ShortcutProfile()
         #expect(profile.conflicts(for: ShortcutChord("k", .shift), assigning: .toggleBrush).isEmpty)
     }

@@ -12,6 +12,24 @@ import UniformTypeIdentifiers
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct WorkflowGraphTests {
+    // MARK: - Location in saved export targets
+
+    /// Location became opt-in, but workflows saved before then keep the behaviour they were saved with.
+    @Test func savedExportTargetsKeepTheLocationTheyWereSavedWith() throws {
+        func decode(_ json: String) throws -> WorkflowExportTarget {
+            try JSONDecoder().decode(WorkflowExportTarget.self, from: Data(json.utf8))
+        }
+        #expect(try decode(#"{"presetID": "high-def-image"}"#).includeLocation == true)
+        #expect(try decode(#"{"presetID": "high-def-image", "includeLocation": false}"#).includeLocation == false)
+        #expect(try decode(#"{"presetID": "web-2048"}"#).includeLocation == nil)
+
+        let new = WorkflowExportTarget(presetID: "high-def-image")
+        let saved = try JSONDecoder().decode(WorkflowExportTarget.self, from: JSONEncoder().encode(new))
+        #expect(saved.includeLocation == false)
+        let old = try decode(#"{"presetID": "archival-tiff"}"#)
+        #expect(try JSONDecoder().decode(WorkflowExportTarget.self, from: JSONEncoder().encode(old)) == old)
+    }
+
     // MARK: - Helpers
 
     private static func exposureStep(title: String = "Exposure", value: Double = 0.5) throws -> AutomationStep {

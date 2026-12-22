@@ -49,8 +49,7 @@ struct ShotSuggestionTicks: View {
             .accessibilityAddTraits(isSelected ? .isSelected : [])
             .help(Self.label(suggestion))
         }
-        .onChange(of: focusedSuggestion) { _, value in workspace.shotMarkerFocused = value != nil }
-        .onDisappear { workspace.shotMarkerFocused = false }
+        .luttyOwnsKeys([.returnKey, .delete], focused: focusedSuggestion != nil)
     }
 
     static func label(_ suggestion: VisibleShotSuggestion) -> String {

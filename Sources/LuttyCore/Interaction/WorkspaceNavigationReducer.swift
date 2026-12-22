@@ -88,6 +88,10 @@ public struct WorkspaceNavigationState: Equatable, Sendable {
     /// Optional explicit per-visit lanes override while on a surface whose lanes start hidden (`UX-020`).
     /// Cleared on tab switches and `resetLayout()`.
     public var surfaceLanesOverride: Bool?
+    /// What Expand Preview hid, for putting it back.
+    public var previewExpansion: PreviewExpansion?
+    /// What Expand Preview hides, from the person's setting.
+    public var expandPreviewHides: ExpandPreviewChoice
 
     public init(
         page: String = "media",
@@ -113,7 +117,9 @@ public struct WorkspaceNavigationState: Equatable, Sendable {
         recordSection: RecordSection? = nil,
         recordPhase: RecordPhaseKind? = nil,
         inspectorAutoRevealed: Bool = false,
-        surfaceLanesOverride: Bool? = nil
+        surfaceLanesOverride: Bool? = nil,
+        previewExpansion: PreviewExpansion? = nil,
+        expandPreviewHides: ExpandPreviewChoice = .standard
     ) {
         self.page = page
         self.previewMode = previewMode
@@ -139,6 +145,8 @@ public struct WorkspaceNavigationState: Equatable, Sendable {
         self.recordPhase = recordPhase
         self.inspectorAutoRevealed = inspectorAutoRevealed
         self.surfaceLanesOverride = surfaceLanesOverride
+        self.previewExpansion = previewExpansion
+        self.expandPreviewHides = expandPreviewHides
     }
 
     /// Active Undo/Redo history document for the current page, Record subtab, and Capture phase.
@@ -205,9 +213,20 @@ public struct WorkspaceNavigationState: Equatable, Sendable {
             surfaceLanesOverride = WorkspaceSurface.lanesStartHidden(page: page) ? next.lanes : nil
         }
         if let gallery = next.selector.gallery { previewGallery = gallery }
+        if previewExpansion?.isRestored(in: next) == true { previewExpansion = nil }
+    }
+
+    public mutating func toggleExpandedPreview() {
+        inspectorAutoRevealed = false
+        var saved = previewExpansion
+        let hides = expandPreviewHides
+        updateLayout { saved = $0.togglePreviewExpansion(saved: saved, hiding: hides) }
+        previewExpansion = saved
+        surfaceLanesOverride = WorkspaceSurface.lanesStartHidden(page: page) ? layout.lanes : nil
     }
 
     public mutating func resetLayout() {
+        previewExpansion = nil
         layout = .defaults
         previewGallery = nil
         multiPage = nil
@@ -237,6 +256,7 @@ public enum WorkspaceNavigationAction: Equatable, Sendable {
     case toggleLanes
     case setLanes(Bool)
     case toggleInspector
+    case toggleExpandedPreview
     case setInspector(Bool)
     case setSide(LayoutSide)
     case setInspectorWidth(Double?)
@@ -525,6 +545,10 @@ public enum WorkspaceNavigationReducer {
             state.surfaceLanesOverride = WorkspaceSurface.lanesStartHidden(page: state.page) ? shown : nil
             return []
 
+        case .toggleExpandedPreview:
+            state.toggleExpandedPreview()
+            return []
+
         case .toggleInspector:
             state.inspectorAutoRevealed = false
             state.updateLayout { $0.toggle(.inspector) }
@@ -590,6 +614,7 @@ public enum WorkspaceNavigationReducer {
             return []
 
         case .resetUI:
+            state.setFullscreen(false)
             state.resetLayout()
             return []
 

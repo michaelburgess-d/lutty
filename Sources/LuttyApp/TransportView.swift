@@ -34,7 +34,8 @@ struct TransportView: View {
             if isEditedDuration {
                 parts.append("\(timecode(workspace.sourceDuration)) source.")
             }
-            parts.append("Click to return to start (Home).")
+            let startKey = LuttySettings.shared.shortcuts.bindings(for: .goToStart).first
+            parts.append("Click to return to start" + (startKey.map { " (\($0.display))." } ?? "."))
             return parts.joined(separator: " ")
         }()
         let scrubMin = minimumScrubWidth ?? (compact ? 44 : TimelineControl.comfortableWidth)

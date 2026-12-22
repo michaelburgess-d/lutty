@@ -373,19 +373,22 @@ enum Page: String, CaseIterable {
         }
     }
 
-    /// Grouped destinations for the Go menu (`UX-023`, `UX-024`): the rail tabs in exact rail order,
-    /// followed by the header sub-pages (`TouchUp`, `Frame`, `Effects`, `Audio`, `Workflows`, `Updates`).
+    /// Grouped destinations for the Go menu (`UX-023`, `UX-024`), in rail order with each sub-page under its tab.
     /// Keeps every `Page` case covered so the Go menu can never drift from the rail or command palette.
     static let goMenuGroups: [[Page]] = [
         // Edit
-        [.media, .looks, .video, .text],
+        [.media, .looks, .touchUp, .picture, .video, .videoEffects, .audio, .text],
         // Make
-        [.record, .unify, .batch, .generation, .export],
+        [.record, .unify, .batch, .automation, .generation, .export],
         // App (⌘, / ⌘?)
-        [.settings, .help],
-        // Header sub-pages
-        [.touchUp, .picture, .videoEffects, .audio, .automation, .updates],
+        [.settings, .help, .updates],
     ]
+
+    /// The Go menu's name for this page: a tab's rail name, or "Styles › Frame" for a page inside a tab.
+    func goMenuTitle(for policy: ProjectTabPolicy) -> String {
+        guard railPage != self, self != .updates else { return railLabel(for: policy) }
+        return "\(railPage.railLabel(for: policy)) › \(sectionTitle)"
+    }
 
     /// Flat ordered list of all Go menu destinations derived from `goMenuGroups`.
     static let goMenuDestinations: [Page] = goMenuGroups.flatMap { $0 }
@@ -396,7 +399,7 @@ enum Page: String, CaseIterable {
         case .looks: .stylesTab
         case .touchUp: nil
         case .picture: .pictureTab
-        case .video: nil
+        case .video: .videoTab
         case .videoEffects: nil
         case .audio: .audioTab
         case .text: .textTab

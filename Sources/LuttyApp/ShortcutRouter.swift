@@ -20,7 +20,7 @@ final class ShortcutRouter {
         }
         guard event.type == .keyDown, !LuttySettings.shared.isRecordingShortcut,
               let window = event.window, window.isKeyWindow, !(window is NSPanel), !window.isSheet,
-              window.attachedSheet == nil, NSApp.modalWindow == nil else { return nil }
+              window.attachedSheet == nil, NSApp.modalWindow == nil, !Self.focusOwns(event) else { return nil }
         let textual = window.firstResponder as? NSTextView
         let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
         let profile = LuttySettings.shared.shortcuts
@@ -54,6 +54,40 @@ final class ShortcutRouter {
     }
 
     func cancelHeld() { held = nil }
+
+    /// Whether the focused control uses this key itself, so no shortcut may take it. Controls claim their keys with
+    /// `luttyOwnsKeys`. With Full Keyboard Access on, plain Space belongs to whatever has focus, claimed or not.
+    static func focusOwns(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let registry = KeyFocusRegistry.shared
+        // Digits and minus typed on a focused slider start its number, instead of zooming or switching layout.
+        if modifiers.isEmpty, let typed = event.charactersIgnoringModifiers, typed.count == 1, "0123456789-".contains(typed) {
+            return registry.owns(.digits)
+        }
+        guard let key = specialKeys[event.keyCode] else { return false }
+        switch key {
+        case "space":
+            guard modifiers.isEmpty || modifiers == .shift else { return false }
+            return registry.owns(.space) || (modifiers.isEmpty && NSApp.isFullKeyboardAccessEnabled && hasFocusedControl(event.window))
+        case "return":
+            return (modifiers.isEmpty || modifiers == .shift) && registry.owns(.returnKey)
+        case "delete", "forward-delete":
+            return modifiers.isEmpty && registry.owns(.delete)
+        case "left", "right", "up", "down":
+            if modifiers.isEmpty { return registry.owns(.arrows) }
+            if modifiers == .shift { return registry.owns(.arrows) || registry.owns(.modifiedArrows) }
+            return modifiers == .option && registry.owns(.modifiedArrows)
+        default:
+            return false
+        }
+    }
+
+    /// Something inside the window has the keyboard, rather than the window itself.
+    private static func hasFocusedControl(_ window: NSWindow?) -> Bool {
+        guard let window, let responder = window.firstResponder else { return false }
+        return responder !== window && responder !== window.contentView
+    }
 
     static func chord(_ event: NSEvent, physical: Bool) -> ShortcutChord? {
         var modifiers: ShortcutModifiers = []

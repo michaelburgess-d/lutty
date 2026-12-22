@@ -290,7 +290,6 @@ enum LuttySectionRegistry {
     private static let record: [LuttySectionEntry] = [
         .section("record.recording", .page(.record)),
         .group("record.capture.notices", .page(.record)),
-        .group("record.capture.recovery", .page(.record)),
         .section("record.sources", .page(.record)),
         .section("record.save", .page(.record)),
         .group("record.saveto.files", .page(.record)),
@@ -519,7 +518,7 @@ enum LuttySectionRegistry {
             if needsPermission { return ["record.permissions"] }
             return state.recordHasCompletedTake ? [] : ["record.sources"]
         case .recordStream:
-            return [state.streamIsOnAir ? "record.stream.connect" : "record.stream.display"]
+            return [state.streamIsOnAir ? "record.stream.connect" : "record.stream.sources"]
         case .page(.unify): return ["unify.style"]
         case .page(.batch): return ["batch.apply"]
         case .page(.generation): return ["generation.video"]

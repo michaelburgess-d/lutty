@@ -390,7 +390,8 @@ struct Preset: Codable {
         self.aspect = definition.aspect
         self.fps = definition.fps
         self.audioKbps = definition.audioKbps
-        self.location = definition.defaultIncludeLocation ? "include" : "omit"
+        self.location = ExportSetMember.defaultLocation(
+            forPreset: definition.id, following: ExportLocationDefault.choice) ? "include" : "omit"
         self.status = "ready"
         self.category = definition.category.rawValue
         self.mediaKinds = definition.supportedKinds.map(\.rawValue)

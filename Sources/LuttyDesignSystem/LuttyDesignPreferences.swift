@@ -55,9 +55,12 @@ package final class LuttyDesignPreferences: ObservableObject {
     package var tooltipsProvider: @MainActor () -> TooltipPreferences = { TooltipPreferences() }
     package var shortcutDisplayProvider: @MainActor (ShortcutAction) -> String? = { _ in nil }
     package var stylePreviewDelayProvider: @MainActor () -> Double = { 0.5 }
+    package var valueScrollProvider: @MainActor () -> ValueScrollChoice = { .standard }
 
     package var tooltips: TooltipPreferences { tooltipsProvider() }
     package var stylePreviewDelay: Double { stylePreviewDelayProvider() }
+    /// What scrolling does with the pointer over a value control.
+    package var valueScroll: ValueScrollChoice { valueScrollProvider() }
 
     package func shortcutDisplay(for action: ShortcutAction) -> String? {
         shortcutDisplayProvider(action)

@@ -1,7 +1,7 @@
 import LuttyCore
 import SwiftUI
 
-/// Unified compact reset (`↺`) button shared across `LuttyDisclosure`, `sliderReset`, and `LuttySetting*Row`.
+/// Unified compact reset (`↺`) button shared across value controls, `LuttyDisclosure` and `LuttySetting*Row`.
 ///
 /// Callers render `LuttyResetButton` only when a value or section is modified/overridden; at defaults, omit it
 /// (or reserve clear space on sliders/settings so controls never shift horizontally).
@@ -12,8 +12,8 @@ package struct LuttyResetButton: View {
     package var undoable: Bool = false
     package var shortcut: ShortcutAction? = nil
     package var glyphFont: Font = LuttyTheme.captionFont.weight(.medium)
-    package var width: CGFloat = 20
-    package var height: CGFloat = 20
+    package var width: CGFloat = 24
+    package var height: CGFloat = 24
     package var accessibilityIdentifier: String? = nil
     package let action: () -> Void
 
@@ -57,7 +57,6 @@ package struct LuttyResetButton: View {
         .opacity(hover.isHovered ? 1.0 : 0.85)
         .onHover { hover.isHovered = $0 }
         .accessibilityLabel(resolvedLabel)
-        .accessibilityHint(tooltipDetail)
         .optionTooltip(resolvedLabel, detail: tooltipDetail, action: shortcut)
 
         if let accessibilityIdentifier {
@@ -74,8 +73,8 @@ package struct LuttyResetButton: View {
         undoable: Bool = false,
         shortcut: ShortcutAction? = nil,
         glyphFont: Font = LuttyTheme.captionFont.weight(.medium),
-        width: CGFloat = 20,
-        height: CGFloat = 20,
+        width: CGFloat = 24,
+        height: CGFloat = 24,
         accessibilityIdentifier: String? = nil,
         action: @escaping () -> Void
     ) {
@@ -89,44 +88,5 @@ package struct LuttyResetButton: View {
         self.height = height
         self.accessibilityIdentifier = accessibilityIdentifier
         self.action = action
-    }
-}
-
-extension View {
-    /// Appends a reset (`↺`) button beside a slider control (`UXP-7`, `UX-203`, Plan 100).
-    ///
-    /// Renders `LuttyResetButton` only when modified; at default, reserves a quiet `17 × 19` clear spacer so
-    /// sliders stay horizontally aligned without dimmed ghost glyphs. Pass `defaultLabel` (and `undoable: true`
-    /// for edit sliders) so the tooltip names what the reset restores and its reversibility.
-    package func sliderReset<Value: Equatable>(
-        _ title: String,
-        value: Binding<Value>,
-        to defaultValue: Value,
-        isAtDefault: Bool? = nil,
-        defaultLabel: String? = nil,
-        undoable: Bool = false,
-        onReset: (() -> Void)? = nil
-    ) -> some View {
-        let atDefault = isAtDefault ?? (value.wrappedValue == defaultValue)
-        let target = (defaultLabel?.isEmpty == false) ? defaultLabel : "default"
-        return HStack(spacing: 4) {
-            self
-            if atDefault {
-                Color.clear
-                    .frame(width: 17, height: 19)
-                    .accessibilityHidden(true)
-            } else {
-                LuttyResetButton(
-                    title: title,
-                    target: target,
-                    undoable: undoable,
-                    width: 17,
-                    height: 19
-                ) {
-                    value.wrappedValue = defaultValue
-                    onReset?()
-                }
-            }
-        }
     }
 }

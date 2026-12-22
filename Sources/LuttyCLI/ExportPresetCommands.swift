@@ -80,7 +80,7 @@ enum ExportPresetCommands {
         } else if let explicitLocation {
             includeLocation = explicitLocation == "include"
         } else {
-            includeLocation = baseDefinition.defaultIncludeLocation
+            includeLocation = ExportSetMember.defaultLocation(forPreset: baseDefinition.id)
         }
 
         let includeMetadata = try command.choice(command["metadata"] ?? "include", from: ["include", "omit"], label: "metadata") == "include"

@@ -305,6 +305,9 @@ public struct SettingDescriptor: Identifiable, Equatable, Sendable {
     public let affectsRendering: Bool
     public let legacyStorage: LegacySettingStorage?
     public let appliesToNote: String?
+    /// A `.choice` setting also takes any value with this prefix that its list can't name, such as `user:` for an
+    /// export preset the person saved.
+    public let openChoicePrefix: String?
 
     public var id: String { key }
 
@@ -324,7 +327,8 @@ public struct SettingDescriptor: Identifiable, Equatable, Sendable {
         flags: SettingFlags = [],
         affectsRendering: Bool = false,
         legacyStorage: LegacySettingStorage? = nil,
-        appliesToNote: String? = nil
+        appliesToNote: String? = nil,
+        openChoicePrefix: String? = nil
     ) {
         self.key = key
         self.section = section
@@ -338,6 +342,17 @@ public struct SettingDescriptor: Identifiable, Equatable, Sendable {
         self.affectsRendering = affectsRendering
         self.legacyStorage = legacyStorage
         self.appliesToNote = appliesToNote
+        self.openChoicePrefix = openChoicePrefix
+    }
+
+    private func isOpenChoice(_ value: String) -> Bool {
+        guard let openChoicePrefix, value.hasPrefix(openChoicePrefix) else { return false }
+        return value.count > openChoicePrefix.count && value.utf8.count <= 120
+            && !value.contains(where: { $0.isWhitespace || $0.isNewline })
+    }
+
+    private func choiceList(_ choices: [SettingChoice]) -> String {
+        (choices.map(\.value) + (openChoicePrefix.map { ["\($0)<name>"] } ?? [])).joined(separator: ", ")
     }
 
     /// Validates and normalizes `value` against this descriptor's `kind`.
@@ -384,10 +399,11 @@ public struct SettingDescriptor: Identifiable, Equatable, Sendable {
 
         case .choice(let choices):
             guard case .string(let raw) = value else {
-                throw LuttyError.message("Setting '\(key)' requires one of: \(choices.map(\.value).joined(separator: ", ")).")
+                throw LuttyError.message("Setting '\(key)' requires one of: \(choiceList(choices)).")
             }
+            if isOpenChoice(raw) { return .string(raw) }
             guard let matched = choices.first(where: { $0.value == raw }) else {
-                throw LuttyError.message("Setting '\(key)' must be one of: \(choices.map(\.value).joined(separator: ", ")).")
+                throw LuttyError.message("Setting '\(key)' must be one of: \(choiceList(choices)).")
             }
             return .string(matched.value)
 
@@ -505,7 +521,8 @@ public struct SettingDescriptor: Identifiable, Equatable, Sendable {
             if let caseInsensitive = choices.first(where: { $0.value.caseInsensitiveCompare(trimmed) == .orderedSame }) {
                 return try validate(.string(caseInsensitive.value))
             }
-            throw LuttyError.message("Setting '\(key)' must be one of: \(choices.map(\.value).joined(separator: ", ")).")
+            if isOpenChoice(trimmed) { return try validate(.string(trimmed)) }
+            throw LuttyError.message("Setting '\(key)' must be one of: \(choiceList(choices)).")
 
         case .string:
             return try validate(.string(raw))

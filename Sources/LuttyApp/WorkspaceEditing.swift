@@ -45,10 +45,8 @@ extension Workspace {
         var next = grade
         next.textOverlays.remove(at: index)
         edit("Delete Overlay", scope: .text, grade: next)
-        if selectedTextOverlay == id {
-            selectedTextOverlay = next.textOverlays.isEmpty ? nil :
-                next.textOverlays[min(index, next.textOverlays.count - 1)].id
-        }
+        // Nothing takes its place, so pressing Delete again can't remove a title nobody chose.
+        if selectedTextOverlay == id { selectedTextOverlay = nil }
     }
 
     func resetCurrentEdits() {
@@ -68,10 +66,7 @@ extension Workspace {
         cancelStylePreview()
         endMatchReferenceComparison()
         selectedStyleLayer = nil
-        selectedTextOverlay = nil
-        selectedTimelineSegment = nil
-        selectedTransitionSectionID = nil
-        selectedVideoFXID = nil
+        keepOnlyTimelineSelection(nil)
         videoEditDrillTarget = .clip
         isEditingTextOnCanvas = false
         styleBrush.enabled = false
@@ -106,8 +101,10 @@ extension Workspace {
         TextInlineEditFocusBus.shared.focus(overlay.id, selectAll: true)
     }
 
-    func edit(_ label: String, scope: EditScope, grade next: Grade, resetCuts: Bool = false) {
-        editIntent = (label, scope, resetCuts)
+    /// Commits one named edit. Give a slider's edits a `mergeKey`: those with the same key become one undo step and
+    /// one Automation step for the whole drag, or while they arrive within the history's merge time.
+    func edit(_ label: String, scope: EditScope, grade next: Grade, resetCuts: Bool = false, mergeKey: String? = nil) {
+        editIntent = (label, scope, resetCuts, mergeKey)
         grade = next
         editIntent = nil
     }
@@ -382,6 +379,7 @@ extension Workspace {
     private func setHistoryNotice(_ direction: EditDirection, actionTitle: String) {
         let verb = direction == .undo ? "Undid" : "Redid"
         lastCommandNotice = "\(verb): \(actionTitle)"
+        luttyAnnounce("\(verb) \(actionTitle)")
     }
 
     func applyHistory(_ direction: EditDirection, scope: EditScope? = nil, through target: UUID? = nil) {
@@ -480,6 +478,9 @@ extension Workspace {
         if let fxID = selectedVideoFXID,
            !grade.videoFX.contains(where: { $0.id == fxID }) {
             selectedVideoFXID = nil
+        }
+        if let keyframe = selectedTimelineKeyframeID, timelineKeyframe(id: keyframe) == nil {
+            selectedTimelineKeyframeID = nil
         }
         switch videoEditDrillTarget {
         case .clip:
@@ -654,7 +655,11 @@ extension Workspace {
         }
     }
 
-    func reportWorkflowStatus(_ message: String) { status = message }
+    /// Shows and speaks the result of one command. Progress lines, which end in "…", are shown only.
+    func reportWorkflowStatus(_ message: String) {
+        status = message
+        if !message.hasSuffix("…") { luttyAnnounce(message) }
+    }
 
     func runAutomation(
         _ workflow: AutomationWorkflow,

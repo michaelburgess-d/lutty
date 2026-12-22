@@ -359,7 +359,6 @@ struct CanvasModeBar: View {
                 .disabled(!micro.canDecreaseSize)
                 .optionTooltip("Smaller Brush", detail: "Decrease the brush diameter.", action: .smallerRetouchBrush)
                 .accessibilityLabel("Smaller Brush")
-                .accessibilityHint("Decrease the brush diameter.")
                 .accessibilityIdentifier("lutty.stage.modeBar.sizeDown")
 
                 Text(micro.sizeReadout)
@@ -381,7 +380,6 @@ struct CanvasModeBar: View {
                 .disabled(!micro.canIncreaseSize)
                 .optionTooltip("Larger Brush", detail: "Increase the brush diameter.", action: .largerRetouchBrush)
                 .accessibilityLabel("Larger Brush")
-                .accessibilityHint("Increase the brush diameter.")
                 .accessibilityIdentifier("lutty.stage.modeBar.sizeUp")
             }
 

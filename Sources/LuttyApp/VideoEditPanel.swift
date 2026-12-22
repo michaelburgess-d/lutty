@@ -206,17 +206,17 @@ struct VideoEditPanel: View {
                 }
 
                 Toggle(
-                    "Close Gap (Ripple)",
+                    "Close Gap After Delete",
                     isOn: Binding(
                         get: { workspace.rippleDelete },
                         set: { workspace.rippleDelete = $0 }
                     )
                 )
                 .font(LuttyTheme.secondaryFont)
-                .accessibilityLabel("Close Gap (Ripple)")
+                .accessibilityLabel("Close Gap After Delete")
                 .accessibilityIdentifier("lutty.video.clip.ripple")
                 .optionTooltip(
-                    "Close Gap (Ripple)",
+                    "Close Gap After Delete",
                     detail: "When enabled, deleting a shot pulls following shots earlier instead of leaving a black gap."
                 )
 
@@ -510,12 +510,16 @@ struct VideoEditPanel: View {
     }
 
     private func resolvedSelectedSegment(in segments: [TimelineSegment]) -> TimelineSegment? {
+        if let selectedID = workspace.selectedTimelineSegment,
+           let selected = segments.first(where: { $0.id == selectedID }) {
+            return selected
+        }
         if case .shot(let id) = workspace.videoEditDrillTarget,
            let drilled = segments.first(where: { $0.id == id }) {
             return drilled
         }
-        guard let selectedID = workspace.selectedTimelineSegment else { return nil }
-        return segments.first(where: { $0.id == selectedID })
+        // A clip with one shot has its speed here without a selection.
+        return workspace.speedTarget
     }
 
     // MARK: - Transitions & J/L Cuts Section (`video.transitions`)
@@ -610,8 +614,7 @@ private struct InlineShotSpeedEditor: View {
     @MainActor
     private final class Draft: ObservableObject {
         var lastSegmentID: UUID?
-        @Published var logRate: Double = 0
-        @Published var draggingSlider = false
+        @Published var rate = 1.0
         @Published var audioMode: SegmentAudioSpeedMode = .keepPitch
         @Published var userChoseAudioMode = false
         @Published var slowMotionMethod: SlowMotionMethod = .automatic
@@ -622,26 +625,18 @@ private struct InlineShotSpeedEditor: View {
             SpeedRampPoint(sourceFraction: 1, rate: 1),
         ]
         @Published var retimeOverlays = true
-        var scrollCommitTask: Task<Void, Never>?
-        var hasPendingScrollCommit = false
     }
 
     @ObservedObject var workspace: Workspace
     let segment: TimelineSegment
     @StateObject private var draft = Draft()
 
-    private let minLogRate = log2(SpeedRamp.minRate)
-
     private var maxAllowedRate: Double {
         workspace.maxAllowedSpeedRate(for: segment)
     }
 
-    private var maxLogRate: Double {
-        max(minLogRate + 1e-4, log2(max(SpeedRamp.minRate, maxAllowedRate)))
-    }
-
     private var currentConstantRate: Double {
-        min(maxAllowedRate, max(SpeedRamp.minRate, pow(2.0, draft.logRate)))
+        min(maxAllowedRate, max(SpeedRamp.minRate, draft.rate))
     }
 
     private var previewRamp: SpeedRamp? {
@@ -699,7 +694,16 @@ private struct InlineShotSpeedEditor: View {
             presetPills
 
             if !draft.rampEnabled {
-                fineSpeedSlider
+                SpeedSlider(rate: Binding(
+                    get: { currentConstantRate },
+                    set: { rate in
+                        draft.rate = rate
+                        suggestAudioModeIfNeeded(for: rate)
+                    }
+                ), maximum: maxAllowedRate) {
+                    // A ramp chosen meanwhile replaces the constant speed.
+                    if !draft.rampEnabled { commitConstantSpeed() }
+                }
                 if maxAllowedRate < SpeedRamp.maxRate - 1e-6 {
                     LuttyRowNote(
                         "Maximum speed for this short shot is \(Workspace.speedTitle(maxAllowedRate)).",
@@ -726,18 +730,17 @@ private struct InlineShotSpeedEditor: View {
 
             HStack(spacing: 6) {
                 Button("Reset to 1×") {
-                    cancelPendingScrollCommit()
                     draft.rampEnabled = false
-                    draft.logRate = 0
+                    draft.rate = 1
                     draft.audioMode = .keepPitch
                     draft.userChoseAudioMode = false
                     draft.slowMotionMethod = .automatic
-                    workspace.resetSelectedSegmentSpeed(retimeOverlays: draft.retimeOverlays)
+                    workspace.resetSelectedSegmentSpeed(retimeOverlays: draft.retimeOverlays, segmentID: segment.id)
                 }
                 .buttonStyle(LuttyButtonStyle(compact: true))
-                .disabled(isDefaultSpeedSettings)
                 .accessibilityLabel("Reset \(shotName) speed to normal")
                 .accessibilityIdentifier("lutty.video.shot.resetSpeed")
+                .luttyDisabled(reason: isDefaultSpeedSettings ? "This shot already plays at normal speed." : nil)
 
                 Spacer(minLength: 4)
 
@@ -753,7 +756,6 @@ private struct InlineShotSpeedEditor: View {
         }
         .onAppear { syncFromSegment() }
         .onChange(of: segment) { _, _ in syncFromSegment() }
-        .onDisappear { flushPendingScrollCommit() }
     }
 
     private var presetPills: some View {
@@ -763,9 +765,8 @@ private struct InlineShotSpeedEditor: View {
                 let exceedsLimit = preset.value > maxAllowedRate + 1e-6
                 let isCurrent = !draft.rampEnabled && !exceedsLimit && abs(currentConstantRate - preset.value) < 0.01
                 Button(preset.title) {
-                    cancelPendingScrollCommit()
                     draft.rampEnabled = false
-                    draft.logRate = log2(clampedValue)
+                    draft.rate = clampedValue
                     suggestAudioModeIfNeeded(for: clampedValue)
                     let quantized = Int32(max(10, min(1600, (clampedValue * 100).rounded(.down))))
                     let commitRate = exceedsLimit ? RationalRate(numerator: quantized, denominator: 100) : preset.rate
@@ -774,63 +775,15 @@ private struct InlineShotSpeedEditor: View {
                             rate: rate,
                             audioMode: draft.audioMode,
                             slowMotionMethod: draft.slowMotionMethod,
-                            retimeOverlays: draft.retimeOverlays
+                            retimeOverlays: draft.retimeOverlays,
+                            segmentID: segment.id
                         )
                     }
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: isCurrent, compact: true))
-                .disabled(exceedsLimit)
-                .opacity(exceedsLimit ? LuttyTheme.disabledOpacity : 1)
                 .accessibilityLabel("Set speed to \(preset.spokenTitle)")
                 .accessibilityAddTraits(isCurrent ? .isSelected : [])
-            }
-        }
-    }
-
-    private var fineSpeedSlider: some View {
-        let formattedAX = String(format: "%.2f×", locale: Locale(identifier: "en_US_POSIX"), currentConstantRate)
-        let canAdjust = maxAllowedRate > SpeedRamp.minRate + 1e-6
-        return VStack(alignment: .leading, spacing: 2) {
-            LuttySliderHeader(title: "Speed", value: Workspace.speedTitle(currentConstantRate))
-            Slider(
-                value: $draft.logRate,
-                in: minLogRate...maxLogRate,
-                onEditingChanged: { editing in
-                    if editing { cancelPendingScrollCommit() }
-                    draft.draggingSlider = editing
-                    if !editing {
-                        commitConstantSpeed()
-                    }
-                }
-            )
-            .labelsHidden()
-            .accessibilityLabel("Shot speed")
-            .accessibilityValue(formattedAX)
-            .sliderReset("Shot speed", value: $draft.logRate, to: 0, defaultLabel: "1×", undoable: true) {
-                cancelPendingScrollCommit()
-                commitConstantSpeed()
-            }
-            Text("Scroll over speed area to adjust · ⌥ fine")
-                .font(LuttyTheme.microFont)
-                .foregroundStyle(LuttyTheme.muted)
-                .accessibilityHidden(true)
-        }
-        .padding(.vertical, 2)
-        .contentShape(Rectangle())
-        .overlay {
-            SpeedScrollWheelOverlay(isEnabled: canAdjust) { delta, fine in
-                applySpeedScroll(delta, fine: fine)
-            }
-        }
-        .disabled(!canAdjust)
-        .optionTooltip(
-            "Shot Speed",
-            detail: "Adjust constant playback rate smoothly on a logarithmic scale. Scroll vertically or horizontally over this area to increase or decrease speed (hold ⌥ or ⇧ for fine steps)."
-        )
-        .onChange(of: draft.logRate) { _, newValue in
-            let rate = min(maxAllowedRate, max(SpeedRamp.minRate, pow(2.0, newValue)))
-            if draft.draggingSlider {
-                suggestAudioModeIfNeeded(for: rate)
+                .luttyDisabled(reason: exceedsLimit ? SpeedSlider.limitReason(maxAllowedRate) : nil)
             }
         }
     }
@@ -861,8 +814,7 @@ private struct InlineShotSpeedEditor: View {
                 showsTitle: true,
                 detail: { Self.audioModeTooltip($0) }
             )
-            .disabled(!workspace.hasAudioTrack)
-            .opacity(workspace.hasAudioTrack ? 1 : LuttyTheme.disabledOpacity)
+            .luttyDisabled(reason: workspace.hasAudioTrack ? nil : "This clip has no audio track.")
             .accessibilityIdentifier("lutty.video.shot.audioMode")
 
             if workspace.hasAudioTrack && hasExtremeSpeed {
@@ -925,15 +877,16 @@ private struct InlineShotSpeedEditor: View {
                     }
                     rampPresetChip("Clear Ramp", detail: "Remove the speed ramp curve and return to constant speed.") {
                         draft.rampEnabled = false
-                        draft.logRate = 0
+                        draft.rate = 1
                         workspace.setTimelineSpeedRamp(
                             nil,
                             audioMode: draft.audioMode,
                             slowMotionMethod: draft.slowMotionMethod,
-                            retimeOverlays: draft.retimeOverlays
+                            retimeOverlays: draft.retimeOverlays,
+                            segmentID: segment.id
                         )
                     }
-                    .disabled(!draft.rampEnabled)
+                    .luttyDisabled(reason: draft.rampEnabled ? nil : "This shot has no speed ramp to clear.")
                 }
 
                 SpeedRampCurveEditor(points: $draft.rampPoints) {
@@ -965,33 +918,25 @@ private struct InlineShotSpeedEditor: View {
         return HStack(spacing: 6) {
             Toggle("Retime text overlays", isOn: $draft.retimeOverlays)
                 .font(LuttyTheme.secondaryFont)
-                .disabled(!hasTimedText)
-                .accessibilityLabel("Retime text overlays")
                 .accessibilityIdentifier("lutty.video.shot.retimeOverlays")
+                .retimeOverlaysHelp(hasTimedText: hasTimedText)
             if !hasTimedText {
                 Spacer(minLength: 4)
                 Text("No timed text")
                     .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary.opacity(0.65))
+                    .foregroundStyle(LuttyTheme.muted)
             }
         }
-        .optionTooltip(
-            "Retime Text Overlays",
-            detail: hasTimedText
-                ? "Scale and shift timed text overlays so they stay aligned with the retimed shot."
-                : "No timed text overlays on this clip to retime."
-        )
     }
 
     private func syncFromSegment() {
-        cancelPendingScrollCommit()
         let segmentChanged = draft.lastSegmentID != segment.id
         if segmentChanged {
             draft.lastSegmentID = segment.id
             draft.userChoseAudioMode = false
         }
         let rate = segment.rationalRate?.value ?? 1.0
-        draft.logRate = log2(min(maxAllowedRate, max(SpeedRamp.minRate, rate)))
+        draft.rate = min(maxAllowedRate, max(SpeedRamp.minRate, rate))
         draft.audioMode = segment.audioMode
         draft.slowMotionMethod = segment.slowMotionMethod
         if let ramp = segment.ramp {
@@ -1034,49 +979,16 @@ private struct InlineShotSpeedEditor: View {
         }
     }
 
-    private func applySpeedScroll(_ normalizedDelta: Double, fine: Bool) {
-        guard !draft.rampEnabled, maxAllowedRate > SpeedRamp.minRate + 1e-6 else { return }
-        let span = maxLogRate - minLogRate
-        guard span > 0 else { return }
-        let factor = fine ? 0.12 : 0.45
-        let next = min(maxLogRate, max(minLogRate, draft.logRate + normalizedDelta * span * factor))
-        guard abs(next - draft.logRate) > 1e-6 else { return }
-        draft.logRate = next
-        suggestAudioModeIfNeeded(for: currentConstantRate)
-        draft.hasPendingScrollCommit = true
-        draft.scrollCommitTask?.cancel()
-        draft.scrollCommitTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(180))
-            guard !Task.isCancelled else { return }
-            draft.hasPendingScrollCommit = false
-            draft.scrollCommitTask = nil
-            commitConstantSpeed()
-        }
-    }
-
-    private func cancelPendingScrollCommit() {
-        draft.scrollCommitTask?.cancel()
-        draft.scrollCommitTask = nil
-        draft.hasPendingScrollCommit = false
-    }
-
-    private func flushPendingScrollCommit() {
-        let pending = draft.hasPendingScrollCommit
-        cancelPendingScrollCommit()
-        if pending && !draft.rampEnabled {
-            commitConstantSpeed()
-        }
-    }
-
     private func commitConstantSpeed() {
-        let rateValue = min(maxAllowedRate, max(SpeedRamp.minRate, currentConstantRate))
-        let quantized = Int32(max(10, min(1600, (rateValue * 100).rounded(.down))))
+        // `setTimelineSpeed` keeps the rate within what the shot allows.
+        let quantized = Int32(max(10, min(1600, (currentConstantRate * 100).rounded())))
         guard let rate = RationalRate(numerator: quantized, denominator: 100) else { return }
         workspace.setTimelineSpeed(
             rate: rate,
             audioMode: draft.audioMode,
             slowMotionMethod: draft.slowMotionMethod,
-            retimeOverlays: draft.retimeOverlays
+            retimeOverlays: draft.retimeOverlays,
+            segmentID: segment.id
         )
     }
 
@@ -1086,7 +998,8 @@ private struct InlineShotSpeedEditor: View {
             ramp,
             audioMode: draft.audioMode,
             slowMotionMethod: draft.slowMotionMethod,
-            retimeOverlays: draft.retimeOverlays
+            retimeOverlays: draft.retimeOverlays,
+            segmentID: segment.id
         )
     }
 

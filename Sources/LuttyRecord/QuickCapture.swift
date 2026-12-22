@@ -84,7 +84,7 @@ public enum MenuBarOptionClickAction: String, CaseIterable, Codable, Hashable, S
     public var displayTitle: String {
         switch self {
         case .recordLast: "Record 'til Stop"
-        case .toggleOnAir: "Toggle On Air"
+        case .toggleOnAir: "Go Off Air, or Show Live Controls"
         case .openLutty: "Open Lutty"
         }
     }

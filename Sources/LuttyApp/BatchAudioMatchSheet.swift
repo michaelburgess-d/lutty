@@ -293,7 +293,7 @@ struct BatchAudioMatchSheet: View {
     private var levelsSection: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
+                luttyWithAnimation(.easeInOut(duration: 0.16)) {
                     uiState.levelsExpanded.toggle()
                 }
             } label: {

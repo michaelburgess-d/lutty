@@ -38,8 +38,6 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
     package var fileWideEffects: [NLEEffectBadge] = []
     package var snapTargets: [NLESnapTarget] = []
     package var snappingEnabled: Bool = true
-    package var emptyLaneHint: String? = nil
-    package var onDismissEmptyLaneHint: (() -> Void)? = nil
     @ObservedObject package var state: NLETimelineViewState
     @ObservedObject package var filmstripLoader: NLEFilmstripLoader
     package let interaction: NLETimelineActionHandler
@@ -72,8 +70,6 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
         fileWideEffects: [NLEEffectBadge] = [],
         snapTargets: [NLESnapTarget] = [],
         snappingEnabled: Bool = true,
-        emptyLaneHint: String? = nil,
-        onDismissEmptyLaneHint: (() -> Void)? = nil,
         state: NLETimelineViewState,
         filmstripLoader: NLEFilmstripLoader,
         interaction: NLETimelineActionHandler,
@@ -100,8 +96,6 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
         self.fileWideEffects = fileWideEffects
         self.snapTargets = snapTargets
         self.snappingEnabled = snappingEnabled
-        self.emptyLaneHint = emptyLaneHint
-        self.onDismissEmptyLaneHint = onDismissEmptyLaneHint
         self.state = state
         self.filmstripLoader = filmstripLoader
         self.interaction = interaction
@@ -143,8 +137,6 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
         let requestSig = tileSignature(for: requests)
         let hasAnyBadges = items.contains { !displayedBadges(for: $0).isEmpty }
         let joinHitHeight = hasAnyBadges ? max(8, height - badgeStripHeight) : height
-        let showTeachingHint = emptyLaneHint != nil && items.count == 1 && items.first?.kind == .clip
-            && displayedBadges(for: items[0]).isEmpty && fileWideEffects.isEmpty && contentWidth >= 180
 
         ZStack(alignment: .topLeading) {
             // 1. Base lane background (with empty-lane context menu when provided, UX-081)
@@ -170,11 +162,6 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                 fileWideEffectStripOverlay(effectiveViewport: effectiveViewport)
             }
 
-            // 2c. Quiet teaching hint on an unedited single-shot clip (`UX-080`)
-            if showTeachingHint, let hint = emptyLaneHint {
-                teachingHintOverlay(hint: hint)
-            }
-
             // 3. Optional coverage / keyframe overlay slot (individual overlays control hit-testing so Lost spans can be clicked)
             coverageOverlay()
 
@@ -196,6 +183,13 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
         }
         .coordinateSpace(name: "nleVideoLane")
         .frame(width: contentWidth, height: height, alignment: .topLeading)
+        .onContinuousHover { phase in
+            state.pointerTime = if case .active(let location) = phase, pixelsPerSecond > 0 {
+                NLETimelineGeometry.time(forX: Double(location.x), pixelsPerSecond: pixelsPerSecond, duration: duration)
+            } else {
+                nil
+            }
+        }
         .onAppear {
             filmstripLoader.updateVisibleTiles(requests, sourceSignature: sourceSignature)
         }
@@ -375,40 +369,13 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
         .offset(x: 4, y: max(2, height - badgeStripHeight - 2))
     }
 
-    private func teachingHintOverlay(hint: String) -> some View {
-        HStack(spacing: 6) {
-            Text(hint)
-                .font(LuttyTheme.captionFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            if let onDismissEmptyLaneHint {
-                Button(action: onDismissEmptyLaneHint) {
-                    Image(systemName: "xmark")
-                        .font(LuttyTheme.miniGlyphFont)
-                        .foregroundStyle(LuttyTheme.muted)
-                        .frame(width: 16, height: 16)
-                        .background(LuttyTheme.elevated, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
-                .accessibilityLabel("Dismiss timeline tip")
-                .optionTooltip("Dismiss Tip", detail: "Hide this timeline hint.")
-            }
-        }
-        .padding(.leading, 9)
-        .padding(.trailing, onDismissEmptyLaneHint != nil ? 5 : 9)
-        .padding(.vertical, 3)
-        .background(LuttyTheme.surface.opacity(0.92), in: Capsule())
-        .frame(width: contentWidth, height: height, alignment: .bottomTrailing)
-        .padding(.trailing, 6)
-        .padding(.bottom, 4)
-        .accessibilityElement(children: .contain)
-    }
-
     @ViewBuilder
     private func transitionJoinsOverlay(joinHitHeight: CGFloat) -> some View {
+        // The cuts on either side of the selected shot show a + for adding a transition there.
+        let selectedShotID = singleClipDifferenceBadges ? items.first(where: { $0.isSelected && $0.kind == .clip })?.id : nil
         ForEach(joins) { join in
+            let touchesSelectedShot = selectedShotID != nil
+                && (join.beforeItemID == selectedShotID || join.afterItemID == selectedShotID)
             let canRemoveCut = join.kind == .cut && join.duration <= 0 && capabilities.canSplit && capabilities.canTrim
             NLETransitionJoinView(
                 join: join,
@@ -419,6 +386,8 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                 canEdit: join.isEditable && capabilities.canEditTransitions,
                 canRemoveCut: canRemoveCut,
                 isSelected: join.isSelected || state.selectedTransitionID == join.id,
+                isHighlighted: state.highlightedTransitionID == join.id,
+                showsAddTransition: touchesSelectedShot,
                 onSelect: {
                     state.selectedTransitionID = join.id
                     interaction.selectTransition(id: join.id)
@@ -428,6 +397,9 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                 },
                 onRemoveCut: canRemoveCut ? {
                     interaction.removeCut(joinID: join.id)
+                } : nil,
+                onRemoveTransition: join.isEditable && interaction.onRemoveTransition != nil ? {
+                    interaction.removeTransition(joinID: join.id)
                 } : nil
             )
         }
@@ -1139,6 +1111,8 @@ private struct NLEFileWideEffectHeadStrip: View {
                     RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                         .strokeBorder(LuttyTheme.divider, lineWidth: 1)
                 }
+                .frame(minHeight: 24)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Show all \(badges.count) effects")

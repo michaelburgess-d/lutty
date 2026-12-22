@@ -361,7 +361,7 @@ private struct TimelineHiddenEditsTrace: View {
                 .lineLimit(1)
             Text("—")
                 .font(LuttyTheme.captionFont)
-                .foregroundStyle(LuttyTheme.secondary.opacity(0.65))
+                .foregroundStyle(LuttyTheme.muted)
             Button("Show") {
                 workspace.showLayoutRegion(.lanes)
             }
@@ -568,7 +568,8 @@ private struct WorkspaceTrayTimelineStack: View {
                             timeRange: NLETimeRange(start: t, end: t),
                             anchorTime: t,
                             category: .motionKeyframe,
-                            isSelected: workspace.selectedVideoFXID == span.id,
+                            isSelected: workspace.selectedTimelineKeyframeID
+                                == "vfxkf:\(span.id.uuidString):\(Int((t * 1000).rounded()))",
                             isEnabled: span.enabled
                         )
                     )
@@ -584,8 +585,7 @@ private struct WorkspaceTrayTimelineStack: View {
             remove: workspace.removeMoment,
             dismiss: workspace.dismissMoment,
             keep: workspace.keepMoment,
-            cutToMoment: workspace.cutToMoment,
-            markerFocusChanged: { workspace.momentMarkerFocused = $0 }
+            cutToMoment: workspace.cutToMoment
         )
         return TrackContext(
             metrics: metrics,
@@ -639,17 +639,11 @@ private struct WorkspaceTrayTimelineStack: View {
         .focused($timelineFocused)
         .onKeyPress(.escape) {
             // UX-082: Escape clears timeline selection first, then clears timeline focus.
-            if workspace.selectedTimelineSegment != nil
-                || nleState.selectedTransitionID != nil
-                || workspace.selectedTransitionSectionID != nil
-                || workspace.selectedVideoFXID != nil
+            if !workspace.timelineSelection.isEmpty || nleState.selectedTransitionID != nil
                 || workspace.selectedMomentID != nil {
-                workspace.selectedTimelineSegment = nil
+                workspace.keepOnlyTimelineSelection(nil)
                 nleState.selectedTransitionID = nil
-                workspace.selectedTransitionSectionID = nil
-                workspace.selectedVideoFXID = nil
                 workspace.videoEditDrillTarget = .clip
-                workspace.selectedMomentID = nil
                 return .handled
             }
             if timelineFocused {
@@ -664,6 +658,10 @@ private struct WorkspaceTrayTimelineStack: View {
             nleState.activeTrimTooltip = nil
             nleState.selectedTransitionID = nil
             nleState.highlightedItemID = nil
+        }
+        .onChange(of: workspace.grade.timeline.hasEdits) { _, hasEdits in
+            // The first cut or trim shows the tip has done its job.
+            if hasEdits { settings.dismissTip(Self.trimTipID) }
         }
         .onDisappear {
             filmstripLoader.cancelAll()
@@ -801,6 +799,11 @@ private struct WorkspaceTrayTimelineStack: View {
             .frame(width: contentWidth, height: ctx.metrics.totalHeight, alignment: .topLeading)
         }
         .gesture(pinchZoomGesture(ctx: ctx, viewportWidth: viewportWidth))
+        .overlay(alignment: .topTrailing) {
+            if showsTrimTip, viewportWidth >= 320 {
+                trimTip.frame(height: ctx.metrics.rulerHeight)
+            }
+        }
         .onAppear {
             if abs(nleState.lastViewportWidth - viewportWidth) > 0.5 {
                 nleState.lastViewportWidth = viewportWidth
@@ -811,6 +814,31 @@ private struct WorkspaceTrayTimelineStack: View {
                 nleState.lastViewportWidth = nextWidth
             }
         }
+    }
+
+    private static let trimTipID = "timeline.emptyLaneHint"
+
+    /// One tip about cutting, until the first cut or trim. It sits at the end of the ruler, off the filmstrip.
+    private var showsTrimTip: Bool {
+        !settings.isTipDismissed(Self.trimTipID) && workspace.isVideo && workspace.duration > 0
+            && !workspace.grade.timeline.hasEdits
+    }
+
+    private var trimTip: some View {
+        let split = settings.shortcuts.bindings(for: .split).first.map { " · \($0.display) to split" } ?? ""
+        return HStack(spacing: 2) {
+            Text("Drag a shot's ends to trim\(split)")
+                .font(LuttyTheme.captionFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .lineLimit(1)
+                .allowsHitTesting(false)
+            LuttyCloseButton(label: "Dismiss Tip", detail: "Hides this tip for good.") {
+                settings.dismissTip(Self.trimTipID)
+            }
+        }
+        .padding(.leading, 9)
+        .background(LuttyTheme.surface, in: Capsule())
+        .accessibilityElement(children: .contain)
     }
 
     private func timelineOverlayLane(
@@ -908,12 +936,6 @@ private struct WorkspaceTrayTimelineStack: View {
             fileWideEffects: ctx.snapshot.fileWideEffects,
             snapTargets: ctx.snapTargets,
             snappingEnabled: nleState.snappingEnabled && ctx.snapshot.capabilities.canSnap,
-            emptyLaneHint: settings.isTipDismissed("timeline.emptyLaneHint")
-                ? nil
-                : "Drag ends to trim · B to split",
-            onDismissEmptyLaneHint: {
-                settings.dismissTip("timeline.emptyLaneHint")
-            },
             state: nleState,
             filmstripLoader: filmstripLoader,
             interaction: ctx.interaction,
@@ -932,9 +954,8 @@ private struct WorkspaceTrayTimelineStack: View {
                 } else {
                     let t = NLETimelineGeometry.time(forX: laneX, pixelsPerSecond: pps, duration: workspace.duration)
                     if let segment = TimelineSegment.containing(t, in: ctx.segments) {
-                        // UX-082: click selects the shot and moves playhead to the click point.
-                        workspace.selectedTimelineSegment = segment.id
-                        workspace.nleTimelineState.selectedTransitionID = nil
+                        // UX-082: click selects the shot, shows its controls and moves the playhead to the click point.
+                        workspace.openShotControls(segment.id)
                         workspace.scrub(to: t, precise: true)
                     }
                 }
@@ -961,12 +982,12 @@ private struct WorkspaceTrayTimelineStack: View {
             itemNativeMenu: { item in
                 if let uuid = item.segmentUUID,
                    let seg = ctx.segments.first(where: { $0.id == uuid }) {
-                    return ShotContextMenuItems.nsMenu(workspace: workspace, segment: seg)
+                    return ShotContextMenuItems.nsMenu(workspace: workspace, segment: seg, at: nleState.pointerTime)
                 }
-                return EmptyTimelineLaneContextMenuItems.nsMenu(workspace: workspace, nleState: nleState)
+                return EmptyTimelineLaneContextMenuItems.nsMenu(workspace: workspace, nleState: nleState, at: nleState.pointerTime)
             },
             emptyLaneNativeMenu: {
-                EmptyTimelineLaneContextMenuItems.nsMenu(workspace: workspace, nleState: nleState)
+                EmptyTimelineLaneContextMenuItems.nsMenu(workspace: workspace, nleState: nleState, at: nleState.pointerTime)
             },
             coverageOverlay: {
                 videoCoverageOverlay(
@@ -1216,7 +1237,7 @@ private struct WorkspaceTrayTimelineStack: View {
                 title: "Delete Keyframe",
                 symbol: "trash"
             ) {
-                workspace.deleteTimelineKeyframe(item: item)
+                workspace.deleteTimelineKeyframe(id: item.id)
             }
             return menu
         }

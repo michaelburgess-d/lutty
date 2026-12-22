@@ -170,23 +170,23 @@ private struct RecordReviewAudioWaveformStage: View {
                             VStack(spacing: 2) {
                                 Image(systemName: "bookmark.fill")
                                     .font(LuttyTheme.microFont)
-                                    .foregroundStyle(.yellow)
+                                    .foregroundStyle(LuttyTheme.warning)
                                 Rectangle()
-                                    .fill(Color.yellow.opacity(0.85))
+                                    .fill(LuttyTheme.warning)
                                     .frame(width: 1.5, height: max(20, height - 28))
                             }
-                            .frame(width: 16, height: height)
+                            .frame(width: 24, height: height)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .offset(x: min(max(0, mx - 8), max(0, width - 16)))
+                        .offset(x: min(max(0, mx - 12), max(0, width - 24)))
                         .accessibilityLabel("Jump to mark at \(LuttyTimeFormat.clock(mark.elapsed))")
                         .help("Mark at \(LuttyTimeFormat.clock(mark.elapsed)) — click to seek.")
                     }
 
                     // Playhead line
                     Rectangle()
-                        .fill(Color.white)
+                        .fill(LuttyTheme.primary)
                         .frame(width: 2, height: height)
                         .offset(x: min(max(0, playheadX - 1), max(0, width - 2)))
                         .allowsHitTesting(false)
@@ -245,6 +245,10 @@ struct RecordReviewTransportBar: View {
         return record.review?.duration ?? 0
     }
 
+    private var loadingReason: String? {
+        controller.isLoaded ? nil : "The take is still loading."
+    }
+
     private var speedLabel: String {
         let absRate = abs(controller.playbackRate)
         let prefix = controller.playbackRate < 0 ? "-" : ""
@@ -266,7 +270,7 @@ struct RecordReviewTransportBar: View {
             ) {
                 controller.stepFrames(-1)
             }
-            .disabled(!controller.isLoaded)
+            .luttyDisabled(reason: loadingReason)
 
             Button {
                 controller.togglePlayback()
@@ -275,9 +279,9 @@ struct RecordReviewTransportBar: View {
                     .font(LuttyTheme.captionFont.weight(.semibold))
             }
             .buttonStyle(LuttyButtonStyle(prominent: controller.isPlaying))
-            .disabled(!controller.isLoaded)
-            .help("Play or pause take review (Space).")
             .accessibilityLabel(controller.isPlaying ? "Pause Review" : "Play Review")
+            .optionTooltip(controller.isPlaying ? "Pause" : "Play", detail: "Play or pause the take (Space).")
+            .luttyDisabled(reason: loadingReason)
 
             LuttyIconButton(
                 title: "Next Frame",
@@ -286,7 +290,7 @@ struct RecordReviewTransportBar: View {
             ) {
                 controller.stepFrames(1)
             }
-            .disabled(!controller.isLoaded)
+            .luttyDisabled(reason: loadingReason)
 
             Slider(
                 value: Binding(
@@ -296,8 +300,9 @@ struct RecordReviewTransportBar: View {
                 in: 0...max(0.01, dur)
             )
             .controlSize(.small)
-            .disabled(!controller.isLoaded || dur <= 0)
-            .accessibilityLabel("Take review scrub position")
+            .accessibilityLabel("Position in the take")
+            .accessibilityValue(LuttyTimeFormat.clock(controller.currentTime))
+            .luttyDisabled(reason: dur <= 0 ? "This take has nothing to play." : loadingReason)
 
             Text("\(LuttyTimeFormat.clock(controller.currentTime)) / \(LuttyTimeFormat.clock(dur))")
                 .font(LuttyTheme.captionFont.monospacedDigit())
@@ -323,15 +328,18 @@ struct RecordReviewTransportBar: View {
                     .font(LuttyTheme.captionFont.weight(.medium).monospacedDigit())
                     .foregroundStyle(abs(controller.playbackRate - 1.0) > 0.01 ? LuttyTheme.accent : LuttyTheme.secondary)
                     .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
+                    .frame(minWidth: 24, minHeight: 24)
+                    .contentShape(Rectangle())
                     .background { LuttyTheme.optionSurface(selected: abs(controller.playbackRate - 1.0) > 0.01, cornerRadius: LuttyTheme.badgeCornerRadius) }
             }
             .menuIndicator(.hidden)
             .menuStyle(.button)
             .buttonStyle(.plain)
             .fixedSize()
-            .disabled(!controller.isLoaded)
-            .help("Review playback speed")
+            .accessibilityLabel("Playback speed")
+            .accessibilityValue(speedLabel)
+            .optionTooltip("Playback Speed", detail: "Play the take slower or faster. The files don’t change.")
+            .luttyDisabled(reason: loadingReason)
 
             if videos.count > 1 {
                 Divider().frame(height: 14)
@@ -345,7 +353,8 @@ struct RecordReviewTransportBar: View {
                                 .font(LuttyTheme.captionFont.weight(selected ? .semibold : .regular))
                                 .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
                                 .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
+                                .frame(minHeight: 24)
+                                .contentShape(Rectangle())
                                 .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: LuttyTheme.badgeCornerRadius) }
                         }
                         .buttonStyle(.plain)
@@ -391,12 +400,13 @@ struct RecordReviewCueStrip: View {
                     if !marks.isEmpty {
                         Label("\(marks.count)", systemImage: "bookmark.fill")
                             .font(LuttyTheme.microFont.weight(.medium))
-                            .foregroundStyle(.yellow)
+                            .foregroundStyle(LuttyTheme.warning)
+                            .accessibilityLabel("\(marks.count) \(marks.count == 1 ? "mark" : "marks")")
                     }
                     if let redoCount = review?.redoCueCount, redoCount > 0 {
                         Label("\(redoCount) redo", systemImage: "arrow.uturn.backward.circle.fill")
                             .font(LuttyTheme.microFont.weight(.medium))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(LuttyTheme.accent)
                     }
                     if let layoutCount = review?.layoutCueCount, layoutCount > 0 {
                         Label("\(layoutCount) layout", systemImage: "rectangle.3.group")
@@ -410,7 +420,10 @@ struct RecordReviewCueStrip: View {
                     }
                 }
             }
-            .frame(width: 118, alignment: .leading)
+            // Grows with its counts instead of wrapping or cutting them; the timeline takes what is left.
+            .lineLimit(1)
+            .fixedSize()
+            .frame(minWidth: 118, alignment: .leading)
 
             GeometryReader { geo in
                 let width = max(1, geo.size.width)
@@ -421,27 +434,14 @@ struct RecordReviewCueStrip: View {
                         .fill(LuttyTheme.canvas)
                         .overlay { RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius).strokeBorder(LuttyTheme.divider) }
 
-                    // Yellow mark ticks — clickable to seek directly to each mark
+                    // Click a mark, or the moment a source was lost, to go to it.
                     ForEach(marks) { mark in
-                        let mx = CGFloat(min(1, max(0, mark.elapsed / dur))) * width
-                        Button {
-                            controller.seek(to: mark.elapsed)
-                        } label: {
-                            VStack(spacing: 0) {
-                                Image(systemName: "bookmark.fill")
-                                    .font(LuttyTheme.microFont)
-                                    .foregroundStyle(.yellow)
-                                Rectangle()
-                                    .fill(Color.yellow)
-                                    .frame(width: 1.5, height: 14)
-                            }
-                            .frame(width: 14, height: 24)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .offset(x: min(max(0, mx - 7), max(0, width - 14)))
-                        .help("Mark at \(LuttyTimeFormat.clock(mark.elapsed)) — click to seek.")
-                        .accessibilityLabel("Jump to mark at \(LuttyTimeFormat.clock(mark.elapsed))")
+                        tick(symbol: "bookmark.fill", tint: LuttyTheme.warning, at: mark.elapsed, duration: dur,
+                             width: width, name: "mark", detail: "You marked this moment.")
+                    }
+                    ForEach((review?.faults ?? []).filter { $0.reason != nil }) { fault in
+                        tick(symbol: "exclamationmark.triangle.fill", tint: LuttyTheme.error, at: fault.elapsed,
+                             duration: dur, width: width, name: "lost source", detail: fault.message)
                     }
 
                     // Playhead line
@@ -475,6 +475,32 @@ struct RecordReviewCueStrip: View {
     }
 }
 
+extension RecordReviewCueStrip {
+    fileprivate func tick(symbol: String, tint: Color, at elapsed: TimeInterval, duration: Double, width: CGFloat,
+                          name: String, detail: String) -> some View {
+        let x = CGFloat(min(1, max(0, elapsed / duration))) * width
+        let time = LuttyTimeFormat.clock(elapsed)
+        return Button {
+            controller.seek(to: elapsed)
+        } label: {
+            VStack(spacing: 0) {
+                Image(systemName: symbol)
+                    .font(LuttyTheme.microFont)
+                    .foregroundStyle(tint)
+                Rectangle()
+                    .fill(tint)
+                    .frame(width: 1.5, height: 14)
+            }
+            .frame(width: 24, height: 26)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .offset(x: min(max(0, x - 12), max(0, width - 24)))
+        .help("\(time): \(detail) Click to go there.")
+        .accessibilityLabel("Go to \(name) at \(time)")
+    }
+}
+
 /// The inspector's Review section: the take's files, durations, sizes and problems, its marks, and what to do next.
 struct RecordReviewSection: View {
     @EnvironmentObject private var workspace: Workspace
@@ -485,18 +511,19 @@ struct RecordReviewSection: View {
         VStack(alignment: .leading, spacing: 10) {
             LuttyValueRow(review.title, value: "\(review.status) · \(LuttyTimeFormat.clock(review.duration))")
             if let problem = review.problem {
-                Label(String(problem.prefix(1)).uppercased() + String(problem.dropFirst()),
-                      systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.yellow)
-                    .fixedSize(horizontal: false, vertical: true)
+                LuttyBanner(severity: .warning,
+                            message: String(problem.prefix(1)).uppercased() + String(problem.dropFirst()))
             }
             ForEach(review.files) { file in fileRow(file) }
             ForEach(review.faults) { fault in
-                Label("\(LuttyTimeFormat.clock(fault.elapsed)): \(fault.message)", systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.yellow)
-                    .fixedSize(horizontal: false, vertical: true)
+                Label {
+                    Text("\(LuttyTimeFormat.clock(fault.elapsed)): \(fault.message)")
+                        .foregroundStyle(LuttyTheme.primary)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(LuttyTheme.warning)
+                }
+                .font(LuttyTheme.secondaryFont)
+                .fixedSize(horizontal: false, vertical: true)
             }
             if !review.marks.isEmpty {
                 LuttyValueRow("Marks", value: review.marks.map { LuttyTimeFormat.clock($0.elapsed) }
@@ -506,13 +533,12 @@ struct RecordReviewSection: View {
                 LuttyValueRow("Cues", value: Self.cuesSummaryText(for: review))
             }
             if review.hasPointerLog {
-                LuttyValueRow("Pointer log", value: "Recorded (pointer.ndjson)")
+                LuttyValueRow("Pointer", value: "Movements saved with the take")
             }
             if let layout = review.layoutName { LuttyValueRow("Layout", value: layout) }
             ForEach(review.attachments) { attachment in attachmentRow(attachment) }
             if let error = record.reviewError {
-                Text(error).font(LuttyTheme.secondaryFont).foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
+                LuttyBanner(severity: .error, message: error)
             }
             actions
         }
@@ -520,7 +546,7 @@ struct RecordReviewSection: View {
             Button("Move to Bin", role: .destructive, action: record.discardTake)
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Its camera, screen and voice files and its manifest go to the Bin. Other takes in the session stay.")
+            Text("Its camera, screen and voice files, with its marks and layout, go to the Bin. Other takes in the session stay.")
         }
     }
 
@@ -534,7 +560,7 @@ struct RecordReviewSection: View {
                 Text(file.fileName).font(LuttyTheme.bodyFont.weight(.medium)).lineLimit(1)
                 Text(detail(file))
                     .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(file.problem == nil ? LuttyTheme.secondary : .yellow)
+                    .foregroundStyle(file.problem == nil ? LuttyTheme.secondary : LuttyTheme.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -555,7 +581,7 @@ struct RecordReviewSection: View {
                 Text(attachment.copyError.map { "Not copied: \($0). The take refers to the original." }
                      ?? (attachment.copied ? "Copied into the session folder" : "Referred to where it is"))
                     .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(attachment.copyError == nil ? LuttyTheme.secondary : .yellow)
+                    .foregroundStyle(attachment.copyError == nil ? LuttyTheme.secondary : LuttyTheme.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -588,45 +614,46 @@ struct RecordReviewSection: View {
     }
 
     private var actions: some View {
-        let isStreamProject = workspace.activeProject?.kind == .stream
-        let canSpawnComposite = review.takeDirectory != nil && !review.files.isEmpty && !workspace.projectSession.isTransitioning
+        // A project that has Composite takes the take in; any other needs a new project for it.
+        let addsToProject = workspace.activeTabPolicy.isVisible(.composite)
+        let blockedReason: String? = if review.takeDirectory == nil || review.files.isEmpty {
+            "This take has no saved files."
+        } else if workspace.projectSession.isTransitioning {
+            "Wait until the project has opened."
+        } else {
+            nil
+        }
 
         return VStack(alignment: .leading, spacing: 8) {
-            if isStreamProject {
-                LuttyIconButton(
-                    title: "Create Talk & Composite Project…",
-                    systemImage: "rectangle.split.2x1",
-                    detail: "Open a new Talk & Composite project pre-populated with this take’s synced streams, layout, and cues.",
+            if addsToProject {
+                LuttySplitButton(
+                    title: "Edit This Take",
+                    systemImage: "rectangle.3.group",
                     prominent: true,
-                    showsTitle: true
-                ) {
-                    Task { await workspace.spawnCompositeProjectFromTake(review) }
-                }
-                .disabled(!canSpawnComposite)
-                .accessibilityLabel("Create Talk & Composite Project")
-                .accessibilityIdentifier("lutty.record.review.createCompositeProject")
+                    detail: "Open it in Composite, in this project, with its layout and cues in place.",
+                    menuTitle: "Other Ways to Edit",
+                    menuDetail: "Put this take in a project of its own.",
+                    actionIdentifier: "lutty.record.review.continueComposite",
+                    menuIdentifier: "lutty.record.review.editMenu",
+                    action: { record.continueInComposite() },
+                    menuContent: {
+                        Button("Edit in a New Project", systemImage: "plus.rectangle.on.rectangle") {
+                            Task { await workspace.spawnCompositeProjectFromTake(review) }
+                        }
+                    }
+                )
+                .luttyDisabled(reason: blockedReason)
             } else {
                 LuttyIconButton(
-                    title: "Continue in Composite",
+                    title: "Edit This Take",
                     systemImage: "rectangle.3.group",
-                    detail: "Open this take in Composite to see your streams combined in your layout with sync, roles, and cues already set.",
+                    detail: "Open it in a new Talk & Composite project, with its layout and cues in place.",
                     prominent: true,
-                    showsTitle: true,
-                    action: record.continueInComposite
-                )
-                .disabled(review.takeDirectory == nil || review.files.isEmpty)
-                .accessibilityIdentifier("lutty.record.review.continueComposite")
-
-                LuttyIconButton(
-                    title: "Create Talk & Composite Project…",
-                    systemImage: "rectangle.split.2x1",
-                    detail: "Spawn a separate Talk & Composite project seeded with this take’s synced streams and cues.",
                     showsTitle: true
                 ) {
                     Task { await workspace.spawnCompositeProjectFromTake(review) }
                 }
-                .disabled(!canSpawnComposite)
-                .accessibilityLabel("Create Talk & Composite Project")
+                .luttyDisabled(reason: blockedReason)
                 .accessibilityIdentifier("lutty.record.review.createCompositeProject")
             }
 
@@ -634,20 +661,21 @@ struct RecordReviewSection: View {
                 LuttyIconButton(title: "Quick Export…", systemImage: "square.and.arrow.up",
                                 detail: "Export this composed take directly using its layout and cues.",
                                 showsTitle: true, action: record.quickExportReviewTake)
-                    .disabled(review.takeDirectory == nil || review.files.isEmpty || record.composite.isExporting)
+                    .luttyDisabled(reason: record.composite.isExporting
+                        ? "Wait until the export that is running has finished." : blockedReason)
                     .accessibilityIdentifier("lutty.record.review.quickExport")
                 LuttyIconButton(title: "Record Another Take", systemImage: "record.circle",
                                 detail: "Keep this setup and get ready for the next take.",
                                 showsTitle: true, action: record.recordAnotherTake)
             }
             HStack(spacing: 8) {
-                LuttyIconButton(title: "Reveal in Finder", systemImage: "folder",
+                LuttyIconButton(title: "Show in Finder", systemImage: "folder",
                                 detail: "Show this take’s folder in the session folder.", showsTitle: true,
                                 action: record.revealTake)
                 LuttyIconButton(title: "Discard Take…", systemImage: "trash",
                                 detail: "Move this take’s folder to the Bin, after asking.", role: .destructive,
                                 showsTitle: true) { record.confirmingDiscard = true }
-                    .disabled(review.takeDirectory == nil)
+                    .luttyDisabled(reason: review.takeDirectory == nil ? "This take has no folder to move." : nil)
             }
         }
         .padding(.top, 4)

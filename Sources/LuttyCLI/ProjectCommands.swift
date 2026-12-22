@@ -130,7 +130,7 @@ enum ProjectCommands {
             opened = try await ProjectPackageStore.create(
                 at: packageURL,
                 manifest: manifest,
-                exportConfiguration: ProjectExportConfiguration.defaultConfiguration(for: kind),
+                exportConfiguration: ProjectExportConfiguration.newProject(kind),
                 unifyState: unifyState,
                 compositeProject: compositeProject,
                 recordState: recordState,
@@ -1127,6 +1127,10 @@ enum ProjectCommands {
                     settings: spec.presetSettings,
                     overwrite: overwrite
                 )
+                // Sets and carousels pick their own presets, so only a plain export says what the person used last.
+                if settings.mode == .presets {
+                    LastExportPresets.record(spec.presetID, kind: GradeEngine.isVideo(sourceURL) ? .video : .photo)
+                }
                 outputs.append([
                     "source": spec.sourcePath,
                     "output": targetURL.path,
@@ -1418,7 +1422,7 @@ enum ProjectCommands {
                 let opened = try await ProjectPackageStore.create(
                     at: destURL,
                     manifest: manifest,
-                    exportConfiguration: ProjectExportConfiguration.defaultConfiguration(for: kind),
+                    exportConfiguration: ProjectExportConfiguration.newProject(kind),
                     unifyState: unifyState,
                     overwrite: force
                 )
@@ -1569,7 +1573,11 @@ enum ProjectCommands {
                 exportSetOutputCount: (selectedSet?.members.count ?? 0) * scopedFiles.count,
                 photoPresetTitle: ExportSet.presetTitle(for: config.mediaEdit.photoPresetID),
                 videoPresetTitle: ExportSet.presetTitle(for: config.mediaEdit.videoPresetID),
-                activePresetTitle: ExportSet.presetTitle(for: config.mediaEdit.activePresetID)
+                activePresetTitle: ExportSet.presetTitle(for: config.mediaEdit.activePresetID),
+                exportSetIncludesLocation: selectedSet.map { set in
+                    let projectDefault = !config.mediaEdit.stripGPS && config.mediaEdit.includeMetadata
+                    return set.members.contains { $0.resolvedLocation(defaultLocation: projectDefault) }
+                }
             )
 
         case .reel:

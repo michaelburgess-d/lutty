@@ -928,7 +928,7 @@ struct RecordLayoutPartsContent: View {
                 } label: {
                     Image(systemName: locked ? "lock.fill" : "lock.open")
                         .font(LuttyTheme.captionFont)
-                        .frame(width: 22, height: 22)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -945,7 +945,7 @@ struct RecordLayoutPartsContent: View {
                 } label: {
                     Image(systemName: hidden ? "eye.slash" : "eye")
                         .font(LuttyTheme.captionFont)
-                        .frame(width: 22, height: 22)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -963,7 +963,7 @@ struct RecordLayoutPartsContent: View {
                     } label: {
                         Image(systemName: "plus.square.on.square")
                             .font(LuttyTheme.captionFont)
-                            .frame(width: 22, height: 22)
+                            .frame(width: 24, height: 24)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -977,11 +977,11 @@ struct RecordLayoutPartsContent: View {
                     } label: {
                         Image(systemName: "trash")
                             .font(LuttyTheme.captionFont)
-                            .frame(width: 22, height: 22)
+                            .frame(width: 24, height: 24)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(locked ? LuttyTheme.secondary.opacity(LuttyTheme.disabledOpacity) : LuttyTheme.error)
+                    .foregroundStyle(locked ? LuttyTheme.muted : LuttyTheme.error)
                     .accessibilityLabel("Delete \(studio.partName(for: id))")
                     .optionTooltip("Delete Custom Part", detail: "Remove this custom part from the layout.")
                     .disabled(!studio.isEditable || locked)
@@ -1407,7 +1407,7 @@ struct RecordStylesContent: View {
                     } label: {
                         Image(systemName: "pencil")
                             .font(LuttyTheme.captionFont)
-                            .frame(width: 22, height: 22)
+                            .frame(width: 24, height: 24)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1420,7 +1420,7 @@ struct RecordStylesContent: View {
                     } label: {
                         Image(systemName: "trash")
                             .font(LuttyTheme.captionFont)
-                            .frame(width: 22, height: 22)
+                            .frame(width: 24, height: 24)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1496,6 +1496,7 @@ struct RecordStylesContent: View {
                 ),
                 range: 0.0...0.03,
                 step: 0.001,
+                unit: .percent(),
                 readout: widthFrac <= 0.0005 ? "Off" : String(format: "%.1f%%", widthFrac * 100),
                 resetTo: 0.0,
                 onEditingChanged: { editing in

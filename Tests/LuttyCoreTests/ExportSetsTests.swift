@@ -437,6 +437,52 @@ struct ExportSetsTests {
         #expect(allDone.statusText == "2 of 2 done")
     }
 
+    /// Location became opt-in, but sets saved before then keep the behaviour they were saved with.
+    @Test func savedMembersKeepTheLocationTheyWereSavedWith() throws {
+        func decode(_ json: String) throws -> ExportSetMember {
+            try JSONDecoder().decode(ExportSetMember.self, from: Data(json.utf8))
+        }
+        let id = UUID().uuidString
+        let old = try decode(#"{"id": "\#(id)", "preset": "high-def-image"}"#)
+        #expect(old.location == nil && old.includedLocationBeforeOptIn && old.defaultLocation(following: .omit))
+        let oldWeb = try decode(#"{"id": "\#(id)", "preset": "web-2048"}"#)
+        #expect(!oldWeb.defaultLocation(following: .omit))
+
+        // Saving and reading it again changes nothing.
+        let again = try JSONDecoder().decode(ExportSetMember.self, from: JSONEncoder().encode(old))
+        #expect(again == old && again.defaultLocation(following: .omit))
+
+        // A new member leaves location out, and still does after a save.
+        let new = ExportSetMember(preset: "high-def-image", aspect: "keep")
+        #expect(!new.defaultLocation(following: .omit))
+        let newAgain = try JSONDecoder().decode(ExportSetMember.self, from: JSONEncoder().encode(new))
+        #expect(newAgain == new && !newAgain.defaultLocation(following: .omit))
+
+        // Choosing another preset drops the old default.
+        var changed = old
+        changed.preset = "web-2048"
+        #expect(!changed.defaultLocation(following: .omit))
+    }
+
+    @Test func locationFollowsTheSettingUnlessTheMemberSays() {
+        let quiet = ExportSetMember(preset: "web-2048")
+        #expect(!quiet.defaultLocation(following: .omit))
+        #expect(quiet.defaultLocation(following: .include))
+        // The member's own choice wins over whatever the setting gives.
+        let leavesOut = ExportSetMember(preset: "web-2048", location: false)
+        #expect(!leavesOut.resolvedLocation(defaultLocation: leavesOut.defaultLocation(following: .include)))
+        let includes = ExportSetMember(preset: "web-2048", location: true)
+        #expect(includes.resolvedLocation(defaultLocation: includes.defaultLocation(following: .omit)))
+
+        for definition in ExportPresetCatalog.all {
+            #expect(!ExportSetMember.defaultLocation(forPreset: definition.id, following: .omit))
+            // The prototype preset can't carry location.
+            #expect(ExportSetMember.defaultLocation(forPreset: definition.id, following: .include)
+                == (definition.id != "prototype"))
+        }
+        #expect(!ExportSetMember.defaultLocation(forPreset: "no-such-preset", following: .include))
+    }
+
     @Test func quickExportConfigurationLegacyDecodeAndSetRoundTrip() throws {
         let legacyJSON = Data("""
         {

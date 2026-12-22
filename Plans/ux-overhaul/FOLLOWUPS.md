@@ -1,0 +1,48 @@
+# Follow-ups from finished streams
+
+Work passed to a later wave. Delete a line when it is done.
+
+## From 1A (design system)
+- F5: visible Accept and Remove for suggested scenes (2C). Workflow nodes take keyboard focus (2B).
+- F12: the reel timeline's lane ring uses `luttyFocusRing` (2C).
+- F14, F32: 31 `minimumScaleFactor` calls remain; some shrink text under 11 pt, including `StyleTile` (2A, 2D).
+- F15: the check misses dimming inside a conditional.
+- F31: move the remaining hand-made × buttons to `LuttyCloseButton` (wave 3). Hand-written announcements move to `luttyAnnounce` (wave 3).
+- E15: a progress row for "Analysing…" in the panels (2C).
+- Check the 11 pt fit by capture: `StyleTile` qualifier, `WorkflowNodeCanvas` port labels, `CompositeTimeline` scene names, lane titles in `WorkspaceTray` and `UnifyTimeline`, `FrameFinderCandidateTray` "Src", `FrameFinderInspector` prefix column.
+- Check by eye or by hand: focus ring inside button styles, tooltip on disabled controls, double dimming, ⌃Return on tiles, scrolling speed in dense lists.
+
+## From 1C (projects)
+- B4: "Adds bars" note on preset cards; start new projects from the last preset used (2B).
+- "Includes location" can overstate a mixed batch: videos on most presets still leave it out (2B).
+- Choosing a folder for a Reel or Talk project links it without adding its clips; several folders use only the first (2C).
+- Practice projects from tutorials can appear as unsaved projects (2D).
+- Merge with the performance branch: call its `ProjectSidecarWriter.shared.close(packageURL)` inside `Workspace.settlePendingProjectSaves()`, before the project moves to the Trash. It drops the queued save, waits for one in progress, and refuses later ones until the project is opened or saved again. Test: edit, quit at once, Don't Save, relaunch; the project must not come back.
+- Owner: projects saved before now keep "include location" when they stored it, because the old default looks the same as a choice.
+- Docs: CLI.md presets, location and `reopenLastProject`; DESIGN.md project lifecycle; DESIGN-GUIDE §5.3 proposal; README; OPEN_ISSUES.
+
+## From 1B (value controls)
+- Changing or reverting the Cinematic aperture records no undo step, though its tooltip promises ⌘Z (`WorkspaceDepth` ~425–442; was already so) (2A).
+- Check by hand: Return inside the speed popover (Done is the default button), focus after typing, knob alignment on click, "Black Point" with Auto and ↺ showing.
+- The capture tool finds sliders by the `AXSlider` role: confirm the rebuilt ones still have it.
+- Docs: DESIGN-GUIDE §5.5 proposal, DESIGN.md slider notes.
+
+## From 1E (live state)
+- E42: `CompositeTimeline` colours and 24 pt redo markers (2C).
+- Needs real hardware: unplugging a camera or microphone mid-take, closing the output window on air, notification fallback on an unsigned build, menu bar redraw rate in a long recording.
+- Check by capture: top-strip width with both live pills, popover height, pills on the Hub and workflow graph.
+- Docs: README (Stream focus key, Go On Air, Record while on air, Edit This Take), DESIGN.md, OPEN_ISSUES hardware checks.
+
+## From 1D (picture, keys, timeline)
+- `UnifyTimeline` ~968 and ~1141, `CompositeTimeline` ~869: call `workspace.toggleTimelineSnapping()` so the Clip menu's tick stays right (2C).
+- "Compose › Composite" still appears in `WorkspaceShortcuts`, `ShortcutContext`, `LuttySectionRegistry`, `CanvasModeBar`, `RecordPanel` (2D).
+- Home and End work on clip timelines only, not Reel or Composite (2C).
+- Expand Preview forgets what it hid after a relaunch (2D).
+- Check by hand: ⌘W with a panel in front, doubled File menu separators, Shot Speed with the timeline hidden, Space under Full Keyboard Access, Split Here position, Escape in Full Screen Preview, the "Follow Motion" wording in mask messages.
+- Docs: CHANGELOG, DESIGN.md and DESIGN-GUIDE proposals (Fit, Clip menu, key list, Expand Preview, Delete), CLI.md, DECISIONS.md (reversed Plan 131 zoom default, once the owner agrees), AGENTS.md:25 (318 commands is out of date).
+
+## From 1F (settings)
+- Reset in Export with "Include" on can turn location on in an older project that left it out. Decide: Reset should probably keep "leave out" (2B).
+- Workflow "Default" location ignores the setting for High-def image, Archival TIFF, HDR Still and High-def video (2B).
+- Check by hand: the first video preset applies when the first video is selected.
+- Docs: CLI.md, README, DESIGN.md, OPEN_ISSUES setting count, CHANGELOG.

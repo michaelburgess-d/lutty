@@ -912,18 +912,12 @@ struct PicturePanel: View {
         isStraighten: Bool = false
     ) -> some View {
         let name = accessibilityTitle ?? title
-        let nudge = keyStep ?? step
-        let position = Binding {
-            value.wrappedValue
-        } set: { proposed in
-            let steps = ((proposed - range.lowerBound) / step).rounded()
-            let next = min(range.upperBound, max(range.lowerBound, range.lowerBound + steps * step))
-            if next != value.wrappedValue { value.wrappedValue = next }
-        }
         return LuttySlider(
             title: title,
-            value: position,
+            value: value,
             range: range,
+            step: step,
+            keyStep: keyStep,
             readout: readout,
             resetTo: defaultValue,
             accessibilityTitle: name,
@@ -937,23 +931,6 @@ struct PicturePanel: View {
                 }
             }
         )
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: position.wrappedValue += nudge
-            case .decrement: position.wrappedValue -= nudge
-            @unknown default: break
-            }
-        }
-        .onKeyPress(phases: [.down, .repeat]) { press in
-            switch press.key {
-            case .rightArrow, .upArrow: position.wrappedValue += nudge
-            case .leftArrow, .downArrow: position.wrappedValue -= nudge
-            case .home: position.wrappedValue = range.lowerBound
-            case .end: position.wrappedValue = range.upperBound
-            default: return .ignored
-            }
-            return .handled
-        }
         .optionTooltip(name, detail: detail)
         .disabled(workspace.selection == nil)
     }

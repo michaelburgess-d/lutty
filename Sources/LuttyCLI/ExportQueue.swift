@@ -275,6 +275,7 @@ enum ExportQueue {
         guard let index = state.jobs.firstIndex(where: { $0.id == job.id && $0.status == "publishing" }),
               state.jobs[index].stagedIdentity == ExportPublication.receipt(for: output.identity),
               state.jobs[index].publicationDestination == destination.path else { return }
+        var published = false
         switch publication {
         case let .success(identity):
             let receipt = ExportPublication.receipt(for: identity)
@@ -282,11 +283,17 @@ enum ExportQueue {
                 state.jobs[index].stagedIdentity = receipt
                 state.jobs[index].status = "done"
                 clearSpacePause(for: job, in: &state, at: index)
+                published = true
             } else {
                 fail(at: index, in: &state, error: ExportPublication.error(ESTALE, at: destination), writing: destination)
             }
         case let .failure(error):
             fail(at: index, in: &state, error: error, writing: destination)
+        }
+        // Sets and carousels pick their own presets, so only a plain export says what the person used last. Recorded
+        // before the job shows as done, so whoever waits for it can rely on it.
+        if published, job.groupID == nil, job.carouselSplitOutputs?.isEmpty ?? true, let preset = job.recipe?.preset {
+            LastExportPresets.record(preset, kind: GradeEngine.isVideo(URL(fileURLWithPath: job.file)) ? .video : .photo)
         }
         try lock.save(state)
     }

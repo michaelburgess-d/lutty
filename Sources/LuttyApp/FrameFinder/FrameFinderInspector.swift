@@ -1879,7 +1879,7 @@ private struct FrameFinderDisclosureBox<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(.easeInOut(duration: 0.14)) {
+                luttyWithAnimation(.easeInOut(duration: 0.14)) {
                     isOpen.toggle()
                 }
             } label: {

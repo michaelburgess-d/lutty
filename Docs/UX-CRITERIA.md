@@ -2,7 +2,7 @@
 
 **Status:** Experimental, on `experiment/ux-overhaul`. Not yet approved by the owner.
 
-[DESIGN-GUIDE.md](DESIGN-GUIDE.md) says what Lutty should look like. This document says what using it must be like, with thresholds that can fail. Where the two conflict, the conflict is listed under [Proposed guide amendments](#proposed-guide-amendments) for the owner to decide.
+[DESIGN-GUIDE.md](DESIGN-GUIDE.md) says what Lutty should look like. This document says what using it must be like, with thresholds that can fail. Where the two conflict, the conflict is listed under [Guide amendments](#guide-amendments), and the owner decides.
 
 ## Who it is for
 
@@ -70,7 +70,7 @@ One step is one click, one shortcut, one drag, or one typed entry. Scrolling to 
 |---|---|---|---|
 | L1 | Filled accent buttons per pane | ≤ 1 | V |
 | L2 | Inspector text is not cut off at the default width, in any state | 0 truncated labels. File names may truncate in the middle | V |
-| L3 | The picture's share of the window, default layout, 1440 × 900 | ≥ 45 % of the area | M |
+| L3 | The space for the picture (the stage, without its top strip), and a 16:9 picture in it, default layout, 1440 × 900 | Stage ≥ 45 % of the window, picture ≥ 40 % | M |
 | L4 | Rows a section shows before it needs scrolling | Most-used controls in the first 600 pt | V |
 | L5 | The current tab, section, target and selection are each shown by more than colour | Every selected state | V, C |
 | L6 | Nesting of disclosures | ≤ 2 levels | C, V |
@@ -110,7 +110,7 @@ One step is one click, one shortcut, one drag, or one typed entry. Scrolling to 
 | R1 | Empty states say what goes here and offer the action that fills it | Every empty state | V, C |
 | R2 | Errors say what happened, what is unaffected and what to do next, in plain words | Every user-facing error | C |
 | R3 | A disabled control says why | Every disabled control, in its tooltip and to VoiceOver | M, C |
-| R4 | Every banner can be dismissed and stays dismissed | 100 % | C |
+| R4 | Every banner can be dismissed and stays dismissed, or states a condition and clears itself when that ends | 100 % | C |
 | R5 | Destructive actions can be undone. Those that can't ask first and name what will go | 100 % | C |
 | R6 | Every mode shows that it is on, and how to leave | 100 % | V, C |
 | R7 | Relaunching returns to the same project, file and place | Project, selection, tab | C, H |
@@ -134,10 +134,20 @@ One step is one click, one shortcut, one drag, or one typed entry. Scrolling to 
 | D3 | First launch shows one obvious next action | 1 | V |
 | D4 | Features needing a download, a permission or a key say so before they are pressed | 100 % | V, C |
 
-## Proposed guide amendments
+## Guide amendments
 
-DESIGN-GUIDE.md is locked, so each change here needs the owner's approval before it reaches `main`.
+Approved by the owner on 2026-12-22 and applied to DESIGN-GUIDE.md. Kept here as the record of what was wrong.
 
 | Guide rule | Problem | Proposal |
 |---|---|---|
-| §2.2 `muted` is `#666C7A`, used for eyebrows, hints and neutral values | 2.1 – 3.9 : 1 on every surface in every theme. Fails A1 everywhere it is used for text | Lift the token until it passes A1 on the surfaces it is used on |
+| §2.2 `muted` `#666C7A`, `secondary` `#9CA2B0` | `muted` is 2.1 – 3.9 : 1 on every surface, and `secondary` 4.24 at worst on Graphite. Both fail A1 | `muted` `#8E94A3` (Graphite `#A2A9BA`), `secondary` `#A9AFBC` (Graphite `#B4BAC6`) |
+| §2.2 Graphite accent `#72A6FF` | 4.45 : 1 on popovers | `#82B0FF` |
+| White text on tinted main buttons | 2.7 – 3.9 : 1 on red | Dark `accentInk` text, or a darker red fill (`#D92B45`) if white is preferred |
+| Status pill text in its own tint | Fails A1 on several tints | Primary text; the tint stays on the icon and fill |
+| §4 focus ring only with Full Keyboard Access on | Keys work after a click, with nothing showing it | One ring whenever a control's keys work |
+| Type scale: `microFont` 10 pt | Used for words | 11 pt floor for words; a 10 pt eyebrow font for uppercase group labels only |
+| §5.2 status row targets 24 × 24 | The most used controls in the window | 28 × 28; the row keeps its height |
+| §5.3 mode cards and a `Start …` button on the Hub | Leads to an empty project | The Hub starts from your media; the project kind changes the main button |
+| §5.4 preview opens at actual size | Small media sat in 7 – 13 % of the window | "The picture fills the stage by default; actual size is one key away" |
+| §5.5 scroll nudges values "without hijacking" | Scrolling a panel changed values | Vertical scrolling moves the panel; ⌥ or focus makes it change the value |
+| §5.6 watermark footer | 42 pt of every inspector | Wordmark at the end of the scrolled content |

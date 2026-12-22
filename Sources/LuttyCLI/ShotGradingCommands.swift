@@ -167,12 +167,12 @@ enum ShotGradingCommands {
             if let match = shots.first(where: { $0.sectionID == id }) {
                 return match
             }
-            throw CLIError.usage("No kept shot with section ID \(trimmed).")
+            throw CLIError.usage("No kept shot with ID \(trimmed).")
         }
         if let index = Int(trimmed), index >= 1, index <= shots.count {
             return shots[index - 1]
         }
-        throw CLIError.usage("Choose a kept shot by section UUID or 1-based index (1...\(shots.count)).")
+        throw CLIError.usage("Choose a kept shot by UUID or 1-based index (1...\(shots.count)).")
     }
 
     static func parseDeltaPatch(_ rawJSON: String) throws -> [ShotPictureDelta.Control: Double?] {

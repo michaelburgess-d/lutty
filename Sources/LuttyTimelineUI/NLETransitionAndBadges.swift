@@ -16,9 +16,14 @@ package struct NLETransitionJoinView: View {
     package let canEdit: Bool
     package var canRemoveCut: Bool = false
     package let isSelected: Bool
+    /// Marks the cut that the open Transitions controls act on, when it isn't selected.
+    package var isHighlighted: Bool = false
+    /// Shows a + on a plain cut beside the selected shot.
+    package var showsAddTransition: Bool = false
     package let onSelect: () -> Void
     package let onResize: (Double) -> Void
     package var onRemoveCut: (() -> Void)? = nil
+    package var onRemoveTransition: (() -> Void)? = nil
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.colorSchemeContrast) private var contrast
@@ -73,13 +78,18 @@ package struct NLETransitionJoinView: View {
         .accessibilityValue(join.duration > 0 ? NLETimelineView.formatDurationShort(join.duration) : "Cut at \(NLETimelineView.formatTimecode(join.joinTime))")
         .accessibilityHint(
             canEdit
-                ? "Click to edit transition or drag edge to resize duration."
-                : (canRemoveCut ? "Click to select cut, or right-click to remove cut." : "Shot cut point.")
+                ? (isCut ? "Opens the Transitions controls for this cut." : "Opens this transition's controls.")
+                : (canRemoveCut ? "Selects this cut." : "Shot cut point.")
         )
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+        .accessibilityAction { if canEdit || canRemoveCut { onSelect() } }
+        .accessibilityActions {
+            if !isCut, let onRemoveTransition { Button("Remove Transition", action: onRemoveTransition) }
+            if canRemoveCut, let onRemoveCut { Button("Remove Cut", action: onRemoveCut) }
+        }
         .help(join.duration > 0
               ? "\(join.kindTitle) (\(NLETimelineView.formatDurationShort(join.duration)))"
-              : (canRemoveCut ? "Cut — click to select, drag adjacent edge to roll, or right-click to Remove Cut." : join.kindTitle))
+              : (canEdit ? "Click to add or edit a transition on this cut." : canRemoveCut ? "Click to select this cut, or right-click to remove it." : join.kindTitle))
     }
 
     @ViewBuilder
@@ -94,20 +104,21 @@ package struct NLETransitionJoinView: View {
             let hovered = joinState.isHovered
             // UX-090: >= 8 pt invisible hit padding on each side while keeping the visual cut line 1 pt.
             let hitWidth: CGFloat = 16
-            let lineColor = isSelected ? LuttyTheme.accent : LuttyTheme.primary.opacity(hovered ? 0.9 : 0.5)
+            let addsTransition = showsAddTransition && canEdit && !isSelected
+            let lineColor = isSelected || isHighlighted ? LuttyTheme.accent : LuttyTheme.primary.opacity(hovered ? 0.9 : 0.5)
             Button(action: onSelect) {
                 ZStack {
                     Rectangle()
                         .fill(lineColor)
                         .frame(width: isSelected ? 2 : 1, height: effectiveHitHeight)
-                    if hovered || isSelected {
-                        Image(systemName: join.icon)
+                    if hovered || isSelected || isHighlighted || addsTransition {
+                        Image(systemName: addsTransition ? "plus" : join.icon)
                             .font(LuttyTheme.captionFont.weight(.bold))
                             .foregroundStyle(LuttyTheme.primary)
                             .frame(width: 15, height: 15)
                             .background(LuttyTheme.raised.opacity(0.95), in: Circle())
                             .overlay {
-                                Circle().strokeBorder(isSelected ? LuttyTheme.accent : LuttyTheme.primary.opacity(0.6), lineWidth: 1)
+                                Circle().strokeBorder(isSelected || isHighlighted ? LuttyTheme.accent : LuttyTheme.primary.opacity(0.6), lineWidth: 1)
                             }
                     }
                 }
@@ -135,7 +146,7 @@ package struct NLETransitionJoinView: View {
         let boundedHeight = effectiveHitHeight
         let chipHeight: CGFloat = compact ? min(20, max(8, boundedHeight - 4)) : min(26, max(10, boundedHeight - 8))
         let yOffset = max(1, (boundedHeight - chipHeight) * 0.35)
-        let strokeColor: Color = isSelected ? Color.white : (emphasise ? LuttyTheme.primary : transitionTint)
+        let strokeColor: Color = isSelected || isHighlighted ? Color.white : (emphasise ? LuttyTheme.primary : transitionTint)
         let strokeWidth: CGFloat = isSelected ? (emphasise ? 2.2 : 1.5) : 1
 
         return Button(action: onSelect) {
@@ -163,6 +174,14 @@ package struct NLETransitionJoinView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(join.kindTitle) transition")
+        .luttyContextMenu(isEnabled: canEdit && onRemoveTransition != nil) {
+            guard let onRemoveTransition else { return nil }
+            let menu = LuttyNativeMenu.menu(title: "Transition")
+            LuttyNativeMenu.addItem(to: menu, title: "Edit Transition…", symbol: "slider.horizontal.3") { onSelect() }
+            LuttyNativeMenu.addSeparator(to: menu)
+            LuttyNativeMenu.addItem(to: menu, title: "Remove Transition", symbol: "trash") { onRemoveTransition() }
+            return menu
+        }
         .overlay(alignment: .trailing) {
             if canEdit {
                 Color.clear
@@ -228,9 +247,12 @@ package struct NLETransitionJoinView: View {
         canEdit: Bool,
         canRemoveCut: Bool = false,
         isSelected: Bool,
+        isHighlighted: Bool = false,
+        showsAddTransition: Bool = false,
         onSelect: @escaping () -> Void,
         onResize: @escaping (Double) -> Void,
-        onRemoveCut: (() -> Void)? = nil
+        onRemoveCut: (() -> Void)? = nil,
+        onRemoveTransition: (() -> Void)? = nil
     ) {
         self.join = join
         self.pixelsPerSecond = pixelsPerSecond
@@ -240,9 +262,12 @@ package struct NLETransitionJoinView: View {
         self.canEdit = canEdit
         self.canRemoveCut = canRemoveCut
         self.isSelected = isSelected
+        self.isHighlighted = isHighlighted
+        self.showsAddTransition = showsAddTransition
         self.onSelect = onSelect
         self.onResize = onResize
         self.onRemoveCut = onRemoveCut
+        self.onRemoveTransition = onRemoveTransition
     }
 }
 

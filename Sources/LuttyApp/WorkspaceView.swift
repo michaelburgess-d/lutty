@@ -890,7 +890,7 @@ private struct HubFooterHost: View {
                     } label: {
                         Text(version.displayLabel)
                             .font(LuttyTheme.secondaryFont.monospacedDigit())
-                            .foregroundStyle(LuttyTheme.secondary.opacity(0.85))
+                            .foregroundStyle(LuttyTheme.secondary)
                             .lineLimit(1)
                             .frame(minHeight: 24)
                             .contentShape(Rectangle())
@@ -941,6 +941,12 @@ struct WorkspaceColumnHost: View {
         case .hub:
             ProjectHubView(workspace: workspace)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    VStack(alignment: .trailing, spacing: 0) {
+                        LiveIndicators(workspace: workspace, margin: 10)
+                        InterruptedTakesBanner(workspace: workspace)
+                    }
+                }
                 .overlay {
                     if layout.showsRail && !layout.showsInspector && workspace.page == .settings {
                         SettingsInspectorRecoveryView(obscuresEmptyStage: false) {
@@ -974,6 +980,9 @@ struct WorkspaceColumnHost: View {
                 .devLabel("RecordStage")
         case .workflowGraph:
             WorkflowNodeCanvas(workspace: workspace, automation: automation)
+                .safeAreaInset(edge: .top, alignment: .trailing, spacing: 0) {
+                    LiveIndicators(workspace: workspace, margin: 8)
+                }
                 .devLabel("WorkflowNodeCanvas")
         case .stage:
             // Editing tabs, Batch, AI Generation, Workflows, Settings and Help share one structural branch, so
@@ -1490,6 +1499,8 @@ struct StatusItem: View {
     var note = ""
     var active = true
     var enabled = true
+    /// Least width and height. Undo and Redo, used constantly, take 28 pt.
+    var minimumSize: CGFloat = 24
     /// Optional accent or status highlight on the symbol (e.g. open popover, active or failed jobs).
     var symbolTint: Color? = nil
     /// Optional tint on the trailing note (e.g. active or failed jobs).
@@ -1525,7 +1536,7 @@ struct StatusItem: View {
             }
             .foregroundStyle(baseColor)
             .lineLimit(1)
-            .frame(minWidth: showsTitle ? nil : 24, minHeight: 24)
+            .frame(minWidth: showsTitle ? nil : minimumSize, minHeight: minimumSize)
             .fixedSize()
             .contentShape(Rectangle())
         }
@@ -1535,7 +1546,6 @@ struct StatusItem: View {
         .optionTooltip(tooltip, detail: detail, action: shortcut)
         .accessibilityLabel(accessibilityTitle ?? title)
         .accessibilityValue(value ?? "")
-        .accessibilityHint(detail)
         .accessibilityIdentifier("lutty.status.\(id)")
     }
 }

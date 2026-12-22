@@ -284,103 +284,108 @@ extension Workspace {
         return nil
     }
 
-    /// The zoom factor corresponding to 100% actual image pixels in the current viewer viewport (`UX-030`).
-    var actualPixelsZoomFactor: Double? {
-        guard viewportSize.width > 0, viewportSize.height > 0,
-              sourceSize.width > 0, sourceSize.height > 0 else { return nil }
-        let pixelSize: CGSize
+    /// Converts the viewer's zoom factor to a percentage of actual pixels, and back.
+    var viewerZoomScale: ViewerZoomScale? {
+        guard sourceSize.width > 0, sourceSize.height > 0 else { return nil }
+        let shown: CGSize
         if cropEditing {
-            let canvas = activeFraming.canvas.size
-            guard canvas.width > 0, canvas.height > 0 else { return nil }
-            pixelSize = canvas
+            shown = activeFraming.canvas.size
         } else {
             let crop = grade.normalizedCrop(for: sourceSize)
-            pixelSize = CGSize(
-                width: crop.width * sourceSize.width,
-                height: crop.height * sourceSize.height
-            )
+            shown = CGSize(width: crop.width * sourceSize.width, height: crop.height * sourceSize.height)
         }
-        let factor = max(
-            pixelSize.width / viewportSize.width,
-            pixelSize.height / viewportSize.height
+        // A RAW still opens as a reduced preview, but 100% means the pixels in the file.
+        let reduction = !isVideo && stillSourceScale > 0 ? stillSourceScale : 1
+        return ViewerZoomScale(
+            picturePixels: CGSize(width: shown.width / reduction, height: shown.height / reduction),
+            viewportPixels: viewportSize,
+            backingScale: viewportStore.backingScale,
+            rule: previewFullscreen
+                ? .fullScreen : ViewerFitRule(opening: LuttySettings.shared.choice(MediaOpeningZoom.self))
         )
-        guard factor.isFinite, factor > 0 else { return nil }
-        return min(8, max(0.15, factor))
     }
 
-    /// Default zoom factor (`Plan 131`): crisp 100% actual pixels when the image is smaller than the Retina
-    /// viewport (`actual < 1.0`), or full-viewport Fit (`1.0`) when larger (`actual >= 1.0`).
-    var fitToActualZoomFactor: Double {
-        min(1.0, actualPixelsZoomFactor ?? 1.0)
-    }
-
-    /// Lower clamp for interactive pinch and ⌘-scroll zoom so users can zoom down to Fit-to-Actual-Size.
-    var minimumInteractiveZoom: Double {
-        min(1.0, actualPixelsZoomFactor ?? 1.0)
-    }
-
-    /// Resets viewer zoom to Fit-to-Actual-Size (the default zoom level).
-    func fitToActualSize() {
-        viewportStore.zoomMode = .fitToActual
-        zoom = fitToActualZoomFactor
-        pan = .zero
-        requestViewerRedraw()
-    }
-
-    /// Explicitly fills the viewer viewport (`zoom = 1.0`), upscaling smaller media if needed.
-    func fitToViewport() {
+    /// Fits the picture in the viewer, enlarging a small one as far as the person's `MediaOpeningZoom` allows.
+    func fit() {
         viewportStore.zoomMode = .fit
-        zoom = 1.0
+        zoom = viewerZoomScale?.fitZoom ?? 1
         pan = .zero
         requestViewerRedraw()
     }
 
-    /// Synchronizes viewer zoom to `fitToActualZoomFactor` while `.fitToActual` mode is active
-    /// so settling `sourceSize` or `viewportSize` smoothly holds exact Fit-to-Actual-Size.
-    func syncDefaultZoomIfNeeded() {
-        guard viewportStore.zoomMode == .fitToActual else { return }
-        let target = fitToActualZoomFactor
-        if abs(zoom - target) > 0.001 {
-            zoom = target
-            pan = .zero
-            requestViewerRedraw()
+    /// Keeps Fit and Actual Size true while the picture or viewer size changes.
+    func syncViewerZoomIfNeeded() {
+        let target: Double
+        switch viewportStore.zoomMode {
+        case .fit: target = viewerZoomScale?.fitZoom ?? 1
+        case .actualPixels:
+            guard let scale = viewerZoomScale else { return }
+            target = scale.actualZoom
+        case .custom: return
         }
-    }
-
-    /// Sets viewer zoom directly to 100% actual pixels (`UX-030`).
-    func zoomViewerToActualPixels() {
-        guard let actual = actualPixelsZoomFactor else { return }
-        viewportStore.zoomMode = .actualPixels
-        zoom = actual
-        pan = .zero
+        guard abs(zoom - target) > 0.0005 else { return }
+        zoom = target
+        pan = viewerZoomScale?.clampedPan(pan, zoom: target) ?? .zero
         requestViewerRedraw()
     }
 
-    /// Sets an explicit custom viewer zoom factor (e.g. `200%`, `400%`).
-    func setCustomViewerZoom(_ factor: Double) {
-        viewportStore.zoomMode = .custom
-        zoom = min(8, max(minimumInteractiveZoom, factor))
+    /// Shows `percent` of actual pixels, holding the picture still under `pointer` or at the viewer's centre.
+    func setViewerZoom(percent: Double, at pointer: CGPoint? = nil) {
+        guard let scale = viewerZoomScale else { return }
+        setViewerZoom(scale.zoom(forPercent: percent), mode: abs(percent - 100) < 0.01 ? .actualPixels : .custom,
+                      at: pointer)
+    }
+
+    /// Pinch and ⌘-scroll, on every tab and in Retouch: changes the zoom around the pointer.
+    /// - Parameter pointer: In viewer points from the lower-left corner.
+    func magnifyViewer(by factor: Double, at pointer: CGPoint?) {
+        guard factor.isFinite, factor > 0, let scale = viewerZoomScale else { return }
+        setViewerZoom(scale.clamped(zoom * factor), mode: .custom, at: pointer)
+    }
+
+    /// Z and a double-click: Fit to actual pixels, and back.
+    func toggleViewerZoom(at pointer: CGPoint? = nil) {
+        guard let percent = viewerZoomScale?.toggledPercent(from: viewportStore.zoomMode) else {
+            fit()
+            return
+        }
+        setViewerZoom(percent: percent, at: pointer)
+    }
+
+    /// Moves a zoomed picture by `delta` points, right and down positive, stopping at its edges.
+    func panViewer(by delta: CGSize) {
+        guard zoom > 1 else { return }
+        let moved = CGSize(width: pan.width + delta.width, height: pan.height - delta.height)
+        pan = viewerZoomScale?.clampedPan(moved, zoom: zoom) ?? moved
         requestViewerRedraw()
     }
 
-    /// Concise viewer zoom readout (`DESIGN-GUIDE.md §5.4`, DG-07, Plan 131): `"100%"`, `"Fit"`, or `"200%"`.
-    /// Full explanation (`"100% (actual pixels)"`) stays in accessibilityValue and hover tooltips.
+    private func setViewerZoom(_ next: Double, mode: ViewerZoomMode, at pointer: CGPoint?) {
+        guard let scale = viewerZoomScale else { return }
+        let centre = CGPoint(x: viewportSize.width / scale.backingScale / 2,
+                             y: viewportSize.height / scale.backingScale / 2)
+        let nextPan = scale.pan(pan, from: zoom, to: next, keeping: pointer ?? centre, anchor: pictureAnchor)
+        viewportStore.zoomMode = mode
+        zoom = next
+        pan = nextPan
+        requestViewerRedraw()
+    }
+
+    /// "Fit · 200%" or "100%". The percentage is always of actual pixels.
     var viewerZoomReadout: String {
-        if let actual = actualPixelsZoomFactor,
-           abs(zoom - actual) / max(0.01, actual) < 0.025 {
-            return "100%"
-        }
-        if abs(zoom - 1.0) < 0.01 { return "Fit" }
-        return "\(Int((zoom * 100).rounded()))%"
+        viewerZoomScale?.readout(zoom: zoom, mode: viewportStore.zoomMode) ?? "Fit"
     }
 
     var viewerZoomAccessibilityValue: String {
-        if let actual = actualPixelsZoomFactor,
-           abs(zoom - actual) / max(0.01, actual) < 0.025 {
-            return "100% (actual pixels)"
-        }
-        if abs(zoom - 1.0) < 0.01 { return "Fit" }
-        return "\(Int((zoom * 100).rounded()))% of fit"
+        guard let scale = viewerZoomScale else { return "Fit" }
+        let percent = "\(max(1, Int(scale.percent(atZoom: zoom).rounded())))% of actual pixels"
+        return viewportStore.zoomMode == .fit ? "Fit, \(percent)" : percent
+    }
+
+    /// Whether the viewer shows `percent` of actual pixels, for the zoom menus' checkmarks.
+    func viewerShowsZoom(percent: Double) -> Bool {
+        guard viewportStore.zoomMode != .fit, let scale = viewerZoomScale else { return false }
+        return abs(scale.percent(atZoom: zoom) - percent) < percent * 0.01
     }
 
     /// Compact style summary for Full Screen identity pill and still leading row (`UX-031`).
@@ -500,6 +505,7 @@ private struct PreviewOverlayFrame<Content: View>: View {
 @MainActor
 struct PreviewControls: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var settings = LuttySettings.shared
     /// Retained for call-site compatibility.
     var compact = false
     /// Retained for call-site compatibility; secondary file actions now live in `StagePreviewTopStrip`.
@@ -542,22 +548,17 @@ struct PreviewControls: View {
 
     private var foldedPreviewMenu: some View {
         let compareDisabled = workspace.cropEditing || workspace.selection == nil
-        let zoomMode = workspace.viewportStore.zoomMode
-        let isFitToActual = zoomMode == .fitToActual
-            || abs(workspace.zoom - workspace.fitToActualZoomFactor) < 0.01
-        let isFillViewport = zoomMode == .fit
-        let actualZoom = workspace.actualPixelsZoomFactor
-        let isActual = actualZoom.map { abs(workspace.zoom - $0) / max(0.01, $0) < 0.025 } ?? false
-
+        let originalTitle = CompareKeys.title("Original", .compareNormalized, in: settings.shortcuts)
+        let beforeTitle = CompareKeys.title("Before Styles", .compareCreative, in: settings.shortcuts)
         return Menu {
             Menu {
                 Button {
                     workspace.compareMode = workspace.compareMode == "normalized" ? nil : "normalized"
                 } label: {
                     if workspace.compareMode == "normalized" {
-                        Label("Original (hold `)", systemImage: "checkmark")
+                        Label(originalTitle, systemImage: "checkmark")
                     } else {
-                        Text("Original (hold `)")
+                        Text(originalTitle)
                     }
                 }
                 .disabled(compareDisabled)
@@ -565,9 +566,9 @@ struct PreviewControls: View {
                     workspace.compareMode = workspace.compareMode == "creative" ? nil : "creative"
                 } label: {
                     if workspace.compareMode == "creative" {
-                        Label("Before Styles (hold ⇧`)", systemImage: "checkmark")
+                        Label(beforeTitle, systemImage: "checkmark")
                     } else {
-                        Text("Before Styles (hold ⇧`)")
+                        Text(beforeTitle)
                     }
                 }
                 .disabled(compareDisabled)
@@ -644,40 +645,7 @@ struct PreviewControls: View {
             }
             if workspace.selection != nil, !workspace.multiPreviewEffective {
                 Menu("Viewer Zoom (\(workspace.viewerZoomReadout))") {
-                    Button {
-                        workspace.fit()
-                    } label: {
-                        if isFitToActual && !isFillViewport {
-                            Label("Fit to Actual Size", systemImage: "checkmark")
-                        } else {
-                            Text("Fit to Actual Size")
-                        }
-                    }
-                    Button {
-                        workspace.fitToViewport()
-                    } label: {
-                        if isFillViewport {
-                            Label("Zoom to Fill Viewport", systemImage: "checkmark")
-                        } else {
-                            Text("Zoom to Fill Viewport")
-                        }
-                    }
-                    Button {
-                        workspace.zoomViewerToActualPixels()
-                    } label: {
-                        if isActual && (zoomMode == .actualPixels || zoomMode == .custom) {
-                            Label("Actual Size (100% pixels)", systemImage: "checkmark")
-                        } else {
-                            Text("Actual Size (100% pixels)")
-                        }
-                    }
-                    .disabled(actualZoom == nil)
-                    Divider()
-                    ForEach([2.0, 4.0], id: \.self) { factor in
-                        Button("\(Int(factor * 100))% of fit") {
-                            workspace.setCustomViewerZoom(factor)
-                        }
-                    }
+                    ViewerZoomChoices(workspace: workspace)
                 }
             }
         } label: {
@@ -862,6 +830,8 @@ struct StageGuidesHUDControl: View {
 private struct CompareControl: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var pulseNotifier = ComparePulseNotifier.shared
+    @ObservedObject private var settings = LuttySettings.shared
+    @FocusState private var focused: Bool
     @StateObject private var holdState = HoldState()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -902,11 +872,13 @@ private struct CompareControl: View {
             ? "Showing before styles"
             : (active ? "Showing original" : "Showing edited")
         let tooltipDetail = disabledReason
-            ?? "Hold to see the original. Hold ⇧ to see it before styles only. Shortcut: hold `."
+            ?? "Hold to see the original, or hold ⇧ and press to see it before styles only.\(CompareKeys.sentence(in: settings.shortcuts))"
 
         CompareControlLabel(active: active, highlighted: highlighted)
             .opacity(disabledReason != nil ? LuttyTheme.disabledOpacity : 1)
             .focusable(disabledReason == nil)
+            .focused($focused)
+            .luttyOwnsKeys([.space, .returnKey], focused: focused)
             .onKeyPress(keys: [.return, .space]) { press in
                 guard disabledReason == nil else { return .ignored }
                 let mode = press.modifiers.contains(.shift) ? "creative" : "normalized"
@@ -974,7 +946,7 @@ private struct CompareControl: View {
         let isDisabled = disabledReason != nil
         LuttyNativeMenu.addItem(
             to: menu,
-            title: "Compare to Original (hold `)",
+            title: CompareKeys.title("Compare to Original", .compareNormalized, in: settings.shortcuts),
             enabled: !isDisabled,
             toolTip: disabledReason
         ) {
@@ -982,7 +954,7 @@ private struct CompareControl: View {
         }
         LuttyNativeMenu.addItem(
             to: menu,
-            title: "Compare Before Styles (hold ⇧`)",
+            title: CompareKeys.title("Compare Before Styles", .compareCreative, in: settings.shortcuts),
             enabled: !isDisabled,
             toolTip: disabledReason
         ) {
@@ -1018,6 +990,21 @@ private struct CompareControl: View {
                 userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue]
             )
         }
+    }
+}
+
+/// The keys that compare, read from the person's own shortcuts so no label can disagree with them.
+@MainActor
+enum CompareKeys {
+    static func title(_ title: String, _ action: ShortcutAction, in profile: ShortcutProfile) -> String {
+        profile.bindings(for: action).first.map { "\(title) (hold \($0.display))" } ?? title
+    }
+
+    /// " Hold ` or ⇧` on the keyboard.", or nothing when neither has a key.
+    static func sentence(in profile: ShortcutProfile) -> String {
+        let keys = [ShortcutAction.compareNormalized, .compareCreative]
+            .compactMap { profile.bindings(for: $0).first?.display }
+        return keys.isEmpty ? "" : " On the keyboard, hold \(keys.joined(separator: " or "))."
     }
 }
 
@@ -1058,79 +1045,70 @@ private struct CompareControlLabel: View {
 
 // MARK: - Viewer Zoom Control (UX-030, O-17)
 
-/// Compact Viewer Zoom readout/control in the Preview group (`UX-030`, `O-17`).
-/// Reads `"Fit"`, `"100% (actual pixels)"`, or `"240% of fit"` — never bare `"100%"` for Fit.
-/// Opens Zoom to Fit (`1`) and Actual Size (`2`); double-clicking returns to Fit immediately.
+/// Fit, Actual Size, 200% and 400%, named and checked the same way in the Media menu, the zoom readout and the
+/// folded Preview menu.
 @MainActor
-private struct ViewerZoomControl: View {
+struct ViewerZoomChoices: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var settings = LuttySettings.shared
 
     var body: some View {
-        let zoomMode = workspace.viewportStore.zoomMode
-        let isDefaultFitToActual = zoomMode == .fitToActual
-            || abs(workspace.zoom - workspace.fitToActualZoomFactor) < 0.01
-        let isFillViewport = zoomMode == .fit
+        let fitReason = workspace.paletteUnavailableReason(.zoomFit)
+        let actualReason = workspace.paletteUnavailableReason(.zoomActual)
+            ?? (workspace.viewerZoomScale == nil ? "The preview is still loading." : nil)
+
+        Toggle(MenuShortcutHelper.singleKeyTitle("Fit", action: .zoomFit, in: settings.shortcuts),
+               isOn: choice(workspace.viewportStore.zoomMode == .fit) { workspace.fit() })
+            .menuShortcut(.zoomFit, in: settings.shortcuts)
+            .disabled(fitReason != nil)
+            .help(fitReason ?? (settings.choice(MediaOpeningZoom.self) == .fit
+                ? "Fit the whole picture in the preview. Small pictures are enlarged a little."
+                : "Fit the whole picture in the preview. Small pictures stay at their actual size."))
+        Toggle(MenuShortcutHelper.singleKeyTitle("Actual Size (100%)", action: .zoomActual, in: settings.shortcuts),
+               isOn: choice(workspace.viewerShowsZoom(percent: 100)) { workspace.setViewerZoom(percent: 100) })
+            .menuShortcut(.zoomActual, in: settings.shortcuts)
+            .disabled(actualReason != nil)
+            .help(actualReason ?? "Show one picture pixel on each screen pixel.")
+        ForEach([200.0, 400.0], id: \.self) { percent in
+            Toggle("\(Int(percent))%", isOn: choice(workspace.viewerShowsZoom(percent: percent)) {
+                workspace.setViewerZoom(percent: percent)
+            })
+            .disabled(actualReason != nil)
+            .help(actualReason ?? "Enlarge the preview to \(Int(percent))% of actual pixels.")
+        }
+    }
+
+    private func choice(_ selected: Bool, action: @escaping () -> Void) -> Binding<Bool> {
+        Binding(get: { selected }, set: { _ in action() })
+    }
+}
+
+/// The Preview group's zoom readout, such as "Fit · 200%" or "100%", which opens the zoom choices.
+@MainActor
+private struct ViewerZoomControl: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        let isFit = workspace.viewportStore.zoomMode == .fit
         let readout = workspace.viewerZoomReadout
-        let actualZoom = workspace.actualPixelsZoomFactor
-        let isActual = actualZoom.map { abs(workspace.zoom - $0) / max(0.01, $0) < 0.025 } ?? false
 
         Menu {
-            Button {
-                workspace.fit()
-            } label: {
-                if isDefaultFitToActual && !isFillViewport {
-                    Label("Fit to Actual Size", systemImage: "checkmark")
-                } else {
-                    Text("Fit to Actual Size")
-                }
-            }
-            .menuShortcut(.zoomFit, in: settings.shortcuts)
-
-            Button {
-                workspace.fitToViewport()
-            } label: {
-                if isFillViewport {
-                    Label("Zoom to Fill Viewport", systemImage: "checkmark")
-                } else {
-                    Text("Zoom to Fill Viewport")
-                }
-            }
-
-            Button {
-                workspace.zoomViewerToActualPixels()
-            } label: {
-                if isActual && (zoomMode == .actualPixels || zoomMode == .custom) {
-                    Label("Actual Size (100% pixels)", systemImage: "checkmark")
-                } else {
-                    Text("Actual Size (100% pixels)")
-                }
-            }
-            .menuShortcut(.zoomActual, in: settings.shortcuts)
-            .disabled(actualZoom == nil)
-
-            Divider()
-
-            ForEach([2.0, 4.0], id: \.self) { factor in
-                Button("\(Int(factor * 100))% of fit") {
-                    workspace.setCustomViewerZoom(factor)
-                }
-            }
+            ViewerZoomChoices(workspace: workspace)
         } label: {
             HStack(spacing: 4) {
                 Text(readout)
                     .font(LuttyTheme.captionFont.weight(.medium).monospacedDigit())
-                    .foregroundStyle(isDefaultFitToActual ? LuttyTheme.secondary : LuttyTheme.primary)
+                    .foregroundStyle(isFit ? LuttyTheme.secondary : LuttyTheme.primary)
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
                     .font(LuttyTheme.miniGlyphFont)
-                    .foregroundStyle(LuttyTheme.muted)
+                    .foregroundStyle(LuttyTheme.secondary)
                     .accessibilityHidden(true)
             }
             .padding(.horizontal, 8)
             .frame(height: TrayIconButton.rowSize.height)
             .background {
-                if !isDefaultFitToActual {
+                if !isFit {
                     RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                         .fill(LuttyTheme.surface)
                 }
@@ -1152,7 +1130,7 @@ private struct ViewerZoomControl: View {
         .accessibilityIdentifier("lutty.stage.zoom")
         .optionTooltip(
             "Viewer Zoom — \(workspace.viewerZoomAccessibilityValue)",
-            detail: "Zooms the preview canvas without affecting the exported picture. Double-click to return to Fit to Actual Size."
+            detail: "Zooms the preview canvas without affecting the exported picture. Double-click to return to Fit."
         )
     }
 }
@@ -1487,14 +1465,16 @@ struct LayoutCommands: View {
         .help(supportsLanes ? "Timeline — cuts, speed and moments of the current file." : timelineDisabledReason)
 
         Toggle("Expand Preview", isOn: Binding(
-            get: { !layout.inspector },
-            set: { expanded in workspace.changeLayout { $0.setShown(!expanded, .inspector) } }
+            get: { workspace.isPreviewExpanded },
+            set: { _ in workspace.toggleExpandedPreview() }
         ))
-        .help("Expand Preview — hides the inspector")
+        .menuShortcut(.expandPreview, in: settings.shortcuts)
+        .help(workspace.expandPreviewDetail)
 
         Button(workspace.previewFullscreen ? "Exit Full Screen" : "Full Screen Preview") {
             workspace.togglePreviewFullscreen()
         }
+        .menuShortcut(.fullScreenPreview, in: settings.shortcuts)
         .disabled(!canFullscreen && !workspace.previewFullscreen)
         .help(workspace.previewFullscreen
               ? "Show the media selector, Inspector and rail again. Esc returns."

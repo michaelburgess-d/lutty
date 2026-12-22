@@ -1187,17 +1187,13 @@ struct SettingsRegistryTests {
 
     @Test func wave5NewDescriptorsAppliesToNewEditsAndSectionAliases() throws {
         // 1. New descriptors: startup, on-device models performance/cleanup, and timely tips.
-        let startPage = try #require(SettingsRegistry.descriptor(for: "general.startPage"))
-        #expect(startPage.section == .general)
-        #expect(startPage.defaultValue == .string("media"))
-        #expect(startPage.choices?.map(\.value) == ["media", "lastUsed", "looks", "picture", "audio", "text", "batch", "export", "unify"])
-        #expect(try SettingsRegistry.parseCLIValue("LASTUSED", for: "general.startPage") == .string("lastUsed"))
-        #expect(throws: Error.self) {
-            _ = try SettingsRegistry.parseCLIValue("record", for: "general.startPage")
-        }
+        let reopenLastProject = try #require(SettingsRegistry.descriptor(for: "interface.reopenLastProject"))
+        #expect(reopenLastProject.section == .general && reopenLastProject.defaultValue == .bool(true))
 
-        let reopenLastFolder = try #require(SettingsRegistry.descriptor(for: "general.reopenLastFolder"))
-        #expect(reopenLastFolder.section == .general && reopenLastFolder.defaultValue == .bool(true))
+        // Start Page and Reopen Last Folder did nothing and are gone. Backups that hold them still import
+        // (see `unknownV2KeysWithStructuredValuesSurviveWritesAndImports`).
+        #expect(SettingsRegistry.descriptor(for: "general.startPage") == nil)
+        #expect(SettingsRegistry.descriptor(for: "general.reopenLastFolder") == nil)
 
         let computeUnits = try #require(SettingsRegistry.descriptor(for: "models.computeUnits"))
         #expect(computeUnits.section == .models && computeUnits.defaultValue == .string("automatic"))
@@ -1305,7 +1301,10 @@ struct SettingsRegistryTests {
             #expect(validUISections.contains(sectionID), "Unexpected uiSectionID '\(sectionID)' for \(descriptor.key)")
             #expect(SettingsRegistry.uiSectionTitle(forID: sectionID) != sectionID)
         }
-        #expect(SettingsRegistry.uiSectionID(forKey: "general.startPage") == "interface")
+        #expect(SettingsRegistry.uiSectionID(forKey: "interface.reopenLastProject") == "interface")
+        #expect(SettingsRegistry.uiSectionID(forKey: DontSaveChoice.settingKey) == "interface")
+        #expect(SettingsRegistry.uiSectionID(forKey: ExportLocationChoice.settingKey) == "editing")
+        #expect(SettingsRegistry.uiSectionID(forKey: StopCueChoice.settingKey) == "shortcuts")
         #expect(SettingsRegistry.uiSectionID(forKey: "appearance.tips.enabled") == "interface")
         #expect(SettingsRegistry.uiSectionID(forKey: "appearance.viewer.surface") == "interface")
         #expect(SettingsRegistry.uiSectionID(forKey: "cache.preview.maxMB") == "interface")
@@ -1338,12 +1337,11 @@ struct SettingsRegistryTests {
         }
 
         let interfaceKeys = Set(SettingsRegistry.descriptors(matchingSectionName: "interface")?.map(\.key) ?? [])
-        #expect(interfaceKeys.contains("general.startPage"))
+        #expect(interfaceKeys.contains("interface.reopenLastProject"))
         #expect(interfaceKeys.contains("appearance.viewer.surface"))
         #expect(interfaceKeys.contains("cache.preview.maxMB"))
         #expect(!interfaceKeys.contains("tools.developerMode"))
 
-        #expect(startPage.choices?.first { $0.value == "unify" }?.title == "Unify")
         let closeGap = try #require(SettingsRegistry.descriptor(for: "editing.timeline.rippleDelete"))
         #expect(closeGap.title == "Close Gap")
         #expect(closeGap.summary.contains("timeline range"))

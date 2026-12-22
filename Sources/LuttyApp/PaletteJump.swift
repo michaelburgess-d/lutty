@@ -696,7 +696,10 @@ extension Workspace {
         if key.hasPrefix("appearance.tooltips.") {
             return (.interface, "settings.ui.tooltips")
         }
-        if key.hasPrefix("appearance.layout.") {
+        if key == StopCueChoice.settingKey {
+            return (.shortcuts, "settings.keys.recordCues")
+        }
+        if key.hasPrefix("appearance.layout.") || key == MediaOpeningZoom.settingKey {
             return (.interface, "settings.ui.layout")
         }
         if key.hasPrefix("appearance.viewer.") {

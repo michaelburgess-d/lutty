@@ -281,9 +281,8 @@ struct AudioPanel: View {
                                 let lufs = "\(Self.minusSign)\(Int(abs(target.lufs).rounded())) LUFS"
                                 return LuttyChoice(setting, setting == .automatic
                                     ? "Automatic · \(target.title) · \(lufs)" : "\(target.title) · \(lufs)")
-                            })
-                    .disabled(!normaliseOn)
-                    .opacity(normaliseOn ? 1 : LuttyTheme.disabledOpacity)
+                            },
+                            disabledReason: normaliseOn ? nil : "Turn on Normalise Loudness to choose a target.")
                 if normaliseOn {
                     LuttyRowNote(loudnessTargetNote(automatic: automatic), font: LuttyTheme.captionFont)
                 }

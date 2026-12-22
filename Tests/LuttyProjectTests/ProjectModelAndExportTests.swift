@@ -30,7 +30,7 @@ struct ProjectModelAndExportTests {
         #expect(ProjectKind.mediaEdit.shortDeliverableBadge == "Files")
         #expect(ProjectKind.reel.shortDeliverableBadge == "1 Reel")
         #expect(ProjectKind.composite.shortDeliverableBadge == "1 Video")
-        #expect(ProjectKind.stream.shortDeliverableBadge == "On Air")
+        #expect(ProjectKind.stream.shortDeliverableBadge == "Live")
 
         #expect(ProjectKind.mediaEdit.startingPageName == "media")
         #expect(ProjectKind.reel.startingPageName == "unify")
@@ -684,7 +684,7 @@ struct ProjectModelAndExportTests {
     @Test func streamPlanPresentsOnAirInsteadOfFileExport() {
         let live = ProjectExportPlan.resolveStream(projectName: "Morning Show", recordedTakeCount: 0)
         #expect(live.kind == .stream)
-        #expect(live.actionTitle == "On Air")
+        #expect(live.actionTitle == "Go On Air")
         #expect(live.destinationLabel == "Virtual display (On Air)")
         #expect(live.exampleFilename == nil)
         #expect(!live.isBlocked)

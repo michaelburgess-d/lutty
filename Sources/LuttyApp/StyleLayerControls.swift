@@ -130,6 +130,7 @@ struct StyleLayerControls<RowMenu: View>: View {
         }
         .onChange(of: focusedRowID) { _, id in onRowFocusChanged(id != nil) }
         .onDisappear { onRowFocusChanged(false) }
+        .luttyOwnsKeys([.space, .returnKey, .delete], focused: focusedRowID != nil)
     }
 
     /// One layer: selection bar, eye toggle, kind glyph, name + single crisp secondary fact,
@@ -407,11 +408,10 @@ private struct StyleLayerRowLabel: View {
                 }, double: nil)
                     .accessibilityHidden(true)
             }
-            .luttyContextMenu(isEnabled: contextMenuEnabled, makeMenu: makeContextMenu)
             .focusable()
             .focused(focusedRowID, equals: layer.id)
             .onKeyPress(keys: [.return, .space]) { press in
-                guard press.phase == .down else { return .ignored }
+                guard press.phase == .down, !press.modifiers.contains(.control) else { return .ignored }
                 onSelect()
                 return .handled
             }
@@ -426,6 +426,8 @@ private struct StyleLayerRowLabel: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { onSelect() }
             .accessibilityAddTraits(selected ? .isSelected : [])
+            // Outside the focus and the combined element, so ⌃Return and VoiceOver's Show Menu reach it.
+            .luttyContextMenu(isEnabled: contextMenuEnabled, makeMenu: makeContextMenu)
             .optionTooltip(layer.name, detail: rowTooltipDetail)
         }
     }

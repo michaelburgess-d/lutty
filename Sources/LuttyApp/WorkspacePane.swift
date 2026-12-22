@@ -201,7 +201,7 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
                     guard page == .looks else { return }
                     Task { @MainActor in
                         try? await Task.sleep(for: .milliseconds(30))
-                        withAnimation(.easeInOut(duration: 0.2)) {
+                        luttyWithAnimation(.easeInOut(duration: 0.2)) {
                             proxy.scrollTo("lutty.styles.library.header", anchor: .top)
                         }
                     }

@@ -35,6 +35,37 @@ public struct ScratchProjectSummary: Equatable, Identifiable, Sendable {
     }
 }
 
+/// A project that was moved to the Trash, with what is needed to put it back.
+public struct TrashedProject: Equatable, Sendable {
+    public let name: String
+    /// Where the project was, and where `ScratchProjectManager.putBack(_:)` returns it.
+    public let originalURL: URL
+    public let trashURL: URL
+
+    public init(name: String, originalURL: URL, trashURL: URL) {
+        self.name = name
+        self.originalURL = originalURL
+        self.trashURL = trashURL
+    }
+}
+
+/// Why a project could not be moved to the Trash or put back. The project is left where it was.
+public enum ProjectTrashError: LocalizedError, Equatable, Sendable {
+    case notFound
+    case openElsewhere
+    case trashUnavailable(String)
+    case putBackFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notFound: "This project was already moved or deleted."
+        case .openElsewhere: "This project is open in another copy of Lutty. Close it there first."
+        case .trashUnavailable(let reason): "The project couldn’t be moved to the Trash. \(reason)"
+        case .putBackFailed(let reason): "The project couldn’t be put back. \(reason)"
+        }
+    }
+}
+
 /// Manages lifecycle and crash recovery for temporary unsaved `.luttyproj` scratch packages.
 public enum ScratchProjectManager: Sendable {
     public static var defaultScratchRoot: URL {
@@ -70,7 +101,7 @@ public enum ScratchProjectManager: Sendable {
         return try await ProjectPackageStore.create(
             at: packageURL,
             manifest: manifest,
-            exportConfiguration: ProjectExportConfiguration.defaultConfiguration(for: kind),
+            exportConfiguration: ProjectExportConfiguration.newProject(kind),
             overwrite: false
         )
     }
@@ -97,22 +128,121 @@ public enum ScratchProjectManager: Sendable {
         // Only remove the scratch bundle after the destination has been safely created and opened.
         if isRegularProjectDirectory(at: standardizedScratch),
            standardizedScratch.pathExtension == ProjectPackageLayout.fileExtension {
+            await libraryStore?.retire()
             try? FileManager.default.removeItem(at: standardizedScratch)
         }
 
         return promoted
     }
 
-    /// Checkpoints and closes `libraryStore`, then deletes `scratchURL` only when it is a non-symlink
+    /// Moves a file to the Trash and returns where it went. Tests pass their own, so they never use the real Trash.
+    public typealias TrashOperation = @Sendable (URL) throws -> URL
+
+    public static let systemTrash: TrashOperation = { url in
+        var trashed: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &trashed)
+        guard let trashed else { throw CocoaError(.fileNoSuchFile) }
+        return (trashed as URL).standardizedFileURL
+    }
+
+    /// Moves any project file to the Trash. `libraryStore` is closed for good first and project files are only
+    /// written into a folder that exists, so nothing can write to `packageURL` afterwards. Throws, leaving the
+    /// project in place, when it can't be moved.
+    public static func trashProject(
+        at packageURL: URL,
+        libraryStore: LibraryStore?,
+        moveToTrash: TrashOperation = systemTrash
+    ) async throws -> URL {
+        await libraryStore?.retire()
+        let standardized = packageURL.standardizedFileURL
+        guard standardized.pathExtension == ProjectPackageLayout.fileExtension,
+              isRegularProjectDirectory(at: standardized) else {
+            throw ProjectTrashError.notFound
+        }
+        guard !ProjectPackageStore.isLockedExclusively(at: standardized) else {
+            throw ProjectTrashError.openElsewhere
+        }
+        do {
+            return try moveToTrash(standardized)
+        } catch {
+            throw ProjectTrashError.trashUnavailable(error.localizedDescription)
+        }
+    }
+
+    /// Moves an unsaved project to the Trash, as `trashProject` does, under the name the person knows it by.
+    public static func trashScratch(
+        at scratchURL: URL,
+        libraryStore: LibraryStore?,
+        root: URL = defaultScratchRoot,
+        moveToTrash: TrashOperation = systemTrash
+    ) async throws -> TrashedProject {
+        await libraryStore?.retire()
+        let original = scratchURL.standardizedFileURL
+        guard original.pathExtension == ProjectPackageLayout.fileExtension,
+              isRegularProjectDirectory(at: original),
+              isDirectChild(original, ofDirectory: root.standardizedFileURL) else {
+            throw ProjectTrashError.notFound
+        }
+        guard !ProjectPackageStore.isLockedExclusively(at: original) else {
+            throw ProjectTrashError.openElsewhere
+        }
+
+        let name = (try? ProjectPackageStore.readValidatedManifest(in: original).name)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let title = name.isEmpty ? "Untitled Project" : name
+        // Unsaved projects are stored under an ID, which nobody would recognise in the Trash.
+        let fileName = title
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".").union(.whitespacesAndNewlines))
+        let named = root.standardizedFileURL.appending(
+            path: "\(fileName.isEmpty ? "Untitled Project" : String(fileName.prefix(60))).\(ProjectPackageLayout.fileExtension)",
+            directoryHint: .isDirectory
+        )
+        var item = original
+        if FileStatIdentity.stat(at: named) == nil,
+           (try? FileManager.default.moveItem(at: original, to: named)) != nil {
+            item = named
+        }
+        do {
+            return TrashedProject(name: title, originalURL: original, trashURL: try await trashProject(at: item, libraryStore: nil, moveToTrash: moveToTrash))
+        } catch {
+            if item != original {
+                try? FileManager.default.moveItem(at: item, to: original)
+            }
+            throw error
+        }
+    }
+
+    /// Returns a trashed project to where it was, ready to be opened again.
+    public static func putBack(_ project: TrashedProject) throws {
+        guard isRegularProjectDirectory(at: project.trashURL) else { throw ProjectTrashError.notFound }
+        do {
+            try ProjectPackageStore.ensureNonSymlinkDirectory(at: project.originalURL.deletingLastPathComponent())
+            try FileManager.default.moveItem(at: project.trashURL, to: project.originalURL)
+        } catch {
+            throw ProjectTrashError.putBackFailed(error.localizedDescription)
+        }
+    }
+
+    /// Whether an unsaved project on disk holds anything a person made.
+    public static func hasWork(at scratchURL: URL) -> Bool {
+        let standardized = scratchURL.standardizedFileURL
+        guard let manifest = try? ProjectPackageStore.readValidatedManifest(in: standardized) else { return true }
+        return hasRecoverableWork(manifest: manifest, in: standardized)
+    }
+
+    /// Deletes an unsaved project for good. Only for projects nobody changed, or after the person agreed to a
+    /// permanent delete; everything else goes through `trashScratch`.
+    ///
+    /// Closes `libraryStore` for good, then deletes `scratchURL` only when it is a non-symlink
     /// `.luttyproj` directory directly inside `root` (and not locked exclusively by another session).
     public static func discardScratch(
         at scratchURL: URL,
         libraryStore: LibraryStore?,
         root: URL = defaultScratchRoot
     ) async {
-        if let libraryStore {
-            await libraryStore.checkpointAndClose()
-        }
+        await libraryStore?.retire()
 
         let standardizedScratch = scratchURL.standardizedFileURL
         let standardizedRoot = root.standardizedFileURL

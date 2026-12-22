@@ -27,11 +27,65 @@ struct ShortcutTests {
         let arrow = ShortcutChord("left")
         #expect(profile.matching(arrow, in: [.picture, .crop, .asset]) == .cropLeft)
         #expect(profile.matching(arrow, in: [.media, .asset]) == .previousMedia)
-        #expect(profile.conflicts(for: arrow, assigning: .resetPicture) == [.cropLeft])
-        #expect(profile.conflicts(for: arrow, assigning: .quickExport) == [.previousMedia, .cropLeft])
+        #expect(profile.conflicts(for: arrow, assigning: .resetPicture) == [.previousFrame, .cropLeft])
+        #expect(profile.conflicts(for: arrow, assigning: .quickExport) == [.previousMedia, .previousFrame, .cropLeft])
         profile.set(arrow, for: .resetPicture)
         profile.set(.init("w", .command), for: .showHistory)
-        #expect(profile.validationProblems().count == 2)
+        // The arrow clashes twice, and only Close Project may use ⌘W.
+        #expect(profile.validationProblems().count == 3)
+        #expect(ShortcutChord("w", .command).isReserved(for: .showHistory))
+        #expect(!ShortcutChord("w", .command).isReserved(for: .closeProject))
+    }
+
+    /// One key, one command: Save As and Save Frame, and the Media menu's Open Folder, each keep their own.
+    @Test func fileShortcutsHaveOneMeaning() {
+        let profile = ShortcutProfile()
+        func owners(_ chord: ShortcutChord) -> [ShortcutAction] {
+            ShortcutAction.allCases.filter { profile.bindings(for: $0).contains(chord) }
+        }
+        #expect(owners(.init("s", [.command, .shift])) == [.saveProjectAs])
+        #expect(owners(.init("s", [.command, .option])) == [.grabFrame])
+        #expect(owners(.init("o", .command)) == [.openFolder])
+        #expect(owners(.init("w", .command)) == [.closeProject])
+        #expect(profile.matching(.init("s", .command), in: [.video, .asset]) == .saveProject)
+    }
+
+    @Test func timelineKeysFollowTheirScopes() {
+        let profile = ShortcutProfile()
+        let video: Set<ShortcutScope> = [.global, .browser, .asset, .video, .videoArrows]
+        #expect(profile.matching(.init("left"), in: video) == .previousFrame)
+        #expect(profile.matching(.init("right", .shift), in: video) == .forwardTenFrames)
+        #expect(profile.matching(.init("up"), in: video) == .previousEdit)
+        #expect(profile.matching(.init("home"), in: video) == .goToStart)
+        #expect(profile.matching(.init("q"), in: video) == .trimStartToPlayhead)
+        #expect(profile.matching(.init("b", .command), in: video) == .split)
+        // `,` and `.` always step a frame, whatever is selected.
+        #expect(profile.matching(.init(","), in: video.union([.timelineSelection])) == .previousFrame)
+        // Media and Crop keep the arrows.
+        #expect(profile.matching(.init("left"), in: [.global, .browser, .asset, .media, .video]) == .previousMedia)
+        #expect(profile.matching(.init("left"), in: [.global, .browser, .asset, .picture, .crop, .video]) == .cropLeft)
+        // Compare's key matches its button: held alone it shows the original.
+        #expect(profile.matching(.init("`"), in: video) == .compareNormalized)
+        #expect(profile.matching(.init("`", .shift), in: video) == .compareCreative)
+        // Live Stream's plain N cycles focus, so Snapping must not answer there.
+        let stream = ShortcutContext(page: "record", hasSelection: true, isVideo: true, recordSection: .stream)
+        #expect(profile.matching(.init("n"), in: stream.activeScopes()) == nil)
+    }
+
+    @Test func savedCustomKeysWinOverNewDefaults() throws {
+        let previous = ShortcutProfile(overrides: [
+            "freezeFrame": .init(chord: .init("q")),
+            "detectShots": .init(chord: .init("b", .command)),
+            "grabFrame": .init(chord: .init("s", [.command, .shift])),
+        ])
+        let saved = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(previous))
+        #expect(saved.validationProblems().isEmpty)
+        #expect(saved.bindings(for: .freezeFrame) == [.init("q")])
+        #expect(saved.bindings(for: .trimStartToPlayhead).isEmpty)
+        #expect(saved.bindings(for: .detectShots) == [.init("b", .command)])
+        #expect(saved.bindings(for: .split) == [.init("b")])
+        #expect(saved.bindings(for: .grabFrame) == [.init("s", [.command, .shift])])
+        #expect(saved.bindings(for: .saveProjectAs).isEmpty)
     }
 
     @Test func browserSelectionShortcutsOverlapAllEditingTabsAndYieldOnMigration() throws {
@@ -64,13 +118,13 @@ struct ShortcutTests {
             #expect(profile.validationProblems().isEmpty, "Scheme \(scheme) has validation problems")
             for action in ShortcutAction.allCases {
                 for chord in profile.bindings(for: action) {
-                    #expect(chord.isValid && !chord.isReserved,
+                    #expect(chord.isValid && !chord.isReserved(for: action),
                             "Scheme \(scheme) \(action.rawValue) has invalid/reserved default \(chord.display)")
                     let conflicts = profile.conflicts(for: chord, assigning: action)
                     #expect(conflicts.isEmpty,
                             "Scheme \(scheme) \(action.rawValue) (\(chord.display)) conflicts with \(conflicts.map(\.rawValue))")
-                    #expect(profile.matching(chord, in: [action.scope]) == action,
-                            "Scheme \(scheme) \(action.rawValue) (\(chord.display)) did not match in its own scope \(action.scope)")
+                    #expect(profile.matching(chord, in: [action.scope(for: chord)]) == action,
+                            "Scheme \(scheme) \(action.rawValue) (\(chord.display)) did not match in its own scope \(action.scope(for: chord))")
                 }
             }
         }
@@ -102,6 +156,11 @@ struct ShortcutTests {
             .resetEdits, .grabFrame, .copyFrame, .showHistory,
             .selectVisible, .clearSelection, .openSegmentSpeed, .addText,
             .findSimilar, .quickCaptureLast,
+            .newProject, .openProject, .saveProject, .saveProjectAs, .projectSettings, .videoTab,
+            .goToStart, .goToEnd, .previousEdit, .nextEdit, .backTenFrames, .forwardTenFrames,
+            .trimStartToPlayhead, .trimEndToPlayhead,
+            .trimStartEarlier, .trimStartLater, .trimEndEarlier, .trimEndLater,
+            .toggleSnapping, .timelineZoomIn, .timelineZoomOut, .timelineFit, .expandPreview, .fullScreenPreview,
         ]
         let browserYieldActions: Set<ShortcutAction> = [.selectVisible, .clearSelection, .toggleGroupStacks]
         let encoder = JSONEncoder()
@@ -166,6 +225,7 @@ struct ShortcutTests {
             (ShortcutChord(",", .command), "⌘,", .settingsTab, "settings"),
             (ShortcutChord("?", .command), "⌘?", .helpTab, "help"),
             (ShortcutChord("1", [.command, .option]), "⌥⌘1", .generationTab, "generation"),
+            (ShortcutChord("4", [.command, .option]), "⌥⌘4", .videoTab, "video"),
             (ShortcutChord("8", [.command, .option]), "⌥⌘8", .automationTab, "automation"),
             (ShortcutChord("?", [.command, .option]), "⌥⌘?", .updatesTab, "updates"),
         ]
@@ -332,7 +392,7 @@ struct ShortcutTests {
     }
 
     @Test func mediaSelectorSizesCycleAndHide() {
-        #expect(SelectorSize.strip.cycled == .rows)
+        #expect(SelectorSize.strip.cycled == .grid)
         #expect(SelectorSize.rows.cycled == .grid)
         #expect(SelectorSize.grid.cycled == .strip)
         #expect(SelectorSize.hidden.cycled == .strip)

@@ -2,112 +2,15 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
-// MARK: - Deliberate Scroll-Wheel Nudge Helper
-
-/// Captures deliberate scroll-wheel adjustments over a hovered spatial control without hijacking vertical
-/// inspector `ScrollView` inertia (`DESIGN-GUIDE.md §5.5`).
-///
-/// Consumes scroll events only when:
-/// - Horizontal two-finger scroll dominates (`abs(dx) > abs(dy)`), OR
-/// - Option (`⌥`) is held during vertical scroll, OR
-/// - The input is a discrete mouse scroll wheel (`!hasPreciseScrollingDeltas`).
-/// All normal vertical trackpad scrolling passes straight through to the enclosing `ScrollView`.
-private struct SpatialScrollWheelOverlay: NSViewRepresentable {
-    let isEnabled: Bool
-    let onScrollDelta: (Double, Bool) -> Void
-
-    func makeNSView(context: Context) -> ScrollWheelCaptureNSView {
-        let view = ScrollWheelCaptureNSView()
-        view.isCaptureEnabled = isEnabled
-        view.onScrollDelta = onScrollDelta
-        return view
-    }
-
-    func updateNSView(_ nsView: ScrollWheelCaptureNSView, context: Context) {
-        nsView.isCaptureEnabled = isEnabled
-        nsView.onScrollDelta = onScrollDelta
-    }
-}
-
-private final class ScrollWheelCaptureNSView: NSView {
-    var isCaptureEnabled: Bool = true
-    var onScrollDelta: ((Double, Bool) -> Void)?
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        // Let clicks, drags, context menus and hover fall through to SwiftUI; only intercept scrollWheel when hovered.
-        nil
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if window != nil {
-            installMonitorIfNeeded()
-        } else if let monitor {
-            NSEvent.removeMonitor(monitor)
-            self.monitor = nil
-        }
-    }
-
-    deinit {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-    }
-
-    nonisolated(unsafe) private var monitor: Any?
-
-    private func installMonitorIfNeeded() {
-        guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            guard let self,
-                  self.isCaptureEnabled,
-                  let window = self.window,
-                  event.window === window,
-                  !self.isHiddenOrHasHiddenAncestor else {
-                return event
-            }
-            let local = self.convert(event.locationInWindow, from: nil)
-            guard self.bounds.contains(local) else { return event }
-
-            let dx = Double(event.scrollingDeltaX)
-            let dy = Double(event.scrollingDeltaY)
-            let fine = event.modifierFlags.contains(.option) || event.modifierFlags.contains(.shift)
-            let horizontalIntent = abs(dx) > abs(dy) && abs(dx) > 0.25
-            let discreteWheel = !event.hasPreciseScrollingDeltas && abs(dy) > 0.01
-            let optionVertical = event.modifierFlags.contains(.option) && abs(dy) > 0.25
-
-            guard horizontalIntent || discreteWheel || optionVertical else {
-                return event
-            }
-
-            let rawDelta: Double
-            if horizontalIntent {
-                rawDelta = event.isDirectionInvertedFromDevice ? -dx : dx
-            } else {
-                rawDelta = dy
-            }
-            let normalized = event.hasPreciseScrollingDeltas ? (rawDelta / 120.0) : (rawDelta * 0.04)
-            self.onScrollDelta?(normalized, fine)
-            return nil
-        }
-    }
-}
-
 // MARK: - 2-Column Tactile Scrubber Pill (`DESIGN-GUIDE.md §5.5`, Concept C)
 
-@MainActor
-private final class ScrubberPillInteraction: ObservableObject {
-    @Published var isHovered = false
-    @Published var isDragging = false
-    var dragStartPosition: Double?
-    var scrollEndTask: Task<Void, Never>?
-    var isScrollEditing = false
-}
-
-/// Borderless horizontal-drag & scroll-wheel fill pill replacing clunky vertical stacks of circular macOS sliders.
+/// A compact value control for two-column grids: the whole pill drags sideways, and its fill shows the change.
 ///
-/// - **Bipolar ranges** (e.g. `-1...1`, `-4...4 EV`): subtle centre hairline with bidirectional fill + `2 pt` edge.
-/// - **Unipolar ranges** (e.g. `0...1`): fills smoothly from the leading edge + `2 pt` edge.
-/// - **Interactions:** horizontal drag (`⌥`/`⇧` = 0.25× fine), deliberate scroll-wheel, double-click resets to
-///   neutral, click focuses for arrow keys, right-click context menu, full VoiceOver adjustable action.
+/// - **Bipolar ranges** (`-1...1`, `-4...4 EV`) fill from a short tick on the bottom edge that marks neutral.
+/// - **Unipolar ranges** (`0...1`) fill from the leading edge.
+/// - ↺ shows whenever the value is changed, and Auto while the pill has the pointer or focus.
+///
+/// See `LuttyValueInteraction` for the drag, key, scroll and VoiceOver behaviour every value control shares.
 package struct LuttyScrubberPill: View {
     package let title: String
     @Binding package var value: Double
@@ -119,62 +22,80 @@ package struct LuttyScrubberPill: View {
     package var isBipolar: Bool = true
     package var height: CGFloat = 34
     package var compact: Bool = false
-    package var isFocused: Bool = false
-    package var onFocus: () -> Void = {}
+    package var accessibilityTitle: String? = nil
+    package var onAuto: (() -> Void)? = nil
     package var onEditingChanged: (Bool) -> Void = { _ in }
     package var onReset: () -> Void
 
-    @StateObject private var interaction = ScrubberPillInteraction()
+    @StateObject private var interaction = LuttyValueInteraction()
+    @GestureState private var pressing = false
+    @FocusState private var isFocused: Bool
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
     @Environment(\.colorSchemeContrast) private var contrast
+
+    private static let space = "lutty.scrubberPill"
 
     private var isAdjusted: Bool {
         abs(value - scale.neutral) > 0.0005
     }
 
-    private var normalizedPosition: Double {
-        let lo = scale.range.lowerBound
-        let hi = scale.range.upperBound
-        guard hi > lo else { return 0.5 }
-        let pos = scale.position(forValue: value)
-        return min(1, max(0, (pos - lo) / (hi - lo)))
-    }
-
-    private var neutralFraction: Double {
-        let lo = scale.range.lowerBound
-        let hi = scale.range.upperBound
-        guard hi > lo else { return 0.5 }
-        let pos = scale.position(forValue: scale.neutral)
-        return min(1, max(0, (pos - lo) / (hi - lo)))
+    private var spec: LuttyValueSpec {
+        LuttyValueSpec(
+            name: accessibilityTitle ?? title,
+            value: $value,
+            track: ValueTrack(scale),
+            step: step,
+            keyStep: keyStep,
+            readout: displayValue,
+            resetTo: scale.neutral,
+            isAtDefault: value == scale.neutral,
+            onReset: onReset,
+            onEditingChanged: onEditingChanged
+        )
     }
 
     package var body: some View {
+        let spec = self.spec
+        let _ = interaction.configure(spec, isEnabled: isEnabled) { isFocused = true }
+        let shown = interaction.readout
         let shape = RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-        let emphasise = differentiateWithoutColor || contrast == .increased
-        let fullKeyboardAccess = NSApp.isFullKeyboardAccessEnabled
 
+        VStack(alignment: .leading, spacing: 3) {
+            surface(track: spec.track, shape: shape)
+                .overlay { labels(spec: spec, shown: shown) }
+                .overlay {
+                    if differentiateWithoutColor || contrast == .increased {
+                        shape.strokeBorder(LuttyTheme.divider, lineWidth: 1).allowsHitTesting(false)
+                    }
+                }
+                .frame(height: height)
+                .coordinateSpace(name: Self.space)
+                .modifier(LuttyResizeCursor(active: interaction.isHovered && !interaction.isEntering))
+                .luttyValueInput(interaction, focused: $isFocused)
+            LuttyValueEntryMessage(interaction: interaction)
+        }
+        .luttyDisabledLook(enabled: isEnabled)
+        .luttyValueAccessibility(interaction, name: spec.name, readout: shown, canReset: spec.canReset)
+        .accessibilityActions {
+            if let onAuto { Button("Auto \(spec.name)", action: onAuto) }
+        }
+    }
+
+    /// The fill, the neutral tick, and the drag.
+    private func surface(track: ValueTrack, shape: RoundedRectangle) -> some View {
         GeometryReader { proxy in
-            let w = max(1, proxy.size.width)
-            let frac = normalizedPosition
-            let origin = isBipolar ? neutralFraction : 0.0
-            let startX = min(origin, frac) * w
-            let barW = abs(frac - origin) * w
-            let positiveDirection = frac >= origin
+            let width = max(1, proxy.size.width)
+            let fraction = track.fraction(for: value)
+            let origin = isBipolar ? track.fraction(for: scale.neutral) : 0
+            let barWidth = CGFloat(abs(fraction - origin)) * width
+            let active = interaction.isHovered || interaction.isDragging
 
             ZStack(alignment: .leading) {
-                shape.fill(interaction.isHovered || interaction.isDragging ? LuttyTheme.elevated : LuttyTheme.surface)
+                shape.fill(active ? LuttyTheme.elevated : LuttyTheme.surface)
 
-                if isBipolar {
-                    Rectangle()
-                        .fill(Color.white.opacity(0.08))
-                        .frame(width: 1, height: height)
-                        .offset(x: origin * w)
-                        .accessibilityHidden(true)
-                }
-
-                if isAdjusted, barW > 0.5 {
-                    ZStack(alignment: positiveDirection ? .trailing : .leading) {
+                if isAdjusted, barWidth > 0.5 {
+                    ZStack(alignment: fraction >= origin ? .trailing : .leading) {
                         Rectangle()
                             .fill(accent.opacity(LuttyTheme.isNeon ? 0.22 : 0.18))
                         Rectangle()
@@ -182,141 +103,102 @@ package struct LuttyScrubberPill: View {
                             .frame(width: 2)
                             .shadow(color: LuttyTheme.isNeon ? accent.opacity(0.55) : .clear, radius: 4, y: 0)
                     }
-                    .frame(width: barW, height: height)
-                    .offset(x: startX)
-                    .accessibilityHidden(true)
+                    .frame(width: barWidth)
+                    .offset(x: CGFloat(min(origin, fraction)) * width)
                 }
 
-                HStack(spacing: 4) {
-                    Text(title)
-                        .font(compact ? LuttyTheme.captionFont.weight(.medium) : LuttyTheme.secondaryFont.weight(.medium))
-                        .foregroundStyle(isAdjusted || interaction.isDragging ? LuttyTheme.primary : LuttyTheme.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .minimumScaleFactor(0.85)
-                    Spacer(minLength: 3)
-                    Text(displayValue)
-                        .font((compact ? LuttyTheme.captionFont : LuttyTheme.captionFont).monospaced().weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(isAdjusted || interaction.isDragging ? LuttyTheme.primary : LuttyTheme.muted)
-                        .lineLimit(1)
-                        .fixedSize()
+                if isBipolar {
+                    // Short, so a column of pills doesn't look split down the middle.
+                    Rectangle()
+                        .fill(LuttyTheme.muted)
+                        .frame(width: 1, height: 6)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .offset(x: CGFloat(origin) * width - 0.5)
                 }
-                .padding(.horizontal, compact ? 8 : 10)
             }
             .clipShape(shape)
-            .overlay {
-                if isFocused && fullKeyboardAccess {
-                    shape.strokeBorder(LuttyTheme.primary.opacity(0.65), lineWidth: 1.5)
-                        .allowsHitTesting(false)
-                } else if emphasise {
-                    shape.strokeBorder(LuttyTheme.divider, lineWidth: 1)
-                        .allowsHitTesting(false)
-                }
-            }
-            .overlay {
-                SpatialScrollWheelOverlay(isEnabled: isEnabled) { delta, fine in
-                    applyScrollDelta(delta, fine: fine)
-                }
-            }
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 2)
-                    .onChanged { drag in
-                        guard isEnabled else { return }
-                        if !interaction.isDragging {
-                            interaction.isDragging = true
-                            interaction.dragStartPosition = scale.position(forValue: value)
-                            onFocus()
-                            onEditingChanged(true)
-                        }
-                        guard let startPos = interaction.dragStartPosition else { return }
-                        let span = scale.range.upperBound - scale.range.lowerBound
-                        let fine = NSEvent.modifierFlags.contains(.option) || NSEvent.modifierFlags.contains(.shift)
-                        let sensitivity: Double = fine ? 0.25 : 1.0
-                        let deltaPos = (Double(drag.translation.width) / Double(max(80, w))) * span * sensitivity
-                        let clampedPos = min(scale.range.upperBound, max(scale.range.lowerBound, startPos + deltaPos))
-                        let next = scale.snapped(scale.value(forPosition: clampedPos), step: step)
-                        if next != value { value = next }
+                DragGesture(minimumDistance: 0)
+                    .updating($pressing) { _, pressing, _ in pressing = true }
+                    .onChanged { gesture in
+                        interaction.pointerMoved(gesture, width: max(80, width))
                     }
-                    .onEnded { _ in
-                        guard interaction.isDragging else { return }
-                        interaction.isDragging = false
-                        interaction.dragStartPosition = nil
-                        onEditingChanged(false)
-                    }
+                    .onEnded { _ in interaction.pointerReleased() }
             )
-            .simultaneousGesture(
-                TapGesture(count: 2).onEnded {
-                    guard isEnabled else { return }
-                    onFocus()
-                    onReset()
-                }
-            )
-            .simultaneousGesture(
-                TapGesture(count: 1).onEnded {
-                    guard isEnabled else { return }
-                    onFocus()
-                }
-            )
+            // Also ends a drag the system cancelled.
+            .onChange(of: pressing) { _, pressing in if !pressing { interaction.pointerReleased() } }
         }
-        .frame(height: height)
-        .opacity(isEnabled ? 1 : LuttyTheme.disabledOpacity)
-        .onHover { hovering in
-            interaction.isHovered = hovering
-            if hovering && isEnabled {
-                NSCursor.resizeLeftRight.push()
-            } else {
-                NSCursor.pop()
-            }
-        }
-        .onDisappear {
-            interaction.scrollEndTask?.cancel()
-            if interaction.isHovered {
-                interaction.isHovered = false
-                NSCursor.pop()
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
-        .accessibilityValue(displayValue)
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: nudge(by: 1)
-            case .decrement: nudge(by: -1)
-            @unknown default: break
-            }
-        }
-        .accessibilityAction(named: "Reset \(title)", onReset)
     }
 
-    private func nudge(by steps: Int) {
-        let next = scale.nudged(value, by: steps, step: keyStep)
-        if next != value { value = next }
-    }
+    // MARK: Labels
 
-    private func applyScrollDelta(_ normalizedDelta: Double, fine: Bool) {
-        guard isEnabled else { return }
-        if !interaction.isScrollEditing {
-            interaction.isScrollEditing = true
-            onEditingChanged(true)
-        }
-        let span = scale.range.upperBound - scale.range.lowerBound
-        let factor = fine ? 0.25 : 0.85
-        let currentPos = scale.position(forValue: value)
-        let nextPos = min(scale.range.upperBound, max(scale.range.lowerBound, currentPos + normalizedDelta * span * factor))
-        let next = scale.snapped(scale.value(forPosition: nextPos), step: step)
-        if next != value { value = next }
+    private var sidePadding: CGFloat { compact ? 8 : 10 }
 
-        interaction.scrollEndTask?.cancel()
-        interaction.scrollEndTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(260))
-            guard !Task.isCancelled else { return }
-            if interaction.isScrollEditing {
-                interaction.isScrollEditing = false
-                onEditingChanged(false)
+    /// Everything drawn over the drag surface. Only the buttons and the field take clicks.
+    @ViewBuilder
+    private func labels(spec: LuttyValueSpec, shown: String) -> some View {
+        if interaction.isEntering {
+            HStack(spacing: 4) {
+                titleText.minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
+                LuttyValueField(interaction: interaction, name: spec.name, fontSize: 11)
+                    .frame(width: 60)
+            }
+            .padding(.leading, sidePadding)
+            .padding(.trailing, 4)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                row(spec: spec, shown: shown, title: titleText.fixedSize())
+                row(spec: spec, shown: Self.withoutUnit(shown), title: titleText.fixedSize())
+                row(spec: spec, shown: Self.withoutUnit(shown), title: titleText.minimumScaleFactor(0.8))
             }
         }
+    }
+
+    private var titleText: some View {
+        Text(title)
+            .font((compact ? LuttyTheme.captionFont : LuttyTheme.secondaryFont).weight(.medium))
+            .foregroundStyle(isAdjusted || interaction.isDragging ? LuttyTheme.primary : LuttyTheme.secondary)
+            .lineLimit(1)
+            .allowsHitTesting(false)
+    }
+
+    private func row(spec: LuttyValueSpec, shown: String, title: some View) -> some View {
+        HStack(spacing: 0) {
+            title
+            Spacer(minLength: 4)
+            if let onAuto, isEnabled, !interaction.isDragging, interaction.isHovered || isFocused {
+                LuttyPillButton(symbol: "wand.and.stars", title: "Auto \(spec.name)",
+                                detail: "Sets \(spec.name) from the picture. ⌘Z restores it.", action: onAuto)
+            }
+            if spec.canReset {
+                LuttyResetButton(title: spec.name, target: "neutral", undoable: true) { interaction.reset() }
+            }
+            Text(shown)
+                .font(LuttyTheme.captionFont.monospaced().weight(.semibold))
+                .foregroundStyle(isAdjusted || interaction.isDragging ? LuttyTheme.primary : LuttyTheme.secondary)
+                .lineLimit(1)
+                .fixedSize()
+                .allowsHitTesting(false)
+                // The surface underneath takes the click, so a drag can also start on the number.
+                .background {
+                    GeometryReader { proxy in
+                        let frame = proxy.frame(in: .named(Self.space))
+                        Color.clear
+                            .onAppear { interaction.readoutFrame = frame }
+                            .onChange(of: frame) { _, frame in interaction.readoutFrame = frame }
+                    }
+                    .allowsHitTesting(false)
+                }
+        }
+        .padding(.horizontal, sidePadding)
+    }
+
+    /// The number alone, for when a pill is too narrow for its unit as well.
+    private static func withoutUnit(_ readout: String) -> String {
+        guard let last = readout.lastIndex(where: \.isNumber) else { return readout }
+        return String(readout[...last])
     }
 
     package init(
@@ -330,8 +212,8 @@ package struct LuttyScrubberPill: View {
         isBipolar: Bool = true,
         height: CGFloat = 34,
         compact: Bool = false,
-        isFocused: Bool = false,
-        onFocus: @escaping () -> Void = {},
+        accessibilityTitle: String? = nil,
+        onAuto: (() -> Void)? = nil,
         onEditingChanged: @escaping (Bool) -> Void = { _ in },
         onReset: @escaping () -> Void
     ) {
@@ -345,69 +227,81 @@ package struct LuttyScrubberPill: View {
         self.isBipolar = isBipolar
         self.height = height
         self.compact = compact
-        self.isFocused = isFocused
-        self.onFocus = onFocus
+        self.accessibilityTitle = accessibilityTitle
+        self.onAuto = onAuto
         self.onEditingChanged = onEditingChanged
         self.onReset = onReset
     }
 }
 
-// MARK: - Interactive 2D RGB Colour Balance Wheel (`DESIGN-GUIDE.md §5.5`, Concept C)
+/// A quiet 24 pt button inside a pill, matching `LuttyResetButton`.
+private struct LuttyPillButton: View {
+    let symbol: String
+    let title: String
+    let detail: String
+    let action: () -> Void
+    @StateObject private var hover = LuttyHoverBox()
 
-@MainActor
-private final class ColourWheelDragState: ObservableObject {
-    @Published var isDragging = false
-    var dragStartXY: CGPoint?
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(LuttyTheme.captionFont.weight(.medium))
+                .foregroundStyle(hover.isHovered ? LuttyTheme.primary : LuttyTheme.secondary)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover.isHovered = $0 }
+        .accessibilityLabel(title)
+        .optionTooltip(title, detail: detail)
+    }
 }
+
+/// Shows the left-right cursor while `active`. Every push is matched by one pop, including when the view goes away.
+private struct LuttyResizeCursor: ViewModifier {
+    let active: Bool
+    @StateObject private var pushed = BoolBox(false)
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: active) { _, active in update(active) }
+            .onDisappear { update(false) }
+    }
+
+    private func update(_ active: Bool) {
+        guard active != pushed.value else { return }
+        pushed.value = active
+        if active { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+    }
+}
+
+// MARK: - Interactive 2D RGB Colour Balance Wheel (`DESIGN-GUIDE.md §5.5`, Concept C)
 
 /// Compact dark-room 2D RGB colour balance wheel mapping a draggable puck bijectively onto balanced
 /// `(red, green, blue)` offsets in `TonalRGBAdjustments`.
 package struct LuttyColourWheel: View {
-    @Binding package var red: Double
-    @Binding package var green: Double
-    @Binding package var blue: Double
+    @Binding package var balance: ColourBalance
     package var diameter: CGFloat = 104
     package var rangeTitle: String = "All"
     package var onEditingChanged: (Bool) -> Void = { _ in }
     package var onReset: () -> Void
 
-    @StateObject private var dragState = ColourWheelDragState()
+    @StateObject private var interaction = LuttyWheelInteraction()
+    @GestureState private var pressing = false
+    @FocusState private var isFocused: Bool
     @Environment(\.isEnabled) private var isEnabled
-
-    /// Maps `(red, green, blue)` in `-1...1` to normalized unit-circle `(x, y)` (screen y-down).
-    private var puckNormalized: CGPoint {
-        let x = (2.0 / 3.0) * (red - 0.5 * green - 0.5 * blue)
-        let yUp = (2.0 / 3.0) * (0.8660254037844386 * (green - blue))
-        let mag = hypot(x, yUp)
-        let scale = mag > 1.0 ? (1.0 / mag) : 1.0
-        return CGPoint(x: x * scale, y: -yUp * scale)
-    }
-
-    private func applyUnitPoint(_ point: CGPoint) {
-        let mag = hypot(point.x, point.y)
-        let clamped: CGPoint = mag > 1.0
-            ? CGPoint(x: point.x / mag, y: point.y / mag)
-            : point
-        let x = clamped.x
-        let yUp = -clamped.y
-        let snap: (Double) -> Double = { v in
-            let c = min(1.0, max(-1.0, v))
-            return (c * 100.0).rounded() / 100.0
-        }
-        let nextR = snap(x)
-        let nextG = snap(-0.5 * x + 0.8660254037844386 * yUp)
-        let nextB = snap(-0.5 * x - 0.8660254037844386 * yUp)
-        if red != nextR { red = nextR }
-        if green != nextG { green = nextG }
-        if blue != nextB { blue = nextB }
-    }
 
     package var body: some View {
         let radius = diameter / 2
         let usableRadius = radius - 8
-        let puck = puckNormalized
-        let puckOffset = CGSize(width: puck.x * usableRadius, height: puck.y * usableRadius)
-        let hasTint = abs(red) > 0.001 || abs(green) > 0.001 || abs(blue) > 0.001
+        let puck = balance.point
+        let puckOffset = CGSize(width: CGFloat(puck.x) * usableRadius, height: CGFloat(puck.y) * usableRadius)
+        let hasTint = !balance.isNeutral
+        let name = "\(rangeTitle) colour balance"
+        let _ = interaction.configure(balance: $balance, onEditingChanged: onEditingChanged, onReset: onReset,
+                                          isEnabled: isEnabled) {
+            isFocused = true
+        }
 
         ZStack {
             // Desaturated dark-room chromatic sweep (0 deg = Red right, 120 deg = Green top-left, 240 deg = Blue bottom-left)
@@ -463,60 +357,53 @@ package struct LuttyColourWheel: View {
         .contentShape(Circle())
         .gesture(
             DragGesture(minimumDistance: 0)
-                .onChanged { drag in
-                    guard isEnabled else { return }
-                    if !dragState.isDragging {
-                        dragState.isDragging = true
-                        dragState.dragStartXY = puckNormalized
-                        onEditingChanged(true)
-                    }
-                    let fine = NSEvent.modifierFlags.contains(.option) || NSEvent.modifierFlags.contains(.shift)
-                    if fine, let start = dragState.dragStartXY {
-                        let dx = (drag.translation.width / usableRadius) * 0.3
-                        let dy = (drag.translation.height / usableRadius) * 0.3
-                        applyUnitPoint(CGPoint(x: start.x + dx, y: start.y + dy))
-                    } else {
-                        let nx = (drag.location.x - radius) / usableRadius
-                        let ny = (drag.location.y - radius) / usableRadius
-                        applyUnitPoint(CGPoint(x: nx, y: ny))
-                    }
+                .updating($pressing) { _, pressing, _ in pressing = true }
+                .onChanged { gesture in
+                    interaction.pointerMoved(gesture, centre: radius, radius: usableRadius)
                 }
-                .onEnded { _ in
-                    guard dragState.isDragging else { return }
-                    dragState.isDragging = false
-                    dragState.dragStartXY = nil
-                    onEditingChanged(false)
-                }
+                .onEnded { _ in interaction.pointerReleased() }
         )
-        .simultaneousGesture(
-            TapGesture(count: 2).onEnded {
-                guard isEnabled else { return }
-                onReset()
-            }
+        // Also ends a drag the system cancelled.
+        .onChange(of: pressing) { _, pressing in if !pressing { interaction.pointerReleased() } }
+        .luttyDisabledLook(enabled: isEnabled)
+        .luttyValueInput(
+            focused: $isFocused, keys: [.arrows, .delete], ringOutset: 3, cornerRadius: radius + 3,
+            onKey: { interaction.handle($0) },
+            onScroll: { interaction.strengthen(by: $0, from: .scroll) },
+            onHover: { _ in },
+            onFocus: { interaction.focusChanged($0) },
+            onClose: { interaction.close() }
         )
-        .opacity(isEnabled ? 1 : LuttyTheme.disabledOpacity)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(rangeTitle) colour balance wheel")
-        .accessibilityValue("Red \(Int((red * 100).rounded()))%, Green \(Int((green * 100).rounded()))%, Blue \(Int((blue * 100).rounded()))%")
-        .accessibilityAction(named: "Reset \(rangeTitle) Colour Balance", onReset)
+        .accessibilityLabel(name)
+        .accessibilityValue(balance.spoken)
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: interaction.strengthen(by: 5, from: .assistive)
+            case .decrement: interaction.strengthen(by: -5, from: .assistive)
+            @unknown default: break
+            }
+        }
+        .accessibilityActions {
+            ForEach(ColourWheelDirection.allCases, id: \.self) { direction in
+                Button(direction.title) { interaction.nudge(direction) }
+            }
+            if hasTint { Button("Reset \(name)") { interaction.reset() } }
+        }
         .optionTooltip(
-            "\(rangeTitle) Colour Balance Wheel",
-            detail: "Drag puck to shift \(rangeTitle.lowercased()) colour tint. Hold ⌥ for fine movement; double-click resets."
+            "\(rangeTitle) Colour Balance",
+            detail: "Drag towards a colour to tint \(rangeTitle == "All" ? "the whole picture" : rangeTitle.lowercased()), with ⌥ or ⇧ for fine movement. Arrow keys move it 1%, and Delete or a double-click resets it."
         )
     }
 
     package init(
-        red: Binding<Double>,
-        green: Binding<Double>,
-        blue: Binding<Double>,
+        balance: Binding<ColourBalance>,
         diameter: CGFloat = 104,
         rangeTitle: String = "All",
         onEditingChanged: @escaping (Bool) -> Void = { _ in },
         onReset: @escaping () -> Void
     ) {
-        self._red = red
-        self._green = green
-        self._blue = blue
+        self._balance = balance
         self.diameter = diameter
         self.rangeTitle = rangeTitle
         self.onEditingChanged = onEditingChanged

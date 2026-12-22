@@ -250,7 +250,8 @@ extension Workspace {
                         preparedFolders.insert(directory)
                     }
                     let defaultLocation = batch
-                        ? ExportSetMember.defaultLocation(forPreset: member.preset)
+                        // The setting never adds location to a project that leaves it out.
+                        ? member.defaultLocation(following: exportLocation ? .current() : .omit)
                         : (quick?.location ?? exportLocation)
                     let includeLocation = member.resolvedLocation(defaultLocation: defaultLocation)
                     if savedUserPreset != nil, settings["stripGPS"] == nil {

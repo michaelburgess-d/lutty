@@ -1,6 +1,6 @@
 # Lutty UI Design Guide
 
-**Status:** Locked v1.0 (approved 7 Dec 2026 — canonical developer reference for Plan 130 and all future UI work)  
+**Status:** Locked v1.1 (v1.0 approved 7 Dec 2026; UX overhaul amendments approved 22 Dec 2026, `DECISIONS.md` §5) — canonical developer reference for all UI work. What using Lutty must be like, with thresholds, is in [`UX-CRITERIA.md`](UX-CRITERIA.md)  
 **Visual specimen plates:** [`Plans/design-guide-samples/`](Plans/design-guide-samples/) (`01`–`07`)  
 **Implementation roadmap:** [`Plans/130-ui-design-system-implementation-UI-NEXT.md`](Plans/130-ui-design-system-implementation-UI-NEXT.md)
 
@@ -14,7 +14,7 @@ This document is the canonical visual and interaction reference for all macOS UI
 2. **Strict Accent Budget (One Focal Point Per Viewport):** At most **one** solid primary CTA (`accent` fill with dark ink foreground) per screen or inspector pane. Selected cards, segmented tabs, and view readouts use tonal elevation and subtle indicators — never competing glowing blue boxes.
 3. **Media Is Sovereign & Optically Centred:** The active photo or video frame is always optically centred (`PictureAnchor.center`) on a pure neutral obsidian canvas so colour grading stays accurate.
 4. **Spatial Density Without Clutter:** Use horizontal inspector width intelligently (rotary dials, spatial controls, structured 2-line summary cards) instead of endless single-column slider stacks or jammed dot-separated prose.
-5. **Every Notice Is Quiet & Dismissable:** Informational banners, migration prompts, and first-use tips always include a persistent dismiss (`×`) action and never permanently cover media thumbnails.
+5. **Every Notice Is Quiet & Dismissable:** Informational banners, migration prompts, and first-use tips include a dismiss (`×`) action that is remembered, or state a condition and clear themselves when it ends. They never permanently cover media thumbnails.
 6. **Optical Icon Unity:** One stroke weight (`1.5 pt` optical), three disciplined sizes (`13 pt`, `15 pt`, `18 pt`), and distinct semantic glyphs everywhere.
 
 ---
@@ -43,14 +43,16 @@ Lutty offers three appearance themes under `Settings › Interface › Theme` (`
 | **Subtle structural hairline** | `LuttyTheme.subtleHairline` | `white @ 6%` | Pane-to-pane splits & outer floating menus only; never inside panels |
 | **High-contrast stroke** | `LuttyTheme.divider` | `#808792` (Increase Contrast) / `#292B32` | Applied automatically to controls only under macOS Increase Contrast / Differentiate Without Color |
 | **Primary text** | `LuttyTheme.primary` | `#F0F1F3` | Titles, active labels, active numeric readouts |
-| **Secondary text** | `LuttyTheme.secondary` | `#9CA2B0` | Descriptions, inactive labels, paths, timecodes |
-| **Muted text** | `LuttyTheme.muted` | `#666C7A` | Eyebrows, neutral `0%` readouts, passive hints, chevrons |
+| **Secondary text** | `LuttyTheme.secondary` | `#A9AFBC` · Graphite `#B4BAC6` | Descriptions, inactive labels, paths, timecodes, neutral readouts |
+| **Muted text** | `LuttyTheme.muted` | `#8E94A3` · Graphite `#A2A9BA` | Eyebrows, passive hints, chevrons |
+
+Every text token reaches 4.5 : 1 on every surface in every theme (`ThemeContrastTests`). Don't dim text with `.opacity()`: use `muted`.
 
 ### 2.3 Accent & Per-Tab Palette (Default vs Neon)
 
 | Role | Near Black & Graphite | Neon | Dark Ink (on solid CTA) |
 |---|---|---|---|
-| **Primary CTA** | `#72A6FF` | `#38C7FF` *(Electric Sky)* | `#071120` / `#04131E` |
+| **Primary CTA** | `#72A6FF` · Graphite `#82B0FF` | `#38C7FF` *(Electric Sky)* | `#071120` / `#04131E` |
 | **Media** | `#82ABC5` | `#35D6FF` *(Neon Cyan)* | — |
 | **Styles** | `#B599DB` | `#CC7AFF` *(Electric Violet)* | — |
 | **Picture / TouchUp** | `#81ABAA` | `#2BE8C8` *(Neon Mint)* | — |
@@ -61,6 +63,8 @@ Lutty offers three appearance themes under `Settings › Interface › Theme` (`
 | **Export** | `#C19D78` | `#FFA142` *(Solar Amber)* | — |
 | **Settings** | `#A0B197` | `#52EB8C` *(Neon Emerald)* | — |
 | **Warning / Error / Success / Live** | `#E0A85B` / `#E07373` / `#7EC48F` / `#E5484D` | `#FFA142` / `#FF5C72` / `#52EB8C` / `#FF3B5C` | — |
+
+**Text on colour:** solid buttons in any colour, red included, use dark ink. Status pills use `primary` text, with the tint on the icon and fill. `live` is an indicator colour, not a text colour.
 
 **Neon Bloom Constraint:** In `neon` mode, an ultra-subtle soft optical glow (`radius: 4–6 pt`, `opacity: 0.25–0.35`) is permitted **only** on the solid primary CTA, active dial arc stroke, and active progress bar fill. Never add glowing outlines or neon boxes around resting controls, cards, zoom readouts, or tabs.
 
@@ -76,7 +80,7 @@ Lutty offers three appearance themes under `Settings › Interface › Theme` (`
   - `18 pt` — inspector horizontal inset (`paneInset`)
 - **Corner Radii:** `12–16 pt` outer cards & empty-stage deck · `10 pt` summary cards & dial wells · `8 pt` buttons, segmented tracks & search fields · `6 pt` compact toolbar buttons & active segmented pills · `5 pt` monospace spec tokens.
 - **Typography:**
-  - Native SF Pro (`title 21–22 pt semibold`, `section 14.5–15.5 pt semibold`, `body 13–14 pt`, `secondary 12–12.5 pt`, `caption 11 pt`, `micro 10 pt uppercase tracked`).
+  - Native SF Pro (`title 21–22 pt semibold`, `section 14.5–15.5 pt semibold`, `body 13–14 pt`, `secondary 12–12.5 pt`, `caption` and `micro 11 pt`, `eyebrow 10 pt uppercase tracked`). 11 pt is the floor for words; `eyebrowFont` is for uppercase group labels only.
   - Always apply `.monospacedDigit()` (and SF Mono for technical specs/timecodes/dials) so live value changes never jitter horizontally.
 
 ---
@@ -84,7 +88,9 @@ Lutty offers three appearance themes under `Settings › Interface › Theme` (`
 ## 4. Interaction, Focus & Accessibility Rules
 
 - **Mouse / Trackpad Focus Hygiene:** Attach `.focusEffectDisabled(!fullKeyboardAccess)` to custom-styled buttons, tabs, segmented tracks, and spatial controls so clicking never draws macOS's chunky default cyan focus box on top of custom chrome.
-- **Keyboard Focus:** When macOS Full Keyboard Access (`Tab` navigation) is active, render one crisp `1.5 pt` neutral ring (`LuttyTheme.primary.opacity(0.65)`) around the focused control.
+- **Keyboard Focus:** Whenever a control's own keys work, by Tab or after a click, show one crisp `1.5 pt` neutral ring (`luttyFocusRing`, `LuttyTheme.primary.opacity(0.65)`). A focused control gets Space, Return, arrows and digits before any shortcut (`luttyOwnsKeys`).
+- **Unavailable controls** say why, in the tooltip and to VoiceOver (`disabledReason`, `luttyDisabled(reason:)`). A disabled primary button is an `elevated` fill with `secondary` text.
+- **Reduce Motion:** animate with `luttyWithAnimation`.
 - **Increase Contrast / Differentiate Without Color:** When either system accessibility flag is enabled, automatically add `1 pt` neutral strokes (`LuttyTheme.divider`) to tonal surfaces and explicit checkmarks/underlines to selected items so zero clarity is lost.
 
 ---
@@ -100,34 +106,35 @@ Lutty offers three appearance themes under `Settings › Interface › Theme` (`
 ### 5.2 Unified Optical Icon Grid
 - **Single stroke family:** SF Symbols `.regular` / `.medium` (`1.5 pt` optical weight). Filled symbols only for transport Play/Pause or active states.
 - **Three fixed sizes:**
-  - **Tier S (`13 pt`, `24×24` hit target):** Top strip, transport bar, timeline tool rail, bottom status tray. Replace raw `"Aa"` text glyph with stroke-matched `textformat`.
+  - **Tier S (`13 pt`, `24×24` hit target; `28×28` for Play, Undo, Redo and the bottom status tray, which are used constantly):** Top strip, transport bar, timeline tool rail, bottom status tray. Replace raw `"Aa"` text glyph with stroke-matched `textformat`.
   - **Tier M (`15 pt`, `28×28` hit target):** Inspector section icons and `MediaSelector` view switchers (`Strip`, `Grid`, `Filter`).
   - **Tier L (`18 pt`, `36×36` hit target):** Main navigation rail tabs.
 - **Distinct Panel Toggles:** Bottom-left status toggles always display distinct semantic icons at every window width (`sidebar.right` Inspector · `film` Timeline · `photo.stack` Media) — never repeat `eye`.
 
 ### 5.3 Project Hub & Empty Media Stage (Unified Entry Pattern)
-- **Project Hub:** Silver cursive wordmark, quiet dismissable single-line migration strips (`3 pt` left accent bar + `Import…` + `×`), 4 border-free tonal mode cards (selected card lifts to `elevated` with `2 pt` top mode-colour indicator and uppercase micro-label `FILES` / `1 REEL` / `1 VIDEO` / `ON AIR`), single solid primary CTA (`Start …`), quiet secondary tonal actions (`Add Media ▾`, `Load Examples`), and calm Recent Projects surface separated by whitespace.
+- **Project Hub:** Starts from your media. A drop area with one solid primary button (`Choose Photos & Videos…`) and `Try with Examples` beside it. The project kind is a quiet choice that changes the main button. People with recent projects see `Continue` first, with pictures. The tour offer and any notices are single dismissable lines.
 - **Empty Media Stage:** Visual sibling of the Hub — subtle contextual pill (`Photo & Video · Untitled`), clear headline, concise drag-drop copy, **one** solid primary CTA (`Open Folder…`), and consistent quiet secondary actions (`Add Files…`, `Load Examples`, `Switch Project`).
 
 ### 5.4 Studio Stage, Top Strip, Transport & Timeline
 - **Centred Preview:** `PreviewLayout.Regions.resolvedPictureAnchor` defaults to `.center` so media floats with equal vertical and horizontal breathing room.
 - **Pipe-Free Top Strip:** Zero vertical `|` separator bars; group `Project + Add Media` (left) and `Edit · Frame · Display` (right) with `16–20 pt` inter-group whitespace.
 - **Visible `Revert` Action:** Labelled `↺ Revert` tonal button right beside `Enhance ▾`, displaying a warm amber/neon edit-count badge (`3`) whenever edits exist (dimmed clearly but legible when unedited).
-- **Quiet Viewer Zoom Readout:** Concise monospaced readout (`Fit`, `100%`, `200%`) on a neutral `surface` pill when zoomed (never a glowing blue box). Full meaning (`"100% (actual pixels) — Double-click to Fit"`) lives in tooltip & VoiceOver.
+- **The Picture Fills the Stage:** media opens at Fit, enlarged to at most one point per pixel. Actual size is one key away, and a setting can make it the default. Full Screen Preview ignores the limit and fills the screen. Percentages always mean actual pixels.
+- **Quiet Viewer Zoom Readout:** Concise monospaced readout (`Fit · 140%`, `100%`, `200%`) on a neutral `surface` pill when zoomed (never a glowing blue box). Full meaning (`"100% (actual pixels) — Double-click to Fit"`) lives in tooltip & VoiceOver.
 - **Unobstructed Timeline:** Never glue non-dismissable instructional text over filmstrip thumbnails. First-use tips appear as a compact dismissable (`×`) hint in quiet chrome and auto-dismiss after first use.
 
 ### 5.5 Adjustments Inspector (`Styles › Adjustments`)
 - **2-Column Tactile Scrubber Pills (Light, Colour & Detail):**
   - Compact `34 pt`-tall borderless `surface` pills arranged in a 2-column grid (`Exposure`, `Brilliance`, `Contrast`, `Highlights`, `Shadows`, `Black Point` in 3 rows; `Saturation`, `Vibrance`, `Warmth`, `Tint` in 2 rows; `Definition`, `Noise Reduction`, `Sharpness`, `Vignette` in 2 rows).
   - Full parameter names stay readable with zero abbreviations and zero knobby circular slider thumbs.
-  - Bipolar controls show a subtle centre hairline (`white @ 8%`) and grow a quiet tinted fill (`18–20%` opacity) from centre with a crisp `2 pt` leading accent edge (tab accent or warm amber/mint tint for Warmth/Tint); unipolar (`0–100%`) controls fill cleanly from the leading edge.
-  - **Ergonomics:** Horizontal click-drag (`⌥` or `⇧` fine precision), deliberate scroll-wheel nudging while hovered without hijacking outer ScrollView momentum, double-click to reset to neutral, keyboard arrow nudging, full VoiceOver `.accessibilityAdjustableAction`, and single coalesced Undo transaction per gesture.
+  - Bipolar controls show a small tick on the bottom edge at neutral and grow a quiet tinted fill (`18–20%` opacity) from centre with a crisp `2 pt` leading accent edge (tab accent or warm amber/mint tint for Warmth/Tint); unipolar (`0–100%`) controls fill cleanly from the leading edge.
+  - **Ergonomics:** One shared behaviour for every slider, pill and the colour wheel (`LuttyValueInteraction`). Horizontal drag, with `⌥` or `⇧` for 0.1× and no jump. Vertical scrolling moves the panel; it changes the value only with `⌥` held or while the control has focus. Double-click resets, arrows step (`⇧` for ten), and Return or a digit types a value. `↺` shows whenever a value is changed; `Auto` shows on hover and focus. Also full VoiceOver `.accessibilityAdjustableAction`, and single coalesced Undo transaction per gesture.
 - **Interactive 2D RGB Colour Balance Wheel:**
   - Quiet recessed tonal range switcher (`All · Shadows · Midtones · Highlights`) above a compact `108 pt` desaturated dark-room colour wheel (`surface` card) with draggable puck, centre crosshair, live tabular `Red / Green / Blue` percentage readouts (each also scrubbable or clickable to reset), and inline `Reset` action.
 - **Zero Interior Rules:** Lavender/Electric-Violet `Adjustments` header + unified `Auto Adjust ▾` split pill + quiet `Match to…` button, separated from Light/Colour/RGB/Detail purely by spacing.
 
 ### 5.6 Export Inspector & Single-Row Settings Navigation
-- **Top-Aligned Masthead & Bottom-Left Watermark:** Remove the wordmark from tab headers so tab subtitles (`Media  Cull`, `Look  TouchUp  Frame`, `Edit  Effects  Audio`, `Files  Carousel  Sets`, etc.) align flush at the very top of every tab (`34 pt` header height matching `PreviewTopStripBar`), beside an inline quiet `Collapse All` / `Expand All` toggle with zero overhanging divider line. Place a 1.5× (`102 × 34 pt`) watermarked Lutty wordmark (`LuttyWatermarkWordmark`) in the bottom-left of every tab at low resting opacity (`0.18`, zero idle animation) that illuminates with a radial glow, masked calligraphic sheen, and twinkling 4-pointed sparkles on mouse-over.
+- **Top-Aligned Masthead & Bottom-Left Watermark:** Remove the wordmark from tab headers so tab subtitles (`Media  Cull`, `Look  TouchUp  Frame`, `Edit  Effects  Audio`, `Files  Carousel  Sets`, etc.) align flush at the very top of every tab (`34 pt` header height matching `PreviewTopStripBar`), beside an inline quiet `Collapse All` / `Expand All` toggle with zero overhanging divider line. The wordmark sits at the end of the scrolled content (`LuttyWatermarkWordmark`), not in a fixed footer.
 - **Structured 2-Line Output Summary Card (`PrimaryActionHeader`):**
   - Line 1: Output filename (`#F0F1F3` semibold) + trailing clickable destination path (`Documents/export/ ↗`).
   - Line 2: Cleanly spaced monospaced spec tokens (`1920×1080`, `30 fps`, `H.264 SDR`, `0:40 · 6 shots`).
@@ -146,7 +153,7 @@ Lutty offers three appearance themes under `Settings › Interface › Theme` (`
 | Use `surface` / `elevated` tonal fills to group controls | Wrap every button, card, or pill in `1 pt` grey borders |
 | Use solid `accent` + dark ink for the **one** primary CTA | Give cards, zoom readouts, or secondary buttons glowing blue outlines |
 | Separate toolbar & section groups with `16–20 pt` whitespace | Stack horizontal `1 pt` dividers or vertical `|` pipes |
-| Give every info/migration/tip banner an explicit `×` dismiss | Pin non-dismissable banners or glue hints over thumbnails |
+| Give every info/migration/tip banner an explicit `×`, or let it clear itself | Pin non-dismissable banners or glue hints over thumbnails |
 | Keep labels concise so tabs fit one row at `368 pt` | Let a 6th tab wrap onto an orphan second line |
 | Keep all icons on the `13 / 15 / 18 pt`, `1.5 pt` stroke grid | Mix giant thick icons, raw `"Aa"` text, or duplicate `eye` toggles |
 | Suppress mouse focus rings via `.focusEffectDisabled(!fullKeyboardAccess)` | Let AppKit paint chunky cyan focus halos on clicked tabs |

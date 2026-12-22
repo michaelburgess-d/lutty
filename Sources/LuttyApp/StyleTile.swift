@@ -134,15 +134,6 @@ struct StyleTile: View {
                 tileActionBar(look: look, layer: layer)
             }
         }
-        .luttyContextMenu(
-            isEnabled: workspace.selection != nil,
-            onOpen: {
-                StyleTileHoverController.shared.cancel(in: workspace)
-            },
-            makeMenu: {
-                StyleTileMenu.nsMenu(workspace: workspace, look: look)
-            }
-        )
         .disabled(workspace.selection == nil)
         .background {
             if let look, workspace.drilledLocalMaskLayer == nil, layer != nil {
@@ -177,7 +168,8 @@ struct StyleTile: View {
         }
         .focusable(workspace.selection != nil)
         .onKeyPress(keys: [.return, .space]) { event in
-            guard workspace.selection != nil, event.phase == .down else { return .ignored }
+            guard workspace.selection != nil, event.phase == .down,
+                  !event.modifiers.contains(.control) else { return .ignored }
             activate(modifiers: [])
             return .handled
         }
@@ -203,6 +195,16 @@ struct StyleTile: View {
                     }
                 }
         }
+        // Outside the focus and the spoken representation, so ⌃Return and VoiceOver's Show Menu reach it.
+        .luttyContextMenu(
+            isEnabled: workspace.selection != nil,
+            onOpen: {
+                StyleTileHoverController.shared.cancel(in: workspace)
+            },
+            makeMenu: {
+                StyleTileMenu.nsMenu(workspace: workspace, look: look)
+            }
+        )
         .tutorialTarget(look?.stockLook.map(TutorialTarget.style), enabled: workspace.selection != nil)
         // The Stack Two Looks tutorial highlights the same tile for + Stack (STYLES & TOUCHUP tutorials).
         .transformAnchorPreference(key: TutorialTargetPreference.self, value: .bounds) { markers, anchor in

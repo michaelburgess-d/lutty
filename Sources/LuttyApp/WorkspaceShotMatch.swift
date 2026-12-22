@@ -942,7 +942,6 @@ extension Workspace {
         shotMatchRuntime.previewRequestID &+= 1
         shotMatchRuntime.previewTask?.cancel()
         shotMatchRuntime.previewTask = nil
-        matchWipeHandleFocused = false
         if matchReferenceSession != nil {
             matchReferenceSession = nil
         }

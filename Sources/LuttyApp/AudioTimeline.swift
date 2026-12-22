@@ -169,7 +169,7 @@ struct AudioTimelineLeadingControls: View {
         if workspace.audioChannelCount == 0 {
             Image(systemName: "speaker.slash")
                 .font(LuttyTheme.iconSmallFont)
-                .foregroundStyle(LuttyTheme.secondary.opacity(LuttyTheme.disabledOpacity))
+                .foregroundStyle(LuttyTheme.muted)
                 .frame(minWidth: 26, minHeight: 24)
                 .accessibilityLabel("No audio track")
                 .optionTooltip("No Audio Track", detail: "This clip has no audio track.")

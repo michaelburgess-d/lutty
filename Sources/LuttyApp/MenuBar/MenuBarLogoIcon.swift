@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import LuttyRecord
 import SwiftUI
 
 /// Authentic looped calligraphic `"L"` vector path ported directly from
@@ -16,6 +17,14 @@ enum MenuBarLogoIcon {
         case recording
         case warning
         case onAir
+
+        init(_ badge: LiveState.MenuBarBadge) {
+            switch badge {
+            case .recording: self = .recording
+            case .warning: self = .warning
+            case .onAir: self = .onAir
+            }
+        }
     }
 
     // Source SVG bounding box of the calligraphic `"L"` path (`LuttyWordmark.svg` lines 16-23).
@@ -105,7 +114,7 @@ enum MenuBarLogoIcon {
     ///   renders white on dark menu bars and black on light menu bars.
     /// - When `badge` is set (`.recording`, `.warning`, `.onAir`), uses a dynamic `drawingHandler` with
     ///   `NSColor.labelColor` (adapting automatically to menu bar appearance changes) plus a crisp `5.5 pt`
-    ///   status dot in the bottom-right corner.
+    ///   mark in the bottom-right corner.
     static func statusBarImage(
         badge: Badge? = nil,
         accessibilityDescription: String = "Lutty"
@@ -141,13 +150,20 @@ enum MenuBarLogoIcon {
                     context.restoreGraphicsState()
                 }
 
-                let badgeColor: NSColor = switch badge {
-                case .recording: .systemRed
-                case .warning: .systemYellow
-                case .onAir: .systemGreen
+                // Live is red everywhere. On air is a ring and recording a dot, so colour isn't the only difference.
+                switch badge {
+                case .recording:
+                    NSColor.systemRed.setFill()
+                    NSBezierPath(ovalIn: dotRect).fill()
+                case .warning:
+                    NSColor.systemYellow.setFill()
+                    NSBezierPath(ovalIn: dotRect).fill()
+                case .onAir:
+                    let ring = NSBezierPath(ovalIn: dotRect.insetBy(dx: 0.75, dy: 0.75))
+                    ring.lineWidth = 1.5
+                    NSColor.systemRed.setStroke()
+                    ring.stroke()
                 }
-                badgeColor.setFill()
-                NSBezierPath(ovalIn: dotRect).fill()
             } else {
                 NSColor.black.setFill()
                 logoPath.fill()
