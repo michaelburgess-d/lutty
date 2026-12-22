@@ -11,7 +11,7 @@ enum MediaPlacesCommands {
 
         let urls = state.files.map { URL(fileURLWithPath: $0) }
         // Keep place inspection and lookup free of metadata-cache writes.
-        let metadata = try await MediaMetadataReader.readCatalog(urls, cache: nil)
+        let metadata = try await MediaMetadataReader.readCatalog(urls, readOnly: true)
         let items = urls.map { MediaGrouping.Item(url: $0, metadata: metadata[$0]) }
         let clusters = MediaPlaces.cluster(items) { MediaPlaces.Coordinate($0.metadata) }
         let unlocatedCount = items.count - clusters.reduce(0) { $0 + $1.count }

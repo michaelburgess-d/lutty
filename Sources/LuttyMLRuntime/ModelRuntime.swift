@@ -1020,8 +1020,9 @@ public actor ModelRuntime {
         let store = self.store
         Task.detached(priority: .utility) { [weak self] in
             if let checkKey = supersededCheckKey,
-               let active = try? await store.activeInstallation(id: modelID),
-               active.directoryName != checkKey.directoryName {
+               let active = try? await store.activeInstallation(id: modelID) {
+                // Releasing the active generation, which happens per frame in depth and mask runs, frees nothing.
+                guard active.directoryName != checkKey.directoryName else { return }
                 await self?.evictSupersededResidentIfUnleased(key: checkKey)
             }
             await store.pruneSupersededGenerations(id: modelID)

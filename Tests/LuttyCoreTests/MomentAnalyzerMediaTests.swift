@@ -70,6 +70,20 @@ struct MomentAnalyzerMediaTests {
         #expect(MomentAnalyzer.cachedResult(for: activeClip, inputProfile: .appleLog, cache: cache) == nil)
         let matchingProfile = try #require(MomentAnalyzer.cachedResult(for: activeClip, inputProfile: .display, cache: cache))
         #expect(matchingProfile.usedAudioCache && matchingProfile.usedVisualCache)
+
+        // Reading several clips at once gives each clip the signals it gives alone, misses included.
+        let clips: [(url: URL, inputProfile: InputProfile?)] = [
+            (activeClip, nil), (activeClip, .appleLog), (dir.appending(path: "missing.mov"), nil), (silentClip, nil),
+        ]
+        var visited: [Int] = []
+        try MomentAnalyzer.visitCachedSignals(for: clips, cache: cache) { index, signals in
+            visited.append(index)
+            let alone = MomentAnalyzer.cachedResult(
+                for: clips[index].url, inputProfile: clips[index].inputProfile, cache: cache
+            )
+            #expect(signals == alone?.signals)
+        }
+        #expect(visited == [0, 1, 2, 3])
     }
 
     @Test func pureHorizontalAndVerticalPansRegisterInstabilityWithNearZeroSubjectMotion() async throws {

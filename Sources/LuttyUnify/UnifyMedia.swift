@@ -81,7 +81,7 @@ struct UnifyClip {
     }
 }
 
-/// Owns a sequential decoder. Production callers keep it on their media reader queue.
+/// Owns a sequential decoder. Production callers use it from one media reader queue at a time.
 final class UnifyPictureReader {
     private let reader: AVAssetReader
     private let output: AVAssetReaderTrackOutput

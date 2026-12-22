@@ -68,6 +68,8 @@ public final class CompositionSourceReaderPool: @unchecked Sendable {
         let decodeSettings: [String: NSNumber]
         let track: AVAssetTrack
         let asset: AVURLAsset
+        /// End of the video track in the asset's timeline. Held last frames are asked for at or past it.
+        let trackEnd: CMTime
         /// Retains any prepared MKV remux cache lease for the lifetime of this slot.
         var prepared: MediaFormats.PreparedVideo?
 
@@ -88,6 +90,7 @@ public final class CompositionSourceReaderPool: @unchecked Sendable {
             decodeSettings: [String: NSNumber],
             track: AVAssetTrack,
             asset: AVURLAsset,
+            trackEnd: CMTime,
             prepared: MediaFormats.PreparedVideo
         ) {
             self.info = info
@@ -96,6 +99,7 @@ public final class CompositionSourceReaderPool: @unchecked Sendable {
             self.decodeSettings = decodeSettings
             self.track = track
             self.asset = asset
+            self.trackEnd = trackEnd
             self.prepared = prepared
         }
 
@@ -109,7 +113,11 @@ public final class CompositionSourceReaderPool: @unchecked Sendable {
                 resetReader()
                 try startReader(from: sourceTime, engine: engine)
             } else if reader == nil, !reachedEOF {
-                try startReader(from: .zero, engine: engine)
+                if !skipAhead(to: sourceTime, engine: engine) {
+                    try startReader(from: .zero, engine: engine)
+                }
+            } else if let next {
+                _ = skipAhead(to: sourceTime, past: next.pts, engine: engine)
             }
 
             guard let active = current else {
@@ -126,13 +134,51 @@ public final class CompositionSourceReaderPool: @unchecked Sendable {
                 return active.image
             }
 
-            // Advance sequentially until `current.pts <= sourceTime < next.pts` or EOF.
+            try advance(to: sourceTime, engine: engine)
+            return current?.image
+        }
+
+        /// Advances sequentially until `current.pts <= sourceTime < next.pts` or EOF.
+        private func advance(to sourceTime: CMTime, engine: GradeEngine) throws {
             while let peek = next, peek.pts <= sourceTime {
                 current = peek
                 hasAdvancedPastFirstFrame = true
                 next = try decodeNextFrame(engine: engine)
             }
-            return current?.image
+        }
+
+        /// Reaches a much later frame without decoding everything before it. Leaves the slot as it was and returns
+        /// false when that isn't worthwhile or can't be shown to find the frame that sequential decoding finds.
+        ///
+        /// That frame is the last one starting at or before `sourceTime`. A reader opened part way through may give
+        /// its first frame a clipped time or leave out the frame already on screen, so only a frame that follows
+        /// another one counts. Long holds in screen recordings have none nearby, hence the wider second try.
+        private func skipAhead(to sourceTime: CMTime, past position: CMTime = .zero, engine: GradeEngine) -> Bool {
+            let target = trackEnd.isNumeric ? min(sourceTime, trackEnd) : sourceTime
+            guard (target - position).seconds > 4 else { return false }
+            let (oldReader, oldOutput, oldCurrent, oldNext) = (reader, output, current, next)
+            let hadAdvanced = hasAdvancedPastFirstFrame
+            for margin in [1.0, 8.0] {
+                let start = target - CMTime(seconds: margin, preferredTimescale: 600)
+                guard start > position else { break }
+                reader = nil
+                output = nil
+                // A read error is left for sequential decoding to meet and report.
+                if (try? startReader(from: start, engine: engine)) != nil,
+                   (try? advance(to: sourceTime, engine: engine)) != nil,
+                   hasAdvancedPastFirstFrame {
+                    if let oldReader, oldReader.status == .reading { oldReader.cancelReading() }
+                    return true
+                }
+                releaseReader()
+            }
+            reader = oldReader
+            output = oldOutput
+            current = oldCurrent
+            next = oldNext
+            reachedEOF = false
+            hasAdvancedPastFirstFrame = hadAdvanced
+            return false
         }
 
         private func startReader(from startTime: CMTime, engine: GradeEngine) throws {
@@ -277,8 +323,8 @@ public final class CompositionSourceReaderPool: @unchecked Sendable {
             guard let track = try await asset.loadTracks(withMediaType: .video).first else {
                 throw LuttyError.message("Source '\(descriptor.slotID.rawValue)' has no readable video track.")
             }
-            let (naturalSize, preferredTransform, formatDescriptions, nominalRate) = try await track.load(
-                .naturalSize, .preferredTransform, .formatDescriptions, .nominalFrameRate
+            let (naturalSize, preferredTransform, formatDescriptions, nominalRate, timeRange) = try await track.load(
+                .naturalSize, .preferredTransform, .formatDescriptions, .nominalFrameRate, .timeRange
             )
             let duration = try await asset.load(.duration)
             let geometry = VideoFrameGeometry(naturalSize: naturalSize, orientation: preferredTransform)
@@ -306,6 +352,7 @@ public final class CompositionSourceReaderPool: @unchecked Sendable {
                 decodeSettings: decodeSettings,
                 track: track,
                 asset: asset,
+                trackEnd: timeRange.end,
                 prepared: prepared
             )
         }

@@ -10,33 +10,51 @@ import SQLite3
 /// while a preview session or queued export reads from it.
 ///
 /// Side-store leases hold a shared POSIX `flock` (`LOCK_SH`) on `leases/<sha256>.lease`.
-/// Inline-backed leases materialize a private `0o600` ephemeral temp file cleaned up on release/`deinit`,
-/// while `mappedData()` returns the inline `Data` directly.
+/// Inline-backed leases return the inline `Data` directly from `mappedData()`. Only reading `url` writes it to a
+/// private `0o600` temp file, which release/`deinit` removes.
 package final class ArtifactLease: @unchecked Sendable {
-    package let url: URL
     package let byteSize: Int64
     package let sha256: String
 
     private enum Backing {
         case sideStore(leaseFD: Int32)
-        case inline(tempURL: URL)
+        case inline(isMaterialized: Bool)
         case released
     }
 
+    private let fileURL: URL
     private let inlineData: Data?
     private let backing: OSAllocatedUnfairLock<Backing>
 
     internal init(url: URL, byteSize: Int64, sha256: String, leaseFD: Int32) {
-        self.url = url
+        self.fileURL = url
         self.byteSize = byteSize
         self.sha256 = sha256
         self.inlineData = nil
         self.backing = OSAllocatedUnfairLock(initialState: .sideStore(leaseFD: leaseFD))
     }
 
-    internal init(inlineData: Data, sha256: String, ephemeralDirectory: URL) throws {
-        let tempURL = ephemeralDirectory.appending(path: ".inline-lease-\(UUID().uuidString)")
-        let fd = tempURL.withUnsafeFileSystemRepresentation { path -> Int32 in
+    internal init(inlineData: Data, sha256: String, ephemeralDirectory: URL) {
+        self.fileURL = ephemeralDirectory.appending(path: ".inline-lease-\(UUID().uuidString)")
+        self.byteSize = Int64(inlineData.count)
+        self.sha256 = sha256
+        self.inlineData = inlineData
+        self.backing = OSAllocatedUnfairLock(initialState: .inline(isMaterialized: false))
+    }
+
+    /// The artifact's file. If an inline artifact can't be written out, no file exists at the returned URL.
+    package var url: URL {
+        backing.withLock { current in
+            if case .inline(isMaterialized: false) = current, let inlineData,
+               (try? Self.write(inlineData, toNewFileAt: fileURL)) != nil {
+                current = .inline(isMaterialized: true)
+            }
+        }
+        return fileURL
+    }
+
+    private static func write(_ data: Data, toNewFileAt url: URL) throws {
+        let fd = url.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { errno = EINVAL; return -1 }
             return open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
         }
@@ -44,18 +62,13 @@ package final class ArtifactLease: @unchecked Sendable {
             throw CacheError.unavailable
         }
         do {
-            try AnalysisArtifactSideStore.writeAll(inlineData, to: fd)
+            try AnalysisArtifactSideStore.writeAll(data, to: fd)
             close(fd)
         } catch {
             close(fd)
-            try? FileManager.default.removeItem(at: tempURL)
+            try? FileManager.default.removeItem(at: url)
             throw error
         }
-        self.url = tempURL
-        self.byteSize = Int64(inlineData.count)
-        self.sha256 = sha256
-        self.inlineData = inlineData
-        self.backing = OSAllocatedUnfairLock(initialState: .inline(tempURL: tempURL))
     }
 
     /// Returns memory-mapped `Data` for side-store artifacts or the inline `Data` directly.
@@ -68,12 +81,12 @@ package final class ArtifactLease: @unchecked Sendable {
                 guard let inlineData else { throw CacheError.unavailable }
                 return inlineData
             case .sideStore:
-                return try Data(contentsOf: url, options: .mappedIfSafe)
+                return try Data(contentsOf: fileURL, options: .mappedIfSafe)
             }
         }
     }
 
-    /// Explicitly releases the underlying `flock` descriptor or ephemeral temp file (idempotent).
+    /// Explicitly releases the underlying `flock` descriptor and removes any ephemeral temp file (idempotent).
     package func release() {
         let previous: Backing = backing.withLock { current in
             let old = current
@@ -83,9 +96,9 @@ package final class ArtifactLease: @unchecked Sendable {
         switch previous {
         case .sideStore(let fd):
             close(fd)
-        case .inline(let tempURL):
-            try? FileManager.default.removeItem(at: tempURL)
-        case .released:
+        case .inline(isMaterialized: true):
+            try? FileManager.default.removeItem(at: fileURL)
+        case .inline(isMaterialized: false), .released:
             break
         }
     }
@@ -709,7 +722,7 @@ extension AnalysisCache {
             }
             sideStore.unlinkBlobs(blobsToUnlink)
 
-            return try ArtifactLease(
+            return ArtifactLease(
                 inlineData: data,
                 sha256: shaHex,
                 ephemeralDirectory: opened.canonicalDirectory
@@ -848,7 +861,7 @@ extension AnalysisCache {
             if touchLRU {
                 bestEffortTouchLRU(digest: key.digest, database: database)
             }
-            return try ArtifactLease(
+            return ArtifactLease(
                 inlineData: data,
                 sha256: sha256,
                 ephemeralDirectory: opened.canonicalDirectory

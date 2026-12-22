@@ -144,6 +144,7 @@ final class VTFrameProcessorPipeline {
     private var superResolutionPreviousInputFrameStorage: AnyObject?  // VTFrameProcessorFrame when available
     private var superResolutionPreviousOutputFrameStorage: AnyObject? // VTFrameProcessorFrame when available
     private var pixelTransferSession: VTPixelTransferSession?
+    private let buffers = FrameEffectBuffers()
     private(set) var observedStats: [String: Stats] = [:]
 
     init() {}
@@ -160,6 +161,7 @@ final class VTFrameProcessorPipeline {
         superResolutionSlot.end()
         cachedFlowEntry = nil
         clearSuperResolutionHistory()
+        buffers.reset()
         if let pixelTransferSession {
             VTPixelTransferSessionInvalidate(pixelTransferSession)
             self.pixelTransferSession = nil
@@ -185,8 +187,8 @@ final class VTFrameProcessorPipeline {
             return nil
         }
 
-        guard let (targetRect, width, height) = validatedIntegralExtent(previous),
-              let (nextRect, nextWidth, nextHeight) = validatedIntegralExtent(next),
+        guard let (_, width, height) = validatedIntegralExtent(previous),
+              let (_, nextWidth, nextHeight) = validatedIntegralExtent(next),
               nextWidth == width, nextHeight == height else {
             return nil
         }
@@ -200,11 +202,9 @@ final class VTFrameProcessorPipeline {
         }
 
         let originBounds = CGRect(x: 0, y: 0, width: width, height: height)
-        let prevAtOrigin = previous.transformed(by: CGAffineTransform(translationX: -targetRect.minX, y: -targetRect.minY))
-        let nextAtOrigin = next.transformed(by: CGAffineTransform(translationX: -nextRect.minX, y: -nextRect.minY))
 
         guard let prevPrepared = renderInputBuffer(
-            prevAtOrigin,
+            previous,
             bounds: originBounds,
             width: width,
             height: height,
@@ -213,7 +213,7 @@ final class VTFrameProcessorPipeline {
             context: context
         ),
         let nextPrepared = renderInputBuffer(
-            nextAtOrigin,
+            next,
             bounds: originBounds,
             width: width,
             height: height,
@@ -232,12 +232,14 @@ final class VTFrameProcessorPipeline {
             fallbackFormat: configuration.supportedPixelFormats.first ?? pixelFormat
         )
         guard let forwardBuffer = allocatePixelBuffer(
+            role: "opticalFlow",
             width: flowSpec.width,
             height: flowSpec.height,
             pixelFormat: flowSpec.pixelFormat,
             requiredAttributes: flowDestAttrs
         ),
         let backwardBuffer = allocatePixelBuffer(
+            role: "opticalFlow",
             width: flowSpec.width,
             height: flowSpec.height,
             pixelFormat: flowSpec.pixelFormat,
@@ -308,7 +310,7 @@ final class VTFrameProcessorPipeline {
         }
 
         guard let (targetRect, width, height) = validatedIntegralExtent(previous),
-              let (nextRect, nextWidth, nextHeight) = validatedIntegralExtent(next),
+              let (_, nextWidth, nextHeight) = validatedIntegralExtent(next),
               nextWidth == width, nextHeight == height else {
             return nil
         }
@@ -333,11 +335,9 @@ final class VTFrameProcessorPipeline {
         }
 
         let originBounds = CGRect(x: 0, y: 0, width: width, height: height)
-        let prevAtOrigin = previous.transformed(by: CGAffineTransform(translationX: -targetRect.minX, y: -targetRect.minY))
-        let nextAtOrigin = next.transformed(by: CGAffineTransform(translationX: -nextRect.minX, y: -nextRect.minY))
 
         guard let prevPrepared = renderInputBuffer(
-            prevAtOrigin,
+            previous,
             bounds: originBounds,
             width: width,
             height: height,
@@ -346,7 +346,7 @@ final class VTFrameProcessorPipeline {
             context: context
         ),
         let nextPrepared = renderInputBuffer(
-            nextAtOrigin,
+            next,
             bounds: originBounds,
             width: width,
             height: height,
@@ -358,6 +358,7 @@ final class VTFrameProcessorPipeline {
         }
 
         guard let destinationBuffer = allocatePixelBuffer(
+            role: "frameRateConversion",
             width: width,
             height: height,
             pixelFormat: pixelFormat,
@@ -461,28 +462,20 @@ final class VTFrameProcessorPipeline {
             return nil
         }
 
-        let prevRect: CGRect?
         if let previous {
             guard previousTime != nil,
-                  let (rect, prevWidth, prevHeight) = validatedIntegralExtent(previous),
+                  let (_, prevWidth, prevHeight) = validatedIntegralExtent(previous),
                   prevWidth == width, prevHeight == height else {
                 return nil
             }
-            prevRect = rect
-        } else {
-            prevRect = nil
         }
 
-        let nextRect: CGRect?
         if let next {
             guard nextTime != nil,
-                  let (rect, nextWidth, nextHeight) = validatedIntegralExtent(next),
+                  let (_, nextWidth, nextHeight) = validatedIntegralExtent(next),
                   nextWidth == width, nextHeight == height else {
                 return nil
             }
-            nextRect = rect
-        } else {
-            nextRect = nil
         }
 
         let usePrecomputedFlow = (nextFlowObject != nil || previousFlowObject != nil)
@@ -502,9 +495,8 @@ final class VTFrameProcessorPipeline {
         let originBounds = CGRect(x: 0, y: 0, width: width, height: height)
         let sourceAttrs = configuration.sourcePixelBufferAttributes
 
-        let currentAtOrigin = current.transformed(by: CGAffineTransform(translationX: -targetRect.minX, y: -targetRect.minY))
         guard let currentPrepared = renderInputBuffer(
-            currentAtOrigin,
+            current,
             bounds: originBounds,
             width: width,
             height: height,
@@ -517,10 +509,9 @@ final class VTFrameProcessorPipeline {
         }
 
         var prevFrame: VTFrameProcessorFrame?
-        if let previous, let previousTime, let prevRect {
-            let prevAtOrigin = previous.transformed(by: CGAffineTransform(translationX: -prevRect.minX, y: -prevRect.minY))
+        if let previous, let previousTime {
             guard let prevPrepared = renderInputBuffer(
-                prevAtOrigin,
+                previous,
                 bounds: originBounds,
                 width: width,
                 height: height,
@@ -535,10 +526,9 @@ final class VTFrameProcessorPipeline {
         }
 
         var nextFrame: VTFrameProcessorFrame?
-        if let next, let nextTime, let nextRect {
-            let nextAtOrigin = next.transformed(by: CGAffineTransform(translationX: -nextRect.minX, y: -nextRect.minY))
+        if let next, let nextTime {
             guard let nextPrepared = renderInputBuffer(
-                nextAtOrigin,
+                next,
                 bounds: originBounds,
                 width: width,
                 height: height,
@@ -553,6 +543,7 @@ final class VTFrameProcessorPipeline {
         }
 
         guard let destinationBuffer = allocatePixelBuffer(
+            role: "motionBlur",
             width: width,
             height: height,
             pixelFormat: pixelFormat,
@@ -622,24 +613,24 @@ final class VTFrameProcessorPipeline {
             return nil
         }
 
-        var validatedPrevious: [(image: CIImage, rect: CGRect, time: CMTime)] = []
+        var validatedPrevious: [(image: CIImage, time: CMTime)] = []
         validatedPrevious.reserveCapacity(previous.count)
         for entry in previous {
-            guard let (rect, w, h) = validatedIntegralExtent(entry.image),
+            guard let (_, w, h) = validatedIntegralExtent(entry.image),
                   w == width, h == height else {
                 return nil
             }
-            validatedPrevious.append((entry.image, rect, entry.time))
+            validatedPrevious.append((entry.image, entry.time))
         }
 
-        var validatedNext: [(image: CIImage, rect: CGRect, time: CMTime)] = []
+        var validatedNext: [(image: CIImage, time: CMTime)] = []
         validatedNext.reserveCapacity(next.count)
         for entry in next {
-            guard let (rect, w, h) = validatedIntegralExtent(entry.image),
+            guard let (_, w, h) = validatedIntegralExtent(entry.image),
                   w == width, h == height else {
                 return nil
             }
-            validatedNext.append((entry.image, rect, entry.time))
+            validatedNext.append((entry.image, entry.time))
         }
 
         // Fail closed: only use formats we can populate exactly (a known uncompressed format,
@@ -663,14 +654,14 @@ final class VTFrameProcessorPipeline {
             return nil
         }
 
-        let cappedPrevious: [(image: CIImage, rect: CGRect, time: CMTime)]
+        let cappedPrevious: [(image: CIImage, time: CMTime)]
         if let maxPrevious = configuration.previousFrameCount {
             cappedPrevious = maxPrevious > 0 ? Array(validatedPrevious.suffix(maxPrevious)) : []
         } else {
             cappedPrevious = validatedPrevious
         }
 
-        let cappedNext: [(image: CIImage, rect: CGRect, time: CMTime)]
+        let cappedNext: [(image: CIImage, time: CMTime)]
         if let maxNext = configuration.nextFrameCount {
             cappedNext = maxNext > 0 ? Array(validatedNext.prefix(maxNext)) : []
         } else {
@@ -684,9 +675,8 @@ final class VTFrameProcessorPipeline {
         let originBounds = CGRect(x: 0, y: 0, width: width, height: height)
         let sourceAttrs = configuration.sourcePixelBufferAttributes
 
-        let currentAtOrigin = current.transformed(by: CGAffineTransform(translationX: -targetRect.minX, y: -targetRect.minY))
         guard let currentPrepared = renderTemporalDenoiseInputBuffer(
-            currentAtOrigin,
+            current,
             bounds: originBounds,
             width: width,
             height: height,
@@ -701,9 +691,8 @@ final class VTFrameProcessorPipeline {
         var previousFrames: [VTFrameProcessorFrame] = []
         previousFrames.reserveCapacity(cappedPrevious.count)
         for entry in cappedPrevious {
-            let atOrigin = entry.image.transformed(by: CGAffineTransform(translationX: -entry.rect.minX, y: -entry.rect.minY))
             guard let prepared = renderTemporalDenoiseInputBuffer(
-                atOrigin,
+                entry.image,
                 bounds: originBounds,
                 width: width,
                 height: height,
@@ -720,9 +709,8 @@ final class VTFrameProcessorPipeline {
         var nextFrames: [VTFrameProcessorFrame] = []
         nextFrames.reserveCapacity(cappedNext.count)
         for entry in cappedNext {
-            let atOrigin = entry.image.transformed(by: CGAffineTransform(translationX: -entry.rect.minX, y: -entry.rect.minY))
             guard let prepared = renderTemporalDenoiseInputBuffer(
-                atOrigin,
+                entry.image,
                 bounds: originBounds,
                 width: width,
                 height: height,
@@ -744,6 +732,7 @@ final class VTFrameProcessorPipeline {
             fallbackFormat: sourcePixelFormat
         )
         guard let destinationBuffer = allocatePixelBuffer(
+            role: "temporalDenoise",
             width: destSpec.width,
             height: destSpec.height,
             pixelFormat: destSpec.pixelFormat,
@@ -806,7 +795,7 @@ final class VTFrameProcessorPipeline {
             return nil
         }
 
-        guard let (targetRect, width, height) = validatedIntegralExtent(image),
+        guard let (_, width, height) = validatedIntegralExtent(image),
               width <= 1920, height <= 1080 else {
             return nil
         }
@@ -828,9 +817,8 @@ final class VTFrameProcessorPipeline {
         }
 
         let originBounds = CGRect(x: 0, y: 0, width: width, height: height)
-        let imageAtOrigin = image.transformed(by: CGAffineTransform(translationX: -targetRect.minX, y: -targetRect.minY))
         guard let inputPrepared = renderInputBuffer(
-            imageAtOrigin,
+            image,
             bounds: originBounds,
             width: width,
             height: height,
@@ -850,6 +838,7 @@ final class VTFrameProcessorPipeline {
             fallbackFormat: pixelFormat
         )
         guard let destinationBuffer = allocatePixelBuffer(
+            role: "superResolution",
             width: destSpec.width,
             height: destSpec.height,
             pixelFormat: destSpec.pixelFormat,
@@ -1152,6 +1141,7 @@ final class VTFrameProcessorPipeline {
                 // here (the late callback will end it) so the next call creates a clean session and
                 // never races on `processor` or retained output buffers.
                 slot.detachTainted()
+                buffers.reset()
             } else if waitResult == .timedOut {
                 // Callback finished right as the wait expired; safe to retire the slow session now.
                 slot.end()
@@ -1274,6 +1264,7 @@ final class VTFrameProcessorPipeline {
         }
     }
 
+    /// Draws the image with its integral extent moved to the buffer's origin.
     private func renderTemporalDenoiseInputBuffer(
         _ image: CIImage,
         bounds: CGRect,
@@ -1283,38 +1274,33 @@ final class VTFrameProcessorPipeline {
         attributes: [String: Any],
         context: CIContext
     ) -> CVPixelBuffer? {
-        guard let target = allocatePixelBuffer(
-            width: width,
-            height: height,
-            pixelFormat: pixelFormat,
-            requiredAttributes: attributes
-        ) else {
-            return nil
-        }
-        attachRec709ColorMetadata(to: target)
+        buffers.input(for: image, role: "temporalDenoiseInput", width: width, height: height, pixelFormat: pixelFormat,
+                      requiredAttributes: attributes) { target in
+            let atOrigin = Self.movedToOrigin(image)
+            attachRec709ColorMetadata(to: target)
 
-        if let stagingFormat = uncompressedStagingFormat(for: pixelFormat) {
-            guard let staging = allocatePixelBuffer(
-                width: width,
-                height: height,
-                pixelFormat: stagingFormat,
-                requiredAttributes: [:]
-            ),
-            let transferSession = ensurePixelTransferSession() else {
-                return nil
+            if let stagingFormat = uncompressedStagingFormat(for: pixelFormat) {
+                guard let staging = allocatePixelBuffer(
+                    role: "temporalDenoiseStaging",
+                    width: width,
+                    height: height,
+                    pixelFormat: stagingFormat,
+                    requiredAttributes: [:]
+                ),
+                let transferSession = ensurePixelTransferSession() else {
+                    return false
+                }
+                attachRec709ColorMetadata(to: staging)
+                context.render(atOrigin, to: staging, bounds: bounds, colorSpace: GradeEngine.rec709)
+                return VTPixelTransferSessionTransferImage(transferSession, from: staging, to: target) == noErr
             }
-            attachRec709ColorMetadata(to: staging)
-            context.render(image, to: staging, bounds: bounds, colorSpace: GradeEngine.rec709)
-            guard VTPixelTransferSessionTransferImage(transferSession, from: staging, to: target) == noErr else {
-                return nil
-            }
-            return target
-        }
 
-        context.render(image, to: target, bounds: bounds, colorSpace: GradeEngine.rec709)
-        return target
+            context.render(atOrigin, to: target, bounds: bounds, colorSpace: GradeEngine.rec709)
+            return true
+        }
     }
 
+    /// Draws the image with its integral extent moved to the buffer's origin.
     private func renderInputBuffer(
         _ image: CIImage,
         bounds: CGRect,
@@ -1324,53 +1310,29 @@ final class VTFrameProcessorPipeline {
         attributes: [String: Any],
         context: CIContext
     ) -> CVPixelBuffer? {
-        guard let copy = allocatePixelBuffer(
-            width: width,
-            height: height,
-            pixelFormat: pixelFormat,
-            requiredAttributes: attributes
-        ) else {
-            return nil
-        }
         // Matches OpticalFlowSession.renderInputBuffer; IOSurface fencing orders the
         // VideoToolbox read after this render without an explicit GPU wait.
-        context.render(image, to: copy, bounds: bounds, colorSpace: GradeEngine.rec709)
-        return copy
+        buffers.input(for: image, role: "input", width: width, height: height, pixelFormat: pixelFormat,
+                      requiredAttributes: attributes) { target in
+            context.render(Self.movedToOrigin(image), to: target, bounds: bounds, colorSpace: GradeEngine.rec709)
+            return true
+        }
+    }
+
+    private static func movedToOrigin(_ image: CIImage) -> CIImage {
+        let rect = image.extent.integral
+        return image.transformed(by: CGAffineTransform(translationX: -rect.minX, y: -rect.minY))
     }
 
     private func allocatePixelBuffer(
+        role: String,
         width: Int,
         height: Int,
         pixelFormat: OSType,
         requiredAttributes: [String: Any]
     ) -> CVPixelBuffer? {
-        let base: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
-            kCVPixelBufferWidthKey as String: width,
-            kCVPixelBufferHeightKey as String: height,
-            kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
-            kCVPixelBufferMetalCompatibilityKey as String: true,
-        ]
-        var resolvedCF: CFDictionary?
-        let status = CVPixelBufferCreateResolvedAttributesDictionary(
-            kCFAllocatorDefault,
-            [base as CFDictionary, requiredAttributes as CFDictionary] as CFArray,
-            &resolvedCF
-        )
-        let finalAttrs: CFDictionary = (status == kCVReturnSuccess ? resolvedCF : nil) ?? (base as CFDictionary)
-        var buffer: CVPixelBuffer?
-        let createStatus = CVPixelBufferCreate(
-            kCFAllocatorDefault,
-            width,
-            height,
-            pixelFormat,
-            finalAttrs,
-            &buffer
-        )
-        guard createStatus == kCVReturnSuccess else {
-            return nil
-        }
-        return buffer
+        buffers.allocate(role: role, width: width, height: height, pixelFormat: pixelFormat,
+                         requiredAttributes: requiredAttributes)
     }
 
     // MARK: - Shared Chain Helpers

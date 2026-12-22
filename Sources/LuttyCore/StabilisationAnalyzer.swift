@@ -397,8 +397,7 @@ public actor StabilisationAnalyzer {
         let workWidth = max(16, Int((sourceDimensions.width * downscale).rounded()))
         let workHeight = max(16, Int((sourceDimensions.height * downscale).rounded()))
 
-        guard let workBufferA = makeWorkPixelBuffer(width: workWidth, height: workHeight),
-              let workBufferB = makeWorkPixelBuffer(width: workWidth, height: workHeight) else {
+        guard let workBuffers = makeWorkPixelBufferPool(width: workWidth, height: workHeight) else {
             throw LuttyError.message("Could not allocate working buffers for motion analysis.")
         }
 
@@ -434,91 +433,97 @@ public actor StabilisationAnalyzer {
         var reliableTransitions = 0
         var nonCutTransitions = 0
 
-        var previousBuffer: CVPixelBuffer? = nil
-        var previousPTS: CMTime = .zero
-        var useBufferA = true
-        var previousLuma: [UInt8] = []
         var lastReportedProgress = -1.0
 
         #if LUTTY_HAS_VT_FRAME_PROCESSOR
         let vtSession = includeRollingShutter ? VTOpticalFlowSession(width: workWidth, height: workHeight) : nil
         defer { vtSession?.end() }
+        let measuresShearPerPair = includeRollingShutter && vtSession == nil
+        #else
+        let measuresShearPerPair = includeRollingShutter
         #endif
 
         await progress?(0.0)
 
-        while true {
-            try Task.checkCancellation()
-            if let checkpoint {
-                try await checkpoint()
+        let workFrames = WorkFrameSource(
+            reader: reader, output: trackOutput, buffers: workBuffers, geometry: geometry,
+            width: workWidth, height: workHeight, context: context
+        )
+        let readerQueue = MediaReaderQueue("stabilisation")
+        // Each frame pair registers on its own, so pairs overlap. The VideoToolbox session is sequential, so its
+        // shear is measured where the results are consumed, in order.
+        try await withOrderedAnalysis(limit: 4) { () -> WorkFramePair? in
+            while true {
+                try Task.checkCancellation()
+                if let checkpoint {
+                    try await checkpoint()
+                }
+                switch try await workFrames.next(on: readerQueue) {
+                case .frame(let pair): return pair
+                case .skipped: continue
+                case .finished: return nil
+                }
             }
-
-            var decodedTime: CMTime? = nil
-            var decodedCurrent: CVPixelBuffer? = nil
-            var currentLuma: [UInt8] = []
-
-            let gotSample: Bool = autoreleasepool {
-                guard let sample = trackOutput.copyNextSampleBuffer() else { return false }
-                let pts = sample.presentationTimeStamp
-                guard pts.isNumeric, let pixelBuffer = sample.imageBuffer else { return true }
-                let targetBuffer = useBufferA ? workBufferA : workBufferB
-                renderNormalizedWorkFrame(
-                    from: pixelBuffer,
-                    geometry: geometry,
-                    into: targetBuffer,
-                    workWidth: workWidth,
-                    workHeight: workHeight,
-                    context: context
+        } analyse: { (pair: WorkFramePair) -> MeasuredPair in
+            guard let previous = pair.previous else {
+                return MeasuredPair(pair: pair, delta: .identity, shear: 0)
+            }
+            return autoreleasepool {
+                let delta = registerPair(
+                    previous: previous.buffer,
+                    current: pair.current.buffer,
+                    sourceDimensions: sourceDimensions
                 )
-                decodedTime = pts
-                decodedCurrent = targetBuffer
-                currentLuma = sampleSubsampledLuma(from: targetBuffer)
-                return true
+                let shear: Float
+                if measuresShearPerPair {
+                    #if LUTTY_HAS_VT_FRAME_PROCESSOR
+                    shear = measureRollingShutterShearVision(
+                        previous: previous.buffer,
+                        current: pair.current.buffer,
+                        sourceDimensions: sourceDimensions
+                    )
+                    #else
+                    shear = measureRollingShutterShear(
+                        previous: previous.buffer,
+                        current: pair.current.buffer,
+                        sourceDimensions: sourceDimensions
+                    )
+                    #endif
+                } else {
+                    shear = 0
+                }
+                return MeasuredPair(pair: pair, delta: delta, shear: shear)
             }
-
-            if !gotSample { break }
-            guard let pts = decodedTime, let currentBuffer = decodedCurrent else { continue }
-
+        } consume: { measured in
+            try Task.checkCancellation()
+            let current = measured.pair.current
+            let pts = current.time
             let frameIndex = frameTimestamps.count
             frameTimestamps.append(.init(pts))
 
-            if let prev = previousBuffer {
-                let lumaMAD = computeLumaMAD(previousLuma, currentLuma)
-                var delta: StabilisationMotionTrack.FrameMotionDelta = .identity
-                var shear: Float = 0
-
-                autoreleasepool {
-                    delta = registerPair(
-                        previous: prev,
-                        current: currentBuffer,
-                        sourceDimensions: sourceDimensions
-                    )
-                    if includeRollingShutter {
-                        #if LUTTY_HAS_VT_FRAME_PROCESSOR
-                        if let vtShear = vtSession?.measureShear(
-                            previous: prev,
-                            previousPTS: previousPTS,
-                            current: currentBuffer,
+            if let prev = measured.pair.previous {
+                let lumaMAD = computeLumaMAD(prev.luma, current.luma)
+                let delta = measured.delta
+                #if LUTTY_HAS_VT_FRAME_PROCESSOR
+                var shear = measured.shear
+                if let vtSession {
+                    autoreleasepool {
+                        shear = vtSession.measureShear(
+                            previous: prev.buffer,
+                            previousPTS: prev.time,
+                            current: current.buffer,
                             currentPTS: pts,
                             sourceDimensions: sourceDimensions
-                        ) {
-                            shear = vtShear
-                        } else {
-                            shear = measureRollingShutterShearVision(
-                                previous: prev,
-                                current: currentBuffer,
-                                sourceDimensions: sourceDimensions
-                            )
-                        }
-                        #else
-                        shear = measureRollingShutterShear(
-                            previous: prev,
-                            current: currentBuffer,
+                        ) ?? measureRollingShutterShearVision(
+                            previous: prev.buffer,
+                            current: current.buffer,
                             sourceDimensions: sourceDimensions
                         )
-                        #endif
                     }
                 }
+                #else
+                let shear = measured.shear
+                #endif
 
                 // Hard scene-cut detection: large luma jump alone or moderate luma jump + failed/spiked registration.
                 let diag = hypot(Double(sourceDimensions.width), Double(sourceDimensions.height))
@@ -552,11 +557,6 @@ public actor StabilisationAnalyzer {
                 shearSlopes?.append(0)
             }
 
-            previousBuffer = currentBuffer
-            previousPTS = pts
-            previousLuma = currentLuma
-            useBufferA.toggle()
-
             if let progress {
                 let fraction = min(0.99, max(0.0, pts.seconds / totalSeconds))
                 if fraction - lastReportedProgress >= 0.02 {
@@ -564,6 +564,7 @@ public actor StabilisationAnalyzer {
                     await progress(fraction)
                 }
             }
+            return true
         }
 
         if let error = reader.error {
@@ -598,6 +599,82 @@ public actor StabilisationAnalyzer {
             sceneCuts: sceneCuts,
             reliableFrameRatio: reliableRatio
         )
+    }
+
+    /// A rendered work frame. Nothing writes to the buffer again until every reference to it is gone.
+    private struct WorkFrame: @unchecked Sendable {
+        let buffer: CVPixelBuffer
+        let time: CMTime
+        let luma: [UInt8]
+    }
+
+    private struct WorkFramePair: Sendable {
+        let previous: WorkFrame?
+        let current: WorkFrame
+    }
+
+    private struct MeasuredPair: Sendable {
+        let pair: WorkFramePair
+        let delta: StabilisationMotionTrack.FrameMotionDelta
+        let shear: Float
+    }
+
+    /// Decodes frames in order and renders them at the working size. `next` runs only on the reader queue,
+    /// one call at a time.
+    private final class WorkFrameSource: @unchecked Sendable {
+        enum Step {
+            case frame(WorkFramePair)
+            case skipped
+            case finished
+        }
+
+        private let reader: AVAssetReader
+        private let output: AVAssetReaderTrackOutput
+        private let buffers: CVPixelBufferPool
+        private let geometry: VideoFrameGeometry
+        private let width: Int
+        private let height: Int
+        private let context: CIContext
+        private var previous: WorkFrame?
+
+        init(
+            reader: AVAssetReader, output: AVAssetReaderTrackOutput, buffers: CVPixelBufferPool,
+            geometry: VideoFrameGeometry, width: Int, height: Int, context: CIContext
+        ) {
+            self.reader = reader
+            self.output = output
+            self.buffers = buffers
+            self.geometry = geometry
+            self.width = width
+            self.height = height
+            self.context = context
+        }
+
+        func next(on queue: isolated MediaReaderQueue) throws -> Step {
+            try autoreleasepool {
+                guard let sample = output.copyNextSampleBuffer() else { return .finished }
+                let pts = sample.presentationTimeStamp
+                guard pts.isNumeric, let pixelBuffer = sample.imageBuffer else { return .skipped }
+                var buffer: CVPixelBuffer?
+                CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, buffers, &buffer)
+                guard let target = buffer else {
+                    throw LuttyError.message("Could not allocate working buffers for motion analysis.")
+                }
+                StabilisationAnalyzer.renderNormalizedWorkFrame(
+                    from: pixelBuffer,
+                    geometry: geometry,
+                    into: target,
+                    workWidth: width,
+                    workHeight: height,
+                    context: context
+                )
+                let current = WorkFrame(
+                    buffer: target, time: pts, luma: StabilisationAnalyzer.sampleSubsampledLuma(from: target)
+                )
+                defer { previous = current }
+                return .frame(WorkFramePair(previous: previous, current: current))
+            }
+        }
     }
 
     // MARK: - Pairwise Vision Registration & Rolling-Shutter Strip Flow (Testable Helpers)
@@ -952,23 +1029,19 @@ public actor StabilisationAnalyzer {
 
     // MARK: - Buffer & Luma Utilities
 
-    private static func makeWorkPixelBuffer(width: Int, height: Int) -> CVPixelBuffer? {
-        var buffer: CVPixelBuffer?
+    private static func makeWorkPixelBufferPool(width: Int, height: Int) -> CVPixelBufferPool? {
         let attrs: [String: Any] = [
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height,
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferCGImageCompatibilityKey as String: true,
             kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
             kCVPixelBufferMetalCompatibilityKey as String: true,
             kCVPixelBufferIOSurfacePropertiesKey as String: [:],
         ]
-        let status = CVPixelBufferCreate(
-            kCFAllocatorDefault,
-            width,
-            height,
-            kCVPixelFormatType_32BGRA,
-            attrs as CFDictionary,
-            &buffer
-        )
-        return status == kCVReturnSuccess ? buffer : nil
+        var pool: CVPixelBufferPool?
+        CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &pool)
+        return pool
     }
 
     #if LUTTY_HAS_VT_FRAME_PROCESSOR

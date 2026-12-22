@@ -142,7 +142,7 @@ extension WorkspaceOperation {
             let grade = try decision.grade(library: state.styleURLs)
             let source = URL(fileURLWithPath: file)
             let editedTime = GradeEngine.isVideo(source) ? (time ?? (file == state.current ? state.transport.time : nil)) : nil
-            let estimate = try await GradeEngine().estimateStyleControls(source: source, grade: grade, method: method,
+            let estimate = try await GradeEngine(context: SharedCIContexts.working).estimateStyleControls(source: source, grade: grade, method: method,
                                                                          editedTime: editedTime)
             let picture = estimate.applying(to: grade.picture, controls: controls)
             decision.picture = picture == PictureAdjustments() && decision.picture == nil ? nil : picture

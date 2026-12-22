@@ -90,6 +90,9 @@ package struct AudioBiquad {
         target = coefficients
     }
 
+    /// The coefficients in effect now.
+    package var coefficients: Coefficients { current }
+
     package var isBypassed: Bool {
         rampRemaining == 0 && current == .identity && z1 == 0 && z2 == 0
     }
@@ -134,6 +137,28 @@ package struct AudioBiquad {
         z1 = current.b1 * sample - current.a1 * output + z2
         z2 = current.b2 * sample - current.a2 * output
         return output
+    }
+
+    /// Filters `frames` consecutive samples in place, as `next` would one at a time.
+    package mutating func process(_ samples: UnsafeMutablePointer<Double>, frames: Int) {
+        var index = 0
+        while index < frames, rampRemaining > 0 {
+            samples[index] = next(samples[index])
+            index += 1
+        }
+        let c = current
+        var z1 = self.z1
+        var z2 = self.z2
+        while index < frames {
+            let sample = samples[index]
+            let output = c.b0 * sample + z1
+            z1 = c.b1 * sample - c.a1 * output + z2
+            z2 = c.b2 * sample - c.a2 * output
+            samples[index] = output
+            index += 1
+        }
+        self.z1 = z1
+        self.z2 = z2
     }
 
     /// Complex magnitude response |H(e^(j*omega))| at the given frequency in Hz.
@@ -243,17 +268,18 @@ private struct NoiseExpander {
         gain = 1
     }
 
-    mutating func processFrame(_ samples: inout [Double], channelCount: Int, amount: Double) {
+    /// Processes one frame whose channels are `stride` apart.
+    mutating func processFrame(_ samples: UnsafeMutablePointer<Double>, stride: Int, channelCount: Int, amount: Double) {
         guard amount > 1e-6 else {
             gain = 1.0
             return
         }
         var maxPower = 0.0
         for channel in 0..<channelCount {
-            let dry = samples[channel]
+            let dry = samples[channel * stride]
             let filtered = rumbleHPF[channel].next(dry)
             let value = dry + amount * (filtered - dry)
-            samples[channel] = value
+            samples[channel * stride] = value
             let p = value * value
             if p > maxPower { maxPower = p }
         }
@@ -282,12 +308,12 @@ private struct NoiseExpander {
             let raw = -(ratio - 1.0) * (below * below) / (2.0 * Self.kneeDB)
             targetGainDB = max(-maxReductionDB, raw)
         }
-        let targetGain = pow(10.0, targetGainDB / 20.0)
+        let targetGain = targetGainDB == 0 ? 1 : pow(10.0, targetGainDB / 20.0)
         let coeff = targetGain > gain ? attackCoeff : releaseCoeff
         gain = coeff * gain + (1.0 - coeff) * targetGain
 
         for channel in 0..<channelCount {
-            samples[channel] *= gain
+            samples[channel * stride] *= gain
         }
     }
 }
@@ -334,6 +360,8 @@ package struct LookAheadLimiter {
     private var gainRing: [Double]
     private var gainIndex = 0
     private var gainSum: Double
+    /// Unity gains written to `gainRing` in a row, up to `smoothLength`.
+    private var unityRun: Int
 
     package private(set) var limitingInBlock = false
 
@@ -358,7 +386,11 @@ package struct LookAheadLimiter {
 
         gainRing = [Double](repeating: 1.0, count: smoothLength)
         gainSum = Double(smoothLength)
+        unityRun = smoothLength
     }
+
+    /// The delay of any limiter at `rate` with the default look-ahead, whatever its ceiling and channels.
+    package static func delayLength(rate: Double) -> Int { LookAheadLimiter(rate: rate, channels: 1).delayLength }
 
     package mutating func reset() {
         for i in delayBuffer.indices { delayBuffer[i] = 0 }
@@ -372,6 +404,7 @@ package struct LookAheadLimiter {
         for i in gainRing.indices { gainRing[i] = 1.0 }
         gainIndex = 0
         gainSum = Double(smoothLength)
+        unityRun = smoothLength
         limitingInBlock = false
     }
 
@@ -380,34 +413,79 @@ package struct LookAheadLimiter {
     }
 
     package mutating func processFrame(_ samples: inout [Double], channelCount: Int, engaged: Bool) {
-        let count = min(channelCount, channels)
-
-        // 1. Detect the linked true peak and push the frame through the delay line.
-        let linkedPeak = detector.push(samples, count: count, measure: engaged)
-        let base = delayIndex * channels
-        for ch in 0..<count {
-            let delayed = delayBuffer[base + ch]
-            delayBuffer[base + ch] = samples[ch]
-            samples[ch] = delayed
+        samples.withUnsafeMutableBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return }
+            process(base, frames: 1, frameStride: 1, channelStride: 1, channelCount: channelCount, engaged: engaged)
         }
-        delayIndex += 1
-        if delayIndex == delayLength { delayIndex = 0 }
+    }
 
-        // 2. Sliding-window maximum over `maxWindow` samples via monotonic deque.
-        let currentIndex = sampleCounter
-        sampleCounter &+= 1
-        while dequeHead != dequeTail {
-            let prev = (dequeTail == 0 ? dequeCapacity : dequeTail) - 1
-            if dequeValues[prev] <= linkedPeak {
-                dequeTail = prev
-            } else {
-                break
+    /// Limits `frames` frames in place. Sample `ch` of frame `i` is `data[i * frameStride + ch * channelStride]`.
+    package mutating func process(_ data: UnsafeMutablePointer<Double>, frames: Int, frameStride: Int,
+                                  channelStride: Int, channelCount: Int, engaged: Bool) {
+        let count = min(channelCount, channels)
+        let unitySum = Double(smoothLength)
+        // Moved out for the block, so the loop checks uniqueness once rather than once per sample.
+        var delay = delayBuffer
+        delayBuffer = []
+        defer { delayBuffer = delay }
+        delay.withUnsafeMutableBufferPointer { delay in
+            for index in 0..<frames {
+                let samples = data + index * frameStride
+
+                // 1. Detect the linked true peak and push the frame through the delay line. Only peaks above the
+                // ceiling change the gain, so the detector may report any other as merely below it.
+                let linkedPeak = detector.push(samples, stride: channelStride, count: count, measure: engaged,
+                                               threshold: ceiling)
+                let base = delayIndex * channels
+                for ch in 0..<count {
+                    let delayed = delay[base + ch]
+                    delay[base + ch] = samples[ch * channelStride]
+                    samples[ch * channelStride] = delayed
+                }
+                delayIndex += 1
+                if delayIndex == delayLength { delayIndex = 0 }
+
+                // With no peak in the window and a smoother full of exact ones, steps 2 to 4 leave the gain at 1
+                // and only move their cursors.
+                let isOver = linkedPeak > ceiling
+                if !isOver, dequeHead == dequeTail, unityRun == smoothLength, gainSum == unitySum {
+                    sampleCounter &+= 1
+                    holdCounter = holdSamples
+                    gainIndex += 1
+                    if gainIndex == smoothLength { gainIndex = 0 }
+                    continue
+                }
+
+                let smoothGain = advanceGain(linkedPeak: linkedPeak, isOver: isOver, engaged: engaged)
+                if smoothGain < 0.999 { limitingInBlock = true }
+                if smoothGain < 1.0 {
+                    for ch in 0..<count {
+                        samples[ch * channelStride] *= smoothGain
+                    }
+                }
             }
         }
-        dequeIndices[dequeTail] = currentIndex
-        dequeValues[dequeTail] = linkedPeak
-        dequeTail += 1
-        if dequeTail == dequeCapacity { dequeTail = 0 }
+    }
+
+    private mutating func advanceGain(linkedPeak: Double, isOver: Bool, engaged: Bool) -> Double {
+        // 2. Sliding-window maximum over `maxWindow` samples via monotonic deque. Peaks at or below the ceiling
+        // never set the gain or displace a larger one, so they are not stored.
+        let currentIndex = sampleCounter
+        sampleCounter &+= 1
+        if isOver {
+            while dequeHead != dequeTail {
+                let prev = (dequeTail == 0 ? dequeCapacity : dequeTail) - 1
+                if dequeValues[prev] <= linkedPeak {
+                    dequeTail = prev
+                } else {
+                    break
+                }
+            }
+            dequeIndices[dequeTail] = currentIndex
+            dequeValues[dequeTail] = linkedPeak
+            dequeTail += 1
+            if dequeTail == dequeCapacity { dequeTail = 0 }
+        }
 
         let expiry = currentIndex &- maxWindow
         while dequeHead != dequeTail, (dequeIndices[dequeHead] &- expiry) <= 0 {
@@ -431,6 +509,7 @@ package struct LookAheadLimiter {
         // 4. Moving-average smoothing over `smoothLength` samples (smooth ramp, no overshoot).
         gainSum += envGain - gainRing[gainIndex]
         gainRing[gainIndex] = envGain
+        unityRun = envGain == 1.0 ? min(unityRun + 1, smoothLength) : 0
         gainIndex += 1
         if gainIndex == smoothLength {
             gainIndex = 0
@@ -438,16 +517,8 @@ package struct LookAheadLimiter {
             for v in gainRing { exact += v }
             gainSum = exact
         }
-        var smoothGain = gainSum / Double(smoothLength)
-        if envGain == 1.0, smoothGain > 0.9999999 { smoothGain = 1.0 }
-
-        if smoothGain < 0.999 { limitingInBlock = true }
-
-        if smoothGain < 1.0 {
-            for ch in 0..<count {
-                samples[ch] *= smoothGain
-            }
-        }
+        let smoothGain = gainSum / Double(smoothLength)
+        return envGain == 1.0 && smoothGain > 0.9999999 ? 1.0 : smoothGain
     }
 }
 
@@ -519,6 +590,8 @@ package final class AudioProcessorStages {
     package let sampleRate: Double
     package let denoiser: AudioNeuralDenoiser?
     package let voice: VoiceRendering?
+    package let hasNeuralDenoise: Bool
+    package let hasVoiceIsolation: Bool
     /// Frames added by the denoiser and voice unit, excluding the limiter.
     package let latencyFrames: Int
     /// Blocks the voice unit failed to render. Each one played the aligned dry signal instead.
@@ -526,6 +599,8 @@ package final class AudioProcessorStages {
 
     /// Planar block scratch, `channels × blockFrames`.
     package let block: UnsafeMutablePointer<Float>
+    /// The per-frame chain's planar scratch, laid out like `block`. It holds nothing between blocks.
+    fileprivate let work: UnsafeMutablePointer<Double>
     private let isolated: UnsafeMutablePointer<Float>
     private let blockList: UnsafeMutableAudioBufferListPointer
     /// Dry path aligned with the voice unit, `channels × voiceDelayLength`.
@@ -557,12 +632,16 @@ package final class AudioProcessorStages {
         self.sampleRate = sampleRate
         denoiser = topology.neuralDenoise ? makeDenoiser(sampleRate, count).flatMap { $0.usesModel ? $0 : nil } : nil
         voice = topology.voiceIsolation ? makeVoice(sampleRate, count).flatMap { $0.channels == count ? $0 : nil } : nil
+        hasNeuralDenoise = denoiser != nil
+        hasVoiceIsolation = voice != nil
         let voiceLatency = voice?.latencyFrames ?? 0
         latencyFrames = (denoiser?.latencyFrames ?? 0) + voiceLatency
 
         let size = count * Self.blockFrames
         block = .allocate(capacity: size)
         block.initialize(repeating: 0, count: size)
+        work = .allocate(capacity: size)
+        work.initialize(repeating: 0, count: size)
         isolated = .allocate(capacity: size)
         isolated.initialize(repeating: 0, count: size)
         blockList = AudioBufferList.allocate(maximumBuffers: count)
@@ -584,10 +663,52 @@ package final class AudioProcessorStages {
         voiceRunning = voiceMode != .off
     }
 
+    /// The stages of `recorded` for a chain fed their recorded output: same latency and roles, no engines.
+    package init(replaying recorded: Recorded) {
+        topology = recorded.topology
+        channels = recorded.channels
+        sampleRate = recorded.sampleRate
+        denoiser = nil
+        voice = nil
+        hasNeuralDenoise = recorded.hasNeuralDenoise
+        hasVoiceIsolation = recorded.hasVoiceIsolation
+        latencyFrames = recorded.latencyFrames
+        let size = recorded.channels * Self.blockFrames
+        block = .allocate(capacity: size)
+        block.initialize(repeating: 0, count: size)
+        work = .allocate(capacity: size)
+        work.initialize(repeating: 0, count: size)
+        isolated = .allocate(capacity: size)
+        isolated.initialize(repeating: 0, count: size)
+        blockList = AudioBufferList.allocate(maximumBuffers: recorded.channels)
+        voiceDelayLength = 1
+        voiceDelay = nil
+        dryWeight = 1
+        isolatedWeight = 0
+        voiceRunning = false
+    }
+
+    /// What a chain must know about stages it does not run.
+    package struct Recorded: Sendable {
+        package let topology: AudioProcessor.Topology
+        package let channels: Int
+        package let sampleRate: Double
+        package let hasNeuralDenoise: Bool
+        package let hasVoiceIsolation: Bool
+        package let latencyFrames: Int
+    }
+
+    package var recorded: Recorded {
+        Recorded(topology: topology, channels: channels, sampleRate: sampleRate, hasNeuralDenoise: hasNeuralDenoise,
+                 hasVoiceIsolation: hasVoiceIsolation, latencyFrames: latencyFrames)
+    }
+
     deinit {
         let size = channels * Self.blockFrames
         block.deinitialize(count: size)
         block.deallocate()
+        work.deinitialize(count: size)
+        work.deallocate()
         isolated.deinitialize(count: size)
         isolated.deallocate()
         free(blockList.unsafeMutablePointer)
@@ -597,8 +718,13 @@ package final class AudioProcessorStages {
         }
     }
 
-    package var hasNeuralDenoise: Bool { denoiser != nil }
-    package var hasVoiceIsolation: Bool { voice != nil }
+    /// Whether the stages change the signal. False for the basic chain, and for one that replays recorded output.
+    package var isRendering: Bool { denoiser != nil || voice != nil }
+    /// Whether the output is the same however the input is divided into calls. RNNoise at its own rate works sample
+    /// by sample between whole model frames. Its resampler and the voice unit are not relied on for this.
+    package var ignoresBlockDivision: Bool {
+        voice == nil && (denoiser == nil || sampleRate == AudioNeuralDenoiser.rnnoiseSampleRate)
+    }
     /// Whether the voice unit is currently rendering.
     package var isVoiceRunning: Bool { voice != nil && voiceRunning }
 
@@ -777,6 +903,22 @@ package struct AudioProcessor {
             return value
         }
 
+        /// `next` over a column, for a block whose `highPassWet` has settled at 0 or 1.
+        mutating func process(_ samples: UnsafeMutablePointer<Double>, frames: Int, highPassWet: Double) {
+            if highPassWet > 1e-6 { highPass.process(samples, frames: frames) }
+            // A bypassed band stays bypassed until its target changes, which only happens between blocks.
+            guard bands.contains(where: { !$0.isBypassed }) else { return }
+            bands.withUnsafeMutableBufferPointer { bands in
+                for frame in 0..<frames {
+                    var value = samples[frame]
+                    for index in bands.indices where !bands[index].isBypassed {
+                        value = bands[index].next(value)
+                    }
+                    samples[frame] = value
+                }
+            }
+        }
+
         private static func highPassCoefficients(for frequencyHz: Double, rate: Double) -> AudioBiquad.Coefficients {
             AudioBiquad.Coefficients.make(.highPass, frequency: frequencyHz, sampleRate: rate)
         }
@@ -794,7 +936,7 @@ package struct AudioProcessor {
         }
     }
 
-    private struct VoiceGains {
+    private struct VoiceGains: Equatable {
         var low: Double
         var voice: Double
         var high: Double
@@ -849,7 +991,6 @@ package struct AudioProcessor {
     private var centerVoice: VoiceBandSplitter?
     private var denoiser: NoiseExpander
     private var limiter: LookAheadLimiter?
-    private var work: [Double]
 
     package var isLimiting: Bool { limiter?.limitingInBlock ?? false }
     /// Total delay of the chain: denoiser, voice unit and limiter look-ahead.
@@ -921,7 +1062,6 @@ package struct AudioProcessor {
         centerVoice = count > 1 && center != nil ? VoiceBandSplitter(rate: rate) : nil
         denoiser = NoiseExpander(rate: rate, channels: count)
         limiter = applyLimiter ? LookAheadLimiter(rate: rate, channels: count, ceilingDB: ceilingDB) : nil
-        work = [Double](repeating: 0, count: count)
         self.stages.reset(voiceMode: edits.voiceMode)
     }
 
@@ -980,6 +1120,37 @@ package struct AudioProcessor {
         _ = processAndMeasure(buffers, frames: frames, measure: false)
     }
 
+    /// The planar output of the block stages, `AudioProcessorStages.blockFrames` apart per channel, and its frames.
+    package typealias StageTap = (UnsafePointer<Float>, Int) -> Void
+
+    /// The stages this chain runs, for a later chain that replays what `tap` received.
+    package var recordedStages: AudioProcessorStages.Recorded { stages.recorded }
+    package var ignoresBlockDivision: Bool { stages.ignoresBlockDivision }
+    package var rendersStages: Bool { stages.isRendering }
+
+    /// `process`, handing the block stages' output to `tap` before the rest of the chain. A chain that renders no
+    /// stages never calls it.
+    package mutating func process(_ buffers: UnsafeMutableAudioBufferListPointer, frames: Int, tap: @escaping StageTap) {
+        _ = processAndMeasure(buffers, frames: frames, measure: false, tap: tap)
+    }
+
+    /// Feeds silence to the block stages alone. Nothing reaches the rest of the chain, so only a chain that is about
+    /// to reset or end may call it.
+    package mutating func flushStages(frames: Int, tap: StageTap) {
+        guard stages.isRendering else { return }
+        var remaining = frames
+        while remaining > 0 {
+            let count = min(AudioProcessorStages.blockFrames, remaining)
+            for channel in 0..<channelCount {
+                (stages.block + channel * AudioProcessorStages.blockFrames).update(repeating: 0, count: count)
+            }
+            stages.process(frames: count, denoise: currentNoise, voiceMode: edits.voiceMode,
+                           smoothing: Float(1 - paramSmoothCoeff))
+            tap(stages.block, count)
+            remaining -= count
+        }
+    }
+
     package mutating func processWithMeter(_ buffers: UnsafeMutableAudioBufferListPointer, frames: Int,
                                    timestamp: Double) -> AudioMeterReading {
         var reading = processAndMeasure(buffers, frames: frames, measure: true)
@@ -988,7 +1159,7 @@ package struct AudioProcessor {
     }
 
     private mutating func processAndMeasure(_ buffers: UnsafeMutableAudioBufferListPointer, frames: Int,
-                                            measure: Bool) -> AudioMeterReading {
+                                            measure: Bool, tap: StageTap? = nil) -> AudioMeterReading {
         guard frames > 0, let first = buffers.first,
               let firstData = first.mData?.assumingMemoryBound(to: Float.self) else {
             return AudioMeterReading(channelCount: channelCount)
@@ -1013,54 +1184,54 @@ package struct AudioProcessor {
         let activeChannels = min(channelCount, planar ? buffers.count : stride)
         let blockFrames = AudioProcessorStages.blockFrames
         let block = stages.block
-        let runsStages = stages.hasNeuralDenoise || stages.hasVoiceIsolation
+        let work = stages.work
+        let runsStages = stages.isRendering
         let stageSmoothing = Float(1 - paramSmoothCoeff)
 
         var offset = 0
         while offset < frames {
-            let count = runsStages ? min(blockFrames, frames - offset) : frames - offset
-            if runsStages {
-                // 1. Gather the block into planar scratch; missing or non-finite samples become silence.
-                for ch in 0..<channelCount {
-                    let destination = block + ch * blockFrames
-                    for i in 0..<count {
-                        destination[i] = ch < activeChannels
-                            ? Self.sample(buffers, planar: planar, interleaved: firstData, stride: stride,
-                                          frame: offset + i, channel: ch)
-                            : 0
-                    }
+            let count = min(blockFrames, frames - offset)
+            // 1. Gather the block into planar scratch; missing or non-finite samples become silence.
+            for ch in 0..<channelCount {
+                if runsStages {
+                    Self.gather(buffers, planar: planar, interleaved: firstData, stride: stride, offset: offset,
+                                frames: count, channel: ch < activeChannels ? ch : nil, into: block + ch * blockFrames)
+                } else {
+                    Self.gather(buffers, planar: planar, interleaved: firstData, stride: stride, offset: offset,
+                                frames: count, channel: ch < activeChannels ? ch : nil, into: work + ch * blockFrames)
                 }
+            }
+            if runsStages {
                 // 2. Block stages: RNNoise, then Apple Sound Isolation. Both keep a fixed latency.
                 stages.process(frames: count, denoise: currentNoise, voiceMode: edits.voiceMode,
                                smoothing: stageSmoothing)
+                tap?(block, count)
+                for ch in 0..<channelCount {
+                    let source = block + ch * blockFrames
+                    let destination = work + ch * blockFrames
+                    for i in 0..<count { destination[i] = Double(source[i]) }
+                }
             }
 
-            // 3. Per-frame chain and output. The basic chain reads each frame directly.
-            for i in 0..<count {
-                let frame = offset + i
-                for ch in 0..<channelCount {
-                    if runsStages {
-                        work[ch] = Double(block[ch * blockFrames + i])
-                    } else {
-                        work[ch] = ch < activeChannels
-                            ? Double(Self.sample(buffers, planar: planar, interleaved: firstData, stride: stride,
-                                                 frame: frame, channel: ch))
-                            : 0
+            // 3. Per-frame chain and output.
+            processChain(work, frames: count, activeChannels: activeChannels, limiterEngaged: limiterEngaged)
+            for ch in 0..<activeChannels {
+                let source = work + ch * blockFrames
+                if planar {
+                    guard let pointer = buffers[ch].mData?.assumingMemoryBound(to: Float.self) else { continue }
+                    let end = min(offset + count, Int(buffers[ch].mDataByteSize) / MemoryLayout<Float>.size)
+                    for frame in offset..<max(offset, end) { pointer[frame] = Float(source[frame - offset]) }
+                } else {
+                    var destination = firstData + offset * stride + ch
+                    for i in 0..<count {
+                        destination.pointee = Float(source[i])
+                        destination += stride
                     }
                 }
-                processFrame(activeChannels: activeChannels, limiterEngaged: limiterEngaged)
-                for ch in 0..<activeChannels {
-                    if planar {
-                        if let pointer = buffers[ch].mData?.assumingMemoryBound(to: Float.self),
-                           frame < Int(buffers[ch].mDataByteSize) / MemoryLayout<Float>.size {
-                            pointer[frame] = Float(work[ch])
-                        }
-                    } else {
-                        firstData[frame * stride + ch] = Float(work[ch])
-                    }
-                }
-                if measure {
-                    accumulateMeter(activeChannels: activeChannels, leftPeak: &leftPeak, rightPeak: &rightPeak,
+            }
+            if measure {
+                for i in 0..<count {
+                    accumulateMeter(work + i, activeChannels: activeChannels, leftPeak: &leftPeak, rightPeak: &rightPeak,
                                     leftSumSq: &leftSumSq, rightSumSq: &rightSumSq, clipped: &clipped)
                 }
             }
@@ -1079,8 +1250,55 @@ package struct AudioProcessor {
         )
     }
 
-    private mutating func processFrame(activeChannels: Int, limiterEngaged: Bool) {
-        // 1. Advance smooth scalar ramps.
+    /// Runs the double-precision chain over a planar block, `AudioProcessorStages.blockFrames` apart per channel.
+    private mutating func processChain(_ work: UnsafeMutablePointer<Double>, frames: Int, activeChannels: Int,
+                                       limiterEngaged: Bool) {
+        let stride = AudioProcessorStages.blockFrames
+        // 4. Post-gain linked adaptive-floor downward expander, the Denoise fallback without RNNoise.
+        let runsExpander = !stages.hasNeuralDenoise
+        if isSettled(activeChannels: activeChannels) {
+            // Every parameter holds its target for the whole block, so each stage can run over it in turn.
+            for i in 0..<frames { shapeVoice(work + i, activeChannels: activeChannels) }
+            for ch in 0..<activeChannels {
+                let column = work + ch * stride
+                channels[ch].process(column, frames: frames, highPassWet: currentHighPassWet)
+                let mute = currentMutes[ch]
+                let gain = currentGain
+                for i in 0..<frames { column[i] = column[i] * mute * gain }
+            }
+            if runsExpander, currentNoise > 1e-6 {
+                for i in 0..<frames {
+                    denoiser.processFrame(work + i, stride: stride, channelCount: activeChannels, amount: currentNoise)
+                }
+            }
+        } else {
+            for i in 0..<frames {
+                let frame = work + i
+                advanceParameters(activeChannels: activeChannels)
+                shapeVoice(frame, activeChannels: activeChannels)
+                for ch in 0..<activeChannels {
+                    frame[ch * stride] = channels[ch].next(frame[ch * stride], highPassWet: currentHighPassWet)
+                        * currentMutes[ch] * currentGain
+                }
+                if runsExpander, currentNoise > 1e-6 {
+                    denoiser.processFrame(frame, stride: stride, channelCount: activeChannels, amount: currentNoise)
+                }
+            }
+        }
+
+        // 5. Look-ahead true-peak limiter.
+        limiter?.process(work, frames: frames, frameStride: 1, channelStride: stride, channelCount: activeChannels,
+                         engaged: limiterEngaged)
+    }
+
+    private func isSettled(activeChannels: Int) -> Bool {
+        currentGain == targetGain && currentNoise == targetNoise && currentVoice == targetVoice
+            && currentHighPassWet == targetHighPassWet
+            && (0..<activeChannels).allSatisfy { currentMutes[$0] == targetMutes[$0] }
+    }
+
+    /// 1. Advance smooth scalar ramps.
+    private mutating func advanceParameters(activeChannels: Int) {
         currentGain = smooth(currentGain, toward: targetGain, coeff: paramSmoothCoeff)
         currentNoise = smooth(currentNoise, toward: targetNoise, coeff: paramSmoothCoeff)
         currentVoice.low = smooth(currentVoice.low, toward: targetVoice.low, coeff: paramSmoothCoeff)
@@ -1092,11 +1310,14 @@ package struct AudioProcessor {
         for ch in 0..<activeChannels {
             currentMutes[ch] = smooth(currentMutes[ch], toward: targetMutes[ch], coeff: muteSmoothCoeff)
         }
+    }
 
-        // 2. Mid/Side phase-coherent voice filter, used when Apple Sound Isolation is not in the chain.
+    /// 2. Mid/Side phase-coherent voice filter, used when Apple Sound Isolation is not in the chain.
+    private mutating func shapeVoice(_ frame: UnsafeMutablePointer<Double>, activeChannels: Int) {
+        let stride = AudioProcessorStages.blockFrames
         if let leftIndex, let rightIndex, leftIndex < activeChannels, rightIndex < activeChannels {
-            let l = work[leftIndex]
-            let r = work[rightIndex]
+            let l = frame[leftIndex * stride]
+            let r = frame[rightIndex * stride]
             let mid = (l + r) * 0.5
             let side = (l - r) * 0.5
             let shapedMid = midVoice.next(mid, lowGain: currentVoice.low, voiceGain: currentVoice.voice,
@@ -1107,67 +1328,69 @@ package struct AudioProcessor {
                 shapedSide = side + currentVoice.wet * (aligned - side)
             }
             shapedSide *= currentVoice.side
-            work[leftIndex] = shapedMid + shapedSide
-            work[rightIndex] = shapedMid - shapedSide
+            frame[leftIndex * stride] = shapedMid + shapedSide
+            frame[rightIndex * stride] = shapedMid - shapedSide
         }
         if let centerIndex, centerIndex < activeChannels, let center = centerVoice?.next(
-            work[centerIndex], lowGain: currentVoice.low, voiceGain: currentVoice.voice,
+            frame[centerIndex * stride], lowGain: currentVoice.low, voiceGain: currentVoice.voice,
             highGain: currentVoice.high, wet: currentVoice.wet
         ) {
-            work[centerIndex] = center
+            frame[centerIndex * stride] = center
         } else if channelCount == 1 {
-            work[0] = midVoice.next(work[0], lowGain: currentVoice.low, voiceGain: currentVoice.voice,
-                                    highGain: currentVoice.high, wet: currentVoice.wet)
+            frame[0] = midVoice.next(frame[0], lowGain: currentVoice.low, voiceGain: currentVoice.voice,
+                                     highGain: currentVoice.high, wet: currentVoice.wet)
         }
-
-        // 3. Per-channel rumble high-pass, 5-band EQ, channel mutes, and gain.
-        for ch in 0..<activeChannels {
-            work[ch] = channels[ch].next(work[ch], highPassWet: currentHighPassWet) * currentMutes[ch] * currentGain
-        }
-
-        // 4. Post-gain linked adaptive-floor downward expander, the Denoise fallback without RNNoise.
-        if !stages.hasNeuralDenoise, currentNoise > 1e-6 {
-            denoiser.processFrame(&work, channelCount: activeChannels, amount: currentNoise)
-        }
-
-        // 5. Look-ahead true-peak limiter.
-        limiter?.processFrame(&work, channelCount: activeChannels, engaged: limiterEngaged)
     }
 
-    private func accumulateMeter(activeChannels: Int, leftPeak: inout Float, rightPeak: inout Float,
+    private func accumulateMeter(_ frame: UnsafePointer<Double>, activeChannels: Int, leftPeak: inout Float, rightPeak: inout Float,
                                  leftSumSq: inout Double, rightSumSq: inout Double, clipped: inout Bool) {
         let left = leftIndex ?? 0
-        let l = left < activeChannels ? work[left] : 0
+        let stride = AudioProcessorStages.blockFrames
+        let l = left < activeChannels ? frame[left * stride] : 0
         let al = Float(abs(l))
         if al > leftPeak { leftPeak = al }
         leftSumSq += l * l
         if al >= 0.999 { clipped = true }
         let right = rightIndex ?? 1
         if right < activeChannels {
-            let r = work[right]
+            let r = frame[right * stride]
             let ar = Float(abs(r))
             if ar > rightPeak { rightPeak = ar }
             rightSumSq += r * r
         }
         if !clipped {
-            clipped = work[..<activeChannels].contains { abs($0) >= 1 }
+            clipped = (0..<activeChannels).contains { abs(frame[$0 * stride]) >= 1 }
         }
     }
 
-    /// One input sample; missing or non-finite samples read as silence.
-    private static func sample(_ buffers: UnsafeMutableAudioBufferListPointer, planar: Bool,
-                               interleaved: UnsafeMutablePointer<Float>, stride: Int,
-                               frame: Int, channel: Int) -> Float {
-        var value: Float = 0
-        if planar {
-            if let pointer = buffers[channel].mData?.assumingMemoryBound(to: Float.self),
-               frame < Int(buffers[channel].mDataByteSize) / MemoryLayout<Float>.size {
-                value = pointer[frame]
+    /// Copies `frames` samples of one channel; missing or non-finite samples read as silence, and so does a nil channel.
+    @inline(__always)
+    private static func gather<Sample: BinaryFloatingPoint>(
+        _ buffers: UnsafeMutableAudioBufferListPointer, planar: Bool, interleaved: UnsafeMutablePointer<Float>,
+        stride: Int, offset: Int, frames: Int, channel: Int?, into destination: UnsafeMutablePointer<Sample>
+    ) {
+        var source: UnsafeMutablePointer<Float>?
+        var step = 1
+        var available = frames
+        if let channel {
+            if planar {
+                source = buffers[channel].mData?.assumingMemoryBound(to: Float.self)
+                available = min(frames, max(0, Int(buffers[channel].mDataByteSize) / MemoryLayout<Float>.size - offset))
+            } else {
+                source = interleaved + channel
+                step = stride
             }
-        } else {
-            value = interleaved[frame * stride + channel]
         }
-        return value.isFinite ? value : 0
+        guard let source else {
+            destination.update(repeating: 0, count: frames)
+            return
+        }
+        let first = source + offset * step
+        for i in 0..<available {
+            let value = first[i * step]
+            destination[i] = value.isFinite ? Sample(value) : 0
+        }
+        for i in available..<frames { destination[i] = 0 }
     }
 
     private func smooth(_ current: Double, toward target: Double, coeff: Double) -> Double {

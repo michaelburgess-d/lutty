@@ -5,6 +5,10 @@ import ImageIO
 import Testing
 @testable import LuttyCore
 
+@Test(.fastTest, .timeLimit(.minutes(1))) func toolAvailabilityMatchesFullCapabilities() {
+    #expect(MediaFormats.ffmpegAvailable == MediaFormats.capabilities.ffmpegAvailable)
+}
+
 @Test(.fastTest, .timeLimit(.minutes(1))) func customPNGPreservesAlphaThroughPaddingAndGrading() async throws {
     let directory = try makeMediaFormatScratch()
     defer { try? FileManager.default.removeItem(at: directory) }

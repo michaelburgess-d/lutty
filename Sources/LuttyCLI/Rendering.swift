@@ -7,7 +7,7 @@ import Foundation
 import LuttyCore
 
 struct Render {
-    let engine = GradeEngine()
+    let engine = GradeEngine(context: SharedCIContexts.working)
 
     func prepare(_ grade: Grade, source: String) async throws -> Grade {
         try await engine.preparedGrade(for: URL(fileURLWithPath: source), with: grade)
@@ -26,7 +26,9 @@ struct Render {
         var sourceIsHDR = false
     }
 
-    func frame(_ path: String, at time: Double?, grade: Grade, scrub: Bool = false) async throws -> Frame {
+    /// `rendersRepeatedly` keeps a still's decoded pixels in memory, for callers that grade one frame many times.
+    func frame(_ path: String, at time: Double?, grade: Grade, scrub: Bool = false,
+               rendersRepeatedly: Bool = false) async throws -> Frame {
         let source = URL(fileURLWithPath: path)
         guard FileManager.default.fileExists(atPath: path) else {
             throw CLIError.failed("E_MEDIA", "Source file is missing.")
@@ -74,8 +76,11 @@ struct Render {
         }
         if time != nil { throw CLIError.usage("A frame time requires a video.") }
         let input = grade.input.supported(for: source)
-        return Frame(image: try engine.openStill(source, lensCorrection: grade.geometry.rawLensCorrection, input: input),
-                     time: nil, stillInput: input)
+        let lensCorrection = grade.geometry.rawLensCorrection
+        let image = try rendersRepeatedly
+            ? engine.openDecodedStill(source, lensCorrection: lensCorrection, input: input)
+            : engine.openStill(source, lensCorrection: lensCorrection, input: input)
+        return Frame(image: image, time: nil, stillInput: input)
     }
 
     func graded(_ frame: Frame, with grade: Grade, includeText: Bool = true) -> CIImage {

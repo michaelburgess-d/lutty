@@ -114,6 +114,8 @@ public enum CompositionExportPipeline {
     }
 
     /// Exports a rendered video composition and optional mixed audio stream atomically to `destination`.
+    /// Pass the `engine` the frames are composed with to share its context. Frames only overlap on the GPU when that
+    /// context comes from `GradeEngine.overlappedContext()`.
     public static func export(
         duration: CMTime,
         frameRate: FrameRate,
@@ -122,6 +124,7 @@ public enum CompositionExportPipeline {
         video: any CompositionFrameRenderer,
         audio: (any CompositionAudioProvider)? = nil,
         to destination: URL,
+        engine: GradeEngine? = nil,
         progress: (@Sendable (Double) async -> Void)? = nil
     ) async throws -> CompositionExportResult {
         try validate(duration: duration, canvasSize: canvasSize, delivery: delivery)
@@ -219,11 +222,20 @@ public enum CompositionExportPipeline {
         try staging.recordMovie(stagedURL, since: beforeStart)
         writer.startSession(atSourceTime: .zero)
 
-        let engine = GradeEngine()
+        let context = engine?.context ?? GradeEngine.overlappedContext()
         let blackCanvas = CIImage(color: .black).cropped(to: outputBounds)
         let videoFramesWrittenLock = OSAllocatedUnfairLock(initialState: 0)
         let audioFramesWrittenLock = OSAllocatedUnfairLock(initialState: Int64(0))
         let nextVideoFrameIndex = OSAllocatedUnfairLock(initialState: 0)
+
+        // Used only on `videoWriterQueue`.
+        let renderWindow = OrderedRenderWindow(context: context) { [weak writer] buffer, time in
+            guard let writer else { throw CancellationError() }
+            guard adaptor.append(buffer, withPresentationTime: time) else {
+                throw writer.error ?? LuttyError.message("Could not write a composition video frame.")
+            }
+            videoFramesWrittenLock.withLock { $0 += 1 }
+        }
 
         let videoPump = ExportTrackPump(
             label: "composition.video",
@@ -244,24 +256,23 @@ public enum CompositionExportPipeline {
                 guard TimelineTimeMath.isTimelineTime(masterTime), masterTime < duration else { return nil }
                 let image = try video.renderFrame(at: masterTime, frameIndex: index)
                 return QueuedVideoFrame(image: image, time: masterTime, frameIndex: index)
-            }
-        ) { [weak writer] frame, _ in
-            guard let writer else { throw CancellationError() }
-            try Self.appendVideoFrame(
-                frame.image,
-                at: frame.time,
-                frameIndex: frame.frameIndex,
-                outputBounds: outputBounds,
-                blackCanvas: blackCanvas,
-                isEightBit: isEightBit,
-                delivery: delivery,
-                engine: engine,
-                adaptor: adaptor,
-                writer: writer
-            )
-            videoFramesWrittenLock.withLock { $0 += 1 }
-            return min(1.0, max(0.0, Double(frame.frameIndex + 1) / Double(totalFrames)))
-        }
+            },
+            write: { frame, _ in
+                try Self.submitVideoFrame(
+                    frame.image,
+                    at: frame.time,
+                    frameIndex: frame.frameIndex,
+                    outputBounds: outputBounds,
+                    blackCanvas: blackCanvas,
+                    isEightBit: isEightBit,
+                    delivery: delivery,
+                    adaptor: adaptor,
+                    to: renderWindow
+                )
+                return min(1.0, max(0.0, Double(frame.frameIndex + 1) / Double(totalFrames)))
+            },
+            flushOne: { try renderWindow.appendOldest() }
+        )
 
         var audioPump: ExportTrackPump<CMSampleBuffer>?
         if let audio, let audioInput, let audioBuffer {
@@ -468,7 +479,8 @@ public enum CompositionExportPipeline {
 
     // MARK: Video Frame Rendering
 
-    private static func appendVideoFrame(
+    /// Starts rendering a frame. The window appends it later, in order.
+    private static func submitVideoFrame(
         _ image: CIImage,
         at time: CMTime,
         frameIndex: Int,
@@ -476,9 +488,8 @@ public enum CompositionExportPipeline {
         blackCanvas: CIImage,
         isEightBit: Bool,
         delivery: CompositionDeliverySettings,
-        engine: GradeEngine,
         adaptor: AVAssetWriterInputPixelBufferAdaptor,
-        writer: AVAssetWriter
+        to window: OrderedRenderWindow
     ) throws {
         var pixelBuffer: CVPixelBuffer?
         guard let pool = adaptor.pixelBufferPool,
@@ -510,10 +521,7 @@ public enum CompositionExportPipeline {
                 : opaque
         }
 
-        engine.context.render(quantized, to: buffer, bounds: outputBounds, colorSpace: GradeEngine.rec709)
-        guard adaptor.append(buffer, withPresentationTime: time) else {
-            throw writer.error ?? LuttyError.message("Could not write a composition video frame.")
-        }
+        try window.submit(quantized, to: buffer, bounds: outputBounds, colorSpace: GradeEngine.rec709, at: time)
     }
 
     // MARK: Audio Packaging

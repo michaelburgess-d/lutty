@@ -3,11 +3,17 @@ import LuttyCore
 
 extension WorkspaceOperation {
     func mediaInfo(_ file: String) throws -> [String: Any] {
-        let url = URL(fileURLWithPath: file)
+        mediaInfo(file, selected: state.selected.contains(file), dropped: state.dropped.contains(file))
+    }
+
+    private func mediaInfo(_ file: String, selected: Bool, dropped: Bool) -> [String: Any] {
+        let url = URL(filePath: file, directoryHint: .notDirectory)
+        let decision = state.decisions[file]
         return ["path": file, "name": url.lastPathComponent, "kind": GradeEngine.isVideo(url) ? "video" : "still",
-                "selected": state.selected.contains(file), "dropped": state.dropped.contains(file),
+                "selected": selected, "dropped": dropped,
                 "missing": !FileManager.default.fileExists(atPath: file),
-                "input": state.decision(file).input, "edited": state.decisions[file] != nil, "mark": state.mark(for: file).rawValue]
+                "input": decision?.input ?? AdditionalCommands.defaultInput(file, state: state), "edited": decision != nil,
+                "mark": state.mark(for: file).rawValue]
     }
 
     private func listing(_ filter: WorkspaceState.Filter? = nil) throws -> [String: Any] {
@@ -15,8 +21,28 @@ extension WorkspaceOperation {
     }
 
     private func listing(files: [String]) throws -> [String: Any] {
-        ["folder": state.folder.map { $0 as Any } ?? NSNull(), "count": files.count,
-         "current": state.current.map { $0 as Any } ?? NSNull(), "items": try files.map(mediaInfo)]
+        listing(items: mediaInfo(files))
+    }
+
+    private func listing(items: [[String: Any]]) -> [String: Any] {
+        ["folder": state.folder.map { $0 as Any } ?? NSNull(), "count": items.count,
+         "current": state.current.map { $0 as Any } ?? NSNull(), "items": items]
+    }
+
+    private func mediaInfo(_ files: [String]) -> [[String: Any]] {
+        let (selected, dropped) = (Set(state.selected), Set(state.dropped))
+        return files.map { mediaInfo($0, selected: selected.contains($0), dropped: dropped.contains($0)) }
+    }
+
+    /// The listing of grouped files with each group's own items, which are the same entries.
+    private func listing(groups: [[MediaGrouping.Item]]) -> (listing: [String: Any], groups: [[[String: Any]]]) {
+        let items = mediaInfo(groups.flatMap { $0.map(\.url.path) })
+        var start = 0
+        let grouped = groups.map { group -> [[String: Any]] in
+            defer { start += group.count }
+            return Array(items[start..<(start + group.count)])
+        }
+        return (listing(items: items), grouped)
     }
 
     func mediaList() async throws -> [String: Any] {
@@ -163,6 +189,13 @@ extension WorkspaceOperation {
                 cullMembership = CullBrowsing.membership(burstGroups)
             }
         }
+        var momentSignals: [URL: MomentSignalBundle] = [:]
+        if needsMoments {
+            let videos = files.filter { GradeEngine.isVideo($0) }
+            let clips = videos.map { (url: $0, inputProfile: InputProfile(rawValue: state.decision($0.path).input)) }
+            // An unreadable cache counts as no results, as it does for one clip.
+            try? MomentAnalyzer.visitCachedSignals(for: clips) { index, signals in momentSignals[videos[index]] = signals }
+        }
         let items = files.map { file in
             let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             let interest: ClipInterest?
@@ -170,13 +203,10 @@ extension WorkspaceOperation {
                 let committed = state.moments(for: file.path)
                 if GradeEngine.isVideo(file) {
                     let decision = state.decision(file.path)
-                    let cached = MomentAnalyzer.cachedResult(
-                        for: file,
-                        committed: committed,
-                        timeline: decision.timeline ?? TimelineEdits(),
-                        inputProfile: InputProfile(rawValue: decision.input),
-                        cache: .shared
-                    )
+                    let cached = momentSignals[file].map {
+                        MomentAnalyzer.cachedResult(signals: $0, committed: committed,
+                                                    timeline: decision.timeline ?? TimelineEdits())
+                    }
                     if let cached {
                         interest = cached.interest
                     } else {
@@ -215,8 +245,9 @@ extension WorkspaceOperation {
         }
         if groupByPlace {
             let placeGroups = MediaGrouping.placeGroups(items, sortedBy: order)
-            var listing = try listing(files: placeGroups.flatMap { $0.items.map(\.url.path) })
-            listing["groups"] = try placeGroups.map { group -> [String: Any] in
+            let listed = listing(groups: placeGroups.map(\.items))
+            var response = listed.listing
+            response["groups"] = zip(placeGroups, listed.groups).map { group, items -> [String: Any] in
                 let title = group.center.map {
                     savedNames.nearestName(for: $0) ?? MediaPlaces.coordinateFallback($0)
                 } ?? MediaPlaces.noLocationTitle
@@ -224,7 +255,7 @@ extension WorkspaceOperation {
                     "title": title,
                     "count": group.count,
                     "seconds": group.seconds,
-                    "items": try group.items.map { try mediaInfo($0.url.path) },
+                    "items": items,
                 ]
                 if let center = group.center {
                     entry["key"] = center.storageKey
@@ -233,16 +264,16 @@ extension WorkspaceOperation {
                 }
                 return entry
             }
-            return listing
+            return response
         }
         if let grouping {
             let groups = MediaGrouping.group(items, by: grouping, sortedBy: order, fallbackTimeZone: .current)
-            var listing = try listing(files: groups.flatMap { $0.items.map(\.url.path) })
-            listing["groups"] = try groups.map { group -> [String: Any] in
-                ["title": groupTitle(group.key), "count": group.count, "seconds": group.seconds,
-                 "items": try group.items.map { try mediaInfo($0.url.path) }]
+            let listed = listing(groups: groups.map(\.items))
+            var response = listed.listing
+            response["groups"] = zip(groups, listed.groups).map { group, items -> [String: Any] in
+                ["title": groupTitle(group.key), "count": group.count, "seconds": group.seconds, "items": items]
             }
-            return listing
+            return response
         }
         return try listing(files: MediaGrouping.sort(items, by: order).map(\.url.path))
     }
@@ -309,7 +340,7 @@ extension WorkspaceOperation {
         case "media open": try state.open(args[0], recursive: command["recursive"] != nil)
         case "media add", "media drop": try state.add(args, drop: id == "media drop")
         case "media filter": try state.filter.update(command)
-        case "media select": try state.select(args.map { try state.item($0) }, extend: command["extend"] != nil)
+        case "media select": try state.select(state.items(args), extend: command["extend"] != nil)
         case "media move":
             let direction = try command.choice(args[0], from: ["previous", "next"], label: "direction")
             let files = state.filtered()

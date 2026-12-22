@@ -512,11 +512,19 @@ public struct EditHistory: Sendable {
         }
     }
 
+    /// Whether recording led from `other` to this history without adding or removing an entry, as when a change
+    /// merges into the last one.
+    package func hasSameEntries(as other: EditHistory) -> Bool {
+        nextSequence == other.nextSequence && transactions.count == other.transactions.count
+            && transactions.last?.entry.id == other.transactions.last?.entry.id
+            && transactions.last?.entry.media == other.transactions.last?.entry.media
+    }
+
     public func availability(_ direction: EditDirection, scope: EditScope? = nil,
                              target: UUID? = nil) -> EditHistoryAvailability {
-        guard let index = indices(for: direction, scope: scope).first(where: {
-            target == nil || transactions[$0].entry.id == target
-        }) else {
+        let next = scope == nil && target == nil ? nextIndex(for: direction)
+            : indices(for: direction, scope: scope).first(where: { target == nil || transactions[$0].entry.id == target })
+        guard let index = next else {
             return EditHistoryAvailability(entry: nil, reason: nil)
         }
         let reason = scope.flatMap { _ in blocker(for: index, direction: direction) }.map(conflictMessage(for:))
@@ -634,6 +642,18 @@ public struct EditHistory: Sendable {
         }
         if direction == .undo { return matches.reversed() }
         return matches.sorted { (transactions[$0].undoOrder ?? 0) > (transactions[$1].undoOrder ?? 0) }
+    }
+
+    /// `indices(for: direction, scope: nil).first`, without listing and sorting the rest. Menus and the status line
+    /// ask for it on every pass.
+    private func nextIndex(for direction: EditDirection) -> Int? {
+        if direction == .undo { return transactions.lastIndex { $0.entry.isApplied } }
+        var next: Int?
+        for index in transactions.indices where !transactions[index].entry.isApplied {
+            if let best = next, (transactions[index].undoOrder ?? 0) <= (transactions[best].undoOrder ?? 0) { continue }
+            next = index
+        }
+        return next
     }
 
     private func blocker(for index: Int, direction: EditDirection) -> EditHistoryEntry? {

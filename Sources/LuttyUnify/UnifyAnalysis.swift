@@ -6,6 +6,7 @@ import LuttyCore
 import LuttyFoundation
 import LuttyAudio
 import LuttyMLRuntime
+import os
 
 /// Analysis together with the plan made from it.
 public struct UnifyProject: Sendable {
@@ -16,15 +17,15 @@ public struct UnifyProject: Sendable {
 
 public extension Unify {
     /// Measure every source: size, duration, audio, brightness, capture date and audio activity.
-    static func analyze(_ sources: [UnifySource],
+    static func analyze(_ sources: [UnifySource], engine: GradeEngine? = nil,
                         progress: (@Sendable (Double) async -> Void)? = nil) async throws -> [UnifyItem] {
         try Task.checkCancellation()
-        let engine = GradeEngine()
         var items: [UnifyItem] = []
-        for (index, source) in sources.enumerated() {
+        try await analyzeInOrder(sources, engine: engine ?? GradeEngine()) { index, result in
+            let source = sources[index]
             try Task.checkCancellation()
             do {
-                items.append(try await analyze(source, engine: engine))
+                items.append(try result.get())
             } catch let error as CancellationError {
                 throw error
             } catch {
@@ -46,9 +47,9 @@ public extension Unify {
         if let url = options.audio.soundtrack { try await validateSoundtrack(url) }
         let soundtrackURL = options.recipe.beatSync ? options.audio.soundtrack : nil
         let share = soundtrackURL == nil ? 0.99 : 0.85
+        async let pendingSoundtrack = analyzeSoundtrack(ifSet: soundtrackURL)
         let items = try await analyze(sources) { await progress?($0 * share) }
-        var soundtrack: UnifySoundtrack?
-        if let soundtrackURL { soundtrack = try await analyzeSoundtrack(soundtrackURL) }
+        let soundtrack = try await pendingSoundtrack
         try Task.checkCancellation()
         let plan = try plan(items: items, options: options, soundtrack: soundtrack)
         await progress?(1)
@@ -75,10 +76,12 @@ public extension Unify {
 
         var items: [UnifyItem] = []
         var itemIssues = initialIssues
-        for (index, source) in sources.enumerated() {
+        async let pendingSoundtrack = analyzeSoundtrack(ifSet: soundtrackURL)
+        try await analyzeInOrder(sources, engine: engine) { index, result in
+            let source = sources[index]
             try Task.checkCancellation()
             do {
-                items.append(try await analyze(source, engine: engine))
+                items.append(try result.get())
             } catch let error as CancellationError {
                 throw error
             } catch {
@@ -99,8 +102,7 @@ public extension Unify {
             throw LuttyError.message("Add at least one photo or video to make a Unify video.")
         }
 
-        var soundtrack: UnifySoundtrack?
-        if let soundtrackURL { soundtrack = try await analyzeSoundtrack(soundtrackURL) }
+        let soundtrack = try await pendingSoundtrack
         try Task.checkCancellation()
         let plan = try plan(items: items, options: options, soundtrack: soundtrack, itemIssues: itemIssues)
         await progress?(1)
@@ -108,17 +110,50 @@ public extension Unify {
         return UnifyProject(items: items, soundtrack: soundtrack, plan: plan)
     }
 
+    /// How many of `sources` to measure at once. Each developed RAW needs hundreds of megabytes.
+    package static func analysisWidth(for sources: [UnifySource]) -> Int {
+        sources.contains { $0.url.pathExtension.lowercased() == "arw" } ? 2 : 3
+    }
+
+    /// Measures a few sources at a time and hands over each index and result in source order, on the caller's task.
+    /// An error `consume` throws stops the rest.
+    private static func analyzeInOrder(_ sources: [UnifySource], engine: GradeEngine,
+                                       consume: (Int, Result<UnifyItem, any Error>) async throws -> Void) async throws {
+        let next = OSAllocatedUnfairLock(initialState: 0)
+        try await withOrderedAnalysis(limit: analysisWidth(for: sources), read: { () -> Int? in
+            next.withLock { next in
+                guard next < sources.count else { return nil }
+                defer { next += 1 }
+                return next
+            }
+        }, analyse: { index -> (Int, Result<UnifyItem, any Error>) in
+            do {
+                return (index, .success(try await analyze(sources[index], engine: engine)))
+            } catch {
+                return (index, .failure(error))
+            }
+        }, consume: { analyzed in
+            try await consume(analyzed.0, analyzed.1)
+            return true
+        })
+    }
+
+    private static func analyzeSoundtrack(ifSet url: URL?) async throws -> UnifySoundtrack? {
+        guard let url else { return nil }
+        return try await analyzeSoundtrack(url)
+    }
+
     private static func analyze(_ source: UnifySource, engine: GradeEngine) async throws -> UnifyItem {
         let url = source.url
         let hasEdits = source.grade.unifyHasEdits(for: url)
         if GradeEngine.isStill(url) {
             let grade = try await engine.preparedGrade(for: url, with: source.grade.unifyBase)
-            let (size, proxy) = try stillProxy(url, lensCorrection: grade.geometry.rawLensCorrection, input: grade.input,
-                                               engine: engine)
+            let (size, proxy, properties) = try stillProxy(url, lensCorrection: grade.geometry.rawLensCorrection,
+                                                           input: grade.input, engine: engine)
             let crop = grade.cropBounds(in: CGRect(origin: .zero, size: size))
             let luma = engine.unifyMeanLuma(engine.render(proxy, with: grade, includeText: false)) ?? 0.45
             return UnifyItem(url: url, kind: .photo, width: Int(crop.width), height: Int(crop.height),
-                             meanLuma: luma, captureDate: stillDate(url), hasEdits: hasEdits)
+                             meanLuma: luma, captureDate: stillDate(url, properties: properties), hasEdits: hasEdits)
         }
         guard GradeEngine.isVideo(url) else {
             throw LuttyError.message("This is not a supported photo or video.")
@@ -149,12 +184,12 @@ public extension Unify {
                          captureDate: await videoDate(clip.original, url: url), hasEdits: hasEdits, activity: activity)
     }
 
-    /// Oriented full size and a small oriented proxy of a still.
+    /// Oriented full size, a small oriented proxy and, unless RAW, the metadata of a still.
     private static func stillProxy(_ url: URL, lensCorrection: Bool, input: InputProfile,
-                                   engine: GradeEngine) throws -> (CGSize, CIImage) {
+                                   engine: GradeEngine) throws -> (CGSize, CIImage, [CFString: Any]?) {
         if url.pathExtension.lowercased() == "arw" {
             let size = try engine.openStill(url, lensCorrection: lensCorrection).extent.size
-            return (size, try engine.openStill(url, preview: true, lensCorrection: lensCorrection, input: input))
+            return (size, try engine.openStill(url, preview: true, lensCorrection: lensCorrection, input: input), nil)
         }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -169,12 +204,16 @@ public extension Unify {
         }
         let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
         let size = orientation >= 5 ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
-        return (size, CIImage(cgImage: thumbnail))
+        return (size, CIImage(cgImage: thumbnail), properties)
     }
 
-    private static func stillDate(_ url: URL) -> Date? {
-        if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
+    private static func stillProperties(_ url: URL) -> [CFString: Any]? {
+        CGImageSourceCreateWithURL(url as CFURL, nil)
+            .flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }
+    }
+
+    private static func stillDate(_ url: URL, properties: [CFString: Any]?) -> Date? {
+        if let properties = properties ?? stillProperties(url) {
             let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
             let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
             let text = exif?[kCGImagePropertyExifDateTimeOriginal] as? String
@@ -215,11 +254,18 @@ public extension Unify {
         while let chunk = try autoreleasepool(invoking: { try reader.next() }) {
             try Task.checkCancellation()
             let first = Int((chunk.start * rate).rounded())
-            for (offset, value) in chunk.samples.enumerated() {
+            var offset = 0
+            while offset < chunk.samples.count {
                 let bin = (first + offset) / perBin
-                guard bin >= 0, bin < count, value.isFinite else { continue }
-                energy[bin] += Double(value * value)
-                samples[bin] += 1
+                let end = min(chunk.samples.count, (bin + 1) * perBin - first)
+                defer { offset = end }
+                guard bin >= 0, bin < count else { continue }
+                var sum = energy[bin]
+                for value in chunk.samples[offset..<end] where value.isFinite {
+                    sum += Double(value * value)
+                    samples[bin] += 1
+                }
+                energy[bin] = sum
             }
         }
         let levels = zip(energy, samples).map { $1 > 0 ? Float(sqrt($0 / Double($1))) : 0 }

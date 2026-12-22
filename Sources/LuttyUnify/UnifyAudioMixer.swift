@@ -4,6 +4,7 @@ import LuttyCore
 import LuttyFoundation
 import LuttyAudio
 import LuttyMLRuntime
+import os
 
 /// Mixes clip audio and the soundtrack into consecutive float32 stereo 48 kHz chunks covering the whole plan.
 final class UnifyAudioMixer {
@@ -52,22 +53,33 @@ final class UnifyAudioMixer {
         self.totalFrames = totalFrames
         let playing = plan.segments.filter { $0.playsAudio && $0.item.map(sources.indices.contains) == true }
         var voices: [ClipVoice] = []
-        for (count, segment) in playing.enumerated() {
+        var count = 0
+        let upcoming = OSAllocatedUnfairLock(initialState: playing[...])
+        let normalizesByDefault = options.audio.normalize
+        // Three at a time, because each pass may hold a minute of decoded audio.
+        try await withOrderedAnalysis(limit: 3, isolation: isolation, read: {
+            upcoming.withLock { $0.popFirst() }
+        }, analyse: { segment -> MeasuredClip? in
+            guard let item = segment.item else { return nil }
+            return try await UnifyAudioMixer.measuredClip(segment, of: sources[item],
+                                                          normalizes: segment.audio?.normalizeLoudness ?? normalizesByDefault,
+                                                          on: MediaReaderQueue("unify.loudness"))
+        }, consume: { measured in
+            _ = isolation // Capturing it keeps this closure on the caller's actor.
             try Task.checkCancellation()
-            guard let item = segment.item else { continue }
-            let source = sources[item]
-            let edits = Self.combined(source.grade.audio, segment.audio ?? AudioEdits())
-            let clip = try await UnifyClip(source.url, timeline: source.grade.timeline)
-            guard !clip.audio.isEmpty else { continue }
-            let normalizes = segment.audio?.normalizeLoudness ?? options.audio.normalize
-            let gain = normalizes ? try Self.loudnessGain(clip: clip, segment: segment, edits: edits) : 1
+            defer { count += 1 }
+            guard let measured else { return true }
+            let segment = playing[count]
             let next = plan.segments.indices.contains(segment.index + 1) ? plan.segments[segment.index + 1] : nil
             let fadeIn = segment.overlapIn > 0 ? segment.overlapIn : max(0.03, segment.fadeIn)
             let fadeOut = (next?.overlapIn ?? 0) > 0 ? next?.overlapIn ?? 0 : max(0.03, segment.fadeOut)
-            voices.append(ClipVoice(segment: segment, clip: clip, edits: edits, gain: gain,
+            voices.append(ClipVoice(segment: segment, clip: measured.clip.value, edits: measured.edits,
+                                    gain: measured.gain,
                                     fadeIn: min(fadeIn, segment.duration / 2), fadeOut: min(fadeOut, segment.duration / 2)))
             await progress?(Double(count + 1) / Double(playing.count + 1))
-        }
+            return true
+        })
+        try Task.checkCancellation()
         clips = voices
         if let url = options.audio.soundtrack {
             music = try await LoopingStream(url, isolation: isolation)
@@ -76,6 +88,39 @@ final class UnifyAudioMixer {
         musicFadeIn = min(plan.duration / 2, max(0.3, plan.segments.first?.fadeIn ?? 0))
         musicFadeOut = min(plan.duration / 2, options.audio.fadeOutSeconds)
         ducks = options.audio.duck
+    }
+
+    private struct MeasuredClip: Sendable {
+        let clip: UncheckedBox<UnifyClip>
+        let edits: AudioEdits
+        let gain: Double
+    }
+
+    /// Opens a segment's clip and finds its loudness gain, or nil when the clip has no audio.
+    private static func measuredClip(_ segment: UnifyPlan.Segment, of source: UnifySource, normalizes: Bool,
+                                     on queue: isolated MediaReaderQueue) async throws -> MeasuredClip? {
+        try Task.checkCancellation()
+        let edits = combined(source.grade.audio, segment.audio ?? AudioEdits())
+        let file = UnifyFileFingerprint.resolved(source.url)
+        let clip = try await UnifyClip(source.url, timeline: source.grade.timeline)
+        guard !clip.audio.isEmpty else { return nil }
+        var gain = 1.0
+        if normalizes {
+            let key = file.map {
+                UnifyLoudnessCache.Key(file: $0, timeline: source.grade.timeline, sourceStart: segment.sourceStart,
+                                       sourceDuration: segment.sourceDuration, duration: segment.duration,
+                                       edits: edits.loudnessSource)
+            }
+            // The file must have stayed the same while it was opened, and again while it was measured.
+            func isCurrent() -> Bool { file != nil && UnifyFileFingerprint.resolved(source.url) == file }
+            if let key, isCurrent(), let known = UnifyLoudnessCache.shared.gain(for: key) {
+                gain = known
+            } else {
+                gain = try loudnessGain(clip: clip, segment: segment, edits: edits)
+                if let key, isCurrent() { UnifyLoudnessCache.shared.insert(gain, for: key) }
+            }
+        }
+        return MeasuredClip(clip: UncheckedBox(clip), edits: edits, gain: gain)
     }
 
     /// The base grade's edits with the vibe's EQ and noise reduction layered on top. The vibe's EQ
@@ -103,9 +148,13 @@ final class UnifyAudioMixer {
     static func loudnessGain(clip: UnifyClip, segment: UnifyPlan.Segment, edits: AudioEdits) throws -> Double {
         let source = edits.loudnessSource
         let frames = Int((min(segment.duration, segment.sourceDuration ?? segment.duration) * rate).rounded())
+        // Keep up to a minute or so of decoded audio, so later passes over a clip don't decode it again.
+        let kept = frames + LookAheadLimiter.delayLength(rate: rate)
+        let recording = try kept <= (24 << 20) / (2 * MemoryLayout<Float>.size)
+            ? ClipRecording(ClipDecoder(clip: clip, segment: segment), frames: kept) : nil
         func measure(_ edits: AudioEdits, gain: Double?) throws -> AudioLoudnessMeter {
             let stream = try ClipStream(clip: clip, segment: segment, edits: edits, normalizedGain: gain ?? 1,
-                                        limits: gain != nil)
+                                        limits: gain != nil, recording: recording)
             var meter = AudioLoudnessMeter(rate: rate, channels: 2)
             var done = 0
             while done < frames {
@@ -231,17 +280,13 @@ final class UnifyAudioMixer {
 
     /// The shared look-ahead true-peak limiter (−1 dBFS), delayed by its look-ahead.
     private func limit(_ samples: [Float]) -> [Float] {
-        var output = samples
-        var frame = [0.0, 0.0]
+        var frames = samples.map(Double.init)
         bus.beginBlock()
-        for index in 0..<(samples.count / 2) {
-            frame[0] = Double(samples[index * 2])
-            frame[1] = Double(samples[index * 2 + 1])
-            bus.processFrame(&frame, channelCount: 2, engaged: true)
-            output[index * 2] = Float(frame[0])
-            output[index * 2 + 1] = Float(frame[1])
+        frames.withUnsafeMutableBufferPointer { frames in
+            guard let data = frames.baseAddress else { return }
+            bus.process(data, frames: frames.count / 2, frameStride: 2, channelStride: 1, channelCount: 2, engaged: true)
         }
-        return output
+        return frames.map { Float($0) }
     }
 
     /// Equal-power fade curve.
@@ -250,13 +295,117 @@ final class UnifyAudioMixer {
     }
 }
 
-/// Clip audio for one segment's source range, processed with its edits, positioned by presentation time.
-private final class ClipStream {
+/// Mixes a few chunks ahead of the encoder on its own queue. Use from one task at a time, and call `stop()` when done.
+final class UnifyMixAhead {
+    enum Next: Sendable {
+        case chunk(samples: [Float], start: Int)
+        case mixing
+        case finished
+    }
+
+    private struct State: Sendable {
+        /// Mixed chunks, then `.finished` or an error once the mix has ended.
+        var ready: [Result<Next, any Error>] = []
+        var isMixing = false
+        var hasEnded = false
+    }
+
+    private static let depth = 8
+    private let mixer: UncheckedBox<UnifyAudioMixer>
+    private let queue = MediaReaderQueue("unify.mix")
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private var task: Task<Void, Never>?
+
+    /// The mixer must not be used by anyone else from here on.
+    init(_ mixer: UnifyAudioMixer) {
+        self.mixer = UncheckedBox(mixer)
+    }
+
+    /// The next chunk, without waiting for it: `.mixing` means it is not ready yet.
+    func next() throws -> Next {
+        let (result, resumes) = state.withLock { state -> (Result<Next, any Error>, Bool) in
+            let result: Result<Next, any Error> = state.ready.isEmpty ? .success(.mixing) : state.ready.removeFirst()
+            guard !state.isMixing, !state.hasEnded, state.ready.count <= Self.depth / 2 else { return (result, false) }
+            state.isMixing = true
+            return (result, true)
+        }
+        if resumes {
+            // The previous task no longer touches the mixer once `isMixing` is false.
+            task = Task { [mixer, queue, state] in await Self.fill(state, from: mixer, on: queue) }
+        }
+        return try result.get()
+    }
+
+    /// Stop mixing, and wait until nothing of it is running.
+    func stop(isolation: isolated (any Actor)? = #isolation) async {
+        task?.cancel()
+        _ = await task?.value
+    }
+
+    private static func fill(_ state: OSAllocatedUnfairLock<State>, from mixer: UncheckedBox<UnifyAudioMixer>,
+                             on queue: isolated MediaReaderQueue) {
+        var continues = true
+        while continues {
+            let result = Result { () throws -> Next in
+                try autoreleasepool { () throws -> Next in
+                    let start = mixer.value.position
+                    guard let samples = try mixer.value.next() else { return .finished }
+                    return .chunk(samples: samples, start: start)
+                }
+            }
+            continues = state.withLock { state in
+                state.ready.append(result)
+                if case .success(.chunk) = result {} else { state.hasEnded = true }
+                state.isMixing = !state.hasEnded && state.ready.count < Self.depth
+                return state.isMixing
+            }
+        }
+    }
+}
+
+/// Loudness gains of recently measured clip segments, so a draft and its export measure each clip once.
+final class UnifyLoudnessCache: Sendable {
+    /// Everything the gain depends on.
+    struct Key: Equatable, Sendable {
+        let file: UnifyFileFingerprint
+        let timeline: TimelineEdits
+        let sourceStart: Double?
+        let sourceDuration: Double?
+        let duration: Double
+        let edits: AudioEdits
+    }
+
+    static let shared = UnifyLoudnessCache(limit: 256)
+
+    private let limit: Int
+    /// Least recently used first.
+    private let entries = OSAllocatedUnfairLock(initialState: [(key: Key, gain: Double)]())
+
+    init(limit: Int) {
+        self.limit = limit
+    }
+
+    func gain(for key: Key) -> Double? {
+        entries.withLock { entries in
+            guard let index = entries.firstIndex(where: { $0.key == key }) else { return nil }
+            let entry = entries.remove(at: index)
+            entries.append(entry)
+            return entry.gain
+        }
+    }
+
+    func insert(_ gain: Double, for key: Key) {
+        entries.withLock { entries in
+            entries.removeAll { $0.key == key }
+            entries.append((key, gain))
+            if entries.count > limit { entries.removeFirst() }
+        }
+    }
+}
+
+/// A clip's decoded audio from the start of a segment's source range, positioned by presentation time.
+private final class ClipDecoder {
     private let reader: UnifyPCMStream
-    /// nil for a neutral measuring pass, which needs the decoded samples only.
-    private var processor: AudioProcessor?
-    /// Output frames still owed to the limiter's look-ahead before the first source frame emerges.
-    private var latency: Int
     private var pending: [Float] = []
     private var pendingOffset = 0
     private var pendingFrame = 0
@@ -264,9 +413,7 @@ private final class ClipStream {
     private let endFrame: Int
     private var finished = false
 
-    /// `normalizedGain` applies inside the chain, ahead of denoise and the limiter, as in production export.
-    init(clip: UnifyClip, segment: UnifyPlan.Segment, edits: AudioEdits, normalizedGain: Double = 1,
-         limits: Bool = true) throws {
+    init(clip: UnifyClip, segment: UnifyPlan.Segment) throws {
         let start = segment.sourceStart ?? 0
         let length = segment.sourceDuration ?? segment.duration
         let rate = UnifyAudioMixer.rate
@@ -280,25 +427,13 @@ private final class ClipStream {
         // Each track is ramped at its own cuts before the tracks are summed.
         reader = try UnifyPCMStream(asset: clip.asset, tracks: clip.audio, rate: UnifyAudioMixer.rate, channels: 2,
                                     timeRange: range, fades: clip.audioFades)
-        processor = edits.isNeutral && normalizedGain == 1 && !limits ? nil
-            : AudioProcessor(edits: edits, rate: UnifyAudioMixer.rate, channels: 2,
-                             normalizedGain: normalizedGain, applyLimiter: limits)
-        latency = processor?.latencyFrames ?? 0
         cursor = first
         endFrame = first + count
     }
 
-    /// The next `count` frames of processed stereo audio; silence where the source has none. The limiter's
-    /// look-ahead is pre-rolled and dropped, so the first frame returned is the first source frame.
+    /// The next `count` frames of stereo audio; silence where the source has none. The frames don't depend on how
+    /// earlier calls divided them.
     func read(_ count: Int) throws -> [Float] {
-        if latency > 0 {
-            _ = try pull(latency)
-            latency = 0
-        }
-        return try pull(count)
-    }
-
-    private func pull(_ count: Int) throws -> [Float] {
         var output = [Float](repeating: 0, count: count * 2)
         var filled = 0
         while filled < count, cursor < endFrame {
@@ -331,6 +466,72 @@ private final class ClipStream {
             filled += copy
             cursor += copy
         }
+        return output
+    }
+}
+
+/// Decoded audio kept for passes that start again from the first frame.
+private final class ClipRecording {
+    private let decoder: ClipDecoder
+    private var samples: [Float] = []
+
+    init(_ decoder: ClipDecoder, frames: Int) {
+        self.decoder = decoder
+        samples.reserveCapacity(frames * 2)
+    }
+
+    func read(_ count: Int, from frame: Int) throws -> [Float] {
+        let missing = frame + count - samples.count / 2
+        if missing > 0 { samples += try decoder.read(missing) }
+        return Array(samples[(frame * 2)..<((frame + count) * 2)])
+    }
+}
+
+/// Clip audio for one segment's source range, processed with its edits.
+private final class ClipStream {
+    private enum Source {
+        case decoder(ClipDecoder)
+        case recording(ClipRecording)
+    }
+
+    private let source: Source
+    private var frame = 0
+    /// nil for a neutral measuring pass, which needs the decoded samples only.
+    private var processor: AudioProcessor?
+    /// Output frames still owed to the limiter's look-ahead before the first source frame emerges.
+    private var latency: Int
+
+    /// `normalizedGain` applies inside the chain, ahead of denoise and the limiter, as in production export.
+    /// `recording` must be of the same clip and segment.
+    init(clip: UnifyClip, segment: UnifyPlan.Segment, edits: AudioEdits, normalizedGain: Double = 1,
+         limits: Bool = true, recording: ClipRecording? = nil) throws {
+        if let recording {
+            source = .recording(recording)
+        } else {
+            source = .decoder(try ClipDecoder(clip: clip, segment: segment))
+        }
+        processor = edits.isNeutral && normalizedGain == 1 && !limits ? nil
+            : AudioProcessor(edits: edits, rate: UnifyAudioMixer.rate, channels: 2,
+                             normalizedGain: normalizedGain, applyLimiter: limits)
+        latency = processor?.latencyFrames ?? 0
+    }
+
+    /// The next `count` frames of processed stereo audio; silence where the source has none. The limiter's
+    /// look-ahead is pre-rolled and dropped, so the first frame returned is the first source frame.
+    func read(_ count: Int) throws -> [Float] {
+        if latency > 0 {
+            _ = try pull(latency)
+            latency = 0
+        }
+        return try pull(count)
+    }
+
+    private func pull(_ count: Int) throws -> [Float] {
+        var output = switch source {
+        case .decoder(let decoder): try decoder.read(count)
+        case .recording(let recording): try recording.read(count, from: frame)
+        }
+        frame += count
         guard processor != nil else { return output }
         output.withUnsafeMutableBytes { data in
             var buffers = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(

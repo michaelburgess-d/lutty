@@ -278,7 +278,8 @@ enum AutomationCommands {
         return exported
     }
 
-    static func mediaContexts(for files: [String], in state: WorkspaceState) async -> [String: WorkflowMediaContext] {
+    static func mediaContexts(for files: [String], in state: WorkspaceState,
+                              graph: WorkflowGraph) async -> [String: WorkflowMediaContext] {
         guard !files.isEmpty else { return [:] }
         let library = state.styleURLs
         let items: [(url: URL, grade: Grade, moments: ClipMoments, mark: MediaMark)] = files.map { file in
@@ -286,7 +287,10 @@ enum AutomationCommands {
             let grade = (try? state.decision(file).grade(library: library)) ?? Grade()
             return (url: url, grade: grade, moments: state.moments(for: file), mark: state.mark(for: file))
         }
-        let inspected = await WorkflowMediaContext.inspectBatch(items, savedPlaceNames: state.savedPlaceNames)
+        let inspected = await WorkflowMediaContext.inspectBatch(
+            items, savedPlaceNames: state.savedPlaceNames,
+            includeBurstGrouping: graph.usesBurstGrouping, facts: graph.requiredFacts
+        )
         var result: [String: WorkflowMediaContext] = [:]
         result.reserveCapacity(files.count)
         for (file, item) in zip(files, items) {
@@ -350,7 +354,7 @@ enum AutomationCommands {
             if !outside.isEmpty { await CameraTagIngest.prepare(outside, state: state) }
         }
 
-        let contextsByFile = await mediaContexts(for: readableFiles, in: state)
+        let contextsByFile = await mediaContexts(for: readableFiles, in: state, graph: workflow.effectiveGraph)
         let orderedReadableContexts: [WorkflowMediaContext] = readableFiles.map { file in
             contextsByFile[file] ?? WorkflowMediaContext(
                 url: URL(fileURLWithPath: file),
@@ -629,7 +633,7 @@ enum AutomationCommands {
         let files = try resolveScopeFiles(command, state: state, selectedFiles: selectedFiles)
         let registered = Set(state.files)
         let graphContexts: [String: WorkflowMediaContext] = if workflow.hasGraph {
-            await mediaContexts(for: files.filter { registered.contains($0) }, in: state)
+            await mediaContexts(for: files.filter { registered.contains($0) }, in: state, graph: workflow.effectiveGraph)
         } else {
             [:]
         }

@@ -1147,7 +1147,7 @@ enum MaskCommands {
     private static func loadGuideImage(
         source: URL, grade: Grade, sourceTime: Double?, editedTime: Double?, width: Int, height: Int
     ) async throws -> CGImage? {
-        let engine = GradeEngine()
+        let engine = GradeEngine(context: SharedCIContexts.working)
         let preparedGrade = try await engine.preparedGrade(for: source, with: grade)
         let rawCI: CIImage
         if GradeEngine.isVideo(source) {

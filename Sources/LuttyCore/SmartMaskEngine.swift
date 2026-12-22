@@ -299,17 +299,7 @@ package struct VisionMatteProvider: SmartMatteProvider {
     }
 
     package static func binaryIoU(_ a: [UInt8], _ b: [UInt8]) -> Double {
-        let count = min(a.count, b.count)
-        var inter = 0
-        var union = 0
-        for i in 0..<count {
-            let fa = a[i] >= 128
-            let fb = b[i] >= 128
-            if fa && fb { inter += 1 }
-            if fa || fb { union += 1 }
-        }
-        guard union > 0 else { return 1.0 }
-        return Double(inter) / Double(union)
+        MaskOpticalFlow.maskIoU(a, b)
     }
 
     private static let osVersion: String = {

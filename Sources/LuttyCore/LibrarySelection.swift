@@ -68,6 +68,11 @@ public enum LibrarySelection {
         selection.count - Set(shown).intersection(selection).count
     }
 
+    /// The same count for callers that can already look up whether an item is shown.
+    public static func hiddenCount<Item: Hashable>(_ selection: Set<Item>, isShown: (Item) -> Bool) -> Int {
+        selection.count(where: { !isShown($0) })
+    }
+
     /// "12 selected (3 hidden by filters)", or "None selected".
     public static func summary(selected: Int, hidden: Int) -> String {
         guard selected > 0 else { return "None selected" }

@@ -145,10 +145,11 @@ public enum LibraryCapability: Sendable {
 /// Canonical filesystem path normalization and SQLite B-Tree prefix range helpers for library keys.
 public enum LibraryPathKey: Sendable {
     public static func normalizedFilePath(_ path: String) -> String {
-        URL(fileURLWithPath: path).standardizedFileURL.path
+        CanonicalPath.standardized(path)
     }
 
     public static func normalizedFolderPath(_ path: String) -> String {
+        if CanonicalPath.isStandardized(path) { return path }
         var standardized = URL(fileURLWithPath: path).standardizedFileURL.path
         while standardized.count > 1, standardized.hasSuffix("/") {
             standardized.removeLast()

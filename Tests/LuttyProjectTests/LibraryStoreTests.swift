@@ -798,6 +798,37 @@ struct LibraryStoreTests {
         await storeB.checkpointAndClose()
     }
 
+    @Test func requiredCapabilitiesFollowStylesSavedByThisAndOtherConnections() async throws {
+        let dir = try Self.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dbURL = dir.appending(path: "library.sqlite")
+        let first = LibraryStore(file: dbURL)
+        let second = LibraryStore(file: dbURL)
+
+        func save(_ look: String, in store: LibraryStore) async throws -> Set<String> {
+            var batch = LibraryMutationBatch()
+            batch.setEdit(LibrarySnapshot.Edit(look: look), forFilePath: "/Folder/A.jpg")
+            try await store.saveMutations(batch)
+            return try await store.loadGlobalState().requiredCapabilities
+        }
+        #expect(try await save("1", in: first).isEmpty)
+
+        var styles = LibraryMutationBatch()
+        styles.customStyles = .some([CustomAdjustmentStyle(name: "Golden", adjustments: PictureAdjustments())])
+        try await second.saveMutations(styles)
+        // The first connection has to notice a style that it did not write, then keep it on its next save.
+        #expect(try await save("2", in: first) == [LibraryCapability.customStylesV1])
+        #expect(try await save("3", in: first) == [LibraryCapability.customStylesV1])
+
+        styles.customStyles = .some(nil)
+        try await first.saveMutations(styles)
+        #expect(try await save("4", in: first).isEmpty)
+        #expect(try await save("5", in: second).isEmpty)
+
+        await first.checkpointAndClose()
+        await second.checkpointAndClose()
+    }
+
     // MARK: - 7. Legacy Mark Migration & Pending Mark Relinks
 
     @Test func migrateLegacyMarksAppliesConflictRulesAndClearsPendingRelinks() async throws {

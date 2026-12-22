@@ -258,21 +258,20 @@ struct ExportVideoSource {
         let transitionTimeMap: TimelineTimeMap? = activeVideoTransitions.isEmpty
             ? nil
             : TimelineTimeMap(segments: ownerSegments, sourceDuration: originalDuration, transitions: activeVideoTransitions)
-        let transitionSamplerBox: UncheckedBox<TransitionExportBranchSampler?> = UncheckedBox(
-            activeVideoTransitions.isEmpty
-                ? nil
-                : TransitionExportBranchSampler(
-                    asset: original,
-                    track: sourceTrack,
-                    decodeSettings: decodeSettings,
-                    frameDuration: sourceFrameDuration
-                )
+        // One reader per side, because the two sides can be far apart in the source.
+        let makeSampler = {
+            TransitionBranchSampler(asset: original, track: sourceTrack, decodeSettings: decodeSettings,
+                                    frameDuration: sourceFrameDuration)
+        }
+        let transitionSamplersBox: UncheckedBox<TransitionSamplers?> = UncheckedBox(
+            activeVideoTransitions.isEmpty ? nil : (outgoing: makeSampler(), incoming: makeSampler())
         )
 
         var sound: [AudioPipe] = []
         var warnings: [String] = []
         if configuration.id != "prototype", plan.audioMode != .none {
             let plans = try await audioPlans(for: plan, edits: grade.audio, truncated: truncated)
+            let tapes = audioCalibration.tapes
             for audioTrack in audio {
                 guard var trackPlan = plans[audioTrack.trackID] else { continue }
                 if truncated, !(try await Self.hasAudioMedia(in: outputRange, track: audioTrack)) { continue }
@@ -293,7 +292,7 @@ struct ExportVideoSource {
                     retimedInput = input
                     boundaries = .empty
                     route = try AudioPipe.setup(retimed: input, plan: trackPlan, writer: writer, timeRange: range)
-                    gain = try await AudioEditing.gain(for: input, edits: grade.audio, delivery: delivery)
+                    gain = try await AudioEditing.gain(for: input, edits: grade.audio, delivery: delivery, tapes: tapes)
                 } else {
                     retimedInput = nil
                     boundaries = if trackPlan.processedDelivery != nil {
@@ -306,7 +305,8 @@ struct ExportVideoSource {
                                                 reader: audioReader, writer: writer)
                     gain = if let delivery = route.plan.processedDelivery {
                         try await AudioEditing.gain(for: audioTrack, asset: asset, edits: grade.audio,
-                                                    analysis: loudness, delivery: delivery, boundaries: boundaries)
+                                                    analysis: loudness, delivery: delivery, boundaries: boundaries,
+                                                    tapes: tapes)
                     } else { 1 }
                 }
                 if route.plan.verifiesAAC {
@@ -315,7 +315,7 @@ struct ExportVideoSource {
                         // The legacy retry cache does not identify a snapped timeline.
                         let result = try await AudioCodecCeiling.calibrate(
                             trackPlan, retimed: retimedInput, edits: grade.audio, gain: gain,
-                            timeRange: range, in: staging, stallTimeout: stallTimeout)
+                            timeRange: range, in: staging, stallTimeout: stallTimeout, tapes: tapes)
                         calibrated = .init(plan: result.plan, gain: result.gain,
                                            loudnessShortfallLU: result.loudnessShortfallLU)
                     } else {
@@ -324,7 +324,8 @@ struct ExportVideoSource {
                         calibrated = try await audioCalibration.resolve(trackID: audioTrack.trackID, key: key) {
                             let result = try await AudioCodecCeiling.calibrate(
                                 trackPlan, track: audioTrack, asset: asset, edits: grade.audio, gain: gain,
-                                timeRange: range, boundaries: boundaries, in: staging, stallTimeout: stallTimeout)
+                                timeRange: range, boundaries: boundaries, in: staging, stallTimeout: stallTimeout,
+                                tapes: tapes)
                             return .init(plan: result.plan, gain: result.gain,
                                          loudnessShortfallLU: result.loudnessShortfallLU)
                         }
@@ -337,7 +338,7 @@ struct ExportVideoSource {
                     }
                 }
                 sound.append(try AudioPipe(route, edits: grade.audio, gain: gain,
-                                           limiterCeilingDB: trackPlan.delivery.limiterCeilingDB))
+                                           limiterCeilingDB: trackPlan.delivery.limiterCeilingDB, tapes: tapes))
             }
         }
 
@@ -389,6 +390,13 @@ struct ExportVideoSource {
         let writerBox = UncheckedBox(writer)
         let opticalFlowBox = UncheckedBox(OpticalFlowSession())
         let frameFXBox = UncheckedBox(VTFrameProcessorPipeline())
+        let presentedBox = UncheckedBox(PresentedFrames())
+        let renderWindowBox = UncheckedBox(OrderedRenderWindow(context: engine.context) { [weak writer] buffer, time in
+            guard let writer else { throw CancellationError() }
+            guard picture.append(buffer, withPresentationTime: time) else {
+                throw writer.error ?? LuttyError.message("Could not write a video frame.")
+            }
+        })
         // AVAssetWriter.cancelWriting() can delete a substituted path. Close the pumps on
         // abort and let the writer unwind once any append or finalization call releases it.
         let pipes = UncheckedBox(sound)
@@ -595,18 +603,21 @@ struct ExportVideoSource {
             label: "video", writerQueue: videoWriterQueue, buffer: videoBuffer, input: pictureInput, state: pumpState,
             requiresSamples: true, read: readFrame, onReaderExit: videoReader.stopReading
         ) { [weak writer] sample, frameIndex in
-            guard let writer else { throw CancellationError() }
+            guard writer != nil else { throw CancellationError() }
             try append(sample.pixels, previousTime: sample.previousTime,
                        nextPixels: sample.nextPixels, nextTime: sample.nextTime,
                        blurPreviousPixels: sample.blurPreviousPixels, blurPreviousTime: sample.blurPreviousTime,
                        blendPhase: sample.blendPhase, slowMotionMethod: sample.slowMotionMethod,
                        isDiscontinuity: sample.isDiscontinuity, opticalFlow: opticalFlowBox.value,
-                       frameFX: frameFXBox.value, frameProcessingQuality: frameProcessingQuality,
-                       transitionTimeMap: transitionTimeMap, transitionSampler: transitionSamplerBox.value,
+                       frameFX: frameFXBox.value, presented: presentedBox.value,
+                       frameProcessingQuality: frameProcessingQuality,
+                       transitionTimeMap: transitionTimeMap, transitionSamplers: transitionSamplersBox.value,
                        at: sample.editedTime, sourceTime: sample.sourceTime, pictureOwner: sample.pictureOwner,
                        frameIndex: frameIndex, isEightBit: isEightBit, plan: plan, grade: grade, engine: engine,
-                       picture: picture, writer: writer)
+                       pool: picture.pixelBufferPool, window: renderWindowBox.value)
             return min(1, max(0, sample.editedTime.seconds / end.seconds))
+        } flushOne: {
+            try renderWindowBox.value.appendOldest()
         }
         let audioPumps = sound.enumerated().map { index, pipe in
             ExportTrackPump(
@@ -740,26 +751,36 @@ struct ExportVideoSource {
             && (plan.width > Int(plan.crop.width.rounded()) || plan.height > Int(plan.crop.height.rounded()))
     }
 
+    private typealias TransitionSamplers = (outgoing: TransitionBranchSampler, incoming: TransitionBranchSampler)
+
+    /// Renders one frame and hands it to `window`, which appends it in order.
     private func append(_ pixels: CVPixelBuffer?, previousTime: CMTime?,
                         nextPixels: CVPixelBuffer?, nextTime: CMTime?,
                         blurPreviousPixels: CVPixelBuffer?, blurPreviousTime: CMTime?,
                         blendPhase: Double, slowMotionMethod: SlowMotionMethod, isDiscontinuity: Bool,
                         opticalFlow: OpticalFlowSession,
-                        frameFX: VTFrameProcessorPipeline,
+                        frameFX: VTFrameProcessorPipeline, presented: PresentedFrames,
                         frameProcessingQuality: FrameProcessingQuality,
                         transitionTimeMap: TimelineTimeMap?,
-                        transitionSampler: TransitionExportBranchSampler?,
+                        transitionSamplers: TransitionSamplers?,
                         at time: CMTime, sourceTime: CMTime?, pictureOwner: UUID?, frameIndex: Int,
                         isEightBit: Bool, plan: ProductionExport.Plan, grade: Grade,
-                        engine: GradeEngine, picture: AVAssetWriterInputPixelBufferAdaptor,
-                        writer: AVAssetWriter) throws {
+                        engine: GradeEngine, pool: CVPixelBufferPool?, window: OrderedRenderWindow) throws {
         var buffer: CVPixelBuffer?
-        guard let pool = picture.pixelBufferPool,
+        guard let pool,
               CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess,
               let buffer else { throw LuttyError.message("Could not allocate an export frame.") }
         plan.dynamicRange.tag(buffer)
 
         let geometry = VideoFrameGeometry(orientation: orientation, bounds: bounds)
+        let hasNeighbors = nextPixels != nil || blurPreviousPixels != nil
+        func present(_ pixels: CVPixelBuffer) -> CIImage {
+            guard hasNeighbors else { return geometry.present(pixels, using: engine, input: grade.input) }
+            return presented.image(for: pixels) { geometry.present(pixels, using: engine, input: grade.input) }
+        }
+        // VideoToolbox reads what this context draws straight away, so it keeps the default command queue instead of
+        // the overlapped one the output frames use.
+        let effectsContext = SharedCIContexts.working
         let sourceIsHDR = pixels.map { GradeEngine.receivesHDRInputTransform($0, input: grade.input) } ?? false
         var image: CIImage
         var presentedNextCI: CIImage?
@@ -775,13 +796,13 @@ struct ExportVideoSource {
         var motionBlurAppliedInCombinedPass = false
         if let pixels {
             // The viewer places frames through the same geometry, so both show the clean aperture at natural size.
-            var currentCI = geometry.present(pixels, using: engine, input: grade.input)
+            var currentCI = present(pixels)
             if grade.picture.temporalNoiseReduction,
                PictureAdjustments.clamp(grade.picture.noiseReduction, to: 0...1) > 0,
                !sourceIsHDR {
                 let prevNeighbor: (image: CIImage, time: CMTime)?
                 if let blurPreviousPixels, let blurPreviousTime, blurPreviousTime.isNumeric {
-                    let prevCI = geometry.present(blurPreviousPixels, using: engine, input: grade.input)
+                    let prevCI = present(blurPreviousPixels)
                     presentedBlurPrevCI = prevCI
                     prevNeighbor = (image: prevCI, time: blurPreviousTime)
                 } else {
@@ -789,7 +810,7 @@ struct ExportVideoSource {
                 }
                 let nextNeighbor: (image: CIImage, time: CMTime)?
                 if let nextPixels, let nextTime, nextTime.isNumeric {
-                    let nextCI = geometry.present(nextPixels, using: engine, input: grade.input)
+                    let nextCI = present(nextPixels)
                     presentedNextCI = nextCI
                     nextNeighbor = (image: nextCI, time: nextTime)
                 } else {
@@ -803,7 +824,7 @@ struct ExportVideoSource {
                     picture: grade.picture,
                     isDiscontinuity: isDiscontinuity,
                     sourceIsHDR: sourceIsHDR,
-                    context: engine.context
+                    context: effectsContext
                 )
                 currentCI = denoised.image
                 temporalApplied = denoised.applied
@@ -811,13 +832,13 @@ struct ExportVideoSource {
             if combinedOpticalFRCAndBlur, let nextPixels, let previousTime, let nextTime {
                 let prevNeighbor: (image: CIImage, time: CMTime)?
                 if let blurPreviousPixels, let blurPreviousTime {
-                    let prevCI = presentedBlurPrevCI ?? geometry.present(blurPreviousPixels, using: engine, input: grade.input)
+                    let prevCI = presentedBlurPrevCI ?? present(blurPreviousPixels)
                     presentedBlurPrevCI = prevCI
                     prevNeighbor = (image: prevCI, time: blurPreviousTime)
                 } else {
                     prevNeighbor = nil
                 }
-                let nextCI = presentedNextCI ?? geometry.present(nextPixels, using: engine, input: grade.input)
+                let nextCI = presentedNextCI ?? present(nextPixels)
                 presentedNextCI = nextCI
                 let combined = frameFX.processFrameRateAndMotionBlur(
                     current: currentCI,
@@ -829,13 +850,13 @@ struct ExportVideoSource {
                     motionBlurStrength: motionBlurStrength,
                     isDiscontinuity: isDiscontinuity,
                     quality: frameProcessingQuality,
-                    context: engine.context
+                    context: effectsContext
                 )
                 image = combined.image
                 motionBlurAppliedInCombinedPass = true
             } else if let nextPixels, blendPhase > 1e-4, blendPhase < 1.0 - 1e-4, slowMotionMethod != .nearest {
                 let prevCI = currentCI
-                let nextCI = presentedNextCI ?? geometry.present(nextPixels, using: engine, input: grade.input)
+                let nextCI = presentedNextCI ?? present(nextPixels)
                 presentedNextCI = nextCI
                 if (slowMotionMethod == .opticalFlow || slowMotionMethod == .automatic),
                    let previousTime, let nextTime,
@@ -843,7 +864,7 @@ struct ExportVideoSource {
                        previous: prevCI, previousTime: previousTime,
                        next: nextCI, nextTime: nextTime,
                        phase: blendPhase, isDiscontinuity: isDiscontinuity,
-                       context: engine.context
+                       context: effectsContext
                    ) {
                     image = synthesized
                 } else {
@@ -853,14 +874,14 @@ struct ExportVideoSource {
                       let nextPixels, blendPhase > 1e-4, blendPhase < 1.0 - 1e-4,
                       let previousTime, let nextTime {
                 let prevCI = currentCI
-                let nextCI = presentedNextCI ?? geometry.present(nextPixels, using: engine, input: grade.input)
+                let nextCI = presentedNextCI ?? present(nextPixels)
                 presentedNextCI = nextCI
                 if let synthesized = frameFX.interpolate(
                     previous: prevCI, previousTime: previousTime,
                     next: nextCI, nextTime: nextTime,
                     phase: blendPhase, isDiscontinuity: isDiscontinuity,
                     quality: frameProcessingQuality,
-                    context: engine.context
+                    context: effectsContext
                 ) {
                     image = synthesized
                 } else {
@@ -875,7 +896,7 @@ struct ExportVideoSource {
         if pixels != nil, motionBlurStrength > 0, !motionBlurAppliedInCombinedPass {
             let prevNeighbor: (image: CIImage, time: CMTime)?
             if let blurPreviousPixels, let blurPreviousTime {
-                let prevCI = presentedBlurPrevCI ?? geometry.present(blurPreviousPixels, using: engine, input: grade.input)
+                let prevCI = presentedBlurPrevCI ?? present(blurPreviousPixels)
                 presentedBlurPrevCI = prevCI
                 prevNeighbor = (image: prevCI, time: blurPreviousTime)
             } else {
@@ -883,7 +904,7 @@ struct ExportVideoSource {
             }
             let nextNeighbor: (image: CIImage, time: CMTime)?
             if let nextPixels, let nextTime {
-                let nextCI = presentedNextCI ?? geometry.present(nextPixels, using: engine, input: grade.input)
+                let nextCI = presentedNextCI ?? present(nextPixels)
                 presentedNextCI = nextCI
                 nextNeighbor = (image: nextCI, time: nextTime)
             } else {
@@ -897,29 +918,31 @@ struct ExportVideoSource {
                 picture: grade.picture,
                 isDiscontinuity: isDiscontinuity,
                 quality: frameProcessingQuality,
-                context: engine.context
+                context: effectsContext
             )
         }
         let srEnhance: ((CIImage) -> CIImage)?
         if pixels != nil, Self.superResolutionEngages(plan: plan) {
             let srTime = sourceTime ?? previousTime ?? time
             srEnhance = { graded in
-                frameFX.superResolve(graded, time: srTime, isDiscontinuity: isDiscontinuity, context: engine.context) ?? graded
+                frameFX.superResolve(graded, time: srTime, isDiscontinuity: isDiscontinuity, context: effectsContext) ?? graded
             }
         } else {
             srEnhance = nil
         }
+        let activeTransition = pixels == nil ? nil : transitionTimeMap?.activeTransition(atEditedTime: time)
+        if activeTransition == nil, let transitionSamplers {
+            transitionSamplers.outgoing.stop()
+            transitionSamplers.incoming.stop()
+        }
         let rendered: CIImage
-        if pixels != nil,
-           let transitionTimeMap,
-           let transitionSampler,
-           let active = transitionTimeMap.activeTransition(atEditedTime: time) {
+        if let transitionTimeMap, let transitionSamplers, let active = activeTransition {
             let branches = transitionTimeMap.samples(atEditedTime: time)
             if branches.count >= 2,
                let outSample = branches.first(where: { $0.segmentID == active.resolved.outgoingSectionID }) ?? branches.first,
                let inSample = branches.first(where: { $0.segmentID == active.resolved.incomingSectionID }) ?? branches.last,
-               let outPixels = transitionSampler.pixelBuffer(at: outSample.sourceTime),
-               let inPixels = transitionSampler.pixelBuffer(at: inSample.sourceTime) {
+               let outPixels = transitionSamplers.outgoing.pixelBuffer(at: outSample.sourceTime),
+               let inPixels = transitionSamplers.incoming.pixelBuffer(at: inSample.sourceTime) {
                 let outCI = geometry.present(outPixels, using: engine, input: grade.input)
                 let inCI = geometry.present(inPixels, using: engine, input: grade.input)
                 rendered = ProductionExport.renderTransition(
@@ -970,10 +993,7 @@ struct ExportVideoSource {
         case .sdr:
             quantized = isEightBit ? ExportDither.apply8Bit(rendered, in: GradeEngine.rec709, seed: frameIndex) : rendered
         }
-        engine.context.render(quantized, to: buffer, bounds: quantized.extent, colorSpace: GradeEngine.rec709)
-        guard picture.append(buffer, withPresentationTime: time) else {
-            throw writer.error ?? LuttyError.message("Could not write a video frame.")
-        }
+        try window.submit(quantized, to: buffer, bounds: quantized.extent, colorSpace: GradeEngine.rec709, at: time)
     }
 
     private static func videoSettings(for plan: ProductionExport.Plan) -> [String: Any] {
@@ -1744,6 +1764,7 @@ package final class ExportTrackPump<Sample>: @unchecked Sendable {
     private let read: () throws -> Sample?
     private let onReaderExit: () -> Void
     private let write: (Sample, Int) throws -> Double?
+    private let flushOne: () throws -> Bool
     // Accessed only on writerQueue.
     private var written = 0
     private var finished = false
@@ -1751,7 +1772,7 @@ package final class ExportTrackPump<Sample>: @unchecked Sendable {
     package init(label: String, writerQueue: DispatchQueue, buffer: BoundedSampleQueue<Sample>, input: AVAssetWriterInput,
                  state: ExportPumpState, requiresSamples: Bool = false,
                  read: @escaping () throws -> Sample?, onReaderExit: @escaping () -> Void = {},
-                 write: @escaping (Sample, Int) throws -> Double?) {
+                 write: @escaping (Sample, Int) throws -> Double?, flushOne: @escaping () throws -> Bool = { false }) {
         readerQueue = DispatchQueue(label: "lutty.export.\(label).reader", qos: .userInitiated)
         self.writerQueue = writerQueue
         self.buffer = buffer
@@ -1761,6 +1782,7 @@ package final class ExportTrackPump<Sample>: @unchecked Sendable {
         self.read = read
         self.onReaderExit = onReaderExit
         self.write = write
+        self.flushOne = flushOne
     }
 
     package func start() {
@@ -1798,6 +1820,12 @@ package final class ExportTrackPump<Sample>: @unchecked Sendable {
                 state.recordProgress(fraction: fraction)
             }
             if !state.isAborted, buffer.isAtEOF {
+                // Frames `write` started but has not appended yet. The input calls back when it is ready again.
+                while true {
+                    guard input.isReadyForMoreMediaData, !state.isAborted else { return }
+                    guard try autoreleasepool(invoking: flushOne) else { break }
+                    state.recordProgress()
+                }
                 finished = true
                 guard !requiresSamples || written > 0 else {
                     throw LuttyError.message("No video frames were decoded.")
@@ -1967,86 +1995,6 @@ package final class ExportPumpState: @unchecked Sendable {
             if let immediate {
                 continuation.resume(with: immediate)
             }
-        }
-    }
-}
-
-/// Decodes source frames within short transition handle windows on demand using the exact same
-/// `AVAssetReader` track settings as `ExportPictureReader`, preserving HDR/10-bit pixel format parity
-/// while adding zero overhead when `timeline.transitions` is empty.
-private final class TransitionExportBranchSampler {
-    private let asset: AVURLAsset
-    private let track: AVAssetTrack
-    private let decodeSettings: [String: Any]
-    private let frameDuration: CMTime
-    private var cache: [(time: CMTime, buffer: CVPixelBuffer)] = []
-    private var cachedWindow: CMTimeRange?
-    private let maxCachedFrames = 180
-
-    init(asset: AVURLAsset, track: AVAssetTrack, decodeSettings: [String: Any], frameDuration: CMTime) {
-        self.asset = asset
-        self.track = track
-        self.decodeSettings = decodeSettings
-        self.frameDuration = frameDuration.isNumeric && frameDuration > .zero
-            ? frameDuration
-            : CMTime(value: 1, timescale: 30)
-    }
-
-    func pixelBuffer(at sourceTime: CMTime) -> CVPixelBuffer? {
-        guard sourceTime.isNumeric else { return nil }
-        if let hit = nearestCached(to: sourceTime) {
-            return hit
-        }
-        decodeWindow(around: sourceTime)
-        return nearestCached(to: sourceTime)
-    }
-
-    private func nearestCached(to target: CMTime) -> CVPixelBuffer? {
-        guard let cachedWindow,
-              target >= cachedWindow.start - frameDuration,
-              target <= cachedWindow.end + frameDuration,
-              !cache.isEmpty else {
-            return nil
-        }
-        var best: (delta: Double, buffer: CVPixelBuffer)?
-        for entry in cache {
-            let delta = abs((entry.time - target).seconds)
-            if delta < (best?.delta ?? .infinity) {
-                best = (delta, entry.buffer)
-            }
-        }
-        let tolerance = max(0.08, frameDuration.seconds * 2.5)
-        if let best, best.delta <= tolerance { return best.buffer }
-        return cache.last?.buffer
-    }
-
-    private func decodeWindow(around center: CMTime) {
-        let startSeconds = max(0, center.seconds - 0.15)
-        let start = CMTime(seconds: startSeconds, preferredTimescale: TimelineEdits.timeScale)
-        let span = CMTime(seconds: 1.6, preferredTimescale: TimelineEdits.timeScale)
-        let range = CMTimeRange(start: start, duration: span)
-        guard let reader = try? AVAssetReader(asset: asset) else { return }
-        reader.timeRange = range
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: decodeSettings)
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else { return }
-        reader.add(output)
-        guard reader.startReading() else { return }
-        var decoded: [(time: CMTime, buffer: CVPixelBuffer)] = []
-        while let sample = output.copyNextSampleBuffer() {
-            guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else { continue }
-            let pts = CMSampleBufferGetOutputPresentationTimeStamp(sample)
-            if pts.isNumeric {
-                decoded.append((pts, pixelBuffer))
-                if decoded.count >= maxCachedFrames { break }
-            }
-        }
-        reader.cancelReading()
-        if !decoded.isEmpty {
-            cache = decoded
-            let first = decoded.first!.time
-            let last = decoded.last!.time
-            cachedWindow = CMTimeRange(start: first, end: max(first, last))
         }
     }
 }

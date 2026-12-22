@@ -287,7 +287,7 @@ public enum CompositeRender {
     ) async throws -> CompositionExportResult {
         try Task.checkCancellation()
         let effectiveBase = effectiveBaseDirectory(for: plan.project, override: baseDirectory)
-        let engine = GradeEngine()
+        let engine = GradeEngine(context: GradeEngine.overlappedContext())
 
         // 1. Open one shared reader pool for all visual video sources (deduplicated per parent file) and preload stills.
         let visualSources = plan.project.sources.filter(\.role.isVisual)
@@ -366,6 +366,7 @@ public enum CompositeRender {
             video: frameRenderer,
             audio: mixer,
             to: destination,
+            engine: engine,
             progress: progress
         )
     }

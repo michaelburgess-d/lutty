@@ -68,6 +68,8 @@ public enum ExportHistoryRetention {
 @MainActor
 public final class SharedAsyncLoad<Value: Sendable> {
     private var task: Task<Value, Error>?
+    /// The current load has succeeded.
+    public private(set) var isFinished = false
 
     public init() {}
 
@@ -75,15 +77,28 @@ public final class SharedAsyncLoad<Value: Sendable> {
     public var isLoaded: Bool { task != nil }
 
     public func value(_ load: @escaping @Sendable () async throws -> Value) async throws -> Value {
-        let request: Task<Value, Error>
-        if let task {
-            request = task
-        } else {
-            request = Task { try await load() }
-            task = request
-        }
+        try await finish(task ?? begin(load))
+    }
+
+    /// Starts the load without waiting for it, unless one is running or has succeeded.
+    public func prepare(_ load: @escaping @Sendable () async throws -> Value) {
+        guard task == nil else { return }
+        let request = begin(load)
+        Task { _ = try? await finish(request) }
+    }
+
+    private func begin(_ load: @escaping @Sendable () async throws -> Value) -> Task<Value, Error> {
+        let request = Task { try await load() }
+        task = request
+        isFinished = false
+        return request
+    }
+
+    private func finish(_ request: Task<Value, Error>) async throws -> Value {
         do {
-            return try await request.value
+            let value = try await request.value
+            if task == request { isFinished = true }
+            return value
         } catch {
             if task == request { task = nil }
             throw error
@@ -94,6 +109,7 @@ public final class SharedAsyncLoad<Value: Sendable> {
     public func reset() {
         task?.cancel()
         task = nil
+        isFinished = false
     }
 }
 

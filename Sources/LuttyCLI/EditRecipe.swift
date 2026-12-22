@@ -92,7 +92,7 @@ struct EditRecipe {
             if !portable.runsAutoFrame { target.inputLut = nil }
             var grade = try portable.applying(to: target.grade(library: state.styleURLs), sourceURL: sourceURL)
             if portable.runsAutoFrame {
-                grade = try await GradeEngine().autoFramed(grade, source: sourceURL)
+                grade = try await GradeEngine(context: SharedCIContexts.working).autoFramed(grade, source: sourceURL)
             }
             let edited = try Decision(edited: grade, source: input)
             var decision = input

@@ -26,61 +26,46 @@ enum ExportQueue {
         while flock(lease, LOCK_EX) != 0 {
             if errno != EINTR { throw CLIError.failed("E_EXPORT", "Could not lock the export worker.") }
         }
-        try recover(workspace)
-        while let job = try claim(workspace, lease: lease) {
-            if let splitPaths = job.carouselSplitOutputs, !splitPaths.isEmpty {
-                try await runCarouselSplitJob(job, outputs: splitPaths.map { URL(fileURLWithPath: $0) },
-                                              workspace: workspace)
-                continue
-            }
-            let destination = URL(fileURLWithPath: job.output)
-            let staging: ExportStaging
-            do {
-                staging = try ExportStaging(beside: destination, prefix: ".lutty-job-")
-            } catch {
-                _ = try beginPublication(job, result: .failure(error), to: destination,
-                                         writing: ExportFailure.Storage(destination: destination).scratchParent,
-                                         workspace: workspace)
-                continue
-            }
-            defer { staging.finish() }
-            let staged = staging.url.appending(path: destination.lastPathComponent)
-            let result = await encode(job, at: staged, in: staging, workspace: workspace)
-            guard let output = try beginPublication(job, result: result, to: destination,
-                                                    writing: staged, workspace: workspace)
-            else { continue }
-            let publication = Result { try ExportPublication.publish(staged, expected: output.identity, to: destination) }
-            try finishPublication(job, output: output, publication: publication, at: destination, workspace: workspace)
-        }
-    }
-
-    private static func claim(_ workspace: String, lease: Int32) throws -> WorkspaceState.Job? {
-        let lock = try WorkspaceLock(workspace)
-        var state = try lock.load()
-        guard let index = state.jobs.firstIndex(where: { $0.status == "waiting" && !isPaused($0, in: state) }) else {
-            // An enqueue that saves after this empty check must see an idle worker.
-            try withExtendedLifetime(lock) {
-                guard flock(lease, LOCK_UN) == 0 else { throw POSIXError(.EIO) }
-            }
+        let store = ExportQueueStore(workspace: workspace, lease: lease)
+        var claimed = try store.update { state -> Never? in
+            recover(&state)
             return nil
-        }
-        state.jobs[index].status = "rendering"
-        try lock.save(state)
-        return state.jobs[index]
+        }.next
+        while let job = claimed { claimed = try await run(job, store: store) }
     }
 
-    private static func recover(_ workspace: String) throws {
-        let lock = try WorkspaceLock(workspace)
-        var state = try lock.load()
-        guard state.jobs.contains(where: { active.contains($0.status) }) else { return }
-        for index in state.jobs.indices where active.contains(state.jobs[index].status) {
-            let job = state.jobs[index]
+    /// Runs one job and returns the next, already claimed.
+    private static func run(_ job: WorkspaceState.Job, store: ExportQueueStore) async throws -> WorkspaceState.Job? {
+        if let splitPaths = job.carouselSplitOutputs, !splitPaths.isEmpty {
+            return try await runCarouselSplitJob(job, outputs: splitPaths.map { URL(fileURLWithPath: $0) }, store: store)
+        }
+        let destination = URL(fileURLWithPath: job.output)
+        let staging: ExportStaging
+        do {
+            staging = try ExportStaging(beside: destination, prefix: ".lutty-job-")
+        } catch {
+            return try beginPublication(job, result: .failure(error), to: destination,
+                                        writing: ExportFailure.Storage(destination: destination).scratchParent,
+                                        store: store).next
+        }
+        defer { staging.finish() }
+        let staged = staging.url.appending(path: destination.lastPathComponent)
+        let result = await encode(job, at: staged, in: staging, store: store)
+        let (started, next) = try beginPublication(job, result: result, to: destination, writing: staged, store: store)
+        guard let output = started else { return next }
+        let publication = Result { try ExportPublication.publish(staged, expected: output.identity, to: destination) }
+        return try finishPublication(job, output: output, publication: publication, at: destination, store: store)
+    }
+
+    private static func recover(_ state: inout ExportQueueState) {
+        for index in state.jobs.indices where active.contains(state[index].status) {
+            let job = state[index]
             if job.status == "cancelling" {
-                state.jobs[index].status = "cancelled"
+                state[index].status = "cancelled"
                 continue
             }
-            state.jobs[index].status = "failed"
-            state.jobs[index].error = "Export worker stopped before it finished. Retry this job."
+            state[index].status = "failed"
+            state[index].error = "Export worker stopped before it finished. Retry this job."
             guard job.status == "publishing" else { continue }
             if let splitPaths = job.carouselSplitOutputs, !splitPaths.isEmpty {
                 let primary = URL(fileURLWithPath: job.publicationDestination ?? splitPaths[0])
@@ -90,8 +75,8 @@ enum ExportQueue {
                 if let identity = job.stagedIdentity,
                    ExportPublication.matches(identity, at: primary, size: primaryBytes),
                    allPresent {
-                    state.jobs[index].status = "done"
-                    state.jobs[index].error = nil
+                    state[index].status = "done"
+                    state[index].error = nil
                     clearSpacePause(for: job, in: &state, at: index)
                     continue
                 }
@@ -103,7 +88,7 @@ enum ExportQueue {
                 }
                 if !present.isEmpty {
                     let listed = present.map(\.path).joined(separator: ", ")
-                    state.jobs[index].error = "Export worker stopped during carousel split publication. "
+                    state[index].error = "Export worker stopped during carousel split publication. "
                         + "The split outputs could not be confirmed (found: \(listed)). Check before retrying."
                 }
                 continue
@@ -111,8 +96,8 @@ enum ExportQueue {
             let destination = URL(fileURLWithPath: job.publicationDestination ?? job.output)
             let bytes = job.metadata?["actualBytes"].flatMap { Int64($0) }
             if let identity = job.stagedIdentity, ExportPublication.matches(identity, at: destination, size: bytes) {
-                state.jobs[index].status = "done"
-                state.jobs[index].error = nil
+                state[index].status = "done"
+                state[index].error = nil
                 clearSpacePause(for: job, in: &state, at: index)
                 continue
             }
@@ -120,25 +105,27 @@ enum ExportQueue {
             switch UnifyDestination.check(destination) {
             case .missing: break
             default:
-                state.jobs[index].error = "Export worker stopped during publication. "
+                state[index].error = "Export worker stopped during publication. "
                     + "The output could not be confirmed. Check \(destination.path) before retrying."
             }
         }
-        try lock.save(state)
     }
 
     private static func withCancelObserver<T: Sendable>(
         jobID: String,
-        workspace: String,
+        store: ExportQueueStore,
         work: @escaping @Sendable () async -> Result<T, Error>
     ) async -> Result<T, Error> {
-        await withTaskGroup(of: Result<T, Error>.self) { tasks in
+        let workspace = store.workspace
+        // The claim saved this revision, with the job rendering.
+        let claimed = store.revision
+        return await withTaskGroup(of: Result<T, Error>.self) { tasks in
             tasks.addTask { await work() }
             tasks.addTask {
-                var observer = WorkspaceObserver()
+                var observer = WorkspaceObserver(after: claimed)
                 while !Task.isCancelled {
                     do {
-                        if let state = try observer.changedState(workspace),
+                        if let state = try observer.changedData(workspace).map(ExportQueueSnapshot.decode),
                            state.jobs.first(where: { $0.id == jobID })?.status != "rendering" { break }
                         try await Task.sleep(for: .milliseconds(180))
                     } catch is CancellationError { break }
@@ -158,39 +145,37 @@ enum ExportQueue {
     }
 
     private static func encode(_ job: WorkspaceState.Job, at staged: URL, in staging: ExportStaging,
-                               workspace: String) async -> Result<ExportRunner.Output, Error> {
-        await withCancelObserver(jobID: job.id, workspace: workspace) {
+                               store: ExportQueueStore) async -> Result<ExportRunner.Output, Error> {
+        await withCancelObserver(jobID: job.id, store: store) {
             await ExportRunner.result(for: job, at: staged, in: staging)
         }
     }
 
     private static func runCarouselSplitJob(_ job: WorkspaceState.Job, outputs: [URL],
-                                            workspace: String) async throws {
+                                            store: ExportQueueStore) async throws -> WorkspaceState.Job? {
         let primary = outputs[0]
         let staging: ExportStaging
         do {
             staging = try ExportStaging(beside: primary, prefix: ".lutty-job-")
         } catch {
-            _ = try beginPublication(job, result: .failure(error), to: primary,
-                                     writing: ExportFailure.Storage(destination: primary).scratchParent,
-                                     workspace: workspace)
-            return
+            return try beginPublication(job, result: .failure(error), to: primary,
+                                        writing: ExportFailure.Storage(destination: primary).scratchParent,
+                                        store: store).next
         }
         defer { staging.finish() }
-        let stagedResult = await withCancelObserver(jobID: job.id, workspace: workspace) {
+        let stagedResult = await withCancelObserver(jobID: job.id, store: store) {
             await ExportRunner.stageCarouselSplit(for: job, outputs: outputs, in: staging)
         }
         let outputResult = stagedResult.map(\.output)
         let stagedPrimary = (try? stagedResult.get())?.staged.slides.first?.stagedURL ?? staging.url
-        guard let output = try beginPublication(job, result: outputResult, to: primary,
-                                                writing: stagedPrimary, workspace: workspace),
-              case let .success(stagedSplit) = stagedResult
-        else { return }
+        let (started, next) = try beginPublication(job, result: outputResult, to: primary,
+                                                   writing: stagedPrimary, store: store)
+        guard let output = started, case let .success(stagedSplit) = stagedResult else { return next }
         let publication = Result {
             try ProductionExport.publishCarouselSplit(staged: stagedSplit.staged, to: outputs)
         }
-        try finishCarouselSplitPublication(job, output: output, publication: publication,
-                                           outputs: outputs, workspace: workspace)
+        return try finishCarouselSplitPublication(job, output: output, publication: publication,
+                                                  outputs: outputs, store: store)
     }
 
     private static func finishCarouselSplitPublication(
@@ -198,105 +183,104 @@ enum ExportQueue {
         output: ExportRunner.Output,
         publication: Result<ProductionExport.PublishedCarouselSplit, Error>,
         outputs: [URL],
-        workspace: String
-    ) throws {
+        store: ExportQueueStore
+    ) throws -> WorkspaceState.Job? {
         let primary = outputs[0]
-        let lock = try WorkspaceLock(workspace)
-        var state = try lock.load()
-        guard let index = state.jobs.firstIndex(where: { $0.id == job.id && $0.status == "publishing" }),
-              state.jobs[index].stagedIdentity == ExportPublication.receipt(for: output.identity),
-              state.jobs[index].publicationDestination == primary.path else { return }
-        switch publication {
-        case let .success(published):
-            if let firstSlide = published.slides.first {
-                let receipt = ExportPublication.receipt(for: firstSlide.identity)
-                let allPresent = outputs.allSatisfy { UnifyObservedFile.regularFile(at: $0).map { $0.size > 0 } ?? false }
-                if allPresent, ExportPublication.matches(receipt, at: primary) {
-                    state.jobs[index].stagedIdentity = receipt
-                    state.jobs[index].status = "done"
-                    clearSpacePause(for: job, in: &state, at: index)
+        return try store.update { state -> Never? in
+            guard let index = state.jobs.firstIndex(where: { $0.id == job.id && $0.status == "publishing" }),
+                  state[index].stagedIdentity == ExportPublication.receipt(for: output.identity),
+                  state[index].publicationDestination == primary.path else { return nil }
+            switch publication {
+            case let .success(published):
+                if let firstSlide = published.slides.first {
+                    let receipt = ExportPublication.receipt(for: firstSlide.identity)
+                    let allPresent = outputs.allSatisfy { UnifyObservedFile.regularFile(at: $0).map { $0.size > 0 } ?? false }
+                    if allPresent, ExportPublication.matches(receipt, at: primary) {
+                        state[index].stagedIdentity = receipt
+                        state[index].status = "done"
+                        clearSpacePause(for: job, in: &state, at: index)
+                    } else {
+                        fail(at: index, in: &state, error: ExportPublication.error(ESTALE, at: primary), writing: primary)
+                    }
                 } else {
-                    fail(at: index, in: &state, error: ExportPublication.error(ESTALE, at: primary), writing: primary)
+                    fail(at: index, in: &state, error: CLIError.failed("E_EXPORT", "Carousel split produced no slides."), writing: primary)
                 }
-            } else {
-                fail(at: index, in: &state, error: CLIError.failed("E_EXPORT", "Carousel split produced no slides."), writing: primary)
+            case let .failure(error):
+                fail(at: index, in: &state, error: error, writing: primary)
             }
-        case let .failure(error):
-            fail(at: index, in: &state, error: error, writing: primary)
-        }
-        try lock.save(state)
+            return nil
+        }.next
     }
 
     private static func beginPublication(_ job: WorkspaceState.Job, result: Result<ExportRunner.Output, Error>,
                                          to destination: URL, writing attemptedFile: URL,
-                                         workspace: String) throws -> ExportRunner.Output? {
-        let lock = try WorkspaceLock(workspace)
-        var state = try lock.load()
-        guard let index = state.jobs.firstIndex(where: { $0.id == job.id }) else { return nil }
-        switch state.jobs[index].status {
-        case "cancelling":
-            if case let .failure(error) = result, ExportFailure.isDiskFull(error) {
-                fail(at: index, in: &state, error: error, writing: attemptedFile)
-            } else {
-                state.jobs[index].status = "cancelled"
-            }
-        case "rendering":
-            switch result {
-            case let .success(output):
-                state.jobs[index].metadata = output.metadata
-                state.jobs[index].stagedIdentity = ExportPublication.receipt(for: output.identity)
-                state.jobs[index].publicationDestination = destination.path
-                state.jobs[index].status = "publishing"
-                if state.jobs[index].spaceRetryVolumes?.isEmpty == false {
-                    let scratch = ExportFailure.volume(for: attemptedFile)
-                    if scratch != ExportFailure.volume(for: destination),
-                       state.jobs[index].spaceRetryVolumes?.remove(scratch) != nil {
-                        state.pausedExportVolumes?.remove(scratch)
-                    }
+                                         store: ExportQueueStore
+    ) throws -> (value: ExportRunner.Output?, next: WorkspaceState.Job?) {
+        try store.update { state in
+            guard let index = state.jobs.firstIndex(where: { $0.id == job.id }) else { return nil }
+            switch state[index].status {
+            case "cancelling":
+                if case let .failure(error) = result, ExportFailure.isDiskFull(error) {
+                    fail(at: index, in: &state, error: error, writing: attemptedFile)
+                } else {
+                    state[index].status = "cancelled"
                 }
-                try lock.save(state)
-                return output
-            case let .failure(error):
-                fail(at: index, in: &state, error: error, writing: attemptedFile)
+            case "rendering":
+                switch result {
+                case let .success(output):
+                    state[index].metadata = output.metadata
+                    state[index].stagedIdentity = ExportPublication.receipt(for: output.identity)
+                    state[index].publicationDestination = destination.path
+                    state[index].status = "publishing"
+                    if state[index].spaceRetryVolumes?.isEmpty == false {
+                        let scratch = ExportFailure.volume(for: attemptedFile)
+                        if scratch != ExportFailure.volume(for: destination),
+                           state[index].spaceRetryVolumes?.remove(scratch) != nil {
+                            state.pausedExportVolumes?.remove(scratch)
+                        }
+                    }
+                    return output
+                case let .failure(error):
+                    fail(at: index, in: &state, error: error, writing: attemptedFile)
+                }
+            default: break
             }
-        default: return nil
+            return nil
         }
-        try lock.save(state)
-        return nil
     }
 
     private static func finishPublication(_ job: WorkspaceState.Job, output: ExportRunner.Output,
                                           publication: Result<UnifyFileIdentity, Error>, at destination: URL,
-                                          workspace: String) throws {
+                                          store: ExportQueueStore) throws -> WorkspaceState.Job? {
         // The publishing transition commits the job to its final write. An exclusive copy can take
         // time, so release the workspace lock during that write and reload before recording its result.
-        let lock = try WorkspaceLock(workspace)
-        var state = try lock.load()
-        guard let index = state.jobs.firstIndex(where: { $0.id == job.id && $0.status == "publishing" }),
-              state.jobs[index].stagedIdentity == ExportPublication.receipt(for: output.identity),
-              state.jobs[index].publicationDestination == destination.path else { return }
-        switch publication {
-        case let .success(identity):
-            let receipt = ExportPublication.receipt(for: identity)
-            if ExportPublication.matches(receipt, at: destination) {
-                state.jobs[index].stagedIdentity = receipt
-                state.jobs[index].status = "done"
-                clearSpacePause(for: job, in: &state, at: index)
-            } else {
-                fail(at: index, in: &state, error: ExportPublication.error(ESTALE, at: destination), writing: destination)
+        try store.update { state -> Never? in
+            guard let index = state.jobs.firstIndex(where: { $0.id == job.id && $0.status == "publishing" }),
+                  state[index].stagedIdentity == ExportPublication.receipt(for: output.identity),
+                  state[index].publicationDestination == destination.path else { return nil }
+            switch publication {
+            case let .success(identity):
+                let receipt = ExportPublication.receipt(for: identity)
+                if ExportPublication.matches(receipt, at: destination) {
+                    state[index].stagedIdentity = receipt
+                    state[index].status = "done"
+                    clearSpacePause(for: job, in: &state, at: index)
+                } else {
+                    fail(at: index, in: &state, error: ExportPublication.error(ESTALE, at: destination), writing: destination)
+                }
+            case let .failure(error):
+                fail(at: index, in: &state, error: error, writing: destination)
             }
-        case let .failure(error):
-            fail(at: index, in: &state, error: error, writing: destination)
-        }
-        try lock.save(state)
+            return nil
+        }.next
     }
 
-    private static func fail(at index: Int, in state: inout WorkspaceState, error: Error, writing file: URL) {
-        state.jobs[index].status = "failed"
-        state.jobs[index].error = error.localizedDescription
+    private static func fail(at index: Int, in state: inout ExportQueueState, error: Error, writing file: URL) {
+        state[index].status = "failed"
+        state[index].error = error.localizedDescription
         if let volume = ExportFailure.diskFullVolume(error, writing: file) {
             if case let .failed(message) = UnifyInterruption.classify(error, cancelRequested: false, destination: file) {
-                state.jobs[index].error = message
+                state[index].error = message
             }
             var paused = state.pausedExportVolumes ?? []
             paused.insert(volume)
@@ -304,18 +288,18 @@ enum ExportQueue {
         }
     }
 
-    private static func clearSpacePause(for job: WorkspaceState.Job, in state: inout WorkspaceState, at index: Int) {
-        if let volumes = state.jobs[index].spaceRetryVolumes {
+    private static func clearSpacePause(for job: WorkspaceState.Job, in state: inout ExportQueueState, at index: Int) {
+        if let volumes = state[index].spaceRetryVolumes {
             let storage = ExportFailure.Storage(destination: URL(fileURLWithPath: job.output))
             state.pausedExportVolumes?.subtract(storage.pauses(in: volumes))
-            state.jobs[index].spaceRetryVolumes = nil
+            state[index].spaceRetryVolumes = nil
         }
     }
 
-    private static func isPaused(_ job: WorkspaceState.Job, in state: WorkspaceState) -> Bool {
-        guard let paused = state.pausedExportVolumes, !paused.isEmpty else { return false }
-        let storage = ExportFailure.Storage(destination: URL(fileURLWithPath: job.output))
-        return storage.isPaused(in: paused, retrying: job.spaceRetryVolumes ?? [])
+    static func isPaused(output: String, retrying volumesToRetry: Set<String>?, volumes: Set<String>?) -> Bool {
+        guard let volumes, !volumes.isEmpty else { return false }
+        let storage = ExportFailure.Storage(destination: URL(fileURLWithPath: output))
+        return storage.isPaused(in: volumes, retrying: volumesToRetry ?? [])
     }
 
     static func wait(_ workspace: String, ids: [String], seconds: Double?) async throws -> [WorkspaceState.Job] {
@@ -324,19 +308,31 @@ enum ExportQueue {
         var idleSince: ContinuousClock.Instant?
         let requested = Set(ids)
         var restarted = false
+        // Watch before the first read, so that a save after it is never missed.
+        let watch = WorkspaceWatch(workspace)
         var observer = WorkspaceObserver()
         // Synchronous enqueue already kicked the worker. A standalone wait also
         // wakes an orphaned queue, including when its timeout is zero.
         var wakeOnFirstRead = seconds != nil
-        var jobs: [WorkspaceState.Job] = []
+        var latest = Data()
+        func requestedJobs() throws -> [WorkspaceState.Job] {
+            let jobs = try WorkspaceLock.decodeSnapshot(latest).jobs
+            let jobsByID = Dictionary(jobs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            return ids.compactMap { jobsByID[$0] }
+        }
         while true {
-            if let state = try observer.changedState(workspace) {
-                var jobsByID: [String: WorkspaceState.Job] = [:]
+            let passStart = clock.now
+            if let data = try observer.changedData(workspace) {
+                // Read everything once, so that an unreadable workspace fails here rather than after the export.
+                if latest.isEmpty { _ = try WorkspaceLock.decodeSnapshot(data) }
+                latest = data
+                let state = try ExportQueueSnapshot.decode(data)
+                var jobsByID: [String: ExportQueueSnapshot.Job] = [:]
                 for job in state.jobs where requested.contains(job.id) {
                     jobsByID[job.id] = job
                     if jobsByID.count == requested.count { break }
                 }
-                jobs = try ids.map { id in
+                let jobs = try ids.map { id in
                     guard let job = jobsByID[id] else {
                         throw CLIError.failed("E_EXPORT", "Unknown export job \(id).")
                     }
@@ -344,7 +340,8 @@ enum ExportQueue {
                 }
                 let retrying = state.jobs.reduce(into: Set<String>()) { volumes, job in
                     guard job.status == "waiting" || job.status == "rendering" || job.status == "publishing",
-                          let retry = job.spaceRetryVolumes, !retry.isEmpty, !isPaused(job, in: state) else { return }
+                          let retry = job.spaceRetryVolumes, !retry.isEmpty,
+                          !isPaused(output: job.output, retrying: retry, volumes: state.pausedExportVolumes) else { return }
                     volumes.formUnion(retry)
                 }
                 let blocked = (state.pausedExportVolumes ?? []).subtracting(retrying)
@@ -354,14 +351,14 @@ enum ExportQueue {
                     let storage = ExportFailure.Storage(destination: URL(fileURLWithPath: job.output))
                     return storage.isPaused(in: blocked, retrying: job.spaceRetryVolumes ?? [])
                 }) {
-                    return jobs
+                    return try requestedJobs()
                 }
             }
             if wakeOnFirstRead {
                 try kick(workspace)
                 wakeOnFirstRead = false
             }
-            if let deadline, ContinuousClock.now >= deadline { return jobs }
+            if let deadline, ContinuousClock.now >= deadline { return try requestedJobs() }
             if workerIsActive(workspace) {
                 idleSince = nil
             } else if let idle = idleSince, idle.duration(to: .now) >= .seconds(1) {
@@ -372,39 +369,18 @@ enum ExportQueue {
             } else if idleSince == nil {
                 idleSince = .now
             }
-            let nextPoll = clock.now.advanced(by: .milliseconds(50))
-            try await clock.sleep(until: deadline.map { min($0, nextPoll) } ?? nextPoll)
-        }
-    }
-
-    // WorkspaceLock atomically replaces the published file. Measure and read the same open
-    // snapshot, so a concurrent save cannot tie a decoded state to another file's revision.
-    private struct WorkspaceObserver {
-        private struct Revision: Equatable {
-            let device: dev_t
-            let inode: ino_t
-            let seconds: Int
-            let nanoseconds: Int
-        }
-        private var previous: Revision?
-
-        mutating func changedState(_ path: String) throws -> WorkspaceState? {
-            let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-            guard descriptor >= 0 else {
-                if errno == ENOENT { throw CLIError.failed("E_WORKSPACE", "Initialize the workspace first.") }
-                throw CLIError.failed("E_WORKSPACE", "Could not open the workspace state.")
+            func sleep(until time: ContinuousClock.Instant, wakingFor watch: WorkspaceWatch? = nil) async throws {
+                let end = deadline.map { min($0, time) } ?? time
+                if let watch { try await watch.wait(until: end) } else { try await clock.sleep(until: end) }
             }
-            let snapshot = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-            var info = stat()
-            guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
-                throw CLIError.failed("E_WORKSPACE", "Could not read the workspace state.")
+            if let watch {
+                // The slower poll finds a stopped worker, and saves on volumes that report no changes.
+                try await sleep(until: clock.now.advanced(by: .milliseconds(250)), wakingFor: watch)
+                // A long queue of small stills saves many times a second, and so can other files in the folder.
+                try await sleep(until: passStart.advanced(by: .milliseconds(20)))
+            } else {
+                try await sleep(until: clock.now.advanced(by: .milliseconds(50)))
             }
-            let revision = Revision(device: info.st_dev, inode: info.st_ino, seconds: info.st_ctimespec.tv_sec,
-                                    nanoseconds: info.st_ctimespec.tv_nsec)
-            guard previous != revision else { return nil }
-            let value = try WorkspaceLock.decodeSnapshot(snapshot.readToEnd() ?? Data())
-            previous = revision
-            return value
         }
     }
 

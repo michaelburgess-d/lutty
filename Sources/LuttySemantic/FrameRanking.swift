@@ -1,8 +1,10 @@
+import CoreGraphics
 import CoreMedia
 import Foundation
 import LuttyCore
 import LuttyFoundation
 import LuttyMLRuntime
+import os
 
 public extension FrameRanking {
     /// Selects and ranks smart candidate frames inside `target` (in source seconds) using
@@ -169,7 +171,7 @@ package extension FrameRanking {
                 return nil
             }
         }
-        func visible(_ seconds: Double) async throws -> Bool {
+        @Sendable func visible(_ seconds: Double) async throws -> Bool {
             guard let map else { return true }
             let pts = try await timeline.steppedTimestamp(from: seconds, by: 0)
             let times = map.editedTimes(forSourceTime: pts)
@@ -197,43 +199,92 @@ package extension FrameRanking {
         var analyzed: [(sample: FrameRankSample, clipEmbedding: [Float]?)] = []
         analyzed.reserveCapacity(min(maxBudget, coarseSnapped.count + plan.fineBudget))
 
-        for t in coarseSnapped {
-            if analyzed.count >= maxBudget { break }
-            try Task.checkCancellation()
-            guard !analyzed.contains(where: { abs($0.sample.time - t) <= dedupeTol }) else {
-                continue
-            }
+        /// Adds the frames at `times`, in order. Decoding runs ahead and up to three frames are measured at once.
+        /// What was found in earlier frames decides whether a frame counts, so that is checked in order.
+        func analyze(_ times: [Double]) async throws {
+            let knownTimes = analyzed.map(\.sample.time)
+            let next = OSAllocatedUnfairLock(initialState: times.filter { t in
+                !knownTimes.contains { abs($0 - t) <= dedupeTol }
+            }[...])
+            let knownBuckets = loadedBuckets.buckets
+            let needsImage = frameCLIPModel != nil
+            try await withOrderedAnalysis(limit: 3) { () -> RankCandidate? in
+                while let t = next.withLock({ $0.popFirst() }) {
+                    try Task.checkCancellation()
+                    do {
+                        guard try await visible(t) else { continue }
+                        let cached = knownBuckets[FrameRankCache.bucketIndex(for: t)].flatMap { bucket in
+                            FrameRankCache.findCachedSample(near: t, in: bucket, tolerance: dedupeTol)
+                        }
+                        if let cached, !needsImage, localQuery == nil {
+                            return RankCandidate(time: t, cached: cached, decoded: nil)
+                        }
+                        let decoded = try await FrameRankAnalysis.decodeFrame(at: t, timeline: timeline, grade: grade)
+                        return RankCandidate(time: t, cached: cached, decoded: .success(decoded))
+                    } catch {
+                        try Task.checkCancellation()
+                        return RankCandidate(time: t, cached: nil, decoded: .failure(error))
+                    }
+                }
+                return nil
+            } analyse: { (candidate: RankCandidate) -> MeasuredCandidate in
+                let measured: Result<MeasuredCandidate.Frame?, any Error> = Result {
+                    guard let decoded = try candidate.decoded?.get() else {
+                        return candidate.cached.map { MeasuredCandidate.Frame(sample: $0, image: nil) }
+                    }
+                    return try FrameRankAnalysis.measureFrame(
+                        decoded, grade: grade, edited: options.edited, engine: engine, keepsImage: needsImage,
+                        localQuery: localQuery, existingCached: candidate.cached
+                    ).map { MeasuredCandidate.Frame(sample: $0.sample, image: $0.cgImageForCLIP) }
+                }
+                return MeasuredCandidate(time: candidate.time, cached: candidate.cached, frame: measured)
+            } consume: { candidate in
+                let t = candidate.time
+                if analyzed.count >= maxBudget { return false }
+                try Task.checkCancellation()
+                guard !analyzed.contains(where: { abs($0.sample.time - t) <= dedupeTol }) else {
+                    return true
+                }
 
-            guard try await visible(t) else { continue }
-            let bucketIdx = FrameRankCache.bucketIndex(for: t)
-            let cachedHit = loadedBuckets.buckets[bucketIdx].flatMap { bucket in
-                FrameRankCache.findCachedSample(near: t, in: bucket, tolerance: dedupeTol)
-            }
+                let bucketIdx = FrameRankCache.bucketIndex(for: t)
+                let cachedHit = loadedBuckets.buckets[bucketIdx].flatMap { bucket in
+                    FrameRankCache.findCachedSample(near: t, in: bucket, tolerance: dedupeTol)
+                }
+                let measured = try candidate.frame.get()
+                let result: (sample: FrameRankSample, clipEmbedding: [Float]?)?
+                if cachedHit?.time != candidate.cached?.time {
+                    // An earlier frame of this run was stored close enough to stand in for this one.
+                    result = try await FrameRankAnalysis.analyzeFrame(
+                        at: t, timeline: timeline, grade: grade, edited: options.edited, engine: engine,
+                        semanticModel: frameCLIPModel, localQuery: localQuery, existingCached: cachedHit
+                    )
+                } else if let measured {
+                    var clipEmbedding: [Float]?
+                    if let frameCLIPModel, let image = measured.image {
+                        clipEmbedding = try await frameCLIPModel.embed(image: image)
+                    }
+                    result = (measured.sample, clipEmbedding)
+                } else {
+                    result = nil
+                }
+                guard let result else { return true }
 
-            guard let result = try await FrameRankAnalysis.analyzeFrame(
-                at: t,
-                timeline: timeline,
-                grade: grade,
-                edited: options.edited,
-                engine: engine,
-                semanticModel: frameCLIPModel, localQuery: localQuery,
-                existingCached: cachedHit
-            ) else {
-                continue
-            }
+                if !analyzed.contains(where: { abs($0.sample.time - result.sample.time) <= dedupeTol }) {
+                    analyzed.append((result.sample, result.clipEmbedding))
+                }
 
-            if !analyzed.contains(where: { abs($0.sample.time - result.sample.time) <= dedupeTol }) {
-                analyzed.append((result.sample, result.clipEmbedding))
-            }
-
-            if cachedHit == nil, fingerprint != nil, rankCache.isEnabled {
-                let actualBucket = FrameRankCache.bucketIndex(for: result.sample.time)
-                var list = loadedBuckets.buckets[actualBucket] ?? []
-                FrameRankCache.insert(result.sample, into: &list)
-                loadedBuckets.buckets[actualBucket] = list
-                dirtyBucketIndices.insert(actualBucket)
+                if cachedHit == nil, fingerprint != nil, rankCache.isEnabled {
+                    let actualBucket = FrameRankCache.bucketIndex(for: result.sample.time)
+                    var list = loadedBuckets.buckets[actualBucket] ?? []
+                    FrameRankCache.insert(result.sample, into: &list)
+                    loadedBuckets.buckets[actualBucket] = list
+                    dirtyBucketIndices.insert(actualBucket)
+                }
+                return true
             }
         }
+
+        try await analyze(coarseSnapped)
 
         flushDirtyBuckets(
             dirtyIndices: &dirtyBucketIndices,
@@ -287,43 +338,7 @@ package extension FrameRanking {
                 isPoint: false,
                 timeline: timeline
             )
-            for t in fineSnapped {
-                if analyzed.count >= maxBudget { break }
-                try Task.checkCancellation()
-                guard !analyzed.contains(where: { abs($0.sample.time - t) <= dedupeTol }) else {
-                    continue
-                }
-
-                guard try await visible(t) else { continue }
-                let bucketIdx = FrameRankCache.bucketIndex(for: t)
-                let cachedHit = loadedBuckets.buckets[bucketIdx].flatMap { bucket in
-                    FrameRankCache.findCachedSample(near: t, in: bucket, tolerance: dedupeTol)
-                }
-
-                guard let result = try await FrameRankAnalysis.analyzeFrame(
-                    at: t,
-                    timeline: timeline,
-                    grade: grade,
-                    edited: options.edited,
-                    engine: engine,
-                    semanticModel: frameCLIPModel, localQuery: localQuery,
-                    existingCached: cachedHit
-                ) else {
-                    continue
-                }
-
-                if !analyzed.contains(where: { abs($0.sample.time - result.sample.time) <= dedupeTol }) {
-                    analyzed.append((result.sample, result.clipEmbedding))
-                }
-
-                if cachedHit == nil, fingerprint != nil, rankCache.isEnabled {
-                    let actualBucket = FrameRankCache.bucketIndex(for: result.sample.time)
-                    var list = loadedBuckets.buckets[actualBucket] ?? []
-                    FrameRankCache.insert(result.sample, into: &list)
-                    loadedBuckets.buckets[actualBucket] = list
-                    dirtyBucketIndices.insert(actualBucket)
-                }
-            }
+            try await analyze(fineSnapped)
             flushDirtyBuckets(
                 dirtyIndices: &dirtyBucketIndices,
                 loadedBuckets: loadedBuckets,
@@ -360,6 +375,25 @@ package extension FrameRanking {
             samples: analyzed.map(\.sample),
             context: finalContext
         )
+    }
+
+    /// A frame time on its way through `rank`, with the stored sample near it if there was one.
+    private struct RankCandidate: Sendable {
+        let time: Double
+        let cached: FrameRankSample?
+        /// Nil when `cached` is all that is needed.
+        let decoded: Result<FrameRankAnalysis.DecodedFrame, any Error>?
+    }
+
+    private struct MeasuredCandidate: Sendable {
+        struct Frame: @unchecked Sendable {
+            let sample: FrameRankSample
+            let image: CGImage?
+        }
+
+        let time: Double
+        let cached: FrameRankSample?
+        let frame: Result<Frame?, any Error>
     }
 
     private static func flushDirtyBuckets(

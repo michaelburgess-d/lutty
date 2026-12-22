@@ -5,6 +5,7 @@ import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
+import os
 import Vision
 
 // MARK: - BrushMotionTracker (0 MB Native-Res ROI Hybrid Kalman + Vision + NCC Tracker)
@@ -17,6 +18,8 @@ import Vision
 public enum BrushMotionTracker {
     private static let maxOcclusionFrames = 8
     private static let backwardChunkFrames = 48
+    /// Decoded frames one backward batch may hold. A 4K frame is 25 MB, and two batches exist at once.
+    package static let backwardBatchBytes = 384 << 20
     private static let minTemplatePixels = 16
     private static let maxTemplatePixels = 48
     private static let cutGridSize = 4
@@ -31,6 +34,22 @@ public enum BrushMotionTracker {
         source: URL,
         timeline: TimelineEdits,
         scope: SmartMaskTrackScope,
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> BrushMotionTrack {
+        try await trackBrush(
+            strokes: strokes, anchorTime: anchorTime, source: source, timeline: timeline, scope: scope,
+            backwardBatchBytes: backwardBatchBytes, onProgress: onProgress
+        )
+    }
+
+    /// `backwardBatchBytes` limits memory only. The result must not depend on it.
+    package static func trackBrush(
+        strokes: [StyleBrushStroke],
+        anchorTime: Double,
+        source: URL,
+        timeline: TimelineEdits,
+        scope: SmartMaskTrackScope,
+        backwardBatchBytes: Int,
         onProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> BrushMotionTrack {
         guard !strokes.isEmpty else {
@@ -100,7 +119,8 @@ public enum BrushMotionTracker {
             nominalFrameDuration: nominalFrameDuration
         )
 
-        guard let anchorFrame = try stream.frameNearest(to: clampedAnchor, in: rangeStart, end: rangeEnd) else {
+        guard let anchorFrame = try stream.frameNearest(to: clampedAnchor, in: rangeStart, end: rangeEnd)
+            .flatMap(stream.renderNativeFrame) else {
             throw LuttyError.message("Could not decode the anchor video frame for brush tracking.")
         }
         let actualAnchorTime = anchorFrame.pts
@@ -115,11 +135,25 @@ public enum BrushMotionTracker {
         let forwardEnd = explicitCuts.first(where: { $0 > actualAnchorTime + 1e-4 }) ?? rangeEnd
         if forwardEnd > actualAnchorTime + nominalFrameDuration * 0.25 {
             var session = DirectionTracker(anchorFrame: anchorFrame, anchorBounds: anchorBounds)
-            try stream.forEachFrame(from: actualAnchorTime + nominalFrameDuration * 0.2, to: forwardEnd) { frame in
+            let frames = try FrameSequence(
+                stream: stream, from: actualAnchorTime + nominalFrameDuration * 0.2, to: forwardEnd
+            )
+            defer { frames.cancel() }
+            let queue = MediaReaderQueue("brush-tracking")
+            // Decode, render and cut signatures run ahead. Vision and the Kalman filter stay in frame order.
+            try await withOrderedAnalysis(limit: 3) { () -> DecodedFrame? in
+                while let frame = await frames.next(on: queue) {
+                    try Task.checkCancellation()
+                    if frame.pts > actualAnchorTime + 1e-5 { return frame }
+                }
+                return nil
+            } analyse: { (frame: DecodedFrame) -> PreparedFrame? in
+                stream.prepare(frame)
+            } consume: { prepared in
                 try Task.checkCancellation()
-                guard frame.pts > actualAnchorTime + 1e-5 else { return true }
-                let keepGoing = session.step(frame: frame)
-                let progress = min(0.5, 0.5 * ((frame.pts - actualAnchorTime) / totalSpan))
+                guard let prepared else { return true }
+                let keepGoing = session.step(frame: prepared.frame, signature: prepared.signature)
+                let progress = min(0.5, 0.5 * ((prepared.frame.pts - actualAnchorTime) / totalSpan))
                 onProgress?(progress)
                 return keepGoing
             }
@@ -131,44 +165,37 @@ public enum BrushMotionTracker {
         let backwardStart = explicitCuts.last(where: { $0 < actualAnchorTime - 1e-4 }) ?? rangeStart
         if actualAnchorTime > backwardStart + nominalFrameDuration * 0.25 {
             var session = DirectionTracker(anchorFrame: anchorFrame, anchorBounds: anchorBounds)
-            var cursorEnd = actualAnchorTime - 1e-5
-            var chunkSpan = max(0.5, Double(backwardChunkFrames) * nominalFrameDuration)
-            var keepTracking = true
-            while keepTracking && cursorEnd > backwardStart + 1e-5 {
-                try Task.checkCancellation()
-                let chunkStart = max(backwardStart, cursorEnd - chunkSpan)
-                let chunk = try stream.decodeChunk(
-                    from: chunkStart, to: cursorEnd, maxFrames: backwardChunkFrames + 16
-                ).filter { $0.pts < cursorEnd - 1e-5 && $0.pts >= chunkStart - 1e-5 }
-
-                if chunk.isEmpty {
-                    cursorEnd = chunkStart - nominalFrameDuration * 0.5
-                    continue
-                }
-                // VFR guard: if `maxFrames` truncated before reaching `cursorEnd`, step down `chunkSpan` and cover tail first.
-                if let lastInChunk = chunk.last,
-                   chunk.count >= backwardChunkFrames + 16,
-                   cursorEnd - lastInChunk.pts > nominalFrameDuration * 2.5 {
-                    chunkSpan = max(nominalFrameDuration * 8.0, chunkSpan * 0.5)
-                    let tail = try stream.decodeChunk(
-                        from: lastInChunk.pts + 1e-5, to: cursorEnd, maxFrames: backwardChunkFrames + 32
-                    ).filter { $0.pts < cursorEnd - 1e-5 }
-                    for frame in tail.reversed() {
-                        try Task.checkCancellation()
-                        keepTracking = session.step(frame: frame)
-                        if !keepTracking { break }
-                    }
-                    if !keepTracking { break }
-                }
-
-                for frame in chunk.reversed() {
+            let batches = BackwardFrameReader(
+                stream: stream, from: actualAnchorTime, to: backwardStart, batchBytes: backwardBatchBytes
+            )
+            let queue = MediaReaderQueue("brush-tracking")
+            try await withOrderedAnalysis(limit: 2) {
+                try await batches.next(on: queue)
+            } analyse: { (batch: BackwardBatch) -> BackwardBatch in
+                batch
+            } consume: { batch in
+                let nextIndex = OSAllocatedUnfairLock(initialState: 0)
+                var keepTracking = true
+                try await withOrderedAnalysis(limit: 3) { () -> DecodedFrame? in
                     try Task.checkCancellation()
-                    keepTracking = session.step(frame: frame)
-                    let progress = 0.5 + min(0.5, 0.5 * ((actualAnchorTime - frame.pts) / totalSpan))
-                    onProgress?(progress)
-                    if !keepTracking { break }
+                    let index = nextIndex.withLock { index in
+                        defer { index += 1 }
+                        return index
+                    }
+                    return index < batch.frames.count ? batch.frames[index] : nil
+                } analyse: { (frame: DecodedFrame) -> PreparedFrame? in
+                    stream.prepare(frame)
+                } consume: { prepared in
+                    try Task.checkCancellation()
+                    guard let prepared else { return true }
+                    keepTracking = session.step(frame: prepared.frame, signature: prepared.signature)
+                    if batch.reportsProgress {
+                        let progress = 0.5 + min(0.5, 0.5 * ((actualAnchorTime - prepared.frame.pts) / totalSpan))
+                        onProgress?(progress)
+                    }
+                    return keepTracking
                 }
-                cursorEnd = (chunk.first?.pts ?? chunkStart) - 1e-5
+                return keepTracking
             }
             backwardKeyframes = session.finalizedKeyframes().reversed()
         }
@@ -225,7 +252,7 @@ public enum BrushMotionTracker {
             for idx in (anchorIndex + 1)..<sortedFrames.count {
                 let f = sortedFrames[idx]
                 if f.pts > forwardLimit + 1e-5 { break }
-                if !session.step(frame: NativeFrame(pts: f.pts, image: f.image)) { break }
+                if !session.step(frame: NativeFrame(pts: f.pts, image: f.image), signature: CutSignature.compute(from: f.image)) { break }
             }
             forwardKeyframes = session.finalizedKeyframes()
         }
@@ -237,7 +264,7 @@ public enum BrushMotionTracker {
             for idx in stride(from: anchorIndex - 1, through: 0, by: -1) {
                 let f = sortedFrames[idx]
                 if f.pts < backwardLimit - 1e-5 { break }
-                if !session.step(frame: NativeFrame(pts: f.pts, image: f.image)) { break }
+                if !session.step(frame: NativeFrame(pts: f.pts, image: f.image), signature: CutSignature.compute(from: f.image)) { break }
             }
             backwardKeyframes = session.finalizedKeyframes().reversed()
         }
@@ -327,31 +354,37 @@ public enum BrushMotionTracker {
 
     // MARK: - Native-Resolution Frame Decoding
 
-    private struct NativeFrame {
+    private struct NativeFrame: @unchecked Sendable {
         let pts: Double
         let image: CGImage
     }
 
-    private struct NativeVideoStream {
-        let asset: AVURLAsset
-        let track: AVAssetTrack
-        let geometry: VideoFrameGeometry
-        let pixelSettings: [String: NSNumber]
-        let nominalFrameDuration: Double
+    private struct DecodedFrame: @unchecked Sendable {
+        let pts: Double
+        let pixelBuffer: CVPixelBuffer
+    }
 
-        func forEachFrame(
-            from startSeconds: Double,
-            to endSeconds: Double,
-            body: (NativeFrame) throws -> Bool
-        ) throws {
-            let reader = try AVAssetReader(asset: asset)
+    /// A rendered frame and its cut signature, which depend on that frame alone.
+    private struct PreparedFrame: Sendable {
+        let frame: NativeFrame
+        let signature: CutSignature?
+    }
+
+    /// Decodes a time range in order. Calls to `next` must not overlap.
+    private final class FrameSequence: @unchecked Sendable {
+        private let reader: AVAssetReader
+        private let output: AVAssetReaderTrackOutput
+        private let endSeconds: Double
+
+        init(stream: NativeVideoStream, from startSeconds: Double, to endSeconds: Double) throws {
+            let reader = try AVAssetReader(asset: stream.asset)
             let clampedStart = max(0, startSeconds)
             let span = max(0.05, endSeconds - clampedStart + 0.08)
             reader.timeRange = CMTimeRange(
                 start: CMTime(seconds: clampedStart, preferredTimescale: 600_000),
                 duration: CMTime(seconds: span, preferredTimescale: 600_000)
             )
-            let trackOutput = AVAssetReaderTrackOutput(track: track, outputSettings: pixelSettings)
+            let trackOutput = AVAssetReaderTrackOutput(track: stream.track, outputSettings: stream.pixelSettings)
             trackOutput.alwaysCopiesSampleData = false
             guard reader.canAdd(trackOutput) else {
                 throw LuttyError.message("Could not read video frames for brush tracking.")
@@ -360,34 +393,172 @@ public enum BrushMotionTracker {
             guard reader.startReading() else {
                 throw reader.error ?? LuttyError.message("Could not start reading video frames.")
             }
-            defer { reader.cancelReading() }
+            self.reader = reader
+            output = trackOutput
+            self.endSeconds = endSeconds
+        }
 
-            let engine = GradeEngine(context: SharedCIContexts.working)
-            while let sampleBuffer = trackOutput.copyNextSampleBuffer() {
-                let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-                guard pts.isNumeric, let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { continue }
-                let sec = pts.seconds
-                if sec > endSeconds + 0.05 { break }
-                guard let cg = renderNativeFrame(pixelBuffer, engine: engine) else { continue }
-                if try !body(NativeFrame(pts: sec, image: cg)) { break }
+        func cancel() { reader.cancelReading() }
+
+        func next(on queue: isolated MediaReaderQueue) -> DecodedFrame? { next() }
+
+        func next() -> DecodedFrame? {
+            while true {
+                var reachedEnd = false
+                let frame: DecodedFrame? = autoreleasepool {
+                    guard let sampleBuffer = output.copyNextSampleBuffer() else {
+                        reachedEnd = true
+                        return nil
+                    }
+                    let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+                    guard pts.isNumeric, let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return nil }
+                    if pts.seconds > endSeconds + 0.05 {
+                        reachedEnd = true
+                        return nil
+                    }
+                    return DecodedFrame(pts: pts.seconds, pixelBuffer: pixelBuffer)
+                }
+                if frame != nil || reachedEnd { return frame }
+            }
+        }
+    }
+
+    /// Consecutive frames of a backward pass, newest first.
+    private struct BackwardBatch: Sendable {
+        let frames: [DecodedFrame]
+        let reportsProgress: Bool
+    }
+
+    /// Reads the frames before a time, newest first, in adaptive chunks (VFR-safe). A chunk too large to hold is
+    /// returned in several batches, each decoded when it is needed. `next` runs only on the reader queue.
+    private final class BackwardFrameReader: @unchecked Sendable {
+        private struct Chunk {
+            /// The chunk's frame times not returned yet, oldest first.
+            var times: [Double]
+            /// Decoded frames for the last of `times`.
+            var held: [DecodedFrame]
+            let batchFrames: Int
+            let start: Double
+            let reportsProgress: Bool
+        }
+
+        private let stream: NativeVideoStream
+        private let rangeStart: Double
+        private let batchBytes: Int
+        private var cursorEnd: Double
+        private var chunkSpan: Double
+        /// Chunks to return, the next one last.
+        private var chunks: [Chunk] = []
+
+        init(stream: NativeVideoStream, from anchorTime: Double, to rangeStart: Double, batchBytes: Int) {
+            self.stream = stream
+            self.batchBytes = batchBytes
+            self.rangeStart = rangeStart
+            cursorEnd = anchorTime - 1e-5
+            chunkSpan = max(0.5, Double(backwardChunkFrames) * stream.nominalFrameDuration)
+        }
+
+        func next(on queue: isolated MediaReaderQueue) throws -> BackwardBatch? {
+            if chunks.isEmpty { try readChunk() }
+            guard var chunk = chunks.popLast() else { return nil }
+            let frames = try chunk.held.isEmpty ? reread(chunk) : chunk.held
+            chunk.held = []
+            chunk.times.removeLast(min(frames.count, chunk.times.count))
+            if !chunk.times.isEmpty, !frames.isEmpty { chunks.append(chunk) }
+            return BackwardBatch(frames: frames.reversed(), reportsProgress: chunk.reportsProgress)
+        }
+
+        private func readChunk() throws {
+            while chunks.isEmpty, cursorEnd > rangeStart + 1e-5 {
+                let end = cursorEnd
+                let chunkStart = max(rangeStart, end - chunkSpan)
+                let chunk = try read(from: chunkStart, to: end, maxFrames: backwardChunkFrames + 16, reportsProgress: true) {
+                    $0 < end - 1e-5 && $0 >= chunkStart - 1e-5
+                }
+                guard let first = chunk.times.first, let last = chunk.times.last else {
+                    cursorEnd = chunkStart - stream.nominalFrameDuration * 0.5
+                    continue
+                }
+                chunks = [chunk]
+                // VFR guard: if `maxFrames` truncated before reaching `cursorEnd`, step down `chunkSpan` and cover tail first.
+                if chunk.times.count >= backwardChunkFrames + 16, end - last > stream.nominalFrameDuration * 2.5 {
+                    chunkSpan = max(stream.nominalFrameDuration * 8.0, chunkSpan * 0.5)
+                    let tail = try read(from: last + 1e-5, to: end, maxFrames: backwardChunkFrames + 32, reportsProgress: false) {
+                        $0 < end - 1e-5
+                    }
+                    if !tail.times.isEmpty { chunks.append(tail) }
+                }
+                cursorEnd = first - 1e-5
             }
         }
 
-        func decodeChunk(from startSeconds: Double, to endSeconds: Double, maxFrames: Int) throws -> [NativeFrame] {
-            var chunk: [NativeFrame] = []
-            chunk.reserveCapacity(min(maxFrames, 64))
-            try forEachFrame(from: startSeconds, to: endSeconds) { frame in
-                chunk.append(frame)
-                return chunk.count < maxFrames
+        /// Reads up to `maxFrames` frames and keeps the newest wanted ones that fit in a batch.
+        private func read(
+            from start: Double, to end: Double, maxFrames: Int, reportsProgress: Bool, wanted: (Double) -> Bool
+        ) throws -> Chunk {
+            let sequence = try FrameSequence(stream: stream, from: start, to: end)
+            defer { sequence.cancel() }
+            var times: [Double] = []
+            var held: [DecodedFrame] = []
+            var count = 0
+            while count < maxFrames, let frame = sequence.next() {
+                try Task.checkCancellation()
+                count += 1
+                guard wanted(frame.pts) else { continue }
+                times.append(frame.pts)
+                held.append(frame)
+                let limit = max(1, batchBytes / max(1, CVPixelBufferGetDataSize(frame.pixelBuffer)))
+                if held.count > limit { held.removeFirst(held.count - limit) }
             }
-            return chunk
+            return Chunk(
+                times: times, held: held, batchFrames: held.count, start: start, reportsProgress: reportsProgress
+            )
         }
 
-        func frameNearest(to targetSeconds: Double, in rangeStart: Double, end rangeEnd: Double) throws -> NativeFrame? {
+        /// Decodes the newest remaining frames of a chunk, which were dropped to save memory.
+        private func reread(_ chunk: Chunk) throws -> [DecodedFrame] {
+            guard let newest = chunk.times.last else { return [] }
+            func decode(from start: Double, _ times: ArraySlice<Double>) throws -> [DecodedFrame] {
+                let wanted = Set(times)
+                return try read(from: start, to: newest, maxFrames: .max, reportsProgress: false) {
+                    wanted.contains($0)
+                }.held
+            }
+            // Start one frame early, because a reader may move the time of the frame its range starts in.
+            let first = chunk.times.count - chunk.batchFrames
+            if first > 0 {
+                let times = chunk.times[first...]
+                let frames = try decode(from: chunk.times[first - 1], times)
+                if frames.map(\.pts) == Array(times) { return frames }
+            }
+            return try decode(from: chunk.start, chunk.times[...])
+        }
+    }
+
+    private struct NativeVideoStream: @unchecked Sendable {
+        let asset: AVURLAsset
+        let track: AVAssetTrack
+        let geometry: VideoFrameGeometry
+        let pixelSettings: [String: NSNumber]
+        let nominalFrameDuration: Double
+
+        private func forEachFrame(
+            from startSeconds: Double,
+            to endSeconds: Double,
+            body: (DecodedFrame) throws -> Bool
+        ) throws {
+            let frames = try FrameSequence(stream: self, from: startSeconds, to: endSeconds)
+            defer { frames.cancel() }
+            while let frame = frames.next() {
+                if try !body(frame) { break }
+            }
+        }
+
+        func frameNearest(to targetSeconds: Double, in rangeStart: Double, end rangeEnd: Double) throws -> DecodedFrame? {
             let window = max(0.35, 6.0 * nominalFrameDuration)
             let lo = max(rangeStart, targetSeconds - window)
             let hi = min(rangeEnd, targetSeconds + window)
-            var best: NativeFrame?
+            var best: DecodedFrame?
             var bestDist = Double.infinity
             try forEachFrame(from: lo, to: hi) { frame in
                 let d = abs(frame.pts - targetSeconds)
@@ -410,8 +581,9 @@ public enum BrushMotionTracker {
         }
 
         /// Renders oriented native-resolution frame (capped only above 4K so tiny objects keep 1:1 native detail).
-        private func renderNativeFrame(_ pixelBuffer: CVPixelBuffer, engine: GradeEngine) -> CGImage? {
-            let presented = geometry.present(pixelBuffer, using: engine, input: .display)
+        func renderNativeFrame(_ frame: DecodedFrame) -> NativeFrame? {
+            let engine = GradeEngine(context: SharedCIContexts.working)
+            let presented = geometry.present(frame.pixelBuffer, using: engine, input: .display)
             let extent = presented.extent
             guard !extent.isEmpty, !extent.isInfinite, extent.width > 0, extent.height > 0 else { return nil }
             let aligned = extent.origin == .zero
@@ -423,7 +595,13 @@ public enum BrushMotionTracker {
                 from: targetRect,
                 format: .RGBA8,
                 colorSpace: GradeEngine.sRGB
-            )
+            ).map { NativeFrame(pts: frame.pts, image: $0) }
+        }
+
+        func prepare(_ frame: DecodedFrame) -> PreparedFrame? {
+            autoreleasepool {
+                renderNativeFrame(frame).map { PreparedFrame(frame: $0, signature: CutSignature.compute(from: $0.image)) }
+            }
         }
     }
 
@@ -482,15 +660,138 @@ public enum BrushMotionTracker {
         }
     }
 
-    private struct TemplatePatch {
+    package struct TemplatePatch: Sendable {
         let width: Int
         let height: Int
         /// Zero-mean, unit-L2-norm luminance template in top-left image coordinates.
         let values: [Float]
         let hasTexture: Bool
+
+        package init(width: Int, height: Int, values: [Float], hasTexture: Bool) {
+            precondition(values.count == width * height)
+            self.width = width
+            self.height = height
+            self.values = values
+            self.hasTexture = hasTexture
+        }
+
+        /// Normalised cross-correlation with the patch of `pixels` whose top-left corner is `(x, y)`.
+        package func score(in pixels: [Float], width rowWidth: Int, x: Int, y: Int) -> Float {
+            precondition(x >= 0 && y >= 0 && x + width <= rowWidth && (y + height) * rowWidth <= pixels.count)
+            return pixels.withUnsafeBufferPointer { pixels in
+                values.withUnsafeBufferPointer { values in
+                    score(pixels.baseAddress! + y * rowWidth + x, rowWidth: rowWidth, values: values.baseAddress!)
+                }
+            }
+        }
+
+        /// The highest score over a grid of offsets, or nil when none is above -2. The first in row order wins a tie.
+        package func bestMatch(
+            in pixels: [Float], width rowWidth: Int, xRange: ClosedRange<Int>, yRange: ClosedRange<Int>, step: Int
+        ) -> (x: Int, y: Int, score: Float)? {
+            precondition(step == 1 || step == 2)
+            precondition(xRange.lowerBound >= 0 && yRange.lowerBound >= 0)
+            precondition(xRange.upperBound + width <= rowWidth)
+            precondition((yRange.upperBound + height) * rowWidth <= pixels.count)
+            let rowCount = (yRange.upperBound - yRange.lowerBound) / step + 1
+            var rows = [(x: Int, score: Float)](repeating: (0, -2), count: rowCount)
+            pixels.withUnsafeBufferPointer { pixelBuffer in
+                values.withUnsafeBufferPointer { valueBuffer in
+                    rows.withUnsafeMutableBufferPointer { rowBuffer in
+                        nonisolated(unsafe) let pixels = pixelBuffer.baseAddress!
+                        nonisolated(unsafe) let values = valueBuffer.baseAddress!
+                        nonisolated(unsafe) let rows = rowBuffer.baseAddress!
+                        concurrentRows(rowCount) { range in
+                            for row in range {
+                                let line = pixels + (yRange.lowerBound + row * step) * rowWidth
+                                rows[row] = bestInRow(line, rowWidth: rowWidth, values: values, xRange: xRange, step: step)
+                            }
+                        }
+                    }
+                }
+            }
+            var best: (x: Int, y: Int, score: Float)?
+            for (row, candidate) in rows.enumerated() where candidate.score > best?.score ?? -2 {
+                best = (candidate.x, yRange.lowerBound + row * step, candidate.score)
+            }
+            return best
+        }
+
+        private func bestInRow(
+            _ line: UnsafePointer<Float>, rowWidth: Int, values: UnsafePointer<Float>, xRange: ClosedRange<Int>, step: Int
+        ) -> (x: Int, score: Float) {
+            var best: (x: Int, score: Float) = (0, -2)
+            var x = xRange.lowerBound
+            while x + 7 * step <= xRange.upperBound {
+                let sums = eightSums(line + x, rowWidth: rowWidth, values: values, step: step)
+                for lane in 0..<8 {
+                    let value = score(sum: sums.sum[lane], sumSq: sums.sumSq[lane], dot: sums.dot[lane])
+                    if value > best.score { best = (x + lane * step, value) }
+                }
+                x += 8 * step
+            }
+            while x <= xRange.upperBound {
+                let value = score(line + x, rowWidth: rowWidth, values: values)
+                if value > best.score { best = (x, value) }
+                x += step
+            }
+            return best
+        }
+
+        private func score(_ patch: UnsafePointer<Float>, rowWidth: Int, values: UnsafePointer<Float>) -> Float {
+            var sum: Float = 0
+            var sumSq: Float = 0
+            var dot: Float = 0
+            for row in 0..<height {
+                let line = patch + row * rowWidth
+                let templateLine = values + row * width
+                for col in 0..<width {
+                    let v = line[col]
+                    sum += v
+                    sumSq += v * v
+                    dot += v * templateLine[col]
+                }
+            }
+            return score(sum: sum, sumSq: sumSq, dot: dot)
+        }
+
+        /// The sums of `score` for eight offsets `step` apart, one per lane. Each lane adds in the same order as
+        /// `score`, so the results are the same to the bit.
+        private func eightSums(
+            _ patch: UnsafePointer<Float>, rowWidth: Int, values: UnsafePointer<Float>, step: Int
+        ) -> (sum: SIMD8<Float>, sumSq: SIMD8<Float>, dot: SIMD8<Float>) {
+            var sum = SIMD8<Float>.zero
+            var sumSq = SIMD8<Float>.zero
+            var dot = SIMD8<Float>.zero
+            for row in 0..<height {
+                let line = UnsafeRawPointer(patch + row * rowWidth)
+                let templateLine = values + row * width
+                for col in 0..<width {
+                    let start = line + col * MemoryLayout<Float>.stride
+                    var v = start.loadUnaligned(as: SIMD8<Float>.self)
+                    if step == 2 {
+                        // Offsets 0, 2, 4, 6 from here and 8, 10, 12, 14 from seven on, reading nothing past 14.
+                        let rest = (start + 7 * MemoryLayout<Float>.stride).loadUnaligned(as: SIMD8<Float>.self)
+                        v = SIMD8(lowHalf: v.evenHalf, highHalf: rest.oddHalf)
+                    }
+                    sum += v
+                    sumSq += v * v
+                    dot += v * templateLine[col]
+                }
+            }
+            return (sum, sumSq, dot)
+        }
+
+        private func score(sum: Float, sumSq: Float, dot: Float) -> Float {
+            // Since template is zero-mean and unit-norm: dot(v - mean, T) == dot(v, T).
+            let variance = max(0, sumSq - (sum * sum) / Float(width * height))
+            let denom = variance.squareRoot()
+            guard denom > 1e-4 else { return 0 }
+            return dot / denom
+        }
     }
 
-    private struct CutSignature {
+    private struct CutSignature: Sendable {
         /// 4×4 spatial cell average RGB (48 floats in `[0, 1]`).
         let gridRGB: [Float]
         /// 16-bin RGB histograms (48 floats, each channel summing to 1).
@@ -609,12 +910,12 @@ public enum BrushMotionTracker {
             self.template = Self.extractTemplate(from: anchorFrame.image, normalizedBox: anchorBounds)
         }
 
-        mutating func step(frame: NativeFrame) -> Bool {
+        mutating func step(frame: NativeFrame, signature: CutSignature?) -> Bool {
             let dt = frame.pts - lastTime
             defer { lastTime = frame.pts }
 
             // 1. Visual scene-cut guard.
-            if let sig = CutSignature.compute(from: frame.image) {
+            if let sig = signature {
                 if let prev = lastSignature, prev.isHardCut(to: sig) {
                     return false
                 }
@@ -832,36 +1133,6 @@ public enum BrushMotionTracker {
             return TemplatePatch(width: tW, height: tH, values: normalized, hasTexture: true)
         }
 
-        private static func patchNCC(
-            template: TemplatePatch,
-            roiPixels: [Float],
-            roiWidth: Int,
-            x: Int,
-            y: Int
-        ) -> Float {
-            let tW = template.width
-            let tH = template.height
-            let n = Float(tW * tH)
-            var sum: Float = 0
-            var sumSq: Float = 0
-            var dot: Float = 0
-            for row in 0..<tH {
-                let rOff = (y + row) * roiWidth + x
-                let tOff = row * tW
-                for col in 0..<tW {
-                    let v = roiPixels[rOff + col]
-                    sum += v
-                    sumSq += v * v
-                    dot += v * template.values[tOff + col]
-                }
-            }
-            // Since template is zero-mean and unit-norm: dot(v - mean, T) == dot(v, T).
-            let variance = max(0, sumSq - (sum * sum) / n)
-            let denom = variance.squareRoot()
-            guard denom > 1e-4 else { return 0 }
-            return dot / denom
-        }
-
         private static func evaluateTemplateNCC(
             template: TemplatePatch,
             in image: CGImage,
@@ -879,7 +1150,7 @@ public enum BrushMotionTracker {
             ), roi.width == template.width, roi.height == template.height else {
                 return -1
             }
-            return Double(patchNCC(template: template, roiPixels: roi.pixels, roiWidth: roi.width, x: 0, y: 0))
+            return Double(template.score(in: roi.pixels, width: roi.width, x: 0, y: 0))
         }
 
         private static func searchTemplateNCC(
@@ -911,58 +1182,40 @@ public enum BrushMotionTracker {
 
             // Coarse search (step 2) then 1-pixel refinement around best coarse candidate.
             let step = (maxOffsetX > 12 || maxOffsetY > 12) ? 2 : 1
-            var bestX = 0
-            var bestY = 0
-            var bestScore: Float = -2.0
+            let coarse = template.bestMatch(
+                in: roi.pixels, width: roi.width, xRange: 0...maxOffsetX, yRange: 0...maxOffsetY, step: step
+            )
+            var bestX = coarse?.x ?? 0
+            var bestY = coarse?.y ?? 0
+            var bestScore = coarse?.score ?? -2.0
 
-            var y = 0
-            while y <= maxOffsetY {
-                var x = 0
-                while x <= maxOffsetX {
-                    let s = patchNCC(template: template, roiPixels: roi.pixels, roiWidth: roi.width, x: x, y: y)
-                    if s > bestScore {
-                        bestScore = s
-                        bestX = x
-                        bestY = y
-                    }
-                    x += step
-                }
-                y += step
-            }
-
-            if step > 1 {
-                let rMinX = max(0, bestX - step)
-                let rMaxX = min(maxOffsetX, bestX + step)
-                let rMinY = max(0, bestY - step)
-                let rMaxY = min(maxOffsetY, bestY + step)
-                for ry in rMinY...rMaxY {
-                    for rx in rMinX...rMaxX {
-                        let s = patchNCC(template: template, roiPixels: roi.pixels, roiWidth: roi.width, x: rx, y: ry)
-                        if s > bestScore {
-                            bestScore = s
-                            bestX = rx
-                            bestY = ry
-                        }
-                    }
-                }
+            if step > 1, let fine = template.bestMatch(
+                in: roi.pixels, width: roi.width,
+                xRange: max(0, bestX - step)...min(maxOffsetX, bestX + step),
+                yRange: max(0, bestY - step)...min(maxOffsetY, bestY + step),
+                step: 1
+            ), fine.score > bestScore {
+                bestX = fine.x
+                bestY = fine.y
+                bestScore = fine.score
             }
 
             // Sub-pixel parabolic peak refinement in X and Y when interior to search window.
             var subX = Double(bestX)
             var subY = Double(bestY)
             if bestX > 0 && bestX < maxOffsetX {
-                let sL = Double(patchNCC(template: template, roiPixels: roi.pixels, roiWidth: roi.width, x: bestX - 1, y: bestY))
+                let sL = Double(template.score(in: roi.pixels, width: roi.width, x: bestX - 1, y: bestY))
                 let sC = Double(bestScore)
-                let sR = Double(patchNCC(template: template, roiPixels: roi.pixels, roiWidth: roi.width, x: bestX + 1, y: bestY))
+                let sR = Double(template.score(in: roi.pixels, width: roi.width, x: bestX + 1, y: bestY))
                 let denom = 2.0 * (sL - 2.0 * sC + sR)
                 if abs(denom) > 1e-6 {
                     subX += max(-0.5, min(0.5, (sL - sR) / denom))
                 }
             }
             if bestY > 0 && bestY < maxOffsetY {
-                let sU = Double(patchNCC(template: template, roiPixels: roi.pixels, roiWidth: roi.width, x: bestX, y: bestY - 1))
+                let sU = Double(template.score(in: roi.pixels, width: roi.width, x: bestX, y: bestY - 1))
                 let sC = Double(bestScore)
-                let sD = Double(patchNCC(template: template, roiPixels: roi.pixels, roiWidth: roi.width, x: bestX, y: bestY + 1))
+                let sD = Double(template.score(in: roi.pixels, width: roi.width, x: bestX, y: bestY + 1))
                 let denom = 2.0 * (sU - 2.0 * sC + sD)
                 if abs(denom) > 1e-6 {
                     subY += max(-0.5, min(0.5, (sU - sD) / denom))

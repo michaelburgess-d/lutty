@@ -715,7 +715,8 @@ public extension GradeEngine {
         frameAdvice(for: image, grade: grade, mode: mode, cues: nil)
     }
 
-    internal func frameAdvice(for image: CIImage, grade: Grade, mode: AutoFrameMode, cues supplied: FrameCues?) -> FrameAdvice {
+    internal func frameAdvice(for image: CIImage, grade: Grade, mode: AutoFrameMode, cues supplied: FrameCues?,
+                              onCues: (FrameCues) -> Void = { _ in }) -> FrameAdvice {
         let source = PreviewMedia.scaled(image, longEdge: 512)
         var advice = FrameAdvice(suggestion: nil, summary: "This picture is too small to frame.", sourceSize: source.extent.size)
         guard !source.extent.isInfinite, min(source.extent.width, source.extent.height) >= 16 else { return advice }
@@ -737,6 +738,7 @@ public extension GradeEngine {
         if Task.isCancelled { return advice }
         let cues = supplied ?? FrameCues.detect(in: canvas, mode: mode, context: context)
         if Task.isCancelled { return advice }
+        onCues(cues)
 
         let lockedAspect = grade.effectiveCropRatio
         let before = grade.framing(in: source.extent)
@@ -1084,11 +1086,15 @@ public extension GradeEngine {
         }
         let size = first.extent.size
 
+        // What Vision found in each frame, so a second pass over the same frames doesn't detect it again.
+        var found = [FrameCues?](repeating: nil, count: frames.count)
         func analyse(_ mode: AutoFrameMode) throws -> [FrameAdvice?] {
             var advice = [FrameAdvice?]()
-            for frame in frames {
+            for (index, frame) in frames.enumerated() {
                 try Task.checkCancellation()
-                advice.append(frame.map { frameAdvice(for: $0, grade: grade, mode: mode) })
+                advice.append(frame.map {
+                    frameAdvice(for: $0, grade: grade, mode: mode, cues: found[index]) { found[index] = $0 }
+                })
                 try Task.checkCancellation()
             }
             return advice
@@ -1098,6 +1104,12 @@ public extension GradeEngine {
         var outcome = Self.clipConsensus(advice, sourceSize: size)
         if outcome.suggestion == nil, mode == .auto, advice.contains(where: { $0?.suggestion != nil }) {
             // A moving subject pulls each frame's composition somewhere else. The level can still hold for the whole clip.
+            // `.auto` detected all that `.level` asks for; `.level` never asks for saliency.
+            for index in found.indices {
+                found[index]?.saliency = []
+                found[index]?.saliencyWidth = 0
+                found[index]?.saliencyHeight = 0
+            }
             let levelled = try analyse(.level)
             let level = Self.clipConsensus(levelled, sourceSize: size)
             if level.suggestion != nil || !outcome.cutsHead {

@@ -174,6 +174,7 @@ enum ProjectWorkspaceBridge {
         }
 
         var state = WorkspaceState()
+        state.isProject = true
 
         if let folderURL = opened.resolvedLinkedFolder {
             state.folder = LibraryPathKey.normalizedFolderPath(folderURL.path)
@@ -289,21 +290,7 @@ enum ProjectWorkspaceBridge {
         state.profileGridOrder = snapshot.profileGridOrder
 
         if !snapshot.styles.isEmpty {
-            let manager = FileManager.default
-            for rawStylePath in snapshot.styles {
-                let normalized = LibraryPathKey.normalizedFilePath(rawStylePath)
-                if manager.fileExists(atPath: normalized) {
-                    _ = try? state.importLooks([normalized])
-                } else {
-                    let title = URL(fileURLWithPath: normalized).deletingPathExtension().lastPathComponent
-                    state.looks.append(Look(
-                        path: normalized,
-                        title: title,
-                        status: "unsupported",
-                        reason: "Style file is missing on disk."
-                    ))
-                }
-            }
+            ProjectStyles.importStyles(snapshot.styles.map(LibraryPathKey.normalizedFilePath), into: &state)
         }
 
         state.compositeProject = opened.compositeProject
@@ -376,15 +363,18 @@ enum ProjectWorkspaceBridge {
         for (rawPath, edit) in previousSnapshot.edits {
             normalizedPreviousEdits[LibraryPathKey.normalizedFilePath(rawPath)] = edit
         }
-        var nextEdits: [String: LibrarySnapshot.Edit] = [:]
-        for (rawPath, decision) in updated.decisions {
-            let key = LibraryPathKey.normalizedFilePath(rawPath)
-            nextEdits[key] = libraryEdit(from: decision, preserving: normalizedPreviousEdits[key])
+        let previousEdits = normalizedPreviousEdits
+        // Compare converted edits rather than decisions, so that a row in an older form is still rewritten.
+        let converted = concurrentMap(Array(updated.decisions), width: 4, minimumCount: 256) { entry in
+            let key = LibraryPathKey.normalizedFilePath(entry.key)
+            let edit = libraryEdit(from: entry.value, preserving: previousEdits[key])
+            return (key: key, edit: edit, isChanged: previousEdits[key] != edit)
         }
-        for (key, edit) in nextEdits {
-            if normalizedPreviousEdits[key] != edit {
-                batch.setEdit(edit, forFilePath: key)
-            }
+        var nextEdits: [String: (edit: LibrarySnapshot.Edit, isChanged: Bool)] = [:]
+        nextEdits.reserveCapacity(converted.count)
+        for item in converted { nextEdits[item.key] = (item.edit, item.isChanged) }
+        for (key, next) in nextEdits where next.isChanged {
+            batch.setEdit(next.edit, forFilePath: key)
         }
         for key in normalizedPreviousEdits.keys where nextEdits[key] == nil {
             batch.removeEdit(forFilePath: key)
@@ -539,20 +529,17 @@ enum ProjectWorkspaceBridge {
         var seenPaths: Set<String> = []
         nextMediaItems.reserveCapacity(updated.files.count)
 
-        for rawFile in updated.files {
-            let key = LibraryPathKey.normalizedFilePath(rawFile)
-            guard !key.isEmpty, seenPaths.insert(key).inserted else { continue }
-            let ref: ProjectMediaRef
-            if let existing = existingByPath[key] {
-                ref = existing
-            } else {
-                ref = ProjectPathResolver.makeMediaRef(
-                    for: URL(fileURLWithPath: key),
-                    packageURL: opened.packageURL
-                )
-            }
+        let nextPaths = updated.files.map(LibraryPathKey.normalizedFilePath).filter {
+            !$0.isEmpty && seenPaths.insert($0).inserted
+        }
+        let newPaths = nextPaths.filter { existingByPath[$0] == nil }
+        let newRefs = ProjectPathResolver.makeMediaRefs(
+            for: newPaths.map { URL(fileURLWithPath: $0) }, packageURL: opened.packageURL)
+        for (path, ref) in zip(newPaths, newRefs) { existingByPath[path] = ref }
+        for path in nextPaths {
+            guard let ref = existingByPath[path] else { continue }
             nextMediaItems.append(ref)
-            pathToID[key] = ref.id
+            pathToID[path] = ref.id
         }
 
         var nextManifest = opened.manifest
@@ -582,10 +569,8 @@ enum ProjectWorkspaceBridge {
         if nextManifest != opened.manifest {
             nextManifest.modifiedAt = Date()
             try ProjectPackageStore.saveManifest(nextManifest, in: opened.packageURL)
+            // The command is about to close the package, so `resolvedMedia` keeps describing it as it was opened.
             opened.manifest = nextManifest
-            opened.resolvedMedia = nextManifest.mediaItems.map {
-                ProjectPathResolver.resolve(mediaRef: $0, packageURL: opened.packageURL, checkSymlinkEscape: true)
-            }
         }
 
         // 3. Persist batch.json (selection IDs).

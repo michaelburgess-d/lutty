@@ -6,6 +6,7 @@ import Darwin
 import Foundation
 import LuttyCore
 import LuttyFoundation
+import os
 
 extension FrameFinder {
     /// Reuse the exact still pipeline on clean, already extracted images.
@@ -14,7 +15,7 @@ extension FrameFinder {
             throw LuttyError.message("Choose a JPEG or PNG still.")
         }
         let treatment = try FrameTreatment(options, matchVideo: false)
-        let engine = GradeEngine()
+        let engine = GradeEngine(context: SharedCIContexts.working)
         let image = try engine.openStill(input)
         try engine.writeCapturedFrame(treatment.render(image), to: output)
     }
@@ -95,49 +96,61 @@ extension FrameFinder {
         guard !files.isEmpty else { throw LuttyError.message("Specify an output folder, contact sheet or plan.") }
         let layout = try sheet.map { _ in try ContactSheet(plan) }
         let session = (directory == nil && sheet == nil) ? nil : try await FrameSession(source, grade: grade, plan: plan)
-        var staging = [URL: ExportStaging]()
-        defer { for folder in staging.values { folder.finish() } }
-        var pending = [(ExportStaging, URL, URL)]()
-        func stage(_ url: URL, write: (URL) throws -> Void) throws {
-            let parent = url.deletingLastPathComponent()
-            let folder: ExportStaging
-            if let existing = staging[parent] {
-                folder = existing
-            } else {
-                try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-                folder = try ExportStaging(beside: url)
-                staging[parent] = folder
-            }
-            let tmp = folder.url.appendingPathComponent("\(pending.count).\(url.pathExtension)")
-            try folder.requireUnused(tmp)
-            try write(tmp)
-            try folder.recordWritten(tmp)
-            pending.append((folder, tmp, url))
-        }
+        let staging = StagingFolders()
+        defer { staging.finish() }
+        var pending = [StagedFile]()
         if let session {
-            for (i, pick) in plan.picks.enumerated() {
-                try Task.checkCancellation()
-                let image = try await session.image(pick)
-                try autoreleasepool {
-                    if let layout {
-                        let thumb = try session.thumbnail(image, longEdge: 320)
-                        layout.draw(thumb, for: i, pick: pick)
-                    }
-                    if directory != nil {
-                        try stage(outputs[i]) { try session.engine.writeCapturedFrame(image, to: $0) }
-                    }
-                }
+            struct Frame: Sendable {
+                let index: Int
+                let image: CIImage
             }
+            struct Encoded: @unchecked Sendable {
+                let index: Int
+                let thumbnail: CGImage?
+                let file: StagedFile?
+            }
+            let picks = plan.picks
+            let savesFiles = directory != nil
+            let drawsSheet = layout != nil
+            let nextPick = OSAllocatedUnfairLock(initialState: 0)
+            // Decoding stays in order on the session's one reader. Encoding, which takes longer, overlaps.
+            try await withOrderedAnalysis(limit: 4, read: { () async throws -> Frame? in
+                let index = nextPick.withLock { next in
+                    defer { next += 1 }
+                    return next
+                }
+                guard index < picks.count else { return nil }
+                try Task.checkCancellation()
+                return Frame(index: index, image: try await session.image(picks[index]))
+            }, analyse: { (frame: Frame) -> Encoded in
+                try autoreleasepool { () -> Encoded in
+                    let thumbnail = try drawsSheet ? session.thumbnail(frame.image, longEdge: 320) : nil
+                    let file = try savesFiles ? staging.write(outputs[frame.index], number: frame.index) {
+                        try session.engine.writeCapturedFrame(frame.image, to: $0)
+                    } : nil
+                    return Encoded(index: frame.index, thumbnail: thumbnail, file: file)
+                }
+            }, consume: { (encoded: Encoded) in
+                if let layout, let thumbnail = encoded.thumbnail {
+                    layout.draw(thumbnail, for: encoded.index, pick: picks[encoded.index])
+                }
+                if let file = encoded.file { pending.append(file) }
+                return true
+            })
             if let sheet, let layout {
                 let image = try layout.finish()
-                try stage(sheet) { try session.engine.writeCapturedFrame(CIImage(cgImage: image), to: $0) }
+                pending.append(try staging.write(sheet, number: pending.count) {
+                    try session.engine.writeCapturedFrame(CIImage(cgImage: image), to: $0)
+                })
             }
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(plan)
         for url in [savePlan, manifest].compactMap({ $0 }) {
-            try stage(url) { try data.write(to: $0, options: .withoutOverwriting) }
+            pending.append(try staging.write(url, number: pending.count) {
+                try data.write(to: $0, options: .withoutOverwriting)
+            })
         }
         guard try identity(source, grade: decision) == plan.identity else {
             throw LuttyError.message("Source changed while rendering.")
@@ -145,11 +158,42 @@ extension FrameFinder {
         try plan.options.credit?.validate()
         // Honour cancellation up to the commit point. Finish the entire batch once publication begins.
         try Task.checkCancellation()
-        for (folder, tmp, output) in pending {
-            let verified = try folder.verifiedFile(tmp)
-            _ = try ExportPublication.publish(tmp, expected: verified.identity, to: output)
+        for file in pending {
+            let verified = try file.folder.verifiedFile(file.staged)
+            _ = try ExportPublication.publish(file.staged, expected: verified.identity, to: file.output)
         }
         return plan
+    }
+}
+
+private struct StagedFile: Sendable {
+    let folder: ExportStaging
+    let staged: URL
+    let output: URL
+}
+
+/// One staging folder beside each output directory, created with the first file written there.
+private final class StagingFolders: Sendable {
+    private let folders = OSAllocatedUnfairLock(initialState: [URL: ExportStaging]())
+
+    func write(_ output: URL, number: Int, _ write: (URL) throws -> Void) throws -> StagedFile {
+        let folder = try folders.withLock { folders -> ExportStaging in
+            let parent = output.deletingLastPathComponent()
+            if let existing = folders[parent] { return existing }
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+            let folder = try ExportStaging(beside: output)
+            folders[parent] = folder
+            return folder
+        }
+        let staged = folder.url.appendingPathComponent("\(number).\(output.pathExtension)")
+        try folder.requireUnused(staged)
+        try write(staged)
+        try folder.recordWritten(staged)
+        return StagedFile(folder: folder, staged: staged, output: output)
+    }
+
+    func finish() {
+        for folder in folders.withLock({ $0 }).values { folder.finish() }
     }
 }
 
@@ -171,7 +215,7 @@ package struct FrameSession: Sendable {
         self.source = source
         options = plan.options
         creditRenderer = try await FrameCreditRenderer.load(plan.options.credit, video: source)
-        let renderer = GradeEngine()
+        let renderer = GradeEngine(context: SharedCIContexts.working)
         engine = renderer
         self.grade = try await renderer.preparedGrade(for: source, with: decision)
         timeline = try await VideoFrameTimeline.load(from: source)
@@ -211,7 +255,7 @@ package struct FrameSession: Sendable {
                                  skipSpatialNoiseReduction: fx.temporalApplied)
         }
         if options.edited {
-            return try await engine.captureVideoFrame(from: source, at: time, with: grade).image
+            return try await engine.captureVideoFrame(from: source, at: time, with: grade, timeline: timeline).image
         }
         let frame = try await timeline.batchFrame(at: time, input: grade.input)
         let hdr = ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: await timeline.hasHDRTransfer, input: grade.input)

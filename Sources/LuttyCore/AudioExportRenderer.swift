@@ -131,6 +131,10 @@ package final class AudioExportRenderer {
     /// When set, each processed block is metered and its reading is kept for `takeReading`.
     package var measuresOutput = false
     private var reading: AudioMeterReading?
+    /// Collects the chain's input after the block stages, for `replaying`.
+    private var recorder: AudioStageTape.Recorder?
+    private var tape: AudioStageTape?
+    private var nextStep = 0
 
     /// `limitsAlways` defaults to `limits`. `stages`, built for the delivery's rate and source
     /// channels, replaces the stages `engines` would build.
@@ -187,6 +191,78 @@ package final class AudioExportRenderer {
             throw LuttyError.message("Could not describe processed audio.")
         }
         formatDescription = description
+    }
+
+    /// A renderer that takes its input from `tape` through `replayNext`, or nil when this chain cannot use it.
+    static func replaying(_ tape: AudioStageTape, edits: AudioEdits, gain: Double, delivery: AudioDeliveryFormat,
+                          channelLabels: [AudioChannelLabel]?, limits: Bool = true) throws -> AudioExportRenderer? {
+        let renderer = try AudioExportRenderer(edits: edits, gain: gain, delivery: delivery, channelLabels: channelLabels,
+                                               limits: limits, stages: AudioProcessorStages(replaying: tape.stages))
+        guard renderer.maximumSilenceFill == tape.maximumSilenceFill,
+              renderer.latencyFrames == tape.drainFrames
+                || (tape.ignoresBlockDivision && renderer.latencyFrames < tape.drainFrames) else { return nil }
+        renderer.tape = tape
+        return renderer
+    }
+
+    /// Records this renderer's input into `tapes` as it runs. Call it before the first buffer, and `commitRecording`
+    /// after a clean finish. An unlimited chain ends its runs sooner than a limited one, so it records only when the
+    /// longer ending is certain to continue the shorter one.
+    func record(into tapes: AudioStageTapes, key: AudioStageTape.Key) {
+        guard recordedDrainFrames == latencyFrames || processor.ignoresBlockDivision else { return }
+        recorder = tapes.recorder(for: key)
+    }
+
+    /// The latency of a limited chain with these stages.
+    private var recordedDrainFrames: Int {
+        processor.recordedStages.latencyFrames + LookAheadLimiter.delayLength(rate: sampleRate)
+    }
+
+    func commitRecording() {
+        recorder?.commit(stages: processor.recordedStages, drainFrames: recordedDrainFrames,
+                         ignoresBlockDivision: processor.ignoresBlockDivision, maximumSilenceFill: maximumSilenceFill)
+        recorder = nil
+    }
+
+    var isReplaying: Bool { tape != nil }
+
+    /// Runs the tape's next step through the chain. Returns false after the last one.
+    func replayNext(into sink: Sink) throws -> Bool {
+        guard let tape, nextStep < tape.steps.count else { return false }
+        defer { nextStep += 1 }
+        switch tape.steps[nextStep] {
+        case .start(let start):
+            if runStart != nil { processor.reset() }
+            framesToDrop = latencyFrames
+            runStart = start
+            emittedInRun = 0
+        case .frames(let samples):
+            try replay(samples, from: 0, frames: samples.count / sourceChannels, into: sink)
+        case .drain(let samples):
+            for offset in stride(from: 0, to: latencyFrames, by: Self.drainChunk) {
+                try replay(samples, from: offset, frames: min(Self.drainChunk, latencyFrames - offset), into: sink)
+            }
+        }
+        return true
+    }
+
+    /// The buffers of the tape's next step, or nil after the last one.
+    func replayNext() throws -> [CMSampleBuffer]? {
+        var result: [CMSampleBuffer] = []
+        let hasStep = try replayNext(into: { result.append(try self.package($0, at: $1)) })
+        return hasStep ? result : nil
+    }
+
+    private func replay(_ samples: [Float], from offset: Int, frames: Int, into sink: Sink) throws {
+        let count = frames * sourceChannels
+        guard count > 0 else { return }
+        if scratch.count < count { scratch = [Float](repeating: 0, count: count) }
+        scratch.withUnsafeMutableBufferPointer { destination in
+            samples.withUnsafeBufferPointer { source in
+                destination.baseAddress!.update(from: source.baseAddress! + offset * sourceChannels, count: count)
+            }
+        }
+        try processScratch(frames: frames, into: sink)
     }
 
     package var usesNeuralDenoise: Bool { processor.usesNeuralDenoise }
@@ -301,6 +377,7 @@ package final class AudioExportRenderer {
                     framesToDrop = latencyFrames
                     runStart = start
                     emittedInRun = 0
+                    recorder?.start(at: start)
                 }
             } else if start < expected {
                 // Audio already rendered keeps its place; drop the overlapping frames.
@@ -308,6 +385,7 @@ package final class AudioExportRenderer {
             }
         } else {
             runStart = start
+            recorder?.start(at: start)
         }
         let count = frames - offset
         nextInput = max(nextInput ?? start, start + Int64(frames))
@@ -338,11 +416,14 @@ package final class AudioExportRenderer {
 
     /// Pushes the chain's latency of silence so the run's last frames emerge.
     private func drain(into sink: Sink) throws {
-        guard latencyFrames > 0, runStart != nil else { return }
+        guard runStart != nil else { return }
+        recorder?.beginDrain()
+        defer { recordRestOfDrain() }
+        guard latencyFrames > 0 else { return }
         let saved = scratch
         defer { scratch = saved }
         var remaining = latencyFrames
-        let chunk = 4_096
+        let chunk = Self.drainChunk
         if scratch.count < chunk * sourceChannels { scratch = [Float](repeating: 0, count: chunk * sourceChannels) }
         while remaining > 0 {
             let count = min(chunk, remaining)
@@ -352,8 +433,30 @@ package final class AudioExportRenderer {
         }
     }
 
+    private static let drainChunk = 4_096
+
+    /// Extends the recorded silence from this chain's latency to a limited chain's.
+    private func recordRestOfDrain() {
+        guard let recorder else { return }
+        let frames = recordedDrainFrames - latencyFrames
+        let channels = sourceChannels
+        if processor.rendersStages {
+            processor.flushStages(frames: frames) { block, count in
+                recorder.append(planar: block, stride: AudioProcessorStages.blockFrames, frames: count, channels: channels)
+            }
+        } else {
+            recorder.appendSilence(samples: frames * channels)
+        }
+        recorder.endDrain()
+    }
+
     private func processScratch(frames: Int, into sink: Sink) throws {
         let channels = sourceChannels
+        if let recorder, !processor.rendersStages {
+            scratch.withUnsafeBufferPointer {
+                recorder.append(interleaved: UnsafeBufferPointer(rebasing: $0[0..<(frames * channels)]))
+            }
+        }
         scratch.withUnsafeMutableBytes { raw in
             var list = AudioBufferList(
                 mNumberBuffers: 1,
@@ -363,13 +466,19 @@ package final class AudioExportRenderer {
             )
             withUnsafeMutablePointer(to: &list) {
                 let buffers = UnsafeMutableAudioBufferListPointer($0)
-                if measuresOutput {
+                if let recorder, processor.rendersStages {
+                    processor.process(buffers, frames: frames) { block, count in
+                        recorder.append(planar: block, stride: AudioProcessorStages.blockFrames, frames: count,
+                                        channels: channels)
+                    }
+                } else if measuresOutput {
                     reading = processor.processWithMeter(buffers, frames: frames, timestamp: 0)
                 } else {
                     processor.process(buffers, frames: frames)
                 }
             }
         }
+        recorder?.endBlock()
         if failsOnVoiceError, processor.voiceFailures > 0 {
             throw LuttyError.message("Voice isolation failed while rendering audio.")
         }

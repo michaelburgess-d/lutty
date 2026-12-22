@@ -12,7 +12,7 @@ struct Command {
 
     init(_ usage: String, _ arguments: ClosedRange<Int> = 0...0, values: [String] = [],
          flags: [String] = [], repeatable: [String] = [], status: String = "ready", nameWords: Int = 2) {
-        self.id = usage.split(separator: " ").prefix(nameWords).joined(separator: " ")
+        self.id = usage.split(separator: " ", maxSplits: nameWords).prefix(nameWords).joined(separator: " ")
         self.nameWords = nameWords
         self.arguments = arguments
         self.options = Dictionary(uniqueKeysWithValues: values.map { ($0, true) } + flags.map { ($0, false) })

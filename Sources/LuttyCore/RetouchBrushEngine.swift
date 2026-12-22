@@ -154,16 +154,20 @@ public enum RetouchBrushEngine {
         avoidingSpots: [RetouchSpot]
     ) -> CIImage? {
         let extent = image.extent
-        let dabs = RetouchDabInterpolator.dabs(for: stroke, in: extent)
-        guard !dabs.isEmpty else { return nil }
-
-        guard let (maskImage, dirtyRect) = rasterizeStrokeMask(
-            dabs: dabs,
-            hardness: stroke.hardness,
-            flow: stroke.flow,
-            opacity: stroke.opacity,
-            extent: extent
-        ) else { return nil }
+        guard stroke.opacity > 0, stroke.flow > 0,
+              let mask = RetouchMaskCache.shared.mask(for: .stroke(
+                  points: stroke.points, radius: stroke.radius, spacing: stroke.spacing,
+                  hardness: stroke.hardness, flow: stroke.flow, extent: .init(extent)
+              ), make: {
+                  rasterizeStrokeMask(
+                      dabs: RetouchDabInterpolator.dabs(for: stroke, in: extent),
+                      hardness: stroke.hardness,
+                      flow: stroke.flow,
+                      extent: extent
+                  )
+              }) else { return nil }
+        let maskImage = mask.image
+        let dirtyRect = mask.dirtyRect
 
         let editedDirty: CIImage?
         switch stroke.tool {
@@ -264,12 +268,15 @@ public enum RetouchBrushEngine {
             donorOffsetPx = CGPoint(x: -shiftPx.x, y: -shiftPx.y)
         }
 
-        guard let (maskImage, dirtyRect, polyRadius) = rasterizePolygonMask(
-            vertices: destContour,
-            feather: patch.feather,
-            opacity: patch.opacity,
-            extent: extent
-        ) else { return nil }
+        guard patch.opacity > 0,
+              let mask = RetouchMaskCache.shared.mask(for: .polygon(
+                  vertices: destContour.map { SIMD2(Double($0.x), Double($0.y)) }, feather: patch.feather,
+                  extent: .init(extent)
+              ), make: {
+                  rasterizePolygonMask(vertices: destContour, feather: patch.feather, extent: extent)
+              }) else { return nil }
+        let maskImage = mask.image
+        let dirtyRect = mask.dirtyRect
 
         let donorImage = image
             .clampedToExtent()
@@ -280,7 +287,7 @@ public enum RetouchBrushEngine {
             donor: donorImage,
             mask: maskImage,
             dirtyRect: dirtyRect,
-            featureRadius: polyRadius,
+            featureRadius: mask.polygonRadius,
             blendMode: .normal,
             opacity: patch.opacity
         ) else { return nil }
@@ -595,10 +602,9 @@ public enum RetouchBrushEngine {
         dabs: [RetouchDab],
         hardness: Double,
         flow: Double,
-        opacity: Double,
         extent: CGRect
-    ) -> (CIImage, CGRect)? {
-        guard !dabs.isEmpty, opacity > 0, flow > 0 else { return nil }
+    ) -> RetouchMask? {
+        guard !dabs.isEmpty else { return nil }
         var minX = CGFloat.infinity
         var minY = CGFloat.infinity
         var maxX = -CGFloat.infinity
@@ -623,49 +629,9 @@ public enum RetouchBrushEngine {
         let scale = longEdge > maxDim ? maxDim / longEdge : 1.0
         let width = max(1, Int((dirtyRect.width * scale).rounded()))
         let height = max(1, Int((dirtyRect.height * scale).rounded()))
-        let sx = Double(width) / Double(dirtyRect.width)
-        let sy = Double(height) / Double(dirtyRect.height)
 
-        var accum = [Float](repeating: 0, count: width * height)
-        let hard = min(1.0, max(0.0, hardness))
-        let flowF = Float(min(1.0, max(0.0, flow)))
-
-        for dab in dabs {
-            let cx = Double(dab.center.x - dirtyRect.minX) * sx
-            let cy = Double(dab.center.y - dirtyRect.minY) * sy
-            let rx = Double(dab.radius) * sx
-            let ry = Double(dab.radius) * sy
-            let r = max(0.5, 0.5 * (rx + ry))
-            let inner = r * hard
-            let span = max(1e-5, r - inner)
-
-            let x0 = max(0, Int(floor(cx - rx - 1)))
-            let x1 = min(width - 1, Int(ceil(cx + rx + 1)))
-            let y0 = max(0, Int(floor(cy - ry - 1)))
-            let y1 = min(height - 1, Int(ceil(cy + ry + 1)))
-            guard x0 <= x1, y0 <= y1 else { continue }
-
-            for py in y0...y1 {
-                let dy = (Double(py) + 0.5) - cy
-                let rowBase = (height - 1 - py) * width
-                for px in x0...x1 {
-                    let dx = (Double(px) + 0.5) - cx
-                    let d = hypot(dx, dy)
-                    if d >= r { continue }
-                    let falloff: Float
-                    if hard >= 0.999 || d <= inner {
-                        falloff = 1.0
-                    } else {
-                        let t = Float((d - inner) / span)
-                        let smooth = t * t * (3.0 - 2.0 * t)
-                        falloff = 1.0 - smooth
-                    }
-                    let dabAlpha = falloff * flowF
-                    let idx = rowBase + px
-                    accum[idx] = 1.0 - (1.0 - accum[idx]) * (1.0 - dabAlpha)
-                }
-            }
-        }
+        let accum = strokeCoverage(dabs: dabs, hardness: hardness, flow: flow, dirtyRect: dirtyRect,
+                                   width: width, height: height)
 
         // Store unscaled footprint coverage (0...1) so border-weighted healing classifies interior vs exterior
         // independently of stroke opacity; opacity is passed as a uniform to every tool kernel.
@@ -693,16 +659,92 @@ public enum RetouchBrushEngine {
         }
         maskImage = maskImage.transformed(by: CGAffineTransform(translationX: dirtyRect.minX, y: dirtyRect.minY))
             .cropped(to: dirtyRect)
-        return (maskImage, dirtyRect)
+        return RetouchMask(image: maskImage, dirtyRect: dirtyRect, bytes: data.count)
+    }
+
+    /// Accumulated coverage of `dabs` over a `width` × `height` bitmap of `dirtyRect`, top row first.
+    static func strokeCoverage(
+        dabs: [RetouchDab],
+        hardness: Double,
+        flow: Double,
+        dirtyRect: CGRect,
+        width: Int,
+        height: Int
+    ) -> [Float] {
+        let sx = Double(width) / Double(dirtyRect.width)
+        let sy = Double(height) / Double(dirtyRect.height)
+        let hard = min(1.0, max(0.0, hardness))
+        let flowF = Float(min(1.0, max(0.0, flow)))
+
+        var accum = [Float](repeating: 0, count: width * height)
+        accum.withUnsafeMutableBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return }
+            nonisolated(unsafe) let pixels = base
+            // Rows are independent, and each one still blends the dabs in stroke order.
+            concurrentRows(height) { rows in
+                for dab in dabs {
+                    let cx = Double(dab.center.x - dirtyRect.minX) * sx
+                    let cy = Double(dab.center.y - dirtyRect.minY) * sy
+                    let rx = Double(dab.radius) * sx
+                    let ry = Double(dab.radius) * sy
+                    let r = max(0.5, 0.5 * (rx + ry))
+                    let inner = r * hard
+                    let span = max(1e-5, r - inner)
+
+                    let x0 = max(0, Int(floor(cx - rx - 1)))
+                    let x1 = min(width - 1, Int(ceil(cx + rx + 1)))
+                    let y0 = max(rows.lowerBound, Int(floor(cy - ry - 1)))
+                    let y1 = min(rows.upperBound - 1, Int(ceil(cy + ry + 1)))
+                    guard x0 <= x1, y0 <= y1 else { continue }
+
+                    // Most pixels are plainly outside the dab or inside its solid core. The margins are far wider
+                    // than the rounding error, so only the feathered ring needs `hypot`, with the same result.
+                    let outside = r * r * (1 + 1e-9)
+                    let solid = hard >= 0.999 ? r : inner
+                    let core = solid * solid * (1 - 1e-9)
+
+                    for py in y0...y1 {
+                        let dy = (Double(py) + 0.5) - cy
+                        let dy2 = dy * dy
+                        if dy2 > outside { continue }
+                        let row = pixels + (height - 1 - py) * width
+                        for px in x0...x1 {
+                            let covered = row[px]
+                            // Full coverage stays exactly 1 whatever is blended on top.
+                            if covered == 1 { continue }
+                            let dx = (Double(px) + 0.5) - cx
+                            let d2 = dx * dx + dy2
+                            if d2 > outside { continue }
+                            let falloff: Float
+                            if d2 < core {
+                                falloff = 1.0
+                            } else {
+                                let d = hypot(dx, dy)
+                                if d >= r { continue }
+                                if hard >= 0.999 || d <= inner {
+                                    falloff = 1.0
+                                } else {
+                                    let t = Float((d - inner) / span)
+                                    let smooth = t * t * (3.0 - 2.0 * t)
+                                    falloff = 1.0 - smooth
+                                }
+                            }
+                            let dabAlpha = falloff * flowF
+                            row[px] = 1.0 - (1.0 - covered) * (1.0 - dabAlpha)
+                        }
+                    }
+                }
+            }
+        }
+        return accum
     }
 
     private static func rasterizePolygonMask(
         vertices: [CGPoint],
         feather: Double,
-        opacity: Double,
         extent: CGRect
-    ) -> (CIImage, CGRect, CGFloat)? {
-        guard vertices.count >= 3, opacity > 0 else { return nil }
+    ) -> RetouchMask? {
+        guard vertices.count >= 3 else { return nil }
         var minX = CGFloat.infinity
         var minY = CGFloat.infinity
         var maxX = -CGFloat.infinity
@@ -795,7 +837,73 @@ public enum RetouchBrushEngine {
                 .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: featherSigma])
                 .cropped(to: dirtyRect)
         }
-        return (maskImage, dirtyRect, polyRadius)
+        return RetouchMask(image: maskImage, dirtyRect: dirtyRect, polygonRadius: polyRadius, bytes: data.count)
+    }
+}
+
+// MARK: - Mask Cache
+
+/// A rasterised brush or patch footprint in image pixel coordinates.
+struct RetouchMask {
+    let image: CIImage
+    let dirtyRect: CGRect
+    /// Feature radius of a patch; unused for strokes.
+    var polygonRadius: CGFloat = 0
+    let bytes: Int
+}
+
+/// Keeps rasterised masks between renders, so a retouched video or a redrawn picture doesn't rebuild every
+/// stroke for each frame. Preview and export share it.
+final class RetouchMaskCache: Sendable {
+    static let shared = RetouchMaskCache(
+        byteLimit: ProcessInfo.processInfo.physicalMemory <= 8 << 30 ? 96 << 20 : 256 << 20
+    )
+
+    /// Everything the pixels depend on. Dabs, dirty rect and scale all follow from these.
+    enum Key: Hashable {
+        case stroke(points: [RetouchPoint], radius: Double, spacing: Double, hardness: Double, flow: Double, extent: Rect)
+        case polygon(vertices: [SIMD2<Double>], feather: Double, extent: Rect)
+
+        /// `CGRect` is Hashable only from macOS 15.
+        struct Rect: Hashable {
+            let origin: SIMD2<Double>
+            let size: SIMD2<Double>
+
+            init(_ rect: CGRect) {
+                origin = SIMD2(Double(rect.origin.x), Double(rect.origin.y))
+                size = SIMD2(Double(rect.size.width), Double(rect.size.height))
+            }
+        }
+    }
+
+    private final class KeyBox: NSObject {
+        let key: Key
+
+        init(_ key: Key) { self.key = key }
+
+        override var hash: Int { key.hashValue }
+        override func isEqual(_ object: Any?) -> Bool { (object as? KeyBox)?.key == key }
+    }
+
+    private final class Entry {
+        let mask: RetouchMask
+
+        init(_ mask: RetouchMask) { self.mask = mask }
+    }
+
+    // NSCache is documented as thread-safe, and drops entries under memory pressure.
+    private nonisolated(unsafe) let storage = NSCache<KeyBox, Entry>()
+
+    init(byteLimit: Int) {
+        storage.totalCostLimit = byteLimit
+    }
+
+    func mask(for key: Key, make: () -> RetouchMask?) -> RetouchMask? {
+        let box = KeyBox(key)
+        if let hit = storage.object(forKey: box) { return hit.mask }
+        guard let mask = make() else { return nil }
+        storage.setObject(Entry(mask), forKey: box, cost: mask.bytes)
+        return mask
     }
 }
 
@@ -1046,7 +1154,11 @@ private enum BrushKernels {
 /// Thread-safe bounded LRU cache baking completed retouch operations into an intermediate image
 /// so interactive brush strokes only evaluate the active stroke's dirty rect.
 public final class RetouchBakeCache: @unchecked Sendable {
-    public static let shared = RetouchBakeCache()
+    public static let shared: RetouchBakeCache = {
+        let cache = RetouchBakeCache()
+        cache.trimUnderMemoryPressure()
+        return cache
+    }()
 
     public struct Key: Hashable, Sendable {
         public let sourceFingerprint: String
@@ -1110,17 +1222,54 @@ public final class RetouchBakeCache: @unchecked Sendable {
         let key: Key
         let image: CIImage
         var lastAccess: UInt64
+
+        var bytes: Int { key.width * key.height * 8 }
+    }
+
+    /// Donor offset shown for the Spot Heal stroke being drawn.
+    private struct LiveSpotHeal {
+        let strokeID: UUID
+        let sourceFingerprint: String
+        var points: [RetouchPoint]
+        var offset: CGPoint
+        var isSearching = false
     }
 
     private let lock = NSLock()
     private let capacity: Int
+    private let byteLimit: Int
     private var entries: [Key: Entry] = [:]
+    private var liveSpotHeal: LiveSpotHeal?
+    private var memoryPressureSource: (any DispatchSourceMemoryPressure)?
     private var clock: UInt64 = 0
     private var _hitCount: Int = 0
     private var _missCount: Int = 0
 
-    public init(capacity: Int = 8) {
+    /// `byteLimit` defaults to 512 MB, or 256 MB on Macs with 8 GB of memory. The newest image is kept even if it
+    /// is larger than that.
+    public init(capacity: Int = 8, byteLimit: Int? = nil) {
         self.capacity = max(1, capacity)
+        self.byteLimit = byteLimit ?? (ProcessInfo.processInfo.physicalMemory <= 8 << 30 ? 256 << 20 : 512 << 20)
+    }
+
+    private func trimUnderMemoryPressure() {
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global(qos: .utility))
+        source.setEventHandler { [weak self] in
+            guard let self else { return }
+            self.lock.withLock { self.evict(maxEntries: 1) }
+        }
+        memoryPressureSource = source
+        source.activate()
+    }
+
+    /// Drops the least recently used images until the rest fit. Call with the lock held.
+    private func evict(maxEntries: Int) {
+        var bytes = entries.values.reduce(0) { $0 + $1.bytes }
+        while entries.count > 1, entries.count > maxEntries || bytes > byteLimit {
+            guard let oldest = entries.values.min(by: { $0.lastAccess < $1.lastAccess }) else { break }
+            entries.removeValue(forKey: oldest.key)
+            bytes -= oldest.bytes
+        }
     }
 
     public var entryCount: Int {
@@ -1195,13 +1344,7 @@ public final class RetouchBakeCache: @unchecked Sendable {
             _missCount += 1
             clock += 1
             entries[key] = Entry(key: key, image: baked, lastAccess: clock)
-            while entries.count > capacity {
-                if let oldestKey = entries.min(by: { $0.value.lastAccess < $1.value.lastAccess })?.key {
-                    entries.removeValue(forKey: oldestKey)
-                } else {
-                    break
-                }
-            }
+            evict(maxEntries: capacity)
         }
         return baked
     }
@@ -1224,8 +1367,63 @@ public final class RetouchBakeCache: @unchecked Sendable {
             at: time,
             engine: engine
         )
-        guard let activeOperation else { return base }
+        guard var activeOperation else { return base }
+        if case .stroke(var stroke) = activeOperation, stroke.tool == .spotHeal,
+           stroke.sourceOffset == nil || stroke.sourceOffset == .zero,
+           RetouchRegion.supports(base.extent), (try? stroke.validate()) != nil, activeOperation.isActive(at: time) {
+            // The engine would find nothing either, so the stroke has no effect.
+            guard let offset = liveSpotHealOffset(for: stroke, in: base, sourceFingerprint: sourceFingerprint,
+                                                  spots: spots, engine: engine) else { return base }
+            stroke.sourceOffset = offset
+            activeOperation = .stroke(stroke)
+        }
         return engine.applyRetouchOperations([activeOperation], to: base, avoidingSpots: spots, at: time)
+    }
+
+    /// The donor search waits for a GPU readback, so only a stroke's first frame waits for it. Later frames show the
+    /// last offset found while a new search runs. Committing the stroke searches again with all its points.
+    private func liveSpotHealOffset(
+        for stroke: RetouchStroke,
+        in base: CIImage,
+        sourceFingerprint: String,
+        spots: [RetouchSpot],
+        engine: GradeEngine
+    ) -> CGPoint? {
+        let known = lock.withLock { () -> (offset: CGPoint, needsSearch: Bool)? in
+            guard var live = liveSpotHeal, live.strokeID == stroke.id,
+                  live.sourceFingerprint == sourceFingerprint else { return nil }
+            let needsSearch = !live.isSearching && live.points != stroke.points
+            if needsSearch {
+                live.isSearching = true
+                live.points = stroke.points
+                liveSpotHeal = live
+            }
+            return (live.offset, needsSearch)
+        }
+        guard let known else {
+            guard let offset = RetouchBrushEngine.resolveSpotHealOffset(
+                for: stroke, in: base, engine: engine, avoidingSpots: spots
+            ) else { return nil }
+            lock.withLock {
+                liveSpotHeal = LiveSpotHeal(strokeID: stroke.id, sourceFingerprint: sourceFingerprint,
+                                            points: stroke.points, offset: offset)
+            }
+            return offset
+        }
+        if known.needsSearch {
+            DispatchQueue.global(qos: .userInitiated).async { [self] in
+                let found = RetouchBrushEngine.resolveSpotHealOffset(
+                    for: stroke, in: base, engine: engine, avoidingSpots: spots
+                )
+                lock.withLock {
+                    guard liveSpotHeal?.strokeID == stroke.id,
+                          liveSpotHeal?.sourceFingerprint == sourceFingerprint else { return }
+                    if let found { liveSpotHeal?.offset = found }
+                    liveSpotHeal?.isSearching = false
+                }
+            }
+        }
+        return known.offset
     }
 }
 

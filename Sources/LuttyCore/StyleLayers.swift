@@ -774,16 +774,14 @@ final class StyleMaskCache: Sendable {
         let height = max(1, Int((extent.height * scale).rounded()))
         let key = "\(layerID.uuidString)/\(width)x\(height)" as NSString
         let bitmap: CGImage
-        if let cached = storage.cache.object(forKey: key), cached.strokes == strokes {
-            bitmap = cached.bitmap
+        let cached = storage.cache.object(forKey: key)
+        if let stored = cached?.bitmap(for: strokes) {
+            bitmap = stored
         } else {
-            guard let newBitmap = Self.draw(strokes, width: width, height: height) else { return nil }
-            let entry = Entry(strokes: strokes, bitmap: newBitmap)
-            let pointCount = strokes.reduce(0) { $0 + $1.points.count }
-            storage.cache.setObject(
-                entry, forKey: key,
-                cost: width * height * MemoryLayout<UInt16>.stride + pointCount * MemoryLayout<StyleMaskPoint>.stride
-            )
+            let drawn = Self.draw(strokes, width: width, height: height, continuing: cached)
+            guard let newBitmap = drawn.bitmap else { return nil }
+            let entry = BrushRasterEntry(strokes: strokes, bitmap: newBitmap, accumulators: [drawn.mask], replacing: cached)
+            storage.cache.setObject(entry, forKey: key, cost: entry.cost)
             bitmap = newBitmap
         }
         return Self.place(bitmap, in: extent)
@@ -800,10 +798,13 @@ final class StyleMaskCache: Sendable {
             .cropped(to: extent)
     }
 
-    private static func draw(_ strokes: [StyleBrushStroke], width: Int, height: Int) -> CGImage? {
-        var mask = [Float](repeating: 0, count: width * height)
+    private static func draw(
+        _ strokes: [StyleBrushStroke], width: Int, height: Int, continuing entry: BrushRasterEntry?
+    ) -> (mask: [Float], bitmap: CGImage?) {
+        let base = entry?.start(for: strokes)
+        var mask = base?.accumulators[0] ?? [Float](repeating: 0, count: width * height)
 
-        for stroke in strokes {
+        for stroke in strokes.dropFirst(base?.strokeCount ?? 0) {
             guard let field = BrushStrokeRasterizer.distanceField(for: stroke, width: width, height: height) else {
                 continue
             }
@@ -816,11 +817,11 @@ final class StyleMaskCache: Sendable {
 
         let pixels = mask.map { UInt16((min(1, max(0, $0)) * 65535).rounded()) }
         let data = pixels.withUnsafeBytes { Data($0) }
-        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+        guard let provider = CGDataProvider(data: data as CFData) else { return (mask, nil) }
         let byteOrder: CGBitmapInfo = (Int(CFByteOrderGetCurrent()) == Int(CFByteOrderLittleEndian.rawValue))
             ? .byteOrder16Little : .byteOrder16Big
         let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue | byteOrder.rawValue)
-        return CGImage(
+        return (mask, CGImage(
             width: width,
             height: height,
             bitsPerComponent: 16,
@@ -832,14 +833,14 @@ final class StyleMaskCache: Sendable {
             decode: nil,
             shouldInterpolate: true,
             intent: .defaultIntent
-        )
+        ))
     }
 
     private final class Storage: @unchecked Sendable {
-        let cache = NSCache<NSString, Entry>()
+        let cache = NSCache<NSString, BrushRasterEntry>()
 
         init() {
-            cache.totalCostLimit = 12 * 1024 * 1024
+            cache.totalCostLimit = 48 * 1024 * 1024
             cache.countLimit = 32
             ModelRuntime.addMemoryPressureObserver { [weak self] _ in
                 self?.cache.removeAllObjects()
@@ -847,14 +848,41 @@ final class StyleMaskCache: Sendable {
         }
     }
 
-    private final class Entry {
-        let strokes: [StyleBrushStroke]
-        let bitmap: CGImage
+}
 
-        init(strokes: [StyleBrushStroke], bitmap: CGImage) {
-            self.strokes = strokes
-            self.bitmap = bitmap
-        }
+/// The latest raster of a brush mask, what it takes to add strokes to it, and the version before it for undo.
+final class BrushRasterEntry {
+    private let strokes: [StyleBrushStroke]
+    private let bitmap: CGImage
+    /// The unrounded values the bitmap was made from. Empty when they are too large to keep.
+    private let accumulators: [[Float]]
+    private let previous: (strokes: [StyleBrushStroke], bitmap: CGImage)?
+    let cost: Int
+
+    private static let largestExtra = 12 * 1024 * 1024
+
+    init(strokes: [StyleBrushStroke], bitmap: CGImage, accumulators: [[Float]], replacing old: BrushRasterEntry?) {
+        self.strokes = strokes
+        self.bitmap = bitmap
+        let bitmapBytes = bitmap.bytesPerRow * bitmap.height
+        let accumulatorBytes = accumulators.reduce(0) { $0 + $1.count } * MemoryLayout<Float>.stride
+        let keepsAccumulators = accumulatorBytes <= Self.largestExtra
+        self.accumulators = keepsAccumulators ? accumulators : []
+        previous = bitmapBytes <= Self.largestExtra ? old.map { ($0.strokes, $0.bitmap) } : nil
+        let points = strokes.reduce(0) { $0 + $1.points.count } * MemoryLayout<StyleMaskPoint>.stride
+        cost = bitmapBytes * (previous == nil ? 1 : 2) + (keepsAccumulators ? accumulatorBytes : 0) + points
+    }
+
+    func bitmap(for strokes: [StyleBrushStroke]) -> CGImage? {
+        if self.strokes == strokes { return bitmap }
+        if let previous, previous.strokes == strokes { return previous.bitmap }
+        return nil
+    }
+
+    /// Where drawing `strokes` can continue from, when they only add to the ones already drawn.
+    func start(for strokes: [StyleBrushStroke]) -> (accumulators: [[Float]], strokeCount: Int)? {
+        guard !accumulators.isEmpty, strokes.starts(with: self.strokes) else { return nil }
+        return (accumulators, self.strokes.count)
     }
 }
 

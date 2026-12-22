@@ -367,7 +367,7 @@ public enum AudioEditing {
             let original = try await retimed.track(for: track.trackID)
             let measured = try await measureTrack(.retimed(original.input), edits: edits, delivery: original.delivery,
                                                   channelLabels: channelLabels(for: original.description),
-                                                  engines: .automatic)
+                                                  engines: .automatic, tapes: AudioStageTapes())
             gains[track.trackID] = measured.gain
             lufs[track.trackID] = measured.integratedLUFS
             formats[track.trackID] = original.delivery.key
@@ -469,7 +469,8 @@ public enum AudioEditing {
                                 ceilingDB: Double = AudioTruePeak.defaultCeilingDB,
                                 engines: AudioProcessor.Engines = .automatic,
                                 boundaryPlans: [CMPersistentTrackID: BoundaryPlan] = [:],
-                                tracks: [AVAssetTrack]? = nil) async throws -> LoudnessAnalysis? {
+                                tracks: [AVAssetTrack]? = nil,
+                                tapes: AudioStageTapes? = nil) async throws -> LoudnessAnalysis? {
         guard edits.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
         guard edits.normalizeLoudness, !edits.silencesTrack else { return nil }
         let tracks = if let tracks { tracks } else { try await asset.loadTracks(withMediaType: .audio) }
@@ -478,20 +479,44 @@ public enum AudioEditing {
         var lufs: [CMPersistentTrackID: Double] = [:]
         var formats: [CMPersistentTrackID: AudioDeliveryFormat.Key] = [:]
         var primaryCeiling = ceilingDB
-        for track in tracks {
-            guard let delivery = try await delivery(for: track, in: deliveries, ceilingDB: ceilingDB) else { continue }
+        // Every pass owns its reader and chain, so tracks are independent. Two at a time bounds the decoders.
+        struct Measured: Sendable {
+            let trackID: CMPersistentTrackID
+            let delivery: AudioDeliveryFormat
+            let gain: Double
+            let integratedLUFS: Double?
+        }
+        let media = UncheckedBox((asset: asset, tracks: tracks))
+        let trackCount = tracks.count
+        let nextTrack = OSAllocatedUnfairLock(initialState: 0)
+        let tapes = tapes ?? AudioStageTapes()
+        try await withOrderedAnalysis(limit: 2, read: {
+            nextTrack.withLock { next -> Int? in
+                guard next < trackCount else { return nil }
+                defer { next += 1 }
+                return next
+            }
+        }, analyse: { (index: Int) async throws -> Measured? in
+            let asset = media.value.asset
+            let track = media.value.tracks[index]
+            guard let delivery = try await delivery(for: track, in: deliveries, ceilingDB: ceilingDB) else { return nil }
             let plan = if let cached = boundaryPlans[track.trackID] { cached }
                 else { try await boundaryPlan(for: track) }
             let labels = channelLabels(for: try await track.load(.formatDescriptions).first)
             let duration = try await asset.load(.duration)
             let input = LoudnessInput.track(asset: asset, track: track, duration: duration, boundaries: plan)
             let measured = try await measureTrack(input, edits: edits, delivery: delivery,
-                                                  channelLabels: labels, engines: engines)
-            gains[track.trackID] = measured.gain
-            formats[track.trackID] = delivery.key
-            if let integrated = measured.integratedLUFS { lufs[track.trackID] = integrated }
-            if track.trackID == primary?.trackID { primaryCeiling = delivery.ceilingDB }
-        }
+                                                  channelLabels: labels, engines: engines, tapes: tapes)
+            return Measured(trackID: track.trackID, delivery: delivery, gain: measured.gain,
+                            integratedLUFS: measured.integratedLUFS)
+        }, consume: { measured in
+            guard let measured else { return true }
+            gains[measured.trackID] = measured.gain
+            formats[measured.trackID] = measured.delivery.key
+            if let integrated = measured.integratedLUFS { lufs[measured.trackID] = integrated }
+            if measured.trackID == primary?.trackID { primaryCeiling = measured.delivery.ceilingDB }
+            return true
+        })
         return LoudnessAnalysis(asset: AnalyzedAsset(asset), source: edits.loudnessSource, gains: gains,
                                 loudnessLUFS: lufs, formats: formats, isPreview: deliveries == nil,
                                 primaryTrackID: primary?.trackID, ceilingDB: primaryCeiling)
@@ -1153,7 +1178,8 @@ public enum AudioEditing {
     /// otherwise measured now. Without a delivery the track's preview format is used.
     static func gain(for track: AVAssetTrack, asset: AVAsset, edits: AudioEdits, analysis: LoudnessAnalysis?,
                      delivery: AudioDeliveryFormat? = nil,
-                     engines: AudioProcessor.Engines = .automatic, boundaries: BoundaryPlan? = nil) async throws -> Double {
+                     engines: AudioProcessor.Engines = .automatic, boundaries: BoundaryPlan? = nil,
+                     tapes: AudioStageTapes? = nil) async throws -> Double {
         guard edits.normalizeLoudness, !edits.silencesTrack else { return 1 }
         let resolved: AudioDeliveryFormat? = if let delivery { delivery } else {
             try await self.delivery(for: track, in: nil, ceilingDB: AudioTruePeak.defaultCeilingDB)
@@ -1164,16 +1190,17 @@ public enum AudioEditing {
         let labels = channelLabels(for: try await track.load(.formatDescriptions).first)
         let duration = try await asset.load(.duration)
         let input = LoudnessInput.track(asset: asset, track: track, duration: duration, boundaries: plan)
-        return try await measureTrack(input, edits: edits, delivery: resolved, channelLabels: labels, engines: engines).gain
+        return try await measureTrack(input, edits: edits, delivery: resolved, channelLabels: labels, engines: engines,
+                                      tapes: tapes ?? AudioStageTapes()).gain
     }
 
     /// Retimed PCM is measured on its edited grid, which has its own normalization gain.
     static func gain(for input: RetimedAudioExportInput, edits: AudioEdits, delivery: AudioDeliveryFormat,
-                     engines: AudioProcessor.Engines = .automatic) async throws -> Double {
+                     engines: AudioProcessor.Engines = .automatic, tapes: AudioStageTapes? = nil) async throws -> Double {
         guard edits.normalizeLoudness, !edits.silencesTrack else { return 1 }
         let labels = channelLabels(for: try await input.track.load(.formatDescriptions).first)
         return try await measureTrack(.retimed(input), edits: edits, delivery: delivery,
-                                      channelLabels: labels, engines: engines).gain
+                                      channelLabels: labels, engines: engines, tapes: tapes ?? AudioStageTapes()).gain
     }
 
     /// Integrated loudness of the PCM the delivery's output stage produces for the full edits, the
@@ -1182,21 +1209,25 @@ public enum AudioEditing {
     static func deliveredLoudnessLUFS(of track: AVAssetTrack, asset: AVAsset, edits: AudioEdits, gain: Double,
                                       delivery: AudioDeliveryFormat,
                                       engines: AudioProcessor.Engines = .automatic, boundaries: BoundaryPlan? = nil,
+                                      tapes: AudioStageTapes? = nil,
                                       recordProgress: @escaping @Sendable () -> Void = {}) async throws -> Double? {
         let plan = if let boundaries { boundaries } else { try await boundaryPlan(for: track) }
         let labels = channelLabels(for: try await track.load(.formatDescriptions).first)
         let duration = try await asset.load(.duration)
         let input = LoudnessInput.track(asset: asset, track: track, duration: duration, boundaries: plan)
         return try await meterDelivered(input, edits: edits, gain: gain, delivery: delivery,
-                                        channelLabels: labels, engines: engines, recordProgress: recordProgress)
+                                        channelLabels: labels, engines: engines, tapes: tapes,
+                                        recordProgress: recordProgress)
     }
 
     static func deliveredLoudnessLUFS(of input: RetimedAudioExportInput, edits: AudioEdits, gain: Double,
                                       delivery: AudioDeliveryFormat, engines: AudioProcessor.Engines = .automatic,
+                                      tapes: AudioStageTapes? = nil,
                                       recordProgress: @escaping @Sendable () -> Void = {}) async throws -> Double? {
         let labels = channelLabels(for: try await input.track.load(.formatDescriptions).first)
         return try await meterDelivered(.retimed(input), edits: edits, gain: gain, delivery: delivery,
-                                        channelLabels: labels, engines: engines, recordProgress: recordProgress)
+                                        channelLabels: labels, engines: engines, tapes: tapes,
+                                        recordProgress: recordProgress)
     }
 
     private enum LoudnessInput: @unchecked Sendable {
@@ -1207,6 +1238,18 @@ public enum AudioEditing {
             switch self {
             case let .track(_, _, duration, _): AudioExportRenderer.frameIndex(of: duration, rate: rate)
             case let .retimed(input): input.plan.totalFrames
+            }
+        }
+
+        func tapeKey(edits: AudioEdits, delivery: AudioDeliveryFormat,
+                     engines: AudioProcessor.Engines) -> AudioStageTape.Key {
+            switch self {
+            case let .track(_, track, _, boundaries):
+                AudioStageTape.Key(track: track, edit: .track(range: nil, boundaries: boundaries), edits: edits,
+                                   delivery: delivery, engines: engines)
+            case let .retimed(input):
+                AudioStageTape.Key(track: input.track, edit: .init(input), edits: edits, delivery: delivery,
+                                   engines: engines)
             }
         }
 
@@ -1229,22 +1272,25 @@ public enum AudioEditing {
 
     private static func meterDelivered(_ input: LoudnessInput, edits: AudioEdits, gain: Double,
                                        delivery: AudioDeliveryFormat, channelLabels: [AudioChannelLabel]?,
-                                       engines: AudioProcessor.Engines, recordProgress: @Sendable () -> Void,
+                                       engines: AudioProcessor.Engines, tapes: AudioStageTapes?,
+                                       recordProgress: @Sendable () -> Void,
                                        on queue: isolated MediaReaderQueue = MediaReaderQueue("audio.loudness.delivered"))
         throws -> Double? {
         try measurePass(input, edits: edits, normalizedGain: gain, delivery: delivery,
-                        channelLabels: channelLabels, engines: engines, recordProgress: recordProgress)?.integratedLUFS
+                        channelLabels: channelLabels, engines: engines, tapes: tapes,
+                        recordProgress: recordProgress)?.integratedLUFS
     }
 
     private static func measureTrack(_ input: LoudnessInput, edits: AudioEdits, delivery: AudioDeliveryFormat,
                                      channelLabels: [AudioChannelLabel]?, engines: AudioProcessor.Engines,
+                                     tapes: AudioStageTapes,
                                      on queue: isolated MediaReaderQueue = MediaReaderQueue("audio.loudness"))
         throws -> (gain: Double, integratedLUFS: Double?) {
         let source = edits.loudnessSource
         let target = edits.resolvedLoudnessTarget.lufs
-        func pass(_ edits: AudioEdits, normalizedGain: Double? = nil) throws -> AudioLoudnessMeter? {
+        func pass(_ edits: AudioEdits, normalizedGain: Double? = nil, recordsTape: Bool = true) throws -> AudioLoudnessMeter? {
             try measurePass(input, edits: edits, normalizedGain: normalizedGain, delivery: delivery,
-                            channelLabels: channelLabels, engines: engines)
+                            channelLabels: channelLabels, engines: engines, tapes: tapes, recordsTape: recordsTape)
         }
         let measured = try pass(source)
         var reference = measured
@@ -1253,7 +1299,8 @@ public enum AudioEditing {
         if measured?.integratedLUFS == nil, source.noiseReduction > 0 {
             var unexpanded = source
             unexpanded.noiseReduction = 0
-            reference = try pass(unexpanded)
+            // Without RNNoise this replays the same tape. With it the audio differs, and only this pass needs it.
+            reference = try pass(unexpanded, recordsTape: false)
         }
         guard let initial = reference, initial.integratedLUFS != nil else { return (1, nil) }
         var gain = initial.normalizationGain(targetLUFS: target)
@@ -1278,15 +1325,33 @@ public enum AudioEditing {
         return (gain, measured?.integratedLUFS)
     }
 
-    /// Each pass opens its own PCM source at the delivery rate. The renderer compensates for chain
+    /// The chain for one pass over a track: one that replays its tape, or one that needs the decoded track and, with
+    /// `records`, tapes it for the next pass.
+    static func passRenderer(edits: AudioEdits, gain: Double, delivery: AudioDeliveryFormat,
+                             channelLabels: [AudioChannelLabel]?, limits: Bool = true,
+                             engines: AudioProcessor.Engines = .automatic, key: AudioStageTape.Key?,
+                             tapes: AudioStageTapes?, records: Bool) throws -> AudioExportRenderer {
+        let tape = key.flatMap { tapes?.tape(for: $0) }
+        if let tape, let renderer = try AudioExportRenderer.replaying(
+            tape, edits: edits, gain: gain, delivery: delivery, channelLabels: channelLabels, limits: limits) {
+            return renderer
+        }
+        let renderer = try AudioExportRenderer(edits: edits, gain: gain, delivery: delivery,
+                                               channelLabels: channelLabels, limits: limits, engines: engines)
+        if records, tape == nil, let key, let tapes { renderer.record(into: tapes, key: key) }
+        return renderer
+    }
+
+    /// Each pass opens its own PCM source at the delivery rate, or replays the tape of an earlier pass. The renderer compensates for chain
     /// latency and maps the channels before metering up to the full edited end on that sample grid.
     private static func measurePass(_ input: LoudnessInput, edits: AudioEdits, normalizedGain: Double?,
                                     delivery: AudioDeliveryFormat, channelLabels: [AudioChannelLabel]?,
-                                    engines: AudioProcessor.Engines,
+                                    engines: AudioProcessor.Engines, tapes: AudioStageTapes?, recordsTape: Bool = true,
                                     recordProgress: @Sendable () -> Void = {}) throws -> AudioLoudnessMeter? {
-        let renderer = try AudioExportRenderer(edits: edits, gain: normalizedGain ?? 1, delivery: delivery,
-                                               channelLabels: channelLabels, limits: normalizedGain != nil,
-                                               engines: engines)
+        let renderer = try passRenderer(edits: edits, gain: normalizedGain ?? 1, delivery: delivery,
+                                        channelLabels: channelLabels, limits: normalizedGain != nil, engines: engines,
+                                        key: input.tapeKey(edits: edits, delivery: delivery, engines: engines),
+                                        tapes: tapes, records: recordsTape)
         var meter = AudioLoudnessMeter(rate: delivery.sampleRate, channels: renderer.outputChannels,
                                        channelWeights: renderer.outputWeights)
         var next: Int64?
@@ -1304,6 +1369,13 @@ public enum AudioEditing {
             received = true
         }
         try Task.checkCancellation()
+        if renderer.isReplaying {
+            while try renderer.replayNext(into: sink) {
+                try Task.checkCancellation()
+                recordProgress()
+            }
+            return received ? meter : nil
+        }
         let (source, monitor) = try input.makeSource(delivery: delivery)
         defer { source.cancel() }
         try source.start()
@@ -1322,6 +1394,7 @@ public enum AudioEditing {
         }
         try monitor?.check()
         try renderer.finish(into: sink)
+        if source.completed { renderer.commitRecording() }
         return received ? meter : nil
     }
 

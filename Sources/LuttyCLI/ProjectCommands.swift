@@ -96,9 +96,7 @@ enum ProjectCommands {
                 packageURL: packageURL,
                 includeSubfolders: includeSubfolders
             )
-            mediaItems = scannedURLs.map {
-                ProjectPathResolver.makeMediaRef(for: $0, packageURL: packageURL)
-            }
+            mediaItems = ProjectPathResolver.makeMediaRefs(for: scannedURLs, packageURL: packageURL)
         } else if includeSubfolders {
             throw CLIError.usage("--include-subfolders requires --folder.")
         }
@@ -151,9 +149,8 @@ enum ProjectCommands {
                     dryRun: false
                 )
                 opened.manifest = consolidated.updatedManifest
-                opened.resolvedMedia = consolidated.updatedManifest.mediaItems.map {
-                    ProjectPathResolver.resolve(mediaRef: $0, packageURL: opened.packageURL, checkSymlinkEscape: true)
-                }
+                opened.resolvedMedia = ProjectPathResolver.resolve(
+                    mediaRefs: consolidated.updatedManifest.mediaItems, packageURL: opened.packageURL)
             }
             await opened.libraryStore.checkpointAndClose()
         } catch {
@@ -424,24 +421,25 @@ enum ProjectCommands {
             var addedPaths: [String] = []
             var skippedPaths: [String] = []
             var addedURLs: [URL] = []
+            var newURLs: [URL] = []
 
             for url in expandedURLs {
                 let normalized = LibraryPathKey.normalizedFilePath(url.path)
-                if existingPaths.contains(normalized) {
+                guard existingPaths.insert(normalized).inserted else {
                     skippedPaths.append(normalized)
                     continue
                 }
-                let ref = ProjectPathResolver.makeMediaRef(for: url, packageURL: opened.packageURL)
-                opened.manifest.mediaItems.append(ref)
-                existingPaths.insert(normalized)
+                newURLs.append(url)
                 addedPaths.append(normalized)
                 addedURLs.append(URL(fileURLWithPath: normalized))
-                if opened.manifest.viewState.selectedMediaID == nil {
-                    opened.manifest.viewState.selectedMediaID = ref.id
-                }
             }
 
             if !addedURLs.isEmpty {
+                let refs = ProjectPathResolver.makeMediaRefs(for: newURLs, packageURL: opened.packageURL)
+                opened.manifest.mediaItems += refs
+                if opened.manifest.viewState.selectedMediaID == nil {
+                    opened.manifest.viewState.selectedMediaID = refs.first?.id
+                }
                 opened.manifest.modifiedAt = Date()
                 try ProjectPackageStore.saveManifest(opened.manifest, in: opened.packageURL)
 
@@ -1402,9 +1400,7 @@ enum ProjectCommands {
                     packageURL: destURL,
                     includeSubfolders: recursive
                 )
-                let mediaItems = scannedURLs.map {
-                    ProjectPathResolver.makeMediaRef(for: $0, packageURL: destURL)
-                }
+                let mediaItems = ProjectPathResolver.makeMediaRefs(for: scannedURLs, packageURL: destURL)
                 let manifest = ProjectManifest(
                     name: name,
                     kind: kind,

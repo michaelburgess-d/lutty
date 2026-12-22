@@ -141,6 +141,100 @@ struct AnalysisCacheTests {
         #expect(try cache.get(keys).hits == [keys[1]: Data([3]), keys[3]: data])
     }
 
+    @Test func evictionStopsAtTheSameEntryAcrossBatches() throws {
+        let fixture = try Fixture()
+        let source = try fixture.fingerprint()
+        let keys = try (0..<600).map { try makeKey(source, parameters: ["sample": $0]) }
+        let cache = AnalysisCache(directory: fixture.directory, byteLimit: 600)
+        try cache.put(keys.map { (key: $0, payload: Data([1])) }, generation: cache.generation())
+        // The oldest entry becomes the newest, so eviction starts at the second.
+        _ = try cache.get([keys[0]])
+
+        let large = try makeKey(source, feature: "shots.detect")
+        try cache.put(Data(repeating: 2, count: 520), for: large)
+
+        let kept = try cache.contains(keys + [large])
+        #expect(kept == Set(Array(keys.suffix(79)) + [keys[0], large]))
+        #expect(try cache.stats().bytes == 600)
+    }
+
+    @Test func batchArtifactReadsMatchSingleReads() throws {
+        let fixture = try Fixture()
+        let source = try fixture.fingerprint()
+        let keys = try (0..<4).map { try makeKey(source, parameters: ["sample": $0]) }
+        let missing = try makeKey(source, feature: "shots.detect")
+        let blob = Data(repeating: 7, count: Int(AnalysisCache.inlinePayloadThresholdBytes) + 1)
+        let cache = AnalysisCache(directory: fixture.directory, byteLimit: Int64(blob.count) + 3)
+        for (index, key) in keys.enumerated() {
+            try cache.put(index == 1 ? blob : Data([UInt8(index)]), for: key)
+        }
+
+        #expect(try cache.contains(keys + [missing]) == Set(keys))
+        // Keys 1, 3, 2 become the most recent in that order, which leaves key 0 the oldest.
+        let leases = try cache.withSession { session in
+            #expect(try session.contains([missing]).isEmpty)
+            return try session.openArtifacts(for: [keys[1], missing, keys[3], keys[2]])
+        }
+        #expect(leases.count == 3)
+        #expect(try leases[keys[1]]?.mappedData() == blob)
+        #expect(try leases[keys[2]]?.mappedData() == Data([2]))
+        #expect(leases[keys[3]]?.sha256 == SHA256.hash(data: Data([3])).map { String(format: "%02x", $0) }.joined())
+        leases.values.forEach { $0.release() }
+
+        try cache.put(Data([9]), for: missing)
+        #expect(try cache.contains(keys + [missing]) == Set(keys.dropFirst() + [missing]))
+        try cache.put(Data([8]), for: makeKey(source, feature: "depth"))
+        #expect(try cache.contains(keys) == [keys[2], keys[3]])
+    }
+
+    @Test func repeatedReadsOfTheNewestEntriesDoNotWrite() throws {
+        let fixture = try Fixture()
+        let source = try fixture.fingerprint()
+        let keys = try (0..<3).map { try makeKey(source, parameters: ["sample": $0]) }
+        let cache = AnalysisCache(directory: fixture.directory, byteLimit: 3)
+        for key in keys { try cache.put(Data([1]), for: key) }
+        func newest() throws -> Int64 { try cache.openDatabase().database.newestAccessOrder().order }
+
+        _ = try cache.get([keys[0], keys[1]])
+        let settled = try newest()
+        _ = try cache.get([keys[1], keys[0]])
+        #expect(try newest() == settled)
+        // One of the two is a different set, so it has to move ahead of the other.
+        _ = try cache.get([keys[0]])
+        #expect(try newest() == settled + 1)
+
+        try cache.put(Data([1, 1]), for: makeKey(source, feature: "shots.detect"))
+        #expect(try cache.contains(keys) == [keys[0]])
+    }
+
+    @Test func peekReadsWithoutTouchingTheDirectory() throws {
+        let fixture = try Fixture()
+        let source = try fixture.fingerprint()
+        let key = try makeKey(source)
+        let cache = AnalysisCache(directory: fixture.directory)
+        #expect(cache.peek([key]).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: fixture.directory.path))
+
+        try cache.put(Data([1, 2]), for: key)
+        // SQLite may remove its -wal file when the last connection closes, which makes everything a miss.
+        var connection: OpaquePointer?
+        defer { sqlite3_close(connection) }
+        try #require(sqlite3_open_v2(fixture.database.path, &connection, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
+        try #require(sqlite3_exec(connection, "SELECT COUNT(*) FROM entries", nil, nil, nil) == SQLITE_OK)
+        func contents() throws -> [String: Data] {
+            let names = try FileManager.default.contentsOfDirectory(atPath: fixture.directory.path)
+                .filter { $0.hasPrefix("index.sqlite") }
+            return try Dictionary(uniqueKeysWithValues: names.map {
+                ($0, try Data(contentsOf: fixture.directory.appending(path: $0)))
+            })
+        }
+        let before = try contents()
+        let hits = cache.peek([key, try makeKey(source, feature: "shots.detect")])
+        #expect(before.count == 3)
+        #expect(hits == [key: Data([1, 2])])
+        #expect(try contents() == before)
+    }
+
     @Test func aFailedBatchRollsBackEarlierRows() throws {
         let fixture = try Fixture()
         let source = try fixture.fingerprint()

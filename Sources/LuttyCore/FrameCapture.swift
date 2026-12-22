@@ -13,6 +13,13 @@ public extension GradeEngine {
         return try await renderCapturedFrame(frame, from: source, with: grade)
     }
 
+    /// `timeline` is a loaded timeline of `source`, so a batch of frames opens the file once.
+    package func captureVideoFrame(from source: URL, at time: CMTime, with grade: Grade,
+                                   timeline: VideoFrameTimeline) async throws -> VideoPreviewFrame {
+        let frame = try await editedVideoFrameWithHDR(from: source, at: time, with: grade, timeline: timeline)
+        return try await renderCapturedFrame(frame, from: source, with: grade)
+    }
+
     private func renderCapturedFrame(
         _ frame: (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?, hasHDRTransfer: Bool),
         from source: URL,
@@ -143,13 +150,20 @@ public extension GradeEngine {
         return (frame.image, frame.time, frame.sourceTime, frame.isGap, frame.pictureOwner)
     }
 
-    package func editedVideoFrameWithHDR(from source: URL, at time: CMTime, with grade: Grade) async throws
+    package func editedVideoFrameWithHDR(from source: URL, at time: CMTime, with grade: Grade,
+                                         timeline loaded: VideoFrameTimeline? = nil) async throws
         -> (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?, hasHDRTransfer: Bool) {
         guard Self.isVideo(source), TimelineTimeMath.isTimelineTime(time) else {
             throw LuttyError.message("Select a video frame.")
         }
+        let timeline: VideoFrameTimeline
+        if let loaded, !grade.timeline.hasRetimeEdits {
+            timeline = loaded
+        } else {
+            // Retimed frames can depend on the ones a timeline synthesized before them, so each starts afresh.
+            timeline = try await VideoFrameTimeline.load(from: source)
+        }
         if grade.timeline.hasRetimeEdits {
-            let timeline = try await VideoFrameTimeline.load(from: source)
             let segments = try await timeline.retimedSegments(for: grade.timeline)
             let frame = try await timeline.retimedFrameWithOwner(
                 at: time, segments: segments, input: grade.input,
@@ -157,7 +171,6 @@ public extension GradeEngine {
             )
             return (frame.image, frame.time, frame.sourceTime, frame.isGap, frame.pictureOwner, timeline.hasHDRTransfer)
         }
-        let timeline = try await VideoFrameTimeline.load(from: source)
         let segments = try await timeline.snappedSegments(for: grade.timeline)
         if !grade.timeline.changesPlayback {
             let cursor = min(max(.zero, time), timeline.durationTime)

@@ -2551,7 +2551,7 @@ enum CompositeCommands {
         )
         let plan = prepared.plan
         let masterTime = CMTime(seconds: timeSeconds, preferredTimescale: 600)
-        let engine = GradeEngine()
+        let engine = GradeEngine(context: SharedCIContexts.working)
 
         let image: CIImage
         do {

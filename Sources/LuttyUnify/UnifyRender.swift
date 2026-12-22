@@ -61,7 +61,7 @@ extension Unify {
         guard !FileManager.default.fileExists(atPath: destination.path) else {
             throw UnifyPublicationFailure("Output already exists at \(destination.path)", url: destination, code: EEXIST)
         }
-        let engine = GradeEngine()
+        let engine = GradeEngine(context: GradeEngine.overlappedContext())
         let compositor = try UnifyCompositor(sources: sources, plan: plan, options: options, engine: engine)
         let preparation = plan.hasAudio ? 0.05 : 0
         let mixer = plan.hasAudio ? try await UnifyAudioMixer(sources: sources, plan: plan, options: options, isolation: queue) {
@@ -77,12 +77,15 @@ extension Unify {
             for (name, identity) in owned { folder.remove(name, ifIdentity: identity) }
             folder.removeIfEmpty()
         }
+        let sound = mixer.map(UnifyMixAhead.init)
         do {
-            try await UnifyWriter(plan: plan, options: options, compositor: compositor, mixer: mixer)
+            try await UnifyWriter(plan: plan, options: options, compositor: compositor, sound: sound)
                 .write(in: folder, owned: &owned, pump: pump, on: queue) {
                     await progress?(preparation + $0 * (0.99 - preparation))
                 }
         } catch {
+            await sound?.stop()
+            await compositor.stopOpening(on: queue)
             throw ExportFailure.locatingDiskFull(error, writing: staging)
         }
         guard let movie = folder.regularFile(movieName), movie.identity == owned[movieName] else {
@@ -128,7 +131,7 @@ private struct UnifyWriter {
     let plan: UnifyPlan
     let options: UnifyOptions
     let compositor: UnifyCompositor
-    let mixer: UnifyAudioMixer?
+    let sound: UnifyMixAhead?
 
     private static let timeScale: CMTimeScale = 600
 
@@ -158,7 +161,7 @@ private struct UnifyWriter {
 
         var soundInput: AVAssetWriterInput?
         let format = try Self.pcmFormat()
-        if mixer != nil {
+        if sound != nil {
             let audioSettings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: UnifyAudioMixer.rate,
                 AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 192_000,
@@ -198,6 +201,11 @@ private struct UnifyWriter {
         writer.startSession(atSourceTime: .zero)
 
         let canvas = CGRect(x: 0, y: 0, width: plan.width, height: plan.height)
+        let window = OrderedRenderWindow(context: compositor.engine.context) { buffer, time in
+            guard picture.append(buffer, withPresentationTime: time) else {
+                throw writer.error ?? LuttyError.message("Could not write a video frame.")
+            }
+        }
         var frame = 0
         var pictureFinished = false
         var soundFinished = soundInput == nil
@@ -213,6 +221,7 @@ private struct UnifyWriter {
                     let seconds = Double(frame) / Double(plan.fps)
                     try await compositor.prepare(at: seconds, on: queue)
                     try Task.checkCancellation()
+                    await compositor.openNextLayer(on: queue)
                     try autoreleasepool {
                         var buffer: CVPixelBuffer?
                         guard let pool = picture.pixelBufferPool,
@@ -224,11 +233,8 @@ private struct UnifyWriter {
                         // Dither to 8 bits like production export so fades and blurred fills do not band.
                         let image = ExportDither.apply8Bit(try compositor.image(at: seconds), in: GradeEngine.rec709,
                                                            seed: frame)
-                        compositor.engine.context.render(image, to: buffer, bounds: canvas, colorSpace: GradeEngine.rec709)
-                        let time = CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(plan.fps))
-                        guard picture.append(buffer, withPresentationTime: time) else {
-                            throw writer.error ?? LuttyError.message("Could not write a video frame.")
-                        }
+                        try window.submit(image, to: buffer, bounds: canvas, colorSpace: GradeEngine.rec709,
+                                          at: CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(plan.fps)))
                     }
                     frame += 1
                     if ContinuousClock.now >= nextProgress {
@@ -236,29 +242,33 @@ private struct UnifyWriter {
                         try Task.checkCancellation()
                         nextProgress = ContinuousClock.now.advanced(by: .milliseconds(250))
                     }
-                } else {
+                } else if try !window.appendOldest() {
                     pictureInput.markAsFinished()
                     pictureFinished = true
                 }
                 progressed = true
             }
-            if let soundInput, let mixer, !soundFinished, pump.permitsInput, soundInput.isReadyForMoreMediaData {
-                try autoreleasepool {
-                    let start = mixer.position
-                    if let samples = try mixer.next() {
-                        let buffer = try Self.sampleBuffer(samples, at: start, format: format)
-                        guard soundInput.append(buffer) else {
+            if let soundInput, let sound, !soundFinished, pump.permitsInput, soundInput.isReadyForMoreMediaData {
+                switch try sound.next() {
+                case .chunk(let samples, let start):
+                    try autoreleasepool {
+                        guard soundInput.append(try Self.sampleBuffer(samples, at: start, format: format)) else {
                             throw writer.error ?? LuttyError.message("Could not write the audio track.")
                         }
-                    } else {
-                        soundInput.markAsFinished()
-                        soundFinished = true
                     }
+                    progressed = true
+                case .mixing:
+                    break
+                case .finished:
+                    soundInput.markAsFinished()
+                    soundFinished = true
+                    progressed = true
                 }
-                progressed = true
             }
             return (progressed, pictureFinished && soundFinished)
         }
+        await sound?.stop()
+        await compositor.stopOpening(on: queue)
         compositor.removeLayers()
         try Task.checkCancellation()
         guard folder.regularFile(movieName)?.identity == movie.identity else {

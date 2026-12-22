@@ -89,6 +89,11 @@ public struct ProjectPathResolver: Sendable {
         )
     }
 
+    /// `makeMediaRef` for many files. Creating the bookmarks takes nearly all the time, and overlaps only partly.
+    public static func makeMediaRefs(for urls: [URL], packageURL: URL?) -> [ProjectMediaRef] {
+        concurrentMap(urls, width: 4) { makeMediaRef(for: $0, packageURL: packageURL) }
+    }
+
     /// Builds a `ProjectFolderRef` for `folderURL`, computing a sibling-relative path and optional bookmark.
     public static func makeFolderRef(
         for folderURL: URL,
@@ -282,6 +287,11 @@ public struct ProjectPathResolver: Sendable {
             didRelocate: false,
             updatedRef: mediaRef
         )
+    }
+
+    /// `resolve(mediaRef:packageURL:)` for a whole project, in order.
+    public static func resolve(mediaRefs: [ProjectMediaRef], packageURL: URL) -> [ResolvedMediaRef] {
+        concurrentMap(mediaRefs) { resolve(mediaRef: $0, packageURL: packageURL, checkSymlinkEscape: true) }
     }
 
     /// Resolves a linked folder reference using sibling-relative, bookmark, and absolute tiers.

@@ -100,12 +100,19 @@ extension MediaVersions {
             }
         }
 
+        if stackByPath.isEmpty {
+            var seen: Set<String> = []
+            seen.reserveCapacity(order.count)
+            return order.compactMap { seen.insert(normalizedPath($0)).inserted ? MediaVersionTile(url: $0) : nil }
+        }
+
+        let paths = order.map(normalizedPath)
         var positionByPath: [String: Int] = [:]
         var urlByPath: [String: URL] = [:]
         positionByPath.reserveCapacity(order.count)
         urlByPath.reserveCapacity(order.count)
         for (index, url) in order.enumerated() {
-            let path = normalizedPath(url)
+            let path = paths[index]
             if positionByPath[path] == nil {
                 positionByPath[path] = index
                 urlByPath[path] = url
@@ -117,8 +124,7 @@ extension MediaVersions {
         var emittedStacks: Set<String> = []
         var seenPaths: Set<String> = []
 
-        for url in order {
-            let path = normalizedPath(url)
+        for (url, path) in zip(order, paths) {
             guard seenPaths.insert(path).inserted else { continue }
             guard let stack = stackByPath[path] else {
                 result.append(MediaVersionTile(url: url))

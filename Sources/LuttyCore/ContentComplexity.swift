@@ -68,6 +68,7 @@ public enum ContentComplexity {
     }
 
     private static let cache = OSAllocatedUnfairLock(initialState: ComplexityCacheState())
+    private static let context = CIContext(options: [.workingFormat: CIFormat.RGBAh.rawValue, .cacheIntermediates: false])
 
     /// The complexity multiplier for a clip, 1 for typical footage, or nil when the encoder cannot
     /// run a constant-quality probe (for example on a Mac without hardware constant-quality support).
@@ -173,7 +174,6 @@ public enum ContentComplexity {
         writer.startSession(atSourceTime: .zero)
         defer { if writer.status == .writing { writer.cancelWriting() } }
 
-        let context = CIContext(options: [.workingFormat: CIFormat.RGBAh.rawValue, .cacheIntermediates: false])
         let frameDuration = CMTime(value: 1000, timescale: CMTimeScale(max(1, (fps * 1000).rounded())))
         var index = 0
         for position in windowPositions {
@@ -212,7 +212,7 @@ public enum ContentComplexity {
                 guard let pool = adaptor.pixelBufferPool,
                       CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess,
                       let buffer else { return nil }
-                context.render(placed, to: buffer)
+                Self.context.render(placed, to: buffer)
                 guard adaptor.append(buffer, withPresentationTime: CMTimeMultiply(frameDuration, multiplier: Int32(index))) else {
                     return nil
                 }

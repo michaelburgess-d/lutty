@@ -465,6 +465,148 @@ struct RetouchBrushesTests {
         #expect(cache.entryCount == 0)
     }
 
+    @Test(.fastTest) func bakeCacheKeepsTheNewestImagesWithinItsByteLimit() throws {
+        let source = makeImage(width: 64, height: 64) { _, _ in Self.gray(0.40) }
+        let completed = [
+            RetouchOperation.stroke(try RetouchStroke(tool: .dodge, points: [RetouchPoint(x: 0.25, y: 0.5)], radius: 0.12)),
+        ]
+        func bake(_ fingerprint: String, in cache: RetouchBakeCache) {
+            _ = cache.renderWithActiveOperation(source: source, sourceFingerprint: fingerprint, spots: [],
+                                                completedOperations: completed, activeOperation: nil, engine: engine)
+        }
+        let imageBytes = 64 * 64 * 8
+        let cache = RetouchBakeCache(byteLimit: imageBytes * 2)
+        for name in ["a", "b", "a", "c"] { bake(name, in: cache) }
+        #expect(cache.entryCount == 2 && cache.missCount == 3 && cache.hitCount == 1)
+        bake("a", in: cache)
+        bake("c", in: cache)
+        #expect(cache.missCount == 3 && cache.hitCount == 3)
+
+        // One image larger than the limit still stays, or every brush movement would bake it again.
+        let small = RetouchBakeCache(byteLimit: 1)
+        for name in ["a", "a", "b"] { bake(name, in: small) }
+        #expect(small.entryCount == 1 && small.missCount == 2 && small.hitCount == 1)
+    }
+
+    @Test(.fastTest) func liveSpotHealRepairsTheFirstFrameAndRepeatsIt() throws {
+        let source = makeImage(width: 64, height: 64) { x, y in
+            Self.gray(hypot(Double(x - 18), Double(y - 32)) <= 1.5 ? 0.05 : 0.5)
+        }
+        let stroke = try RetouchStroke(tool: .spotHeal, points: [RetouchPoint(x: 18.5 / 64, y: 32.5 / 64)],
+                                       radius: 4.0 / 64, hardness: 0.7)
+        let cache = RetouchBakeCache()
+        func draw() -> CIImage {
+            cache.renderWithActiveOperation(source: source, sourceFingerprint: "speck", spots: [], completedOperations: [],
+                                            activeOperation: .stroke(stroke), engine: engine)
+        }
+        let first = draw()
+        let second = draw()
+        let direct = engine.retouched(source, spots: [], operations: [.stroke(stroke)])
+        for x in 12...24 {
+            #expect(pixel(first, x: x, y: 32) == pixel(second, x: x, y: 32))
+            #expect(abs(pixel(first, x: x, y: 32).x - pixel(direct, x: x, y: 32).x) < 0.01)
+        }
+        #expect(abs(pixel(first, x: 18, y: 32).x - 0.5) < 0.06)
+    }
+
+    // MARK: - Stroke Masks
+
+    /// The one-pixel-at-a-time version that `strokeCoverage` replaced.
+    private static func referenceCoverage(dabs: [RetouchDab], hardness: Double, flow: Double, dirtyRect: CGRect,
+                                          width: Int, height: Int) -> [Float] {
+        let sx = Double(width) / Double(dirtyRect.width)
+        let sy = Double(height) / Double(dirtyRect.height)
+        var accum = [Float](repeating: 0, count: width * height)
+        let hard = min(1.0, max(0.0, hardness))
+        let flowF = Float(min(1.0, max(0.0, flow)))
+        for dab in dabs {
+            let cx = Double(dab.center.x - dirtyRect.minX) * sx
+            let cy = Double(dab.center.y - dirtyRect.minY) * sy
+            let rx = Double(dab.radius) * sx
+            let ry = Double(dab.radius) * sy
+            let r = max(0.5, 0.5 * (rx + ry))
+            let inner = r * hard
+            let span = max(1e-5, r - inner)
+            let x0 = max(0, Int(floor(cx - rx - 1)))
+            let x1 = min(width - 1, Int(ceil(cx + rx + 1)))
+            let y0 = max(0, Int(floor(cy - ry - 1)))
+            let y1 = min(height - 1, Int(ceil(cy + ry + 1)))
+            guard x0 <= x1, y0 <= y1 else { continue }
+            for py in y0...y1 {
+                let dy = (Double(py) + 0.5) - cy
+                let rowBase = (height - 1 - py) * width
+                for px in x0...x1 {
+                    let dx = (Double(px) + 0.5) - cx
+                    let d = hypot(dx, dy)
+                    if d >= r { continue }
+                    let falloff: Float
+                    if hard >= 0.999 || d <= inner {
+                        falloff = 1.0
+                    } else {
+                        let t = Float((d - inner) / span)
+                        let smooth = t * t * (3.0 - 2.0 * t)
+                        falloff = 1.0 - smooth
+                    }
+                    let dabAlpha = falloff * flowF
+                    let index = rowBase + px
+                    accum[index] = 1.0 - (1.0 - accum[index]) * (1.0 - dabAlpha)
+                }
+            }
+        }
+        return accum
+    }
+
+    @Test(.fastTest) func strokeCoverageMatchesTheScalarVersionBitForBit() {
+        let dirtyRect = CGRect(x: 10, y: -7, width: 121, height: 83)
+        var dabs = (0..<40).map { (index: Int) -> RetouchDab in
+            let x: Double = 8 + Double(index) * 3.1
+            let y: Double = 30 + 25 * sin(Double(index) * 0.7)
+            let radius: Double = 3 + Double(index % 7) * 1.9
+            return RetouchDab(center: CGPoint(x: x, y: y), radius: CGFloat(radius), pressure: 1)
+        }
+        // Whole-pixel radii put pixel centres exactly on the edge; the last dabs are tiny and outside the picture.
+        dabs += [
+            RetouchDab(center: CGPoint(x: 40.5, y: 20.5), radius: 5, pressure: 1),
+            RetouchDab(center: CGPoint(x: 60.5, y: 20.5), radius: 0.1, pressure: 1),
+            RetouchDab(center: CGPoint(x: 500, y: 500), radius: 6, pressure: 1),
+        ]
+        for (width, height) in [(121, 83), (60, 41), (1, 1)] {
+            for hardness in [0, 0.5, 0.65, 0.9995, 1] {
+                for flow in [0.2, 0.9, 1] {
+                    let expected = Self.referenceCoverage(dabs: dabs, hardness: hardness, flow: flow, dirtyRect: dirtyRect,
+                                                          width: width, height: height)
+                    let coverage = RetouchBrushEngine.strokeCoverage(dabs: dabs, hardness: hardness, flow: flow,
+                                                                     dirtyRect: dirtyRect, width: width, height: height)
+                    #expect(coverage.map(\.bitPattern) == expected.map(\.bitPattern),
+                            "\(width)×\(height), hardness \(hardness), flow \(flow)")
+                }
+            }
+        }
+    }
+
+    @Test(.fastTest) func maskCacheRebuildsOnlyWhenAnInputToTheMaskChanges() {
+        let cache = RetouchMaskCache(byteLimit: 1 << 20)
+        var builds = 0
+        func look(flow: Double = 1, radius: Double = 0.1, extent: CGRect = CGRect(x: 0, y: 0, width: 64, height: 64)) {
+            let key = RetouchMaskCache.Key.stroke(points: [RetouchPoint(x: 0.5, y: 0.5)], radius: radius, spacing: 0.15,
+                                                  hardness: 0.6, flow: flow, extent: .init(extent))
+            let mask = cache.mask(for: key) {
+                builds += 1
+                return RetouchMask(image: CIImage(color: .white), dirtyRect: extent, bytes: 64)
+            }
+            #expect(mask?.dirtyRect == extent)
+        }
+        look()
+        look()
+        #expect(builds == 1)
+        look(flow: 0.5)
+        look(radius: 0.2)
+        look(extent: CGRect(x: 1, y: 0, width: 64, height: 64))
+        #expect(builds == 4)
+        look()
+        #expect(builds == 4)
+    }
+
     // MARK: - 10. Automated Sensor Dust Detector
 
     @Test(.fastTest) func dustDetectorFindsSpecksOnFlatSkyAndIgnoresBusyTexture() throws {

@@ -1371,10 +1371,17 @@ package actor AnalysisScheduler {
         let work = entry.work
         let taskPriority: TaskPriority = entry.priority == .interactive ? .userInitiated : .utility
 
+        // Progress that arrives while a delivery is waiting replaces the waiting value.
+        let undelivered = OSAllocatedUnfairLock<AnalysisProgress?>(initialState: nil)
         let context = AnalysisJobContext(
             onProgress: { [weak self] progress in
+                let isWaiting = undelivered.withLock { latest in
+                    defer { latest = progress }
+                    return latest != nil
+                }
+                guard !isWaiting else { return }
                 Task {
-                    await self?.recordProgress(digest: digest, jobID: jobID, progress: progress)
+                    await self?.recordProgress(digest: digest, jobID: jobID, from: undelivered)
                 }
             },
             onCheckpoint: { [weak self] in
@@ -1401,7 +1408,14 @@ package actor AnalysisScheduler {
         emit(jobID: jobID, event: .started)
     }
 
-    private func recordProgress(digest: String, jobID: UUID, progress: AnalysisProgress) {
+    private func recordProgress(
+        digest: String, jobID: UUID, from undelivered: OSAllocatedUnfairLock<AnalysisProgress?>
+    ) {
+        let latest = undelivered.withLock { latest in
+            defer { latest = nil }
+            return latest
+        }
+        guard let progress = latest else { return }
         guard var entry = entries[digest], entry.id == jobID else { return }
         entry.progress = progress
         entries[digest] = entry
