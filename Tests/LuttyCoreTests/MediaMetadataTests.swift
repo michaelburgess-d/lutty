@@ -1,4 +1,3 @@
-import AVFoundation
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -21,36 +20,21 @@ struct MediaMetadataTests {
         #expect(MediaMetadataReader.quickTimeCaptureDate("2026-02-30T12:00:00Z") == nil)
         #expect(MediaMetadataReader.quickTimeCaptureDate("2026-01-24T08:29:59+05:60") == nil)
         #expect(MediaMetadataReader.quickTimeCaptureDate("2026-01-24T08:29:59Z junk") == nil)
-    }
 
-    @Test func exifDateDistinguishesOffsetFromLocalTime() throws {
-        let raw = "2026:01:23 12:09:00"
-        let utc = try #require(ISO8601DateFormatter().date(from: "2026-01-23T06:39:00Z"))
-        let capture = try #require(MediaMetadataReader.exifCaptureDate(raw, offset: "+05:30"))
-        #expect(capture.date == utc)
-        #expect(capture.offset == 19_800)
-
+        // A photo keeps its offset in a tag of its own. Dates in two zones share nothing, in any order.
+        let photo = "2026:01:24 13:59:59"
+        for (offset, seconds) in [("+05:30", 19_800), ("-08:00", -28_800), ("+05:30", 19_800)] {
+            let capture = try #require(MediaMetadataReader.exifCaptureDate(photo, offset: offset))
+            #expect(capture.date == utc.addingTimeInterval(TimeInterval(19_800 - seconds)) && capture.offset == seconds, "\(offset)")
+        }
+        // Without one it is this Mac's local time, and says so.
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current
-        let local = try #require(calendar.date(from: DateComponents(year: 2026, month: 1, day: 23,
-                                                                     hour: 12, minute: 9)))
-        let assumed = try #require(MediaMetadataReader.exifCaptureDate(raw, offset: nil))
-        #expect(assumed.date == local)
-        #expect(assumed.offset == nil)
+        let local = try #require(calendar.date(from: DateComponents(year: 2026, month: 1, day: 24, hour: 13, minute: 59, second: 59)))
+        let assumed = try #require(MediaMetadataReader.exifCaptureDate(photo, offset: nil))
+        #expect(assumed.date == local && assumed.offset == nil)
         #expect(MediaMetadataReader.exifCaptureDate("0000:00:00 00:00:00", offset: nil) == nil)
-        #expect(MediaMetadataReader.exifCaptureDate(raw, offset: "+99:00") == nil)
-    }
-
-    @Test func iso6709RequiresCompleteInRangeCoordinatePair() throws {
-        let location = try #require(MediaMetadataReader.iso6709Location("+32.6600-117.3300+002.0/"))
-        #expect(location.latitude == 32.66)
-        #expect(location.longitude == -117.33)
-        let pole = try #require(MediaMetadataReader.iso6709Location("-90+180/"))
-        #expect(pole.latitude == -90)
-        #expect(pole.longitude == 180)
-        for invalid in ["+91.0-117.33/", "+32.66-181.0/", "+32.66/", "+NaN-117.33/", "+32.66-117.33/junk"] {
-            #expect(MediaMetadataReader.iso6709Location(invalid) == nil)
-        }
+        #expect(MediaMetadataReader.exifCaptureDate(photo, offset: "+99:00") == nil)
     }
 
     @Test func taggedStillReadsEXIFGPSAndOrientedSize() async throws {
@@ -101,6 +85,15 @@ struct MediaMetadataTests {
 
         let encoded = try JSONEncoder().encode(metadata)
         #expect(try JSONDecoder().decode(MediaMetadata.self, from: encoded) == metadata)
+
+        // A clip writes its place as one text, which counts only when it is whole and on the globe.
+        for (text, latitude, longitude) in [("+32.6600-117.3300+002.0/", 32.66, -117.33), ("-90+180/", -90, 180)] {
+            let place = try #require(MediaMetadataReader.iso6709Location(text))
+            #expect(place.latitude == latitude && place.longitude == longitude)
+        }
+        for invalid in ["+91.0-117.33/", "+32.66-181.0/", "+32.66/", "+NaN-117.33/", "+32.66-117.33/junk"] {
+            #expect(MediaMetadataReader.iso6709Location(invalid) == nil, "\(invalid)")
+        }
     }
 
     @Test func catalogReusesCompleteMetadataAndRereadsChangedFiles() async throws {
@@ -110,98 +103,63 @@ struct MediaMetadataTests {
         let second = directory.appending(path: "second.jpg")
         try writeStill(first)
         try writeStill(second)
-        let cache = AnalysisCache(directory: directory.appending(path: "cache"))
+        let folder = directory.appending(path: "cache"), cache = AnalysisCache(directory: folder)
+        func entries() throws -> Int { try cache.stats(feature: "media.metadata").entries }
         let count = CatalogReadCount()
         let reader: @Sendable (URL) async throws -> MediaMetadata = { url in
             await count.record()
             return try await MediaMetadataReader.read(url)
         }
 
-        let cold = try await MediaMetadataReader.readCatalog([first, second], cache: cache, reader: reader)
+        // Read only, it makes no cache, and later adds nothing to one.
+        let cold = try await MediaMetadataReader.readCatalog([first, second], cache: cache, readOnly: true)
+        #expect(cold.count == 2 && !FileManager.default.fileExists(atPath: folder.path))
+
+        // An empty answer, a file that changed while it was read, and a cancelled read are not saved.
+        _ = try await MediaMetadataReader.readCatalog([first], cache: cache) { _ in MediaMetadata() }
+        #expect(try entries() == 0)
+        let changing = directory.appending(path: "changing.jpg")
+        try writeStill(changing)
+        _ = try await MediaMetadataReader.readCatalog([changing], cache: cache) { url in
+            let metadata = try await MediaMetadataReader.read(url)
+            try Data([0]).write(to: url, options: .atomic)
+            return metadata
+        }
+        #expect(try entries() == 0)
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let task = Task {
+            defer { signal.finish() }
+            return try await MediaMetadataReader.readCatalog([first], cache: cache) { url in
+                let metadata = try await MediaMetadataReader.read(url)
+                signal.yield(())
+                try await Task.sleep(for: .seconds(20))
+                return metadata
+            }
+        }
+        var events = started.makeAsyncIterator()
+        _ = await events.next()
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(try entries() == 0)
+
+        #expect(try await MediaMetadataReader.readCatalog([first], cache: cache, reader: reader)[first] == cold[first])
+        #expect(try await MediaMetadataReader.readCatalog([first, second], cache: cache, readOnly: true, reader: reader) == cold)
         #expect(await count.total == 2)
-        #expect(cold.count == 2)
+        #expect(try entries() == 1)
+        #expect(try await MediaMetadataReader.readCatalog([first, second], cache: cache, reader: reader) == cold)
+        #expect(await count.total == 3)
         let warm = try await MediaMetadataReader.readCatalog([first, second], cache: cache, reader: reader)
         #expect(warm == cold)
-        #expect(await count.total == 2)
+        #expect(await count.total == 3)
 
         let replacement = directory.appending(path: "replacement.jpg")
         try writeStill(replacement, properties: [kCGImagePropertyOrientation: 6])
         try FileManager.default.removeItem(at: second)
         try FileManager.default.moveItem(at: replacement, to: second)
         let refreshed = try await MediaMetadataReader.readCatalog([first, second], cache: cache, reader: reader)
-        #expect(await count.total == 3)
+        #expect(await count.total == 4)
         #expect(refreshed[first] == cold[first])
         #expect(refreshed[second]?.orientation == .portrait)
-    }
-
-    @Test func aReadOnlyCatalogUsesTheCacheWithoutCreatingOrFillingIt() async throws {
-        let directory = try scratchDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let first = directory.appending(path: "first.jpg")
-        let second = directory.appending(path: "second.jpg")
-        try writeStill(first)
-        try writeStill(second)
-        let cacheDirectory = directory.appending(path: "cache")
-        let cache = AnalysisCache(directory: cacheDirectory)
-
-        let cold = try await MediaMetadataReader.readCatalog([first, second], cache: cache, readOnly: true)
-        #expect(cold.count == 2)
-        #expect(!FileManager.default.fileExists(atPath: cacheDirectory.path))
-
-        _ = try await MediaMetadataReader.readCatalog([first], cache: cache)
-        let mixed = try await MediaMetadataReader.readCatalog([first, second], cache: cache, readOnly: true)
-        #expect(mixed == cold)
-        #expect(try cache.stats(feature: "media.metadata").entries == 1)
-    }
-
-    @Test func captureDatesInDifferentZonesDoNotShareAFormatter() throws {
-        let raw = "2026:01:24 13:59:59"
-        let east = try #require(MediaMetadataReader.exifCaptureDate(raw, offset: "+05:30"))
-        let west = try #require(MediaMetadataReader.exifCaptureDate(raw, offset: "-08:00"))
-        #expect(west.date.timeIntervalSince(east.date) == 13.5 * 3_600)
-        #expect(MediaMetadataReader.exifCaptureDate(raw, offset: "+05:30")?.date == east.date)
-    }
-
-    @Test func catalogSkipsIncompleteAndSupersededReads() async throws {
-        let directory = try scratchDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appending(path: "original.jpg")
-        try writeStill(file)
-        let cache = AnalysisCache(directory: directory.appending(path: "cache"))
-
-        _ = try await MediaMetadataReader.readCatalog([file], cache: cache) { _ in MediaMetadata() }
-        #expect(try cache.stats(feature: "media.metadata").entries == 0)
-
-        _ = try await MediaMetadataReader.readCatalog([file], cache: cache) { url in
-            let metadata = try await MediaMetadataReader.read(url)
-            try Data([0]).write(to: url, options: .atomic)
-            return metadata
-        }
-        #expect(try cache.stats(feature: "media.metadata").entries == 0)
-    }
-
-    @Test func cancelledCatalogReadDoesNotWriteAnEntry() async throws {
-        let directory = try scratchDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appending(path: "original.jpg")
-        try writeStill(file)
-        let cache = AnalysisCache(directory: directory.appending(path: "cache"))
-        let (started, signal) = AsyncStream<Void>.makeStream()
-        defer { signal.finish() }
-        let task = Task {
-            try await MediaMetadataReader.readCatalog([file], cache: cache) { url in
-                let metadata = try await MediaMetadataReader.read(url)
-                signal.yield(())
-                try await Task.sleep(for: .seconds(2))
-                return metadata
-            }
-        }
-        defer { task.cancel() }
-        var events = started.makeAsyncIterator()
-        _ = await events.next()
-        task.cancel()
-        await #expect(throws: CancellationError.self) { try await task.value }
-        #expect(try cache.stats(feature: "media.metadata").entries == 0)
     }
 
     private actor CatalogReadCount {
@@ -227,13 +185,5 @@ struct MediaMetadataTests {
                                                                         UTType.jpeg.identifier as CFString, 1, nil))
         CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         try #require(CGImageDestinationFinalize(destination))
-    }
-
-    private func item(_ identifier: AVMetadataIdentifier, _ value: String) -> AVMetadataItem {
-        let item = AVMutableMetadataItem()
-        item.identifier = identifier
-        item.value = value as NSString
-        item.dataType = kCMMetadataBaseDataType_UTF8 as String
-        return item
     }
 }

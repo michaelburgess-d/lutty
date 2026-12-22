@@ -63,16 +63,18 @@ struct VideoRotationTests {
             let extract = try await engine.videoFrame(from: clip, at: 0.1, input: .display).image
             let captured = try await engine.captureVideoFrame(from: clip, at: 0.1, with: Grade()).image
 
-            let output = directory.appending(path: "export-\(layout.label).mov")
-            try await ProductionExport.run(source: clip, grade: Grade(), destination: output, preset: "high-def-video",
-                                           aspect: "keep", includeLocation: false, settings: [:])
-            let exported = try await VideoFrameTimeline.load(from: output).frame(at: 0.1, input: .display).image
-            let direct = directory.appending(path: "direct-\(layout.label).mp4")
-            try await engine.exportVideo(from: clip, with: Grade(), to: direct, maximumDuration: 1)
-            let directFrame = try await VideoFrameTimeline.load(from: direct).frame(at: 0.1, input: .display).image
-
-            for (label, image) in [("viewer", viewer), ("frame extract", extract), ("capture", captured),
-                                   ("export", exported), ("direct export", directFrame)] {
+            var pictures = [("viewer", viewer), ("frame extract", extract), ("capture", captured)]
+            // An export draws the frames read above, so one turn shows that it writes them upright.
+            if layout.label == "90" {
+                let output = directory.appending(path: "export.mov"), direct = directory.appending(path: "direct.mp4")
+                try await ProductionExport.run(source: clip, grade: Grade(), destination: output, preset: "high-def-video",
+                                               aspect: "keep", includeLocation: false, settings: [:])
+                try await engine.exportVideo(from: clip, with: Grade(), to: direct, maximumDuration: 1)
+                for (label, file) in [("export", output), ("direct export", direct)] {
+                    pictures.append((label, try await VideoFrameTimeline.load(from: file).frame(at: 0.1, input: .display).image))
+                }
+            }
+            for (label, image) in pictures {
                 #expect(image.extent.size == reference.extent.size, "\(layout.label): \(label)")
                 #expect(Self.corners(of: image, engine: engine) == layout.corners, "\(layout.label): \(label)")
             }

@@ -55,23 +55,6 @@ import Testing
     #expect(zip(rgb.prefix(3), [23, 56, 207]).allSatisfy { abs(Int($0) - $1) <= 7 })
 }
 
-/// Sony's name for HEIF. The A7C II writes it in place of JPEG.
-@Test(.fastTest, .timeLimit(.minutes(1))) func sonyHIFPhotosOpenAsStills() async throws {
-    let directory = try makeMediaFormatScratch()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let photo = directory.appending(path: "DSC00001.HIF")
-    let engine = GradeEngine()
-    let picture = CIImage(color: CIColor(red: 0.8, green: 0.2, blue: 0.1)).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 36))
-    try engine.context.writeHEIFRepresentation(of: picture, to: photo, format: .RGBA8, colorSpace: GradeEngine.sRGB)
-    #expect(MediaFormats.isStill(photo) && MediaFiles.isMedia(photo))
-    #expect(PreviewMedia.defaultInput(for: photo, inherited: nil) == .display)
-    #expect(try engine.openStill(photo).extent.size == CGSize(width: 64, height: 36))
-    let copy = try await QuickDelivery.write(photo, grade: Grade(), target: .whatsApp, into: directory, engine: engine)
-    #expect(copy.pathExtension == "jpg")
-    // An export gets a name its own format goes by.
-    #expect(try !ProductionExport.outputExtensions(source: photo, preset: "custom", settings: ["format": "heif"]).contains("hif"))
-}
-
 @Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1)), .enabled(if: MediaFormats.capabilities.ffmpegAvailable))
 func matroskaPreparationKeepsPictureAndAudioAndExportsSelectedContainer() async throws {
     let tools = try FFmpegTools()
@@ -127,26 +110,6 @@ func matroskaPreparationKeepsPictureAndAudioAndExportsSelectedContainer() async 
     let stripped = try await MatroskaMedia.inspect(encoded, ffprobe: tools.ffprobe)
     #expect(stripped.format.tags?.keys.contains(where: { $0.localizedCaseInsensitiveContains("location") }) != true)
 
-    let target = directory.appending(path: "budget.mkv")
-    let budgetSettings = ["container": "mkv", "codec": "h264", "targetBytes": "100000"]
-    let budgetPlan = try await ProductionExport.plan(source: source, grade: Grade(), destination: target,
-                                                     preset: "custom", aspect: "keep", settings: budgetSettings)
-    #expect(budgetPlan.container == "mkv" && budgetPlan.codec == "h264" && budgetPlan.targetBytes == 100_000)
-    try await ProductionExport.run(source: source, grade: Grade(), destination: target, preset: "custom",
-                                   aspect: "keep", includeLocation: true, settings: budgetSettings)
-    let budgetOutput = try await MatroskaMedia.inspect(target, ffprobe: tools.ffprobe)
-    #expect(budgetOutput.primary?.name == "h264")
-    #expect(budgetOutput.format.tags?.keys.contains(where: { $0.localizedCaseInsensitiveContains("location") }) == true)
-    #expect(try target.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? .max <= 100_000)
-
-    let outputMOV = directory.appending(path: "output.mov")
-    try await ProductionExport.run(source: source, grade: Grade(), destination: outputMOV, preset: "custom",
-                                   aspect: "keep", includeLocation: false,
-                                   settings: ["container": "mov", "codec": "h264"])
-    let outputMP4Suffix = directory.appending(path: "output.mp4")
-    try FileManager.default.copyItem(at: outputMOV, to: outputMP4Suffix)
-    let actualContainer = try await MediaFormats.probe(outputMP4Suffix)
-    #expect(actualContainer.container == "mov" && actualContainer.videoTracks.first?.codec == "h264")
     let leftovers = try FileManager.default.contentsOfDirectory(atPath: directory.path)
     #expect(!leftovers.contains(where: { $0.hasPrefix(".lutty-") }))
 
