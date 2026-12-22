@@ -54,6 +54,23 @@ import Testing
     #expect(zip(rgb.prefix(3), [23, 56, 207]).allSatisfy { abs(Int($0) - $1) <= 7 })
 }
 
+/// Sony's name for HEIF. The A7C II writes it in place of JPEG.
+@Test(.fastTest, .timeLimit(.minutes(1))) func sonyHIFPhotosOpenAsStills() async throws {
+    let directory = try makeMediaFormatScratch()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let photo = directory.appending(path: "DSC00001.HIF")
+    let engine = GradeEngine()
+    let picture = CIImage(color: CIColor(red: 0.8, green: 0.2, blue: 0.1)).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 36))
+    try engine.context.writeHEIFRepresentation(of: picture, to: photo, format: .RGBA8, colorSpace: GradeEngine.sRGB)
+    #expect(MediaFormats.isStill(photo) && MediaFiles.isMedia(photo))
+    #expect(PreviewMedia.defaultInput(for: photo, inherited: nil) == .display)
+    #expect(try engine.openStill(photo).extent.size == CGSize(width: 64, height: 36))
+    let copy = try await QuickDelivery.write(photo, grade: Grade(), target: .whatsApp, into: directory, engine: engine)
+    #expect(copy.pathExtension == "jpg")
+    // An export gets a name its own format goes by.
+    #expect(try !ProductionExport.outputExtensions(source: photo, preset: "custom", settings: ["format": "heif"]).contains("hif"))
+}
+
 @Test(.fastTest, .timeLimit(.minutes(1))) func customVideoContainersRetainCodecSelectionAndValidateFormat() throws {
     let source = URL(fileURLWithPath: "/source.mkv")
     #expect(MediaFiles.isMedia(source))

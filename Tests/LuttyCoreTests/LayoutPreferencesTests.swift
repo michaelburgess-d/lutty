@@ -812,7 +812,7 @@ struct LayoutPreferencesTests {
         for ext in ["mp4", "mov", "MOV", "mkv", "m4v"] {
             #expect(PreviewMediaKind(url: URL(fileURLWithPath: "/tmp/clip.\(ext)")) == .video, "\(ext)")
         }
-        for ext in ["jpg", "jpeg", "png", "arw", "ARW", "heic", "heif", "tif", "tiff"] {
+        for ext in ["jpg", "jpeg", "png", "arw", "ARW", "heic", "heif", "hif", "tif", "tiff"] {
             #expect(PreviewMediaKind(url: URL(fileURLWithPath: "/tmp/photo.\(ext)")) == .still, "\(ext)")
         }
         for ext in ["txt", "cube", "json", ""] {

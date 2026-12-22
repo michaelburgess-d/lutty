@@ -913,7 +913,7 @@ struct ViewerParityTests {
         #expect(GradeEngine.detectedLogProfile(in: [tagged]) == .appleLog)
         #expect(GradeEngine.detectedLogProfile(in: [try description(log: nil)]) == nil)
         let clip = URL(fileURLWithPath: "/Volumes/Card/IMG_\(UUID().uuidString).mov")
-        #expect(PreviewMedia.CameraLogTags.shared.record([tagged], for: clip) == .appleLog)
+        #expect(PreviewMedia.CameraLogTags.shared.record(GradeEngine.detectedLogProfile(in: [tagged]), for: clip))
         #expect(PreviewMedia.defaultInput(for: clip, inherited: nil) == .appleLog)
     }
 

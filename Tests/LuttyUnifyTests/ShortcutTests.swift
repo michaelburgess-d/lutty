@@ -101,7 +101,7 @@ struct ShortcutTests {
             .generationTab, .automationTab, .helpTab, .updatesTab,
             .resetEdits, .grabFrame, .copyFrame, .showHistory,
             .selectVisible, .clearSelection, .openSegmentSpeed, .addText,
-            .findSimilar, .quickCaptureLast,
+            .findSimilar, .quickCaptureLast, .openCamera,
         ]
         let browserYieldActions: Set<ShortcutAction> = [.selectVisible, .clearSelection, .toggleGroupStacks]
         let encoder = JSONEncoder()
