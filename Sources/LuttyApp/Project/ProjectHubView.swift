@@ -677,6 +677,12 @@ private struct ProjectHubPrimaryActionsRow: View {
                     .disabled(isBusy)
                     .accessibilityIdentifier("lutty.project.hub.loadExamples")
                 }
+
+                LuttyIconButton(title: "Camera", systemImage: "camera",
+                                detail: "Pick, finish and copy pictures from a connected Sony camera, or shoot from here.",
+                                shortcut: .openCamera, showsTitle: true) { workspace.perform(.openCamera) }
+                    .disabled(isBusy)
+                    .accessibilityIdentifier("lutty.project.hub.camera")
             }
         }
         .frame(maxWidth: .infinity)

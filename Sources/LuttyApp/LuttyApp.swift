@@ -88,6 +88,7 @@ struct LuttyWindowRoot: View {
             if workspace.loadedExamples {
                 WorkspaceView(workspace: workspace)
                     .background(WorkspaceBackgroundWatchers(workspace: workspace))
+                    .modifier(CameraDeskHost(workspace: workspace))
             } else {
                 Color.clear
             }
@@ -825,6 +826,11 @@ private struct GoMenuCommands: View {
         Button("Go to Time…", action: workspace.openGoToTime)
             .disabled(goToTimeAvailability.isDisabled)
             .help(goToTimeAvailability.tooltip(whenEnabled: "Jump the playhead to an exact timestamp or timecode."))
+
+        Button("Camera") { workspace.perform(.openCamera) }
+            .menuShortcut(.openCamera, in: settings.shortcuts)
+            .disabled(loaded.isDisabled)
+            .help(loaded.tooltip(whenEnabled: "Pick, finish and copy pictures from a connected Sony camera, or shoot from here."))
 
         Divider()
 

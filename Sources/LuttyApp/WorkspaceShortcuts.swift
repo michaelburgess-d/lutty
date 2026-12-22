@@ -87,6 +87,9 @@ extension Workspace {
     private func handleKey(_ event: NSEvent) -> Bool {
         // While the palette is open it owns the keyboard; no shortcut reaches the workspace (CommandPalette.swift).
         if commandPalette.isPresented, event.type == .keyDown { return handlePaletteKey(event) }
+        // The camera desk covers the window and has its own keys (Camera/CameraDesk.swift).
+        if let desk = CameraDesk.loaded, desk.isOpen, event.type == .keyDown, NSApp.modalWindow == nil,
+           let window = event.window, window === desk.window, window.attachedSheet == nil { return desk.handle(event) }
         if shotMarkerFocused, event.type == .keyDown,
            event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
            [36, 51, 76, 117].contains(event.keyCode) { return false }
@@ -965,6 +968,7 @@ extension Workspace {
             requestedSettingsSection = .models
             if page != .settings { page = .settings }
             showLayoutRegion(.inspector)
+        case .openCamera: cameraDesk.open()
         case .previewFrameEffects:
             toggleFrameFXPreviewLoop()
         case .toggleFrameEffectsPreview:

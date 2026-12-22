@@ -1,0 +1,976 @@
+import AppKit
+import Combine
+import LuttyAppServices
+import LuttyCamera
+import LuttyCore
+import LuttyDesignSystem
+import LuttySettings
+import SwiftUI
+
+/// The mode Lutty enters for a connected camera: what is connected, the card, the choice and the delivery.
+/// Decisions live in `DeskPolicy.swift` and picture work in `DeskPictures`; this carries them out.
+@MainActor
+final class CameraDesk: ObservableObject {
+    enum Connection: Equatable {
+        case none, connecting, ready, reconnecting
+        case failed(String)
+        /// Let go of on purpose, for sleep or a cancelled quit.
+        case released
+    }
+
+    enum Listing: Equatable {
+        case reading, ready
+        case failed(String)
+    }
+
+    enum Work: Equatable {
+        case idle
+        case running(String, Double?)
+        case done(String, folder: URL? = nil)
+        case failed(String)
+
+        var isRunning: Bool { if case .running = self { true } else { false } }
+    }
+
+    enum Notice: Equatable {
+        case arrived(CameraPresence)
+        case notRestored([String])
+
+        var isShownInDesk: Bool { if case .notRestored = self { true } else { false } }
+    }
+
+    /// The picture in view.
+    struct Shown {
+        enum Stage: Equatable {
+            case waiting
+            /// It is taking longer than it should.
+            case slow
+            /// The camera's own preview. The delivered file is still on its way.
+            case quick
+            case full
+            case failed(String)
+        }
+
+        var id: RollItem.ID?
+        var image: CGImage?
+        var stage = Stage.waiting
+        var seconds: Double?
+    }
+
+    private(set) static weak var loaded: CameraDesk?
+
+    unowned let workspace: Workspace
+    let services: CameraDeskServices
+    let shoot = DeskShoot()
+    let receiver: DeskReceiver
+    let tiles = DeskTileStore()
+    let lookTiles = StyleThumbnailRenderer()
+
+    @Published private(set) var presences: [CameraPresence] = []
+    @Published private(set) var isOpen = false
+    @Published private(set) var screen = DeskScreen.connect
+    @Published private(set) var presence: CameraPresence?
+    @Published private(set) var connection = Connection.none
+    @Published private(set) var listing = Listing.reading
+    @Published private(set) var roll = DeskRoll()
+    @Published private(set) var filter = RollFilter.new
+    @Published private(set) var selection = DeskSelection()
+    @Published private(set) var shown = Shown()
+    @Published private(set) var lookPhoto: StyleThumbnailRenderer.Photo?
+    @Published private(set) var looks = [DeskLook.none]
+    @Published private(set) var lookID = DeskLook.none.id
+    /// The look the last visit ended with, which has its own place in the row.
+    @Published private(set) var lastLookID: String?
+    @Published private(set) var crop = DeskCrop.none
+    @Published private(set) var destination = DeskDestination.whatsApp
+    @Published var work = Work.idle { didSet { workChanged() } }
+    @Published private(set) var notice: Notice?
+    /// The window the desk is in, whose keys it takes.
+    weak var window: NSWindow?
+    /// The view the share menu opens from.
+    weak var shareAnchor: NSView?
+
+    /// Nil: each picture starts with its own default.
+    @Published private var autoChoice: Bool?
+    private var arrivals = DeskArrivals()
+    private var hasStarted = false
+    private var startedAt = ContinuousClock.now
+    private var projectAtStart: UUID?
+    private(set) var session: CameraSession?
+    private var sources = DeskSources()
+    private var leftovers = DeskLeftovers()
+    private var sleep: DeskSleep?
+    /// Set once a quit has given the camera its time, so that it is asked only once.
+    private var hasLetGo = false
+    private let pictures = DeskPictures()
+    private var hasChosenFilter = false
+    private var renderNumber = 0
+    private var smallPhotos = 0
+
+    private var watchTask: Task<Void, Never>?
+    private var busyTask: Task<Void, Never>?
+    private var noticeTask: Task<Void, Never>?
+    private var sessionTask: Task<Void, Never>?
+    private var updateTask: Task<Void, Never>?
+    private var rollTask: Task<Void, Never>?
+    private var pictureTask: Task<Void, Never>?
+    private var workTask: Task<Void, Never>?
+    private var quietTask: Task<Void, Never>?
+    private var closing: Task<Void, Never>?
+    private var observers: Set<AnyCancellable> = []
+
+    init(workspace: Workspace, services: CameraDeskServices = .current) {
+        self.workspace = workspace
+        self.services = services
+        receiver = DeskReceiver(services.receiving)
+        Self.loaded = self
+        shoot.desk = self
+        receiver.desk = self
+        tiles.load = { [weak self] item in
+            guard let source = self?.sources.quick(item.id) else { return nil }
+            return try? await source.preview(item, .tile)
+        }
+        tiles.loaded = { [weak self] id in self?.standIn(for: id) }
+    }
+
+    // MARK: - Watching
+
+    /// Starts looking for cameras once Lutty has finished starting. Looking opens no session and sends nothing.
+    func start() {
+        guard !hasStarted else { return }
+        hasStarted = true
+        startedAt = .now
+        projectAtStart = workspace.projectSession.activeProject?.id
+        let center = NSWorkspace.shared.notificationCenter
+        sleep = DeskSleep { [weak self] in
+            guard let self else { return }
+            release()
+            await waitForClosing(until: .now + .seconds(10))
+        }
+        center.publisher(for: NSWorkspace.didWakeNotification)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.resume() } }.store(in: &observers)
+        // Going somewhere else from a menu leaves the desk, so nothing changes unseen underneath it.
+        workspace.$page.dropFirst().removeDuplicates()
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.leave() } }.store(in: &observers)
+        if Self.isNormalLaunch { watch() }
+    }
+
+    /// Capture, command-line, tutorial and project launches never open the desk or show the notice.
+    private static let isNormalLaunch: Bool = {
+        let arguments = CommandLine.arguments.dropFirst()
+        let routed = ["--project", "--project-kind", "--capture-", "--tutorial", "--examples", "--samples"]
+        return !arguments.contains { argument in
+            routed.contains { argument.hasPrefix($0) }
+                || (!argument.hasPrefix("-") && FileManager.default.fileExists(atPath: argument))
+        }
+    }()
+
+    private func watch() {
+        guard watchTask == nil else { return }
+        let watcher = services.watcher
+        watchTask = Task { [weak self] in
+            for await list in watcher.presences() {
+                guard let self else { return }
+                changed(to: list)
+            }
+        }
+    }
+
+    private func changed(to list: [CameraPresence]) {
+        let gone = Set(presences.map(\.id)).subtracting(list.map(\.id))
+        presences = list
+        arrivals.update(list)
+        if case .arrived(let presence) = notice, gone.contains(presence.id) { notice = nil }
+        if isOpen { adapt() }
+        react()
+    }
+
+    private var surroundings: DeskArrivals.Surroundings {
+        let isStarting = startedAt.duration(to: .now) < .seconds(8) && workspace.projectSession.activeProject?.id == projectAtStart
+        return .init(isNormalLaunch: Self.isNormalLaunch, isStarting: isStarting, hasProject: workspace.hasActiveProject,
+                     isBusy: isWorkspaceBusy, isDeskOpen: isOpen)
+    }
+
+    private var isWorkspaceBusy: Bool {
+        let record = RecordWorkspace.loaded
+        return record?.blocksQuit == true || record?.stream.isOnAir == true || workspace.hasPendingExports
+            || workspace.previewFullscreen || workspace.tutorials.run != nil
+    }
+
+    private func react() {
+        let preference = SettingsStore.shared.string(for: "camera.onConnect").flatMap(DeskArrivals.Preference.init(rawValue:)) ?? .open
+        let around = surroundings
+        switch arrivals.react(preference, around) {
+        case .none:
+            // Ask again when the recording, stream, export or full-screen preview ends.
+            guard around.isBusy, !presences.isEmpty, busyTask == nil else { return }
+            busyTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self else { return }
+                busyTask = nil
+                react()
+            }
+        case .open(let presence): open(presence)
+        case .notice(let presence): show(.arrived(presence), for: .seconds(12))
+        }
+    }
+
+    private func show(_ new: Notice, for time: Duration) {
+        notice = new
+        noticeTask?.cancel()
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(for: time)
+            if !Task.isCancelled { self?.notice = nil }
+        }
+        if case .arrived(let presence) = new { countNew(on: presence) }
+    }
+
+    func dismissNotice() {
+        noticeTask?.cancel()
+        notice = nil
+    }
+
+    /// What is new on a mounted card, for the notice. A camera under remote control is not opened just to count.
+    @Published private(set) var noticeRoll: DeskRoll?
+    private func countNew(on presence: CameraPresence) {
+        noticeRoll = nil
+        guard case .storage(let volume) = presence.link else { return }
+        let roll = services.cardRoll(volume), history = services.history
+        Task { [weak self] in
+            var counted = DeskRoll()
+            do {
+                for try await items in roll.items() { counted.replace(items, new: await history.isNew(items)) }
+            } catch { return }
+            guard let self, notice == .arrived(presence) else { return }
+            noticeRoll = counted
+        }
+    }
+
+    // MARK: - Opening and leaving
+
+    /// The Camera button: opens the desk, which looks for the camera at once.
+    func open(_ wanted: CameraPresence? = nil) {
+        guard !isOpen else { return }
+        start()
+        watch()
+        isOpen = true
+        if case .arrived = notice { dismissNotice() }
+        busyTask?.cancel()
+        busyTask = nil
+        arrivals.markAnswered()
+        workspace.player.pause()
+        autoChoice = nil
+        hasChosenFilter = false
+        work = .idle
+        loadChoices()
+        receiver.refresh()
+        Task.detached(priority: .utility) {
+            DeskOutbox.standard.removeOld()
+            DeskShoot.folders.removeOld()
+        }
+        attach(wanted ?? DeskArrivals.best(presences))
+    }
+
+    /// Leaves at once. The camera's settings go back behind the scenes.
+    func leave() {
+        guard isOpen else { return }
+        isOpen = false
+        arrivals.markAnswered()
+        stopWork()
+        receiver.stop()
+        receiver.closePage()
+        detach()
+        presence = nil
+        screen = .connect
+        roll = DeskRoll()
+        sources = DeskSources()
+        selection = DeskSelection()
+        shown = Shown()
+        lookPhoto = nil
+        tiles.clear()
+        Task { [pictures] in await pictures.close() }
+        tellIfIdle()
+    }
+
+    /// True while a session is open or still putting settings back, or a port is open. Also while a camera waits for its
+    /// settings, because quitting forgets them.
+    var holdsCamera: Bool {
+        !hasLetGo && (isRestoring || session != nil || connection == .connecting || leftovers.settings != nil || receiver.isBusy)
+    }
+    private var isRestoring: Bool { closing != nil }
+
+    /// Waiting on the task itself would have no limit.
+    private func waitForClosing(until limit: ContinuousClock.Instant) async {
+        while isRestoring, .now < limit { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+
+    /// For quitting: gives the camera a few seconds to take its settings back, and says so if it did not.
+    func letGoForQuit() async {
+        let limit = ContinuousClock.now + .seconds(6)
+        receiver.stop()
+        release()
+        await waitForClosing(until: limit)
+        while receiver.isBusy, .now < limit { try? await Task.sleep(for: .milliseconds(50)) }
+        hasLetGo = true
+        let left = isRestoring ? nil : leftovers.settings?.descriptions ?? []
+        guard left?.isEmpty != true else { return }
+        let alert = NSAlert()
+        alert.messageText = "Check the settings on the camera"
+        alert.informativeText = left.map { "Lutty changed these and could not put them back. They were \($0.formatted(.list(type: .and)))." }
+            ?? "The camera stopped answering, so settings changed in Lutty may still be set on it."
+        alert.addButton(withTitle: "Quit")
+        alert.runModal()
+    }
+
+    /// Ends the session but keeps the desk, for sleep and for a quit that may still be cancelled.
+    func release() {
+        guard session != nil || connection == .connecting else { return }
+        detach()
+        connection = .released
+    }
+
+    private func resume() {
+        guard isOpen, connection == .released else { return }
+        attach(presence)
+    }
+
+    func tryAgain() {
+        detach()
+        attach(DeskArrivals.best(presences) ?? presence)
+    }
+
+    /// Changes the screen, or the session, to suit what is connected now.
+    private func adapt() {
+        if let presence, presences.contains(presence) {
+            // Something better may have joined, such as Remote Shoot after MTP.
+            if let best = DeskArrivals.best(presences), best != presence, !screen.showsPictures { attach(best) }
+            return
+        }
+        if session != nil {
+            // The session waits for the same camera by itself. Any other mode means the person switched it.
+            if let remote = presences.first(where: { $0.link == .remote }) {
+                presence = remote
+            } else if let other = DeskArrivals.best(presences) {
+                detach()
+                attach(other)
+                tellIfIdle()
+            }
+        } else if let best = DeskArrivals.best(presences) {
+            detach()
+            attach(best)
+            tellIfIdle()
+        } else {
+            presence = nil
+            connection = .none
+            if receiver.isOn { screen = .pick } else if roll.items.isEmpty || !screen.showsPictures { screen = .connect }
+            if screen == .pick { showCurrent() }
+        }
+    }
+
+    private func attach(_ new: CameraPresence?) {
+        presence = new
+        screen = new?.screen(shooting: receiver.isOn ? false : nil) ?? (receiver.isOn ? .pick : .connect)
+        switch new?.link {
+        case .remote: openSession()
+        case .storage(let volume):
+            connection = .ready
+            sources.use(card: services.cardRoll(volume))
+            read()
+        default: connection = .none
+        }
+    }
+
+    private func detach() {
+        for task in [sessionTask, updateTask, rollTask, pictureTask] { task?.cancel() }
+        sessionTask = nil
+        updateTask = nil
+        rollTask = nil
+        pictureTask = nil
+        shoot.end()
+        sources.use(card: nil)
+        connection = .none
+        guard let session else { return }
+        self.session = nil
+        closing = Task { [weak self] in
+            let left = await session.close().unrestored
+            guard let self else { return }
+            closing = nil
+            tell(leftovers.closed(left, isNextOpening: connection == .connecting))
+        }
+    }
+
+    /// Says what the person has to check on the camera.
+    private func tell(_ left: [String]?) {
+        if let left, !left.isEmpty { show(.notRestored(left), for: .seconds(60)) }
+    }
+
+    /// For when the session that was to put the rest back never got that far.
+    private func tellIfIdle() {
+        if closing == nil, connection != .connecting { tell(leftovers.settings?.descriptions) }
+    }
+
+    private func openSession() {
+        connection = .connecting
+        listing = .reading
+        hasLetGo = false
+        let previous = closing
+        sessionTask = Task { [weak self, services] in
+            _ = await previous?.value
+            guard !Task.isCancelled else { return }
+            let session = await services.makeSession()
+            guard let self else { return }
+            let left = leftovers.settings
+            if let left { await session.adopt(left) }
+            guard !Task.isCancelled else { return }
+            leftovers.handOver()
+            self.session = session
+            follow(session)
+            do {
+                try await session.open(timeout: .seconds(20))
+                guard self.session === session else { return }
+                connection = .ready
+                if case .notRestored = notice { dismissNotice() }
+                sources.use(card: services.remoteRoll(session))
+                read()
+                shoot.begin(session, services: services)
+                shoot.watchLive(screen == .shoot)
+            } catch {
+                guard self.session === session, !Task.isCancelled else { return }
+                // The watcher sees it, so the engine's advice to connect it would be wrong.
+                let isMissing = (error as? CameraError) == .notFound && presence != nil
+                connection = .failed(isMissing ? "Lutty sees the camera but cannot open it." : error.localizedDescription)
+                tell(left?.descriptions)
+            }
+        }
+    }
+
+    private func follow(_ session: CameraSession) {
+        updateTask = Task { [weak self] in
+            for await update in await session.updates() {
+                guard let self, self.session === session else { return }
+                switch update {
+                case .connection(.reconnecting): connection = .reconnecting
+                case .connection(.connected) where connection == .reconnecting: connection = .ready
+                case .connection(.failed(let error)): connection = .failed(error.localizedDescription)
+                case .connection: break
+                case .status(let status): shoot.update(services.demo?.adjust(status) ?? status)
+                case .focus(let result): shoot.focused(result)
+                case .cardChanged: read()
+                }
+            }
+        }
+    }
+
+    // MARK: - Screens
+
+    var canSwitchScreen: Bool { presence != nil && (screen.showsPictures || screen == .needsRemote) }
+    /// The camera whose card is on screen has gone.
+    var isCardGone: Bool { presence == nil && sources.card != nil }
+
+    func show(shooting: Bool) {
+        guard let presence else { return }
+        let next = presence.screen(shooting: shooting)
+        guard next != screen else { return }
+        screen = next
+        work = .idle
+        shoot.watchLive(next == .shoot)
+        if next == .pick { showCurrent() }
+    }
+
+    // MARK: - The card
+
+    var items: [RollItem] { roll[filter] }
+    var current: RollItem? { roll.items.first { $0.id == selection.current } }
+
+    /// Adds pictures to Pick as they come in, from any roll. The newest comes into view like a shot just taken.
+    func insert(_ items: [RollItem], from roll: any CameraRoll) {
+        guard isOpen, !items.isEmpty else { return }
+        sources.receive(items, in: roll)
+        let history = services.history
+        Task { [weak self] in
+            let new = await history.isNew(items)
+            guard let self, isOpen else { return }
+            // The second file of a shot replaces what the first one said about it.
+            let ids = Set(items.map(\.id))
+            arrange(self.roll.items.filter { !ids.contains($0.id) }, new: new)
+        }
+    }
+
+    // MARK: - Receiving
+
+    /// Setting up changes the camera, so it needs the cable and Remote Shoot.
+    var canSetUpReceiving: Bool { session != nil && connection == .ready }
+    var canReceiveWithoutCable: Bool { presence == nil && receiver.isSetUp && screen.showsPictures }
+
+    /// The card cannot be read because the camera sends its photos instead.
+    var offersReceiving: Bool { receiver.isSetUp && canSetUpReceiving }
+
+    /// Only ever on the person's own press.
+    func startReceiving() {
+        guard isOpen else { return }
+        work = .idle
+        hasLetGo = false
+        if presence == nil {
+            screen = .pick
+            listing = .ready
+        } else if screen == .shoot {
+            show(shooting: false)
+        }
+        filter = roll.items.isEmpty || roll.newCount > 0 ? .new : .all
+        hasChosenFilter = false
+        receiver.start()
+        settle()
+    }
+
+    func receivingChanged() {
+        guard isOpen, presence == nil, receiver.state == .off, roll.items.isEmpty, screen == .pick else { return }
+        screen = .connect
+    }
+
+    /// Something to know that is no reason to stop, unless the person is in the middle of something.
+    func say(_ problem: String) {
+        if !work.isRunning { work = .failed(problem) }
+    }
+
+    private func settle() {
+        var selection = selection
+        selection.settle(in: items, card: roll.items)
+        choose(selection)
+    }
+
+    /// Reads the card again after it could not be read.
+    func readAgain() {
+        if sources.card != nil, connection == .ready { read() } else { tryAgain() }
+    }
+
+    private func read() {
+        guard let card = sources.card else { return }
+        listing = .reading
+        rollTask?.cancel()
+        let history = services.history
+        // A card that is read again arrives day by day once more. What is already on screen stays until all of it is in.
+        let known = roll.items
+        rollTask = Task { [weak self] in
+            var last: [RollItem] = []
+            do {
+                for try await items in card.items() {
+                    last = items
+                    let ids = Set(items.map(\.id)), oldest = items.map(\.taken).min()
+                    let list = items + known.filter { item in !ids.contains(item.id) && oldest.map { item.taken < $0 } ?? true }
+                    let new = await history.isNew(list)
+                    guard let self, !Task.isCancelled else { return }
+                    sources.list(items, isComplete: false)
+                    arrange(list, new: new)
+                }
+                let new = await history.isNew(last)
+                guard let self, !Task.isCancelled else { return }
+                sources.list(last, isComplete: true)
+                arrange(last, new: new)
+                listing = .ready
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.listing = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    private func arrange(_ items: [RollItem], new: Set<RollItem.ID>) {
+        let wasEmpty = roll.items.isEmpty
+        let newest = roll.items.first?.id
+        // The same picture keeps one place, whichever way it came.
+        roll.replace(items + sources.received(without: items), new: new)
+        if !hasChosenFilter, wasEmpty || self.items.isEmpty {
+            // Photos that come in now are all wanted, with or without stars.
+            filter = receiver.isOn ? (roll.new.isEmpty ? .all : .new) : roll.firstFilter
+        }
+        var selection = selection
+        if let first = self.items.first, newest != nil, first.id != newest, !work.isRunning, selection.givesWay(done: roll.done) {
+            selection.show(first.id)
+        }
+        selection.settle(in: self.items, card: roll.items)
+        choose(selection)
+    }
+
+    func choose(_ filter: RollFilter) {
+        hasChosenFilter = true
+        self.filter = filter
+        settle()
+    }
+
+    func click(_ item: RollItem, modifiers: NSEvent.ModifierFlags = []) {
+        var selection = selection
+        if modifiers.contains(.shift) {
+            selection.extend(to: item.id, in: items)
+        } else if modifiers.contains(.command) {
+            selection.toggle(item.id)
+        } else {
+            selection.show(item.id)
+        }
+        choose(selection)
+    }
+
+    func move(_ step: Int, extending: Bool = false) {
+        var selection = selection
+        selection.move(step, extending: extending, in: items)
+        choose(selection)
+    }
+
+    func togglePick(_ item: RollItem? = nil) {
+        guard let item = item ?? current else { return }
+        var selection = selection
+        selection.toggle(item.id)
+        choose(selection)
+    }
+
+    func clearPicks() { selection.clear() }
+
+    private func choose(_ new: DeskSelection) {
+        hasChosenFilter = hasChosenFilter || (selection.current != nil && new.current != selection.current)
+        let changed = new.current != shown.id
+        selection = new
+        if changed {
+            if !work.isRunning { work = .idle }
+            showCurrent()
+        }
+    }
+
+    /// Takes a picture, or all the picked ones when it is one of them, out of New without copying anything.
+    func markSeen(_ item: RollItem) {
+        finish(selection.picked.contains(item.id) ? Array(selection.picked) : [item.id])
+    }
+
+    private func finish(_ ids: [RollItem.ID]) {
+        roll.markDone(ids)
+        let history = services.history
+        Task { await history.markHandled(ids) }
+    }
+
+    // MARK: - The picture in view
+
+    var isMounted: Bool { if case .storage = presence?.link { true } else { false } }
+
+    private func showCurrent() {
+        pictureTask?.cancel()
+        guard let item = current, let source = sources.quick(item.id) else {
+            shown = Shown()
+            lookPhoto = nil
+            return
+        }
+        if shown.id != item.id || shown.stage != .full {
+            shown = Shown(id: item.id)
+            standIn(for: item.id)
+        }
+        let isMounted = isMounted || sources.isReceived(item.id)
+        pictureTask = Task { [weak self, pictures] in
+            let slow = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled, let self, shown.id == item.id, shown.stage == .waiting { shown.stage = .slow }
+            }
+            defer { slow.cancel() }
+            do {
+                try await pictures.open(try await source.preview(item, .screen), key: item.id)
+                await self?.render(item.id, .quick)
+                await self?.refreshLookPhoto(item.id)
+                // The delivered file settles what is seen. A clip is too big to fetch over the cable just to look at.
+                guard item.kind == .photo || isMounted else { return }
+                if !isMounted { try await Task.sleep(for: .milliseconds(250)) }
+                guard let file = try await source.files(item, .quick, progress: { _ in }).first else { return }
+                let seconds = try await pictures.open(file, key: item.id)
+                await self?.render(item.id, .full, seconds: seconds)
+                if item.kind == .clip || !item.hasJPEG { await self?.refreshLookPhoto(item.id) }
+            } catch {
+                guard !Task.isCancelled, let self, shown.id == item.id else { return }
+                shown.stage = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    /// The filmstrip's small picture stands in until the camera has sent a better one, so the stage is never empty.
+    private func standIn(for id: RollItem.ID) {
+        guard shown.id == id, shown.image == nil, let image = tiles.image(for: id) else { return }
+        shown.image = image
+        lookPhoto = lookPhoto(of: CIImage(cgImage: image))
+    }
+
+    /// A picture for the look tiles that did not come from the picture in view. Numbered downwards, so the tiles never
+    /// take it for one that did.
+    func lookPhoto(of image: CIImage) -> StyleThumbnailRenderer.Photo {
+        smallPhotos -= 1
+        return .init(revision: smallPhotos, image: image)
+    }
+
+    private func render(_ id: RollItem.ID, _ stage: Shown.Stage? = nil, seconds: Double? = nil) async {
+        renderNumber += 1
+        let number = renderNumber
+        do {
+            guard let image = try await pictures.render(id, recipe), number == renderNumber, shown.id == id else { return }
+            shown.image = image
+            if let stage { shown.stage = stage }
+            if let seconds { shown.seconds = seconds }
+        } catch {
+            guard number == renderNumber, shown.id == id, !(error is CancellationError) else { return }
+            shown.stage = .failed(error.localizedDescription)
+        }
+    }
+
+    private func refreshLookPhoto(_ id: RollItem.ID) async {
+        let photo = await pictures.tilePhoto()
+        if shown.id == id { lookPhoto = photo }
+    }
+
+    private func recipeChanged() {
+        if !work.isRunning { work = .idle }
+        shoot.lookChanged()
+        guard let id = shown.id else { return }
+        Task { await render(id) }
+    }
+
+    // MARK: - Look, Auto and crop
+
+    var look: DeskLook { looks.first { $0.id == lookID } ?? .none }
+
+    var isAuto: Bool {
+        if let autoChoice { return autoChoice }
+        return screen == .shoot ? false : current?.startsWithAuto ?? false
+    }
+
+    var recipe: DeskRecipe { DeskRecipe(look: look, auto: isAuto, crop: crop) }
+
+    func recipe(for item: RollItem) -> DeskRecipe {
+        DeskRecipe(look: look, auto: autoChoice ?? item.startsWithAuto, crop: crop)
+    }
+
+    /// True once the person has decided about Auto, so a project does not go back to its own default.
+    var hasChosenAuto: Bool { autoChoice != nil }
+
+    private static let lookKey = "LuttyCameraDeskLook.v1"
+    private static let destinationKey = "LuttyCameraDeskDestination.v1"
+
+    private func loadChoices() {
+        // The bundled example styles repeat two of the stock ones.
+        let stock = Set(workspace.stockStyles.map(\.title)), bundle = Bundle.main.bundlePath
+        let own = workspace.looks.filter { look in
+            look.suggestedRole != "input"
+                && !(stock.contains(look.title) && workspace.styleToken(look)?.hasPrefix(bundle) == true)
+        }
+        var list = (own + workspace.stockStyles).compactMap { cube in
+            workspace.styleToken(cube).map {
+                DeskLook(id: $0, title: cube.kind != .stock && stock.contains(cube.title) ? "\(cube.title) · Yours" : cube.title, cube: cube)
+            }
+        }
+        let last = services.defaults?.string(forKey: Self.lookKey)
+        lastLookID = list.contains { $0.id == last } ? last : nil
+        if let index = list.firstIndex(where: { $0.id == lastLookID }) { list.insert(list.remove(at: index), at: 0) }
+        looks = [.none] + list
+        lookID = lastLookID ?? DeskLook.none.id
+        destination = services.defaults?.string(forKey: Self.destinationKey).flatMap(DeskDestination.init(rawValue:)) ?? .whatsApp
+        crop = destination.crop ?? .none
+    }
+
+    func chooseLook(_ id: String) {
+        guard id != lookID, looks.contains(where: { $0.id == id }) else { return }
+        lookID = id
+        services.defaults?.set(id, forKey: Self.lookKey)
+        recipeChanged()
+    }
+
+    func stepLook(_ step: Int) {
+        let now = looks.firstIndex { $0.id == lookID } ?? 0
+        chooseLook(looks[min(looks.count - 1, max(0, now + step))].id)
+    }
+
+    func toggleAuto() {
+        autoChoice = !isAuto
+        recipeChanged()
+    }
+
+    func chooseCrop(_ new: DeskCrop) {
+        guard new != crop else { return }
+        crop = new
+        // The two Instagram shapes are one choice: the crop decides which it is.
+        if destination.crop != nil, new != .none { choose(new == .portrait ? .instagramPost : .instagramStory) }
+        recipeChanged()
+    }
+
+    private func choose(_ new: DeskDestination) {
+        destination = new
+        services.defaults?.set(new.rawValue, forKey: Self.destinationKey)
+    }
+
+    // MARK: - Delivery
+
+    /// How many pictures the main button acts on.
+    var targetCount: Int {
+        screen == .shoot ? (shoot.latest == nil ? 0 : 1) : selection.targets(in: roll.items).count
+    }
+
+    func deliver(_ wanted: DeskDestination) {
+        guard !work.isRunning, screen.showsPictures, targetCount > 0 else { return }
+        choose(wanted)
+        if let needed = wanted.crop, crop != needed {
+            crop = needed
+            recipeChanged()
+            work = .done("This is the crop. Press Return to copy.")
+            return
+        }
+        let jobs = screen == .shoot ? shoot.jobs() : selection.targets(in: roll.items).compactMap(job)
+        guard !jobs.isEmpty else { return }
+        let delivery = DeskDelivery(jobs: jobs, destination: wanted, write: services.write)
+        work = .running(delivery.progressText(0), nil)
+        workTask = Task { [weak self] in
+            let outcome = await delivery.run { [weak self] text, fraction in self?.work = .running(text, fraction) }
+            guard let self, !Task.isCancelled else { return }
+            await complete(outcome, wanted)
+        }
+    }
+
+    func stopWork() {
+        workTask?.cancel()
+        workTask = nil
+        if work.isRunning { work = .idle }
+    }
+
+    func job(for item: RollItem) -> DeskDelivery.Job? {
+        guard let source = sources.quick(item.id), let originals = sources.originals(item.id) else { return nil }
+        return DeskDelivery.Job(id: item.id, name: item.name, recipe: recipe(for: item), taken: item.taken,
+                                quick: { try await source.files(item, .quick, progress: $0) },
+                                copy: { try await originals.copy(item, .all, into: $0, progress: $1) })
+    }
+
+    /// A shot from this visit, which the camera has on its card even when the list on screen is older.
+    func copy(shot item: RollItem, into folder: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> [URL]? {
+        try await sources.card?.copy(item, .all, into: folder, progress: progress)
+    }
+
+    private func complete(_ outcome: DeskDelivery.Outcome, _ destination: DeskDestination) async {
+        let files = outcome.files
+        guard !files.isEmpty else {
+            work = .failed(outcome.failure ?? "Nothing was copied.")
+            return
+        }
+        var text: String, folder: URL?
+        switch destination {
+        case .whatsApp, .whatsAppHD, .instagramPost, .instagramStory:
+            guard DeskClipboard.copy(files, to: services.pasteboard) else {
+                work = .failed("macOS did not take the picture onto the clipboard. Try again.")
+                return
+            }
+            text = files.count == 1 ? "Copied. Press ⌘V in the chat." : "Copied \(files.count). Press ⌘V in the chat."
+            if destination.crop != nil { text = "Copied. Press ⌘V in Instagram, or in Finder to save the file." }
+        case .share:
+            ShareButton.present(urls: files, relativeTo: shareAnchor)
+            text = "Ready to share."
+        case .photos:
+            do {
+                try await DeskDelivery.saveToPhotos(files)
+            } catch {
+                work = .failed(error.localizedDescription)
+                return
+            }
+            text = files.count == 1 ? "Saved to Photos." : "Saved \(files.count) to Photos."
+        case .importFiles:
+            folder = files.first?.deletingLastPathComponent()
+            let isHere = !outcome.ids.isEmpty && outcome.ids.allSatisfy(sources.isInPlace)
+            text = isHere ? "Already on this Mac." : "Imported \(files.count == 1 ? files[0].lastPathComponent : "\(files.count) files") and checked."
+        case .openInLutty:
+            finish(outcome.ids)
+            guard !outcome.imports.isEmpty else {
+                work = .failed(outcome.failure ?? "Lutty cannot open this kind of file.")
+                return
+            }
+            work = .idle
+            await openInLutty(outcome.imports, problem: outcome.failure)
+            return
+        }
+        finish(outcome.ids)
+        selection.clear()
+        work = outcome.failure.map { .failed("\(text) \($0)") } ?? .done(text, folder: folder)
+    }
+
+    private func workChanged() {
+        quietTask?.cancel()
+        switch work {
+        case .idle, .running: return
+        case .done(let text, _): AccessibilityNotification.Announcement(text).post()
+        case .failed(let text): AccessibilityNotification.Announcement(text).post()
+        }
+        guard case .done = work else { return }
+        quietTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            if !Task.isCancelled { self?.work = .idle }
+        }
+    }
+
+    // MARK: - Keys
+
+    /// Returns true when the desk took the key. Keys it has no use for are kept from the project underneath, except
+    /// the ones that belong to macOS.
+    func handle(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags
+        if let page = receiver.page, flags.isDisjoint(with: [.command, .option, .control]) {
+            switch event.keyCode {
+            case 53: receiver.closePage()
+            case 36, 76: if !event.isARepeat { answer(page) }
+            default: break
+            }
+            return true
+        }
+        let key = DeskKey(code: event.keyCode, character: event.charactersIgnoringModifiers?.lowercased() ?? "",
+                          command: flags.contains(.command), shift: flags.contains(.shift),
+                          other: !flags.isDisjoint(with: [.option, .control]))
+        if let command = key.command(on: screen) {
+            perform(command, isRepeat: event.isARepeat)
+            return true
+        }
+        return !key.isForSystem
+    }
+
+    func perform(_ command: DeskCommand, isRepeat: Bool = false) {
+        switch command {
+        case .move(let step, let extending): move(step, extending: extending)
+        case .look(let step): stepLook(step)
+        // Holding any other key down must not repeat it.
+        case _ where isRepeat: break
+        case .pick: togglePick()
+        case .auto: toggleAuto()
+        case .filter(let filter): choose(filter)
+        case .main: mainAction()
+        case .deliver(let destination): deliver(destination)
+        case .switchScreen: show(shooting: screen == .pick)
+        case .shutter: shoot.takePhoto()
+        case .record: shoot.toggleRecording()
+        case .leave: leave()
+        }
+    }
+
+    private func mainAction() {
+        switch screen {
+        case .pick, .shoot:
+            if case .failed = connection {
+                tryAgain()
+            } else if connection == .released {
+                tryAgain()
+            } else if case .stopped = receiver.state, screen == .pick, roll.items.isEmpty {
+                startReceiving()
+            } else if case .failed = listing, screen == .pick, roll.items.isEmpty {
+                if offersReceiving { startReceiving() } else { readAgain() }
+            } else {
+                deliver(destination)
+            }
+        case .webcam(let deviceID): openRecord(deviceID)
+        case .needsRemote: show(shooting: false)
+        case .connect: if receiver.isSetUp { startReceiving() }
+        case .transferOnly: break
+        }
+    }
+
+    /// Return on a receiving page presses its solid button.
+    private func answer(_ page: DeskReceiver.Page) {
+        switch page {
+        case .overview, .ready: startReceiving()
+        case .setUp: receiver.setUp()
+        case .failed: receiver.show(receiver.isSetUp ? .overview : .setUp)
+        case .working: break
+        }
+    }
+}

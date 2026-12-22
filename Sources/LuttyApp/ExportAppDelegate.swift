@@ -134,6 +134,18 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
             }
             return .terminateLater
         }
+        // A camera gets its settings back before Lutty goes, within a few seconds.
+        if let desk = CameraDesk.loaded, desk.holdsCamera {
+            deciding = true
+            Task { @MainActor in
+                await desk.letGoForQuit()
+                deciding = false
+                if applicationShouldTerminate(sender) == .terminateNow {
+                    sender.reply(toApplicationShouldTerminate: true)
+                }
+            }
+            return .terminateLater
+        }
         let hasUnsavedScratch = workspace.projectSession.hasUnsavedScratchProject
         let hasPendingExports = workspace.hasPendingExports
             || RecordWorkspace.loaded?.composite.isExporting == true

@@ -485,6 +485,7 @@ package extension ShortcutAction {
         case .unifyTab: ["reel", "montage", "auto edit", "template"]
         case .batchTab: ["bulk", "multi file", "queue"]
         case .settingsTab: ["preferences", "options", "config"]
+        case .openCamera: ["sony", "a7c", "connect", "card", "shoot", "tether", "whatsapp", "instagram", "usb"]
         case .openModels: ["models", "plugins", "downloads", "core ml", "on-device", "ml"]
         case .helpTab: ["tutorials", "guide", "learn", "feedback"]
         case .updatesTab: ["changelog", "release notes", "what's new"]

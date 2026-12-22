@@ -203,6 +203,8 @@ final class Workspace: ObservableObject {
         frameFinderLoaded = true
         return FrameFinderController(workspace: self)
     }()
+    /// The mode for a connected camera (Camera/).
+    lazy var cameraDesk = CameraDesk(workspace: self)
     @Published var frameFinderOpen = false
     @Published var frameFinderContactSheet = false
     @Published var goToTimePresented = false

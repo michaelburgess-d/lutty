@@ -426,6 +426,8 @@ struct LuttySettingsPanel: View {
         "general.reopenLastFolder",
         "general.recentFolders.limit",
         "appearance.tips.enabled",
+        "camera.onConnect",
+        "camera.importFolder",
         // Interface › Menu Bar Companion
         "record.menuBar.enabled",
         "record.menuBar.afterCapture",

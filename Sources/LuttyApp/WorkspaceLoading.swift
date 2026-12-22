@@ -1287,6 +1287,7 @@ extension Workspace {
                 }
                 let descriptions = try await track.load(.formatDescriptions)
                 let pixelSettings = GradeEngine.videoPixelSettings(for: descriptions)
+                let logTag = await PreviewMedia.CameraLogTags.shared.tag(of: url, descriptions: descriptions)
                 try Task.checkCancellation()
                 guard selection == url else { return }
                 preparedVideo = prepared
@@ -1295,7 +1296,7 @@ extension Workspace {
                 videoGeometry = geometry
                 videoPixelSettings = pixelSettings
                 sourceIsHighDynamicRange = ViewerSurface.isHighDynamicRange(descriptions)
-                adoptTaggedLogInput(descriptions, for: url)
+                adoptTaggedLogInput(logTag, for: url)
                 let nativeFPS = rate.isFinite && rate > 0 ? rate : 30
                 nativeSourceFPS = nativeFPS
                 sourceFrameDuration = (minFrameDuration?.isNumeric == true && minFrameDuration! > .zero) ? minFrameDuration : nil
@@ -1431,13 +1432,13 @@ extension Workspace {
         loadVideo(selection, startingAt: TimelineEdits.roundedTime(playhead))
     }
 
-    /// Records the clip's camera log tag (Apple Log) so `resolvedGrade` defaults to it, and switches the
+    /// Records the clip's camera log tag (Apple Log or Sony S-Log3) so `resolvedGrade` defaults to it, and switches the
     /// opening grade to that input when the clip has no saved grade and no explicit inherited input.
     /// The opening grade is not an edit, so this adds no undo step, automation record or saved decision;
     /// once the user changes the input, their choice is saved and wins over the tag.
-    private func adoptTaggedLogInput(_ descriptions: [CMFormatDescription], for url: URL) {
+    private func adoptTaggedLogInput(_ tag: PreviewMedia.CameraLogTags.Record, for url: URL) {
         let previous = resolvedGrade(for: url, includingSelection: false).input
-        PreviewMedia.CameraLogTags.shared.record(descriptions, for: url)
+        PreviewMedia.CameraLogTags.shared.record(tag, for: url)
         let detectedInput = resolvedGrade(for: url, includingSelection: false).input
         // The clip may have been selected before or after library ingest read its tag, so its opening grade is
         // either default. Leave a grade the user has already changed while the clip was loading.

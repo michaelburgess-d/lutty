@@ -365,26 +365,23 @@ private final class CompareBestState: ObservableObject {
         dragStartBest = nil
     }
 
-    /// Centres both panes on each shot's primary detected face (`UX-282`).
+    /// Centres both panes on each shot's primary detected face (`UX-282`), or on the point the camera focused on when
+    /// that was not a face.
     func centreOnPrimaryFace(currentAnalysis: CullAnalysis?, bestAnalysis: CullAnalysis?, in paneSize: CGSize) {
         lastPaneSize = paneSize
-        let currentFace = currentAnalysis?.faces.max(by: { $0.area < $1.area })
-        let bestFace = bestAnalysis?.faces.max(by: { $0.area < $1.area })
-        guard currentFace != nil || bestFace != nil else { return }
+        let currentPoint = currentAnalysis?.comparisonPoint
+        let bestPoint = bestAnalysis?.comparisonPoint
+        guard currentPoint != nil || bestPoint != nil else { return }
         let targetZoom = max(zoom, 2.0)
         zoom = min(Self.maxZoom, targetZoom)
-        if let face = currentFace {
-            primaryOffset = faceOffset(face, zoom: zoom, in: paneSize)
-        }
-        if let face = bestFace {
-            bestOffset = faceOffset(face, zoom: zoom, in: paneSize)
-        }
+        if let currentPoint { primaryOffset = offset(centring: currentPoint, zoom: zoom, in: paneSize) }
+        if let bestPoint { bestOffset = offset(centring: bestPoint, zoom: zoom, in: paneSize) }
     }
 
-    private func faceOffset(_ face: CullFace, zoom: CGFloat, in paneSize: CGSize) -> CGSize {
-        // Vision face coordinates have bottom-left origin; SwiftUI Y increases downward.
-        let normX = face.boundingBox.midX - 0.5
-        let normY = (1.0 - (face.boundingBox.minY + face.boundingBox.height * 0.62)) - 0.5
+    private func offset(centring point: CGPoint, zoom: CGFloat, in paneSize: CGSize) -> CGSize {
+        // Vision coordinates have bottom-left origin; SwiftUI Y increases downward.
+        let normX = point.x - 0.5
+        let normY = (1.0 - point.y) - 0.5
         let offset = CGSize(
             width: -normX * paneSize.width * zoom,
             height: -normY * paneSize.height * zoom
@@ -505,7 +502,7 @@ private struct CompareBestView: View {
                 }
             }
 
-            headerControls(hasFace: hasFace)
+            headerControls(hasFace: hasFace, hasFocus: cull.analyses[current]?.focusRegion != nil)
                 .padding(.top, PreviewOverlays.inset)
                 .padding(.trailing, PreviewOverlays.inset)
         }
@@ -541,7 +538,7 @@ private struct CompareBestView: View {
         .accessibilityLabel("Compare with best in group")
     }
 
-    private func headerControls(hasFace: Bool) -> some View {
+    private func headerControls(hasFace: Bool, hasFocus: Bool) -> some View {
         HStack(spacing: 5) {
             Menu {
                 Button { viewState.reset() } label: {
@@ -583,11 +580,12 @@ private struct CompareBestView: View {
             .accessibilityLabel("Compare zoom \(viewState.zoomReadout)")
             .optionTooltip("Compare Zoom", detail: "Switch zoom level (0: Fit, 1: 100%, 2: 200%).")
 
-            if hasFace {
+            if hasFace || hasFocus {
                 LuttyChip(
-                    "Face",
-                    icon: "face.smiling",
-                    detail: "Centre both panes on the primary detected face (F).",
+                    hasFace ? "Face" : "Focus",
+                    icon: hasFace ? "face.smiling" : "viewfinder",
+                    detail: hasFace ? "Centre both panes on the primary detected face (F)."
+                        : "Centre both panes on the point the camera focused on (F).",
                     overImage: true
                 ) {
                     viewState.centreOnPrimaryFace(
