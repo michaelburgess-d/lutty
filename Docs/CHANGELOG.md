@@ -8,6 +8,10 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 - **Find Frames** — Find dialogue, times or marked Moments in videos, compare stills with smart picks and contact sheets, and replay selections from `lutty-cli help frames`. Capture consecutive frames or every Nth source frame and optionally add a fitted top-right film and time label with centred, outlined dialogue. Choose the fonts independently. Subtitle reading now includes UTF-16 with a BOM and a Windows-1252 fallback.
 - **Go to Time** — Jump to an elapsed time from the Go menu or the transport time readout.
+- **Smoother editing** — Dragging sliders and scrubbing the timeline leave the window freer to respond, and autosave now writes projects in the background.
+- **Faster video export** — Exports with retouching, or with a transition late in a long clip, take much less time.
+- **Faster export queue** — `lutty-cli` works through a long queue of small files several times faster, and a queue continues after an interrupted run.
+- **Faster command line** — `lutty-cli` opens, lists and edits large projects faster, and finds moments, culls photos and maps depth faster.
 
 ## v2.0.0 — 2026-12-09
 
