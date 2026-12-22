@@ -46,6 +46,10 @@ Use `project-tour` to capture the **Project Hub** in right- and left-bias layout
 
 `Scripts/ui-capture/ux_audit.py CAPTURE_DIR` counts click targets, spoken names, tooltips and contrast against [UX-CRITERIA.md](../../Docs/UX-CRITERIA.md). Save a result with `--json before.json`, then pass `--compare before.json` for a later capture of the same tour. `--list A3` prints every hit for a rule.
 
+## Checking saved edits
+
+`/usr/bin/python3 Scripts/ui-capture/check_saved_edits.py` opens projects in a hidden Lutty and checks that a file's edits survive opening, renaming, Copy Media In and one more edit. Run it after changing how projects open or save. It takes about two minutes and needs `dist/Lutty.app` and `dist/lutty-cli` from `Scripts/dev build --profile complete`.
+
 ## Driving it by hand
 
 ```sh
@@ -73,6 +77,7 @@ The injected library:
 - **Parks the window:** it sits at desktop level, behind every normal window, with only a 1-point sliver touching the left edge of the main display. A window on no display stops drawing video and Metal layers, which is why `LUTTY_UI_CAPTURE_PARK=offscreen` gives blank previews.
 - **Never activates:** `NSApplication`/`NSRunningApplication` activation calls do nothing.
 - **Never shows a menu:** a menu that opens grabs the keyboard and mouse even in a background app. `NSMenu` context menus, `NSPopUpButtonCell` menus and SwiftUI pull-down menus (`NSCocoaMenuImpl popUpMenu:…`) are written to text and dismissed before they display. If `raw/snap.log` shows `WARNING: a real menu began tracking`, a new pop-up path needs an interceptor.
+- **Never uses a connected camera:** Lutty starts with `LUTTY_CAMERA=simulated-none`, so a real camera's picture can't end up in a capture. Set `LUTTY_CAMERA` yourself to capture the Camera screen with a pretend one.
 - **Never starts a device:** camera and microphone report "not determined", so Record never switches on a device or raises a prompt. `LUTTY_UI_CAPTURE_ALLOW_DEVICES=1` turns this off.
 - **Accepts first clicks:** every view accepts the first mouse. Otherwise AppKit would swallow each synthetic click in the never-active window as an activation click.
 - **Holds the button:** `NSEvent.pressedMouseButtons` reports the synthetic button instead of the real mouse, so a drag behaves like a real one.

@@ -515,6 +515,9 @@ extension Workspace {
             }
         } else if !explicitURLs.isEmpty {
             currentFolder = nil
+            // Adding them selects the first one. Its saved edits have to be here by then, or it opens without any and
+            // the next save writes that over them.
+            await loadLibrarySlice(forFiles: explicitURLs)
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 add(explicitURLs, replaceMedia: true, preservingOrder: true, completion: {
                     continuation.resume()

@@ -6,6 +6,7 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 - **The picture fills the viewer** — Photos and clips open fitted to the viewer instead of at actual size, and Full Screen Preview fills the screen. Percentages always mean actual pixels, and pinch or ⌘-scroll zooms at the pointer. Choose the opening zoom in Settings.
 - **Location left out of exports** — New projects and command-line exports no longer include where a photo was taken unless you ask for it with the setting or `--location include`. The export summary says when it is included. Projects you already have keep their choice.
+- **Saved edits always load** — Opening a project whose files were added one by one showed the first file without its edits, and the next save replaced them. They now load before the file appears.
 - **Discarding is safe** — Discarding an unsaved project, or choosing Don't Save, moves it to the Trash instead of deleting it. You can undo a discard, or choose in Settings to keep a copy to recover.
 - **Back to your work** — Lutty reopens your last project. Hold ⌥ at launch for the Project Hub, or turn this off in Settings.
 - **New Project Hub** — Start by dropping or choosing your photos and videos. Recent projects appear as pictures, and unfinished recordings are offered for recovery.

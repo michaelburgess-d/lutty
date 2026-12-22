@@ -400,6 +400,8 @@ def launch(
         "--env", f"LUTTY_SNAP_DIR={raw}",
         "--env", f"CFFIXED_USER_HOME={home}",
         "--env", f"LUTTY_SETTINGS_DIR={settings_dir}",
+        # Never a real camera: its live picture would end up in the captures.
+        "--env", f"LUTTY_CAMERA={os.environ.get('LUTTY_CAMERA', 'simulated-none')}",
         str(app),
         "--args", "-ApplePersistenceIgnoreState", "YES", *app_args,
     ]
