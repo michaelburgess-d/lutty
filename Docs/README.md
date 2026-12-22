@@ -148,4 +148,6 @@ open -n dist/Lutty.app --args --profiling
 
 Reproduce the delay with your usual media and edits. The app writes a local JSON Lines log in `~/Library/Logs/Lutty/`. **Lutty Tools → Reveal Profiling Log** opens its folder. To choose the log file, append `--profile-output /absolute/path/to/new-file.jsonl`.
 
-Events use milliseconds from the start of the profiling session. Trace IDs associate requests with sampled layout, decoding and presentation events. The log includes UI run-loop gaps, render queue and GPU timing, dimensions, and edit counts. It contains no source paths, filenames, overlay text, prompts, or credentials.
+Events use milliseconds from the start of the profiling session. Trace IDs associate requests with sampled layout, decoding and presentation events. The log includes UI run-loop gaps, render queue and GPU timing, dimensions, and edit counts. It contains no source paths, filenames, overlay text, prompts, or credentials. `launch.*` events time each launch phase, and `ui.body` counts how often each large view was redrawn.
+
+To measure speed, use the scripts in `Scripts/benchmarks`: `benchmark_perf_suite.py ab` alternates two CLI builds run by run, `compare_outputs.py` checks that two CLI builds write the same decoded frames and samples, and `benchmark_ui_perf.py` measures launch, tab switches, selection, slider drags and scrubbing in a hidden copy of the app.

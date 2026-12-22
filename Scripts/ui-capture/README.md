@@ -60,7 +60,7 @@ Scripts/ui-capture/lutty_ui.py stop
 To make edits from your own scripts, `import lutty_ui` and use a `Session`:
 - `press`, `perform` (custom AX actions such as `Select: …`), `menu` and `pick(menu_regex, "Sub > Item")`; `pick` chooses a menu item without the menu showing, and a trailing `*` matches a title prefix;
 - `nudge(slider_regex, steps)`, since SwiftUI sliders only take AXIncrement and AXDecrement;
-- `click_in` and `drag_in(element_regex, [(fx, fy), …])`, which send synthetic mouse events to that instance only, for brushes, rulers and canvases. Your real mouse isn't involved.
+- `click_in` and `drag_in(element_regex, [(fx, fy), …])`, which send synthetic mouse events to that instance only, for brushes, rulers and canvases. Your real mouse isn't involved. Pass `interval_ms` to `drag_in` to pace the points like a real drag (`pdrag` in the command list). Without it they are posted at once, which hides slow redraws.
 
 An AX label reads `role|title|description|identifier|h=help|v=value|@x,y wxh`. Most Lutty controls have a `lutty.*` identifier, which makes the most stable match.
 
@@ -75,7 +75,8 @@ The injected library:
 - **Never shows a menu:** a menu that opens grabs the keyboard and mouse even in a background app. `NSMenu` context menus, `NSPopUpButtonCell` menus and SwiftUI pull-down menus (`NSCocoaMenuImpl popUpMenu:…`) are written to text and dismissed before they display. If `raw/snap.log` shows `WARNING: a real menu began tracking`, a new pop-up path needs an interceptor.
 - **Never starts a device:** camera and microphone report "not determined", so Record never switches on a device or raises a prompt. `LUTTY_UI_CAPTURE_ALLOW_DEVICES=1` turns this off.
 - **Accepts first clicks:** every view accepts the first mouse. Otherwise AppKit would swallow each synthetic click in the never-active window as an activation click.
-- **Takes commands:** commands arrive in `raw/cmd` (`snap`, `scroll`, `frame`, `unhide`, `escape`, `closepopovers`, `mainmenu`, `windows`, `pick`, `click`, `drag`, `key`). Every command logs `done <command>` to `raw/snap.log`.
+- **Holds the button:** `NSEvent.pressedMouseButtons` reports the synthetic button instead of the real mouse, so a drag behaves like a real one.
+- **Takes commands:** commands arrive in `raw/cmd` (`snap`, `scroll`, `frame`, `unhide`, `escape`, `closepopovers`, `mainmenu`, `windows`, `pick`, `click`, `drag`, `pdrag`, `key`). Every command logs `done <command>` to `raw/snap.log`.
 
 `lutty-ax.swift` drives the UI through Accessibility actions (`AXPress`, `AXShowMenu` and custom actions such as `Select: …`). These don't activate the app.
 
