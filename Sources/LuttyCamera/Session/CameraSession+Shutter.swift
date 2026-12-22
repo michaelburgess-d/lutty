@@ -99,12 +99,15 @@ extension CameraSession {
 
     /// Takes a photo, or a burst while `hold` lasts if the drive mode is continuous. The pictures arrive through
     /// `startCapture`. Throws if the camera did not fire, for example because it could not focus.
+    ///
+    /// Without `focusFirst` the camera still refuses in autofocus until it has focused. Set manual focus to avoid that.
     @discardableResult
     public func takePhoto(hold: Duration = .milliseconds(80), focusFirst: Bool = true) async throws -> FocusResult {
         try await exclusively {
             guard raw(PropertyCode.recordingState) != 1 else {
                 throw CameraError.shutterDidNotFire("It is recording a movie.")
             }
+            if let shutterReleased { try await clock.sleep(until: shutterReleased.advanced(by: timing.shutterPause)) }
             let focus = focusFirst ? try await halfPress() : .none
             shutterFired = false
             shutterIsDown = true
@@ -120,9 +123,10 @@ extension CameraSession {
             await releaseShutter()
             let exposure = raw(CameraSetting.shutter.code)
                 .flatMap { CameraSetting.shutterSeconds(CameraSetting.shutter.name(for: $0)) } ?? 0
-            let fired = try await wait(timing.shutter + .seconds(exposure)) {
-                shutterFired || (raw(PropertyCode.pendingImages) ?? 0) != 0
-            }
+            let timer = raw(CameraSetting.drive.code).flatMap { CameraSetting.selfTimer(CameraSetting.drive.name(for: $0)) } ?? 0
+            // Only the camera's own word for this frame counts. An image waiting or a new card entry can belong to
+            // the photo before it.
+            let fired = try await wait(timing.shutter + .seconds(exposure + timer)) { shutterFired }
             guard fired else {
                 throw CameraError.shutterDidNotFire(focus == .failed ? "It could not focus." : "Check the camera's screen.")
             }

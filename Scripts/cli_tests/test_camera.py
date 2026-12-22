@@ -66,6 +66,8 @@ def camera_capture(cli, root):
         for file in row["files"]:
             data = open(file["file"], "rb").read()
             assert len(data) == file["bytes"] and hashlib.sha256(data).hexdigest() == file["sha256"], file
+    quick = camera(cli, "shoot", root / "quick", "--count", "3", "--no-focus", "--originals", "jpeg")
+    assert quick["count"] == quick["originals"] == 3 and "notRestored" not in quick, quick
     burst = camera(cli, "shoot", root / "burst", "--burst", "0.3", "--set", "drive=continuous-hi", "--originals", "raw")
     names = [row["name"] for row in burst["shots"]]
     assert burst["count"] > 2 and len(set(names)) == burst["count"] == burst["originals"], burst

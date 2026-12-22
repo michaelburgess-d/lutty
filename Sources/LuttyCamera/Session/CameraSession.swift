@@ -8,6 +8,8 @@ public struct CameraTiming: Sendable {
     public var focus = Duration.seconds(2)
     public var touchPause = Duration.milliseconds(250)
     public var shutter = Duration.seconds(4)
+    /// The camera ignores a press that follows the last one too closely. It needed 0.4 seconds in its fastest drive mode.
+    public var shutterPause = Duration.milliseconds(500)
     public var movie = Duration.seconds(8)
     public var movieStart = Duration.seconds(2)
     public var lookInstall = Duration.seconds(12)
@@ -358,7 +360,6 @@ public actor CameraSession {
         case PTPEventCode.captured:
             shutterFired = true
             capture?.fired += 1
-        case PTPEventCode.objectAdded: shutterFired = true
         case PTPEventCode.focusStatus:
             let result = FocusResult(raw: UInt64(event.parameters.first ?? 0))
             focusEvent = result
@@ -366,7 +367,6 @@ public actor CameraSession {
         case PTPEventCode.uploadResult: uploadResult = event.parameters.first
         case PTPEventCode.movieResult: movieResult = event.parameters.first
         case PTPEventCode.contentsChanged:
-            shutterFired = true
             // Kind 1 is an addition. After anything else the card may be empty.
             if event.parameters.dropFirst().first != 1 { cardHasContents = false }
             publish(.cardChanged)

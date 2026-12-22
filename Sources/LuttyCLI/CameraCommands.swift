@@ -208,6 +208,8 @@ enum CameraCommands {
         return try await withCamera(c, stopsGently: true) { session, stop in
             if let mode { try await session.setMode(mode) }
             for (setting, value) in pairs { try await session.set(setting, to: value) }
+            // In autofocus the camera refuses to fire until it has focused, whatever Lutty asks.
+            if !focuses, watch == nil, !pairs.contains(where: { $0.0 == .focusMode }) { try await session.set(.focusMode, to: "mf") }
             if let folder { try makeFolder(folder) }
             let events = try await session.startCapture(CaptureOptions(folder: folder, originals: originals))
             let start = ContinuousClock.now
@@ -709,7 +711,8 @@ enum CameraCommands {
           early and still finishes the copies. Without DIR photos stay on the card only.
           --originals chooses files (default all). A shot without that kind is copied in
           the kind it has. --save-proofs keeps the 2 megapixel preview as NAME-proof.jpg.
-          --no-focus fires without waiting for focus. Times count from the shutter press.
+          --no-focus switches to manual focus, fires with the lens where it is, and puts the
+          focus mode back. Times count from the shutter press.
           missing lists shots that sent a preview but never appeared on the card.
 
         6. Record a clip
