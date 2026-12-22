@@ -50,5 +50,5 @@ Work passed to a later wave. Delete a line when it is done.
 ## From Plan 140 (coordinator, before the wave 2 build)
 
 - Trimming a shot or removing a cut deleted transitions on other cuts (`SingleClipTimelineOperations.TimelineDocument`). Fix and test written; not yet built.
-- With Normalise on, an export lost dissolve sound and early or late audio at cuts (`AudioCalibrationCache`). Fix and media test written; not yet built. Add a changelog line for each.
+- With Normalise on, an export lost dissolve sound and early or late audio at cuts (`AudioCalibrationCache`). Reproduced with the CLI from before the fix: sound set to start 0.2 s before a cut did so with Normalise off (881 Hz where 880 was expected) and not with it on (444 Hz, the outgoing shot). Fix and media test written; not yet built. Add a changelog line for each.
 - Wave 3: preview measures loudness without transitions (`WorkspacePlayback.swift`, `MultiPreviewPlayback.swift`, `AudioPanel.swift`), so its level can differ slightly from the export's.
