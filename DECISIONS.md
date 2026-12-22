@@ -69,3 +69,7 @@ Experimental work on `experiment/sony-a7c2`. Plan and research: [`Plans/sony-a7c
 - **Camera checks wait until everything is on `main`.** Development does not stop for them. Each one is written down in [`camera-checks.md`](Plans/sony-a7c2/camera-checks.md).
 - **Features before transfer speed.** Design for the current USB 2 cable.
 - **Lutty reacts when the camera is connected.** It opens a dedicated camera mode at launch, a fast pick, look and send flow for mass storage, and a shooting mode for remote control. When the app is already open there is a way to detect the camera. Aim for great results in a few clicks. Design: [`Plans/sony-a7c2/camera-desk.md`](Plans/sony-a7c2/camera-desk.md).
+
+## 7. Performance overhaul (2026-12-22)
+
+**Transition exports use the source frame nearest in time**, as the preview does. Frames beside a cut, or a gap in variable-frame-rate video, can differ by one from earlier versions. The owner accepted this.

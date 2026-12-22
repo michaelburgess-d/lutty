@@ -30,7 +30,6 @@ Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md), and the audits and plan in `Pl
 
 **Not checked**
 - Nobody has clicked through the finished app. The list is in [FOLLOWUPS.md](../Plans/ux-overhaul/FOLLOWUPS.md).
-- The media tests and the full CLI tier have not run on the final commits together.
 - How fast a draft Reel renders.
 
 **Owner questions**
@@ -91,7 +90,6 @@ Plans and evidence are in `Plans/sony-a7c2/`. How to run the camera checks: `Pla
 **Targets missed:** 27 of 39 CLI targets, and most of the app's. The numbers are in `Plans/125-performance-overhaul-NEXT.md`.
 
 - **PNG stills** (`still.frame-24mp`, `frame-raw`, `preview-render`, `retouched-render`) — ImageIO compresses PNGs on one thread, and that is most of the time. A parallel writer took 24 MP frames from 1.77 s to 0.69 s, but was left out: pictures with a look or dithering came out one 8-bit level different in about 5% of values. Core Image's writer rounds images it doesn't know to be opaque in a way that no public render call reproduced.
-- **`still.frame-raw`** — Measured 12% slower (1.51 s to 1.70 s) in one noisy run, with identical pixels. Check it on a quiet machine before the release.
 - **Plain video export** (`video.export-1080p-60s`, and probably `4k10`) — ffmpeg needs 10.0 s for the same hardware transcode, and Lutty takes 9.6 to 9.8 s. The media engine is the limit.
 - **Edited, cleaned-up and Composite exports, `unify.run`** — The export worker mostly waits for the GPU and encoder. In audio clean-up, RNNoise is the largest CPU cost.
 - **Retouched export** — 1.6× against a 3.5× target. Core Image rebuilds the graph for the border-matched heal on every frame, which costs about 7 ms.
@@ -104,7 +102,7 @@ Plans and evidence are in `Plans/sony-a7c2/`. How to run the camera checks: `Pla
 - There is no LuttyApp test target, so these need a person at the app: a late Spot Heal result keeping the current selection, poster tiles after a rescan, the muted audio meter, and Composite scrubbing back and forth.
 - Composite preview and Stream with repeated source frames have no direct comparison with the old build.
 
-**Behaviour change to accept:** Transition frames can differ from earlier versions by one source frame next to a cut or a gap in variable-frame-rate video. The export now picks the frame nearest in time, as the preview does.
+**Behaviour change, accepted by the owner:** Transition frames can differ from earlier versions by one source frame next to a cut or a gap in variable-frame-rate video. The export now picks the frame nearest in time, as the preview does.
 
 **Found on the way, present before this work**
 
