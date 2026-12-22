@@ -12,6 +12,7 @@ private extension CameraTiming {
         timing.focus = .milliseconds(300)
         timing.touchPause = .milliseconds(30)
         timing.shutter = .milliseconds(200)
+        timing.shutterPause = .milliseconds(30)
         timing.movie = .milliseconds(500)
         timing.lookInstall = .milliseconds(500)
         timing.retry = .milliseconds(10)
@@ -741,6 +742,48 @@ struct CameraCaptureTests {
             await camera.inject { $0.shutterIsStuck = true }
             await #expect(throws: CameraError.shutterDidNotFire("It could not focus.")) { try await session.takePhoto() }
             #expect(await session.shutterIsDown == false)
+        }
+    }
+
+    @Test("Photos in quick succession are all taken, in manual focus too", arguments: [true, false])
+    func quickSuccession(focusFirst: Bool) async throws {
+        try await withSession { session, camera in
+            try await session.set(.focusMode, to: "mf")
+            for _ in 0..<4 { try await session.takePhoto(hold: .milliseconds(1), focusFirst: focusFirst) }
+            #expect(await camera.contents.count == 4)
+        }
+    }
+
+    @Test("What is left of the photo before does not count as a photo")
+    func leftovers() async throws {
+        try await withSession { session, camera in
+            // Nobody fetches the first photo's picture, so it stays on offer.
+            try await session.takePhoto()
+            #expect(await eventually { await session.pendingImageIsReady })
+            await camera.inject { $0.shutterIsStuck = true }
+            await #expect(throws: CameraError.self) { try await session.takePhoto() }
+            #expect(await camera.contents.count == 1)
+        }
+    }
+
+    @Test("The self-timer is waited for")
+    func selfTimer() async throws {
+        #expect(["timer-10s", "timer-2s", "single"].map(CameraSetting.selfTimer) == [10, 2, nil])
+        try await withSession { session, camera in
+            try await session.set(.drive, to: "timer-2s")
+            try await session.takePhoto()
+            #expect(await camera.contents.count == 1)
+        }
+    }
+
+    @Test("Without focus, a photo in autofocus is refused and one in manual focus is taken")
+    func unfocused() async throws {
+        try await withSession { session, camera in
+            await camera.inject { $0.cannotFocus = true }
+            await #expect(throws: CameraError.self) { try await session.takePhoto(focusFirst: false) }
+            try await session.set(.focusMode, to: "mf")
+            try await session.takePhoto(focusFirst: false)
+            #expect(await camera.contents.count == 1)
         }
     }
 

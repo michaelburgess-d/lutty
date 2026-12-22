@@ -473,7 +473,7 @@ Lutty puts every setting it changed back when a command ends. The exceptions say
 | Connection | `camera detect` lists what is connected without opening it. `camera status` reports the model, battery, card, mode and warnings, never the serial number. |
 | Settings | `camera settings [NAME] [--mode photo\|movie]` lists values and what the camera accepts now. `camera set NAME VALUE` changes one and reads it back. |
 | Live view | `camera live [DIR] [--frames N \| --seconds S]` saves or measures frames. They show the camera's own look, so do not add a log look to them. |
-| Photos | `camera shoot [DIR] [--count N \| --burst S \| --watch S] [--originals none\|raw\|jpeg\|all] [--save-proofs] [--no-focus]`. `--watch` collects photos taken with the camera's own button. |
+| Photos | `camera shoot [DIR] [--count N \| --burst S \| --watch S] [--originals none\|raw\|jpeg\|all] [--save-proofs] [--no-focus]`. `--watch` collects photos taken with the camera's own button. `--no-focus` uses manual focus for these photos, then puts the focus mode back. |
 | Clips | `camera record [DIR] --seconds S [--log on\|off]` |
 | Focus | `camera focus [X Y] [--frame FILE.jpg]`, with X and Y from 0 to 1 and the origin at the top left |
 | Card | `camera card days`, `camera card list` and `camera card pull DIR [NAME...]`, filtered with `--date`, `--from`, `--to`, `--kind`, `--min-rating`, `--protected`, `--marked` and `--limit`. `camera card thumbnail NAME FILE.jpg [--large]` saves one small picture. |

@@ -19,6 +19,8 @@ public actor SimulatedCamera {
         public var shortReads = 0
         /// Stops the camera from firing, as when focus fails.
         public var shutterIsStuck = false
+        /// Never focuses, so it fires in manual focus only.
+        public var cannotFocus = false
         /// Stops the camera from recording, as when the card is full.
         public var movieIsStuck = false
         /// Drops the proof of every shot, as when the camera's queue is full.
@@ -62,6 +64,7 @@ public actor SimulatedCamera {
     private var qualities: [UInt64: UInt64] = [:]
     private var focusPoint = (x: 0.5, y: 0.5)
     private var ignoresTouchUntil = ContinuousClock.now
+    private var ignoresShutterUntil = ContinuousClock.now
     private var nextFile = 1
     private var nextID: UInt32 = 0x20000
     private var clockTick = cardStart
@@ -329,14 +332,26 @@ public actor SimulatedCamera {
         case .halfPress:
             let isManual = value(.focusMode) == 1
             if !isDown { ignoresTouchUntil = .now + .milliseconds(20) }
-            assign(PropertyCode.focusStatus, isDown && !isManual ? (faults.shutterIsStuck ? 3 : 2) : 1)
+            assign(PropertyCode.focusStatus, isDown && !isManual ? (faults.shutterIsStuck || faults.cannotFocus ? 3 : 2) : 1)
             emit(PTPEventCode.focusStatus, [UInt32(value(code: PropertyCode.focusStatus) ?? 1)])
         case .release:
             burst?.cancel()
             burst = nil
-            guard isDown, !faults.shutterIsStuck else { break }
+            guard isDown else {
+                ignoresShutterUntil = .now + .milliseconds(20)
+                break
+            }
+            guard !faults.shutterIsStuck, !faults.cannotFocus || value(.focusMode) == 1, .now >= ignoresShutterUntil else { break }
+            let drive = value(.drive) ?? 1
+            if let seconds = CameraSetting.selfTimer(CameraSetting.drive.name(for: drive)) {
+                Task {
+                    try? await Task.sleep(for: .seconds(seconds))
+                    shoot()
+                }
+                break
+            }
             shoot()
-            if value(.drive) != 1 {
+            if drive != 1 {
                 burst = Task {
                     while (try? await Task.sleep(for: .milliseconds(25))) != nil { shoot() }
                 }
@@ -522,7 +537,7 @@ public actor SimulatedCamera {
             choice(CameraSetting.whiteBalance.code, .u16, 2, [2, 4, 0x8011, 0x8010, 6, 0x8012]),
             choice(CameraSetting.focusMode.code, .u16, 0x8005, [2, 0x8005, 0x8004, 0x8006, 1]),
             choice(CameraSetting.focusArea.code, .u16, 1, [1, 2, 3, 0x101, 0x102, 0x103, 0x104]),
-            choice(CameraSetting.drive.code, .u32, 1, [1, 0x18010, 0x10002, 0x18015, 0x18012]),
+            choice(CameraSetting.drive.code, .u32, 1, [1, 0x18010, 0x10002, 0x18015, 0x18012, 0x38005, 0x38003, 0x38004]),
             choice(CameraSetting.fileFormat.code, .u8, 2, [1, 2, 3]),
             choice(CameraSetting.rawType.code, .u8, 1, [5, 2, 3, 4, 1]),
             choice(CameraSetting.pictureProfile.code, .u8, 0, [0, 1, 2, 3, 4, 5, 6, 0xA, 0xB]),

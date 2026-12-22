@@ -239,6 +239,12 @@ public enum CameraSetting: String, CaseIterable, Sendable {
         return seconds.flatMap { $0 > 0 && $0.isFinite ? $0 : nil }
     }
 
+    /// The seconds a drive mode such as `timer-5s` waits before it takes the photo.
+    static func selfTimer(_ drive: String) -> Double? {
+        guard drive.hasPrefix("timer-"), drive.hasSuffix("s") else { return nil }
+        return Double(drive.dropFirst("timer-".count).dropLast())
+    }
+
     private static func short(_ value: Double) -> String {
         let tenths = (value * 10).rounded() / 10
         return tenths == tenths.rounded() ? String(Int(tenths)) : String(tenths)
