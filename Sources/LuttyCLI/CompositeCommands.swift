@@ -2161,6 +2161,9 @@ enum CompositeCommands {
         let transition = try parseTransition(command)
         let parsedTime = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") }
         let parsedDuration = try command["duration"].map { try command.number($0, in: 0.001...86_400, label: "duration") }
+        if parsedDuration != nil, !["add", "update", "cut", "title-card"].contains(action) {
+            throw CLIError.usage("Use --duration with --action add, update, cut or title-card.")
+        }
 
         switch action {
         case "add":
@@ -2197,6 +2200,7 @@ enum CompositeCommands {
             )
             project.scenes.append(scene)
             sortScenes(&project)
+            if let parsedDuration { try requireFullLength(parsedDuration, ofScene: sceneID, in: project) }
 
         case "update":
             guard let id = command["id"], let idx = project.scenes.firstIndex(where: { $0.id == id }) else {
@@ -2257,6 +2261,7 @@ enum CompositeCommands {
                 project = project.settingTitleCardSeconds(duration, sceneID: id)
             }
             sortScenes(&project)
+            if let parsedDuration { try requireFullLength(parsedDuration, ofScene: id, in: project) }
 
         case "remove":
             guard let id = command["id"], let idx = project.scenes.firstIndex(where: { $0.id == id }) else {
@@ -2277,7 +2282,10 @@ enum CompositeCommands {
                 sceneID: command["id"]
             )
             if let idx = project.scenes.firstIndex(where: { abs($0.startSeconds - time) <= 1e-6 }) {
-                if let duration = parsedDuration { project.scenes[idx].durationSeconds = duration }
+                if let duration = parsedDuration {
+                    project.scenes[idx].durationSeconds = duration
+                    try requireFullLength(duration, ofScene: project.scenes[idx].id, in: project)
+                }
                 if let name = command["name"] { project.scenes[idx].name = name }
                 if let focus = try validatedOptionalSourceID(command["focus"], in: project, label: "--focus") {
                     project.scenes[idx].focusSourceID = focus
@@ -3174,6 +3182,21 @@ enum CompositeCommands {
             throw CLIError.usage("Unknown source id '\(raw)' for \(label).")
         }
         return raw
+    }
+
+    /// Refuses a length the scene can't have: a title card has limits, and the next scene ends the one before it.
+    /// `project` must have its scenes in order.
+    private static func requireFullLength(_ seconds: Double, ofScene id: String, in project: CompositeProject) throws {
+        guard let index = project.scenes.firstIndex(where: { $0.id == id }) else { return }
+        let scene = project.scenes[index]
+        let room = project.scenes.indices.contains(index + 1)
+            ? project.scenes[index + 1].startSeconds - scene.startSeconds : .infinity
+        let applied = min(scene.durationSeconds ?? room, room)
+        guard abs(applied - seconds) > 1e-6 else { return }
+        // Rounded towards the allowed side, so the length in the message works.
+        let limit = (applied * 1000 + (applied < seconds ? 1e-3 : -1e-3))
+            .rounded(applied < seconds ? .down : .up) / 1000
+        throw CLIError.usage("Scene '\(id)' can last at \(applied < seconds ? "most" : "least") \(limit) seconds here. Nothing was changed.")
     }
 
     private static func sortScenes(_ project: inout CompositeProject) {

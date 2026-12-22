@@ -1181,11 +1181,11 @@ def composite_cli(cli, root):
     slides_clip = root / "slides.mp4"
     bg_png = root / "background.png"
     voice_wav = root / "voice.wav"
-    make_video(cam_clip, "0xCC3333", duration=0.8, with_audio=True)
-    make_video(screen_clip, "0x3366CC", duration=0.8, with_audio=False)
-    make_video(slides_clip, "0x33AA66", duration=0.8, with_audio=False)
+    make_video(cam_clip, "0xCC3333", duration=1.6, with_audio=True)
+    make_video(screen_clip, "0x3366CC", duration=1.6, with_audio=False)
+    make_video(slides_clip, "0x33AA66", duration=1.6, with_audio=False)
     write_solid_png(bg_png, 64, 36, (24, 28, 36))
-    write_tone_wav(voice_wav, duration=0.8, freq=440.0)
+    write_tone_wav(voice_wav, duration=1.6, freq=440.0)
 
     # 1. composite layouts returns all 9 built-in layouts
     layouts_res = cli.call("composite", "layouts", without_workspace=True)
@@ -1242,7 +1242,7 @@ def composite_cli(cli, root):
     cut_res = cli.call(
         "composite", "scene", proj_path,
         "--action", "cut",
-        "--time", "0.4",
+        "--time", "1.2",
         "--layout", "side-by-side",
         "--transition", "crossfade",
         "--transition-seconds", "0.1",
@@ -1254,7 +1254,7 @@ def composite_cli(cli, root):
     focus_res = cli.call(
         "composite", "scene", proj_path,
         "--action", "focus",
-        "--time", "0.4",
+        "--time", "1.2",
         without_workspace=True,
     )
     assert focus_res["project"]["scenes"][1]["focusSourceID"] == "slides", focus_res["project"]["scenes"]
@@ -1317,8 +1317,22 @@ def composite_cli(cli, root):
     )
     edited_scene = next(s for s in edited_card["project"]["scenes"] if s["id"] == card_id)
     assert edited_scene["durationSeconds"] == 0.6, edited_scene
+    assert [s["startSeconds"] for s in edited_card["project"]["scenes"]] == [0, 0.6, 1.2], edited_card["project"]["scenes"]
     assert edited_scene["titleCard"]["background"] != card_res["project"]["scenes"][0]["titleCard"]["background"], edited_scene
     assert edited_scene["titleCard"]["title"] == "Intro Card", edited_scene
+
+    # A length that can't be applied in full is refused, and the project stays as it was.
+    before_refusals = proj_path.read_bytes()
+    for reason, *refused in (
+        ("at most 0.7 seconds", "--action", "update", "--id", card_id, "--duration", "0.9", "--ripple"),
+        ("at least 0.5 seconds", "--action", "update", "--id", card_id, "--duration", "0.2", "--ripple"),
+        ("at most 0.6 seconds", "--action", "update", "--id", card_id, "--duration", "0.9"),
+        ("at most 0.4 seconds", "--action", "add", "--time", "0.8", "--duration", "0.9"),
+        ("at most 0.4 seconds", "--action", "cut", "--time", "0.8", "--duration", "0.9"),
+        ("Use --duration with", "--action", "focus", "--time", "0.8", "--duration", "0.2"),
+    ):
+        message = cli.call("composite", "scene", proj_path, *refused, expected=("E_USAGE", 2), without_workspace=True)
+        assert reason in message and proj_path.read_bytes() == before_refusals, (refused, message)
 
     # Remove extra source cleanly after testing focus
     removed_src = cli.call(
@@ -1469,7 +1483,7 @@ def composite_cli(cli, root):
         "clock": {
             "kind": "host-monotonic",
             "originNanoseconds": 1000000000,
-            "endNanoseconds": 1800000000,
+            "endNanoseconds": 2600000000,
         },
         "streams": {
             "camera": {
@@ -1481,9 +1495,9 @@ def composite_cli(cli, root):
                 "isFragmented": True,
                 "timing": {
                     "firstSampleNanoseconds": 1050000000,
-                    "lastSampleNanoseconds": 1800000000,
+                    "lastSampleNanoseconds": 2600000000,
                     "startOffsetNanoseconds": 50000000,
-                    "durationNanoseconds": 750000000,
+                    "durationNanoseconds": 1550000000,
                     "isVariableFrameRate": False,
                 },
                 "video": {"codec": "h264", "width": 64, "height": 36, "nominalFrameRate": 24},
@@ -1498,9 +1512,9 @@ def composite_cli(cli, root):
                 "isFragmented": True,
                 "timing": {
                     "firstSampleNanoseconds": 1000000000,
-                    "lastSampleNanoseconds": 1800000000,
+                    "lastSampleNanoseconds": 2600000000,
                     "startOffsetNanoseconds": 0,
-                    "durationNanoseconds": 800000000,
+                    "durationNanoseconds": 1600000000,
                     "isVariableFrameRate": True,
                 },
                 "video": {"codec": "h264", "width": 64, "height": 36, "nominalFrameRate": 24},
@@ -1514,9 +1528,9 @@ def composite_cli(cli, root):
                 "isFragmented": False,
                 "timing": {
                     "firstSampleNanoseconds": 1020000000,
-                    "lastSampleNanoseconds": 1800000000,
+                    "lastSampleNanoseconds": 2600000000,
                     "startOffsetNanoseconds": 20000000,
-                    "durationNanoseconds": 780000000,
+                    "durationNanoseconds": 1580000000,
                     "isVariableFrameRate": False,
                 },
                 "audio": {"content": "microphone", "codec": "pcm", "sampleRate": 48000, "channels": 1},
