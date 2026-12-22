@@ -55,8 +55,8 @@ Work passed to a later wave. Delete a line when it is done.
 
 ## From the round-one captures (coordinator)
 
-- The capture stopped at `photo-batch`: the app left a command unanswered for 15 s after 110 states, with no crash report. Going from Text to Batch in a fresh app worked. Being repeated with a watcher that samples a stalled app. A release blocker if it is a hang.
-- Measured after round one at 1440×900, 110 states against 177, so only the shares and contrast compare directly: picture 36.3 % of the window for video (was 10.0–17.8 %) and 50.2 % for photos (unchanged). Lowest secondary contrast 5.57 (was 4.24), muted 4.61 (was 2.06).
+- The capture stopped at `photo-batch`: the app left a command unanswered for 15 s after 110 states, with no crash report. Going from Text to Batch in a fresh app worked. Being repeated with a watcher that samples a stalled app. Result: the same video and photo passes then ran in full, 163 states in the same order, with no stall. The cause is unknown; the Mac was heavily loaded at the time. Watch for it in the final capture, which runs with the same watcher (`.build/ux/watch-tour.sh`).
+- Measured after round one at 1440×900, 163 states against 163 comparable ones (the baseline also has 14 tray states): picture 36.3 % of the window for video (was 10.0–17.8 %) and 50.2 % for photos (unchanged). Lowest secondary contrast 5.57 (was 4.24), muted 4.61 (was 2.06).
 
 ## From 2A's wave 2 report (coordinator)
 
@@ -72,4 +72,13 @@ Work passed to a later wave. Delete a line when it is done.
 - Owner: should "Remove from Library" forget a file's edits, or only hide the file? Not built. Should Info in Media start open?
 - Relinking can't be undone, for one file or a folder. The summary beforehand is the safeguard: `Docs/OPEN_ISSUES.md`.
 - Check on screen: Cull bar at narrow widths, stack count on the picture, the edge column at 112 pt, retrying and cancelling part of an export run.
+
+## From 2D's wave 2 report (coordinator)
+
+- Closed: practice projects appearing as unsaved; Expand Preview forgetting what it hid; "Compose › Composite" wording; 2D's part of F14/F32.
+- Reviewed and tightened: a tutorial project goes to the Trash without a question only while it holds nothing but Lutty's samples. That now includes the reel's own clips and music (`Workspace.isPracticeProject`).
+- Doc updates: CLI.md (`--video`, `audio preset clearer-speech`), README:84 ("Edit on Canvas", the scissors, "Frame Processing"), DESIGN and DESIGN-GUIDE (status bar notices and hints, tool row, slim media row, theme colours, palette keys, practice projects).
+- Dead code to remove after the performance branch merges: `TimelineEditor`, `TimelineEditorLeadingControls`, `AudioTimeline`, the progress slot in `InfoTray`. `ClipTimelineTools` should then use its `playheadInsideClip`.
+- After a crash during a tutorial, its project still appears as unsaved: `Docs/OPEN_ISSUES.md`.
+- Check on screen: hints beside the version label, labels at 368 pt, recording a shortcut in the palette, cancelling and quitting a tutorial, the Batch tutorial from start to finish.
 
