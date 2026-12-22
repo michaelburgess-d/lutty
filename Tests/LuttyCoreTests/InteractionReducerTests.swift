@@ -6,14 +6,14 @@ import Testing
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct InteractionReducerTests {
-    // MARK: - ShortcutContext.activeScopes()
+    // MARK: - Shortcuts
 
-    @Test func activeScopesMatchesCanonicalRulesAcrossAllFourteenPages() {
-        let allFourteenPages = [
+    @Test func activeScopesMatchTheRulesOnEveryPage() {
+        let pages = [
             "media", "looks", "touchup", "picture", "video", "video-effects", "audio", "text", "export",
             "record", "unify", "batch", "generation", "automation", "settings", "help", "updates",
         ]
-        #expect(Set(allFourteenPages) == Set(WorkspaceSurface.allPages))
+        #expect(Set(pages) == Set(WorkspaceSurface.allPages))
 
         let expectedTabScope: [String: ShortcutScope?] = [
             "media": .media,
@@ -35,8 +35,8 @@ struct InteractionReducerTests {
             "updates": nil,
         ]
 
-        // 1. Without selection: `.asset` MUST NOT be present on any of the 17 pages.
-        for page in allFourteenPages {
+        // 1. Without selection: `.asset` MUST NOT be present on any page.
+        for page in pages {
             let ctx = ShortcutContext(page: page, hasSelection: false, isVideo: false, unifyHasPlan: false)
             let scopes = ctx.activeScopes()
             #expect(scopes.contains(.global), "page \(page) must include .global")
@@ -50,7 +50,7 @@ struct InteractionReducerTests {
 
         // 2. With selection on editing tabs vs non-editing tabs.
         let editingTabs: Set<String> = ["media", "looks", "touchup", "picture", "video", "video-effects", "audio", "text", "export", "batch"]
-        for page in allFourteenPages {
+        for page in pages {
             let ctx = ShortcutContext(page: page, hasSelection: true, isVideo: true, unifyHasPlan: false)
             let scopes = ctx.activeScopes()
             #expect(scopes.contains(.asset) == editingTabs.contains(page), "page \(page) .asset mismatch")
@@ -152,55 +152,83 @@ struct InteractionReducerTests {
             #expect(!scopes.contains(.overlaySelection))
             #expect(!scopes.contains(.momentSelection))
         }
+
+        // 5. Delete never acts on a timeline that is off screen.
+        var offScreen = ShortcutContext(page: "looks", hasSelection: true, isVideo: true, selectedTimelineSegment: true)
+        #expect(offScreen.activeScopes().contains(.timelineSelection))
+        #expect(offScreen.canPerformAppShortcut(.deleteSection) == nil, "the app checks what is selected")
+        offScreen.timelineInView = false
+        #expect(!offScreen.activeScopes().contains(.timelineSelection))
+        #expect(offScreen.canPerformAppShortcut(.deleteSection) == false)
+        offScreen.selectedTimelineSegment = false
+        offScreen.selectedTimelineItem = true
+        #expect(!offScreen.activeScopes().contains(.timelineSelection))
     }
 
-    // MARK: - ShortcutContext Availability & Unavailability Reasons
+    // MARK: - Page layout
 
-    @Test func deleteNeverActsOnATimelineThatIsOffScreen() {
-        var context = ShortcutContext(page: "looks", hasSelection: true, isVideo: true, selectedTimelineSegment: true)
-        #expect(context.activeScopes().contains(.timelineSelection))
-        #expect(context.canPerformAppShortcut(.deleteSection) == nil, "the app checks what is selected")
-        context.timelineInView = false
-        #expect(!context.activeScopes().contains(.timelineSelection))
-        #expect(context.canPerformAppShortcut(.deleteSection) == false)
-        context.selectedTimelineSegment = false
-        context.selectedTimelineItem = true
-        #expect(!context.activeScopes().contains(.timelineSelection))
+    @Test func everyPageResolvesRegionsAndControlsConsistently() {
+        let expectedPages: [(page: String, surface: WorkspaceSurface, role: TraySelectorRole,
+                             clipTransport: TrayTransport, stillTransport: TrayTransport,
+                             hasStyleShelf: Bool, showsPreviewControls: Bool)] = [
+            ("media", .stage, .choose, .clip, .none, true, true),
+            ("looks", .stage, .choose, .clip, .none, true, true),
+            ("touchup", .stage, .choose, .clip, .none, false, true),
+            ("picture", .stage, .choose, .clip, .none, false, true),
+            ("video", .stage, .choose, .clip, .none, false, true),
+            ("video-effects", .stage, .choose, .clip, .none, false, true),
+            ("audio", .stage, .choose, .clip, .none, false, true),
+            ("text", .stage, .choose, .clip, .none, false, true),
+            ("export", .stage, .choose, .clip, .none, false, true),
+            ("record", .stage, .recordAttachments, .none, .none, false, false),
+            ("unify", .storyboard, .storyboardMembership, .storyboard, .storyboard, false, false),
+            ("batch", .stage, .choose, .clip, .none, false, true),
+            ("generation", .stage, .choose, .clip, .none, false, true),
+            ("automation", .stage, .choose, .clip, .none, false, true),
+            ("settings", .stage, .choose, .clip, .none, false, true),
+            ("help", .stage, .choose, .clip, .none, false, true),
+            ("updates", .stage, .choose, .clip, .none, false, true),
+            ("unknown", .page, .choose, .clip, .none, false, false),
+            ("workflows", .page, .choose, .clip, .none, false, false),
+            ("styles", .page, .choose, .clip, .none, false, false),
+        ]
+        #expect(Array(expectedPages.prefix(WorkspaceSurface.allPages.count).map(\.page)) == WorkspaceSurface.allPages)
+        for row in expectedPages {
+            #expect(WorkspaceSurface.resolved(page: row.page) == row.surface, "\(row.page)")
+            #expect(WorkspaceSurface.hasPhotoStyleShelf(page: row.page) == row.hasStyleShelf, "\(row.page)")
+            // Undo acts on what the page shows: the reel, the recording layout, or the file's own edits.
+            let undone: HistoryDocument = ["unify": .reel, "record": .recordCapture][row.page] ?? .edits
+            #expect(WorkspaceSurface.historyDocument(page: row.page) == undone, "\(row.page)")
+            for media in PreviewMediaKind.allCases {
+                for hasLibraryMedia in [false, true] {
+                    for mode in [PreviewMode.editor, .fullscreen] {
+                        let regions = PreviewLayout.resolve(PreviewLayout.Inputs(
+                            page: row.page, mode: mode, media: media, hasLibraryMedia: hasLibraryMedia
+                        ))
+                        let label = "\(row.page) \(media) lib:\(hasLibraryMedia) \(mode)"
+                        let expectedTransport = media == .video ? row.clipTransport : row.stillTransport
+                        let expectedPlacement: PreviewControlsPlacement = if row.showsPreviewControls {
+                            media == .video ? .clipTransport : .standaloneRow
+                        } else {
+                            .none
+                        }
+                        #expect(regions.surface == row.surface, "\(label)")
+                        #expect(regions.selectorRole == row.role, "\(label)")
+                        #expect(regions.transport == expectedTransport, "\(label)")
+                        #expect(regions.controlsPlacement == expectedPlacement, "\(label)")
+                        #expect(regions.showsPreviewControls == row.showsPreviewControls, "\(label)")
+                        #expect(regions.controlsRowHeight == (expectedPlacement == .standaloneRow ? 34 : 0), "\(label)")
+                        #expect(regions.showsStyleCarousel == (mode == .editor && row.hasStyleShelf
+                                                               && media == .still), "\(label)")
+                        let expectedLanes = expectedTransport.supportsLanes && !WorkspaceSurface.lanesStartHidden(page: row.page)
+                        #expect(regions.showsLanes == expectedLanes, "\(label)")
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - WorkspaceNavigationReducer
-
-    @Test func navigationReducerHandlesFullscreenAndPreviewClicks() throws {
-        var state = WorkspaceNavigationState(page: "settings", currentFile: nil)
-        #expect(throws: WorkspaceNavigationError.selectMediaBeforeFullscreen) {
-            try WorkspaceNavigationReducer.reduce(state: &state, action: .fullscreen(.on))
-        }
-
-        state.currentFile = "/clip.mov"
-        try WorkspaceNavigationReducer.reduce(state: &state, action: .fullscreen(.on))
-        #expect(state.page == "media" && state.previewMode == .fullscreen)
-
-        try WorkspaceNavigationReducer.reduce(state: &state, action: .fullscreen(.toggle))
-        #expect(state.previewMode == nil)
-
-        try WorkspaceNavigationReducer.reduce(state: &state, action: .previewDoubleClick)
-        #expect(state.previewMode == .fullscreen)
-
-        // Double click does nothing off Media.
-        state.page = "looks"
-        state.previewMode = nil
-        try WorkspaceNavigationReducer.reduce(state: &state, action: .previewDoubleClick)
-        #expect(state.previewMode == nil)
-
-        // Single click plays/pauses video on Media and clears cullCompareWithBest when starting playback.
-        state.page = "media"
-        state.cullCompareWithBest = true
-        try WorkspaceNavigationReducer.reduce(state: &state, action: .previewSingleClick(isCurrentVideo: false))
-        #expect(!state.playing && state.cullCompareWithBest)
-
-        try WorkspaceNavigationReducer.reduce(state: &state, action: .previewSingleClick(isCurrentVideo: true))
-        #expect(state.playing && !state.cullCompareWithBest)
-    }
 
     @Test func navigationReducerEscapePriorityAndAllGuardBranches() throws {
         // 1. Fullscreen takes priority over Shot Match reference dismissal.
@@ -261,6 +289,37 @@ struct InteractionReducerTests {
         )
         #expect(dismissEffects == [.escapeHandled])
         #expect(state.matchReferenceFile == nil)
+
+        // 4. Full Screen Preview opens from anywhere with a file, and by a double click on Media.
+        state = WorkspaceNavigationState(page: "settings", currentFile: nil)
+        #expect(throws: WorkspaceNavigationError.selectMediaBeforeFullscreen) {
+            try WorkspaceNavigationReducer.reduce(state: &state, action: .fullscreen(.on))
+        }
+
+        state.currentFile = "/clip.mov"
+        try WorkspaceNavigationReducer.reduce(state: &state, action: .fullscreen(.on))
+        #expect(state.page == "media" && state.previewMode == .fullscreen)
+
+        try WorkspaceNavigationReducer.reduce(state: &state, action: .fullscreen(.toggle))
+        #expect(state.previewMode == nil)
+
+        try WorkspaceNavigationReducer.reduce(state: &state, action: .previewDoubleClick)
+        #expect(state.previewMode == .fullscreen)
+
+        // Double click does nothing off Media.
+        state.page = "looks"
+        state.previewMode = nil
+        try WorkspaceNavigationReducer.reduce(state: &state, action: .previewDoubleClick)
+        #expect(state.previewMode == nil)
+
+        // Single click plays/pauses video on Media and clears cullCompareWithBest when starting playback.
+        state.page = "media"
+        state.cullCompareWithBest = true
+        try WorkspaceNavigationReducer.reduce(state: &state, action: .previewSingleClick(isCurrentVideo: false))
+        #expect(!state.playing && state.cullCompareWithBest)
+
+        try WorkspaceNavigationReducer.reduce(state: &state, action: .previewSingleClick(isCurrentVideo: true))
+        #expect(state.playing && !state.cullCompareWithBest)
     }
 
     @Test func navigationReducerSelectionAndLayoutTransitions() throws {
@@ -436,7 +495,7 @@ struct InteractionReducerTests {
         let cullOffEffects = try WorkspaceNavigationReducer.reduce(state: &state, action: .setCullMode(.off))
         #expect(!state.cullMode && !state.cullCompareWithBest && cullOffEffects.isEmpty)
 
-        // Plan 58 History & Jobs trays + Reset Edits cleanup
+        // History and Jobs trays, and what Reset Edits clears
         try WorkspaceNavigationReducer.reduce(state: &state, action: .setHistoryTray(.toggle))
         #expect(state.historyTrayOpen)
         try WorkspaceNavigationReducer.reduce(state: &state, action: .setHistoryTray(.off))

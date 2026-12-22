@@ -28,6 +28,18 @@ import Testing
     workflow.steps.removeLast()
     #expect(try workflow.prepared(availableStyles: [:]).apply(to: target, isVideo: false).picture.exposure == 2)
     #expect(try AutomationStep.capture(before: target, after: target, title: "No change") == nil)
+
+    // The log rendering is one more control that is recorded, saved and replayed alone.
+    var log = Grade()
+    log.input = .slog3Cine
+    var punchy = log
+    punchy.rendering = .punchy
+    let rendering = try #require(try AutomationStep.capture(before: log, after: punchy, title: "Punchy"))
+    let saved = try JSONEncoder().encode(AutomationWorkflow(name: "Rendering", steps: [rendering]))
+    let loaded = try JSONDecoder().decode(AutomationWorkflow.self, from: saved)
+    let rendered = try loaded.prepared(availableStyles: [:]).apply(to: log, isVideo: true)
+    #expect(rendered.rendering == .punchy)
+    #expect(rendered.input == .slog3Cine)
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func automationKeepsIndependentStyleAndOverlayFields() throws {
@@ -44,19 +56,50 @@ import Testing
     next.textOverlays[0].content = "First take"
     let change = try AutomationStep.capture(before: source, after: next, title: "Update stack")
     let edit = try #require(change)
+    // The target has a layer and a title of its own in front of the recorded ones.
     var target = source
     target.styleLayers[0].mask = .brush
-    target.styleLayers.insert(unrelated, at: 1)
+    target.styleLayers.insert(unrelated, at: 0)
     target.textOverlays[0].opacity = 0.3
-    target.textOverlays.append(TextOverlay(kind: .watermark))
+    let watermark = TextOverlay(kind: .watermark)
+    target.textOverlays.insert(watermark, at: 0)
     let workflow = AutomationWorkflow(name: "Stack", steps: [edit])
     let output = try workflow.prepared(availableStyles: [:]).apply(to: target, isVideo: false)
-    #expect(output.styleLayers.map(\.id) == [second.id, unrelated.id, first.id])
-    #expect(output.styleLayers[2].mask == .brush)
-    #expect(output.styleLayers[2].strength == 0.55)
-    #expect(output.textOverlays[0].content == "First take")
-    #expect(output.textOverlays[0].opacity == 0.3)
-    #expect(output.textOverlays.count == 2)
+    var changedLayer = target.styleLayers[1], changedCaption = target.textOverlays[1]
+    changedLayer.strength = 0.55
+    changedCaption.content = "First take"
+    #expect(output.styleLayers == [unrelated, second, changedLayer])
+    #expect(output.textOverlays == [watermark, changedCaption])
+
+    /// Records one change to `source` and replays it on a file that differs from it.
+    func replay(_ change: (inout Grade) -> Void, on differ: (inout Grade) -> Void) throws -> Grade {
+        var source = Grade()
+        source.styleLayers = [.init(name: "Warm", styleKey: "warm", texture: .init(glow: 0.1, grain: 0.1))]
+        var caption = TextOverlay(kind: .text)
+        caption.start = 2
+        caption.end = 10
+        source.textOverlays = [caption]
+        var edited = source, target = source
+        change(&edited)
+        differ(&target)
+        let step = try #require(try AutomationStep.capture(before: source, after: edited, title: "Change"))
+        return try AutomationWorkflow(name: "One change", steps: [step]).prepared(availableStyles: [:])
+            .apply(to: target, isVideo: true)
+    }
+    // Glow and grain are separate, and so are a caption's width, height and words.
+    let glow = try replay({ $0.styleLayers[0].texture?.glow = 0.8 }, on: { $0.styleLayers[0].texture?.grain = 0.9 })
+    #expect(glow.styleLayers[0].texture == .init(glow: 0.8, grain: 0.9))
+    let widened = try replay({ $0.textOverlays[0].scaleX = 2 }, on: {
+        $0.textOverlays[0].scaleY = 1.5
+        $0.textOverlays[0].content = "Keep these words"
+    })
+    #expect(widened.textOverlays[0].canvasScale == CGSize(width: 2, height: 1.5))
+    #expect(widened.textOverlays[0].content == "Keep these words")
+    #expect(widened.textOverlays[0].end == 10)
+    // A caption that would start after the target's own end is refused.
+    #expect(throws: LuttyError.self) {
+        try replay({ $0.textOverlays[0].start = 8 }, on: { $0.textOverlays[0].end = 5 })
+    }
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func automationResolvesTechnicalAndCreativeStylesByFingerprint() throws {
@@ -92,20 +135,6 @@ import Testing
     #expect(result.styleLayers.first?.styleKey == moved.path)
 }
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func automationRecordsAndReplaysTheLogRendering() throws {
-    var before = Grade()
-    before.input = .slog3Cine
-    var after = before
-    after.rendering = .punchy
-    let step = try #require(try AutomationStep.capture(before: before, after: after, title: "Punchy"))
-    let encoded = try JSONEncoder().encode(AutomationWorkflow(name: "Rendering", steps: [step]))
-    let decoded = try JSONDecoder().decode(AutomationWorkflow.self, from: encoded)
-    let result = try decoded.prepared(availableStyles: [:]).apply(to: before, isVideo: true)
-    #expect(result.rendering == .punchy)
-    #expect(result.input == .slog3Cine)
-    #expect(try AutomationStep.capture(before: after, after: after, title: "Nothing") == nil)
-}
-
 @Test(.fastTest, .timeLimit(.minutes(1))) func automationReplaysTimelineOperationsInSourceTime() throws {
     let start = Grade()
     var cut = start
@@ -138,6 +167,7 @@ import Testing
     #expect(sections.map(\.sourceStart) == [2, 3])
     #expect(sections.map(\.sourceEnd) == [3, 10])
 }
+
 @Test(.fastTest, .timeLimit(.minutes(1))) func recordedUndoRemovesOnlyItsCutAndExplicitResetClearsAllCuts() throws {
     let source = Grade()
     var split = source
@@ -161,46 +191,19 @@ import Testing
     #expect(!cleared.timeline.hasEdits)
 }
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func automationGlowPreservesGrainAndRejectsAnInvalidMergedCaption() throws {
-    var source = Grade()
-    source.styleLayers = [.init(name: "Warm", styleKey: "warm", texture: .init(glow: 0.1, grain: 0.1))]
-    var edited = source
-    edited.styleLayers[0].texture?.glow = 0.8
-    let glow = try AutomationStep.capture(before: source, after: edited, title: "Glow")
-    var target = source
-    target.styleLayers[0].texture?.grain = 0.9
-    let preparedGlow = try AutomationWorkflow(name: "Glow", steps: [try #require(glow)]).prepared(availableStyles: [:])
-    let afterGlow = try preparedGlow.apply(to: target, isVideo: false)
-    #expect(afterGlow.styleLayers[0].texture == .init(glow: 0.8, grain: 0.9))
-
-    var caption = TextPreset.centeredCaption.overlay()
-    caption.start = 2
-    caption.end = 10
-    source.textOverlays = [caption]
-    edited = source
-    edited.textOverlays[0].start = 8
-    let timing = try AutomationStep.capture(before: source, after: edited, title: "Start later")
-    target = source
-    target.textOverlays[0].end = 5
-    let preparedTiming = try AutomationWorkflow(name: "Later", steps: [try #require(timing)]).prepared(availableStyles: [:])
-    #expect(throws: LuttyError.self) { _ = try preparedTiming.apply(to: target, isVideo: true) }
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func recordedAutoFrameStoresItsModeAndShapeNotTheNumbers() throws {
-    // What the app records when Apply commits an unchanged Auto Frame suggestion.
-    let step = try AutomationStep.autoFrameStep(title: "Auto Frame", aspect: .square, mode: AutoFrameMode.level.rawValue)
-    let request = try #require(step.autoFrameRequest)
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func recordedAutoFrameAnalysesEachTargetAgain() async throws {
+    // Applying an unchanged Auto Frame suggestion records what was asked for, not the numbers that came out.
+    let square = try AutomationStep.autoFrameStep(title: "Auto Frame", aspect: .square, mode: AutoFrameMode.level.rawValue)
+    let request = try #require(square.autoFrameRequest)
     #expect(request.mode == "level" && request.aspect == .square && request.customRatio == nil)
-    let json = String(decoding: try JSONEncoder().encode(step), as: UTF8.self)
+    let json = String(decoding: try JSONEncoder().encode(square), as: UTF8.self)
     #expect(!json.contains("rectangle") && !json.contains("geometry"))
     let custom = try AutomationStep.autoFrameStep(aspect: .custom, customRatio: 1.25, mode: "compose")
     #expect(custom.autoFrameRequest?.customRatio == 1.25)
-    // Replaying it needs the target's pixels.
-    let prepared = try AutomationWorkflow(name: "Frame", steps: [step]).prepared(availableStyles: [:])
-    #expect(throws: (any Error).self) { try prepared.apply(to: Grade(), isVideo: false) }
-}
+    // So replaying it needs the target's pixels.
+    let withoutPixels = try AutomationWorkflow(name: "Frame", steps: [square]).prepared(availableStyles: [:])
+    #expect(throws: LuttyError.self) { try withoutPixels.apply(to: Grade(), isVideo: false) }
 
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func recordedAutoFrameAnalysesEachTargetAgain() async throws {
     // One recorded Auto Frame step replayed on pictures tilted opposite ways straightens each its own way,
     // where copying the first picture's numbers would tilt the second one further.
     let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyAutoFrameReplay-\(UUID().uuidString)")
@@ -246,7 +249,7 @@ import Testing
     var after = before
     SmartMaskEditing.apply(config, to: &after.styleLayers[0])
 
-    // 1. Automation capture, no version bump (remains version 11), framing warnings, and replay round-trip.
+    // 1. The mask is recorded with a warning that it fits this framing, and replayed after saving and loading.
     let capturedStep = try AutomationStep.capture(before: before, after: after, title: "Mask Car")
     let step = try #require(capturedStep)
     #expect(step.usesObjectSmartMasks)
@@ -282,7 +285,7 @@ import Testing
     #expect(replayedConfig.objectTrack == track)
     #expect(replayedConfig.refinement == config.refinement)
 
-    // 2. Invalid object track (empty keyframes / missing objectTrack) is rejected on capture and workflow validation.
+    // 2. A mask without an object track, or with a box outside the picture, can't be recorded.
     var badAfter = before
     SmartMaskEditing.apply(SmartMaskConfig(kind: .object, objectTrack: nil), to: &badAfter.styleLayers[0])
     #expect(throws: Error.self) {
@@ -296,28 +299,11 @@ import Testing
         _ = try AutomationStep.capture(before: before, after: badBoxAfter, title: "Out of Bounds Object Box")
     }
 
-    // Mutated workflow JSON with out-of-range object keyframe box fails validate() on load.
-    var rawWorkflow = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-    if var stepsArr = rawWorkflow["steps"] as? [[String: Any]],
-       var stylesObj = stepsArr[0]["styles"] as? [String: Any],
-       var upserts = stylesObj["upserts"] as? [[String: Any]],
-       var smartMaskObj = upserts[0]["smartMask"] as? [String: Any] {
-        smartMaskObj.removeValue(forKey: "objectTrack")
-        upserts[0]["smartMask"] = smartMaskObj
-        stylesObj["upserts"] = upserts
-        stepsArr[0]["styles"] = stylesObj
-        rawWorkflow["steps"] = stepsArr
-    }
-    let brokenWorkflow = try JSONDecoder().decode(
-        AutomationWorkflow.self,
-        from: try JSONSerialization.data(withJSONObject: rawWorkflow)
-    )
-    #expect(throws: Error.self) {
-        try brokenWorkflow.validate()
-    }
+    // A saved workflow whose mask lost its object track is refused when it loads.
+    let brokenWorkflow = try JSONDecoder().decode(AutomationWorkflow.self, from: removingObjectTrack(from: encoded))
+    #expect(throws: LuttyError.self) { try brokenWorkflow.validate() }
 
-    // 3. PortableEditRecipe: version stays 5, portable() preserves object seeds, hasObjectSmartMasks flags it,
-    //    and invalid object layers are rejected on both creation and prepared() load.
+    // 3. A saved recipe keeps the object, and refuses a mask without one when it is made and when it is used.
     let recipe = try PortableEditRecipe(name: "Car Look", grade: after, groups: [.styles])
     #expect(recipe.version == 5)
     #expect(recipe.hasObjectSmartMasks)
@@ -337,18 +323,22 @@ import Testing
         _ = try PortableEditRecipe(name: "Broken", grade: badAfter, groups: [.styles])
     }
 
-    var rawRecipe = try #require(JSONSerialization.jsonObject(with: recipeData) as? [String: Any])
-    if var layersArr = rawRecipe["styleLayers"] as? [[String: Any]],
-       var smartMaskObj = layersArr[0]["smartMask"] as? [String: Any] {
-        smartMaskObj.removeValue(forKey: "objectTrack")
-        layersArr[0]["smartMask"] = smartMaskObj
-        rawRecipe["styleLayers"] = layersArr
-    }
-    let brokenRecipe = try JSONDecoder().decode(
-        PortableEditRecipe.self,
-        from: try JSONSerialization.data(withJSONObject: rawRecipe)
-    )
+    let brokenRecipe = try JSONDecoder().decode(PortableEditRecipe.self, from: removingObjectTrack(from: recipeData))
     #expect(throws: Error.self) {
         _ = try brokenRecipe.prepared(groups: [.styles], availableStyles: [:])
     }
+}
+
+/// Saved JSON with the one object track in it taken out, wherever it is.
+private func removingObjectTrack(from data: Data) throws -> Data {
+    var removed = 0
+    func strip(_ value: Any) -> Any {
+        if let list = value as? [Any] { return list.map(strip) }
+        guard var object = value as? [String: Any] else { return value }
+        if object.removeValue(forKey: "objectTrack") != nil { removed += 1 }
+        return object.mapValues(strip)
+    }
+    let stripped = strip(try JSONSerialization.jsonObject(with: data))
+    try #require(removed == 1)
+    return try JSONSerialization.data(withJSONObject: stripped)
 }

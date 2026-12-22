@@ -1,24 +1,16 @@
-import AVFoundation
 import CoreImage
 import Foundation
 @testable import LuttyCore
 import LuttyTestSupport
+import os
 import Testing
 
-@Suite(.timeLimit(.minutes(1)))
+/// What the preview keeps, measures again and opens. No footage is decoded.
+@Suite(.fastTest, .timeLimit(.minutes(1)))
 struct PreviewAppTests {
     private let videoURL = URL(fileURLWithPath: "/clips/interview.mp4")
 
-    private static var repoRoot: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-    }
-
-    // MARK: - Preview #2: EditHistory Auto preservation on rendering-only undo/redo
-
-    @Test(.fastTest) func editHistoryPreservesAutoAcrossRenderingUndoRedoAndInvalidatesOnInputChange() throws {
+    @Test func editHistoryPreservesAutoAcrossRenderingUndoRedoAndInvalidatesOnInputChange() throws {
         var base = Grade()
         base.input = .slog3Cine
         base.rendering = .standard
@@ -76,9 +68,7 @@ struct PreviewAppTests {
         #expect(autoUndo.grades[videoURL]?.autoAdjustment == nil)
     }
 
-    // MARK: - Still input defaults
-
-    @Test(.fastTest) func stillDefaultInputAlwaysDisplayEvenWithLogFolderDefault() async throws {
+    @Test func stillDefaultInputAlwaysDisplayEvenWithLogFolderDefault() async throws {
         let stillURLs = [
             URL(fileURLWithPath: "/folder/photo.jpg"),
             URL(fileURLWithPath: "/folder/raw.arw"),
@@ -108,28 +98,35 @@ struct PreviewAppTests {
         #expect(prepared.input == PreviewMedia.defaultInput(for: stillURLs[0], inherited: .slog3Cine))
     }
 
-    // MARK: - Helpers
+    @Test func rawPreviewsAreKeyedByFileAndDevelopSettings() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "LuttyRawPreview-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let raw = folder.appending(path: "a.arw"), still = folder.appending(path: "a.jpg")
+        for file in [raw, still] { try Data(file.lastPathComponent.utf8).write(to: file) }
 
-    private func renderRGBA8(_ image: CIImage, rect: CGRect, using engine: GradeEngine) -> [UInt8] {
-        let width = Int(rect.width)
-        let height = Int(rect.height)
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        pixels.withUnsafeMutableBytes { buffer in
-            engine.context.render(image, toBitmap: buffer.baseAddress!, rowBytes: width * 4,
-                                  bounds: rect, format: .RGBA8, colorSpace: GradeEngine.sRGB)
+        let engine = GradeEngine()
+        let developed = OSAllocatedUnfairLock(initialState: 0)
+        let store = RawPreviewStore(byteLimit: 1 << 20) { _, _, _, _ in
+            developed.withLock { $0 += 1 }
+            return CIImage(color: .gray).cropped(to: CGRect(x: 0, y: 0, width: 10, height: 10))
         }
-        return pixels
-    }
-
-    private func renderRGBAf(_ image: CIImage, rect: CGRect, using engine: GradeEngine) -> [Float] {
-        let width = Int(rect.width)
-        let height = Int(rect.height)
-        var pixels = [Float](repeating: 0, count: width * height * 4)
-        pixels.withUnsafeMutableBytes { buffer in
-            engine.context.render(image, toBitmap: buffer.baseAddress!,
-                                  rowBytes: width * 4 * MemoryLayout<Float>.size,
-                                  bounds: rect, format: .RGBAf, colorSpace: GradeEngine.sRGB)
+        for _ in 0..<2 {
+            _ = try store.openStill(raw, using: engine)
+            _ = try store.openStill(raw, using: engine, lensCorrection: false)
+            _ = try store.openStill(raw, using: engine, input: .cameraRaw)
         }
-        return pixels
+        #expect(developed.withLock { $0 } == 3)
+        // A changed file is developed again, and so is one that was dropped from memory.
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000)],
+                                              ofItemAtPath: raw.path)
+        _ = try store.openStill(raw, using: engine)
+        #expect(developed.withLock { $0 } == 4)
+        store.clear()
+        _ = try store.openStill(raw, using: engine)
+        #expect(developed.withLock { $0 } == 5)
+        // Other stills are opened every time.
+        for _ in 0..<2 { _ = try store.openStill(still, using: engine) }
+        #expect(developed.withLock { $0 } == 7)
     }
 }
