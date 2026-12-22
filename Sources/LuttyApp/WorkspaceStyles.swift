@@ -139,7 +139,7 @@ extension Workspace {
     /// How the stack uses this tile's style. Nil for the Original tile and for styles without a stack key.
     func tileMembership(_ look: Cube?, whole: StyleLayerDecision?) -> StyleTileMembership? {
         guard let key = styleToken(look) else { return nil }
-        return StyleTileMembership(key: key, layers: grade.styleLayers, whole: whole)
+        return StyleTileMembership(key: key, layers: followingStyles { grade.styleLayers }, whole: whole)
     }
 
     /// Unified in-use pill text for a Style Library tile (`UX-058`): `"100% · Layer 2"`, `"Brush · Layer 1"`, etc.
@@ -151,6 +151,8 @@ extension Workspace {
     /// Current still or video frame packaged for `StyleThumbnailRenderer` (`UX-051`, `O-13`).
     /// Returns `nil` when no pixels are decoded yet, letting tiles show the sample scene as a loading fallback.
     var styleLibraryThumbnailPhoto: StyleThumbnailRenderer.Photo? {
+        // The tiles show the source with each style, so only its input settings matter.
+        let grade = ignoringSliderTicks { self.grade }
         if let stillImage {
             return StyleThumbnailRenderer.Photo(
                 revision: frameRevision,
@@ -177,7 +179,7 @@ extension Workspace {
     /// Non-nil when a video clip's container metadata indicates camera log or HDR while `Input Profile` is
     /// `Display` (`UX-050`), raising the top source-problem banner in Styles.
     var sourceInputProblem: SourceInputProblem? {
-        guard isVideo, let url = selection, grade.input == .display else { return nil }
+        guard isVideo, let url = selection, ignoringSliderTicks({ grade.input }) == .display else { return nil }
         if let tagged = PreviewMedia.CameraLogTags.shared.profile(for: url) ?? nil, tagged.isLog {
             return SourceInputProblem(profile: tagged, shortName: Self.shortInputProfileName(tagged))
         }
@@ -206,7 +208,7 @@ extension Workspace {
     /// `"Warm — Built-in"`, `"Warm — LUT file"`, `"Warm — Preset"`.
     var qualifiedStyleLayerChoices: [StyleLayerChoice] {
         let all = stockStyles + looks
-        let repeated = EditorLabels.repeatedTitles(all.map(\.title))
+        let repeated = repeatedStyleTitles
         return all.compactMap { cube in
             guard let id = styleToken(cube) else { return nil }
             let title: String
@@ -392,6 +394,7 @@ extension Workspace {
     /// A single legacy or dropped look (`grade.look`), shown as the bottom layer under `originalStyleID`, where
     /// `promoteLegacyStyle` puts it.
     var legacyStyleLayer: StyleLayerDecision? {
+        let grade = followingStyles { self.grade }
         guard let look = grade.look, let key = styleToken(look) else { return nil }
         return StyleLayerDecision(id: originalStyleID, name: look.title, styleKey: key, strength: grade.strength)
     }
@@ -403,7 +406,8 @@ extension Workspace {
     /// over and one Undo restores the look.
     var displayedStyleLayers: Binding<[StyleLayerDecision]> {
         Binding(get: { [self] in
-            legacyStyleLayer.map { [$0] + grade.styleLayers } ?? grade.styleLayers
+            let layers = followingStyles { grade.styleLayers }
+            return legacyStyleLayer.map { [$0] + layers } ?? layers
         }, set: { [self] layers in
             setDisplayedStyleLayers(layers)
         })

@@ -1,5 +1,6 @@
 import CoreImage
 import Foundation
+import os
 import simd
 
 public enum AutoMode: String, CaseIterable, Codable, Identifiable, Sendable {
@@ -165,16 +166,27 @@ public extension GradeEngine {
         var frameSamples: [[SIMD3<Float>]] = []
         var frameTimes: Set<Double> = []
         var lastError: Error?
-        for position in positions {
+        // Decode the next frame while this one is measured.
+        let next = OSAllocatedUnfairLock(initialState: positions[...])
+        let input = inputGrade.input
+        try await withOrderedPrefetch(depth: 1) { () -> Result<(image: CIImage, time: Double), any Error>? in
+            guard let position = next.withLock({ $0.popFirst() }) else { return nil }
             try Task.checkCancellation()
             do {
-                let frame = try await videoFrame(from: clip, at: position, input: inputGrade.input)
+                return .success(try await self.videoFrame(from: clip, at: position, input: input))
+            } catch {
+                try Task.checkCancellation()
+                return .failure(error)
+            }
+        } consume: { result in
+            try Task.checkCancellation()
+            switch result {
+            case .success(let frame):
                 if frameTimes.insert(frame.time).inserted {
                     let samples = measureFrameSamples(frame.image, with: inputGrade, at: frame.time)
                     if !samples.isEmpty { frameSamples.append(samples) }
                 }
-            } catch {
-                try Task.checkCancellation()
+            case .failure(let error):
                 lastError = error
             }
         }

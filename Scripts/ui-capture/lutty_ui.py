@@ -179,8 +179,9 @@ class Session:
         time.sleep(settle)
         return True
 
-    def drag_in(self, pattern: str, points: list[tuple[float, float]], index=0, settle=0.8) -> bool:
-        """Drag through points given as fractions of the element's frame (window events, no real mouse)."""
+    def drag_in(self, pattern: str, points: list[tuple[float, float]], index=0, settle=0.8, interval_ms=0) -> bool:
+        """Drag through points given as fractions of the element's frame (window events, no real mouse).
+        With interval_ms, one event is sent every interval_ms, as a real drag would; otherwise all at once."""
         f = self.element_frame(pattern, index)
         if not f:
             return False
@@ -188,7 +189,8 @@ class Session:
         for fx, fy in points:
             x, y = self.to_window(f[0] + f[2] * fx, f[1] + f[3] * fy)
             pts.append(f"{x:.1f},{y:.1f}")
-        self.cmd("drag " + " ".join(pts))
+        self.cmd((f"pdrag {interval_ms} " if interval_ms else "drag ") + " ".join(pts))
+        time.sleep(interval_ms / 1000 * (len(pts) + 1))
         time.sleep(settle)
         return True
 
@@ -295,7 +297,8 @@ def build_app_args(
 ) -> list[str]:
     args: list[str] = []
     if project is not None:
-        args += ["--project", str(project.expanduser().resolve())]
+        # Without this, AppKit also takes the path as a document to open, and SwiftUI then shows no window.
+        args += ["-NSTreatUnknownArgumentsAsOpen", "NO", "--project", str(project.expanduser().resolve())]
     if project_kind:
         args += ["--project-kind", project_kind]
     if capture_hub:

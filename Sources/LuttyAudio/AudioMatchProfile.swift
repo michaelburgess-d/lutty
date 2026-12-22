@@ -108,8 +108,8 @@ public struct AudioMatchProfile: Codable, Equatable, Sendable {
     private static let microFramesPerBin = 5
     private static let modulationContextMicroFrames = 50
     private static let minimumModulationMicroFrames = 15
-    private static let voiceLowCutoffHz = 300.0
-    private static let voiceHighCutoffHz = 3_400.0
+    static let voiceLowCutoffHz = 300.0
+    static let voiceHighCutoffHz = 3_400.0
     private static let syllableMinHz = 2.0
     private static let syllableMaxHz = 8.0
     private static let minimumVoiceBandRatio = 0.10
@@ -117,7 +117,7 @@ public struct AudioMatchProfile: Codable, Equatable, Sendable {
     private static let minimumActiveBinVoiceRatioOfContext = 0.25
     private static let audibleWindowFloorLUFS = -90.0
     private static let bandLevelFloorDBFS = -120.0
-    private static let butterworthQ = 0.7071067811865476
+    static let butterworthQ = 0.7071067811865476
 
     /// Sample rate in Hz (`0` when input was invalid).
     public let sampleRate: Double
@@ -280,7 +280,6 @@ public struct AudioMatchProfile: Codable, Equatable, Sendable {
         private var bandEnergy3 = 0.0
         private var bandEnergy4 = 0.0
 
-        private var peakFrame: [Double]
         private var maxTruePeak = 0.0
         private var hasActiveFilterState = false
         private var finishedProfile: AudioMatchProfile?
@@ -304,14 +303,12 @@ public struct AudioMatchProfile: Codable, Equatable, Sendable {
                 }
                 microFrames = max(1, Int((sampleRate * AudioMatchProfile.microFrameSeconds).rounded()))
                 halfWindowFrames = max(1, Int((sampleRate * AudioMatchProfile.shortWindowHopSeconds).rounded()))
-                peakFrame = [Double](repeating: 0, count: channels)
             } else {
                 loudnessMeter = nil
                 truePeakDetector = nil
                 channelAnalyzers = []
                 microFrames = 1
                 halfWindowFrames = 1
-                peakFrame = []
             }
         }
 
@@ -381,12 +378,7 @@ public struct AudioMatchProfile: Codable, Equatable, Sendable {
             }
 
             // Flush the BS.1770 Annex 2 interpolator so peaks near the final sample are measured.
-            for channel in 0..<channelCount { peakFrame[channel] = 0 }
-            for _ in 0..<TruePeakDetector.taps {
-                if let peak = truePeakDetector?.push(peakFrame, count: channelCount, measure: true) {
-                    maxTruePeak = max(maxTruePeak, peak)
-                }
-            }
+            truePeakDetector?.raiseFlushing(&maxTruePeak)
             let truePeakDBTP: Double? = maxTruePeak > 0 ? 20.0 * log10(maxTruePeak) : nil
 
             guard let integratedLUFS = loudnessMeter?.integratedLUFS else {
@@ -455,6 +447,25 @@ public struct AudioMatchProfile: Codable, Equatable, Sendable {
         private mutating func processFrames(baseAddress: UnsafePointer<Float>?, frames: Int) {
             let channels = channelCount
             let invMicro = 1.0 / Double(microFrames)
+            if let baseAddress {
+                truePeakDetector?.raise(&maxTruePeak, interleaved: baseAddress, frames: frames, silencingNonFinite: true)
+            } else {
+                truePeakDetector?.raiseFlushing(&maxTruePeak, frames: frames)
+            }
+            // Moved out for the call, so the loop checks uniqueness once rather than once per sample.
+            var analyzers = channelAnalyzers
+            channelAnalyzers = []
+            defer { channelAnalyzers = analyzers }
+            var energies = ChannelAnalyzer.lanes(rumble: rumbleEnergy, bass: bandEnergy0, lowMid: bandEnergy1,
+                                                 mid: bandEnergy2, highMid: bandEnergy3, treble: bandEnergy4)
+            defer {
+                rumbleEnergy = energies[ChannelAnalyzer.rumbleLane]
+                bandEnergy0 = energies[ChannelAnalyzer.bassLane]
+                bandEnergy1 = energies[ChannelAnalyzer.lowMidLane]
+                bandEnergy2 = energies[ChannelAnalyzer.midLane]
+                bandEnergy3 = energies[ChannelAnalyzer.highMidLane]
+                bandEnergy4 = energies[ChannelAnalyzer.trebleLane]
+            }
             for frame in 0..<frames {
                 let offset = frame * channels
                 var frameTotal = 0.0
@@ -470,22 +481,13 @@ public struct AudioMatchProfile: Codable, Equatable, Sendable {
                     } else {
                         sample = 0.0
                     }
-                    peakFrame[channel] = sample
 
-                    let contribution = channelAnalyzers[channel].process(sample)
+                    guard analyzers[channel].weight > 0 else { continue }
+                    let contribution = analyzers[channel].process(sample)
                     frameTotal += contribution.total
                     frameVoice += contribution.voice
-                    frameK += contribution.kWeighted
-                    rumbleEnergy += contribution.rumble
-                    bandEnergy0 += contribution.bass
-                    bandEnergy1 += contribution.lowMid
-                    bandEnergy2 += contribution.mid
-                    bandEnergy3 += contribution.highMid
-                    bandEnergy4 += contribution.treble
-                }
-
-                if let peak = truePeakDetector?.push(peakFrame, count: channels, measure: true) {
-                    maxTruePeak = max(maxTruePeak, peak)
+                    frameK += contribution.bands[ChannelAnalyzer.kWeightedLane]
+                    energies += contribution.bands
                 }
 
                 totalEnergy += frameTotal
@@ -580,105 +582,112 @@ public struct AudioMatchProfile: Codable, Equatable, Sendable {
 
     // MARK: - Private DSP helpers
 
-    private struct ChannelContribution {
-        let total: Double
-        let kWeighted: Double
-        let rumble: Double
-        let voice: Double
-        let bass: Double
-        let lowMid: Double
-        let mid: Double
-        let highMid: Double
-        let treble: Double
+    /// Eight biquads advanced in step, one per lane, each with the arithmetic of `AudioBiquad.next`.
+    struct BiquadBank {
+        private let b0, b1, b2, a1, a2: SIMD8<Double>
+        private var z1 = SIMD8<Double>.zero
+        private var z2 = SIMD8<Double>.zero
+
+        init(_ filters: [AudioBiquad]) {
+            func lanes(_ value: (AudioBiquad.Coefficients) -> Double) -> SIMD8<Double> {
+                SIMD8(filters.map { value($0.coefficients) })
+            }
+            b0 = lanes(\.b0)
+            b1 = lanes(\.b1)
+            b2 = lanes(\.b2)
+            a1 = lanes(\.a1)
+            a2 = lanes(\.a2)
+        }
+
+        mutating func next(_ sample: SIMD8<Double>) -> SIMD8<Double> {
+            let output = b0 * sample + z1
+            z1 = b1 * sample - a1 * output + z2
+            z2 = b2 * sample - a2 * output
+            return output
+        }
+
+        mutating func reset() {
+            z1 = .zero
+            z2 = .zero
+        }
     }
 
-    private struct ChannelAnalyzer {
+    struct ChannelContribution {
+        let total: Double
+        let voice: Double
+        /// Weighted energy per `ChannelAnalyzer` lane. The voice lane is unfinished here, so it is not used.
+        let bands: SIMD8<Double>
+    }
+
+    struct ChannelAnalyzer {
+        static let kWeightedLane = 0
+        static let rumbleLane = 1
+        static let voiceLane = 2
+        static let lowMidLane = 3
+        static let midLane = 4
+        static let highMidLane = 5
+        static let bassLane = 6
+        static let trebleLane = 7
+
+        static func lanes(rumble: Double, bass: Double, lowMid: Double, mid: Double, highMid: Double,
+                          treble: Double) -> SIMD8<Double> {
+            SIMD8(0, rumble, 0, lowMid, mid, highMid, bass, treble)
+        }
+
         let weight: Double
-        var kShelf: AudioBiquad
-        var kHighPass: AudioBiquad
-        var rumbleLP1: AudioBiquad
-        var rumbleLP2: AudioBiquad
-        var voiceHP1: AudioBiquad
-        var voiceHP2: AudioBiquad
+        /// The filters that read the sample, in lane order.
+        var first: BiquadBank
+        /// The filters that read the first bank's output. Bass and treble have none, so an identity passes them on.
+        var second: BiquadBank
         var voiceLP1: AudioBiquad
         var voiceLP2: AudioBiquad
-        var bassLP: AudioBiquad
-        var lowMidHP: AudioBiquad
-        var lowMidLP: AudioBiquad
-        var midHP: AudioBiquad
-        var midLP: AudioBiquad
-        var highMidHP: AudioBiquad
-        var highMidLP: AudioBiquad
-        var trebleHP: AudioBiquad
 
         init(sampleRate: Double, weight: Double) {
             self.weight = weight
             let q = AudioMatchProfile.butterworthQ
             let cuts = AudioMatchProfile.bandCrossoverHz
-            kShelf = AudioLoudnessMeter.bs1770Shelf(sampleRate: sampleRate)
-            kHighPass = AudioLoudnessMeter.bs1770HighPass(sampleRate: sampleRate)
-            rumbleLP1 = AudioBiquad(.lowPass, frequency: AudioMatchProfile.rumbleCutoffHz, sampleRate: sampleRate, q: q)
-            rumbleLP2 = AudioBiquad(.lowPass, frequency: AudioMatchProfile.rumbleCutoffHz, sampleRate: sampleRate, q: q)
-            voiceHP1 = AudioBiquad(.highPass, frequency: AudioMatchProfile.voiceLowCutoffHz, sampleRate: sampleRate, q: q)
-            voiceHP2 = AudioBiquad(.highPass, frequency: AudioMatchProfile.voiceLowCutoffHz, sampleRate: sampleRate, q: q)
-            voiceLP1 = AudioBiquad(.lowPass, frequency: AudioMatchProfile.voiceHighCutoffHz, sampleRate: sampleRate, q: q)
-            voiceLP2 = AudioBiquad(.lowPass, frequency: AudioMatchProfile.voiceHighCutoffHz, sampleRate: sampleRate, q: q)
-            bassLP = AudioBiquad(.lowPass, frequency: cuts[0], sampleRate: sampleRate, q: q)
-            lowMidHP = AudioBiquad(.highPass, frequency: cuts[0], sampleRate: sampleRate, q: q)
-            lowMidLP = AudioBiquad(.lowPass, frequency: cuts[1], sampleRate: sampleRate, q: q)
-            midHP = AudioBiquad(.highPass, frequency: cuts[1], sampleRate: sampleRate, q: q)
-            midLP = AudioBiquad(.lowPass, frequency: cuts[2], sampleRate: sampleRate, q: q)
-            highMidHP = AudioBiquad(.highPass, frequency: cuts[2], sampleRate: sampleRate, q: q)
-            highMidLP = AudioBiquad(.lowPass, frequency: cuts[3], sampleRate: sampleRate, q: q)
-            trebleHP = AudioBiquad(.highPass, frequency: cuts[3], sampleRate: sampleRate, q: q)
+            func filter(_ shape: AudioBiquad.Shape, _ frequency: Double) -> AudioBiquad {
+                AudioBiquad(shape, frequency: frequency, sampleRate: sampleRate, q: q)
+            }
+            first = BiquadBank([
+                AudioLoudnessMeter.bs1770Shelf(sampleRate: sampleRate),
+                filter(.lowPass, AudioMatchProfile.rumbleCutoffHz),
+                filter(.highPass, AudioMatchProfile.voiceLowCutoffHz),
+                filter(.highPass, cuts[0]),
+                filter(.highPass, cuts[1]),
+                filter(.highPass, cuts[2]),
+                filter(.lowPass, cuts[0]),
+                filter(.highPass, cuts[3]),
+            ])
+            second = BiquadBank([
+                AudioLoudnessMeter.bs1770HighPass(sampleRate: sampleRate),
+                filter(.lowPass, AudioMatchProfile.rumbleCutoffHz),
+                filter(.highPass, AudioMatchProfile.voiceLowCutoffHz),
+                filter(.lowPass, cuts[1]),
+                filter(.lowPass, cuts[2]),
+                filter(.lowPass, cuts[3]),
+                AudioBiquad(coefficients: .identity),
+                AudioBiquad(coefficients: .identity),
+            ])
+            voiceLP1 = filter(.lowPass, AudioMatchProfile.voiceHighCutoffHz)
+            voiceLP2 = filter(.lowPass, AudioMatchProfile.voiceHighCutoffHz)
         }
 
         mutating func process(_ sample: Double) -> ChannelContribution {
-            guard weight > 0 else {
-                return ChannelContribution(
-                    total: 0, kWeighted: 0, rumble: 0, voice: 0,
-                    bass: 0, lowMid: 0, mid: 0, highMid: 0, treble: 0
-                )
-            }
-            let kSample = kHighPass.next(kShelf.next(sample))
-            let rSample = rumbleLP2.next(rumbleLP1.next(sample))
-            let vSample = voiceLP2.next(voiceLP1.next(voiceHP2.next(voiceHP1.next(sample))))
-            let b0 = bassLP.next(sample)
-            let b1 = lowMidLP.next(lowMidHP.next(sample))
-            let b2 = midLP.next(midHP.next(sample))
-            let b3 = highMidLP.next(highMidHP.next(sample))
-            let b4 = trebleHP.next(sample)
-
+            let filtered = second.next(first.next(SIMD8(repeating: sample)))
+            let voice = voiceLP2.next(voiceLP1.next(filtered[Self.voiceLane]))
             return ChannelContribution(
                 total: weight * sample * sample,
-                kWeighted: weight * kSample * kSample,
-                rumble: weight * rSample * rSample,
-                voice: weight * vSample * vSample,
-                bass: weight * b0 * b0,
-                lowMid: weight * b1 * b1,
-                mid: weight * b2 * b2,
-                highMid: weight * b3 * b3,
-                treble: weight * b4 * b4
+                voice: weight * voice * voice,
+                bands: weight * filtered * filtered
             )
         }
 
         mutating func reset() {
-            kShelf.reset()
-            kHighPass.reset()
-            rumbleLP1.reset()
-            rumbleLP2.reset()
-            voiceHP1.reset()
-            voiceHP2.reset()
+            first.reset()
+            second.reset()
             voiceLP1.reset()
             voiceLP2.reset()
-            bassLP.reset()
-            lowMidHP.reset()
-            lowMidLP.reset()
-            midHP.reset()
-            midLP.reset()
-            highMidHP.reset()
-            highMidLP.reset()
-            trebleHP.reset()
         }
     }
 

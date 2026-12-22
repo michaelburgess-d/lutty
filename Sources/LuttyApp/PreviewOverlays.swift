@@ -294,7 +294,7 @@ extension Workspace {
             guard canvas.width > 0, canvas.height > 0 else { return nil }
             pixelSize = canvas
         } else {
-            let crop = grade.normalizedCrop(for: sourceSize)
+            let crop = ignoringSliderTicks { grade }.normalizedCrop(for: sourceSize)
             pixelSize = CGSize(
                 width: crop.width * sourceSize.width,
                 height: crop.height * sourceSize.height

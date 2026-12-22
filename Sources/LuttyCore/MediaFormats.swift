@@ -174,9 +174,16 @@ public enum MediaFormats {
         FFmpegTools.setPaths(ffmpeg: ffmpeg, ffprobe: ffprobe)
     }
 
+    /// `capabilities.ffmpegAvailable` without probing the encoders, which takes a quarter of a second.
+    public static var ffmpegAvailable: Bool { isAvailable(FFmpegTools.discovery) }
+
+    private static func isAvailable(_ tools: FFmpegTools.Discovery) -> Bool {
+        tools.ffmpeg != nil && tools.ffprobe != nil
+    }
+
     public static var capabilities: Capabilities {
         let tools = FFmpegTools.discovery
-        let available = tools.ffmpeg != nil && tools.ffprobe != nil
+        let available = isAvailable(tools)
         return Capabilities(stillFormats: stillWriters,
                             videoFormats: VideoContainer.allCases.map { container in
             let backend = container == .mkv ? "ffmpeg" : "avfoundation"

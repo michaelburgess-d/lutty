@@ -29,6 +29,14 @@ struct SnappedShotSegmentsState {
     var lastNotifiedOwner: UUID?
     var lastNotifiedGap = false
     var notifyScheduled = false
+    /// The file `Workspace.timelineLoad` was started for, as it was then.
+    var frameTimelineFile: UnifyFileFingerprint?
+    var recent = RecentExactSegments()
+    /// The time map of `segments`, for the draws between two edits.
+    var timeMap: TimelineTimeMap?
+    /// Where buffered reverse play is, and the playhead it last published. Views follow the playhead, so it moves
+    /// less often than the clock; the viewer reads the exact position here.
+    var reversePlayback: (position: Double, published: Double)?
 }
 
 /// Manual per-shot Picture grading engine on `Workspace` (Plan 30).

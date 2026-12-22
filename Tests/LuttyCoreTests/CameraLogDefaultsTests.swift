@@ -39,6 +39,100 @@ struct CameraLogDefaultsTests {
         #expect(decoded == stored)
     }
 
+    // A 2,048-record cap dropped the tags of a larger library, so its Apple Log clips resolved to Display and the
+    // app's export waited for ever.
+    @Test(.fastTest) func aFullLibraryKeepsEveryTag() {
+        let clips = (0..<MediaFiles.limit).map { URL(fileURLWithPath: "/Volumes/Card/FULL_\($0).mov") }
+        let tags = PreviewMedia.CameraLogTags()
+        let (known, missing) = (clips.prefix(clips.count / 2), clips.dropFirst(clips.count / 2))
+        for clip in known { tags.record(.appleLog, for: clip) }
+        for clip in missing { tags.record(.appleLog, for: clip) }
+        #expect(clips.allSatisfy { tags.profile(for: $0) == .some(.appleLog) })
+
+        // A workspace can hold more files than one folder scan returns.
+        let larger = (0..<(PreviewMedia.CameraLogTags.defaultRecordLimit + 50)).map {
+            (source: URL(fileURLWithPath: "/Volumes/Card/LARGE_\($0).mov"),
+             record: PreviewMedia.CameraLogTags.Record(profile: .appleLog, revision: nil))
+        }
+        tags.seed(larger)
+        #expect(larger.allSatisfy { tags.profile(for: $0.source) == .some(.appleLog) })
+
+        // Without a larger request the oldest records still make room for new ones.
+        let bounded = PreviewMedia.CameraLogTags()
+        for clip in larger { bounded.record(.appleLog, for: clip.source) }
+        #expect(bounded.profile(for: larger[0].source) == nil)
+        #expect(bounded.profile(for: larger[larger.count - 1].source) == .some(.appleLog))
+    }
+
+    @Test(.fastTest) func batchInspectionReadsEachFileOnceInOrderAndBoundsConcurrency() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "lutty-tag-batch-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // Unreadable clips are enough: the read hook runs before the file is opened.
+        let clips = (0..<12).map { folder.appending(path: "BATCH_\($0).mov") }
+        for clip in clips { try Data("not a movie".utf8).write(to: clip) }
+        let reads = ReadLog()
+        let tags = PreviewMedia.CameraLogTags()
+        let changed = await tags.inspect(clips + clips) { url in
+            await reads.begin(url)
+            try? await Task.sleep(for: .milliseconds(2))
+            await reads.end()
+        }
+        #expect(changed == clips)
+        let (started, peak) = await (reads.started, reads.peak)
+        #expect(started.count == clips.count)
+        #expect(Set(started) == Set(clips))
+        #expect((1...4).contains(peak))
+
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await PreviewMedia.CameraLogTags().inspect(clips) { url in await reads.begin(url) }
+        }
+        let cancelledChanges = await cancelled.value
+        let startedAfterCancel = await reads.started
+        #expect(cancelledChanges.isEmpty)
+        #expect(startedAfterCancel.count == clips.count)
+    }
+
+    private actor ReadLog {
+        private(set) var started: [URL] = []
+        private(set) var peak = 0
+        private var active = 0
+
+        func begin(_ url: URL) {
+            started.append(url)
+            active += 1
+            peak = max(peak, active)
+        }
+
+        func end() { active -= 1 }
+    }
+
+    // A project package stores no tags, so its commands share them through the analysis cache.
+    @Test(.tags(.media), .mediaTest) func projectTagsComeFromTheAnalysisCache() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "lutty-tag-cache-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let clip = folder.appending(path: "IMG_0001.mov")
+        try await Self.writeClip(to: clip, appleLog: true)
+        let cache = AnalysisCache(directory: folder.appending(path: "cache", directoryHint: .isDirectory))
+
+        let dryRun = PreviewMedia.CameraLogTags()
+        await dryRun.inspect([clip], cache: cache, readOnly: true)
+        #expect(try cache.stats().entries == 0)
+
+        let first = PreviewMedia.CameraLogTags()
+        await first.inspect([clip], cache: cache, readOnly: false)
+        #expect(try cache.stats().entries == 1)
+        #expect(first.record(for: clip) == dryRun.record(for: clip))
+
+        let second = PreviewMedia.CameraLogTags()
+        await second.inspect([clip], cache: cache, readOnly: false)
+        #expect(second.record(for: clip) == first.record(for: clip))
+        #expect(second.record(for: clip)?.revision != nil)
+        #expect(try cache.stats().entries == 1)
+    }
+
     @Test(.tags(.media), .mediaTest) func neverOpenedTaggedClipDefaultsLikeTheViewer() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "lutty-camera-tags-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

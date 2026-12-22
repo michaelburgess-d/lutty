@@ -72,6 +72,7 @@ struct WorkspaceView: View {
     private var chromeBleed: Edge.Set { workspace.nativeFullscreen ? .top : [] }
 
     var body: some View {
+        let _ = BodyCounts.note("WorkspaceView")
         let regions = workspace.columnRegions
         let showsHub = !workspace.hasActiveProject
         let isHubUtility = workspace.page == .settings || workspace.page == .help || workspace.page == .updates
@@ -82,7 +83,12 @@ struct WorkspaceView: View {
             ? Self.leftBiasTrafficLightInset : 0
         let recovery = [workspace.libraryRecoveryMessage, workspace.workflow.recoveryMessage,
                         workspace.libraryWriteError].compactMap { $0 }
-        let statusTray = workspace.statusTrayModel(regions: regions, recovery: recovery)
+        let previewTray = workspace.ignoringSliderTicks { workspace.previewTrayModel(regions: regions) }
+        // `InfoTrayHost` builds its own model; only a hidden Inspector folds the info into the Preview tray.
+        let foldedInfo = (regions.showsRail && !effectiveShowsInspector && !showsHub)
+            ? adjustedFoldedSummary(workspace.ignoringSliderTicks {
+                workspace.infoTrayModel(recovery: recovery)
+            }.foldedSummary) : nil
         GeometryReader { geometry in
             let inspectorWidth = regions.effectiveInspectorWidth(in: geometry.size.width)
             VStack(alignment: .leading, spacing: 0) {
@@ -119,7 +125,8 @@ struct WorkspaceView: View {
                     bottomTrays(regions: regions,
                                 showsHub: showsHub,
                                 effectiveShowsInspector: effectiveShowsInspector,
-                                statusTray: statusTray,
+                                previewTray: previewTray,
+                                foldedInfo: foldedInfo,
                                 recovery: recovery,
                                 inspectorWidth: inspectorWidth,
                                 windowWidth: geometry.size.width)
@@ -148,7 +155,8 @@ struct WorkspaceView: View {
         regions: LuttyCore.PreviewLayout.Regions,
         showsHub: Bool,
         effectiveShowsInspector: Bool,
-        statusTray: StatusTrayModel,
+        previewTray: PreviewTrayModel,
+        foldedInfo: InfoAreaModel.FoldedSummary?,
         recovery: [String],
         inspectorWidth: CGFloat,
         windowWidth: CGFloat
@@ -162,7 +170,7 @@ struct WorkspaceView: View {
                 if regions.side == .left {
                     previewTrayView(
                         regions: regions,
-                        statusTray: statusTray,
+                        model: previewTray,
                         foldedInfo: nil,
                         availableWidth: infoColumnWidth,
                         isProjectHub: showsHub
@@ -172,7 +180,6 @@ struct WorkspaceView: View {
                     LuttyDivider(vertical: true)
                     InfoTrayHost(
                         workspace: workspace,
-                        regions: regions,
                         recovery: recovery,
                         onTapMode: handleInfoModeTap,
                         onTapRecording: handleRecordingTap,
@@ -183,7 +190,6 @@ struct WorkspaceView: View {
                 } else {
                     InfoTrayHost(
                         workspace: workspace,
-                        regions: regions,
                         recovery: recovery,
                         onTapMode: handleInfoModeTap,
                         onTapRecording: handleRecordingTap,
@@ -194,7 +200,7 @@ struct WorkspaceView: View {
                     LuttyDivider(vertical: true)
                     previewTrayView(
                         regions: regions,
-                        statusTray: statusTray,
+                        model: previewTray,
                         foldedInfo: nil,
                         availableWidth: infoColumnWidth,
                         isProjectHub: showsHub
@@ -213,7 +219,6 @@ struct WorkspaceView: View {
             HubFooterHost(
                 workspace: workspace,
                 jobs: workspace.jobs,
-                regions: regions,
                 recovery: recovery,
                 availableWidth: safeWindow,
                 onTapMode: handleInfoModeTap,
@@ -228,8 +233,8 @@ struct WorkspaceView: View {
             let safeWindow = windowWidth.isFinite ? max(0, windowWidth) : 0
             previewTrayView(
                 regions: regions,
-                statusTray: statusTray,
-                foldedInfo: adjustedFoldedSummary(statusTray.info.foldedSummary),
+                model: previewTray,
+                foldedInfo: foldedInfo,
                 availableWidth: safeWindow,
                 isProjectHub: false
             )
@@ -253,7 +258,7 @@ struct WorkspaceView: View {
 
     private func previewTrayView(
         regions: LuttyCore.PreviewLayout.Regions,
-        statusTray: StatusTrayModel,
+        model: PreviewTrayModel,
         foldedInfo: InfoAreaModel.FoldedSummary?,
         availableWidth: CGFloat,
         isProjectHub: Bool
@@ -262,7 +267,7 @@ struct WorkspaceView: View {
             workspace: workspace,
             jobs: workspace.jobs,
             regions: regions,
-            model: statusTray.preview,
+            model: model,
             foldedInfo: foldedInfo,
             availableWidth: availableWidth,
             isProjectHub: isProjectHub,
@@ -407,11 +412,13 @@ struct WorkspaceView: View {
             let timelineLanesHeight: CGFloat? = if !showsHub && regions.showsLanes {
                 switch regions.transport {
                 case .clip:
-                    WorkspaceTray.requiredTimelineLanesHeight(
-                        for: workspace,
-                        windowHeight: windowHeight,
-                        showsMoments: regions.showsMomentsLane
-                    )
+                    workspace.ignoringSliderTicks {
+                        WorkspaceTray.requiredTimelineLanesHeight(
+                            for: workspace,
+                            windowHeight: windowHeight,
+                            showsMoments: regions.showsMomentsLane
+                        )
+                    }
                 case .storyboard:
                     UnifyNLETimelineView.measuredLanesHeight(for: workspace.unify)
                 default:
@@ -420,10 +427,9 @@ struct WorkspaceView: View {
             } else {
                 nil
             }
-            let extraTrayHeight: CGFloat = showsHub ? 0 : WorkspaceTray.requiredExtraTrayHeight(
-                for: workspace,
-                showsLanes: regions.showsLanes
-            )
+            let extraTrayHeight: CGFloat = showsHub ? 0 : workspace.ignoringSliderTicks {
+                WorkspaceTray.requiredExtraTrayHeight(for: workspace, showsLanes: regions.showsLanes)
+            }
             let layout = regions.measured(
                 in: CGSize(width: columnWidth, height: geometry.size.height),
                 timelineLanesHeight: timelineLanesHeight,
@@ -760,7 +766,6 @@ private struct InfoTrayHost: View {
     @ObservedObject private var automation: AutomationWorkspace
     @ObservedObject private var tutorials: GuidedTutorials
     @ObservedObject private var settings = LuttySettings.shared
-    let regions: LuttyCore.PreviewLayout.Regions
     let recovery: [String]
     let hideHubVersion: Bool
     let onTapMode: () -> Void
@@ -769,7 +774,6 @@ private struct InfoTrayHost: View {
 
     init(
         workspace: Workspace,
-        regions: LuttyCore.PreviewLayout.Regions,
         recovery: [String],
         hideHubVersion: Bool = false,
         onTapMode: @escaping () -> Void,
@@ -780,7 +784,6 @@ private struct InfoTrayHost: View {
         _depthSession = ObservedObject(wrappedValue: workspace.depthSession)
         _automation = ObservedObject(wrappedValue: workspace.automation)
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
-        self.regions = regions
         self.recovery = recovery
         self.hideHubVersion = hideHubVersion
         self.onTapMode = onTapMode
@@ -789,6 +792,7 @@ private struct InfoTrayHost: View {
     }
 
     var body: some View {
+        let _ = BodyCounts.note("InfoTrayHost")
         let activeProject = workspace.projectSession.activeProject
         let isProjectHub = activeProject == nil
         let isSourceClipTab: Bool = [.media, .looks, .touchUp, .picture, .video, .videoEffects, .audio, .text].contains(workspace.page)
@@ -813,7 +817,7 @@ private struct InfoTrayHost: View {
             tutorials.run != nil,
             settings.showTimelyTips
         )
-        var info = workspace.statusTrayModel(regions: regions, recovery: recovery).info
+        var info = workspace.ignoringSliderTicks { workspace.infoTrayModel(recovery: recovery) }
         if isProjectHub && hideHubVersion {
             info.versionLabel = ""
         }
@@ -852,7 +856,6 @@ private struct InfoTrayHost: View {
 private struct HubFooterHost: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var jobs: BackgroundJobs
-    let regions: LuttyCore.PreviewLayout.Regions
     let recovery: [String]
     let availableWidth: CGFloat
     let onTapMode: () -> Void
@@ -866,7 +869,6 @@ private struct HubFooterHost: View {
         HStack(alignment: .center, spacing: 0) {
             InfoTrayHost(
                 workspace: workspace,
-                regions: regions,
                 recovery: recovery,
                 hideHubVersion: hasActiveJobs,
                 onTapMode: onTapMode,
@@ -1113,11 +1115,13 @@ struct NavigationRail: View {
     }
 
     var body: some View {
+        let _ = BodyCounts.note("NavigationRail")
         let hasProject = workspace.hasActiveProject
         let policy = workspace.activeTabPolicy
         let visibleRail = Set(policy.visibleRailPages)
         let visibleEditTabs = Self.editTabs.filter { visibleRail.contains($0.automationName) }
         let visibleMakeTabs = Self.makeTabs.filter { visibleRail.contains($0.automationName) }
+        let editedScopes = hasProject ? workspace.editedScopesForCurrentFile : []
         VStack(spacing: 0) {
             // Top-anchored ScrollView holding Edit and Make tabs (or the Hub Projects item when no project is open).
             GeometryReader { geometry in
@@ -1127,7 +1131,7 @@ struct NavigationRail: View {
                             if hasProject {
                                 if !visibleEditTabs.isEmpty {
                                     VStack(spacing: Self.tabSpacing) {
-                                        ForEach(visibleEditTabs, id: \.self) { railTab($0, policy: policy) }
+                                        ForEach(visibleEditTabs, id: \.self) { railTab($0, policy: policy, editedScopes: editedScopes) }
                                     }
                                 }
                                 if !visibleEditTabs.isEmpty && !visibleMakeTabs.isEmpty {
@@ -1135,7 +1139,7 @@ struct NavigationRail: View {
                                 }
                                 if !visibleMakeTabs.isEmpty {
                                     VStack(spacing: Self.tabSpacing) {
-                                        ForEach(visibleMakeTabs, id: \.self) { railTab($0, policy: policy) }
+                                        ForEach(visibleMakeTabs, id: \.self) { railTab($0, policy: policy, editedScopes: editedScopes) }
                                     }
                                 }
                             } else {
@@ -1157,7 +1161,7 @@ struct NavigationRail: View {
 
             // Bottom-pinned App group outside the ScrollView (`UX-133`): always reachable at a fixed bottom edge.
             VStack(spacing: Self.tabSpacing) {
-                ForEach(Self.appTabs, id: \.self) { railTab($0, policy: policy) }
+                ForEach(Self.appTabs, id: \.self) { railTab($0, policy: policy, editedScopes: editedScopes) }
             }
             .padding(.top, Self.tabSpacing)
             .padding(.bottom, Self.verticalPadding)
@@ -1197,7 +1201,7 @@ struct NavigationRail: View {
         .accessibilityIdentifier("lutty.rail.projects")
     }
 
-    private func railTab(_ page: Page, policy: ProjectTabPolicy) -> some View {
+    private func railTab(_ page: Page, policy: ProjectTabPolicy, editedScopes: Set<EditScope>) -> some View {
         let isAppTab = Self.appTabs.contains(page)
         let active = workspace.page.railPage == page
             && (workspace.hasActiveProject || isAppTab)
@@ -1259,7 +1263,7 @@ struct NavigationRail: View {
             RailIcon(symbol: page.railIcon(for: policy),
                      selected: active,
                      hovered: pointer.hoveredPage == page,
-                     edited: workspace.hasActiveProject && workspace.railPageEdited(page),
+                     edited: workspace.railPageEdited(page, scopes: editedScopes),
                      tint: page.railAccentColor,
                      label: label)
         }

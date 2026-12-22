@@ -7,6 +7,7 @@ import SwiftUI
 import LuttyUnify
 import LuttyProject
 import LuttyWorkflow
+import os
 
 /// Isolated high-frequency playback clock and draft-render progress for `UnifyWorkspace`
 /// (mirroring `Workspace`'s `PlaybackPosition`).
@@ -865,17 +866,27 @@ final class UnifyWorkspace: ObservableObject {
         let missing = snapshot.keys.indices.filter { analyzed[snapshot.keys[$0]] == nil }
         // Every file is tried, so one unreadable file is reported alongside any others rather than hiding them.
         var failed: [URL: String] = [:]
-        for (done, index) in missing.enumerated() {
-            if reporting { status = .analyzing(done: done, total: missing.count) }
-            try Task.checkCancellation()
-            let key = snapshot.keys[index]
-            if analyzed[key] != nil { continue }
-            if let cached = items[key] {
-                analyzed[key] = cached
-                continue
-            }
+        if reporting, !missing.isEmpty { status = .analyzing(done: 0, total: missing.count) }
+        let engine = engine
+        let sources = snapshot.sources
+        let keys = snapshot.keys
+        let upcoming = OSAllocatedUnfairLock(initialState: missing[...])
+        var done = 0
+        try await withOrderedAnalysis(limit: Unify.analysisWidth(for: missing.map { sources[$0] }), read: {
+            upcoming.withLock { $0.popFirst() }
+        }, analyse: { index -> (Int, Result<UnifyItem?, any Error>) in
+            // Another plan may have measured it since.
+            if let cached = await self.items[keys[index]] { return (index, .success(cached)) }
             do {
-                guard let item = try await Unify.analyze([snapshot.sources[index]]).first else {
+                return (index, .success(try await Unify.analyze([sources[index]], engine: engine).first))
+            } catch {
+                return (index, .failure(error))
+            }
+        }, consume: { index, result in
+            try Task.checkCancellation()
+            let key = keys[index]
+            do {
+                guard let item = try result.get() else {
                     throw LuttyError.message("\(key.url.lastPathComponent) could not be read.")
                 }
                 items[key] = item
@@ -886,7 +897,11 @@ final class UnifyWorkspace: ObservableObject {
                 if error is CancellationError { throw error }
                 failed[key.url] = Self.describe(error, for: key.url)
             }
-        }
+            done += 1
+            if reporting, done < missing.count { status = .analyzing(done: done, total: missing.count) }
+            return true
+        })
+        try Task.checkCancellation()
         var healthySources: [UnifySource] = []
         var healthyKeys: [Source] = []
         var healthyItems: [UnifyItem] = []

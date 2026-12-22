@@ -142,7 +142,7 @@ extension WorkspaceOperation {
 
     func runEnhance(_ files: [String], steps: [EnhanceStep], unedited: Bool, dryRun: Bool)
         async throws -> (Any, WorkspaceState?) {
-        let analyzers = Enhance.Analyzers.live(engine: GradeEngine())
+        let analyzers = Enhance.Analyzers.live(engine: GradeEngine(context: SharedCIContexts.working))
         let styleAutoMethod = SettingsStore.shared.string(for: "editing.styleAuto.method")
             .flatMap(StyleAutoMethod.init(rawValue:)) ?? .standard
         var rows: [[String: Any]] = []

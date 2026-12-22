@@ -132,8 +132,178 @@ package struct AnalysisCache: Sendable {
         try openDatabase().database.generation()
     }
 
+    /// One open connection for several reads. It is valid only inside the `withSession` closure that receives it.
+    package struct Session {
+        fileprivate let cache: AnalysisCache
+        fileprivate let opened: (database: CacheDatabase, canonicalDirectory: URL)
+
+        package func generation() throws -> String {
+            try opened.database.generation()
+        }
+
+        package func get(_ keys: [AnalysisCacheKey], touchLRU: Bool = true) throws -> Snapshot {
+            try cache.get(keys, touchLRU: touchLRU, using: opened)
+        }
+
+        package func contains(_ keys: [AnalysisCacheKey]) throws -> Set<AnalysisCacheKey> {
+            try cache.contains(keys, using: opened)
+        }
+
+        package func openArtifacts(for keys: [AnalysisCacheKey],
+                                   touchLRU: Bool = true) throws -> [AnalysisCacheKey: ArtifactLease] {
+            try cache.openArtifacts(for: keys, touchLRU: touchLRU, using: opened)
+        }
+    }
+
+    /// Keep sessions short: a cleared or replaced cache directory is noticed only when the next one opens.
+    package func withSession<T>(_ body: (Session) throws -> T) throws -> T {
+        try body(Session(cache: self, opened: openDatabase()))
+    }
+
+    /// Returns the keys that have an entry, without reading payloads or touching LRU order.
+    /// A present entry can still turn out to be damaged when it is read.
+    package func contains(_ keys: [AnalysisCacheKey]) throws -> Set<AnalysisCacheKey> {
+        guard !keys.isEmpty else { return [] }
+        return try contains(keys, using: openDatabase())
+    }
+
+    private func contains(
+        _ keys: [AnalysisCacheKey], using opened: (database: CacheDatabase, canonicalDirectory: URL)
+    ) throws -> Set<AnalysisCacheKey> {
+        let database = opened.database
+        return try database.readTransaction {
+            try database.withStatement("SELECT 1 FROM entries WHERE digest = ?") { row in
+                var present: Set<AnalysisCacheKey> = []
+                for key in keys where !present.contains(key) {
+                    try Task.checkCancellation()
+                    try database.bind(key.digest, to: row, at: 1)
+                    let status = sqlite3_step(row)
+                    if status == SQLITE_ROW {
+                        present.insert(key)
+                    } else {
+                        try database.check(status, expecting: SQLITE_DONE)
+                    }
+                    try database.reset(row)
+                }
+                return present
+            }
+        }
+    }
+
+    /// The batch form of `openArtifact(for:touchLRU:)`: same results and LRU order as calling it once per key, in order.
+    /// Each payload stays in memory, or holds a file descriptor when it is over 64 KiB, until its lease is released.
+    /// Ask for a few hundred keys at a time.
+    package func openArtifacts(for keys: [AnalysisCacheKey],
+                               touchLRU: Bool = true) throws -> [AnalysisCacheKey: ArtifactLease] {
+        guard !keys.isEmpty else { return [:] }
+        return try openArtifacts(for: keys, touchLRU: touchLRU, using: openDatabase())
+    }
+
+    private func openArtifacts(
+        for keys: [AnalysisCacheKey], touchLRU: Bool,
+        using opened: (database: CacheDatabase, canonicalDirectory: URL)
+    ) throws -> [AnalysisCacheKey: ArtifactLease] {
+        let database = opened.database
+        var leases: [AnalysisCacheKey: ArtifactLease] = [:]
+        var others: [AnalysisCacheKey] = []
+        try database.readTransaction {
+            try database.withStatement("""
+                SELECT byte_size, CASE WHEN blob_sha256 IS NULL THEN payload END, payload_hash, blob_sha256
+                FROM entries WHERE digest = ?2
+                """) { row in
+                var seen: Set<AnalysisCacheKey> = []
+                for key in keys where seen.insert(key).inserted {
+                    try Task.checkCancellation()
+                    let found = try database.lookup(key.digest, using: row)
+                    try database.reset(row)
+                    switch found {
+                    case .missing:
+                        continue
+                    case .inlineHit(let data):
+                        leases[key] = ArtifactLease(
+                            inlineData: data,
+                            sha256: AnalysisCacheKey.hexString(SHA256.hash(data: data)),
+                            ephemeralDirectory: opened.canonicalDirectory
+                        )
+                    case .damaged, .blob:
+                        others.append(key)
+                    }
+                }
+            }
+        }
+        // Side-store leases and damaged-row cleanup need work outside the read transaction.
+        for key in others {
+            if let lease = try openArtifact(for: key, touchLRU: false) { leases[key] = lease }
+        }
+        if touchLRU, !leases.isEmpty {
+            touchInOrder(keys.filter { leases[$0] != nil }.map(\.digest), database: database)
+        }
+        return leases
+    }
+
+    /// Later digests become more recent. Best effort, as an LRU touch must never fail a verified read.
+    private func touchInOrder(_ digests: [String], database: CacheDatabase) {
+        sqlite3_busy_timeout(database.connection, min(busyTimeoutMilliseconds, 10))
+        defer { sqlite3_busy_timeout(database.connection, busyTimeoutMilliseconds) }
+        try? database.transaction {
+            let first = try database.nextAccessOrder()
+            try database.withStatement("UPDATE entries SET access_order = ? WHERE digest = ?") { touch in
+                for (index, digest) in digests.enumerated() {
+                    let (order, overflow) = first.addingReportingOverflow(Int64(index))
+                    guard !overflow else { throw CacheError.unavailable }
+                    try database.check(sqlite3_bind_int64(touch, 1, order))
+                    try database.bind(digest, to: touch, at: 2)
+                    try database.done(touch)
+                    try database.reset(touch)
+                }
+            }
+        }
+    }
+
+    /// Reads inline payloads without creating, migrating, repairing or touching anything on disk.
+    /// Whatever can't be read that way, including payloads over 64 KiB, is a miss.
+    package func peek(_ keys: [AnalysisCacheKey]) -> [AnalysisCacheKey: Data] {
+        guard !keys.isEmpty, directory.isFileURL,
+              let canonicalPath = directory.withUnsafeFileSystemRepresentation({ path -> String? in
+                  var info = stat()
+                  guard let path, lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+                        info.st_uid == geteuid(), info.st_mode & 0o077 == 0,
+                        let resolved = realpath(path, nil) else { return nil }
+                  defer { free(resolved) }
+                  return String(cString: resolved)
+              }) else { return [:] }
+        let file = URL(fileURLWithPath: canonicalPath, isDirectory: true).appending(path: "index.sqlite")
+        // SQLite creates a missing -wal or -shm file even for a read-only connection.
+        for suffix in ["", "-wal", "-shm"] {
+            var info = stat()
+            guard lstat(file.path + suffix, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else { return [:] }
+        }
+        guard let database = try? CacheDatabase(readOnlyFile: file, busyTimeoutMilliseconds: busyTimeoutMilliseconds),
+              (try? database.hasCurrentSchema()) == true else { return [:] }
+        let hits: [AnalysisCacheKey: Data]? = try? database.readTransaction {
+            try database.withStatement("""
+                SELECT byte_size, CASE WHEN blob_sha256 IS NULL THEN payload END, payload_hash, blob_sha256
+                FROM entries WHERE digest = ?2
+                """) { row in
+                var hits: [AnalysisCacheKey: Data] = [:]
+                for key in keys where hits[key] == nil {
+                    try Task.checkCancellation()
+                    if case .inlineHit(let data) = try database.lookup(key.digest, using: row) { hits[key] = data }
+                    try database.reset(row)
+                }
+                return hits
+            }
+        }
+        return hits ?? [:]
+    }
+
     package func get(_ keys: [AnalysisCacheKey], touchLRU: Bool = true) throws -> Snapshot {
-        let opened = try openDatabase()
+        try get(keys, touchLRU: touchLRU, using: openDatabase())
+    }
+
+    private func get(_ keys: [AnalysisCacheKey], touchLRU: Bool,
+                     using opened: (database: CacheDatabase, canonicalDirectory: URL)) throws -> Snapshot {
         let database = opened.database
         let sideStore = AnalysisArtifactSideStore(rootDirectory: opened.canonicalDirectory)
         let uniqueKeys = Set(keys)
@@ -145,6 +315,8 @@ package struct AnalysisCache: Sendable {
             let expectedHash: Data
         }
 
+        var accessOrders: [String: Int64] = [:]
+        var newest: (order: Int64, count: Int64) = (0, 0)
         let readResult: (
             generation: String,
             hits: [AnalysisCacheKey: Data],
@@ -161,17 +333,20 @@ package struct AnalysisCache: Sendable {
                 return (generation, hits, hitDigests, damagedEntries, sideStoreCandidates)
             }
             hits.reserveCapacity(uniqueKeys.count)
+            if touchLRU { newest = try database.newestAccessOrder() }
             try database.withStatement("""
                 SELECT byte_size,
                        CASE WHEN blob_sha256 IS NULL AND length(payload) <= ? THEN payload END,
                        payload_hash,
-                       blob_sha256
+                       blob_sha256,
+                       access_order
                 FROM entries WHERE digest = ?
                 """) { lookup in
                 try database.check(sqlite3_bind_int64(lookup, 1, Self.maximumPayloadBytes))
                 for key in uniqueKeys {
                     try Task.checkCancellation()
                     let result = try database.lookup(key.digest, using: lookup)
+                    if touchLRU { accessOrders[key.digest] = sqlite3_column_int64(lookup, 4) }
                     try database.reset(lookup)
                     switch result {
                     case .missing:
@@ -240,7 +415,9 @@ package struct AnalysisCache: Sendable {
         }
 
         let hasDamaged = !damagedEntries.isEmpty
+        // Touching exactly the entries that already share the newest position would leave the eviction order unchanged.
         let shouldTouch = touchLRU && !hitDigests.isEmpty
+            && !(Int64(hitDigests.count) == newest.count && hitDigests.allSatisfy { accessOrders[$0] == newest.order })
         if hasDamaged || shouldTouch {
             let shortTouchTimeout = !hasDamaged && shouldTouch
             if shortTouchTimeout {
@@ -631,6 +808,21 @@ internal final class CacheDatabase {
         sqlite3_busy_timeout(connection, busyTimeoutMilliseconds)
     }
 
+    /// Never creates or changes a file, including the shared-memory index.
+    init(readOnlyFile file: URL, busyTimeoutMilliseconds: Int32) throws {
+        var opened: OpaquePointer?
+        let result = sqlite3_open_v2(
+            file.absoluteString + "?readonly_shm=1", &opened,
+            SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW, nil
+        )
+        guard result == SQLITE_OK, let opened else {
+            if let opened { sqlite3_close(opened) }
+            throw CacheError.sqlite(result)
+        }
+        connection = opened
+        sqlite3_busy_timeout(connection, busyTimeoutMilliseconds)
+    }
+
     deinit { sqlite3_close(connection) }
 
     func initializeSchema() throws {
@@ -704,6 +896,10 @@ internal final class CacheDatabase {
             UPDATE blobs SET ref_count = ref_count - 1 WHERE sha256 = OLD.blob_sha256;
         END;
         """
+
+    func hasCurrentSchema() throws -> Bool {
+        try scalar("PRAGMA application_id") == Self.applicationID && scalar("PRAGMA user_version") == Self.schemaVersion
+    }
 
     func validateSchema() throws {
         guard try scalar("PRAGMA application_id") == Self.applicationID else { throw CacheError.unavailable }
@@ -894,56 +1090,70 @@ internal final class CacheDatabase {
         guard currentBytes > byteLimit else { return }
 
         struct Candidate {
+            let accessOrder: Int64
             let digest: String
             let byteSize: Int64
             let blobSHA256: String?
             let blobRefCount: Int64?
         }
 
-        var candidates: [Candidate] = []
-        try withStatement("""
-            SELECT e.digest, e.byte_size, e.blob_sha256, b.ref_count
-            FROM entries e
-            LEFT JOIN blobs b ON b.sha256 = e.blob_sha256
-            ORDER BY e.access_order ASC, e.digest ASC
-            """) { row in
-            while true {
-                let status = sqlite3_step(row)
-                if status == SQLITE_DONE { break }
-                try check(status, expecting: SQLITE_ROW)
-                guard let digest = text(row, at: 0) else { continue }
-                let size = sqlite3_column_int64(row, 1)
-                let sha = text(row, at: 2)
-                let refCount: Int64? = sqlite3_column_type(row, 3) == SQLITE_NULL ? nil : sqlite3_column_int64(row, 3)
-                candidates.append(Candidate(digest: digest, byteSize: size, blobSHA256: sha, blobRefCount: refCount))
+        // A full cache evicts on nearly every write, so read only as many of the oldest entries as it takes.
+        func oldest(after last: Candidate?) throws -> [Candidate] {
+            var candidates: [Candidate] = []
+            try withStatement("""
+                SELECT e.digest, e.byte_size, e.blob_sha256, b.ref_count, e.access_order
+                FROM entries e
+                LEFT JOIN blobs b ON b.sha256 = e.blob_sha256
+                WHERE (e.access_order, e.digest) > (?, ?)
+                ORDER BY e.access_order ASC, e.digest ASC
+                LIMIT 256
+                """) { row in
+                try check(sqlite3_bind_int64(row, 1, last?.accessOrder ?? .min))
+                try bind(last?.digest ?? "", to: row, at: 2)
+                while true {
+                    let status = sqlite3_step(row)
+                    if status == SQLITE_DONE { break }
+                    try check(status, expecting: SQLITE_ROW)
+                    guard let digest = text(row, at: 0) else { continue }
+                    let size = sqlite3_column_int64(row, 1)
+                    let sha = text(row, at: 2)
+                    let refCount: Int64? = sqlite3_column_type(row, 3) == SQLITE_NULL ? nil : sqlite3_column_int64(row, 3)
+                    candidates.append(Candidate(accessOrder: sqlite3_column_int64(row, 4), digest: digest, byteSize: size,
+                                                blobSHA256: sha, blobRefCount: refCount))
+                }
             }
+            return candidates
         }
 
         var remainingRefCounts: [String: Int64] = [:]
+        var batch = try oldest(after: nil)
         try withStatement("DELETE FROM entries WHERE digest = ?") { deleteStmt in
-            for candidate in candidates {
-                guard currentBytes > byteLimit else { break }
-                if protectedDigests.contains(candidate.digest) { continue }
-                try Task.checkCancellation()
+            while !batch.isEmpty, currentBytes > byteLimit {
+                for candidate in batch {
+                    guard currentBytes > byteLimit else { break }
+                    if protectedDigests.contains(candidate.digest) { continue }
+                    try Task.checkCancellation()
 
-                if let sha = candidate.blobSHA256 {
-                    let currentRef = remainingRefCounts[sha] ?? candidate.blobRefCount ?? 1
-                    if currentRef <= 1 {
-                        if heldExclusiveLocks[sha] == nil {
-                            guard let exFD = sideStore.tryOpenExclusiveLease(sha256: sha) else {
-                                // Leased by an active reader or export: skip and try next LRU entry.
-                                continue
+                    if let sha = candidate.blobSHA256 {
+                        let currentRef = remainingRefCounts[sha] ?? candidate.blobRefCount ?? 1
+                        if currentRef <= 1 {
+                            if heldExclusiveLocks[sha] == nil {
+                                guard let exFD = sideStore.tryOpenExclusiveLease(sha256: sha) else {
+                                    // Leased by an active reader or export: skip and try next LRU entry.
+                                    continue
+                                }
+                                heldExclusiveLocks[sha] = exFD
                             }
-                            heldExclusiveLocks[sha] = exFD
                         }
+                        remainingRefCounts[sha] = max(0, currentRef - 1)
                     }
-                    remainingRefCounts[sha] = max(0, currentRef - 1)
-                }
 
-                try bind(candidate.digest, to: deleteStmt, at: 1)
-                try done(deleteStmt)
-                try reset(deleteStmt)
-                currentBytes -= candidate.byteSize
+                    try bind(candidate.digest, to: deleteStmt, at: 1)
+                    try done(deleteStmt)
+                    try reset(deleteStmt)
+                    currentBytes -= candidate.byteSize
+                }
+                if currentBytes > byteLimit { batch = try oldest(after: batch.last) }
             }
         }
     }
@@ -993,6 +1203,15 @@ internal final class CacheDatabase {
             if let feature { try bind(feature, to: row, at: 1) }
             try check(sqlite3_step(row), expecting: SQLITE_ROW)
             return (Int(sqlite3_column_int64(row, 0)), sqlite3_column_int64(row, 1))
+        }
+    }
+
+    func newestAccessOrder() throws -> (order: Int64, count: Int64) {
+        try withStatement("""
+            SELECT access_order, COUNT(*) FROM entries WHERE access_order = (SELECT MAX(access_order) FROM entries)
+            """) { row in
+            try check(sqlite3_step(row), expecting: SQLITE_ROW)
+            return (sqlite3_column_int64(row, 0), sqlite3_column_int64(row, 1))
         }
     }
 

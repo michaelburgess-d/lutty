@@ -85,7 +85,7 @@ enum RetouchCommands {
             }
             var stroke = try makeStroke(command, isDirectBrush: false, isVideo: isVideo)
             if stroke.tool == .spotHeal, stroke.sourceOffset == nil {
-                let engine = GradeEngine()
+                let engine = GradeEngine(context: SharedCIContexts.working)
                 let image = try await openSourceImage(source: source, decision: decision, state: state, engine: engine)
                 if let resolved = RetouchBrushEngine.resolveSpotHealOffset(
                     for: stroke, in: image, engine: engine, avoidingSpots: spots
@@ -126,7 +126,7 @@ enum RetouchCommands {
             let maxResults = try command["max"].map {
                 try command.integer($0, in: 1...RetouchOperation.maximumCount, label: "max")
             } ?? 32
-            let engine = GradeEngine()
+            let engine = GradeEngine(context: SharedCIContexts.working)
             let image = try await openSourceImage(source: source, decision: decision, state: state, engine: engine)
             let candidates = try RetouchDustDetector.detect(
                 in: image,
@@ -575,7 +575,7 @@ enum RetouchCommands {
         guard let revision = UnifyFileFingerprint.resolved(source) else {
             throw CLIError.failed("E_MEDIA", "Could not read the source image.")
         }
-        let engine = GradeEngine()
+        let engine = GradeEngine(context: SharedCIContexts.working)
         let image = try await openSourceImage(source: source, decision: decision, state: state, engine: engine)
         func spot(at offset: CGPoint) throws -> RetouchSpot {
             let spot = try RetouchSpot(id: previous?.id ?? UUID(), mode: mode, center: center, radius: radius,

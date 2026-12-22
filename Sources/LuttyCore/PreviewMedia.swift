@@ -172,8 +172,11 @@ public enum PreviewMedia {
             }
         }
 
-        private static let maxRecordCount = 2_048
+        /// Twice the library limit, so reading the files a full library is missing cannot evict the ones it already has.
+        static let defaultRecordLimit = 2 * MediaFiles.limit
+        private static let concurrentReads = 4
         private let lock = NSLock()
+        private var recordLimit = CameraLogTags.defaultRecordLimit
         private var records: [URL: Record] = [:]
         private var insertionOrder: [URL] = []
         private var orderHead = 0
@@ -222,6 +225,20 @@ public enum PreviewMedia {
             }
         }
 
+        /// `seed(_:for:)` for a whole workspace, with room for every record.
+        public func seed(_ saved: [(source: URL, record: Record)]) {
+            reserve(saved.count)
+            let keyed = saved.map { (key: $0.source.standardizedFileURL, record: $0.record) }
+            lock.withLock {
+                for (key, record) in keyed where records[key] == nil { insertLocked(record, for: key) }
+            }
+        }
+
+        /// Raises the record limit to twice `count`. A request of `count` files then keeps all of its own tags.
+        public func reserve(_ count: Int) {
+            lock.withLock { recordLimit = max(recordLimit, 2 * count) }
+        }
+
         /// The tag of the file at `source` as it is now. Reads the format descriptions only when the file was
         /// never inspected or has changed at the same path; a missing or unreadable file keeps its last known
         /// tag (or none). Stills and Matroska files have no tag. Runs off the caller's actor.
@@ -230,8 +247,9 @@ public enum PreviewMedia {
             await read(source)
         }
 
-        /// Inspects files one at a time (parallel AVFoundation reads can stall) and returns the files whose
-        /// profile changed.
+        /// Inspects files, reading at most four at a time, and returns the files whose profile changed in the
+        /// order given. Reading in parallel is safe only while `read` never blocks its thread: it loads track
+        /// properties asynchronously and must not read samples, which can hang when several run at once.
         @discardableResult
         public func inspect(_ sources: [URL]) async -> [URL] {
             await inspect(sources, beforeRead: nil)
@@ -239,16 +257,83 @@ public enum PreviewMedia {
 
         @discardableResult
         package func inspect(_ sources: [URL], beforeRead: (@Sendable (URL) async throws -> Void)?) async -> [URL] {
-            var changed: [URL] = []
-            for source in sources {
-                if Task.isCancelled { break }
-                guard GradeEngine.isVideo(source) else { continue }
-                let before = profile(for: source)
-                let after = await read(source, beforeRead: beforeRead).profile
-                if Task.isCancelled { break }
-                if before.map({ $0 != after }) ?? true { changed.append(source) }
+            var seen = Set<URL>()
+            let pending = sources.filter {
+                !Task.isCancelled && GradeEngine.isVideo($0) && seen.insert($0.standardizedFileURL).inserted
+                    && !isCurrent($0)
             }
-            return changed
+            guard !pending.isEmpty else { return [] }
+            reserve(sources.count)
+            var changed = [Bool](repeating: false, count: pending.count)
+            await withTaskGroup(of: (index: Int, changed: Bool).self) { group in
+                for (index, source) in pending.enumerated() {
+                    if index >= Self.concurrentReads, let result = await group.next() {
+                        changed[result.index] = result.changed
+                    }
+                    if Task.isCancelled { break }
+                    group.addTask {
+                        let before = self.profile(for: source)
+                        let after = await self.read(source, beforeRead: beforeRead).profile
+                        return (index, !Task.isCancelled && (before.map { $0 != after } ?? true))
+                    }
+                }
+                for await result in group { changed[result.index] = result.changed }
+            }
+            return pending.indices.filter { changed[$0] }.map { pending[$0] }
+        }
+
+        /// `inspect(_:)` for a caller that keeps no tags of its own (a project package). Tags read by an earlier
+        /// process come from `cache`, keyed by file revision, and newly read ones are added unless `readOnly`.
+        package func inspect(_ sources: [URL], cache: AnalysisCache?, readOnly: Bool) async {
+            let unknown = sources.filter {
+                GradeEngine.isVideo($0) && !MediaFormats.isMatroska($0) && record(for: $0)?.revision == nil
+            }
+            guard let cache, !unknown.isEmpty else {
+                await inspect(sources)
+                return
+            }
+            let os = ProcessInfo.processInfo.operatingSystemVersion
+            // Bump the revision when tag detection or the payload changes.
+            let version = "macOS-\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)-rev1"
+            let keys = concurrentMap(unknown) { source in
+                SourceFingerprint(source).flatMap {
+                    try? AnalysisCacheKey(source: $0, featureID: "media.cameraLogTag", modelID: "native-reader",
+                                          modelVersion: version, parameters: [String: String](), schemaVersion: 1)
+                }
+            }
+            let snapshot = readOnly ? nil : try? cache.get(keys.compactMap { $0 }, touchLRU: false)
+            let hits = readOnly ? cache.peek(keys.compactMap { $0 }) : snapshot?.hits ?? [:]
+            let decoder = JSONDecoder()
+            let found = zip(unknown, keys).compactMap { source, key -> (source: URL, record: Record)? in
+                guard let key, let data = hits[key],
+                      let record = try? decoder.decode(Record.self, from: data) else { return nil }
+                return (source, record)
+            }
+            seed(found)
+            await inspect(sources)
+            guard !readOnly, let snapshot, found.count < unknown.count, !Task.isCancelled else { return }
+            let encoder = JSONEncoder()
+            let read = zip(unknown, keys).compactMap { source, key -> (key: AnalysisCacheKey, payload: Data)? in
+                guard let key, snapshot.hits[key] == nil, let record = self.record(for: source), record.revision != nil,
+                      let payload = try? encoder.encode(record) else { return nil }
+                return (key, payload)
+            }
+            try? cache.put(read, generation: snapshot.generation)
+        }
+
+        /// True when the recorded tag was read from the file as it is now.
+        private func isCurrent(_ source: URL) -> Bool {
+            guard let revision = record(for: source)?.revision else { return false }
+            return UnifyFileFingerprint.resolved(source) == revision
+        }
+
+        /// Runs on a dispatch queue because `stat` can block for a long time on a network volume.
+        private static func revision(of source: URL) async -> UnifyFileFingerprint? {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    continuation.resume(returning: UnifyFileFingerprint.resolved(source))
+                }
+            }
         }
 
         private func read(_ source: URL, beforeRead: (@Sendable (URL) async throws -> Void)? = nil) async -> Record {
@@ -260,7 +345,7 @@ public enum PreviewMedia {
                 if known != none { store(none, for: source) }
                 return none
             }
-            guard let revision = UnifyFileFingerprint.resolved(source) else {
+            guard let revision = await Self.revision(of: source) else {
                 // Missing: keep what was known until the file returns.
                 if let known { return known }
                 let none = Record(profile: nil, revision: nil)
@@ -289,7 +374,7 @@ public enum PreviewMedia {
                 return unread
             }
             // A file replaced while it was read is read again next time.
-            let stable = UnifyFileFingerprint.resolved(source) == revision
+            let stable = await Self.revision(of: source) == revision
             let result = Record(profile: profile, revision: stable ? revision : nil)
             store(result, for: source)
             return result
@@ -311,7 +396,7 @@ public enum PreviewMedia {
             records[key] = record
             guard isNew else { return }
             insertionOrder.append(key)
-            while records.count > Self.maxRecordCount, orderHead < insertionOrder.count {
+            while records.count > recordLimit, orderHead < insertionOrder.count {
                 let oldest = insertionOrder[orderHead]
                 orderHead += 1
                 records.removeValue(forKey: oldest)

@@ -29,7 +29,13 @@ package actor NLEFilmstripCache {
         package let isStill: Bool
 
         package init(url: URL, timeSeconds: Double?, isStill: Bool) {
-            self.urlPath = url.standardizedFileURL.path
+            self.init(urlPath: url.standardizedFileURL.path, timeSeconds: timeSeconds, isStill: isStill)
+        }
+
+        /// `urlPath` is the file's `standardizedFileURL.path`. Standardizing is slow, so a caller with many tiles of
+        /// one file does it once.
+        package init(urlPath: String, timeSeconds: Double?, isStill: Bool) {
+            self.urlPath = urlPath
             self.isStill = isStill
             if isStill {
                 self.bucketMs = -1
@@ -294,11 +300,11 @@ package final class NLEFilmstripLoader: ObservableObject {
         package let timeSeconds: Double?
         package let isStill: Bool
 
-        package init(url: URL, timeSeconds: Double?, isStill: Bool) {
+        package init(url: URL, urlPath: String, timeSeconds: Double?, isStill: Bool) {
             self.url = url
             self.timeSeconds = timeSeconds
             self.isStill = isStill
-            self.key = NLEFilmstripCache.Key(url: url, timeSeconds: timeSeconds, isStill: isStill)
+            self.key = NLEFilmstripCache.Key(urlPath: urlPath, timeSeconds: timeSeconds, isStill: isStill)
         }
     }
 

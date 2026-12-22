@@ -735,14 +735,14 @@ extension Workspace {
         }
         // Selected files is the one selection, which a plain click no longer fills.
         if scope == .selected, batchSelection.isEmpty { return "Select files to export, or choose Current file." }
-        if scope == .picked, !media.contains(where: { workflow.mark(for: $0) == .pick }) {
+        if scope == .picked, pickedMedia.isEmpty {
             return "Mark files Pick to export them, or choose another scope."
         }
         let scoped: [URL] = switch scope {
         case .current: [selection]
         case .selected: media.filter { batchSelection.contains($0) }
         case .filtered: visibleMedia
-        case .picked: media.filter { workflow.mark(for: $0) == .pick }
+        case .picked: pickedMedia
         }
         if !scoped.isEmpty, exportMediaIncompatibleCount(for: effectiveID, in: scoped) == scoped.count {
             if let activeUserPreset {
@@ -795,7 +795,7 @@ extension Workspace {
         case .current: sources = [selection]
         case .selected: sources = media.filter { batchSelection.contains($0) }
         case .filtered: sources = visibleMedia
-        case .picked: sources = media.filter { workflow.mark(for: $0) == .pick }
+        case .picked: sources = pickedMedia
         }
         let preflightReport = modelPreflightReport(for: sources)
         if preflightReport.isFullyBlocked {
@@ -2156,11 +2156,22 @@ extension Workspace {
     /// Payload-labelled Quick Export title (`UX-105`, Plan 117 §2.4), always reflecting the active project's
     /// live saved `ProjectExportConfiguration` across `.mediaEdit`, `.reel`, and `.composite`.
     var quickExportPayloadTitle: String? {
+        quickExportPayloadTitle(mediaEditPlan: mediaEditExportPlan())
+    }
+
+    /// `quickExportPayloadTitle` and `quickExportDestinationLabel` from one plan, which reads the whole scope.
+    var quickExportLabels: (title: String?, destination: String) {
+        guard activeProject?.kind != .stream else { return (nil, quickExportDestinationLabel) }
+        let plan = currentProjectExportPlan()
+        return (quickExportPayloadTitle(mediaEditPlan: plan), plan.destinationLabel)
+    }
+
+    private func quickExportPayloadTitle(mediaEditPlan: @autoclosure () -> ProjectExportPlan) -> String? {
         switch activeProject?.kind ?? .mediaEdit {
         case .mediaEdit:
             switch batchExportMode {
             case .files:
-                let plan = mediaEditExportPlan()
+                let plan = mediaEditPlan()
                 if plan.targetCount > 1 {
                     return "Quick Export: \(plan.actionTitle)"
                 }

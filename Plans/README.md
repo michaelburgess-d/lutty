@@ -6,6 +6,7 @@ See [`Docs/CHANGELOG.md`](../Docs/CHANGELOG.md) for shipped features and [`Docs/
 
 ## In development
 
+- [125 · Performance overhaul](125-performance-overhaul-NEXT.md) — measured speed-ups across the app and CLI, on `experiment/perf-overhaul`.
 - [Find Frames](frame-finder/implementation.md) — search subtitles, timecodes and Moments, review nearby frames and extract stills from the CLI or viewer.
 
 ## Upcoming (`-NEXT`)

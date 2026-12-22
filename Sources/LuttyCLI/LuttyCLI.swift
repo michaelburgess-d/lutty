@@ -343,7 +343,7 @@ struct LuttyCLI {
         if id == "media info" || id == "export plan" || id == "automation preview" ||
             (id == "view layout" && command["inspector-width"] == nil) || id == "audio waveform" ||
             (batchExport && command["dry-run"] != nil) {
-            let snapshot = try await WorkspaceLock.acquire(path).load()
+            let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
             return try await WorkspaceOperation(command: command, state: snapshot, manifestFiles: manifest).run().0
         }
         if id == "media cull auto-pick" || id == "media cull reject-flagged" {

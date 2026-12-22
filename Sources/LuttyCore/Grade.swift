@@ -409,6 +409,23 @@ public struct GradeEngine: Sendable {
         return image
     }
 
+    /// Opens a still at full resolution for several renders. Core Image may otherwise decode the file again for each
+    /// one, because it drops the pixels of a large picture after drawing it. Files that would hold too much memory,
+    /// and RAW files, open as `openStill` opens them.
+    package func openDecodedStill(_ url: URL, lensCorrection: Bool = true,
+                                  input: InputProfile = .display) throws -> CIImage {
+        let image = try openStill(url, developingLongEdge: nil, lensCorrection: lensCorrection, input: input)
+        guard url.pathExtension.lowercased() != "arw" else { return image }
+        let depth = (image.properties[kCGImagePropertyDepth as String] as? NSNumber)?.intValue ?? 8
+        let megabytes = Double(image.extent.width * image.extent.height) * (depth > 8 ? 8 : 4) / 1_048_576
+        let hasLittleMemory = ProcessInfo.processInfo.physicalMemory <= 8 << 30
+        // The SDK gives `kCIImageCacheImmediately` no availability, so name it instead of linking a symbol that an
+        // older system might not have. An unknown option is ignored.
+        let cacheImmediately = CIImageOption(rawValue: "kCIImageCacheImmediately")
+        guard megabytes <= (hasLittleMemory ? 128 : 256) else { return image }
+        return CIImage(contentsOf: url, options: [.applyOrientationProperty: true, cacheImmediately: true]) ?? image
+    }
+
     /// `sourceScale` is the size of `image` relative to the full-resolution source when a caller grades a reduced
     /// copy, so lens corrections judge detail in source pixels and the result matches the shrunk export.
     public func render(_ image: CIImage, with grade: Grade, at time: Double? = nil, includeText: Bool = true,

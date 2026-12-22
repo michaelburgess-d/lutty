@@ -1335,79 +1335,57 @@ package enum ObjectTracker {
                 var prevBox = seedBox
                 var prevSig = seedSig
                 var lastProcessedTime = seedFrame.pts.seconds
-                let chunkSpan = max(0.5, Double(SmartMaskTracker.backwardChunkFrames) * stream.nominalFrameDuration)
-                var chunkEnd = lastProcessedTime
                 var hitCut = false
 
-                while chunkEnd > windowStart + eps && !hitCut {
-                    try await context.checkpoint()
-                    let chunkStart = max(windowStart, chunkEnd - chunkSpan)
-                    let chunk = try await stream.decodeChunk(
-                        from: chunkStart,
-                        to: chunkEnd,
-                        maxFrames: SmartMaskTracker.backwardChunkFrames + 16,
-                        context: context
+                try await stream.forEachFrameBackward(
+                    from: seedFrame, to: windowStart, tolerance: eps, narrowsTruncatedChunks: false, context: context
+                ) { currFrame in
+                    let currTime = currFrame.pts.seconds
+                    hooks.onFrameProcessed?(currTime)
+                    let currSig = MaskCutDetector.signature(for: currFrame.image)
+                    let isVisualCut = (currSig != nil && prevSig != nil && MaskCutDetector.isCut(currSig!, prevSig!))
+                    let isExplicitCut = explicitCuts.contains {
+                        $0 > currTime + 1e-4 && $0 <= lastProcessedTime + 1e-4
+                    }
+                    if isVisualCut || isExplicitCut {
+                        let cutOut = backMachine.recordCut(at: currTime)
+                        appendStep(cutOut, compressed: &allCompressed, sidecar: &allSidecar)
+                        allCuts.append(lastProcessedTime)
+                        hitCut = true
+                        return false
+                    }
+
+                    let outcome = try await stepPropagatedFrame(
+                        stateMachine: &backMachine,
+                        boxTracker: backBoxTracker,
+                        prevImage: prevImage,
+                        prevPixels: prevPixels,
+                        prevBox: prevBox,
+                        currFrame: currFrame,
+                        width: width,
+                        height: height,
+                        trackLabel: objectTrack.label,
+                        stickySeed: stickySeedInfo,
+                        samProvider: samProvider,
+                        objectDetectionEngine: objectDetectionEngine,
+                        sourceKeyPrefix: sourceKeyPrefix,
+                        hooks: hooks
                     )
-                    let earlier = chunk.filter {
-                        $0.pts.seconds < lastProcessedTime - eps &&
-                        $0.pts.seconds >= windowStart - eps
+                    appendStep(outcome.step, compressed: &allCompressed, sidecar: &allSidecar)
+                    if let updated = outcome.updatedActive {
+                        prevImage = updated.image
+                        prevPixels = updated.pixels
+                        prevBox = updated.box
                     }
-                    if earlier.isEmpty {
-                        if chunkStart <= windowStart + eps { break }
-                        chunkEnd = chunkStart
-                        continue
-                    }
+                    prevSig = currSig
+                    lastProcessedTime = currTime
 
-                    for currFrame in earlier.reversed() {
-                        try await context.checkpoint()
-                        let currTime = currFrame.pts.seconds
-                        hooks.onFrameProcessed?(currTime)
-                        let currSig = MaskCutDetector.signature(for: currFrame.image)
-                        let isVisualCut = (currSig != nil && prevSig != nil && MaskCutDetector.isCut(currSig!, prevSig!))
-                        let isExplicitCut = explicitCuts.contains {
-                            $0 > currTime + 1e-4 && $0 <= lastProcessedTime + 1e-4
-                        }
-                        if isVisualCut || isExplicitCut {
-                            let cutOut = backMachine.recordCut(at: currTime)
-                            appendStep(cutOut, compressed: &allCompressed, sidecar: &allSidecar)
-                            allCuts.append(lastProcessedTime)
-                            hitCut = true
-                            break
-                        }
-
-                        let outcome = try await stepPropagatedFrame(
-                            stateMachine: &backMachine,
-                            boxTracker: backBoxTracker,
-                            prevImage: prevImage,
-                            prevPixels: prevPixels,
-                            prevBox: prevBox,
-                            currFrame: currFrame,
-                            width: width,
-                            height: height,
-                            trackLabel: objectTrack.label,
-                            stickySeed: stickySeedInfo,
-                            samProvider: samProvider,
-                            objectDetectionEngine: objectDetectionEngine,
-                            sourceKeyPrefix: sourceKeyPrefix,
-                            hooks: hooks
-                        )
-                        appendStep(outcome.step, compressed: &allCompressed, sidecar: &allSidecar)
-                        if let updated = outcome.updatedActive {
-                            prevImage = updated.image
-                            prevPixels = updated.pixels
-                            prevBox = updated.box
-                        }
-                        prevSig = currSig
-                        lastProcessedTime = currTime
-
-                        let frac = min(1.0, max(0.0, (seedFrame.pts.seconds - currTime) / totalSpan))
-                        report(AnalysisProgress(
-                            fraction: 0.05 + 0.35 * frac,
-                            stage: "Tracking object (frame \(allSidecar.count))"
-                        ))
-                    }
-                    if chunkStart <= windowStart + eps { break }
-                    chunkEnd = min(chunkStart, lastProcessedTime)
+                    let frac = min(1.0, max(0.0, (seedFrame.pts.seconds - currTime) / totalSpan))
+                    report(AnalysisProgress(
+                        fraction: 0.05 + 0.35 * frac,
+                        stage: "Tracking object (frame \(allSidecar.count))"
+                    ))
+                    return true
                 }
 
                 if !hitCut {
@@ -1593,6 +1571,13 @@ package enum ObjectTracker {
             return (resolved, nil)
         }
 
+        // The flows depend only on the two images, so they run while the box tracker does.
+        let computesFlow = hooks.computeFlow == nil
+        async let forwardFlow = computesFlow
+            ? MaskOpticalFlow.computeFlow(from: prevImage, to: currFrame.image) : nil
+        async let backwardFlow = computesFlow
+            ? MaskOpticalFlow.computeFlow(from: currFrame.image, to: prevImage) : nil
+
         // 1. Track box from last frame into currFrame via VNTrackObjectRequest (or injected seam).
         let trackedBoxResult: (box: ObjectBox, confidence: Double)
         if let customTrackBox = hooks.trackBox {
@@ -1618,8 +1603,8 @@ package enum ObjectTracker {
                 flowValidOverride = nil
             }
         } else {
-            fwdFlow = MaskOpticalFlow.computeFlow(from: prevImage, to: currFrame.image)
-            bwdFlow = MaskOpticalFlow.computeFlow(from: currFrame.image, to: prevImage)
+            fwdFlow = await forwardFlow
+            bwdFlow = await backwardFlow
             flowValidOverride = nil
         }
 

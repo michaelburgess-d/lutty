@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreImage
 import Foundation
 import LuttyCore
+import LuttyFoundation
 import LuttySemantic
 
 /// On-device visual similarity, env-gated semantic text search, and style suggestion browsing state
@@ -32,7 +33,7 @@ final class SemanticSearchController: ObservableObject {
     /// Calibrated from Stage 2 local corpus evaluation (`Scripts/openclip-spike-results.md`), where
     /// true positives clustered in `0.17–0.23` and negative queries stayed below `0.11`. Must be
     /// recalibrated on a full 50-query benchmark at the owner approval gate before shipping Stage 3.
-    static let spikeCalibratedThreshold: Float = 0.16
+    nonisolated static let spikeCalibratedThreshold: Float = 0.16
 
     private nonisolated static let scenePrototypesFileName = "StyleScenePrototypes.json"
     private static let textDebounceNanoseconds: UInt64 = 150_000_000
@@ -72,6 +73,7 @@ final class SemanticSearchController: ObservableObject {
     /// guaranteeing zero `SemanticIndexStore` directory/file activity when `LUTTY_SEMANTIC_MODEL_DIR` is unset.
     private var lazyIndexStore: SemanticIndexStore?
     private let indexer = SemanticIndexer()
+    private var indexedLibrary: IndexedLibrary?
 
     /// Cached parsed `StyleScenePrototypes.json` keyed by `modelDirectory` (nil when absent or malformed).
     private var loadedPrototypesDirectory: URL?
@@ -243,58 +245,58 @@ final class SemanticSearchController: ObservableObject {
             guard let self, !Task.isCancelled, self.textQueryGeneration == runGeneration else { return }
 
             do {
-                if !library.isEmpty {
-                    self.indexState = .indexing(done: 0, total: library.count)
-                }
-                let summary = try await indexer.index(
-                    urls: library,
-                    model: model,
-                    store: store,
-                    progress: { [weak self] done, total in
-                        Task { @MainActor [weak self] in
-                            guard let self, self.textQueryGeneration == runGeneration else { return }
-                            self.indexState = .indexing(done: done, total: total)
-                        }
-                    }
-                )
-                guard !Task.isCancelled, self.textQueryGeneration == runGeneration else { return }
-
-                let storedItems = try await Task.detached(priority: .userInitiated) {
-                    try store.fetchAll(modelID: modelID, modelVersion: modelVersion)
+                // Typing on doesn't index again while neither the files nor the store have changed.
+                let previous = self.indexedLibrary
+                let (fingerprints, revision) = try await Task.detached(priority: .userInitiated) {
+                    () -> ([SourceFingerprint?], SemanticIndexStore.Revision?) in
+                    try model.validateAvailability()
+                    let fingerprints = concurrentMap(library) { SourceFingerprint($0.standardizedFileURL) }
+                    return (fingerprints, try? store.revision())
                 }.value
                 guard !Task.isCancelled, self.textQueryGeneration == runGeneration else { return }
 
-                var libraryURLByStandardized: [URL: URL] = [:]
-                libraryURLByStandardized.reserveCapacity(library.count)
-                for url in library {
-                    libraryURLByStandardized[url.standardizedFileURL] = url
-                }
-
-                let libraryItems = storedItems.filter {
-                    libraryURLByStandardized[$0.url.standardizedFileURL] != nil
-                }
-
-                var candidates: [SemanticRanking.Candidate] = []
-                candidates.reserveCapacity(libraryItems.reduce(0) { $0 + 1 + $1.frames.count })
-                for item in libraryItems {
-                    let canonicalURL = libraryURLByStandardized[item.url.standardizedFileURL] ?? item.url
-                    for frame in item.frames {
-                        candidates.append(
-                            SemanticRanking.Candidate(
-                                url: canonicalURL,
-                                vector: frame.vector,
-                                bestTime: frame.timeSeconds
-                            )
-                        )
+                let current: IndexedLibrary
+                if let previous, let revision, previous.revision == revision, previous.urls == library,
+                   previous.fingerprints == fingerprints, !previous.shouldRetryFailures {
+                    current = previous
+                } else {
+                    self.indexedLibrary = nil
+                    if !library.isEmpty {
+                        self.indexState = .indexing(done: 0, total: library.count)
                     }
-                    candidates.append(
-                        SemanticRanking.Candidate(
-                            url: canonicalURL,
-                            vector: item.meanEmbedding,
-                            bestTime: nil
-                        )
+                    let summary = try await indexer.index(
+                        urls: library,
+                        model: model,
+                        store: store,
+                        progress: { [weak self] done, total in
+                            Task { @MainActor [weak self] in
+                                guard let self, self.textQueryGeneration == runGeneration else { return }
+                                self.indexState = .indexing(done: done, total: total)
+                            }
+                        }
                     )
+                    guard !Task.isCancelled, self.textQueryGeneration == runGeneration else { return }
+                    current = await Task.detached(priority: .userInitiated) {
+                        IndexedLibrary(
+                            urls: library, fingerprints: fingerprints, revision: try? store.revision(),
+                            processedCount: summary.indexed + summary.skipped, failedCount: summary.failed
+                        )
+                    }.value
                 }
+
+                let loaded: SearchCandidates
+                if let kept = current.candidates {
+                    loaded = kept
+                } else {
+                    loaded = try await Task.detached(priority: .userInitiated) {
+                        try Self.loadCandidates(
+                            library: library, store: store, modelID: modelID, modelVersion: modelVersion
+                        )
+                    }.value
+                }
+                guard !Task.isCancelled, self.textQueryGeneration == runGeneration else { return }
+                self.indexedLibrary = current.keeping(loaded)
+                let candidates = loaded.candidates
 
                 let matches: [SemanticMatch]
                 if candidates.isEmpty {
@@ -302,12 +304,14 @@ final class SemanticSearchController: ObservableObject {
                 } else {
                     let queryVector = try await model.embedQuery(trimmed)
                     guard !Task.isCancelled, self.textQueryGeneration == runGeneration else { return }
-                    matches = SemanticRanking.rank(
-                        query: queryVector,
-                        candidates: candidates,
-                        threshold: Self.spikeCalibratedThreshold,
-                        limit: nil
-                    )
+                    matches = await Task.detached(priority: .userInitiated) {
+                        SemanticRanking.rank(
+                            query: queryVector,
+                            candidates: candidates,
+                            threshold: Self.spikeCalibratedThreshold,
+                            limit: nil
+                        )
+                    }.value
                 }
 
                 guard !Task.isCancelled, self.textQueryGeneration == runGeneration else { return }
@@ -315,9 +319,7 @@ final class SemanticSearchController: ObservableObject {
                 self.textMatches = matches
                 self.rebuildTextMatchLookup()
                 self.isSearchingText = false
-                self.indexedItemCount = libraryItems.isEmpty
-                    ? (summary.indexed + summary.skipped)
-                    : libraryItems.count
+                self.indexedItemCount = loaded.itemCount == 0 ? current.processedCount : loaded.itemCount
                 self.indexState = .ready
                 self.workspace?.invalidateMediaLists()
                 self.workspace?.objectWillChange.send()
@@ -336,8 +338,76 @@ final class SemanticSearchController: ObservableObject {
         }
     }
 
+    /// The embeddings of a library's files, ready to rank.
+    private struct SearchCandidates: Sendable {
+        let candidates: [SemanticRanking.Candidate]
+        let itemCount: Int
+
+        var byteCount: Int { candidates.reduce(0) { $0 + $1.vector.count * MemoryLayout<Float>.stride } }
+    }
+
+    /// What the last index pass covered. It holds while the files and the store stay the same.
+    private struct IndexedLibrary: Sendable {
+        let urls: [URL]
+        let fingerprints: [SourceFingerprint?]
+        let revision: SemanticIndexStore.Revision?
+        let processedCount: Int
+        let failedCount: Int
+        let indexedAt = ContinuousClock.now
+        var candidates: SearchCandidates?
+
+        /// A decode can fail for a passing reason, such as low memory, so try those files again after a while.
+        var shouldRetryFailures: Bool { failedCount > 0 && indexedAt.duration(to: .now) > .seconds(30) }
+
+        /// Keeps the embeddings for the next query unless they are large.
+        func keeping(_ loaded: SearchCandidates) -> IndexedLibrary {
+            var copy = self
+            copy.candidates = loaded.byteCount <= 64 << 20 ? loaded : nil
+            return copy
+        }
+    }
+
+    private nonisolated static func loadCandidates(
+        library: [URL], store: SemanticIndexStore, modelID: String, modelVersion: String
+    ) throws -> SearchCandidates {
+        let storedItems = try store.fetchAll(modelID: modelID, modelVersion: modelVersion)
+        var libraryURLByStandardized: [URL: URL] = [:]
+        libraryURLByStandardized.reserveCapacity(library.count)
+        for url in library {
+            libraryURLByStandardized[url.standardizedFileURL] = url
+        }
+
+        let libraryItems = storedItems.filter {
+            libraryURLByStandardized[$0.url.standardizedFileURL] != nil
+        }
+
+        var candidates: [SemanticRanking.Candidate] = []
+        candidates.reserveCapacity(libraryItems.reduce(0) { $0 + 1 + $1.frames.count })
+        for item in libraryItems {
+            let canonicalURL = libraryURLByStandardized[item.url.standardizedFileURL] ?? item.url
+            for frame in item.frames {
+                candidates.append(
+                    SemanticRanking.Candidate(
+                        url: canonicalURL,
+                        vector: frame.vector,
+                        bestTime: frame.timeSeconds
+                    )
+                )
+            }
+            candidates.append(
+                SemanticRanking.Candidate(
+                    url: canonicalURL,
+                    vector: item.meanEmbedding,
+                    bestTime: nil
+                )
+            )
+        }
+        return SearchCandidates(candidates: candidates, itemCount: libraryItems.count)
+    }
+
     /// Cancels any active text search and clears text matches. Cheap no-op when already clear.
     func clearTextQuery() {
+        indexedLibrary = nil
         textQueryTask?.cancel()
         textQueryTask = nil
         textQueryGeneration &+= 1
@@ -466,10 +536,9 @@ final class SemanticSearchController: ObservableObject {
                     ) else {
                         return nil
                     }
-                    guard let items = try? store.fetchAll(modelID: modelID, modelVersion: modelVersion) else {
-                        return nil
-                    }
-                    return items.first(where: { $0.identityHash == targetHash })?.meanEmbedding
+                    return try? store.embedding(
+                        identityHash: targetHash, modelID: modelID, modelVersion: modelVersion
+                    )
                 }.value
                 try Task.checkCancellation()
 

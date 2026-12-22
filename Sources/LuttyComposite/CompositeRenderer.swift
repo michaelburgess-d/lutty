@@ -270,10 +270,8 @@ public enum CompositeRenderer {
         guard !spec.isEmpty, targetSize.width > 0, targetSize.height > 0 else { return nil }
 
         if let rawPath = spec.relativePath?.trimmingCharacters(in: .whitespacesAndNewlines), !rawPath.isEmpty {
-            let url = RecordLayoutAssetStore.resolveAssetURL(rawPath, relativeTo: baseDirectory)
             let loaded = preloadedBorderImages[rawPath]
-                ?? preloadedBorderImages[url.path]
-                ?? CompositeRender.loadNormalizedStill(url: url, inputProfile: .display, engine: engine ?? GradeEngine())
+                ?? loadAsset(rawPath, preloaded: preloadedBorderImages, baseDirectory: baseDirectory, engine: engine)
             guard let loaded, !loaded.extent.isEmpty else { return nil }
             if let tintHex = spec.tintHex, !tintHex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return applyTint(tintHex, to: loaded)
@@ -294,6 +292,18 @@ public enum CompositeRenderer {
         return nil
     }
 
+    /// Finds an asset that isn't preloaded under its own path. Resolving the path checks for files on disk.
+    private static func loadAsset(
+        _ path: String,
+        preloaded: [String: CIImage],
+        baseDirectory: URL?,
+        engine: GradeEngine?
+    ) -> CIImage? {
+        let url = RecordLayoutAssetStore.resolveAssetURL(path, relativeTo: baseDirectory)
+        return preloaded[url.path]
+            ?? CompositeRender.loadNormalizedStill(url: url, inputProfile: .display, engine: engine ?? GradeEngine())
+    }
+
     /// Renders a single `CompositeOverlayPart` (`.image` or `.text`) into `rect` (Core Image bottom-left coords).
     public static func renderOverlayPart(
         _ part: CompositeOverlayPart,
@@ -308,10 +318,8 @@ public enum CompositeRenderer {
         case let .image(path, fit):
             let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
-            let url = RecordLayoutAssetStore.resolveAssetURL(trimmed, relativeTo: baseDirectory)
             guard let loaded = preloadedPartImages[trimmed]
-                ?? preloadedPartImages[url.path]
-                ?? CompositeRender.loadNormalizedStill(url: url, inputProfile: .display, engine: engine ?? GradeEngine()),
+                ?? loadAsset(trimmed, preloaded: preloadedPartImages, baseDirectory: baseDirectory, engine: engine),
                   !loaded.extent.isEmpty else {
                 return nil
             }
@@ -324,7 +332,7 @@ public enum CompositeRenderer {
             return (framed, rect)
 
         case let .text(spec):
-            guard let cgImage = renderTextOverlayImage(
+            guard var surface = textOverlayRaster(
                 spec: spec,
                 in: rect.size,
                 tokenContext: tokenContext,
@@ -332,7 +340,6 @@ public enum CompositeRenderer {
             ) else {
                 return nil
             }
-            var surface = CIImage(cgImage: cgImage)
             if abs(surface.extent.width - rect.width) > 0.5 || abs(surface.extent.height - rect.height) > 0.5 {
                 let sx = rect.width / max(1, surface.extent.width)
                 let sy = rect.height / max(1, surface.extent.height)
@@ -356,16 +363,45 @@ public enum CompositeRenderer {
         tokenContext: TextTokenContext? = nil,
         baseDirectory: URL? = nil
     ) -> CGImage? {
+        textOverlayRaster(spec: spec, in: size, tokenContext: tokenContext, baseDirectory: baseDirectory)?.cgImage
+    }
+
+    private static func textOverlayRaster(
+        spec: CompositeOverlayTextSpec,
+        in size: CGSize,
+        tokenContext: TextTokenContext?,
+        baseDirectory: URL?
+    ) -> CIImage? {
         guard size.width.isFinite, size.height.isFinite, size.width >= 1, size.height >= 1 else {
             return nil
         }
-        if let fontPath = spec.fontAssetPath?.trimmingCharacters(in: .whitespacesAndNewlines), !fontPath.isEmpty {
-            let fontURL = RecordLayoutAssetStore.resolveAssetURL(fontPath, relativeTo: baseDirectory)
+        var fontPath: String?
+        var fontModified: Date?
+        if let assetPath = spec.fontAssetPath?.trimmingCharacters(in: .whitespacesAndNewlines), !assetPath.isEmpty {
+            let fontURL = RecordLayoutAssetStore.resolveAssetURL(assetPath, relativeTo: baseDirectory)
             _ = RecordLayoutAssetStore.registerFontIfNeeded(at: fontURL)
+            fontPath = fontURL.path
+            fontModified = (try? FileManager.default.attributesOfItem(atPath: fontURL.path))?[.modificationDate] as? Date
         }
 
         let pixelW = max(1, min(4096, Int(ceil(size.width))))
         let pixelH = max(1, min(4096, Int(ceil(size.height))))
+        let resolvedText = TextTokens.resolve(spec.text, in: tokenContext).text
+        let key = CompositeRasterKey.text(
+            spec: spec, resolvedText: resolvedText, fontPath: fontPath, fontModified: fontModified,
+            registeredFonts: RecordLayoutAssetStore.registeredFontCount, width: pixelW, height: pixelH
+        )
+        return CompositeRasterCache.image(for: key) {
+            drawTextOverlay(spec: spec, resolvedText: resolvedText, pixelW: pixelW, pixelH: pixelH)
+        }
+    }
+
+    private static func drawTextOverlay(
+        spec: CompositeOverlayTextSpec,
+        resolvedText: String,
+        pixelW: Int,
+        pixelH: Int
+    ) -> CGImage? {
         guard let ctx = CGContext(
             data: nil,
             width: pixelW,
@@ -408,7 +444,6 @@ public enum CompositeRenderer {
             }
         }
 
-        let resolvedText = TextTokens.resolve(spec.text, in: tokenContext).text
         if !resolvedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let paddingFrac = min(0.45, max(0.0, spec.paddingFraction))
             let padX = bounds.width * CGFloat(paddingFrac)
@@ -1287,26 +1322,29 @@ public enum CompositeRenderer {
     ) -> CIImage? {
         let width = max(1, Int(ceil(targetRect.width)))
         let height = max(1, Int(ceil(targetRect.height)))
-        guard let ctx = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: GradeEngine.sRGB,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return nil
+        let key = CompositeRasterKey.shapeMask(shape, width: width, height: height, fill: fillColor.components ?? [])
+        let raster = CompositeRasterCache.image(for: key) {
+            guard let ctx = CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: GradeEngine.sRGB,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else {
+                return nil
+            }
+            let localBounds = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
+            ctx.clear(localBounds)
+            ctx.setAllowsAntialiasing(true)
+            ctx.setShouldAntialias(true)
+            ctx.setFillColor(fillColor)
+            ctx.addPath(shapePath(for: shape, in: localBounds))
+            ctx.fillPath()
+            return ctx.makeImage()
         }
-        let localBounds = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
-        ctx.clear(localBounds)
-        ctx.setAllowsAntialiasing(true)
-        ctx.setShouldAntialias(true)
-        ctx.setFillColor(fillColor)
-        ctx.addPath(shapePath(for: shape, in: localBounds))
-        ctx.fillPath()
-        guard let cgImage = ctx.makeImage() else { return nil }
-        var image = CIImage(cgImage: cgImage)
+        guard var image = raster else { return nil }
         let sx = targetRect.width / CGFloat(width)
         let sy = targetRect.height / CGFloat(height)
         if abs(sx - 1) > 1e-4 || abs(sy - 1) > 1e-4 || targetRect.origin != .zero {
@@ -1453,52 +1491,58 @@ public enum CompositeRenderer {
         case .squircle, .ellipse:
             let pixelW = max(1, Int(ceil(targetRect.width)))
             let pixelH = max(1, Int(ceil(targetRect.height)))
-            guard let ctx = CGContext(
-                data: nil,
-                width: pixelW,
-                height: pixelH,
-                bitsPerComponent: 8,
-                bytesPerRow: pixelW * 4,
-                space: GradeEngine.sRGB,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else {
-                return nil
-            }
-            let localBounds = CGRect(x: 0, y: 0, width: CGFloat(pixelW), height: CGFloat(pixelH))
-            ctx.clear(localBounds)
-            ctx.setAllowsAntialiasing(true)
-            ctx.setShouldAntialias(true)
-            let rgba = parseHexColor(colorHex) ?? (1, 1, 1, 1)
-            let cgColor = CGColor(
-                colorSpace: GradeEngine.sRGB,
-                components: [rgba.r, rgba.g, rgba.b, rgba.a]
-            ) ?? CGColor(gray: 1, alpha: 1)
-
-            let outerPath = shapePath(for: shape, in: localBounds)
-            let innerRect = localBounds.insetBy(dx: clampedWidth, dy: clampedWidth)
-            let ringPath = CGMutablePath()
-            ringPath.addPath(outerPath)
-            if !innerRect.isEmpty {
-                let innerShape: CompositeSlotShape
-                switch shape {
-                case let .squircle(fraction):
-                    let outerMin = min(localBounds.width, localBounds.height)
-                    let innerMin = min(innerRect.width, innerRect.height)
-                    let outerRadius = CGFloat(fraction) * outerMin
-                    let adjusted = innerMin > 0 ? max(0, Double((outerRadius - clampedWidth) / innerMin)) : 0
-                    innerShape = .squircle(cornerFraction: adjusted)
-                default:
-                    innerShape = shape
+            let key = CompositeRasterKey.shapeBorder(
+                shape, width: pixelW, height: pixelH, strokeWidth: clampedWidth, colorHex: colorHex
+            )
+            let raster = CompositeRasterCache.image(for: key) {
+                guard let ctx = CGContext(
+                    data: nil,
+                    width: pixelW,
+                    height: pixelH,
+                    bitsPerComponent: 8,
+                    bytesPerRow: pixelW * 4,
+                    space: GradeEngine.sRGB,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) else {
+                    return nil
                 }
-                ringPath.addPath(shapePath(for: innerShape, in: innerRect))
+                let localBounds = CGRect(x: 0, y: 0, width: CGFloat(pixelW), height: CGFloat(pixelH))
+                ctx.clear(localBounds)
+                ctx.setAllowsAntialiasing(true)
+                ctx.setShouldAntialias(true)
+                let rgba = parseHexColor(colorHex) ?? (1, 1, 1, 1)
+                let cgColor = CGColor(
+                    colorSpace: GradeEngine.sRGB,
+                    components: [rgba.r, rgba.g, rgba.b, rgba.a]
+                ) ?? CGColor(gray: 1, alpha: 1)
+
+                let outerPath = shapePath(for: shape, in: localBounds)
+                let innerRect = localBounds.insetBy(dx: clampedWidth, dy: clampedWidth)
+                let ringPath = CGMutablePath()
+                ringPath.addPath(outerPath)
+                if !innerRect.isEmpty {
+                    let innerShape: CompositeSlotShape
+                    switch shape {
+                    case let .squircle(fraction):
+                        let outerMin = min(localBounds.width, localBounds.height)
+                        let innerMin = min(innerRect.width, innerRect.height)
+                        let outerRadius = CGFloat(fraction) * outerMin
+                        let adjusted = innerMin > 0 ? max(0, Double((outerRadius - clampedWidth) / innerMin)) : 0
+                        innerShape = .squircle(cornerFraction: adjusted)
+                    default:
+                        innerShape = shape
+                    }
+                    ringPath.addPath(shapePath(for: innerShape, in: innerRect))
+                }
+                ctx.setFillColor(cgColor)
+                ctx.addPath(ringPath)
+                ctx.fillPath(using: .evenOdd)
+                return ctx.makeImage()
             }
-            ctx.setFillColor(cgColor)
-            ctx.addPath(ringPath)
-            ctx.fillPath(using: .evenOdd)
-            guard let cgImage = ctx.makeImage() else { return nil }
+            guard let raster else { return nil }
             let sx = targetRect.width / CGFloat(pixelW)
             let sy = targetRect.height / CGFloat(pixelH)
-            return CIImage(cgImage: cgImage)
+            return raster
                 .transformed(by: CGAffineTransform(a: sx, b: 0, c: 0, d: sy, tx: targetRect.minX, ty: targetRect.minY))
                 .cropped(to: targetRect)
         }

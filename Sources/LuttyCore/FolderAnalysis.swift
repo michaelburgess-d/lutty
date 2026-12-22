@@ -125,15 +125,15 @@ package struct DefaultFolderMomentsAnalyzer: FolderMomentsAnalyzing {
         cache: AnalysisCache?,
         inputProfileForURL: (@Sendable (URL) -> InputProfile?)?
     ) async throws -> [URL] {
-        var uncached: [URL] = []
+        var clips: [(url: URL, inputProfile: InputProfile?)] = []
         for url in urls {
             try Task.checkCancellation()
             guard GradeEngine.isVideo(url) else { continue }
-            let effectiveInput = await resolvedInputProfile(for: url, inherited: inputProfileForURL?(url))
-            try Task.checkCancellation()
-            if MomentAnalyzer.cachedResult(for: url, inputProfile: effectiveInput, cache: cache) == nil {
-                uncached.append(url)
-            }
+            clips.append((url, await resolvedInputProfile(for: url, inherited: inputProfileForURL?(url))))
+        }
+        var uncached: [URL] = []
+        try MomentAnalyzer.visitCachedSignals(for: clips, cache: cache) { index, signals in
+            if signals == nil { uncached.append(clips[index].url) }
         }
         return uncached
     }

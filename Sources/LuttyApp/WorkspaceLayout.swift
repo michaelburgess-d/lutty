@@ -72,8 +72,11 @@ extension Workspace {
     }
 
     /// The grid selector's height from a drag on its top edge, within the grid's and the canvas's minimums.
-    func setGridHeight(_ height: CGFloat, columnHeight: CGFloat, maximumHeight: CGFloat) {
-        changeLayout { $0.setGridHeight(height, columnHeight: columnHeight, maximumHeight: maximumHeight) }
+    /// While `dragging`, the height is saved by `layoutStore.saveDrag()` when the drag ends.
+    func setGridHeight(_ height: CGFloat, columnHeight: CGFloat, maximumHeight: CGFloat, dragging: Bool = false) {
+        changeLayout(dragging: dragging) {
+            $0.setGridHeight(height, columnHeight: columnHeight, maximumHeight: maximumHeight)
+        }
     }
 
     /// The grid's accessibility increment and decrement: a step of the column from the displayed height, within the

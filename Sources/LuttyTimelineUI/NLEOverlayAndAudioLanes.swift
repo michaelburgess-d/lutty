@@ -419,7 +419,7 @@ package struct NLEAudioLaneView: View {
     package var onSelectAudioSplit: ((NLETransitionItem) -> Void)? = nil
     package var showsSourceTag: Bool = true
     package var laneNativeMenu: (@MainActor () -> NSMenu?)? = nil
-    @ObservedObject package var state: NLETimelineViewState
+    package let state: NLETimelineViewState
     package let interaction: NLETimelineActionHandler
 
     @Environment(\.displayScale) private var displayScale

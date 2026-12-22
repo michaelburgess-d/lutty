@@ -367,7 +367,11 @@ extension Workspace {
         loadTask?.cancel()
         stopTransport()
         invalidateNavigation()
-        timelineLoad.reset()
+        // The frame times belong to the file, not to its edits, so an unchanged clip keeps them.
+        let file = UnifyFileFingerprint.resolved(url)
+        if !timelineLoad.isFinished || file == nil || file != snappedShotSegmentsState.frameTimelineFile {
+            timelineLoad.reset()
+        }
         queuedSeek = nil
         activeSeek = nil
         lastMomentSkipTarget = nil
@@ -398,8 +402,15 @@ extension Workspace {
         let playerTime = time.isNumeric ? time : player.currentTime()
         let previousGap = gapFrame
         let playbackTime = playerTime.isNumeric ? playerTime.seconds : playhead
-        // Buffered reverse play moves the playhead itself while the player stays paused.
-        let cursor = playing && !bufferedPlaybackActive ? playbackTime : playhead
+        // Buffered reverse play keeps its own position while the player stays paused.
+        let cursor = if playing && !bufferedPlaybackActive {
+            playbackTime
+        } else if bufferedPlaybackActive, let reverse = snappedShotSegmentsState.reversePlayback,
+                  playhead == reverse.published {
+            reverse.position
+        } else {
+            playhead
+        }
         let activeSegments = snappedShotSegments ?? timelineSegments
         let end = retimedCarrier?.duration ?? activeSegments.last?.endTime
         func nudgedTimelineTime(_ base: CMTime) -> CMTime {
@@ -546,6 +557,7 @@ extension Workspace {
 
     func stopTransport() {
         let wasBuffered = bufferedPlaybackActive
+        publishReversePosition()
         playing = false
         syncPlaybackActiveWithScheduler()
         lastMomentSkipTarget = nil
@@ -567,6 +579,7 @@ extension Workspace {
         // time. `processSeek` starts the transport again when the seek lands, and the cells start with it.
         defer { if !seeking, queuedSeek == nil { multiPreviewTransportChanged() } }
         let wasBuffered = bufferedPlaybackActive
+        publishReversePosition()
         steppedPlayback?.cancel()
         steppedPlayback = nil
         transportWatch?.cancel()
@@ -598,6 +611,13 @@ extension Workspace {
             player.pause()
             startSeekLoop(rate: rate)
         }
+    }
+
+    /// Brings the playhead up to where buffered reverse play stopped, unless something else has moved it since.
+    private func publishReversePosition() {
+        guard let reverse = snappedShotSegmentsState.reversePlayback else { return }
+        snappedShotSegmentsState.reversePlayback = nil
+        if bufferedPlaybackActive, playhead == reverse.published { playhead = reverse.position }
     }
 
     /// Leaves the paused player on the frame buffered reverse play showed last, so stepping and
@@ -637,6 +657,7 @@ extension Workspace {
         bufferedPlaybackActive = true
         let timeline = grade.timeline
         let start = playhead
+        snappedShotSegmentsState.reversePlayback = (start, start)
         let end = currentDisplayedFrameCMTime ?? TimelineEdits.roundedTime(lastFrameTime ?? playhead, scale: 1_000_000_000)
         requestViewerRedraw()
         steppedPlayback = Task { [weak self] in
@@ -650,6 +671,7 @@ extension Workspace {
                 var shown: CMTime?
                 let clock = ContinuousClock()
                 let began = clock.now
+                var published = began
                 while let self, !Task.isCancelled, self.playing, self.bufferedPlaybackActive,
                       !self.scrubbing, self.player.currentItem === item {
                     let elapsed = began.duration(to: clock.now).components
@@ -664,28 +686,44 @@ extension Workspace {
                     }
                     guard !Task.isCancelled, self.playing, self.bufferedPlaybackActive else { return }
                     while queue.count > 1, queue[0].time.seconds > target { queue.removeFirst() }
+                    var isNewFrame = false
                     if let frame = queue.first, frame.time != shown {
+                        isNewFrame = true
                         shown = frame.time
                         self.lastPixels = frame.pixels
                         self.recordDisplayedFrame(at: frame.time)
                         self.frameRevision += 1
                     }
                     if target <= 0 {
+                        self.snappedShotSegmentsState.reversePlayback = nil
                         self.playhead = 0
                         self.stopTransport()
                         return
                     }
-                    self.playhead = min(self.duration, target)
+                    let position = min(self.duration, target)
+                    let previous = self.snappedShotSegmentsState.reversePlayback?.published
+                    let now = clock.now
+                    if isNewFrame || self.playhead != previous || published.duration(to: now) >= .milliseconds(66) {
+                        published = now
+                        self.playhead = position
+                        self.snappedShotSegmentsState.reversePlayback = (position, position)
+                    } else {
+                        self.snappedShotSegmentsState.reversePlayback?.position = position
+                    }
                     try await Task.sleep(for: .milliseconds(8))
                 }
                 // Ended on its own (paused elsewhere, scrubbed or replaced item): let the output drive the viewer again.
                 // A cancelled loop was superseded by code that already set the flag.
-                if !Task.isCancelled { self?.bufferedPlaybackActive = false }
+                if !Task.isCancelled {
+                    self?.publishReversePosition()
+                    self?.bufferedPlaybackActive = false
+                }
             } catch {
                 guard let self, !Task.isCancelled, !(error is CancellationError),
                       self.bufferedPlaybackActive, self.player.currentItem === item else { return }
                 // Fall back to timed seeks rather than stopping.
                 self.status = "Reverse play: \(error.localizedDescription)"
+                self.publishReversePosition()
                 self.bufferedPlaybackActive = false
                 self.player.pause()
                 self.startSeekLoop(rate: rate)
@@ -809,6 +847,7 @@ extension Workspace {
         steppedPlayback = nil
         transportWatch?.cancel()
         transportWatch = nil
+        publishReversePosition()
         bufferedPlaybackActive = false
         player.pause()
         multiPreviewTransportChanged()

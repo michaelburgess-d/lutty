@@ -19,12 +19,13 @@ public enum MediaFiles {
             let children = try manager.contentsOfDirectory(
                 at: folder, includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey],
                 options: .skipsHiddenFiles
-            ).sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-            for child in children {
+            ).map { (url: $0, name: $0.lastPathComponent) }
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            for (child, name) in children {
                 try Task.checkCancellation()
                 let values = try child.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
                 if values.isDirectory == true, recursive, values.isSymbolicLink != true,
-                   !exportFolders.contains(child.lastPathComponent.lowercased()) {
+                   !exportFolders.contains(name.lowercased()) {
                     folders.append(child)
                 }
                 if values.isRegularFile == true && isMedia(child) {

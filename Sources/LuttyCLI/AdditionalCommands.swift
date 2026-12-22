@@ -201,6 +201,15 @@ enum AdditionalCommands {
         return decision
     }
 
+    /// `defaultDecision(_:state:).input` alone, for listings.
+    static func defaultInput(_ file: String, state: WorkspaceState) -> String {
+        let url = URL(filePath: file, directoryHint: .notDirectory)
+        if let input = state.inheritedDefaults?[file]?.input.flatMap(InputProfile.init(rawValue:)) {
+            return input.supported(for: url).rawValue
+        }
+        return PreviewMedia.defaultInput(for: url, inherited: nil).rawValue
+    }
+
     private static func defaults(_ command: Invocation, state: inout WorkspaceState) throws -> (Any, WorkspaceState?) {
         let key = state.folder ?? ""
         var defaults = state.folderDefaults?[key] ?? Defaults()

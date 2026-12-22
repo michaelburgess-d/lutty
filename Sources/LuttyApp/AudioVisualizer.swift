@@ -19,6 +19,8 @@ struct AudioVisualizer: View {
         let waveform = edits.removed ? nil : workspace.audioWaveform
         let mono = (waveform?.channelCount ?? workspace.audioChannelCount) == 1
         let hasAudio = waveform != nil || workspace.audioPlaybackSession != nil
+        // Read here while idle, because the schedule stops then and a paused seek must still redraw.
+        let idlePlayhead = active ? nil : workspace.playhead
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text("Source Waveform")
@@ -42,7 +44,7 @@ struct AudioVisualizer: View {
                 )
                 AudioVisualizerCanvas(
                     waveform: waveform,
-                    time: clock.time(raw: workspace.playhead, at: context.date, rate: rate, duration: workspace.duration),
+                    time: clock.time(raw: idlePlayhead ?? workspace.playhead, at: context.date, rate: rate, duration: workspace.duration),
                     duration: workspace.duration,
                     active: active,
                     leftMuted: edits.muted || edits.leftMuted || (mono && edits.rightMuted),
@@ -74,7 +76,7 @@ struct AudioVisualizer: View {
 }
 
 /// Compact two-bar post-processing output meter (~13 pt bars) placed inside Loudness beside Gain / Trim (`UX-076`).
-/// Reuses `AudioVisualizerSchedule` (30 Hz playing, 4 Hz idle) and `AudioVisualizerCanvas` meter drawing, holding
+/// Reuses `AudioVisualizerSchedule` (30 Hz playing, stopped when idle) and `AudioVisualizerCanvas` meter drawing, holding
 /// the last peak while paused so cause (Gain / Normalise) and effect share one screen.
 struct CompactAudioOutputMeter: View {
     @ObservedObject var workspace: Workspace
@@ -137,6 +139,8 @@ private final class AudioLiveMeterState: ObservableObject {
     private var limitingUntil = 0.0
     private var clippedUntil = 0.0
     private var lastTick = 0.0
+    /// Redraws a paused meter, whose timeline no longer ticks.
+    @Published private var resets = 0
 
     init(holdPeakWhenPaused: Bool = false) {
         self.holdPeakWhenPaused = holdPeakWhenPaused
@@ -152,6 +156,7 @@ private final class AudioLiveMeterState: ObservableObject {
         limitingUntil = 0
         clippedUntil = 0
         lastTick = 0
+        resets &+= 1
     }
 
     func sample(reading: AudioMeterReading?, playing: Bool) -> AudioVisualizerCanvas.LiveMeter {
@@ -219,15 +224,20 @@ private final class AudioVisualizerClock: ObservableObject {
     }
 }
 
-/// 30 Hz while playing or scrubbing; a slow tick otherwise so paused seeks still land.
-/// Idle ticks are cheap because the canvas is `Equatable` and skips unchanged redraws.
+/// 30 Hz while playing or scrubbing. Otherwise a slow tick until the meters have fallen, then none.
 private struct AudioVisualizerSchedule: TimelineSchedule {
     let live: Bool
+    /// `AudioLiveMeterState` drops a stopped meter by 1.4 a second and counts at most 0.1 s per tick, so a full
+    /// meter reaches zero in 8 ticks.
+    private static let idleTicks = 12
 
     func entries(from startDate: Date, mode: TimelineScheduleMode) -> AnyIterator<Date> {
         let interval = live && mode == .normal ? 1.0 / 30 : 0.25
         var next = startDate
+        var remaining = live ? Int.max : Self.idleTicks
         return AnyIterator {
+            guard remaining > 0 else { return nil }
+            remaining -= 1
             defer { next += interval }
             return next
         }

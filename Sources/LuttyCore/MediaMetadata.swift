@@ -2,6 +2,7 @@ import AVFoundation
 import CoreMedia
 import Foundation
 import ImageIO
+import os
 
 public struct MediaMetadata: Codable, Sendable, Equatable {
     public struct PixelSize: Codable, Sendable, Equatable {
@@ -77,11 +78,19 @@ public enum MediaMetadataReader {
     }
 
     private actor CatalogCacheWriter {
+        private struct Entry {
+            let file: URL
+            let source: SourceFingerprint
+            let key: AnalysisCacheKey
+            let metadata: MediaMetadata
+        }
+
         private let cache: AnalysisCache
         private let generation: String
         private let zone: String
         private let deadline: ContinuousClock.Instant
-        private var pending: [(file: URL, source: SourceFingerprint, key: AnalysisCacheKey, metadata: MediaMetadata)] = []
+        // Outside the actor, so readers never wait for a database write.
+        private let pending = OSAllocatedUnfairLock(initialState: [Entry]())
 
         init(cache: AnalysisCache, generation: String, zone: String, deadline: ContinuousClock.Instant) {
             self.cache = cache
@@ -90,11 +99,11 @@ public enum MediaMetadataReader {
             self.deadline = deadline
         }
 
-        func append(_ metadata: MediaMetadata, for file: URL,
-                    lookup: (source: SourceFingerprint, key: AnalysisCacheKey)) {
+        nonisolated func append(_ metadata: MediaMetadata, for file: URL,
+                                lookup: (source: SourceFingerprint, key: AnalysisCacheKey)) {
             guard !Task.isCancelled, ContinuousClock.now < deadline else { return }
-            pending.append((file, lookup.source, lookup.key, metadata))
-            if pending.count == 32 { flush() }
+            let entry = Entry(file: file, source: lookup.source, key: lookup.key, metadata: metadata)
+            pending.withLock { $0.append(entry) }
         }
 
         func flushPeriodically() async {
@@ -107,10 +116,14 @@ public enum MediaMetadataReader {
         }
 
         func flush() {
-            guard !pending.isEmpty, !Task.isCancelled, ContinuousClock.now < deadline else { return }
-            defer { pending.removeAll(keepingCapacity: true) }
+            guard !Task.isCancelled, ContinuousClock.now < deadline else { return }
+            let finished = pending.withLock { pending in
+                defer { pending = [] }
+                return pending
+            }
+            guard !finished.isEmpty else { return }
             let encoder = JSONEncoder()
-            let entries = pending.compactMap { entry -> (key: AnalysisCacheKey, payload: Data)? in
+            let entries = finished.compactMap { entry -> (key: AnalysisCacheKey, payload: Data)? in
                 guard !Task.isCancelled,
                       entry.metadata.captureTimeAssumesLocalZone != true || TimeZone.current.identifier == zone,
                       let payload = try? encoder.encode(CatalogCacheEntry(timeZone: zone, metadata: entry.metadata)),
@@ -151,26 +164,24 @@ public enum MediaMetadataReader {
         return files.filter { !cached.contains($0) }
     }
 
+    /// With `readOnly`, cached entries are used but nothing on disk is created or changed.
     package static func readCatalog(
-        _ files: [URL], cache: AnalysisCache? = .shared,
+        _ files: [URL], cache: AnalysisCache? = .shared, readOnly: Bool = false,
         reader: @escaping @Sendable (URL) async throws -> MediaMetadata = { try await read($0) }
     ) async throws -> [URL: MediaMetadata] {
         try await withinDeadline(.seconds(20)) { deadline in
             let zone = TimeZone.current.identifier
-            // Fence this scan before walking the files, which may take time on a remote volume.
             let cacheableFiles = cache == nil ? [] : files.filter {
                 !MediaFormats.isMatroska($0) && (MediaFormats.isVideo($0) || MediaFormats.isStill($0))
             }
-            let generation = cacheableFiles.isEmpty ? nil : try? cache?.generation()
-            let keys = generation == nil ? [:] : catalogKeys(for: cacheableFiles)
+            let (keys, generation, hits) = lookUp(cacheableFiles, in: cache, readOnly: readOnly)
             try Task.checkCancellation()
-            let snapshot = keys.isEmpty ? nil : try? cache?.get(keys.values.map(\.key))
             var results: [URL: MediaMetadata] = [:]
-            if let snapshot {
+            if !hits.isEmpty {
                 let decoder = JSONDecoder()
                 for (file, lookup) in keys {
                     try Task.checkCancellation()
-                    guard let data = snapshot.hits[lookup.key], SourceFingerprint(file) == lookup.source,
+                    guard let data = hits[lookup.key], SourceFingerprint(file) == lookup.source,
                           let entry = try? decoder.decode(CatalogCacheEntry.self, from: data),
                           entry.metadata.captureTimeAssumesLocalZone != true || entry.timeZone == zone else { continue }
                     results[file] = entry.metadata
@@ -179,23 +190,29 @@ public enum MediaMetadataReader {
 
             let misses = files.filter { results[$0] == nil }
             guard !misses.isEmpty else { return results }
-            let writer: CatalogCacheWriter? = if let cache, let generation, snapshot?.generation == generation {
+            let writer: CatalogCacheWriter? = if let cache, let generation {
                 CatalogCacheWriter(cache: cache, generation: generation, zone: zone, deadline: deadline)
             } else {
                 nil
             }
             return try await withThrowingTaskGroup(of: [URL: MediaMetadata].self) { group in
-                let workers = min(misses.count, 4)
+                let workers = min(misses.count, max(4, min(8, ProcessInfo.processInfo.activeProcessorCount - 2)))
+                let next = OSAllocatedUnfairLock(initialState: 0)
                 if let writer {
                     group.addTask {
                         await writer.flushPeriodically()
                         return [:]
                     }
                 }
-                for worker in 0..<workers {
+                for _ in 0..<workers {
                     group.addTask {
                         var batch: [URL: MediaMetadata] = [:]
-                        for index in stride(from: worker, to: misses.count, by: workers) {
+                        while true {
+                            let index = next.withLock { next in
+                                defer { next += 1 }
+                                return next
+                            }
+                            guard index < misses.count else { break }
                             try Task.checkCancellation()
                             let file = misses[index]
                             let metadata = try await reader(file)
@@ -203,7 +220,7 @@ public enum MediaMetadataReader {
                             batch[file] = metadata
                             if let writer, let lookup = keys[file], metadata.pixelSize != nil,
                                !MediaFormats.isVideo(file) || (metadata.duration != nil && metadata.audioTracks != nil) {
-                                await writer.append(metadata, for: file, lookup: lookup)
+                                writer.append(metadata, for: file, lookup: lookup)
                             }
                         }
                         return batch
@@ -223,19 +240,49 @@ public enum MediaMetadataReader {
         }
     }
 
-    private static func catalogKeys(for files: [URL]) -> [URL: (source: SourceFingerprint, key: AnalysisCacheKey)] {
+    private typealias CatalogKeys = [URL: (source: SourceFingerprint, key: AnalysisCacheKey)]
+
+    /// `generation` is nil when results must not be written back: no cache, read-only access, a failed lookup, or a
+    /// cache cleared since the scan began.
+    private static func lookUp(
+        _ files: [URL], in cache: AnalysisCache?, readOnly: Bool
+    ) -> (keys: CatalogKeys, generation: String?, hits: [AnalysisCacheKey: Data]) {
+        guard let cache, !files.isEmpty else { return ([:], nil, [:]) }
+        if readOnly {
+            let keys = catalogKeys(for: files)
+            return (keys, nil, cache.peek(keys.values.map(\.key)))
+        }
+        var keys: CatalogKeys = [:]
+        let snapshot = try? cache.withSession { session -> AnalysisCache.Snapshot? in
+            // Fence this scan before walking the files, which may take time on a remote volume.
+            let generation = try session.generation()
+            keys = catalogKeys(for: files)
+            let snapshot = try session.get(keys.values.map(\.key))
+            return snapshot.generation == generation ? snapshot : nil
+        }
+        return (keys, snapshot?.generation, snapshot?.hits ?? [:])
+    }
+
+    private static func catalogKeys(for files: [URL]) -> CatalogKeys {
         let os = ProcessInfo.processInfo.operatingSystemVersion
         // Bump the reader revision when derivation or payload semantics change.
         let version = "macOS-\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)-rev1"
-        var keys: [URL: (SourceFingerprint, AnalysisCacheKey)] = [:]
-        for file in files {
+        var keys: CatalogKeys = [:]
+        keys.reserveCapacity(files.count)
+        for start in stride(from: 0, to: files.count, by: 256) {
             guard !Task.isCancelled else { break }
-            guard let source = SourceFingerprint(file),
-                  let key = try? AnalysisCacheKey(
-                      source: source, featureID: "media.metadata", modelID: "native-reader", modelVersion: version,
-                      parameters: ["ext": file.pathExtension.lowercased()], schemaVersion: 1
-                  ) else { continue }
-            keys[file] = (source, key)
+            let chunk = Array(files[start..<min(start + 256, files.count)])
+            let lookups = concurrentMap(chunk, width: 4) { file -> (source: SourceFingerprint, key: AnalysisCacheKey)? in
+                guard let source = SourceFingerprint(file),
+                      let key = try? AnalysisCacheKey(
+                          source: source, featureID: "media.metadata", modelID: "native-reader", modelVersion: version,
+                          parameters: ["ext": file.pathExtension.lowercased()], schemaVersion: 1
+                      ) else { return nil }
+                return (source, key)
+            }
+            for (file, lookup) in zip(chunk, lookups) {
+                if let lookup { keys[file] = lookup }
+            }
         }
         return keys
     }
@@ -476,14 +523,34 @@ public enum MediaMetadataReader {
             zone = fixed
             explicitOffset = seconds
         }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.timeZone = zone
-        formatter.dateFormat = format
-        guard let date = formatter.date(from: string), formatter.string(from: date) == string else { return nil }
+        let key = WallDateFormat(format: format, zone: zone)
+        // Building a formatter costs far more than using one.
+        let date = wallDateFormatters.withLockUnchecked { formatters -> Date? in
+            let formatter: DateFormatter
+            if let cached = formatters[key] {
+                formatter = cached
+            } else {
+                formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.calendar = Calendar(identifier: .gregorian)
+                formatter.timeZone = zone
+                formatter.dateFormat = format
+                if formatters.count >= 32 { formatters.removeAll() }
+                formatters[key] = formatter
+            }
+            guard let date = formatter.date(from: string), formatter.string(from: date) == string else { return nil }
+            return date
+        }
+        guard let date else { return nil }
         return (date, explicitOffset)
     }
+
+    private struct WallDateFormat: Hashable {
+        let format: String
+        let zone: TimeZone
+    }
+
+    private static let wallDateFormatters = OSAllocatedUnfairLock(uncheckedState: [WallDateFormat: DateFormatter]())
 
     private static func utcOffset(_ string: String) -> Int? {
         if string == "Z" { return 0 }

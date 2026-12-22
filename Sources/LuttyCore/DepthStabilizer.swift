@@ -169,26 +169,11 @@ public enum DepthStabilizer {
             let currAligned = DepthStabilizer.applyAffine(rawAsDepth, a: fit.a, b: fit.b)
 
             // Pass 2 (streamed): edge-preserving temporal EMA using flow-warped luminance difference.
-            var currEMA = [Float](repeating: 0, count: count)
+            let currEMA = DepthStabilizer.temporalEMA(aligned: currAligned, warped: warped, width: width, height: height)
             var frameMADSum: Double = 0
             var frameMADCount = 0
-
-            for i in 0..<count {
-                let dCurr = currAligned[i]
-                let wValid = warped.weights[i]
-                if wValid <= 0.01 {
-                    currEMA[i] = dCurr
-                    continue
-                }
-                let dPrev = warped.second[i]
-                let motionMag = warped.motion[i]
-                let motionWeight = min(Float(1.0), motionMag / 8.0)
-                let colorDiff: Float = warped.lumaDiff?[i] ?? abs(dCurr - dPrev)
-                let colorDiffWeight = min(Float(1.0), colorDiff / 0.15)
-                let alpha = min(Float(0.95), DepthStabilizer.baseAlpha + (1.0 - DepthStabilizer.baseAlpha) * motionWeight * colorDiffWeight)
-                let blended = alpha * dCurr + (1.0 - alpha) * dPrev
-                currEMA[i] = min(1.0, max(0.0, blended))
-                frameMADSum += abs(Double(currEMA[i] - dPrev))
+            for i in 0..<count where !(warped.weights[i] <= 0.01) {
+                frameMADSum += abs(Double(currEMA[i] - warped.second[i]))
                 frameMADCount += 1
             }
 
@@ -309,27 +294,34 @@ public enum DepthStabilizer {
             var suu = 0.0
             var suy = 0.0
 
-            for i in 0..<n {
-                let bw = Double(baseW[i])
-                guard bw > 1e-4 else { continue }
-                let xi = Double(x[i])
-                let yi = Double(y[i])
-                guard xi.isFinite, yi.isFinite else { continue }
-                let ui = pA * xi + pB
-                guard ui.isFinite else { continue }
+            // Serial: splitting these sums across threads would change their rounding.
+            x.withUnsafeBufferPointer { x in
+                y.withUnsafeBufferPointer { y in
+                    baseW.withUnsafeBufferPointer { baseW in
+                        for i in 0..<n {
+                            let bw = Double(baseW[i])
+                            guard bw > 1e-4 else { continue }
+                            let xi = Double(x[i])
+                            let yi = Double(y[i])
+                            guard xi.isFinite, yi.isFinite else { continue }
+                            let ui = pA * xi + pB
+                            guard ui.isFinite else { continue }
 
-                var w = bw
-                if iter > 0 {
-                    let residual = abs(da * ui + db - yi)
-                    if residual > delta {
-                        w *= delta / residual
+                            var w = bw
+                            if iter > 0 {
+                                let residual = abs(da * ui + db - yi)
+                                if residual > delta {
+                                    w *= delta / residual
+                                }
+                            }
+                            sw += w
+                            su += w * ui
+                            sy += w * yi
+                            suu += w * ui * ui
+                            suy += w * ui * yi
+                        }
                     }
                 }
-                sw += w
-                su += w * ui
-                sy += w * yi
-                suu += w * ui * ui
-                suy += w * ui * yi
             }
 
             guard sw > 1e-5 else { return (priorA, priorB) }
@@ -359,15 +351,52 @@ public enum DepthStabilizer {
         return (Float(a), Float(b))
     }
 
-    private struct WarpedFields {
-        let first: [Float]
-        let second: [Float]
-        let weights: [Float]
-        let motion: [Float]
-        let lumaDiff: [Float]?
+    package struct WarpedFields: Sendable {
+        package let first: [Float]
+        package let second: [Float]
+        package let weights: [Float]
+        package let motion: [Float]
+        package let lumaDiff: [Float]?
+
+        package init(first: [Float], second: [Float], weights: [Float], motion: [Float], lumaDiff: [Float]?) {
+            self.first = first
+            self.second = second
+            self.weights = weights
+            self.motion = motion
+            self.lumaDiff = lumaDiff
+        }
     }
 
-    private static func warpTwoFloatFields(
+    /// Blends each aligned value with the warped previous one, by motion and luminance difference.
+    package static func temporalEMA(aligned: [Float], warped: WarpedFields, width: Int, height: Int) -> [Float] {
+        let count = width * height
+        let (weights, previous, motion, lumaDiff) = (warped.weights, warped.second, warped.motion, warped.lumaDiff)
+        return [Float](unsafeUninitializedCapacity: count) { buffer, initializedCount in
+            // Every row initializes all its own elements.
+            nonisolated(unsafe) let output = buffer
+            concurrentRows(height) { rows in
+                for i in rows.lowerBound * width..<rows.upperBound * width {
+                    let dCurr = aligned[i]
+                    let wValid = weights[i]
+                    if wValid <= 0.01 {
+                        output.initializeElement(at: i, to: dCurr)
+                        continue
+                    }
+                    let dPrev = previous[i]
+                    let motionMag = motion[i]
+                    let motionWeight = min(Float(1.0), motionMag / 8.0)
+                    let colorDiff: Float = lumaDiff?[i] ?? abs(dCurr - dPrev)
+                    let colorDiffWeight = min(Float(1.0), colorDiff / 0.15)
+                    let alpha = min(Float(0.95), baseAlpha + (1.0 - baseAlpha) * motionWeight * colorDiffWeight)
+                    let blended = alpha * dCurr + (1.0 - alpha) * dPrev
+                    output.initializeElement(at: i, to: min(1.0, max(0.0, blended)))
+                }
+            }
+            initializedCount = count
+        }
+    }
+
+    package static func warpTwoFloatFields(
         first prevFirst: [Float],
         second prevSecond: [Float],
         width: Int,
@@ -405,41 +434,59 @@ public enum DepthStabilizer {
         var secondOut = [Float](repeating: 0, count: count)
         var weights = [Float](repeating: 0, count: count)
         var motion = [Float](repeating: 0, count: count)
-        var lumaDiff: [Float]? = hasLuma ? [Float](repeating: 0, count: count) : nil
+        var lumaDiffOut = [Float](repeating: 0, count: hasLuma ? count : 0)
 
-        for y in 0..<height {
-            let row = y * width
-            for x in 0..<width {
-                let idx = row + x
-                let (bdx, bdy) = backwardFlow.sampleDisplacement(
-                    atPixelX: Float(x), y: Float(y), imageWidth: width, imageHeight: height
-                )
-                let sx = Float(x) + bdx
-                let sy = Float(y) + bdy
-                motion[idx] = hypot(bdx, bdy)
-                guard sx >= 0, sy >= 0, sx <= Float(width - 1), sy <= Float(height - 1) else {
-                    continue
-                }
-                if let forwardFlow {
-                    let (fdx, fdy) = forwardFlow.sampleDisplacement(
-                        atPixelX: sx, y: sy, imageWidth: width, imageHeight: height
-                    )
-                    let consistency = hypot(bdx + fdx, bdy + fdy)
-                    if consistency > flowConsistencyLimitPx {
-                        continue
+        MaskOpticalFlow.withSamplers(
+            backward: backwardFlow, forward: forwardFlow, imageWidth: width, imageHeight: height
+        ) { backward, forward in
+            firstOut.withUnsafeMutableBufferPointer { firstBuffer in
+                secondOut.withUnsafeMutableBufferPointer { secondBuffer in
+                    weights.withUnsafeMutableBufferPointer { weightBuffer in
+                        motion.withUnsafeMutableBufferPointer { motionBuffer in
+                            lumaDiffOut.withUnsafeMutableBufferPointer { lumaBuffer in
+                                // Each pixel is written by one thread only.
+                                nonisolated(unsafe) let firstOut = firstBuffer
+                                nonisolated(unsafe) let secondOut = secondBuffer
+                                nonisolated(unsafe) let weights = weightBuffer
+                                nonisolated(unsafe) let motion = motionBuffer
+                                nonisolated(unsafe) let lumaDiff = lumaBuffer
+                                concurrentRows(height) { rows in
+                                    for y in rows {
+                                        let row = y * width
+                                        for x in 0..<width {
+                                            let idx = row + x
+                                            let (bdx, bdy) = backward.displacement(atPixelX: Float(x), y: Float(y))
+                                            let sx = Float(x) + bdx
+                                            let sy = Float(y) + bdy
+                                            motion[idx] = hypot(bdx, bdy)
+                                            guard sx >= 0, sy >= 0, sx <= Float(width - 1), sy <= Float(height - 1) else {
+                                                continue
+                                            }
+                                            if let forward {
+                                                let (fdx, fdy) = forward.displacement(atPixelX: sx, y: sy)
+                                                let consistency = hypot(bdx + fdx, bdy + fdy)
+                                                if consistency > flowConsistencyLimitPx {
+                                                    continue
+                                                }
+                                            }
+                                            if let pL = prevLuma, let cL = currLuma, hasLuma {
+                                                let prevL = bilinear(pL, width: width, height: height, x: sx, y: sy)
+                                                let diff = abs(prevL - cL[idx])
+                                                lumaDiff[idx] = diff
+                                                if diff > lumaMismatchLimit {
+                                                    continue
+                                                }
+                                            }
+                                            firstOut[idx] = bilinear(prevFirst, width: width, height: height, x: sx, y: sy)
+                                            secondOut[idx] = bilinear(prevSecond, width: width, height: height, x: sx, y: sy)
+                                            weights[idx] = 1.0
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                if let pL = prevLuma, let cL = currLuma, hasLuma {
-                    let prevL = bilinear(pL, width: width, height: height, x: sx, y: sy)
-                    let diff = abs(prevL - cL[idx])
-                    lumaDiff?[idx] = diff
-                    if diff > lumaMismatchLimit {
-                        continue
-                    }
-                }
-                firstOut[idx] = bilinear(prevFirst, width: width, height: height, x: sx, y: sy)
-                secondOut[idx] = bilinear(prevSecond, width: width, height: height, x: sx, y: sy)
-                weights[idx] = 1.0
             }
         }
         return WarpedFields(
@@ -447,10 +494,11 @@ public enum DepthStabilizer {
             second: secondOut,
             weights: weights,
             motion: motion,
-            lumaDiff: lumaDiff
+            lumaDiff: hasLuma ? lumaDiffOut : nil
         )
     }
 
+    @inline(__always)
     private static func bilinear(_ data: [Float], width: Int, height: Int, x: Float, y: Float) -> Float {
         let cx = min(Float(width - 1), max(0, x))
         let cy = min(Float(height - 1), max(0, y))
@@ -629,11 +677,8 @@ public enum DepthStabilizer {
                 defer { reader.cancelReading() }
 
                 var shotState: StreamingShotStabilizer?
-                var prevCG: CGImage?
-                var prevSig: MaskCutDetector.Signature?
                 var spanStartPTS: Double?
                 var spanEndPTS: Double?
-                var readAnyFrameForSpan = false
 
                 func finishShot() {
                     if let summary = shotState?.summary {
@@ -641,50 +686,54 @@ public enum DepthStabilizer {
                         shotIndexCounter += 1
                     }
                     shotState = nil
-                    prevCG = nil
                 }
 
                 let stopPastEnd = span.end + max(0.02, 0.5 * nominalFrameDuration)
 
-                while let sample = trackOutput.copyNextSampleBuffer() {
-                    try await context.checkpoint()
-                    let pts = CMSampleBufferGetPresentationTimeStamp(sample)
-                    guard pts.isNumeric, let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+                let neutralFrames = NeutralFrameSource(
+                    output: trackOutput, geometry: geometry, engine: engine, grade: reducedGrade,
+                    context: analysisContext, stopPastEnd: stopPastEnd, singleFrame: isZeroLength
+                )
+                let readerQueue = MediaReaderQueue("depth")
+                let inferredFrames = InferredFrameSource(
+                    engine: depthEngine, context: context,
+                    size: depthWidth > 0 ? (width: depthWidth, height: depthHeight) : nil
+                ) {
+                    while true {
+                        try await context.checkpoint()
+                        switch try await neutralFrames.next(on: readerQueue) {
+                        case .frame(let frame): return frame
+                        case .skipped: continue
+                        case .finished: return nil
+                        }
+                    }
+                }
+                // The next frame decodes while Core ML runs on this one, one inference at a time. The flows and the
+                // luminance depend only on the images, so those overlap. The shot state steps through frames in order.
+                try await withOrderedAnalysis(limit: 3) {
+                    try await inferredFrames.next()
+                } analyse: { (frame: InferredFrame) -> MeasuredFrame in
+                    async let backwardFlow = frame.previous.flatMap {
+                        MaskOpticalFlow.computeFlow(from: frame.image, to: $0)
+                    }
+                    async let forwardFlow = frame.previous.flatMap {
+                        MaskOpticalFlow.computeFlow(from: $0, to: frame.image)
+                    }
+                    let luminance = extractNormalizedLuminance(
+                        from: frame.image, width: frame.depth.width, height: frame.depth.height
+                    )
+                    return MeasuredFrame(
+                        frame: frame, luminance: luminance,
+                        backwardFlow: await backwardFlow, forwardFlow: await forwardFlow
+                    )
+                } consume: { measured in
+                    let inference = measured.frame.depth
+                    let pts = measured.frame.pts
                     let ptsSec = pts.seconds
-                    guard ptsSec.isFinite else { continue }
-                    if readAnyFrameForSpan && ptsSec > stopPastEnd {
-                        break
-                    }
-
-                    let ciRaw = geometry.present(pixelBuffer, using: engine, input: inputProfile)
-                    let neutral = reducedGrade.rendersScene
-                        ? engine.renderScene(ciRaw, with: reducedGrade, auto: nil)
-                        : engine.normalize(ciRaw, with: reducedGrade)
-                    let cgFrame = try renderNeutralCGImage(neutral, context: analysisContext)
-
-                    let sig = MaskCutDetector.signature(for: cgFrame)
-                    if let prev = prevSig, let curr = sig, MaskCutDetector.isCut(prev, curr) {
-                        finishShot()
-                    }
-                    prevSig = sig
-
-                    let inference = try await depthEngine.estimateDepth(cgFrame)
-                    if depthWidth == 0 {
-                        depthWidth = inference.width
-                        depthHeight = inference.height
-                    }
-                    guard inference.width == depthWidth, inference.height == depthHeight else { continue }
-
-                    let luma = extractNormalizedLuminance(from: cgFrame, width: inference.width, height: inference.height)
-                    let bwdFlow: MaskOpticalFlow.FlowField?
-                    let fwdFlow: MaskOpticalFlow.FlowField?
-                    if let prevCG {
-                        bwdFlow = MaskOpticalFlow.computeFlow(from: cgFrame, to: prevCG)
-                        fwdFlow = MaskOpticalFlow.computeFlow(from: prevCG, to: cgFrame)
-                    } else {
-                        bwdFlow = nil
-                        fwdFlow = nil
-                    }
+                    let luma = measured.luminance
+                    if measured.frame.followsCut { finishShot() }
+                    depthWidth = inference.width
+                    depthHeight = inference.height
 
                     if shotState == nil {
                         shotState = StreamingShotStabilizer(
@@ -697,8 +746,8 @@ public enum DepthStabilizer {
                         pts: pts,
                         rawDepth: inference.rawInverseDepth,
                         luminance: luma,
-                        backwardFlow: bwdFlow,
-                        forwardFlow: fwdFlow
+                        backwardFlow: measured.backwardFlow,
+                        forwardFlow: measured.forwardFlow
                     )
                     if firstFrameStats == nil {
                         let guideLuma: [UInt8]? = luma?.map { value in
@@ -719,8 +768,6 @@ public enum DepthStabilizer {
 
                     if spanStartPTS == nil { spanStartPTS = ptsSec }
                     spanEndPTS = ptsSec
-                    readAnyFrameForSpan = true
-                    prevCG = cgFrame
 
                     let fraction = min(0.99, (processedDuration + max(0, ptsSec - clampedStart)) / totalDuration)
                     let progress = AnalysisProgress(
@@ -730,10 +777,7 @@ public enum DepthStabilizer {
                     )
                     context.reportProgress(progress)
                     onProgress?(progress)
-
-                    if isZeroLength {
-                        break
-                    }
+                    return true
                 }
 
                 finishShot()
@@ -804,6 +848,131 @@ public enum DepthStabilizer {
                 cacheBytes: handle.byteSize,
                 elapsedMilliseconds: elapsed
             )
+        }
+    }
+
+    // MARK: - Frame Pipeline
+
+    private struct NeutralFrame: Sendable {
+        let pts: CMTime
+        let image: CGImage
+        /// A cut separates this frame from the one decoded before it.
+        let isCut: Bool
+    }
+
+    private struct InferredFrame: Sendable {
+        let pts: CMTime
+        let image: CGImage
+        let depth: DepthInferenceResult
+        /// The previous frame of the same shot.
+        let previous: CGImage?
+        let followsCut: Bool
+    }
+
+    private struct MeasuredFrame: Sendable {
+        let frame: InferredFrame
+        let luminance: [Float]?
+        let backwardFlow: MaskOpticalFlow.FlowField?
+        let forwardFlow: MaskOpticalFlow.FlowField?
+    }
+
+    /// Decodes and renders one span's frames in order. `next` runs only on the reader queue, one call at a time.
+    private final class NeutralFrameSource: @unchecked Sendable {
+        enum Step: Sendable {
+            case frame(NeutralFrame)
+            case skipped
+            case finished
+        }
+
+        private let output: AVAssetReaderTrackOutput
+        private let geometry: VideoFrameGeometry
+        private let engine: GradeEngine
+        private let grade: Grade
+        private let context: CIContext
+        private let stopPastEnd: Double
+        private let singleFrame: Bool
+        private var previousSignature: MaskCutDetector.Signature?
+        private var hasFrame = false
+
+        init(
+            output: AVAssetReaderTrackOutput, geometry: VideoFrameGeometry, engine: GradeEngine, grade: Grade,
+            context: CIContext, stopPastEnd: Double, singleFrame: Bool
+        ) {
+            self.output = output
+            self.geometry = geometry
+            self.engine = engine
+            self.grade = grade
+            self.context = context
+            self.stopPastEnd = stopPastEnd
+            self.singleFrame = singleFrame
+        }
+
+        func next(on queue: isolated MediaReaderQueue) throws -> Step {
+            try autoreleasepool {
+                if singleFrame, hasFrame { return .finished }
+                guard let sample = output.copyNextSampleBuffer() else { return .finished }
+                let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+                guard pts.isNumeric, let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else { return .skipped }
+                guard pts.seconds.isFinite else { return .skipped }
+                if hasFrame, pts.seconds > stopPastEnd { return .finished }
+
+                let raw = geometry.present(pixelBuffer, using: engine, input: grade.input)
+                let neutral = grade.rendersScene
+                    ? engine.renderScene(raw, with: grade, auto: nil)
+                    : engine.normalize(raw, with: grade)
+                let image = try DepthStabilizer.renderNeutralCGImage(neutral, context: context)
+                let signature = MaskCutDetector.signature(for: image)
+                let isCut = previousSignature.flatMap { previous in
+                    signature.map { MaskCutDetector.isCut(previous, $0) }
+                } ?? false
+                previousSignature = signature
+                hasFrame = true
+                return .frame(NeutralFrame(pts: pts, image: image, isCut: isCut))
+            }
+        }
+    }
+
+    /// Runs inference on one frame at a time while the next one decodes, and drops frames whose depth map has a
+    /// different size from the track. Calls to `next` must not overlap.
+    private actor InferredFrameSource {
+        private let engine: DepthEngine
+        private let context: AnalysisJobContext
+        private let frames: ReadAhead<NeutralFrame>
+        private var size: (width: Int, height: Int)?
+        private var previous: CGImage?
+        private var followsCut = false
+
+        init(
+            engine: DepthEngine, context: AnalysisJobContext, size: (width: Int, height: Int)?,
+            read: @escaping @Sendable () async throws -> NeutralFrame?
+        ) {
+            self.engine = engine
+            self.context = context
+            self.size = size
+            frames = ReadAhead(read)
+        }
+
+        func next() async throws -> InferredFrame? {
+            while let (frame, depth) = try await frames.next({ [engine, context] frame in
+                try await context.checkpoint()
+                return (frame, try await engine.estimateDepth(frame.image))
+            }) {
+                if frame.isCut {
+                    previous = nil
+                    followsCut = true
+                }
+                let trackSize = size ?? (width: depth.width, height: depth.height)
+                size = trackSize
+                guard depth.width == trackSize.width, depth.height == trackSize.height else { continue }
+                defer {
+                    previous = frame.image
+                    followsCut = false
+                }
+                return InferredFrame(
+                    pts: frame.pts, image: frame.image, depth: depth, previous: previous, followsCut: followsCut
+                )
+            }
+            return nil
         }
     }
 

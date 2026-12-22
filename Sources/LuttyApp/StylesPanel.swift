@@ -48,6 +48,7 @@ struct StylesPanel: View {
     }
 
     var body: some View {
+        let _ = BodyCounts.note("StylesPanel")
         Group {
             // section-inventory: header
             if workspace.drilledLocalMaskLayer == nil, let problem = workspace.sourceInputProblem {
@@ -131,11 +132,7 @@ struct StylesPanel: View {
                 starterTipDismissed = true
             }
         }
-        .onChange(of: workspace.grade.picture) { _, next in
-            if !starterTipDismissed && !workspace.styleAutoRunning && next.withoutDepth != PictureAdjustments() {
-                starterTipDismissed = true
-            }
-        }
+        .modifier(StarterTipDismissal(workspace: workspace, dismissed: $starterTipDismissed))
         .onChange(of: tutorials.expected, initial: true) { _, expected in
             handleTutorialExpected(expected)
         }
@@ -327,6 +324,22 @@ struct StylesPanel: View {
     }
 }
 
+/// Dismisses the Adjustments starter tip on the first adjustment. A modifier of its own, so a slider drag does not
+/// redraw every section of the panel.
+@MainActor
+private struct StarterTipDismissal: ViewModifier {
+    @ObservedObject var workspace: Workspace
+    @Binding var dismissed: Bool
+
+    func body(content: Content) -> some View {
+        content.onChange(of: workspace.grade.picture) { _, next in
+            if !dismissed && !workspace.styleAutoRunning && next.withoutDepth != PictureAdjustments() {
+                dismissed = true
+            }
+        }
+    }
+}
+
 // MARK: - 1. Style Library (Level 1) / Style on Mask (Level 2)
 
 private struct StylesLibrarySectionView: View {
@@ -345,7 +358,8 @@ private struct StylesLibrarySectionView: View {
         let detail = maskLayer.map(maskStyleDetail(for:)) ?? libraryDetail
         let hasBaseLooks = maskLayer == nil
             && workspace.selection != nil
-            && (workspace.grade.look != nil || workspace.baseLookLayers.contains { $0.enabled && $0.hasActiveContent })
+            && (workspace.ignoringSliderTicks { workspace.grade.look != nil }
+                || workspace.baseLookLayers.contains { $0.enabled && $0.hasActiveContent })
         LuttyDisclosure(
             title,
             id: "styles.library",
@@ -384,8 +398,9 @@ private struct StylesLibrarySectionView: View {
             )
             .optionTooltip("Collection", detail: collectionTooltip(workspace.styleCollection))
 
-            if let firstWarning = workspace.grade.lutWarnings.first {
-                let extra = workspace.grade.lutWarnings.count - 1
+            let lutWarnings = workspace.ignoringSliderTicks { workspace.grade.lutWarnings }
+            if let firstWarning = lutWarnings.first {
+                let extra = lutWarnings.count - 1
                 Label(
                     extra > 0 ? "\(firstWarning) (+\(extra) more)" : firstWarning,
                     systemImage: "exclamationmark.triangle"
@@ -393,7 +408,7 @@ private struct StylesLibrarySectionView: View {
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.warning)
                 .fixedSize(horizontal: false, vertical: true)
-                .optionTooltip("Style Warnings", detail: workspace.grade.lutWarnings.joined(separator: "\n"))
+                .optionTooltip("Style Warnings", detail: lutWarnings.joined(separator: "\n"))
             } else if let notice = workspace.styleNotice {
                 LuttyRowNote(notice)
             }
@@ -438,14 +453,14 @@ private struct StylesLibrarySectionView: View {
                     .tutorialTarget(customStyle.id == newestCustomStyleID ? .applyCustomStyle : nil)
                 }
                 if workspace.styleCollection != .custom {
-                    let repeated = EditorLabels.repeatedTitles(styles.map(\.title))
-                    ForEach(styles) { look in
+                    let list = styleList
+                    ForEach(list.styles) { look in
                         StyleTile(
                             title: look.title,
                             look: look,
                             workspace: workspace,
                             photo: tilePhoto,
-                            qualifier: workspace.styleKindQualifier(look, repeated: repeated)
+                            qualifier: workspace.styleKindQualifier(look, repeated: list.repeated)
                         )
                     }
                     ForEach(workspace.unsupportedStyles.keys.sorted { $0.path < $1.path }, id: \.self) { url in
@@ -583,10 +598,11 @@ private struct StylesLibrarySectionView: View {
         return workspace.stockStyles.first { $0.stockLook == stock }
     }
 
-    private var styles: [Cube] {
-        let visible = workspace.visibleStyles
+    private var styleList: (styles: [Cube], repeated: Set<String>) {
+        let visible = workspace.visibleStyleList
         guard let tutorialStyle else { return visible }
-        return [tutorialStyle] + visible.filter { $0.id != tutorialStyle.id }
+        let styles = [tutorialStyle] + visible.styles.filter { $0.id != tutorialStyle.id }
+        return (styles, EditorLabels.repeatedTitles(styles.map(\.title)))
     }
 }
 
@@ -997,7 +1013,9 @@ private struct StylesSourceSectionView: View {
     @ObservedObject var workspace: Workspace
     let inputProfileFocused: FocusState<Bool>.Binding
 
-    var body: some View {
+    var body: some View { workspace.ignoringSliderTicks { section } }
+
+    private var section: some View {
         LuttyDisclosure(
             "Input Profile",
             id: "styles.source",

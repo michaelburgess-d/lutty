@@ -1,5 +1,5 @@
+import AppKit
 import Combine
-import Foundation
 import LuttyCore
 import Observation
 
@@ -20,6 +20,9 @@ final class LayoutStore {
 
     @ObservationIgnored private let settings: LuttySettings
     @ObservationIgnored private var settingsObserver: AnyCancellable?
+    @ObservationIgnored private var terminationObserver: AnyCancellable?
+    /// `storedLayout` holds a drag's value that is not saved yet.
+    @ObservationIgnored private var hasUnsavedDrag = false
     @ObservationIgnored var onLayoutChanged: (() -> Void)?
 
     var current: LayoutPreferences { captureLayout ?? storedLayout }
@@ -32,6 +35,8 @@ final class LayoutStore {
             .sink { [weak self] next in
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    // An outside change wins; the drag's next event applies on top of it.
+                    self.hasUnsavedDrag = false
                     let normalized = next.normalized()
                     if self.storedLayout != normalized {
                         self.storedLayout = normalized
@@ -41,10 +46,16 @@ final class LayoutStore {
                     }
                 }
             }
+        terminationObserver = NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.saveDrag() }
+            }
     }
 
+    /// Applies one layout operation and saves it. While `dragging`, only the screen changes: each save locks and
+    /// rewrites the settings file, so the caller saves once with `saveDrag()` when the drag ends.
     @discardableResult
-    func change(_ mutate: (inout LayoutPreferences) -> Void) -> Bool {
+    func change(dragging: Bool = false, _ mutate: (inout LayoutPreferences) -> Void) -> Bool {
         let existing = current
         var next = existing
         mutate(&next)
@@ -55,10 +66,17 @@ final class LayoutStore {
             onLayoutChanged?()
         } else {
             storedLayout = next
-            settings.setLayout(next)
+            hasUnsavedDrag = dragging
+            if !dragging { settings.setLayout(next) }
             onLayoutChanged?()
         }
         return true
+    }
+
+    func saveDrag() {
+        guard hasUnsavedDrag else { return }
+        hasUnsavedDrag = false
+        settings.setLayout(storedLayout)
     }
 }
 
@@ -162,6 +180,30 @@ final class SearchFilterStore {
     var styleSearch: String = ""
     var helpSearchQuery: String = ""
     var mediaInfoRevision: Int = 0
+}
+
+/// The open file's edits. A view that reads them while drawing redraws when they change, so a slider drag
+/// redraws the views that show its value instead of every `Workspace` observer.
+@MainActor @Observable
+final class OpenEditStore {
+    var grade = Grade()
+    /// Bumped when a slider tick changes what the clip timeline's badges say.
+    var timelineBadgeRevision = 0
+    /// Bumped by the slider ticks that change a style layer, and not by those of the picture adjustments.
+    var styleTickRevision = 0
+    @ObservationIgnored private var ignoresReads = false
+
+    var current: Grade { ignoresReads ? _grade : grade }
+
+    /// `grade`, without registering the caller for redraws.
+    var untracked: Grade { _grade }
+
+    func ignoringReads<Value>(_ body: () -> Value) -> Value {
+        let previous = ignoresReads
+        ignoresReads = true
+        defer { ignoresReads = previous }
+        return body()
+    }
 }
 
 /// One-time startup readiness flag isolated from `Workspace.objectWillChange` so `LuttyWindowRoot`

@@ -742,7 +742,7 @@ enum RecordCommands {
                 throw CLIError.failed("E_TIMEOUT", "No screen preview frames arrived within \(String(format: "%.2f", duration))s.")
             }
             let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-            let engine = GradeEngine()
+            let engine = GradeEngine(context: SharedCIContexts.working)
             guard let cgImage = engine.context.createCGImage(
                 ciImage,
                 from: ciImage.extent,

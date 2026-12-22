@@ -368,6 +368,66 @@ struct EditHistoryTests {
         #expect(redo.moments == [other: edited])
     }
 
+    @Test func theNextStepIsTheFirstChoice() {
+        let files = (0..<4).map { URL(fileURLWithPath: "/clips/\($0).mov") }
+        let scopes: [EditScope] = [.media, .styles, .picture]
+        var marks: [URL: MediaMark] = [:]
+        var history = EditHistory(markLimit: 6)
+        func check() {
+            for direction in [EditDirection.undo, .redo] {
+                #expect(history.availability(direction).entry?.id == history.choices(direction).first?.id)
+            }
+        }
+        func step(_ direction: EditDirection, scope: EditScope?) {
+            let current = marks
+            let result = history.perform(direction, scope: scope, current: { _ in nil },
+                                         currentMark: { current[$0] ?? .unmarked })
+            #expect(result != nil)
+            marks.merge(result?.marks ?? [:]) { $1 }
+            check()
+        }
+        check()
+        for (index, file) in (files + files).enumerated() {
+            let before = marks[file] ?? .unmarked
+            let after: MediaMark = before == .pick ? .reject : .pick
+            history.record([EditHistoryMarkChange(media: file, before: before, after: after)],
+                           label: "Mark \(index)", scope: scopes[index % 3])
+            marks[file] = after
+            check()
+        }
+        step(.undo, scope: nil)
+        step(.undo, scope: .styles)
+        step(.undo, scope: .media)
+        #expect(history.choices(.redo).count == 3)
+        step(.redo, scope: nil)
+        step(.redo, scope: nil)
+        step(.undo, scope: nil)
+    }
+
+    @Test func mergingKeepsTheSameEntries() {
+        var history = EditHistory()
+        var grade = Grade()
+        func drag(to value: Double, gesture: UInt64) {
+            var next = grade
+            next.picture.exposure = value
+            history.record([.init(media: asset, before: grade, after: next)], label: "Exposure", scope: .picture,
+                           coalescingKey: "exposure", gesture: gesture)
+            grade = next
+        }
+        let empty = history
+        drag(to: 0.1, gesture: 1)
+        #expect(!history.hasSameEntries(as: empty))
+        let started = history
+        drag(to: 0.2, gesture: 1)
+        #expect(history.hasSameEntries(as: started))
+        drag(to: 0.3, gesture: 2)
+        #expect(!history.hasSameEntries(as: started))
+        // Dragging back to where the gesture began removes its entry.
+        let second = history
+        drag(to: 0.2, gesture: 2)
+        #expect(!history.hasSameEntries(as: second))
+    }
+
     private func makeMoments() throws -> ClipMoments {
         let moment = try Moment.manual(at: CMTime(value: 2, timescale: 1), timeline: TimelineEdits(),
                                        sourceDuration: CMTime(value: 6, timescale: 1))

@@ -363,31 +363,21 @@ private final class GuidedFilterProcessorKernel: CIImageProcessorKernel {
 public enum MaskEdgeRefinement {
     private final class Storage: @unchecked Sendable {
         let refinedCache = NSCache<NSString, CGImage>()
-        let compositeCache = NSCache<NSString, CompositeEntry>()
-        let brushAffineCache = NSCache<NSString, CompositeEntry>()
+        let compositeCache = NSCache<NSString, BrushRasterEntry>()
+        let brushAffineCache = NSCache<NSString, BrushRasterEntry>()
 
         init() {
             refinedCache.totalCostLimit = 24 * 1024 * 1024
             refinedCache.countLimit = 48
-            compositeCache.totalCostLimit = 16 * 1024 * 1024
+            compositeCache.totalCostLimit = 48 * 1024 * 1024
             compositeCache.countLimit = 32
-            brushAffineCache.totalCostLimit = 16 * 1024 * 1024
+            brushAffineCache.totalCostLimit = 48 * 1024 * 1024
             brushAffineCache.countLimit = 32
             ModelRuntime.addMemoryPressureObserver { [weak self] _ in
                 self?.refinedCache.removeAllObjects()
                 self?.compositeCache.removeAllObjects()
                 self?.brushAffineCache.removeAllObjects()
             }
-        }
-    }
-
-    private final class CompositeEntry {
-        let strokes: [StyleBrushStroke]
-        let bitmap: CGImage
-
-        init(strokes: [StyleBrushStroke], bitmap: CGImage) {
-            self.strokes = strokes
-            self.bitmap = bitmap
         }
     }
 
@@ -733,13 +723,16 @@ public enum MaskEdgeRefinement {
         guard width > 0, height > 0 else { return nil }
 
         let key = "\(cacheKey)/\(width)x\(height)/16" as NSString
-        if let cached = storage.compositeCache.object(forKey: key), cached.strokes == strokes {
-            return cached.bitmap
+        let cached = storage.compositeCache.object(forKey: key)
+        if let bitmap = cached?.bitmap(for: strokes) { return bitmap }
+
+        // `cacheKey` identifies the matte, so strokes added to a stored result continue from it.
+        let start = cached?.start(for: strokes)
+        guard var mask = start?.accumulators[0] ?? SmartMatteRefinement.extractGrayFloat(from: baseMatte) else {
+            return nil
         }
 
-        guard var mask = SmartMatteRefinement.extractGrayFloat(from: baseMatte) else { return nil }
-
-        for stroke in strokes {
+        for stroke in strokes.dropFirst(start?.strokeCount ?? 0) {
             guard let field = BrushStrokeRasterizer.distanceField(for: stroke, width: width, height: height) else {
                 continue
             }
@@ -757,11 +750,8 @@ public enum MaskEdgeRefinement {
         guard let result = SmartMatteRefinement.makeGray16Image(floats: mask, width: width, height: height) else {
             return nil
         }
-        storage.compositeCache.setObject(
-            CompositeEntry(strokes: strokes, bitmap: result),
-            forKey: key,
-            cost: width * height * MemoryLayout<UInt16>.stride
-        )
+        let entry = BrushRasterEntry(strokes: strokes, bitmap: result, accumulators: [mask], replacing: cached)
+        storage.compositeCache.setObject(entry, forKey: key, cost: entry.cost)
         return result
     }
 
@@ -776,15 +766,15 @@ public enum MaskEdgeRefinement {
     ) -> CGImage? {
         guard !strokes.isEmpty, width > 0, height > 0 else { return nil }
         let key = "\(layerID.uuidString)|affine|\(width)x\(height)" as NSString
-        if let cached = storage.brushAffineCache.object(forKey: key), cached.strokes == strokes {
-            return cached.bitmap
-        }
+        let cached = storage.brushAffineCache.object(forKey: key)
+        if let bitmap = cached?.bitmap(for: strokes) { return bitmap }
 
         let count = width * height
-        var keep = [Float](repeating: 1.0, count: count)
-        var add = [Float](repeating: 0.0, count: count)
+        let start = cached?.start(for: strokes)
+        var keep = start?.accumulators[0] ?? [Float](repeating: 1.0, count: count)
+        var add = start?.accumulators[1] ?? [Float](repeating: 0.0, count: count)
 
-        for stroke in strokes {
+        for stroke in strokes.dropFirst(start?.strokeCount ?? 0) {
             guard let field = BrushStrokeRasterizer.distanceField(for: stroke, width: width, height: height) else {
                 continue
             }
@@ -828,11 +818,8 @@ public enum MaskEdgeRefinement {
             intent: .defaultIntent
         ) else { return nil }
 
-        storage.brushAffineCache.setObject(
-            CompositeEntry(strokes: strokes, bitmap: bitmap),
-            forKey: key,
-            cost: count * 8
-        )
+        let entry = BrushRasterEntry(strokes: strokes, bitmap: bitmap, accumulators: [keep, add], replacing: cached)
+        storage.brushAffineCache.setObject(entry, forKey: key, cost: entry.cost)
         return bitmap
     }
 

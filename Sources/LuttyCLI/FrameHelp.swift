@@ -31,7 +31,7 @@ enum FrameCommands {
          "treatment": ["styles": styles, "stillColours": stillColours, "lut": "cube",
                        "layers": ["film", "book"], "extractDefault": "auto", "treatDefault": "srgb"] as [String: Any],
          "visualTextConfigured": SemanticModel.fromEnvironment() != nil,
-         "ffmpegAvailable": MediaFormats.capabilities.ffmpegAvailable,
+         "ffmpegAvailable": MediaFormats.ffmpegAvailable,
          "formats": ["png", "jpeg"], "distributions": ["uniform", "normal"]]
     }
 
@@ -114,7 +114,7 @@ enum FrameCommands {
           --reference IMAGE and --favourites DIR use local images. No model downloads.
           Tune --quality, --relevance, --diversity and --proximity with weights from 0 to 1.
           Semantic text model configured: \(SemanticModel.fromEnvironment() != nil ? "yes" : "no").
-          FFmpeg tools available: \(MediaFormats.capabilities.ffmpegAvailable ? "yes" : "no").
+          FFmpeg tools available: \(MediaFormats.ffmpegAvailable ? "yes" : "no").
 
         Photographic treatments
           lutty-cli frames extract Film.mp4 ./stills --at 62.125 --style restored --strength 0.6 --book-style editorial --book-strength 0.3

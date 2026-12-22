@@ -26,7 +26,9 @@ public struct PreviewCache: Sendable {
                           (attributes[.modificationDate] as? Date).map { String($0.timeIntervalSinceReferenceDate) } ?? "",
                           variant, String(longEdge), time.map { String($0) } ?? ""]
             let digest = SHA256.hash(data: try JSONEncoder().encode(values))
-            filename = digest.map { String(format: "%02x", $0) }.joined() + ".preview"
+            let digits = Array("0123456789abcdef".utf8)
+            let hex = digest.flatMap { [digits[Int($0 >> 4)], digits[Int($0 & 15)]] }
+            filename = String(decoding: hex, as: UTF8.self) + ".preview"
         }
     }
 
@@ -107,7 +109,8 @@ public struct PreviewCache: Sendable {
             let roomForOtherEntries = byteLimit - Int64(data.count)
             var otherBytes = max(0, try accountedBytes() - oldBytes)
             if otherBytes > roomForOtherEntries {
-                otherBytes = summarize(try prune(to: roomForOtherEntries, excluding: key.filename)).bytes
+                otherBytes = summarize(try prune(to: roomForOtherEntries, spare: byteLimit / 10,
+                                                 excluding: key.filename)).bytes
             }
             let updated = otherBytes + Int64(data.count)
             // Record growth before publishing and shrinkage after it. A stopped writer can
@@ -325,10 +328,16 @@ public struct PreviewCache: Sendable {
         }
     }
 
-    private func prune(to limit: Int64, excluding replacement: String? = nil) throws -> [Entry] {
+    /// From this many entries on, listing the folder costs more than the previews an early trim gives up.
+    private static let spareEntryCount = 256
+
+    /// Removes the oldest entries until the rest fit in `limit`. A large folder is trimmed by a further `spare`
+    /// bytes, so a full cache does not list the folder again on every write.
+    private func prune(to limit: Int64, spare: Int64 = 0, excluding replacement: String? = nil) throws -> [Entry] {
         let entries = try entries().filter { $0.url.lastPathComponent != replacement }
         var bytes = summarize(entries).bytes
         if bytes <= limit { return entries }
+        let limit = entries.count >= Self.spareEntryCount ? max(0, limit - spare) : limit
         let ordered = entries.sorted { first, second in
             if first.date != second.date { return first.date < second.date }
             return first.url.lastPathComponent < second.url.lastPathComponent

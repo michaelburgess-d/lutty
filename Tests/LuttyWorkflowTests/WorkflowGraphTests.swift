@@ -1538,6 +1538,38 @@ struct WorkflowGraphTestsMedia {
         #expect(ctxVideo.hasSpeech == true)
         #expect(ctxVideo.metadata?.pixelSize == .init(width: 64, height: 36))
 
+        // Reading only the facts a predicate needs must not change what it decides or shows. The second read also
+        // takes the headers from the cache.
+        let text = StringComparison(op: .contains, value: "a")
+        var predicates: [WorkflowPredicate] = [
+            .mediaKind(.equals, .video), .isRAW(true), .fileExtension(.inSet, ["png"]), .videoCodec(.inSet, ["h264"]),
+            .hasAlpha(true), .dynamicRange(.inSet, [.sdrRec709]), .orientation(.equals, .landscape),
+            .aspectRatio(.gt(1)), .width(.gt(40)), .height(.gt(40)), .longEdge(.gt(40)), .duration(.gt(0.5)),
+            .frameRate(.gt(20)), .filename(text), .folderName(text), .cameraMake(text), .cameraModel(text), .lens(text),
+            .iso(.gt(200)), .captureDate(.after(Date(timeIntervalSince1970: 0))), .hasGPS(true), .placeName(text),
+            .hasAudio(true), .hasSpeech(true), .integratedLoudnessLUFS(.gt(-20)), .cullMark(.inSet, [.pick]),
+            .isBestInBurst(true), .cullQualityScore(.gt(0.7)), .momentsCount(.gt(0)), .hasStyle(true), .hasCrop(true),
+            .hasTimelineEdits(true), .hasRetouch(true), .hasSmartMask(true), .isEdited(true),
+        ]
+        for preset in ["has-moments", "hdr", "too-short"] {
+            predicates.append(.libraryFilter(WorkflowLibraryFilterSpec(preset: preset)))
+        }
+        for moments in MediaGrouping.MomentFilter.allCases {
+            predicates.append(.libraryFilter(WorkflowLibraryFilterSpec(moments: moments)))
+        }
+        let inputs = [highISOPNG, cleanPNG, clipMOV].map { url in
+            (url: url, grade: Grade(), moments: ClipMoments(), mark: inspected[url]?.mark ?? .unmarked)
+        }
+        for predicate in predicates {
+            let narrow = await WorkflowMediaContext.inspectBatch(inputs, savedPlaceNames: savedPlaces, cache: cache,
+                                                                 facts: predicate.requiredFacts)
+            for url in inputs.map(\.url) {
+                let full = try #require(inspected[url]), reduced = try #require(narrow[url])
+                #expect(predicate.evaluate(against: reduced) == predicate.evaluate(against: full))
+                #expect(predicate.observedFactText(in: reduced) == predicate.observedFactText(in: full))
+            }
+        }
+
         // Build a branched workflow and execute via Prepared.applyGraph.
         var denoiseGrade = Grade()
         denoiseGrade.picture.noiseReduction = 0.5
@@ -1657,5 +1689,12 @@ struct WorkflowGraphTestsMedia {
         )
         let observedLUFS = try #require(warm[movURL]?.integratedLUFS)
         #expect(abs(observedLUFS - expectedLUFS) < 0.01)
+
+        let narrow = await WorkflowMediaContext.inspectBatch(
+            [(url: movURL, grade: Grade(), moments: ClipMoments(), mark: .unmarked)],
+            cache: cache,
+            facts: WorkflowPredicate.integratedLoudnessLUFS(.gt(-20)).requiredFacts
+        )
+        #expect(narrow[movURL]?.integratedLUFS == observedLUFS)
     }
 }

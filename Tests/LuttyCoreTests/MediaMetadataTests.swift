@@ -214,6 +214,34 @@ struct MediaMetadataTests {
         #expect(refreshed[second]?.orientation == .portrait)
     }
 
+    @Test func aReadOnlyCatalogUsesTheCacheWithoutCreatingOrFillingIt() async throws {
+        let directory = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = directory.appending(path: "first.jpg")
+        let second = directory.appending(path: "second.jpg")
+        try writeStill(first)
+        try writeStill(second)
+        let cacheDirectory = directory.appending(path: "cache")
+        let cache = AnalysisCache(directory: cacheDirectory)
+
+        let cold = try await MediaMetadataReader.readCatalog([first, second], cache: cache, readOnly: true)
+        #expect(cold.count == 2)
+        #expect(!FileManager.default.fileExists(atPath: cacheDirectory.path))
+
+        _ = try await MediaMetadataReader.readCatalog([first], cache: cache)
+        let mixed = try await MediaMetadataReader.readCatalog([first, second], cache: cache, readOnly: true)
+        #expect(mixed == cold)
+        #expect(try cache.stats(feature: "media.metadata").entries == 1)
+    }
+
+    @Test func captureDatesInDifferentZonesDoNotShareAFormatter() throws {
+        let raw = "2026:01:24 13:59:59"
+        let east = try #require(MediaMetadataReader.exifCaptureDate(raw, offset: "+05:30"))
+        let west = try #require(MediaMetadataReader.exifCaptureDate(raw, offset: "-08:00"))
+        #expect(west.date.timeIntervalSince(east.date) == 13.5 * 3_600)
+        #expect(MediaMetadataReader.exifCaptureDate(raw, offset: "+05:30")?.date == east.date)
+    }
+
     @Test func catalogSkipsIncompleteAndSupersededReads() async throws {
         let directory = try scratchDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

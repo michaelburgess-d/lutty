@@ -52,11 +52,12 @@ public struct MediaMarkTable: Equatable, Sendable {
     }
 
     public func mark(for url: URL) -> MediaMark {
-        storage[Self.pathKey(for: url)] ?? .unmarked
+        // Tiles and counts ask for every file; an unmarked library must not pay for standardising each path.
+        storage.isEmpty ? .unmarked : storage[Self.pathKey(for: url)] ?? .unmarked
     }
 
     public func mark(forPath path: String) -> MediaMark {
-        storage[Self.pathKey(forPath: path)] ?? .unmarked
+        storage.isEmpty ? .unmarked : storage[Self.pathKey(forPath: path)] ?? .unmarked
     }
 
     /// Applies each mark in `changes` and returns the previous mark for every URL whose mark changed.

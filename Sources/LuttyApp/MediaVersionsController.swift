@@ -15,12 +15,17 @@ final class MediaVersionsController: ObservableObject {
             }
         }
     }
-    @Published private(set) var stacks: [MediaVersions.Stack] = []
-    @Published var expandedStacks: Set<String> = []
+    @Published private(set) var stacks: [MediaVersions.Stack] = [] { didSet { cachedTiles = [] } }
+    @Published var expandedStacks: Set<String> = [] { didSet { cachedTiles = [] } }
     @Published private(set) var confirming = false
     @Published private(set) var confirmedCount = 0
     @Published private(set) var totalToConfirm = 0
 
+    /// Tiles for the lists and grid sections shown, matched by the list itself. Any change to `stacks` or
+    /// `expandedStacks` empties it.
+    private var cachedTiles: [(order: [URL], stacksEnabled: Bool, tiles: [MediaVersionTile], urls: [URL])] = []
+    /// Enough for a grid with a section per day of a long shoot.
+    private static let cachedTileLists = 256
     private var stackByPath: [String: MediaVersions.Stack] = [:]
     private var memberByPath: [String: MediaVersions.Member] = [:]
     private let analysisGate: BackgroundAnalysisGate
@@ -28,6 +33,8 @@ final class MediaVersionsController: ObservableObject {
     private var delayedJob: DelayedBackgroundJob?
     private var isPausedForBusy = false
     private var runID = UUID()
+    private var candidateTask: Task<Void, Never>?
+    private var confirmsAfterRebuild = false
     private var subscriptions: Set<AnyCancellable> = []
 
     init(workspace: Workspace) {
@@ -47,11 +54,11 @@ final class MediaVersionsController: ObservableObject {
     // MARK: - Lookup
 
     func stack(for url: URL) -> MediaVersions.Stack? {
-        stackByPath[MediaVersions.normalizedPath(url)]
+        stackByPath.isEmpty ? nil : stackByPath[MediaVersions.normalizedPath(url)]
     }
 
     func member(for url: URL) -> MediaVersions.Member? {
-        memberByPath[MediaVersions.normalizedPath(url)]
+        memberByPath.isEmpty ? nil : memberByPath[MediaVersions.normalizedPath(url)]
     }
 
     func isKeeper(_ url: URL) -> Bool {
@@ -64,12 +71,28 @@ final class MediaVersionsController: ObservableObject {
     }
 
     func tiles(for order: [URL], stacksEnabled override: Bool? = nil) -> [MediaVersionTile] {
-        MediaVersions.tiles(
+        tileList(for: order, stacksEnabled: override ?? stacksEnabled).tiles
+    }
+
+    /// The files `tiles(for:)` shows, in order.
+    func tileURLs(for order: [URL]) -> [URL] {
+        tileList(for: order, stacksEnabled: stacksEnabled).urls
+    }
+
+    private func tileList(for order: [URL], stacksEnabled: Bool) -> (tiles: [MediaVersionTile], urls: [URL]) {
+        if let hit = cachedTiles.first(where: { $0.stacksEnabled == stacksEnabled && $0.order == order }) {
+            return (hit.tiles, hit.urls)
+        }
+        let tiles = MediaVersions.tiles(
             order: order,
             stacks: stacks,
-            stacksEnabled: override ?? stacksEnabled,
+            stacksEnabled: stacksEnabled,
             expanded: expandedStacks
         )
+        let urls = tiles.map(\.url)
+        if cachedTiles.count >= Self.cachedTileLists { cachedTiles.removeFirst() }
+        cachedTiles.append((order, stacksEnabled, tiles, urls))
+        return (tiles, urls)
     }
 
     func toggleExpanded(_ key: String) {
@@ -113,8 +136,8 @@ final class MediaVersionsController: ObservableObject {
     }
 
     func catalogFinished() {
+        confirmsAfterRebuild = true
         rebuildCandidates()
-        scheduleConfirmationIfNeeded()
     }
 
     private func stackMembershipSignature(_ list: [MediaVersions.Stack]) -> [String: Set<String>] {
@@ -128,6 +151,10 @@ final class MediaVersionsController: ObservableObject {
     }
 
     private func mediaChanged(_ urls: [URL]) {
+        // The catalog refresh that follows a new list finishes again and asks for its own confirmation.
+        confirmsAfterRebuild = false
+        defer { rebuildCandidates() }
+        guard !stacks.isEmpty else { return }
         let validPaths = Set(urls.map(MediaVersions.normalizedPath))
         var pruned: [MediaVersions.Stack] = []
         var membershipChanged = false
@@ -152,15 +179,31 @@ final class MediaVersionsController: ObservableObject {
             cancelConfirmation()
             applyStacks(pruned)
         }
-        rebuildCandidates()
     }
 
+    /// Groups the catalog off the main actor. A later call replaces one still running, so only the newest list and
+    /// catalog are ever applied.
     private func rebuildCandidates() {
-        guard let workspace else { return }
+        candidateTask?.cancel()
+        candidateTask = Task { [weak self] in
+            guard !Task.isCancelled, let workspace = self?.workspace else { return }
+            let media = workspace.media
+            let entries = workspace.mediaCatalog.entries
+            let candidates = await Task.detached(priority: .userInitiated) {
+                let mediaSet = Set(media)
+                return MediaVersions.candidates(entries.filter { mediaSet.contains($0.key) })
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            self.applyCandidates(candidates)
+            if self.confirmsAfterRebuild {
+                self.confirmsAfterRebuild = false
+                self.scheduleConfirmationIfNeeded()
+            }
+        }
+    }
+
+    private func applyCandidates(_ candidates: [MediaVersions.Stack]) {
         let previousSignature = stackMembershipSignature(stacks)
-        let mediaSet = Set(workspace.media)
-        let folderCatalog = workspace.mediaCatalog.entries.filter { mediaSet.contains($0.key) }
-        let candidates = MediaVersions.candidates(folderCatalog)
 
         // Preserve already-confirmed member results for unchanged (keeper, member) pairs.
         var previousConfirmed: [String: MediaVersions.Member] = [:]
@@ -186,16 +229,20 @@ final class MediaVersionsController: ObservableObject {
         if confirming, stackMembershipSignature(merged) != previousSignature {
             cancelConfirmation()
         }
-        applyStacks(merged)
+        guard applyStacks(merged) else { return }
+        workspace?.invalidateMediaLists()
+        workspace?.objectWillChange.send()
     }
 
-    private func applyStacks(_ next: [MediaVersions.Stack]) {
+    @discardableResult
+    private func applyStacks(_ next: [MediaVersions.Stack]) -> Bool {
         let validKeys = Set(next.map(MediaVersions.stackKey))
         let keptExpanded = expandedStacks.intersection(validKeys)
         if keptExpanded != expandedStacks { expandedStacks = keptExpanded }
-        guard next != stacks else { return }
+        guard next != stacks else { return false }
         stacks = next
         rebuildLookupMaps()
+        return true
     }
 
     private func rebuildLookupMaps() {
@@ -319,7 +366,8 @@ final class MediaVersionsController: ObservableObject {
 
     private func mergeConfirmedStack(_ confirmed: MediaVersions.Stack) {
         let key = MediaVersions.stackKey(confirmed)
-        guard let index = stacks.firstIndex(where: { MediaVersions.stackKey($0) == key }) else { return }
+        guard let index = stacks.firstIndex(where: { $0.keeper == confirmed.keeper })
+                ?? stacks.firstIndex(where: { MediaVersions.stackKey($0) == key }) else { return }
         let liveStack = stacks[index]
         var confirmedByPath: [String: MediaVersions.Member] = [:]
         confirmedByPath.reserveCapacity(confirmed.members.count)
@@ -333,13 +381,23 @@ final class MediaVersionsController: ObservableObject {
             .filter(\.isConfirmed)
             .compactMap(\.evidence)
             .max(by: { $0.strength < $1.strength }) ?? .metadataOnly
-        var updated = stacks
-        updated[index] = MediaVersions.Stack(
+        let updated = MediaVersions.Stack(
             keeper: liveStack.keeper,
             members: mergedMembers,
             evidence: strongest
         )
-        applyStacks(updated)
+        if updated != liveStack {
+            stacks[index] = updated
+            // The keeper and the member files are unchanged, so only this stack's own entries are stale.
+            for path in [key] + mergedMembers.map({ MediaVersions.normalizedPath($0.url) })
+            where stackByPath[path] == liveStack {
+                stackByPath[path] = updated
+            }
+            for (old, new) in zip(liveStack.members, mergedMembers) {
+                let path = MediaVersions.normalizedPath(old.url)
+                if memberByPath[path] == old { memberByPath[path] = new }
+            }
+        }
         workspace?.invalidateMediaLists()
     }
 

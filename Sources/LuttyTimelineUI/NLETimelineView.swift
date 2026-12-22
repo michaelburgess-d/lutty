@@ -50,7 +50,7 @@ package struct NLETimelineView: View {
     }
 
     package let snapshot: NLETimelineSnapshot
-    @ObservedObject package var state: NLETimelineViewState
+    package let state: NLETimelineViewState
     package let interaction: NLETimelineActionHandler
     package var mode: Mode = .standard
 
@@ -166,10 +166,7 @@ package struct NLETimelineView: View {
 
             ScrollView(.horizontal, showsIndicators: !state.isFitted) {
                 ZStack(alignment: .topLeading) {
-                    NLEHorizontalScrollBridge(
-                        state: state,
-                        pendingScrollOffset: state.pendingScrollOffset
-                    )
+                    NLEPendingScrollBridge(state: state)
                     .frame(width: 0, height: 0)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -437,7 +434,7 @@ package struct NLETimelineView: View {
 /// (`26 × 24` minimum targets) so LHS timeline rails stay spacious and self-evident. Fit and Snapping live
 /// in the rail's `Edit ▾` menu and trailing `Timeline` menu.
 package struct NLEZoomToolbarControls: View {
-    @ObservedObject package var state: NLETimelineViewState
+    package let state: NLETimelineViewState
     package let duration: Double
     package var frameRate: Double = 30.0
     package var canZoom: Bool = true

@@ -325,7 +325,8 @@ extension Workspace {
                     savedPlaceNames: savedPlaceNames,
                     namedLibraryFilters: [:],
                     includeBurstGrouping: false,
-                    bestInBurstOverride: globalBurst
+                    bestInBurstOverride: globalBurst,
+                    facts: evaluatedGraph.requiredFacts
                 )
                 if Task.isCancelled { return }
 

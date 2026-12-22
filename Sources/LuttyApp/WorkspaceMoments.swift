@@ -53,7 +53,8 @@ extension Workspace {
     }
 
     private var momentSegments: [TimelineSegment] {
-        retimedCarrier?.snappedSegments ?? grade.timeline.segments(sourceDuration: sourceDurationTime)
+        retimedCarrier?.snappedSegments
+            ?? ignoringSliderTicks { grade }.timeline.segments(sourceDuration: sourceDurationTime)
     }
 
     var momentLaneEntries: [MomentsLaneEntry] {

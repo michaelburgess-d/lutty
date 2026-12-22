@@ -312,4 +312,39 @@ struct FrameFinderTests {
             #expect(pick.source >= 0.6 && pick.source < 0.8)
         }
     }
+
+    @Test func batchExportMatchesFramesExportedOneAtATime() async throws {
+        try await TempDirectory.withTemporaryDirectory(prefix: "frame-batch") { dir in
+            let file = dir.appendingPathComponent("batch.mov")
+            try await writeTestVideo(to: file, colorForFrame: { (UInt8($0 * 8), UInt8(240 - $0 * 7), 30) })
+            var cut = Grade()
+            let kept = CMTime(value: 1, timescale: 10)..<CMTime(value: 9, timescale: 10)
+            let changed = cut.timeline.keepOnly(sourceRanges: [kept], sourceDuration: CMTime(value: 1, timescale: 1))
+            try #require(changed)
+            for (name, grade) in [("source", nil), ("edited", cut)] as [(String, Grade?)] {
+                // More frames than are encoded at once.
+                let targets = (0..<7).map { FrameTarget(time: 0.05 + Double($0) * 0.1) }
+                let plan = try await FrameFinder.plan(source: file, grade: grade, targets: targets,
+                                                      options: FrameOptions(count: 1, edited: grade != nil))
+                try #require(plan.picks.count == 7)
+                let batch = dir.appendingPathComponent("\(name)-batch")
+                let written = try await FrameFinder.export(source: file, grade: grade, plan: plan, directory: batch,
+                                                           sheet: dir.appendingPathComponent("\(name).jpg"))
+                #expect(written.picks.map(\.filename) == plan.picks.map(\.filename))
+                var pictures = Set<Data>()
+                for (index, pick) in plan.picks.enumerated() {
+                    var one = plan
+                    one.picks = [pick]
+                    let single = dir.appendingPathComponent("\(name)-\(index)")
+                    // Files are numbered within one export.
+                    let alone = try await FrameFinder.export(source: file, grade: grade, plan: one, directory: single)
+                    let filename = try #require(alone.picks.first).filename
+                    let picture = try Data(contentsOf: batch.appendingPathComponent(pick.filename))
+                    #expect(try picture == Data(contentsOf: single.appendingPathComponent(filename)))
+                    pictures.insert(picture)
+                }
+                #expect(pictures.count == 7)
+            }
+        }
+    }
 }

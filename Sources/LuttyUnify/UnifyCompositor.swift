@@ -86,6 +86,14 @@ final class UnifyCompositor {
     private var previousTime: Double?
     private var active: [UnifyPlan.Segment] = []
     private var layers: [Int: UnifyLayer] = [:]
+    /// The next segment's layer, opening on its own queue while the current one renders.
+    private var upcoming: UpcomingLayer?
+
+    private struct UpcomingLayer {
+        let index: Int
+        let local: Double
+        let task: Task<UncheckedBox<any UnifyLayer>, any Error>
+    }
 
     /// The validated inputs are immutable and can be used by independent frame decoders.
     struct Configuration: Sendable {
@@ -165,8 +173,60 @@ final class UnifyCompositor {
         layers = layers.filter { visible.contains($0.key) }
         for segment in active where layers[segment.index] == nil {
             try Task.checkCancellation()
-            layers[segment.index] = try await makeLayer(segment, local: max(0, time - segment.start), on: queue)
+            let local = max(0, time - segment.start)
+            if let upcoming, upcoming.index == segment.index, upcoming.local == local {
+                let task = upcoming.task
+                layers[segment.index] = try await withTaskCancellationHandler {
+                    try await task.value
+                } onCancel: {
+                    task.cancel()
+                }.value
+                self.upcoming = nil
+            } else {
+                layers[segment.index] = try await makeLayer(segment, local: local, on: queue)
+            }
         }
+    }
+
+    /// Start opening the segment after the visible one, for a render that calls `prepare` for every frame in order.
+    /// `prepare` takes the layer, or throws the error from opening it, at that segment's first frame. Call
+    /// `stopOpening(on:)` before letting go of the compositor.
+    func openNextLayer(on queue: isolated MediaReaderQueue) async {
+        guard active.count == 1, let current = active.first, plan.hasOrderedBoundaries else { return }
+        let index = current.index + 1
+        if let upcoming {
+            guard upcoming.index < index else { return }
+            await stopOpening(on: queue)
+        }
+        guard plan.segments.indices.contains(index), let local = firstLocalTime(of: plan.segments[index]) else { return }
+        let segment = plan.segments[index]
+        let compositor = UncheckedBox(self)
+        upcoming = UpcomingLayer(index: index, local: local, task: Task {
+            try await Self.openLayer(segment, local: local, of: compositor, on: MediaReaderQueue("unify.layer"))
+        })
+    }
+
+    /// Cancel a layer still being opened, and wait until nothing of it is running.
+    func stopOpening(on queue: isolated MediaReaderQueue) async {
+        guard let task = upcoming?.task else { return }
+        upcoming = nil
+        task.cancel()
+        _ = await task.result
+    }
+
+    /// Opening a layer only reads the compositor's constants, so it can run beside a render.
+    private static func openLayer(_ segment: UnifyPlan.Segment, local: Double, of compositor: UncheckedBox<UnifyCompositor>,
+                                  on queue: isolated MediaReaderQueue) async throws -> UncheckedBox<any UnifyLayer> {
+        UncheckedBox(try await compositor.value.makeLayer(segment, local: local, on: queue))
+    }
+
+    /// Seconds into the segment at the first frame that shows it, or nil if none does. The comparison matches
+    /// `UnifyPlan.activeSegments`.
+    private func firstLocalTime(of segment: UnifyPlan.Segment) -> Double? {
+        let fps = Double(plan.fps)
+        var frame = max(0, Int(segment.start * fps) - 1)
+        while Double(frame) / fps + 1e-9 < segment.start { frame += 1 }
+        return frame < plan.frameCount ? max(0, Double(frame) / fps - segment.start) : nil
     }
 
     func removeLayers() {

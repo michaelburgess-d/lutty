@@ -111,6 +111,15 @@ internal final class LibraryDatabase {
     private let canonicalFile: URL
     private let busyTimeoutMilliseconds: Int32
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    private let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return encoder
+    }()
+    private let decoder = JSONDecoder()
+    /// Which capabilities the global styles and composites need, for as long as `dataVersion` shows that no other
+    /// connection has written. Any write to those keys, and any rollback, clears it.
+    private var globalCapabilities: (dataVersion: Int64, names: Set<String>)?
 
     // MARK: - Open & Lifecycle
 
@@ -1954,6 +1963,16 @@ internal final class LibraryDatabase {
             }
         }
 
+        capabilities.formUnion(try globalCapabilitiesInTransaction())
+
+        try upsertMeta(key: "requiredCapabilities", json: try encodeJSON(capabilities.sorted()), timestamp: now)
+    }
+
+    private func globalCapabilitiesInTransaction() throws -> Set<String> {
+        let dataVersion = try scalar("PRAGMA data_version")
+        if let known = globalCapabilities, known.dataVersion == dataVersion { return known.names }
+        var capabilities: Set<String> = []
+
         if let customStylesJSON = try readMetaJSON(key: "customStyles") {
             let styles = try decodeJSON([CustomAdjustmentStyle].self, from: customStylesJSON, context: "library_meta.customStyles")
             if !styles.isEmpty {
@@ -1968,7 +1987,8 @@ internal final class LibraryDatabase {
             }
         }
 
-        try upsertMeta(key: "requiredCapabilities", json: try encodeJSON(capabilities.sorted()), timestamp: now)
+        globalCapabilities = (dataVersion, capabilities)
+        return capabilities
     }
 
     private func validateCapabilitiesInTransaction(supportedCapabilities: Set<String>) throws {
@@ -1991,6 +2011,7 @@ internal final class LibraryDatabase {
     }
 
     private func upsertMeta(key: String, json: String, timestamp now: Int64) throws {
+        if key == "customStyles" || key == "compositeProjects" { globalCapabilities = nil }
         try withStatement("""
             INSERT INTO library_meta (key, value_json, updated_at)
             VALUES (?1, ?2, ?3)
@@ -2006,6 +2027,7 @@ internal final class LibraryDatabase {
     }
 
     private func deleteMeta(key: String) throws {
+        if key == "customStyles" || key == "compositeProjects" { globalCapabilities = nil }
         try withStatement("DELETE FROM library_meta WHERE key = ?1") { stmt in
             try bind(key, to: stmt, at: 1)
             try done(stmt, operation: "deleteMeta")
@@ -2111,6 +2133,7 @@ internal final class LibraryDatabase {
             try execute("COMMIT", operation: "commitWrite")
             return result
         } catch {
+            globalCapabilities = nil
             try? execute("ROLLBACK", operation: "rollbackWrite")
             throw error
         }
@@ -2219,8 +2242,6 @@ internal final class LibraryDatabase {
     // MARK: - JSON & Key Normalization Helpers
 
     private func encodeJSON<T: Encodable>(_ value: T) throws -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(value)
         guard data.count <= Self.maximumPayloadBytes else {
             throw LibraryStoreError.payloadTooLarge
@@ -2230,7 +2251,7 @@ internal final class LibraryDatabase {
 
     private func decodeJSON<T: Decodable>(_ type: T.Type, from json: String, context: String) throws -> T {
         do {
-            return try JSONDecoder().decode(type, from: Data(json.utf8))
+            return try decoder.decode(type, from: Data(json.utf8))
         } catch {
             throw LibraryStoreError.corruptLibrary("invalid JSON in \(context)")
         }
@@ -2490,6 +2511,15 @@ internal final class LibraryDatabase {
               srcInfo.st_uid == geteuid() else {
             throw LibraryStoreError.unavailable("library file validation failed during preflight copy")
         }
+
+        // A clone holds the same bytes without copying them, where both paths are on one APFS volume.
+        let isCloned = destination.withUnsafeFileSystemRepresentation { path -> Bool in
+            guard let path, fclonefileat(srcFD, AT_FDCWD, path, 0) == 0 else { return false }
+            if chmod(path, 0o600) == 0 { return true }
+            unlink(path)
+            return false
+        }
+        if isCloned { return }
 
         let dstFD = destination.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { return -1 }

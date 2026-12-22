@@ -44,18 +44,32 @@ extension Workspace {
     }
 
     /// Runs `work` now and returns true when every video in `files` has a known tag. Otherwise reads the missing
-    /// tags off the main actor, runs `work` afterwards and returns false. Each read stores a record, even for a
-    /// missing or unreadable file, so `work` may call back into the caller without waiting again.
+    /// tags off the main actor, runs `work` afterwards and returns false. `work` may call back into the caller:
+    /// files it has waited for once are never waited for again while it runs.
     func whenCameraTagsKnown(_ files: [URL], _ work: @escaping @MainActor () -> Void) -> Bool {
-        let pending = videosAwaitingCameraTags(files)
+        let settled = Self.settledCameraTagFiles
+        let pending = videosAwaitingCameraTags(files).filter { !settled.contains($0) }
         guard !pending.isEmpty else { return true }
+        let tags = PreviewMedia.CameraLogTags.shared
+        tags.reserve(files.count)
         Task { [weak self] in
-            let changed = await PreviewMedia.CameraLogTags.shared.inspect(pending)
+            var changed = await tags.inspect(pending)
+            // Reading many files can drop older tags of the same request from a full cache. The limit holds twice
+            // the request, so one more read restores them.
+            if let evicted = self?.videosAwaitingCameraTags(files), !evicted.isEmpty {
+                changed += await tags.inspect(evicted)
+            }
             if !changed.isEmpty { self?.cameraTagsChanged(changed) }
+            let outer = Self.settledCameraTagFiles
+            Self.settledCameraTagFiles = settled.union(files)
+            defer { Self.settledCameraTagFiles = outer }
             work()
         }
         return false
     }
+
+    /// Files whose tags were read for the `work` that is running now. Empty outside `whenCameraTagsKnown`'s `work`.
+    private static var settledCameraTagFiles: Set<URL> = []
 
     private func cameraTagsChanged(_ changed: [URL]) {
         if unifyLoaded, page == .unify { unify.gradesChanged() }

@@ -165,7 +165,9 @@ extension Workspace {
         captureTargetTime = value("--capture-time").flatMap(Double.init)
         let samples = bundledSamplesDirectory
         if captureReceipt == nil {
+            let start = LaunchProfile.begin()
             await loadLibrary(samplesDirectory: samples)
+            LaunchProfile.end("launch.library", since: start)
         } else {
             libraryMarksLoaded = true
         }
@@ -178,7 +180,10 @@ extension Workspace {
            let section = RecordSection(rawValue: sectionName.lowercased()) {
             record.section = section
         }
+        let routeStart = LaunchProfile.begin()
         await routeStartupProject(loadBundledExampleMedia: loadBundledExampleMedia)
+        LaunchProfile.end("launch.project", since: routeStart)
+        let samplesStart = LaunchProfile.begin()
         if let samples, FileManager.default.fileExists(atPath: samples.path) {
             let looksDirectory = samples.appending(path: "Looks")
             let hasLooks = FileManager.default.fileExists(atPath: looksDirectory.path)
@@ -194,6 +199,7 @@ extension Workspace {
                 }
             }
         }
+        LaunchProfile.end("launch.samples", since: samplesStart)
         if let filePath = value("--capture-file") {
             let file = URL(fileURLWithPath: filePath).standardizedFileURL
             if !media.contains(file) { await addAndWait([file]) }
@@ -581,7 +587,7 @@ extension Workspace {
     }
 
     func isEdited(_ url: URL) -> Bool {
-        guard let settings = url == selection ? grade : decisions[url] else { return false }
+        guard let settings = url == selection ? ignoringSliderTicks({ grade }) : decisions[url] else { return false }
         return settings.look != nil || settings.shotMatch != nil ||
             settings.styleLayers.contains(where: { $0.enabled && $0.hasActiveContent }) ||
             settings.crop != .original || settings.cropRectangle != nil || settings.customCropRatio != nil ||
@@ -609,22 +615,20 @@ extension Workspace {
         _ = await iterator.next()
     }
 
+    private static let posterTurns = TurnQueue()
+    private static let posterLookupTurns = TurnQueue()
+    private static var posterLookups = 0
+
     private func fetchMediaThumbnail(_ url: URL, allowsUnregistered: Bool) async {
         let revision = posters.revision
         if posters.images[url] != nil, !provisionalPosters.contains(url) { return }
-        while pendingPosters.count >= 3 || pendingPosters.contains(url) {
-            if posters.images[url] != nil, !provisionalPosters.contains(url) { return }
-            guard !Task.isCancelled else { return }
-            try? await Task.sleep(for: .milliseconds(25))
-        }
-        guard !Task.isCancelled,
-              posters.images[url] == nil || provisionalPosters.contains(url),
-              pendingPosters.insert(url).inserted else { return }
-        defer { pendingPosters.remove(url) }
-        let engine = previewEngine
-        let scale = max(1, NSScreen.main?.backingScaleFactor ?? 2)
-
-        // Check Lutty's authoritative PreviewCache first (instant hit, no Quick Look needed).
+        // Check Lutty's authoritative PreviewCache first (instant hit, no Quick Look needed). Lookups take their own
+        // turns, so a saved poster does not wait behind files being decoded.
+        guard await Self.posterLookupTurns.wait(for: {
+            guard Self.posterLookups < 4 else { return false }
+            Self.posterLookups += 1
+            return true
+        }) else { return }
         let cachedTask = Task.detached(priority: .utility) { () -> (key: PreviewCache.Key?, image: CGImage?) in
             let cache = PreviewCache.configured()
             let key = try? PreviewCache.Key(source: url, variant: "media-poster-v2", longEdge: 160)
@@ -637,9 +641,11 @@ extension Workspace {
         }
         let cached = await withTaskCancellationHandler(operation: { await cachedTask.value },
                                                        onCancel: { cachedTask.cancel() })
+        Self.posterLookups -= 1
+        Self.posterLookupTurns.advance()
         if let hit = cached.image {
             if !Task.isCancelled, revision == posters.revision,
-               allowsUnregistered || media.contains(url) || examples.contains(url) {
+               allowsUnregistered || listsMedia(url) {
                 for evicted in posterCache.insert(url) {
                     posters.images[evicted] = nil
                     provisionalPosters.remove(evicted)
@@ -649,7 +655,18 @@ extension Workspace {
             }
             return
         }
-        guard !Task.isCancelled, revision == posters.revision else { return }
+        // Three files load at a time, each once. Another tile for the same file waits and then finds its poster.
+        guard await Self.posterTurns.wait(for: { [self] in
+            pendingPosters.count < 3 && pendingPosters.insert(url).inserted
+        }) else { return }
+        defer {
+            pendingPosters.remove(url)
+            Self.posterTurns.advance()
+        }
+        guard !Task.isCancelled, revision == posters.revision,
+              posters.images[url] == nil || provisionalPosters.contains(url) else { return }
+        let engine = previewEngine
+        let scale = max(1, NSScreen.main?.backingScaleFactor ?? 2)
 
         // On PreviewCache miss, race Quick Look provisional thumbnail alongside Lutty's authoritative poster.
         // Quick Look images are displayed immediately if they win, never written to PreviewCache, and replaced
@@ -660,7 +677,7 @@ extension Workspace {
             }
             guard !Task.isCancelled, let self, revision == self.posters.revision,
                   self.posters.images[url] == nil,
-                  allowsUnregistered || self.media.contains(url) || self.examples.contains(url) else { return }
+                  allowsUnregistered || self.listsMedia(url) else { return }
             for evicted in self.posterCache.insert(url) {
                 self.posters.images[evicted] = nil
                 self.provisionalPosters.remove(evicted)
@@ -692,7 +709,7 @@ extension Workspace {
         })
         quickLookTask.cancel()
         if let thumbnail, !Task.isCancelled, revision == posters.revision,
-           allowsUnregistered || media.contains(url) || examples.contains(url) {
+           allowsUnregistered || listsMedia(url) {
             for evicted in posterCache.insert(url) {
                 posters.images[evicted] = nil
                 provisionalPosters.remove(evicted)
@@ -779,7 +796,7 @@ extension Workspace {
                     && !loadedLibraryFiles.contains(LibraryPathKey.normalizedFilePath($0.path))
             }
             : []
-        func finish(on workspace: Workspace, _ parsed: [StyleImportOutcome]) {
+        func finish(on workspace: Workspace, _ parsed: [StyleFileLoader.Outcome]) {
             guard isCurrent?() != false else { return }
             prepareMedia?()
             workspace.finishAdd(ordered, styles: styles, parsed: parsed, messages: messages, replaceMedia: replaceMedia,
@@ -809,21 +826,9 @@ extension Workspace {
                 await self?.loadLibrarySlice(forFiles: unloadedMedia)
             }
             guard !Task.isCancelled, let initialKnown = self?.importedLooks else { return }
-            var knownStyles = initialKnown
-            let library = Array(knownStyles) + ordered
-            var parsed: [StyleImportOutcome] = []
-            for url in styles where !knownStyles.contains(url) {
-                guard !Task.isCancelled, isCurrent?() != false else { break }
-                // Record the revision from before the read so a concurrent on-disk change is reloaded later.
-                let revision = UnifyFileFingerprint.resolved(url)
-                do {
-                    let cube = try await Cube.load(file: url, library: library)
-                    knownStyles.insert(url)
-                    parsed.append((url, revision, .success(cube)))
-                } catch {
-                    parsed.append((url, revision, .failure(error)))
-                }
-            }
+            let parsed = await StyleFileLoader.load(
+                styles, known: initialKnown, library: Array(initialKnown) + ordered
+            ) { !Task.isCancelled && isCurrent?() != false }
             guard let self else { return }
             decremented = true
             self.pendingStyleImports = max(0, self.pendingStyleImports - 1)
@@ -832,26 +837,31 @@ extension Workspace {
             finish(on: self, parsed)
         }
     }
-    private typealias StyleImportOutcome = (URL, UnifyFileFingerprint?, Result<Cube, any Error>)
 
-    private func finishAdd(_ ordered: [URL], styles: [URL], parsed: [StyleImportOutcome], messages: [String],
+    private func finishAdd(_ ordered: [URL], styles: [URL], parsed: [StyleFileLoader.Outcome], messages: [String],
                            replaceMedia: Bool, styleOnly: Bool, dates: [URL: Date]?) {
         var messages = messages
-        for (url, revision, result) in parsed {
-            switch result {
+        // Published once each, however many styles arrive.
+        var newLooks: [Cube] = []
+        var unsupported = unsupportedStyles
+        for outcome in parsed {
+            let url = outcome.file
+            switch outcome.result {
             case .success(let cube):
-                styleRevisions.record(url, revision: revision)
-                unsupportedStyles.removeValue(forKey: url)
-                looks.append(cube)
+                styleRevisions.record(url, revision: outcome.revision)
+                unsupported.removeValue(forKey: url)
+                newLooks.append(cube)
                 styleFiles[cube.id] = url
                 // The neutral-ramp analysis suggests Input Style for log-to-display LUTs and flags ramp problems.
                 if let notice = cube.importNotice { styleNotice = notice }
                 importedLooks.insert(url)
             case .failure(let error):
-                unsupportedStyles[url] = error.localizedDescription
+                unsupported[url] = error.localizedDescription
                 messages.append("\(url.lastPathComponent): \(error.localizedDescription)")
             }
         }
+        if !newLooks.isEmpty { looks += newLooks }
+        if unsupported != unsupportedStyles { unsupportedStyles = unsupported }
         grade.layerStyles = importedLayerStyles
         if !styleOnly, !replaceMedia, let selection, ordered.contains(selection) {
             mediaDates[selection] = try? selection.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
@@ -1066,6 +1076,7 @@ extension Workspace {
             }
             return
         }
+        finishPendingRetouchCommits()
         let styleWarning = reloadChangedStyleFiles()
         if let profile = LuttyProfiler.active {
             let kind = url.map { GradeEngine.isVideo($0) ? "video" : "still" } ?? "none"
@@ -1124,6 +1135,7 @@ extension Workspace {
         fullResolutionStillTask?.cancel()
         fullResolutionStillTask = nil
         fullResolutionStill = nil
+        RetouchBakeCache.shared.invalidate()
         detectedFocalLength35 = nil
         orientation = .identity
         videoGeometry = nil
@@ -1167,13 +1179,13 @@ extension Workspace {
         let input = grade.input.supported(for: url)
         loadTask = Task {
             var outcome = "cancelled"
-            defer { profile?.record("media.decode.end", trace: trace, since: trace, outcome: outcome) }
             do {
                 let engine = previewEngine
                 let cache = rawPreviewCache
                 let request = Task.detached {
+                    async let properties = PictureMetadata.stillProperties(for: url)
                     let opened = try cache.openStill(url, using: engine, lensCorrection: lensCorrection, input: input)
-                    return (opened, PictureMetadata.stillProperties(for: url))
+                    return (opened, await properties)
                 }
                 let (image, properties) = try await withTaskCancellationHandler(
                     operation: { try await request.value }, onCancel: { request.cancel() }
@@ -1198,7 +1210,49 @@ extension Workspace {
                 status = error.localizedDescription
                 outcome = "failed"
             } catch {}
+            profile?.record("media.decode.end", trace: trace, since: trace, outcome: outcome)
+            if outcome == "ready" { await developNeighbours(of: url) }
         }
+    }
+
+    /// Develops the RAW files beside the open one, so stepping to them shows at once: the next file, then the
+    /// previous one. Selecting another file cancels this. Cull develops ahead in its own order.
+    private func developNeighbours(of url: URL) async {
+        for step in [1, -1] {
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled, selection == url, !cullActive, !playing, !isExportBusy else { return }
+            guard let neighbour = stepTarget(from: url, by: step), neighbour.pathExtension.lowercased() == "arw" else {
+                continue
+            }
+            let grade = resolvedGrade(for: neighbour)
+            let lensCorrection = grade.geometry.rawLensCorrection
+            let input = grade.input.supported(for: neighbour)
+            let cache = rawPreviewCache
+            let engine = previewEngine
+            // Awaiting a task would raise its priority to this one's. A queue keeps the work in the background.
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                DispatchQueue.global(qos: .utility).async {
+                    _ = try? cache.openStill(neighbour, using: engine, lensCorrection: lensCorrection, input: input)
+                    continuation.resume()
+                }
+            }
+        }
+    }
+
+    /// The file that Next or Previous opens outside Cull.
+    private func stepTarget(from url: URL, by step: Int) -> URL? {
+        let files = visibleMedia
+        if versionStacksActive {
+            return MediaVersions.advanceTarget(from: url, tiles: versionStackedTiles(for: files),
+                                               stacks: versions.stacks, step: step)
+        }
+        guard let index = files.firstIndex(of: url), files.indices.contains(index + step) else { return nil }
+        return files[index + step]
+    }
+
+    private nonisolated static func hasAudioTrack(_ asset: AVURLAsset) async -> Bool {
+        let tracks = try? await asset.loadTracks(withMediaType: .audio)
+        return tracks?.isEmpty == false
     }
 
     func loadVideo(_ url: URL, startingAt: CMTime? = nil) {
@@ -1222,17 +1276,32 @@ extension Workspace {
             do {
                 let prepared = try await MediaFormats.prepareVideoWithWarnings(url)
                 try Task.checkCancellation()
+                let readsFrameTimes = timeline.hasEdits && !timeline.hasRetimeEdits
+                // The exact cuts need a second read of the file, so start it beside the first.
+                if readsFrameTimes, selection == url, knownExactSegments(for: url, timeline: timeline) == nil {
+                    startFrameTimeline(for: url)
+                }
                 let asset = prepared.makeAsset(preciseTiming: timeline.hasRetimeEdits)
                 guard let track = try await asset.loadTracks(withMediaType: .video).first else {
                     throw LuttyError.message("This file has no video track.")
                 }
-                let audioTracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
-                let transform = try await track.load(.preferredTransform)
-                let size = try await track.load(.naturalSize)
-                let sourceLength = try await asset.load(.duration)
+                async let hasAudio = Self.hasAudioTrack(asset)
+                async let lengthLoad = asset.load(.duration)
+                // One unreadable property fails the whole request. Then read them singly, which reports the same
+                // error as before and still allows a missing minimum frame duration.
+                let properties = try? await track.load(.preferredTransform, .naturalSize, .nominalFrameRate,
+                                                       .minFrameDuration, .formatDescriptions)
+                let transform = if let properties { properties.0 } else { try await track.load(.preferredTransform) }
+                let size = if let properties { properties.1 } else { try await track.load(.naturalSize) }
+                let sourceLength = try await lengthLoad
                 let length = sourceLength.seconds
-                let rate = Double(try await track.load(.nominalFrameRate))
-                let minFrameDuration = try? await track.load(.minFrameDuration)
+                let nominalRate = if let properties { properties.2 } else { try await track.load(.nominalFrameRate) }
+                let rate = Double(nominalRate)
+                let minFrameDuration: CMTime? = if let properties {
+                    properties.3
+                } else {
+                    try? await track.load(.minFrameDuration)
+                }
                 let carrier = if timeline.hasRetimeEdits {
                     try await RetimedPlaybackCarrier(original: asset, timeline: timeline)
                 } else { Optional<RetimedPlaybackCarrier>.none }
@@ -1242,10 +1311,7 @@ extension Workspace {
                 } else if timeline.hasEdits {
                     try Task.checkCancellation()
                     guard selection == url else { return }
-                    let frames = try await timelineLoad.value {
-                        try await VideoFrameTimeline.load(from: url)
-                    }
-                    snappedSegments = try await frames.snappedSegments(for: timeline)
+                    snappedSegments = try await exactSegments(for: url, timeline: timeline)
                 } else {
                     snappedSegments = timeline.segments(sourceDuration: sourceLength)
                 }
@@ -1285,8 +1351,13 @@ extension Workspace {
                         try await editedAsset.load(.duration)
                     } else { sourceLength }
                 }
-                let descriptions = try await track.load(.formatDescriptions)
+                let descriptions = if let properties {
+                    properties.4
+                } else {
+                    try await track.load(.formatDescriptions)
+                }
                 let pixelSettings = GradeEngine.videoPixelSettings(for: descriptions)
+                let clipHasAudio = await hasAudio
                 try Task.checkCancellation()
                 guard selection == url else { return }
                 preparedVideo = prepared
@@ -1299,7 +1370,7 @@ extension Workspace {
                 let nativeFPS = rate.isFinite && rate > 0 ? rate : 30
                 nativeSourceFPS = nativeFPS
                 sourceFrameDuration = (minFrameDuration?.isNumeric == true && minFrameDuration! > .zero) ? minFrameDuration : nil
-                hasAudioTrack = !audioTracks.isEmpty
+                hasAudioTrack = clipHasAudio
                 videoFrameRate = timeline.conformedFrameRate?.value ?? nativeFPS
                 sourceSize = geometry.bounds.size
                 syncDefaultZoomIfNeeded()
@@ -1338,6 +1409,8 @@ extension Workspace {
                 player.replaceCurrentItem(with: item)
                 requestViewerRedraw()
                 outcome = "ready"
+                // Stepping and splitting need the frame times next, when known cuts did not already read them.
+                if readsFrameTimes { startFrameTimeline(for: url) }
                 if preparingMatroska {
                     status = prepared.warnings.isEmpty
                         ? missingStyleWarning(for: grade) ?? url.lastPathComponent
@@ -1418,12 +1491,35 @@ extension Workspace {
         if hasSnappedShotSegments(for: source, timeline: timeline) { return }
         startSnappedShotSegmentsLoad(for: source, timeline: timeline) { [weak self] in
             guard let self, self.selection == source else { return nil }
-            let frames = try await self.timelineLoad.value {
-                try await VideoFrameTimeline.load(from: source)
-            }
-            guard self.selection == source else { return nil }
-            return try await frames.snappedSegments(for: timeline)
+            return try await self.exactSegments(for: source, timeline: timeline)
         }
+    }
+
+    /// Starts reading the exact frame times of the selected clip, and notes which revision of the file they belong to.
+    private func startFrameTimeline(for source: URL) {
+        guard !timelineLoad.isLoaded else { return }
+        snappedShotSegmentsState.frameTimelineFile = UnifyFileFingerprint.resolved(source)
+        timelineLoad.prepare { try await VideoFrameTimeline.load(from: source) }
+    }
+
+    /// Segments already read for this revision of the file with these cuts.
+    func knownExactSegments(for source: URL, timeline: TimelineEdits) -> [TimelineSegment]? {
+        guard let file = UnifyFileFingerprint.resolved(source) else { return nil }
+        return snappedShotSegmentsState.recent.segments(of: file, for: Self.snappedSegmentsTimelineKey(timeline))
+    }
+
+    /// The selected clip's segments, snapped to its samples.
+    private func exactSegments(for source: URL, timeline: TimelineEdits) async throws -> [TimelineSegment] {
+        if let known = knownExactSegments(for: source, timeline: timeline) { return known }
+        startFrameTimeline(for: source)
+        let file = snappedShotSegmentsState.frameTimelineFile
+        let frames = try await timelineLoad.value { try await VideoFrameTimeline.load(from: source) }
+        let segments = try await frames.snappedSegments(for: timeline)
+        // Keep them only when the file is still the one that was read.
+        if let file, UnifyFileFingerprint.resolved(source) == file {
+            snappedShotSegmentsState.recent.insert(segments, of: file, for: Self.snappedSegmentsTimelineKey(timeline))
+        }
+        return segments
     }
 
     func retryMatroska() {

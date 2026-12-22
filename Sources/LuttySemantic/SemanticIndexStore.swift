@@ -442,6 +442,45 @@ public struct SemanticIndexStore: Sendable {
         }
     }
 
+    /// The mean embedding stored for `identityHash` in `(modelID, modelVersion)`, if any.
+    public func embedding(identityHash: String, modelID: String, modelVersion: String) throws -> [Float]? {
+        try Task.checkCancellation()
+        guard let database = try openDatabase(createIfMissing: false) else { return nil }
+        return try database.readTransaction {
+            try database.withStatement("""
+                SELECT mean_embedding FROM items
+                WHERE identity_hash = ? AND model_id = ? AND model_version = ?
+                """) { stmt in
+                try database.bind(identityHash, to: stmt, at: 1)
+                try database.bind(modelID, to: stmt, at: 2)
+                try database.bind(modelVersion, to: stmt, at: 3)
+                let status = sqlite3_step(stmt)
+                if status == SQLITE_DONE { return nil }
+                try database.check(status, expecting: SQLITE_ROW)
+                guard let blob = database.blob(stmt, at: 0), let mean = Self.unpackFloat16(blob),
+                      !mean.isEmpty else { return nil }
+                return mean
+            }
+        }
+    }
+
+    /// Compares equal while no item was added, replaced or removed.
+    public struct Revision: Hashable, Sendable {
+        let items: Int64
+        let latestUpdate: Double
+    }
+
+    public func revision() throws -> Revision {
+        try Task.checkCancellation()
+        guard let database = try openDatabase(createIfMissing: false) else {
+            return Revision(items: 0, latestUpdate: 0)
+        }
+        return try database.withStatement("SELECT COUNT(*), COALESCE(MAX(updated_at), 0) FROM items") { stmt in
+            try database.check(sqlite3_step(stmt), expecting: SQLITE_ROW)
+            return Revision(items: sqlite3_column_int64(stmt, 0), latestUpdate: sqlite3_column_double(stmt, 1))
+        }
+    }
+
     /// Removes all items and frame embeddings from the store and attempts to truncate the WAL file.
     public func removeAll() throws {
         try Task.checkCancellation()
@@ -730,6 +769,9 @@ private final class IndexDatabase {
             return
         }
 
+        // Payloads are stored whole, so the pages in use bound their total without reading every row.
+        let usedPages = try scalar("PRAGMA page_count") - scalar("PRAGMA freelist_count")
+        guard try usedPages * scalar("PRAGMA page_size") > byteLimit else { return }
         var currentBytes = try totalPayloadBytes()
         guard currentBytes > byteLimit else { return }
 

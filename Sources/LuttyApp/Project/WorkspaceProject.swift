@@ -33,8 +33,9 @@ extension Workspace {
     func refreshProjectHubState() async {
         async let recents = RecentProjectsStore.shared.resolvedEntries()
         async let legacies = LegacyLibraryImporter.discoverLegacyCompositeProjects()
+        async let scratch = ScratchProjectManager.discoverRecoverableScratchProjects()
         projectSession.recentProjects = await recents
-        projectSession.recoverableScratchProjects = ScratchProjectManager.discoverRecoverableScratchProjects()
+        projectSession.recoverableScratchProjects = await scratch
         projectSession.legacyCompositeProjects = await legacies
     }
 
@@ -150,7 +151,7 @@ extension Workspace {
                     syncManifestFromWorkspace()
                     syncProjectExportConfigurationFromWorkspace()
                     if let current = projectSession.activeProject {
-                        try? ProjectPackageStore.saveManifest(current.manifest, in: current.packageURL)
+                        try? ProjectSidecarWriter.shared.writeManifest(current.manifest, to: current.packageURL)
                         let result = try? await ProjectPackageStore.consolidateMedia(
                             in: current.packageURL,
                             libraryStore: activeLibraryStore)
@@ -378,6 +379,8 @@ extension Workspace {
     ) async {
         projectSidecarSaveTask?.cancel()
         projectSidecarSaveTask = nil
+        ProjectSidecarWriter.shared.waitForPendingWrites()
+        ProjectSidecarWriter.shared.open(opened.packageURL)
         writeLibraryTask?.cancel()
         writeLibraryTask = nil
         if projectSession.lockHandle !== lock {
@@ -838,6 +841,7 @@ extension Workspace {
                 let overwrite = FileManager.default.fileExists(atPath: destination.path)
                 let opened: OpenedProjectPackage
                 if wasScratch {
+                    ProjectSidecarWriter.shared.close(sourceURL)
                     opened = try await ScratchProjectManager.promoteScratch(
                         at: sourceURL,
                         libraryStore: store,
@@ -869,6 +873,7 @@ extension Workspace {
                 }
                 tutorials.perform(.saveProject)
             } catch {
+                ProjectSidecarWriter.shared.open(sourceURL)
                 projectSession.lockHandle = try? ProjectPackageStore.acquireLock(
                     for: sourceURL, exclusive: true)
                 presentProjectError(error)
@@ -995,7 +1000,7 @@ extension Workspace {
                 }
             }
             do {
-                try ProjectPackageStore.saveManifest(manifest, in: updated.packageURL)
+                try ProjectSidecarWriter.shared.writeManifest(manifest, to: updated.packageURL)
             } catch {
                 presentProjectError(error)
                 return
@@ -1027,7 +1032,7 @@ extension Workspace {
         }
         automation.clampRunScope(for: activeTabPolicy)
         do {
-            try ProjectPackageStore.saveManifest(project.manifest, in: project.packageURL)
+            try ProjectSidecarWriter.shared.writeManifest(project.manifest, to: project.packageURL)
         } catch {
             presentProjectError(error)
             return
@@ -1059,6 +1064,7 @@ extension Workspace {
             }
             let originalID = project.id
             if await saveProjectAs(to: destination, consolidateMedia: false) {
+                ProjectSidecarWriter.shared.close(originalURL)
                 try? FileManager.default.removeItem(at: originalURL)
                 _ = try? await RecentProjectsStore.shared.remove(id: originalID)
                 await refreshProjectHubState()
@@ -1080,7 +1086,7 @@ extension Workspace {
             record.composite.setProjectName(project.displayName)
         }
         do {
-            try ProjectPackageStore.saveManifest(project.manifest, in: project.packageURL)
+            try ProjectSidecarWriter.shared.writeManifest(project.manifest, to: project.packageURL)
         } catch {
             presentProjectError(error)
             return
@@ -1251,6 +1257,7 @@ extension Workspace {
         _ = await flushProject()
         projectSidecarSaveTask?.cancel()
         projectSidecarSaveTask = nil
+        ProjectSidecarWriter.shared.waitForPendingWrites()
         if saveEnabled {
             await activeLibraryStore.checkpointAndClose()
         }
@@ -1377,6 +1384,11 @@ extension Workspace {
             closeFrameFinder()
         }
         goToTimePresented = false
+        if discardScratch {
+            ProjectSidecarWriter.shared.close(closing.packageURL)
+        } else {
+            ProjectSidecarWriter.shared.waitForPendingWrites()
+        }
         projectSession.lockHandle?.release()
         projectSession.lockHandle = nil
         if discardScratch {
@@ -1422,7 +1434,8 @@ extension Workspace {
 
     // MARK: - Sidecar persistence
 
-    /// Debounced (400 ms) save of `project.json`, `export.json`, and the active kind sidecar.
+    /// Debounced (400 ms) save of `project.json`, `export.json`, and the active kind sidecar. The values are taken
+    /// here and written by `ProjectSidecarWriter` in the background.
     /// Also marks the project as user-mutated, so Unify, Composite, Record, and Batch edits all count
     /// towards the scratch save prompt.
     func scheduleProjectSidecarSave() {
@@ -1432,12 +1445,19 @@ extension Workspace {
         projectSidecarSaveTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled, let self, self.projectSession.activeProject != nil else { return }
+            await self.projectSession.prepareMediaRefs(for: self.media)
+            guard !Task.isCancelled, self.projectSession.activeProject != nil else { return }
             self.syncManifestFromWorkspace()
             self.syncProjectExportConfigurationFromWorkspace()
-            do {
-                try self.persistProjectSidecarsNow()
-            } catch {
-                self.projectSession.errorMessage = error.localizedDescription
+            if let packageURL = self.projectSession.activeProject?.packageURL,
+               let sidecars = self.currentProjectSidecars() {
+                ProjectSidecarWriter.shared.enqueue(sidecars, to: packageURL) { [weak self] error in
+                    let message = error.localizedDescription
+                    Task { @MainActor [weak self] in
+                        guard let self, self.projectSession.activeProject?.packageURL == packageURL else { return }
+                        self.projectSession.errorMessage = message
+                    }
+                }
             }
             if self.projectSidecarSaveTask != nil, !Task.isCancelled {
                 self.projectSidecarSaveTask = nil
@@ -1448,37 +1468,37 @@ extension Workspace {
     /// Writes the manifest, export configuration, and the active kind's sidecar immediately.
     /// Callers sync the manifest and export configuration from workspace state first.
     private func persistProjectSidecarsNow() throws {
-        guard let project = projectSession.activeProject else { return }
-        let packageURL = project.packageURL
-        try ProjectPackageStore.saveManifest(project.manifest, in: packageURL)
-        try ProjectPackageStore.saveExportConfiguration(project.exportConfiguration, in: packageURL)
+        guard let project = projectSession.activeProject, let sidecars = currentProjectSidecars() else { return }
+        try ProjectSidecarWriter.shared.write(sidecars, to: project.packageURL)
+    }
+
+    private func currentProjectSidecars() -> ProjectSidecars? {
+        guard let project = projectSession.activeProject else { return nil }
+        var sidecars = ProjectSidecars(manifest: project.manifest, exportConfiguration: project.exportConfiguration)
         switch project.kind {
         case .reel:
             if unifyLoaded {
-                try ProjectPackageStore.saveUnifyState(
-                    ProjectUnifyState(commit: unify.commit), in: packageURL)
+                sidecars.unify = ProjectUnifyState(commit: unify.commit)
             }
         case .composite:
             if let recordWorkspace = loadedRecord {
-                try ProjectPackageStore.saveCompositeProject(
-                    recordWorkspace.composite.project, in: packageURL)
-                try ProjectPackageStore.saveRecordState(
-                    recordWorkspace.snapshotProjectRecordState(), in: packageURL)
+                sidecars.composite = recordWorkspace.composite.project
+                sidecars.record = recordWorkspace.snapshotProjectRecordState()
             }
         case .stream:
             if let recordWorkspace = loadedRecord {
-                try ProjectPackageStore.saveRecordState(
-                    recordWorkspace.snapshotProjectRecordState(), in: packageURL)
+                sidecars.record = recordWorkspace.snapshotProjectRecordState()
             }
         case .mediaEdit:
-            try ProjectPackageStore.saveBatchState(currentProjectBatchState(), in: packageURL)
+            sidecars.batch = currentProjectBatchState()
         }
+        return sidecars
     }
 
     private func currentProjectBatchState() -> ProjectBatchState {
         guard let project = projectSession.activeProject else { return ProjectBatchState() }
         var idByPath: [String: UUID] = [:]
-        for ref in project.manifest.mediaItems {
+        for ref in project.manifest.mediaItems where !batchSelection.isEmpty {
             idByPath[LibraryPathKey.normalizedFilePath(ref.absolutePath)] = ref.id
         }
         let selectedIDs = batchSelection.compactMap {
@@ -1507,13 +1527,14 @@ extension Workspace {
         let existingByPath = Dictionary(
             manifest.mediaItems.map { (LibraryPathKey.normalizedFilePath($0.absolutePath), $0) },
             uniquingKeysWith: { first, _ in first })
+        let preparedRefs = projectSession.takePreparedMediaRefs()
         var seenPaths: Set<String> = []
         var items: [ProjectMediaRef] = []
         for url in media {
             let standardized = url.standardizedFileURL
             let key = LibraryPathKey.normalizedFilePath(standardized.path)
             guard seenPaths.insert(key).inserted else { continue }
-            if let existing = existingByPath[key] {
+            if let existing = existingByPath[key] ?? preparedRefs[key] {
                 items.append(existing)
             } else {
                 items.append(ProjectPathResolver.makeMediaRef(
@@ -1697,6 +1718,7 @@ extension Workspace {
         }
         let store = LibraryStore(
             file: summary.packageURL.appending(path: ProjectPackageLayout.editsDatabaseFileName))
+        ProjectSidecarWriter.shared.close(summary.packageURL)
         await ScratchProjectManager.discardScratch(at: summary.packageURL, libraryStore: store)
         await refreshProjectHubState()
     }

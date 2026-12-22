@@ -134,6 +134,7 @@ final class OpticalFlowSession {
     private var lastPair: (CMTime, CMTime)?
     private var processorStorage: AnyObject?
     private var configurationStorage: AnyObject?
+    private let buffers = FrameEffectBuffers()
 
     init() {}
 
@@ -155,6 +156,7 @@ final class OpticalFlowSession {
         configurationStorage = nil
         activeDimensions = nil
         lastPair = nil
+        buffers.reset()
     }
 
     /// Interpolates two already-presented working-space (`GradeEngine.rec709`) `CIImage` frames
@@ -199,15 +201,13 @@ final class OpticalFlowSession {
         }
 
         let originBounds = CGRect(x: 0, y: 0, width: width, height: height)
-        let prevAtOrigin = previous.transformed(by: CGAffineTransform(translationX: -targetRect.minX, y: -targetRect.minY))
-        let nextAtOrigin = next.transformed(by: CGAffineTransform(translationX: -nextRect.minX, y: -nextRect.minY))
 
-        guard let prevPrepared = renderInputBuffer(prevAtOrigin, bounds: originBounds,
+        guard let prevPrepared = renderInputBuffer(previous, bounds: originBounds,
                                                    width: width, height: height,
                                                    pixelFormat: pixelFormat,
                                                    attributes: configuration.sourcePixelBufferAttributes,
                                                    context: context),
-              let nextPrepared = renderInputBuffer(nextAtOrigin, bounds: originBounds,
+              let nextPrepared = renderInputBuffer(next, bounds: originBounds,
                                                    width: width, height: height,
                                                    pixelFormat: pixelFormat,
                                                    attributes: configuration.sourcePixelBufferAttributes,
@@ -215,7 +215,8 @@ final class OpticalFlowSession {
             return nil
         }
 
-        guard let destinationBuffer = allocatePixelBuffer(
+        guard let destinationBuffer = buffers.allocate(
+            role: "frameRateConversion",
             width: width,
             height: height,
             pixelFormat: pixelFormat,
@@ -312,6 +313,7 @@ final class OpticalFlowSession {
         return (processor, config)
     }
 
+    /// Draws the image with its integral extent moved to the buffer's origin.
     private func renderInputBuffer(
         _ image: CIImage,
         bounds: CGRect,
@@ -321,46 +323,12 @@ final class OpticalFlowSession {
         attributes: [String: Any],
         context: CIContext
     ) -> CVPixelBuffer? {
-        guard let copy = allocatePixelBuffer(width: width, height: height, pixelFormat: pixelFormat,
-                                             requiredAttributes: attributes) else {
-            return nil
+        buffers.input(for: image, role: "input", width: width, height: height, pixelFormat: pixelFormat,
+                      requiredAttributes: attributes) { target in
+            let rect = image.extent.integral
+            let atOrigin = image.transformed(by: CGAffineTransform(translationX: -rect.minX, y: -rect.minY))
+            context.render(atOrigin, to: target, bounds: bounds, colorSpace: GradeEngine.rec709)
+            return true
         }
-        context.render(image, to: copy, bounds: bounds, colorSpace: GradeEngine.rec709)
-        return copy
-    }
-
-    private func allocatePixelBuffer(
-        width: Int,
-        height: Int,
-        pixelFormat: OSType,
-        requiredAttributes: [String: Any]
-    ) -> CVPixelBuffer? {
-        let base: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
-            kCVPixelBufferWidthKey as String: width,
-            kCVPixelBufferHeightKey as String: height,
-            kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
-            kCVPixelBufferMetalCompatibilityKey as String: true,
-        ]
-        var resolvedCF: CFDictionary?
-        let status = CVPixelBufferCreateResolvedAttributesDictionary(
-            kCFAllocatorDefault,
-            [base as CFDictionary, requiredAttributes as CFDictionary] as CFArray,
-            &resolvedCF
-        )
-        let finalAttrs: CFDictionary = (status == kCVReturnSuccess ? resolvedCF : nil) ?? (base as CFDictionary)
-        var buffer: CVPixelBuffer?
-        let createStatus = CVPixelBufferCreate(
-            kCFAllocatorDefault,
-            width,
-            height,
-            pixelFormat,
-            finalAttrs,
-            &buffer
-        )
-        guard createStatus == kCVReturnSuccess else {
-            return nil
-        }
-        return buffer
     }
 }

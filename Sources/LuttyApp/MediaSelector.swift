@@ -68,6 +68,7 @@ struct MediaSelector: View {
     }
 
     var body: some View {
+        let _ = BodyCounts.note("MediaSelector")
         let role = workspace.traySelectorRole
         let size = workspace.columnRegions.selector
         let rawMedia = workspace.trayMedia
@@ -76,7 +77,7 @@ struct MediaSelector: View {
         let tiles: [CullTile]? = role == .choose && workspace.cullActive
             ? cull.tiles(for: rawMedia)
             : nil
-        let media = tiles?.map(\.url) ?? rawMedia
+        let media = tiles.map { interaction.urls(of: $0) } ?? rawMedia
         Group {
             if size == .grid {
                 MediaSelectorGridBody(
@@ -156,7 +157,7 @@ struct MediaSelector: View {
         let displayedMedia = (role == .choose && !workspace.cullActive && workspace.versionStacksActive)
             ? workspace.versionStackedURLs(for: media)
             : media
-        let index = workspace.selection.flatMap { displayedMedia.firstIndex(of: $0) }
+        let index = workspace.selection.flatMap { workspace.positions(in: displayedMedia)[$0] }
         let total = MediaSelectorHelpers.unfilteredTotal(for: role, shown: displayedMedia.count, workspace: workspace)
         let showsFilteredChip = workspace.activeFiltersIncludeCull
         let showsCatalogProgress = role == .choose
@@ -326,7 +327,7 @@ struct MediaSelector: View {
     private func stripContent(_ media: [URL], displayedMedia: [URL], role: TraySelectorRole, stacks: [URL: CullTile],
                               index: Int?, rows: [GridItem], height: CGFloat, clearance: CGFloat,
                               thumbnail: CGSize, revealTarget: URL?, hasTopBar: Bool) -> some View {
-        let exampleSet = Set(workspace.examples)
+        let exampleSet = workspace.exampleFiles
         return HStack(spacing: 5) {
             if displayedMedia.isEmpty {
                 // The library has media but the filters match none. The strip keeps its place.
@@ -590,6 +591,9 @@ struct MediaSelector: View {
         .onDisappear {
             if interaction.resizeCursorShown { NSCursor.pop() }
             interaction.resizeCursorShown = false
+            // A gesture cancelled with its view never reports an end.
+            interaction.dragStartHeight = nil
+            workspace.layoutStore.saveDrag()
         }
         .highPriorityGesture(
             TapGesture(count: 2).onEnded { toggleGridHalfFullHeight() }
@@ -599,9 +603,12 @@ struct MediaSelector: View {
                 .onChanged { value in
                     let start = interaction.dragStartHeight ?? height
                     interaction.dragStartHeight = start
-                    setGridHeight(start - value.translation.height)
+                    setGridHeight(start - value.translation.height, dragging: true)
                 }
-                .onEnded { _ in interaction.dragStartHeight = nil }
+                .onEnded { _ in
+                    interaction.dragStartHeight = nil
+                    workspace.layoutStore.saveDrag()
+                }
         )
         .accessibilityElement()
         .accessibilityLabel("Media grid height")
@@ -636,8 +643,8 @@ struct MediaSelector: View {
         columnHeight > 0 ? Double(height / columnHeight) : workspace.layout.gridFraction
     }
 
-    private func setGridHeight(_ height: CGFloat) {
-        workspace.setGridHeight(height, columnHeight: columnHeight, maximumHeight: maximumGridHeight)
+    private func setGridHeight(_ height: CGFloat, dragging: Bool = false) {
+        workspace.setGridHeight(height, columnHeight: columnHeight, maximumHeight: maximumGridHeight, dragging: dragging)
     }
 
     // MARK: - Shared parts
@@ -919,11 +926,12 @@ private struct MediaSelectorTileThumbnailOverlays: View {
 }
 
 private struct MediaSelectorThumbnailImage: View {
-    let image: CGImage?
+    let posters: MediaPosters
+    let url: URL
     let video: Bool
 
     var body: some View {
-        if let image {
+        if let image = posters.images[url] {
             Image(decorative: image, scale: 1).resizable().scaledToFill()
         } else {
             Image(systemName: video ? "film" : "photo").foregroundStyle(LuttyTheme.secondary)
@@ -965,6 +973,35 @@ private struct MediaSelectorTileSurface: View {
     }
 }
 
+/// The `.choose` badge. It shows only its inputs, so it does not observe the workspace.
+private struct MediaSelectorSelectBadge: View {
+    let workspace: Workspace
+    let url: URL
+    let title: String
+    let selected: Bool
+    let large: Bool
+    let shown: [URL]?
+
+    var body: some View {
+        Button {
+            workspace.toggleSelection(url, extends: MediaTileClick.modifiers().contains(.shift), shown: shown)
+        } label: {
+            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                .font((large ? LuttyTheme.bodyFont : LuttyTheme.secondaryFont).weight(.semibold))
+                .foregroundStyle(selected ? Color.accentColor : .white)
+                .background(Color.black.opacity(0.65), in: Circle())
+                .padding(large ? 4 : 3)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(selected ? "Deselect" : "Select"): \(title)")
+        .optionTooltip(
+            selected ? "Deselect Item" : "Select Item",
+            detail: "Toggle this file in the selection without changing the preview. Shift-click selects a range."
+        )
+    }
+}
+
 private struct MediaSelectorTileBadge: View {
     @ObservedObject var workspace: Workspace
     let unify: UnifyWorkspace?
@@ -977,22 +1014,8 @@ private struct MediaSelectorTileBadge: View {
     var body: some View {
         switch role {
         case .choose:
-            Button {
-                workspace.toggleSelection(url, extends: MediaTileClick.modifiers().contains(.shift), shown: shown)
-            } label: {
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .font((large ? LuttyTheme.bodyFont : LuttyTheme.secondaryFont).weight(.semibold))
-                    .foregroundStyle(selected ? Color.accentColor : .white)
-                    .background(Color.black.opacity(0.65), in: Circle())
-                    .padding(large ? 4 : 3)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(selected ? "Deselect" : "Select"): \(workspace.mediaTitle(url))")
-            .optionTooltip(
-                selected ? "Deselect Item" : "Select Item",
-                detail: "Toggle this file in the selection without changing the preview. Shift-click selects a range."
-            )
+            MediaSelectorSelectBadge(workspace: workspace, url: url, title: workspace.mediaTitle(url),
+                                     selected: selected, large: large, shown: shown)
         case .storyboardMembership:
             Group {
                 if let position = unify?.position(of: url) {
@@ -1077,6 +1100,68 @@ private struct MediaSelectorTileBadge: View {
     }
 }
 
+/// What a tile shows, read once per render so a tile whose file did not change skips the rest of its body. Every
+/// live value the tile content or its tooltip reads for `.choose` must be here.
+private struct SelectorTileState: Equatable, Sendable {
+    let url: URL
+    let isExample: Bool
+    let role: TraySelectorRole
+    let stackHead: Bool
+    let versionMember: MediaVersions.Member?
+    let title: String
+    let selected: Bool
+    let current: Bool
+    let mark: MediaMark
+    let edited: Bool
+    let cullActive: Bool
+    let cullRunning: Bool
+    let analysis: CullAnalysis?
+    let isBest: Bool
+    let guided: Bool
+    let opensInEditor: Bool
+    let matchedTimestamp: String?
+    let committedMoments: ClipMoments
+    let interest: ClipInterest?
+    /// `LuttyTheme` colours read it, and nothing else redraws the tiles when it changes.
+    let appearance: LuttyAppearance
+
+    @MainActor
+    init(url: URL, isExample: Bool, role: TraySelectorRole, stackHead: Bool, versionMember: MediaVersions.Member?,
+         workspace: Workspace, tutorials: GuidedTutorials, cull: CullController, moments: MomentsController) {
+        let choose = role == .choose
+        let video = GradeEngine.isVideo(url)
+        self.url = url
+        self.isExample = isExample
+        self.role = role
+        self.stackHead = stackHead
+        self.versionMember = versionMember
+        title = workspace.mediaTitle(url)
+        selected = MediaSelectorHelpers.isSelected(url, role: role, workspace: workspace)
+        current = choose
+            ? (workspace.selection == url)
+            : (role == .compositeSources
+                && MediaSelectorHelpers.compositeFocusedURL(workspace: workspace, role: role) == url.standardizedFileURL)
+        mark = workspace.workflow.mark(for: url)
+        edited = choose && workspace.isEdited(url)
+        cullActive = choose && workspace.cullActive
+        cullRunning = cull.progress.running
+        analysis = choose ? cull.analyses[url] : nil
+        isBest = choose && cull.isBest(url)
+        guided = MediaSelectorHelpers.isGuided(url, role: role, tutorials: tutorials)
+        opensInEditor = MediaSelectorHelpers.opensInEditor(workspace: workspace)
+        matchedTimestamp = (video && choose)
+            ? MediaSelectorHelpers.matchedVideoTimestamp(for: url, workspace: workspace)
+            : nil
+        let committed = choose ? workspace.clipMoments(for: url) : ClipMoments()
+        committedMoments = committed
+        interest = (choose && video) ? moments.interest(for: url, committed: committed) : nil
+        appearance = LuttyDesignPreferences.shared.appearance
+    }
+
+    /// The other roles also show Reel or Composite state that is not captured here, so they always redraw.
+    func shows(_ other: Self) -> Bool { role == .choose && self == other }
+}
+
 private struct MediaSelectorStripTile: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var tutorials: GuidedTutorials
@@ -1094,37 +1179,51 @@ private struct MediaSelectorStripTile: View {
     var versionMember: MediaVersions.Member? = nil
 
     var body: some View {
-        let title = workspace.mediaTitle(url)
-        let origin = EditorLabels.mediaOrigin(url, isExample: isExample)
-        let selected = MediaSelectorHelpers.isSelected(url, role: role, workspace: workspace)
+        MediaSelectorStripTileContent(
+            workspace: workspace,
+            cull: cull,
+            moments: moments,
+            interaction: interaction,
+            state: SelectorTileState(url: url, isExample: isExample, role: role, stackHead: stackHead,
+                                     versionMember: versionMember, workspace: workspace, tutorials: tutorials,
+                                     cull: cull, moments: moments),
+            shown: shown,
+            size: size
+        )
+        .equatable()
+    }
+}
+
+private struct MediaSelectorStripTileContent: View, Equatable {
+    let workspace: Workspace
+    let cull: CullController
+    let moments: MomentsController
+    let interaction: SelectorInteraction
+    let state: SelectorTileState
+    let shown: [URL]
+    let size: CGSize
+
+    nonisolated static func == (left: Self, right: Self) -> Bool {
+        left.state.shows(right.state) && left.size == right.size && left.shown == right.shown
+    }
+
+    var body: some View {
+        let _ = BodyCounts.note("MediaSelectorStripTile")
+        let url = state.url
+        let role = state.role
+        let title = state.title
+        let origin = EditorLabels.mediaOrigin(url, isExample: state.isExample)
         let video = GradeEngine.isVideo(url)
-        let mark = workspace.workflow.mark(for: url)
-        let edited = role == .choose && workspace.isEdited(url)
-        let cullActive = role == .choose && workspace.cullActive
-        let analysis = role == .choose ? cull.analyses[url] : nil
-        let isBest = role == .choose && cull.isBest(url)
-        let dimReject = cullActive && mark == .reject
-        let compositeFocusedURL = MediaSelectorHelpers.compositeFocusedURL(workspace: workspace, role: role)
-        let current = role == .choose
-            ? (workspace.selection == url)
-            : (role == .compositeSources && compositeFocusedURL == url.standardizedFileURL)
-        let guided = MediaSelectorHelpers.isGuided(url, role: role, tutorials: tutorials)
+        let dimReject = state.cullActive && state.mark == .reject
         let unify = MediaSelectorHelpers.unify(workspace: workspace, role: role)
         let hasStoryboardIssue = role == .storyboardMembership && unify?.issues[url] != nil
-        let matchedTimestamp = (video && role == .choose)
-            ? MediaSelectorHelpers.matchedVideoTimestamp(for: url, workspace: workspace)
-            : nil
-        let committedMoments = role == .choose ? workspace.clipMoments(for: url) : ClipMoments()
-        let heatBins = (role == .choose && video)
-            ? moments.interest(for: url, committed: committedMoments)?.heatBins
-            : nil
 
         ZStack(alignment: .topTrailing) {
             Button { MediaSelectorHelpers.activate(url, role: role, shown: shown, workspace: workspace, interaction: interaction) } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     ZStack {
                         Color.black
-                        MediaSelectorThumbnailImage(image: workspace.posters.images[url], video: video)
+                        MediaSelectorThumbnailImage(posters: workspace.posters, url: url, video: video)
                             .opacity(dimReject ? 0.55 : 1)
                     }
                     .frame(width: size.width, height: size.height)
@@ -1135,16 +1234,16 @@ private struct MediaSelectorStripTile: View {
                             role: role,
                             isGrid: false,
                             video: video,
-                            mark: mark,
-                            cullActive: cullActive,
-                            analysis: analysis,
-                            isBest: isBest,
-                            stackHead: stackHead,
-                            cullRunning: cull.progress.running,
+                            mark: state.mark,
+                            cullActive: state.cullActive,
+                            analysis: state.analysis,
+                            isBest: state.isBest,
+                            stackHead: state.stackHead,
+                            cullRunning: state.cullRunning,
                             hasStoryboardIssue: hasStoryboardIssue,
-                            versionMember: versionMember,
-                            matchedTimestamp: matchedTimestamp,
-                            heatBins: heatBins,
+                            versionMember: state.versionMember,
+                            matchedTimestamp: state.matchedTimestamp,
+                            heatBins: state.interest?.heatBins,
                             catalog: workspace.mediaCatalog
                         )
                     }
@@ -1152,10 +1251,10 @@ private struct MediaSelectorStripTile: View {
                     // Middle truncation keeps the end of similar names, such as "-Demo" or "-2", visible.
                     HStack(spacing: 3) {
                         Text(title)
-                            .font(current ? LuttyTheme.secondaryFont.weight(.semibold) : LuttyTheme.secondaryFont)
+                            .font(state.current ? LuttyTheme.secondaryFont.weight(.semibold) : LuttyTheme.secondaryFont)
                             .lineLimit(1).truncationMode(.middle)
                             .opacity(dimReject ? 0.7 : 1)
-                        if edited {
+                        if state.edited {
                             Circle()
                                 .fill(LuttyTheme.accent)
                                 .frame(width: 5, height: 5)
@@ -1163,12 +1262,12 @@ private struct MediaSelectorStripTile: View {
                         }
                     }
                     .frame(width: size.width, alignment: .leading)
-                    .padding(.trailing, stackHead ? 44 : 0)
+                    .padding(.trailing, state.stackHead ? 44 : 0)
                 }
                 .padding(EdgeInsets(top: 3, leading: 4, bottom: 3, trailing: 4))
-                .background { MediaSelectorTileSurface(role: role, selected: selected, current: current, grid: false) }
+                .background { MediaSelectorTileSurface(role: role, selected: state.selected, current: state.current, grid: false) }
                 .overlay {
-                    if guided {
+                    if state.guided {
                         RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
                             .strokeBorder(LuttyTheme.accent, lineWidth: 2)
                             .allowsHitTesting(false)
@@ -1179,7 +1278,7 @@ private struct MediaSelectorStripTile: View {
             .buttonStyle(.plain)
             .simultaneousGesture(TapGesture(count: 2).onEnded {
                 guard role == .choose else { return }
-                MediaSelectorHelpers.openTileForEditing(url, isExample: isExample, workspace: workspace)
+                MediaSelectorHelpers.openTileForEditing(url, isExample: state.isExample, workspace: workspace)
             })
             .onDrag { NSItemProvider(object: url as NSURL) }
             .popover(isPresented: Binding(
@@ -1194,23 +1293,23 @@ private struct MediaSelectorStripTile: View {
                 MediaSelectorHelpers.tileNativeMenu(url, role: role, workspace: workspace)
             }
             .accessibilityLabel(title)
-            .accessibilityHint(MediaSelectorHelpers.accessibilityHint(url, role: role, selected: selected, workspace: workspace))
-            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityHint(MediaSelectorHelpers.accessibilityHint(url, role: role, selected: state.selected, workspace: workspace))
+            .accessibilityAddTraits(state.selected ? .isSelected : [])
             .modifier(MediaFactsTooltip(
                 catalog: workspace.mediaCatalog,
                 placeNames: workspace.placeNames,
                 moments: role == .choose ? moments : nil,
-                committedMoments: committedMoments,
+                committedMoments: state.committedMoments,
                 url: url,
                 title: title,
                 detail: MediaSelectorHelpers.tooltip(
-                    url, origin: origin, role: role, selected: selected,
-                    stackHead: stackHead, versionMember: versionMember,
+                    url, origin: origin, role: role, selected: state.selected,
+                    stackHead: state.stackHead, versionMember: state.versionMember,
                     workspace: workspace, cull: cull
                 ),
                 value: MediaSelectorHelpers.accessibilityValue(
-                    url, role: role, origin: origin, guided: guided,
-                    versionMember: versionMember, workspace: workspace, cull: cull
+                    url, role: role, origin: origin, guided: state.guided,
+                    versionMember: state.versionMember, workspace: workspace, cull: cull
                 )
             ))
             MediaSelectorTileBadge(
@@ -1218,7 +1317,7 @@ private struct MediaSelectorStripTile: View {
                 unify: unify,
                 url: url,
                 role: role,
-                selected: selected,
+                selected: state.selected,
                 large: false,
                 shown: shown
             )
@@ -1245,30 +1344,42 @@ private struct MediaSelectorGridTile: View {
     var versionMember: MediaVersions.Member? = nil
 
     var body: some View {
-        let title = workspace.mediaTitle(url)
-        let origin = EditorLabels.mediaOrigin(url, isExample: isExample)
-        let selected = MediaSelectorHelpers.isSelected(url, role: role, workspace: workspace)
-        let compositeFocusedURL = MediaSelectorHelpers.compositeFocusedURL(workspace: workspace, role: role)
-        let current = role == .choose
-            ? (workspace.selection == url)
-            : (role == .compositeSources && compositeFocusedURL == url.standardizedFileURL)
-        let mark = workspace.workflow.mark(for: url)
-        let edited = role == .choose && workspace.isEdited(url)
-        let cullActive = role == .choose && workspace.cullActive
-        let analysis = role == .choose ? cull.analyses[url] : nil
-        let isBest = role == .choose && cull.isBest(url)
-        let dimReject = cullActive && mark == .reject
+        MediaSelectorGridTileContent(
+            workspace: workspace,
+            cull: cull,
+            moments: moments,
+            interaction: interaction,
+            state: SelectorTileState(url: url, isExample: isExample, role: role, stackHead: stackHead,
+                                     versionMember: versionMember, workspace: workspace, tutorials: tutorials,
+                                     cull: cull, moments: moments),
+            shown: shown
+        )
+        .equatable()
+    }
+}
+
+private struct MediaSelectorGridTileContent: View, Equatable {
+    let workspace: Workspace
+    let cull: CullController
+    let moments: MomentsController
+    let interaction: SelectorInteraction
+    let state: SelectorTileState
+    let shown: [URL]?
+
+    nonisolated static func == (left: Self, right: Self) -> Bool {
+        left.state.shows(right.state) && left.shown == right.shown
+    }
+
+    var body: some View {
+        let _ = BodyCounts.note("MediaSelectorGridTile")
+        let url = state.url
+        let role = state.role
+        let title = state.title
+        let origin = EditorLabels.mediaOrigin(url, isExample: state.isExample)
         let video = GradeEngine.isVideo(url)
-        let guided = MediaSelectorHelpers.isGuided(url, role: role, tutorials: tutorials)
+        let dimReject = state.cullActive && state.mark == .reject
         let unify = MediaSelectorHelpers.unify(workspace: workspace, role: role)
         let hasStoryboardIssue = role == .storyboardMembership && unify?.issues[url] != nil
-        let matchedTimestamp = (video && role == .choose)
-            ? MediaSelectorHelpers.matchedVideoTimestamp(for: url, workspace: workspace)
-            : nil
-        let committedMoments = role == .choose ? workspace.clipMoments(for: url) : ClipMoments()
-        let heatBins = (role == .choose && video)
-            ? moments.interest(for: url, committed: committedMoments)?.heatBins
-            : nil
 
         ZStack(alignment: .topTrailing) {
             Button { MediaSelectorHelpers.activate(url, role: role, shown: shown, workspace: workspace, interaction: interaction) } label: {
@@ -1276,7 +1387,7 @@ private struct MediaSelectorGridTile: View {
                     Color.black
                         .aspectRatio(3 / 2, contentMode: .fit)
                         .overlay {
-                            MediaSelectorThumbnailImage(image: workspace.posters.images[url], video: video)
+                            MediaSelectorThumbnailImage(posters: workspace.posters, url: url, video: video)
                                 .opacity(dimReject ? 0.55 : 1)
                         }
                         .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
@@ -1286,26 +1397,26 @@ private struct MediaSelectorGridTile: View {
                                 role: role,
                                 isGrid: true,
                                 video: video,
-                                mark: mark,
-                                cullActive: cullActive,
-                                analysis: analysis,
-                                isBest: isBest,
-                                stackHead: stackHead,
-                                cullRunning: cull.progress.running,
+                                mark: state.mark,
+                                cullActive: state.cullActive,
+                                analysis: state.analysis,
+                                isBest: state.isBest,
+                                stackHead: state.stackHead,
+                                cullRunning: state.cullRunning,
                                 hasStoryboardIssue: hasStoryboardIssue,
-                                versionMember: versionMember,
-                                matchedTimestamp: matchedTimestamp,
-                                heatBins: heatBins,
+                                versionMember: state.versionMember,
+                                matchedTimestamp: state.matchedTimestamp,
+                                heatBins: state.interest?.heatBins,
                                 catalog: workspace.mediaCatalog
                             )
                         }
                     // Middle truncation keeps the end of similar names, such as "-Demo" or "-2", visible.
                     HStack(spacing: 4) {
                         Text(title)
-                            .font(current ? LuttyTheme.secondaryFont.weight(.semibold) : LuttyTheme.secondaryFont)
+                            .font(state.current ? LuttyTheme.secondaryFont.weight(.semibold) : LuttyTheme.secondaryFont)
                             .opacity(dimReject ? 0.7 : 1)
                             .lineLimit(1).truncationMode(.middle)
-                        if edited {
+                        if state.edited {
                             Circle()
                                 .fill(LuttyTheme.accent)
                                 .frame(width: 5, height: 5)
@@ -1314,12 +1425,12 @@ private struct MediaSelectorGridTile: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     // Room for a stack's count pill.
-                    .padding(.trailing, stackHead ? 44 : 0)
+                    .padding(.trailing, state.stackHead ? 44 : 0)
                 }
                 .padding(6)
-                .background { MediaSelectorTileSurface(role: role, selected: selected, current: current, grid: true) }
+                .background { MediaSelectorTileSurface(role: role, selected: state.selected, current: state.current, grid: true) }
                 .overlay {
-                    if guided {
+                    if state.guided {
                         RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
                             .strokeBorder(LuttyTheme.accent, lineWidth: 2)
                             .allowsHitTesting(false)
@@ -1330,7 +1441,7 @@ private struct MediaSelectorGridTile: View {
             .buttonStyle(.plain)
             .simultaneousGesture(TapGesture(count: 2).onEnded {
                 guard role == .choose else { return }
-                MediaSelectorHelpers.openTileForEditing(url, isExample: isExample, workspace: workspace)
+                MediaSelectorHelpers.openTileForEditing(url, isExample: state.isExample, workspace: workspace)
             })
             .onDrag { NSItemProvider(object: url as NSURL) }
             .popover(isPresented: Binding(
@@ -1345,23 +1456,23 @@ private struct MediaSelectorGridTile: View {
                 MediaSelectorHelpers.tileNativeMenu(url, role: role, workspace: workspace)
             }
             .accessibilityLabel(title)
-            .accessibilityHint(MediaSelectorHelpers.accessibilityHint(url, role: role, selected: selected, workspace: workspace))
-            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityHint(MediaSelectorHelpers.accessibilityHint(url, role: role, selected: state.selected, workspace: workspace))
+            .accessibilityAddTraits(state.selected ? .isSelected : [])
             .modifier(MediaFactsTooltip(
                 catalog: workspace.mediaCatalog,
                 placeNames: workspace.placeNames,
                 moments: role == .choose ? moments : nil,
-                committedMoments: committedMoments,
+                committedMoments: state.committedMoments,
                 url: url,
                 title: title,
                 detail: MediaSelectorHelpers.tooltip(
-                    url, origin: origin, role: role, selected: selected,
-                    stackHead: stackHead, versionMember: versionMember,
+                    url, origin: origin, role: role, selected: state.selected,
+                    stackHead: state.stackHead, versionMember: state.versionMember,
                     workspace: workspace, cull: cull
                 ),
                 value: MediaSelectorHelpers.accessibilityValue(
-                    url, role: role, origin: origin, guided: guided,
-                    versionMember: versionMember, workspace: workspace, cull: cull
+                    url, role: role, origin: origin, guided: state.guided,
+                    versionMember: state.versionMember, workspace: workspace, cull: cull
                 )
             ))
             MediaSelectorTileBadge(
@@ -1369,7 +1480,7 @@ private struct MediaSelectorGridTile: View {
                 unify: unify,
                 url: url,
                 role: role,
-                selected: selected,
+                selected: state.selected,
                 large: true,
                 shown: shown
             )
@@ -1398,9 +1509,9 @@ private struct MediaSelectorGridBody: View {
     }
 
     var body: some View {
-        let exampleSet = Set(workspace.examples)
+        let exampleSet = workspace.exampleFiles
         let displayedMedia: [URL] = if role == .choose && workspace.cullActive {
-            (tiles ?? []).map(\.url)
+            interaction.urls(of: tiles ?? [])
         } else if role == .choose && workspace.versionStacksActive {
             workspace.versionStackedURLs(for: rawMedia)
         } else {
@@ -1474,9 +1585,10 @@ private struct MediaSelectorGridBody: View {
                                                     workspace: workspace,
                                                     collapse: workspace.mediaCatalog.collapse,
                                                     section: section,
-                                                    unreadable: section.urls.filter {
-                                                        workspace.mediaCatalog.unreadable.contains($0)
-                                                    }.count
+                                                    unreadable: workspace.mediaCatalog.unreadable.isEmpty ? 0
+                                                        : section.urls.count(where: {
+                                                            workspace.mediaCatalog.unreadable.contains($0)
+                                                        })
                                                 )
                                                 SelectorSectionContent(
                                                     collapse: workspace.mediaCatalog.collapse,
@@ -2062,7 +2174,8 @@ private enum MediaSelectorHelpers {
     static func currentRevealTarget(in displayedMedia: [URL], role: TraySelectorRole, workspace: Workspace) -> URL? {
         switch role {
         case .choose:
-            guard let selection = workspace.selection, displayedMedia.contains(selection) else { return nil }
+            guard let selection = workspace.selection,
+                  workspace.positions(in: displayedMedia)[selection] != nil else { return nil }
             return selection
         case .compositeSources:
             guard let focused = compositeFocusedURL(workspace: workspace, role: role) else { return nil }
@@ -2158,6 +2271,12 @@ private enum MediaSelectorHelpers {
             workspace.chooseMedia(url, modifiers: [])
         }
         workspace.page = destination
+    }
+
+    /// Whether `openTileForEditing` can act on the current tab.
+    static func opensInEditor(workspace: Workspace) -> Bool {
+        workspace.page == .media
+            && (workspace.activeTabPolicy.isVisible(.styles) || workspace.activeTabPolicy.isVisible(.picture))
     }
 
     static func tileNativeMenu(_ url: URL, role: TraySelectorRole, workspace: Workspace) -> NSMenu? {
@@ -2347,9 +2466,7 @@ private enum MediaSelectorHelpers {
                 }
                 lines.append("Version: \(versionLabel)")
             }
-            let canEdit = workspace.page == .media
-                && (workspace.activeTabPolicy.isVisible(.styles) || workspace.activeTabPolicy.isVisible(.picture))
-            lines.append(canEdit
+            lines.append(opensInEditor(workspace: workspace)
                 ? "Click to preview; double-click to edit. Command-click or the check selects or deselects it; shift-click adds a range."
                 : "Click to preview. Command-click or the check selects or deselects it; shift-click adds a range.")
             return lines.joined(separator: "\n")
@@ -2409,7 +2526,8 @@ private struct SelectorGridStatusBanner: View {
             .accessibilityElement(children: .combine)
             .padding(.bottom, 10)
         } else if metadataNeeded,
-                  catalog.isReading || files.contains(where: { catalog.unreadable.contains($0) }) {
+                  catalog.isReading
+                    || (!catalog.unreadable.isEmpty && files.contains(where: { catalog.unreadable.contains($0) })) {
             MediaCatalogStatus(catalog: catalog, files: files, filtering: filtering)
                 .padding(.bottom, 10)
         }
@@ -2644,9 +2762,16 @@ private final class SelectorInteraction: ObservableObject {
     @Published var compositeRolePopoverURL: URL? = nil
     @Published var dismissedLargeFolderHint = false
     @Published var revealCurrentToken: Int = 0
+    private var cullURLs: (tiles: [CullTile], urls: [URL]) = ([], [])
     /// The grid's height when a drag on its top edge began.
     var dragStartHeight: CGFloat?
     var resizeCursorShown = false
+
+    /// The files of the last Cull tiles asked about. One stable list lets each tile compare its `shown` at no cost.
+    func urls(of tiles: [CullTile]) -> [URL] {
+        if cullURLs.tiles != tiles { cullURLs = (tiles, tiles.map(\.url)) }
+        return cullURLs.urls
+    }
 }
 
 /// The system scroller style, which follows the pointing device and the Show Scroll Bars setting.

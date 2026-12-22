@@ -84,13 +84,18 @@ struct WorkspaceOperation {
         var operation = self
         // Unedited videos default to their camera log tag, so read new or changed tags before anything resolves
         // a decision, and again for media the command added. A read-only command saves only the tags.
-        let tagsChanged = await operation.state.refreshCameraLogTags()
+        let dryRun = command["dry-run"] != nil
+        let tagsChanged = await operation.state.refreshCameraLogTags(dryRun: dryRun)
         let refreshed = operation.state
         let (output, update) = try await operation.execute()
         guard var update else { return (output, tagsChanged && id != "edit copy-from" ? refreshed : nil) }
         // Apply already validated the source revisions immediately before returning its changes.
-        // It neither adds media nor needs another camera tag read before the workspace save.
-        if id != "automation apply" { await update.refreshCameraLogTags() }
+        // It neither adds media nor needs another camera tag read before the workspace save. Commands that add
+        // media have read its tags already.
+        if !["automation apply", "media open", "media add", "media drop"].contains(id),
+           !update.hasCameraLogTags(of: refreshed) {
+            await update.refreshCameraLogTags(dryRun: dryRun)
+        }
         return (output, update)
     }
 
@@ -336,7 +341,7 @@ struct WorkspaceOperation {
             guard let mode = AutoFrameMode(rawValue: command["mode"] ?? "auto") else {
                 throw CLIError.usage("Choose auto, level, frame, or compose.")
             }
-            let advice = try await GradeEngine().frameAdvice(for: URL(fileURLWithPath: file), grade: grade, mode: mode)
+            let advice = try await GradeEngine(context: SharedCIContexts.working).frameAdvice(for: URL(fileURLWithPath: file), grade: grade, mode: mode)
             guard let proposal = advice.suggestion else {
                 // Say why nothing was suggested: a face the crop would cut, frames that disagree, or nothing to fix.
                 let summary = advice.summary.isEmpty ? "Framing already looks good." : advice.summary
@@ -360,7 +365,7 @@ struct WorkspaceOperation {
             return try await AutoBiasCommands.updateWithMetadata(command, state: state)
         case "grade analyze":
             let file = URL(fileURLWithPath: try state.item(command["file"]))
-            return (try json(await GradeEngine().analyze(source: file, with: state.decision(file.path).grade(library: state.styleURLs))), nil)
+            return (try json(await GradeEngine(context: SharedCIContexts.working).analyze(source: file, with: state.decision(file.path).grade(library: state.styleURLs))), nil)
         case "look thumbnails":
             return (try await thumbnails(), nil)
         case "cache stats":

@@ -29,7 +29,7 @@ extension Workspace {
         case .current: selection.map { [$0] } ?? []
         case .selected: media.filter { batchSelection.contains($0) }
         case .filtered: visibleMedia
-        case .picked: media.filter { workflow.mark(for: $0) == .pick }
+        case .picked: pickedMedia
         }
     }
 

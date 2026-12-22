@@ -4,6 +4,7 @@ import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
+import os
 import Vision
 
 /// Tracking span requested by the user or CLI (`segment` = current shot/timeline segment; `clip` = whole clip).
@@ -247,6 +248,81 @@ package enum MaskOpticalFlow {
             let (dx, dy) = sample(x: gx, y: gy)
             return (dx * (iw / fw), dy * (ih / fh))
         }
+
+        /// Calls `body` with a sampler that returns exactly what `sampleDisplacement` does for one image size.
+        /// The per-pixel kernels use it to skip the array checks and the repeated scale divisions.
+        package func withSampler<Result>(
+            imageWidth: Int, imageHeight: Int, _ body: (FlowSampler) -> Result
+        ) -> Result {
+            precondition(width > 0 && height > 0 && vectors.count >= width * height * 2)
+            return vectors.withUnsafeBufferPointer { vectors in
+                body(FlowSampler(
+                    vectors: vectors.baseAddress!, width: width, height: height,
+                    imageWidth: imageWidth, imageHeight: imageHeight
+                ))
+            }
+        }
+    }
+
+    /// Valid only inside `FlowField.withSampler`. The vectors are never written, so threads can share it.
+    package struct FlowSampler: @unchecked Sendable {
+        private let vectors: UnsafePointer<Float>
+        private let width: Int
+        private let height: Int
+        private let maxX: Float
+        private let maxY: Float
+        private let gridPerPixelX: Float
+        private let gridPerPixelY: Float
+        private let pixelPerGridX: Float
+        private let pixelPerGridY: Float
+
+        fileprivate init(
+            vectors: UnsafePointer<Float>, width: Int, height: Int, imageWidth: Int, imageHeight: Int
+        ) {
+            let fw = Float(max(1, width))
+            let fh = Float(max(1, height))
+            let iw = Float(max(1, imageWidth))
+            let ih = Float(max(1, imageHeight))
+            self.vectors = vectors
+            self.width = width
+            self.height = height
+            maxX = Float(width - 1)
+            maxY = Float(height - 1)
+            gridPerPixelX = fw / iw
+            gridPerPixelY = fh / ih
+            pixelPerGridX = iw / fw
+            pixelPerGridY = ih / fh
+        }
+
+        @inline(__always)
+        package func displacement(atPixelX x: Float, y: Float) -> (dx: Float, dy: Float) {
+            let cx = min(maxX, max(0, (x + 0.5) * gridPerPixelX - 0.5))
+            let cy = min(maxY, max(0, (y + 0.5) * gridPerPixelY - 0.5))
+            let x0 = Int(floor(cx))
+            let y0 = Int(floor(cy))
+            let x1 = min(width - 1, x0 + 1)
+            let y1 = min(height - 1, y0 + 1)
+            let fx = cx - Float(x0)
+            let fy = cy - Float(y0)
+            let v00 = vectors + (y0 * width + x0) * 2
+            let v10 = vectors + (y0 * width + x1) * 2
+            let v01 = vectors + (y1 * width + x0) * 2
+            let v11 = vectors + (y1 * width + x1) * 2
+            let dx = (v00[0] * (1 - fx) + v10[0] * fx) * (1 - fy) + (v01[0] * (1 - fx) + v11[0] * fx) * fy
+            let dy = (v00[1] * (1 - fx) + v10[1] * fx) * (1 - fy) + (v01[1] * (1 - fx) + v11[1] * fx) * fy
+            return ((dx.isFinite ? dx : 0) * pixelPerGridX, (dy.isFinite ? dy : 0) * pixelPerGridY)
+        }
+    }
+
+    /// `FlowField.withSampler` for a backward flow and an optional forward flow.
+    package static func withSamplers<Result>(
+        backward: FlowField, forward: FlowField?, imageWidth: Int, imageHeight: Int,
+        _ body: (FlowSampler, FlowSampler?) -> Result
+    ) -> Result {
+        backward.withSampler(imageWidth: imageWidth, imageHeight: imageHeight) { backward in
+            guard let forward else { return body(backward, nil) }
+            return forward.withSampler(imageWidth: imageWidth, imageHeight: imageHeight) { body(backward, $0) }
+        }
     }
 
     /// Computes optical flow from `source` -> `target` via Vision Rev 2 (`keepNetworkOutput = true` so
@@ -311,44 +387,56 @@ package enum MaskOpticalFlow {
         forwardFlow: FlowField? = nil
     ) -> [UInt8] {
         var warped = [UInt8](repeating: 0, count: width * height)
+        guard !warped.isEmpty else { return warped }
+        precondition(previousPixels.count >= width * height)
         let disocclusionLimit = max(2.0, 0.02 * Float(min(width, height)))
+        let maxX = Float(width - 1)
+        let maxY = Float(height - 1)
 
-        for y in 0..<height {
-            let dstRow = y * width
-            for x in 0..<width {
-                let (bdx, bdy) = backwardFlow.sampleDisplacement(
-                    atPixelX: Float(x), y: Float(y), imageWidth: width, imageHeight: height
-                )
-                let sx = Float(x) + bdx
-                let sy = Float(y) + bdy
-                if sx < 0 || sy < 0 || sx > Float(width - 1) || sy > Float(height - 1) {
-                    warped[dstRow + x] = 0
-                    continue
-                }
-                if let forwardFlow {
-                    let (fdx, fdy) = forwardFlow.sampleDisplacement(
-                        atPixelX: sx, y: sy, imageWidth: width, imageHeight: height
-                    )
-                    if hypot(bdx + fdx, bdy + fdy) > disocclusionLimit {
-                        warped[dstRow + x] = 0
-                        continue
+        withSamplers(backward: backwardFlow, forward: forwardFlow, imageWidth: width, imageHeight: height) { backward, forward in
+            previousPixels.withUnsafeBufferPointer { previousBuffer in
+                warped.withUnsafeMutableBufferPointer { warpedBuffer in
+                    nonisolated(unsafe) let previous = previousBuffer.baseAddress!
+                    nonisolated(unsafe) let output = warpedBuffer.baseAddress!
+                    concurrentRows(height) { rows in
+                        for y in rows {
+                            let dstRow = y * width
+                            for x in 0..<width {
+                                let (bdx, bdy) = backward.displacement(atPixelX: Float(x), y: Float(y))
+                                let sx = Float(x) + bdx
+                                let sy = Float(y) + bdy
+                                if sx < 0 || sy < 0 || sx > maxX || sy > maxY { continue }
+                                if let forward {
+                                    let (fdx, fdy) = forward.displacement(atPixelX: sx, y: sy)
+                                    if hypot(bdx + fdx, bdy + fdy) > disocclusionLimit { continue }
+                                }
+                                let val = bilinear(previous, width: width, height: height, x: sx, y: sy)
+                                output[dstRow + x] = UInt8(min(255, max(0, Int(val.rounded()))))
+                            }
+                        }
                     }
                 }
-                let x0 = Int(floor(sx))
-                let y0 = Int(floor(sy))
-                let x1 = min(width - 1, x0 + 1)
-                let y1 = min(height - 1, y0 + 1)
-                let wx = sx - Float(x0)
-                let wy = sy - Float(y0)
-                let v00 = Float(previousPixels[y0 * width + x0])
-                let v10 = Float(previousPixels[y0 * width + x1])
-                let v01 = Float(previousPixels[y1 * width + x0])
-                let v11 = Float(previousPixels[y1 * width + x1])
-                let val = (v00 * (1 - wx) + v10 * wx) * (1 - wy) + (v01 * (1 - wx) + v11 * wx) * wy
-                warped[dstRow + x] = UInt8(min(255, max(0, Int(val.rounded()))))
             }
         }
         return warped
+    }
+
+    /// Samples `pixels` between its four nearest neighbours. `x` and `y` must be inside the image.
+    @inline(__always)
+    private static func bilinear(
+        _ pixels: UnsafePointer<UInt8>, width: Int, height: Int, x: Float, y: Float
+    ) -> Float {
+        let x0 = Int(floor(x))
+        let y0 = Int(floor(y))
+        let x1 = min(width - 1, x0 + 1)
+        let y1 = min(height - 1, y0 + 1)
+        let wx = x - Float(x0)
+        let wy = y - Float(y0)
+        let v00 = Float(pixels[y0 * width + x0])
+        let v10 = Float(pixels[y0 * width + x1])
+        let v01 = Float(pixels[y1 * width + x0])
+        let v11 = Float(pixels[y1 * width + x1])
+        return (v00 * (1 - wx) + v10 * wx) * (1 - wy) + (v01 * (1 - wx) + v11 * wx) * wy
     }
 
     /// Blends 25% of backward-warped previous mask with 75% of current Vision mask on low-motion pixels
@@ -364,31 +452,34 @@ package enum MaskOpticalFlow {
     ) -> [UInt8] {
         let motionThreshold = max(2.0, 0.015 * Float(min(width, height)))
         var blended = current
-        guard previous.count >= width * height, current.count >= width * height else { return blended }
-        for y in 0..<height {
-            let row = y * width
-            for x in 0..<width {
-                let (bdx, bdy) = backwardFlow.sampleDisplacement(
-                    atPixelX: Float(x), y: Float(y), imageWidth: width, imageHeight: height
-                )
-                guard hypot(bdx, bdy) <= motionThreshold else { continue }
-                let sx = Float(x) + bdx
-                let sy = Float(y) + bdy
-                guard sx >= 0, sy >= 0, sx <= Float(width - 1), sy <= Float(height - 1) else { continue }
-                let x0 = Int(floor(sx))
-                let y0 = Int(floor(sy))
-                let x1 = min(width - 1, x0 + 1)
-                let y1 = min(height - 1, y0 + 1)
-                let wx = sx - Float(x0)
-                let wy = sy - Float(y0)
-                let v00 = Float(previous[y0 * width + x0])
-                let v10 = Float(previous[y0 * width + x1])
-                let v01 = Float(previous[y1 * width + x0])
-                let v11 = Float(previous[y1 * width + x1])
-                let warped = (v00 * (1 - wx) + v10 * wx) * (1 - wy) + (v01 * (1 - wx) + v11 * wx) * wy
-                let idx = row + x
-                let value = 0.75 * Float(current[idx]) + 0.25 * warped
-                blended[idx] = UInt8(min(255, max(0, Int(value.rounded()))))
+        guard previous.count >= width * height, current.count >= width * height, width > 0, height > 0 else {
+            return blended
+        }
+        let maxX = Float(width - 1)
+        let maxY = Float(height - 1)
+        backwardFlow.withSampler(imageWidth: width, imageHeight: height) { flow in
+            previous.withUnsafeBufferPointer { previousBuffer in
+                blended.withUnsafeMutableBufferPointer { blendedBuffer in
+                    nonisolated(unsafe) let previous = previousBuffer.baseAddress!
+                    // Holds `current` on entry. Each pixel is read and written by one thread only.
+                    nonisolated(unsafe) let output = blendedBuffer.baseAddress!
+                    concurrentRows(height) { rows in
+                        for y in rows {
+                            let row = y * width
+                            for x in 0..<width {
+                                let (bdx, bdy) = flow.displacement(atPixelX: Float(x), y: Float(y))
+                                guard hypot(bdx, bdy) <= motionThreshold else { continue }
+                                let sx = Float(x) + bdx
+                                let sy = Float(y) + bdy
+                                guard sx >= 0, sy >= 0, sx <= maxX, sy <= maxY else { continue }
+                                let warped = bilinear(previous, width: width, height: height, x: sx, y: sy)
+                                let idx = row + x
+                                let value = 0.75 * Float(output[idx]) + 0.25 * warped
+                                output[idx] = UInt8(min(255, max(0, Int(value.rounded()))))
+                            }
+                        }
+                    }
+                }
             }
         }
         return blended
@@ -670,11 +761,14 @@ package enum MaskOpticalFlow {
         let count = min(a.count, b.count)
         var inter = 0
         var union = 0
-        for i in 0..<count {
-            let fa = a[i] >= 128
-            let fb = b[i] >= 128
-            if fa && fb { inter += 1 }
-            if fa || fb { union += 1 }
+        a.withUnsafeBufferPointer { a in
+            b.withUnsafeBufferPointer { b in
+                // The top bit is set exactly when a value is at least 128.
+                for i in 0..<count {
+                    inter += Int((a[i] & b[i]) >> 7)
+                    union += Int((a[i] | b[i]) >> 7)
+                }
+            }
         }
         guard union > 0 else { return 1.0 }
         return Double(inter) / Double(union)
@@ -943,7 +1037,8 @@ public enum SmartMaskTracker {
         let ranges: [MaskTrackRange]
     }
 
-    package struct VideoStreamSource {
+    /// Immutable, and each read opens its own `AVAssetReader` on the asset.
+    package struct VideoStreamSource: @unchecked Sendable {
         let asset: AVURLAsset
         let track: AVAssetTrack
         let geometry: VideoFrameGeometry
@@ -983,12 +1078,29 @@ public enum SmartMaskTracker {
         }
 
         /// Streams decoded analysis-resolution frames sequentially across `[startSeconds, endSeconds]`
-        /// without buffering the clip in RAM. Returning `false` from `body` stops reading immediately.
+        /// without buffering the clip in RAM. Up to two frames decode ahead of `body`, which stops the
+        /// stream by returning `false`.
         func forEachFrame(
             from startSeconds: Double,
             to endSeconds: Double,
             context: AnalysisJobContext,
             body: (DecodedVideoFrame) async throws -> Bool
+        ) async throws {
+            try await forEachFrame(from: startSeconds, to: endSeconds, context: context) { frame, _ in
+                frame
+            } body: { frame in
+                try await body(frame)
+            }
+        }
+
+        /// `forEachFrame` that also runs `analyse` on up to three frames at once. It gets each frame with the one
+        /// decoded before it and must depend on nothing else. `body` sees the results in frame order.
+        func forEachFrame<Output: Sendable>(
+            from startSeconds: Double,
+            to endSeconds: Double,
+            context: AnalysisJobContext,
+            analyse: @escaping @Sendable (DecodedVideoFrame, DecodedVideoFrame?) async throws -> Output,
+            body: (Output) async throws -> Bool
         ) async throws {
             let reader = try AVAssetReader(asset: asset)
             let clampedStart = max(0, startSeconds)
@@ -1008,20 +1120,194 @@ public enum SmartMaskTracker {
             }
             defer { reader.cancelReading() }
 
-            let engine = GradeEngine(context: SharedCIContexts.working)
-            var reduced = Grade()
-            reduced.input = input
-            reduced.rendering = .neutral
-            reduced.autoMode = .off
+            let frames = FrameReader(output: trackOutput, stream: self, endSeconds: endSeconds)
+            let queue = MediaReaderQueue("mask-tracking")
+            try await withOrderedAnalysis(limit: 3) { () -> FramePair? in
+                while true {
+                    try await context.checkpoint()
+                    switch await frames.next(on: queue) {
+                    case .frame(let pair): return pair
+                    case .skipped: continue
+                    case .finished: return nil
+                    }
+                }
+            } analyse: { (pair: FramePair) -> Output in
+                try await analyse(pair.frame, pair.previous)
+            } consume: { output in
+                try await body(output)
+            }
+        }
 
-            while let sampleBuffer = trackOutput.copyNextSampleBuffer() {
-                try await context.checkpoint()
-                let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-                guard pts.isNumeric, let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { continue }
-                if pts.seconds > endSeconds + 0.05 { break }
-                guard let cg = renderAnalysisFrame(pixelBuffer, engine: engine, reduced: reduced) else { continue }
-                let keepGoing = try await body(DecodedVideoFrame(pts: pts, image: cg))
-                if !keepGoing { break }
+        private struct FramePair: Sendable {
+            let frame: DecodedVideoFrame
+            let previous: DecodedVideoFrame?
+        }
+
+        /// Decodes and renders frames in order. `next` runs only on the reader queue, one call at a time.
+        private final class FrameReader: @unchecked Sendable {
+            enum Step: Sendable {
+                case frame(FramePair)
+                case skipped
+                case finished
+            }
+
+            private let output: AVAssetReaderTrackOutput
+            private let stream: VideoStreamSource
+            private let endSeconds: Double
+            private let engine = GradeEngine(context: SharedCIContexts.working)
+            private let reduced: Grade
+            private var previous: DecodedVideoFrame?
+
+            init(output: AVAssetReaderTrackOutput, stream: VideoStreamSource, endSeconds: Double) {
+                self.output = output
+                self.stream = stream
+                self.endSeconds = endSeconds
+                var reduced = Grade()
+                reduced.input = stream.input
+                reduced.rendering = .neutral
+                reduced.autoMode = .off
+                self.reduced = reduced
+            }
+
+            func next(on queue: isolated MediaReaderQueue) -> Step {
+                autoreleasepool {
+                    guard let sampleBuffer = output.copyNextSampleBuffer() else { return .finished }
+                    let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+                    guard pts.isNumeric, let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+                        return .skipped
+                    }
+                    if pts.seconds > endSeconds + 0.05 { return .finished }
+                    guard let image = stream.renderAnalysisFrame(pixelBuffer, engine: engine, reduced: reduced) else {
+                        return .skipped
+                    }
+                    let frame = DecodedVideoFrame(pts: pts, image: image)
+                    defer { previous = frame }
+                    return .frame(FramePair(frame: frame, previous: previous))
+                }
+            }
+        }
+
+        /// Visits the frames before `anchor` down to `rangeStart`, newest first, in chunks of at most
+        /// `backwardChunkFrames + 16`. One chunk decodes ahead of the one being visited. `analyse` runs on up to
+        /// three frames at once: it gets each frame with the one visited before it (`anchor` for the first) and must
+        /// depend on nothing else. `body` sees the results in visiting order and stops by returning `false`.
+        ///
+        /// `narrowsTruncatedChunks` re-reads a chunk that hit the frame limit, so no frame is dropped. Object tracks
+        /// don't do that, and they skip frames that start before the range.
+        func forEachFrameBackward<Output: Sendable>(
+            from anchor: DecodedVideoFrame,
+            to rangeStart: Double,
+            tolerance: Double = 1e-5,
+            narrowsTruncatedChunks: Bool = true,
+            context: AnalysisJobContext,
+            analyse: @escaping @Sendable (DecodedVideoFrame, DecodedVideoFrame) async throws -> Output,
+            body: (Output) async throws -> Bool
+        ) async throws {
+            let chunks = BackwardChunkReader(
+                stream: self, anchorSeconds: anchor.pts.seconds, rangeStart: rangeStart, tolerance: tolerance,
+                narrowsTruncatedChunks: narrowsTruncatedChunks, context: context
+            )
+            var lastVisited = anchor
+            try await withOrderedAnalysis(limit: 2) {
+                try await chunks.next()
+            } analyse: { (chunk: [DecodedVideoFrame]) -> [DecodedVideoFrame] in
+                chunk
+            } consume: { chunk in
+                let pairs = zip(chunk, [lastVisited] + chunk.dropLast()).map { FramePair(frame: $0, previous: $1) }
+                let nextIndex = OSAllocatedUnfairLock(initialState: 0)
+                var keepsGoing = true
+                try await withOrderedAnalysis(limit: 3) { () -> FramePair? in
+                    try await context.checkpoint()
+                    let index = nextIndex.withLock { index in
+                        defer { index += 1 }
+                        return index
+                    }
+                    return index < pairs.count ? pairs[index] : nil
+                } analyse: { (pair: FramePair) -> Output in
+                    try await analyse(pair.frame, pair.previous ?? pair.frame)
+                } consume: { output in
+                    keepsGoing = try await body(output)
+                    return keepsGoing
+                }
+                lastVisited = chunk.last ?? lastVisited
+                return keepsGoing
+            }
+        }
+
+        /// `forEachFrameBackward` without per-frame analysis.
+        func forEachFrameBackward(
+            from anchor: DecodedVideoFrame,
+            to rangeStart: Double,
+            tolerance: Double = 1e-5,
+            narrowsTruncatedChunks: Bool = true,
+            context: AnalysisJobContext,
+            body: (DecodedVideoFrame) async throws -> Bool
+        ) async throws {
+            try await forEachFrameBackward(
+                from: anchor, to: rangeStart, tolerance: tolerance,
+                narrowsTruncatedChunks: narrowsTruncatedChunks, context: context
+            ) { frame, _ in
+                frame
+            } body: { frame in
+                try await body(frame)
+            }
+        }
+
+        /// Decodes consecutive chunks of a backward pass. Calls to `next` must not overlap.
+        private actor BackwardChunkReader {
+            private let stream: VideoStreamSource
+            private let rangeStart: Double
+            private let tolerance: Double
+            private let narrowsTruncatedChunks: Bool
+            private let context: AnalysisJobContext
+            private let chunkSpan: Double
+            private var lastTime: Double
+            private var chunkEnd: Double
+            private var reachedStart = false
+
+            init(
+                stream: VideoStreamSource, anchorSeconds: Double, rangeStart: Double, tolerance: Double,
+                narrowsTruncatedChunks: Bool, context: AnalysisJobContext
+            ) {
+                self.stream = stream
+                self.rangeStart = rangeStart
+                self.tolerance = tolerance
+                self.narrowsTruncatedChunks = narrowsTruncatedChunks
+                self.context = context
+                chunkSpan = max(0.5, Double(SmartMaskTracker.backwardChunkFrames) * stream.nominalFrameDuration)
+                lastTime = anchorSeconds
+                chunkEnd = anchorSeconds
+            }
+
+            /// The next chunk that has frames, newest frame first, or nil once the range start is reached.
+            func next() async throws -> [DecodedVideoFrame]? {
+                while !reachedStart, chunkEnd > rangeStart + tolerance {
+                    try await context.checkpoint()
+                    var chunkStart = max(rangeStart, chunkEnd - chunkSpan)
+                    let maxFrames = SmartMaskTracker.backwardChunkFrames + 16
+                    var earlier: [DecodedVideoFrame]
+                    if narrowsTruncatedChunks {
+                        let decoded = try await stream.decodeBackwardChunk(
+                            from: chunkStart, to: chunkEnd, maxFrames: maxFrames, context: context
+                        )
+                        chunkStart = decoded.effectiveStart
+                        earlier = decoded.frames
+                    } else {
+                        earlier = try await stream.decodeChunk(
+                            from: chunkStart, to: chunkEnd, maxFrames: maxFrames, context: context
+                        ).filter { $0.pts.seconds >= rangeStart - tolerance }
+                    }
+                    earlier.removeAll { !($0.pts.seconds < lastTime - tolerance) }
+                    reachedStart = chunkStart <= rangeStart + tolerance
+                    guard let earliest = earlier.first else {
+                        chunkEnd = chunkStart
+                        continue
+                    }
+                    lastTime = earliest.pts.seconds
+                    chunkEnd = min(chunkStart, lastTime)
+                    return earlier.reversed()
+                }
+                return nil
             }
         }
 
@@ -1159,23 +1445,84 @@ public enum SmartMaskTracker {
 
     // MARK: - Streaming Semantic Tracking (Subject / Person)
 
+    /// The parts of one semantic frame that depend only on the images, so frames can overlap.
+    private struct SemanticFrame: Sendable {
+        let frame: DecodedVideoFrame
+        let signature: MaskCutDetector.Signature?
+        /// The image `backwardFlow` points to.
+        let previousImage: CGImage?
+        let backwardFlow: MaskOpticalFlow.FlowField?
+        /// The Vision matte, or nil when `candidates` is expected to replace it.
+        let matte: Result<[UInt8], any Error>?
+        let candidates: [PersonInstanceMask]?
+    }
+
+    private static func analyseSemanticFrame(
+        _ frame: DecodedVideoFrame,
+        previousImage: CGImage?,
+        visionProvider: any SmartMatteProvider,
+        kind: SmartMaskKind,
+        instances: [Int]?
+    ) async -> SemanticFrame {
+        async let backwardFlow = previousImage.flatMap { MaskOpticalFlow.computeFlow(from: frame.image, to: $0) }
+        let matte: Result<[UInt8], any Error>?
+        let candidates: [PersonInstanceMask]?
+        if previousImage != nil, kind == .person, let instances, !instances.isEmpty {
+            matte = nil
+            candidates = (try? visionProvider.personInstanceMasks(image: frame.image)) ?? []
+        } else {
+            matte = Result {
+                try semanticMatte(visionProvider: visionProvider, kind: kind, instances: instances, image: frame.image)
+            }
+            candidates = nil
+        }
+        return SemanticFrame(
+            frame: frame,
+            signature: MaskCutDetector.signature(for: frame.image),
+            previousImage: previousImage,
+            backwardFlow: await backwardFlow,
+            matte: matte,
+            candidates: candidates
+        )
+    }
+
+    private static func semanticMatte(
+        visionProvider: any SmartMatteProvider,
+        kind: SmartMaskKind,
+        instances: [Int]?,
+        image: CGImage
+    ) throws -> [UInt8] {
+        let result = try visionProvider.matte(
+            kind: kind, instances: instances, image: image,
+            includeInstanceCount: false, quality: .balanced
+        )
+        guard let mattePixels = SmartMatteRefinement.extractGray8(from: result.image) else {
+            throw LuttyError.message("Could not read Vision matte bytes during video tracking.")
+        }
+        return mattePixels
+    }
+
     /// One semantic frame's L8 pixels: Person-subset frames associate Vision's arbitrary
     /// per-frame instance indices against the backward-warped previous mask (greedy IoU)
     /// so `Person 1` survives crossings; everything else runs the Vision matte at video
     /// quality (`.balanced`, no instance-count side request). Temporal EMA uses the same
     /// backward flow field — computed once.
     private static func semanticFramePixels(
+        _ analysed: SemanticFrame,
         visionProvider: any SmartMatteProvider,
         kind: SmartMaskKind,
         instances: [Int]?,
-        image: CGImage,
         prevPixels: [UInt8]?,
         prevImage: CGImage?,
         width: Int,
         height: Int
     ) throws -> [UInt8] {
+        let image = analysed.frame.image
         let bwdFlow: MaskOpticalFlow.FlowField? = if let prevImage {
-            MaskOpticalFlow.computeFlow(from: image, to: prevImage)
+            // A flash restores an older previous frame than the one the analysis saw.
+            prevImage === analysed.previousImage
+                ? analysed.backwardFlow
+                : MaskOpticalFlow.computeFlow(from: image, to: prevImage)
         } else {
             nil
         }
@@ -1186,14 +1533,14 @@ public enum SmartMaskTracker {
             let warpedPrev = MaskOpticalFlow.warpMask(
                 prevPixels, width: width, height: height, backwardFlow: bwdFlow
             )
-            let candidates = (try? visionProvider.personInstanceMasks(image: image)) ?? []
+            let candidates = analysed.candidates ?? (try? visionProvider.personInstanceMasks(image: image)) ?? []
             let ranked = VisionMatteProvider.rankedPersonInstances(
                 previousWarped: warpedPrev, candidates: candidates
             )
             if !ranked.isEmpty {
                 var union = [UInt8](repeating: 0, count: width * height)
                 for match in ranked.prefix(instances.count) {
-                    for i in union.indices where match.pixels.indices.contains(i) {
+                    for i in 0..<min(union.count, match.pixels.count) {
                         union[i] = max(union[i], match.pixels[i])
                     }
                 }
@@ -1202,14 +1549,11 @@ public enum SmartMaskTracker {
         }
 
         if pixels == nil {
-            let result = try visionProvider.matte(
-                kind: kind, instances: instances, image: image,
-                includeInstanceCount: false, quality: .balanced
-            )
-            guard let mattePixels = SmartMatteRefinement.extractGray8(from: result.image) else {
-                throw LuttyError.message("Could not read Vision matte bytes during video tracking.")
+            pixels = if let matte = analysed.matte {
+                try matte.get()
+            } else {
+                try semanticMatte(visionProvider: visionProvider, kind: kind, instances: instances, image: image)
             }
-            pixels = mattePixels
         }
 
         var resolved = pixels!
@@ -1251,6 +1595,10 @@ public enum SmartMaskTracker {
             var shotIndex: Int32 = 0
             var pendingCut: (time: Double, beforeSig: MaskCutDetector.Signature?, spikeSig: MaskCutDetector.Signature?, compressedIndex: Int, pixels: [UInt8], pts: CMTime)?
 
+            @Sendable func crossesExplicitCut(after previousTime: Double, at time: Double) -> Bool {
+                explicitCuts.contains(where: { $0 > previousTime + 1e-4 && $0 <= time + 1e-4 })
+            }
+
             func confirmPendingClipCut() {
                 guard let pending = pendingCut else { return }
                 pendingCut = nil
@@ -1263,12 +1611,21 @@ public enum SmartMaskTracker {
                 }
             }
 
-            try await stream.forEachFrame(from: rangeStart, to: rangeEnd, context: context) { frame in
+            try await stream.forEachFrame(from: rangeStart, to: rangeEnd, context: context) { (frame, previous) -> SemanticFrame in
+                let continuing = previous.flatMap {
+                    crossesExplicitCut(after: $0.pts.seconds, at: frame.pts.seconds) ? nil : $0.image
+                }
+                return await analyseSemanticFrame(
+                    frame, previousImage: continuing,
+                    visionProvider: visionProvider, kind: kind, instances: instances
+                )
+            } body: { analysed in
+                let frame = analysed.frame
                 if width == 0 {
                     width = frame.image.width
                     height = frame.image.height
                 }
-                let sig = MaskCutDetector.signature(for: frame.image)
+                let sig = analysed.signature
                 let currTime = frame.pts.seconds
 
                 var suppressCutThisFrame = false
@@ -1285,9 +1642,7 @@ public enum SmartMaskTracker {
                 }
 
                 let isVisualCut = (prevSig != nil && sig != nil && MaskCutDetector.isCut(prevSig!, sig!))
-                let isExplicitCut = prevTime.map { pt in
-                    explicitCuts.contains(where: { $0 > pt + 1e-4 && $0 <= currTime + 1e-4 })
-                } ?? false
+                let isExplicitCut = prevTime.map { crossesExplicitCut(after: $0, at: currTime) } ?? false
                 var framePrevPixels = prevPixels
                 var framePrevImage = prevImage
                 if prevTime != nil && isExplicitCut {
@@ -1298,8 +1653,8 @@ public enum SmartMaskTracker {
                 }
 
                 let pixels = try Self.semanticFramePixels(
-                    visionProvider: visionProvider, kind: kind, instances: instances,
-                    image: frame.image, prevPixels: framePrevPixels, prevImage: framePrevImage,
+                    analysed, visionProvider: visionProvider, kind: kind, instances: instances,
+                    prevPixels: framePrevPixels, prevImage: framePrevImage,
                     width: width, height: height
                 )
                 compressed.append(MaskTrackStore.compressFrame(pts: frame.pts, shotIndex: shotIndex, pixels: pixels))
@@ -1344,10 +1699,14 @@ public enum SmartMaskTracker {
         }
         let width = anchorFrame.image.width
         let height = anchorFrame.image.height
-        let anchorSig = MaskCutDetector.signature(for: anchorFrame.image)
+        let analysedAnchor = await analyseSemanticFrame(
+            anchorFrame, previousImage: nil,
+            visionProvider: visionProvider, kind: kind, instances: instances
+        )
+        let anchorSig = analysedAnchor.signature
         let anchorPixels = try Self.semanticFramePixels(
-            visionProvider: visionProvider, kind: kind, instances: instances,
-            image: anchorFrame.image, prevPixels: nil, prevImage: nil,
+            analysedAnchor, visionProvider: visionProvider, kind: kind, instances: instances,
+            prevPixels: nil, prevImage: nil,
             width: width, height: height
         )
 
@@ -1363,10 +1722,22 @@ public enum SmartMaskTracker {
         var prevTime = anchorFrame.pts.seconds
         var pendingCut: (time: Double, beforeSig: MaskCutDetector.Signature?, spikeSig: MaskCutDetector.Signature?, savedPixels: [UInt8], savedImage: CGImage, savedSig: MaskCutDetector.Signature?, savedTime: Double, compressedCount: Int)?
 
-        try await stream.forEachFrame(from: anchorFrame.pts.seconds, to: rangeEnd, context: context) { frame in
+        let forwardStart = anchorFrame.pts.seconds + 1e-5
+        try await stream.forEachFrame(
+            from: anchorFrame.pts.seconds, to: rangeEnd, context: context
+        ) { (frame, previous) -> SemanticFrame? in
+            guard frame.pts.seconds > forwardStart else { return nil }
+            // The stream reads the anchor again. Tracking continues from the anchor's own image.
+            let continuing = previous.flatMap { $0.pts.seconds > forwardStart ? $0 : nil } ?? anchorFrame
+            return await analyseSemanticFrame(
+                frame, previousImage: continuing.image,
+                visionProvider: visionProvider, kind: kind, instances: instances
+            )
+        } body: { analysed in
+            guard let analysed else { return true }
+            let frame = analysed.frame
             let currTime = frame.pts.seconds
-            if currTime <= anchorFrame.pts.seconds + 1e-5 { return true }
-            let sig = MaskCutDetector.signature(for: frame.image)
+            let sig = analysed.signature
 
             var suppressCutThisFrame = false
             if let pending = pendingCut {
@@ -1403,8 +1774,8 @@ public enum SmartMaskTracker {
             }
 
             let pixels = try Self.semanticFramePixels(
-                visionProvider: visionProvider, kind: kind, instances: instances,
-                image: frame.image, prevPixels: prevPixels, prevImage: prevImage,
+                analysed, visionProvider: visionProvider, kind: kind, instances: instances,
+                prevPixels: prevPixels, prevImage: prevImage,
                 width: width, height: height
             )
             compressed.append(MaskTrackStore.compressFrame(pts: frame.pts, shotIndex: 0, pixels: pixels))
@@ -1431,57 +1802,39 @@ public enum SmartMaskTracker {
         prevImage = anchorFrame.image
         prevSig = anchorSig
         var lastProcessedTime = anchorFrame.pts.seconds
-        let chunkSpan = max(0.5, Double(backwardChunkFrames) * stream.nominalFrameDuration)
-        var chunkEnd = lastProcessedTime
-        var hitBackwardCut = false
 
-        while chunkEnd > rangeStart + 1e-5 && !hitBackwardCut {
-            try await context.checkpoint()
-            let chunkStart = max(rangeStart, chunkEnd - chunkSpan)
-            let decoded = try await stream.decodeBackwardChunk(
-                from: chunkStart,
-                to: chunkEnd,
-                maxFrames: backwardChunkFrames + 16,
-                context: context
+        try await stream.forEachFrameBackward(from: anchorFrame, to: rangeStart, context: context) { (frame, previous) -> SemanticFrame in
+            await analyseSemanticFrame(
+                frame, previousImage: previous.image,
+                visionProvider: visionProvider, kind: kind, instances: instances
             )
-            let chunk = decoded.frames
-            let effectiveStart = decoded.effectiveStart
-            let earlier = chunk.filter { $0.pts.seconds < lastProcessedTime - 1e-5 }
-            if earlier.isEmpty {
-                if effectiveStart <= rangeStart + 1e-5 { break }
-                chunkEnd = effectiveStart
-                continue
+        } body: { analysed in
+            let frame = analysed.frame
+            let currTime = frame.pts.seconds
+            let sig = analysed.signature
+            let isVisualCut = (sig != nil && prevSig != nil && MaskCutDetector.isCut(sig!, prevSig!))
+            let isExplicitCut = explicitCuts.contains(where: { $0 > currTime + 1e-4 && $0 <= lastProcessedTime + 1e-4 })
+            if isVisualCut || isExplicitCut {
+                detectedCuts.append(lastProcessedTime)
+                return false
             }
-            for frame in earlier.reversed() {
-                try await context.checkpoint()
-                let currTime = frame.pts.seconds
-                let sig = MaskCutDetector.signature(for: frame.image)
-                let isVisualCut = (sig != nil && prevSig != nil && MaskCutDetector.isCut(sig!, prevSig!))
-                let isExplicitCut = explicitCuts.contains(where: { $0 > currTime + 1e-4 && $0 <= lastProcessedTime + 1e-4 })
-                if isVisualCut || isExplicitCut {
-                    detectedCuts.append(lastProcessedTime)
-                    hitBackwardCut = true
-                    break
-                }
-                let pixels = try Self.semanticFramePixels(
-                    visionProvider: visionProvider, kind: kind, instances: instances,
-                    image: frame.image, prevPixels: prevPixels, prevImage: prevImage,
-                    width: width, height: height
-                )
-                compressed.append(MaskTrackStore.compressFrame(pts: frame.pts, shotIndex: 0, pixels: pixels))
-                prevPixels = pixels
-                prevImage = frame.image
-                prevSig = sig
-                lastProcessedTime = currTime
+            let pixels = try Self.semanticFramePixels(
+                analysed, visionProvider: visionProvider, kind: kind, instances: instances,
+                prevPixels: prevPixels, prevImage: prevImage,
+                width: width, height: height
+            )
+            compressed.append(MaskTrackStore.compressFrame(pts: frame.pts, shotIndex: 0, pixels: pixels))
+            prevPixels = pixels
+            prevImage = frame.image
+            prevSig = sig
+            lastProcessedTime = currTime
 
-                let frac = min(1.0, max(0.0, (anchorFrame.pts.seconds - currTime) / totalSpan))
-                report(AnalysisProgress(
-                    fraction: 0.50 + 0.45 * frac,
-                    stage: "Tracking frame \(compressed.count)"
-                ))
-            }
-            if effectiveStart <= rangeStart + 1e-5 { break }
-            chunkEnd = min(effectiveStart, lastProcessedTime)
+            let frac = min(1.0, max(0.0, (anchorFrame.pts.seconds - currTime) / totalSpan))
+            report(AnalysisProgress(
+                fraction: 0.50 + 0.45 * frac,
+                stage: "Tracking frame \(compressed.count)"
+            ))
+            return true
         }
 
         let ordered = compressed.sorted { $0.pts < $1.pts }
@@ -1639,8 +1992,9 @@ public enum SmartMaskTracker {
                 return corrected
             }
 
+            async let backwardFlow = MaskOpticalFlow.computeFlow(from: currFrame.image, to: prevImage)
             let fwdFlow = MaskOpticalFlow.computeFlow(from: prevImage, to: currFrame.image)
-            let bwdFlow = MaskOpticalFlow.computeFlow(from: currFrame.image, to: prevImage)
+            let bwdFlow = await backwardFlow
             let warpedMask: [UInt8] = if let bwdFlow {
                 MaskOpticalFlow.warpMask(
                     prevPixels, width: width, height: height, backwardFlow: bwdFlow, forwardFlow: fwdFlow
@@ -1867,9 +2221,6 @@ public enum SmartMaskTracker {
         shotIndex = 0
         awaitingReanchor = false
         var lastProcessedTime = anchorFrame.pts.seconds
-        let chunkSpan = max(0.5, Double(backwardChunkFrames) * stream.nominalFrameDuration)
-        var chunkEnd = lastProcessedTime
-        var hitBackwardCut = false
 
         func appendBackward(_ frame: DecodedVideoFrame, pixels: [UInt8], sig: MaskCutDetector.Signature?) {
             compressed.append(MaskTrackStore.compressFrame(pts: frame.pts, shotIndex: shotIndex, pixels: pixels))
@@ -1884,80 +2235,58 @@ public enum SmartMaskTracker {
             ))
         }
 
-        while chunkEnd > rangeStart + 1e-5 && !hitBackwardCut {
-            try await context.checkpoint()
-            let chunkStart = max(rangeStart, chunkEnd - chunkSpan)
-            let decoded = try await stream.decodeBackwardChunk(
-                from: chunkStart,
-                to: chunkEnd,
-                maxFrames: backwardChunkFrames + 16,
-                context: context
-            )
-            let chunk = decoded.frames
-            let effectiveStart = decoded.effectiveStart
-            let earlier = chunk.filter { $0.pts.seconds < lastProcessedTime - 1e-5 }
-            if earlier.isEmpty {
-                if effectiveStart <= rangeStart + 1e-5 { break }
-                chunkEnd = effectiveStart
-                continue
-            }
-            for currFrame in earlier.reversed() {
-                try await context.checkpoint()
-                let currTime = currFrame.pts.seconds
-                let currSig = MaskCutDetector.signature(for: currFrame.image)
-                let isVisualCut = (currSig != nil && prevSig != nil && MaskCutDetector.isCut(currSig!, prevSig!))
-                let isExplicitCut = explicitCuts.contains(where: { $0 > currTime + 1e-4 && $0 <= lastProcessedTime + 1e-4 })
-                if isVisualCut || isExplicitCut {
-                    detectedCuts.append(lastProcessedTime)
-                    if scope == .segment {
-                        hitBackwardCut = true
-                        break
-                    }
-                    shotIndex -= 1
-                    stepsSinceKeyframe = 0
-                    occlusionStreak = 0
-                    if let seeded = try await reanchorPixels(for: currFrame),
-                       MaskOpticalFlow.foregroundArea(seeded) > 0 {
-                        awaitingReanchor = false
-                        appendBackward(currFrame, pixels: seeded, sig: currSig)
-                    } else {
-                        awaitingReanchor = true
-                        appendBackward(currFrame, pixels: emptyPixels, sig: currSig)
-                    }
-                    continue
+        try await stream.forEachFrameBackward(from: anchorFrame, to: rangeStart, context: context) { currFrame in
+            let currTime = currFrame.pts.seconds
+            let currSig = MaskCutDetector.signature(for: currFrame.image)
+            let isVisualCut = (currSig != nil && prevSig != nil && MaskCutDetector.isCut(currSig!, prevSig!))
+            let isExplicitCut = explicitCuts.contains(where: { $0 > currTime + 1e-4 && $0 <= lastProcessedTime + 1e-4 })
+            if isVisualCut || isExplicitCut {
+                detectedCuts.append(lastProcessedTime)
+                if scope == .segment {
+                    return false
                 }
-                if awaitingReanchor {
-                    if let seeded = try await reanchorPixels(for: currFrame),
-                       MaskOpticalFlow.foregroundArea(seeded) > 0 {
-                        awaitingReanchor = false
-                        stepsSinceKeyframe = 0
-                        occlusionStreak = 0
-                        appendBackward(currFrame, pixels: seeded, sig: currSig)
-                    } else {
-                        appendBackward(currFrame, pixels: emptyPixels, sig: currSig)
-                    }
-                    continue
-                }
-                guard let nextPixels = try await stepFrame(
-                    prevImage: prevImage,
-                    prevPixels: prevPixels,
-                    currFrame: currFrame,
-                    stepsSinceKeyframe: &stepsSinceKeyframe,
-                    occlusionStreak: &occlusionStreak
-                ) else {
-                    if scope == .segment {
-                        detectedCuts.append(currTime)
-                        hitBackwardCut = true
-                        break
-                    }
+                shotIndex -= 1
+                stepsSinceKeyframe = 0
+                occlusionStreak = 0
+                if let seeded = try await reanchorPixels(for: currFrame),
+                   MaskOpticalFlow.foregroundArea(seeded) > 0 {
+                    awaitingReanchor = false
+                    appendBackward(currFrame, pixels: seeded, sig: currSig)
+                } else {
                     awaitingReanchor = true
                     appendBackward(currFrame, pixels: emptyPixels, sig: currSig)
-                    continue
                 }
-                appendBackward(currFrame, pixels: nextPixels, sig: currSig)
+                return true
             }
-            if effectiveStart <= rangeStart + 1e-5 { break }
-            chunkEnd = min(effectiveStart, lastProcessedTime)
+            if awaitingReanchor {
+                if let seeded = try await reanchorPixels(for: currFrame),
+                   MaskOpticalFlow.foregroundArea(seeded) > 0 {
+                    awaitingReanchor = false
+                    stepsSinceKeyframe = 0
+                    occlusionStreak = 0
+                    appendBackward(currFrame, pixels: seeded, sig: currSig)
+                } else {
+                    appendBackward(currFrame, pixels: emptyPixels, sig: currSig)
+                }
+                return true
+            }
+            guard let nextPixels = try await stepFrame(
+                prevImage: prevImage,
+                prevPixels: prevPixels,
+                currFrame: currFrame,
+                stepsSinceKeyframe: &stepsSinceKeyframe,
+                occlusionStreak: &occlusionStreak
+            ) else {
+                if scope == .segment {
+                    detectedCuts.append(currTime)
+                    return false
+                }
+                awaitingReanchor = true
+                appendBackward(currFrame, pixels: emptyPixels, sig: currSig)
+                return true
+            }
+            appendBackward(currFrame, pixels: nextPixels, sig: currSig)
+            return true
         }
 
         let ordered = compressed.sorted { $0.pts < $1.pts }
@@ -2071,84 +2400,62 @@ public enum SmartMaskTracker {
         shotIndex = 0
         awaitingReanchor = false
         var lastProcessedTime = anchorFrame.pts.seconds
-        let chunkSpan = max(0.5, Double(backwardChunkFrames) * stream.nominalFrameDuration)
-        var chunkEnd = lastProcessedTime
-        var hitBackwardCut = false
 
-        while chunkEnd > rangeStart + 1e-5 && !hitBackwardCut {
-            try await context.checkpoint()
-            let chunkStart = max(rangeStart, chunkEnd - chunkSpan)
-            let decoded = try await stream.decodeBackwardChunk(
-                from: chunkStart,
-                to: chunkEnd,
-                maxFrames: backwardChunkFrames + 16,
-                context: context
-            )
-            let earlier = decoded.frames.filter { $0.pts.seconds < lastProcessedTime - 1e-5 }
-            if earlier.isEmpty {
-                if decoded.effectiveStart <= rangeStart + 1e-5 { break }
-                chunkEnd = decoded.effectiveStart
-                continue
-            }
-            for currFrame in earlier.reversed() {
-                try await context.checkpoint()
-                let currTime = currFrame.pts.seconds
-                let currSig = MaskCutDetector.signature(for: currFrame.image)
-                let isVisualCut = (currSig != nil && prevSig != nil && MaskCutDetector.isCut(currSig!, prevSig!))
-                let isExplicitCut = explicitCuts.contains(where: { $0 > currTime + 1e-4 && $0 <= lastProcessedTime + 1e-4 })
-                if isVisualCut || isExplicitCut {
-                    detectedCuts.append(lastProcessedTime)
-                    if scope == .segment {
-                        hitBackwardCut = true
-                        break
-                    }
-                    shotIndex -= 1
-                    if let seeded = try await reanchorPixels(currFrame),
-                       let (box, area) = ClickROIVideoTracker.tightBoundsAndArea(of: seeded, width: width, height: height),
-                       area > 0 {
-                        awaitingReanchor = false
-                        backwardPass.reseed(box: box, pixels: seeded)
-                        compressed.append(MaskTrackStore.compressFrame(pts: currFrame.pts, shotIndex: shotIndex, pixels: seeded))
-                    } else {
-                        awaitingReanchor = true
-                        compressed.append(MaskTrackStore.compressFrame(pts: currFrame.pts, shotIndex: shotIndex, pixels: emptyPixels))
-                    }
-                    prevSig = currSig
-                    lastProcessedTime = currTime
-                    continue
+        try await stream.forEachFrameBackward(from: anchorFrame, to: rangeStart, context: context) { currFrame in
+            let currTime = currFrame.pts.seconds
+            let currSig = MaskCutDetector.signature(for: currFrame.image)
+            let isVisualCut = (currSig != nil && prevSig != nil && MaskCutDetector.isCut(currSig!, prevSig!))
+            let isExplicitCut = explicitCuts.contains(where: { $0 > currTime + 1e-4 && $0 <= lastProcessedTime + 1e-4 })
+            if isVisualCut || isExplicitCut {
+                detectedCuts.append(lastProcessedTime)
+                if scope == .segment {
+                    return false
                 }
-
-                let pixels: [UInt8]
-                if awaitingReanchor {
-                    if let seeded = try await reanchorPixels(currFrame),
-                       let (box, area) = ClickROIVideoTracker.tightBoundsAndArea(of: seeded, width: width, height: height),
-                       area > 0 {
-                        awaitingReanchor = false
-                        backwardPass.reseed(box: box, pixels: seeded)
-                        pixels = seeded
-                    } else {
-                        pixels = emptyPixels
-                    }
+                shotIndex -= 1
+                if let seeded = try await reanchorPixels(currFrame),
+                   let (box, area) = ClickROIVideoTracker.tightBoundsAndArea(of: seeded, width: width, height: height),
+                   area > 0 {
+                    awaitingReanchor = false
+                    backwardPass.reseed(box: box, pixels: seeded)
+                    compressed.append(MaskTrackStore.compressFrame(pts: currFrame.pts, shotIndex: shotIndex, pixels: seeded))
                 } else {
-                    pixels = try await backwardPass.step(
-                        frame: currFrame,
-                        prompts: prompts,
-                        keyframeTolerance: keyframeTolerance,
-                        samProvider: samProvider,
-                        imageKey: imageKey(currTime)
-                    )
+                    awaitingReanchor = true
+                    compressed.append(MaskTrackStore.compressFrame(pts: currFrame.pts, shotIndex: shotIndex, pixels: emptyPixels))
                 }
-                compressed.append(MaskTrackStore.compressFrame(pts: currFrame.pts, shotIndex: shotIndex, pixels: pixels))
                 prevSig = currSig
                 lastProcessedTime = currTime
-                let frac = min(1.0, max(0.0, (anchorFrame.pts.seconds - currTime) / totalSpan))
-                report(AnalysisProgress(
-                    fraction: 0.50 + 0.45 * frac,
-                    stage: "Tracking frame \(compressed.count)"
-                ))
+                return true
             }
-            if decoded.effectiveStart <= rangeStart + 1e-5 { break }
-            chunkEnd = min(decoded.effectiveStart, lastProcessedTime)
+
+            let pixels: [UInt8]
+            if awaitingReanchor {
+                if let seeded = try await reanchorPixels(currFrame),
+                   let (box, area) = ClickROIVideoTracker.tightBoundsAndArea(of: seeded, width: width, height: height),
+                   area > 0 {
+                    awaitingReanchor = false
+                    backwardPass.reseed(box: box, pixels: seeded)
+                    pixels = seeded
+                } else {
+                    pixels = emptyPixels
+                }
+            } else {
+                pixels = try await backwardPass.step(
+                    frame: currFrame,
+                    prompts: prompts,
+                    keyframeTolerance: keyframeTolerance,
+                    samProvider: samProvider,
+                    imageKey: imageKey(currTime)
+                )
+            }
+            compressed.append(MaskTrackStore.compressFrame(pts: currFrame.pts, shotIndex: shotIndex, pixels: pixels))
+            prevSig = currSig
+            lastProcessedTime = currTime
+            let frac = min(1.0, max(0.0, (anchorFrame.pts.seconds - currTime) / totalSpan))
+            report(AnalysisProgress(
+                fraction: 0.50 + 0.45 * frac,
+                stage: "Tracking frame \(compressed.count)"
+            ))
+            return true
         }
 
         let ordered = compressed.sorted { $0.pts < $1.pts }

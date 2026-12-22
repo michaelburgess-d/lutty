@@ -45,13 +45,13 @@ struct Decision: Codable, Equatable {
             if let stock = StockLook(rawValue: look) {
                 grade.look = Cube(stock: stock)
             } else {
-                let style = try Cube(file: URL(fileURLWithPath: look), library: library)
+                let style = try StyleLoader.load(URL(fileURLWithPath: look), library: library)
                 grade.look = style
                 grade.layerStyles[look] = style
             }
         }
         if let inputLut {
-            let style = try grade.layerStyles[inputLut] ?? Cube(file: URL(fileURLWithPath: inputLut), library: library)
+            let style = try grade.layerStyles[inputLut] ?? StyleLoader.load(URL(fileURLWithPath: inputLut), library: library)
             grade.technicalLook = style
             grade.layerStyles[inputLut] = style
         }
@@ -89,7 +89,7 @@ struct Decision: Codable, Equatable {
         grade.styleLayers = styleLayers ?? []
         for key in Set(grade.styleLayers.compactMap(\.styleKey))
             where StockLook(rawValue: key) == nil && grade.layerStyles[key] == nil {
-            grade.layerStyles[key] = try Cube(file: URL(fileURLWithPath: key), library: library)
+            grade.layerStyles[key] = try StyleLoader.load(URL(fileURLWithPath: key), library: library)
         }
         grade.textOverlays = textOverlays ?? []
         grade.timeline = timeline ?? TimelineEdits()
@@ -124,6 +124,8 @@ struct WorkspaceState: Codable {
     var inheritedDefaults: [String: AdditionalCommands.Defaults]?
     /// Camera log tags by file, with the file revision each was read from (`CameraTagIngest`).
     var cameraLogTags: [String: PreviewMedia.CameraLogTags.Record]?
+    /// True for a state hydrated from a project package. Not stored.
+    var isProject = false
     /// Saved place names keyed by rounded cluster-centre coordinates (`MediaPlaces.RoundedCoordinate.storageKey`).
     var placeNames: [String: String]?
     var styleURLs: [URL] { looks.filter { $0.status != "unsupported" }.map { URL(fileURLWithPath: $0.path) } }
@@ -339,9 +341,7 @@ struct WorkspaceState: Codable {
         var groupName: String? = nil
     }
 
-    static func path(_ value: String) -> String {
-        URL(fileURLWithPath: value).standardizedFileURL.path
-    }
+    static func path(_ value: String) -> String { CanonicalPath.standardized(value) }
 
     func item(_ path: String? = nil) throws -> String {
         let file = path.map(Self.path) ?? current
@@ -349,6 +349,15 @@ struct WorkspaceState: Codable {
             throw CLIError.failed("E_MEDIA", "Select a media item in the workspace.")
         }
         return file
+    }
+
+    /// `item(_:)` for many paths.
+    func items(_ paths: [String]) throws -> [String] {
+        let library = Set(files)
+        return try paths.map {
+            let file = Self.path($0)
+            return library.contains(file) ? file : try item($0)
+        }
     }
 
     func video() throws -> URL {
@@ -413,7 +422,8 @@ struct WorkspaceState: Codable {
 
     mutating func select(_ files: [String], extend: Bool = false) {
         if !extend { selected = [] }
-        for file in files where !selected.contains(file) { selected.append(file) }
+        var seen = Set(selected)
+        for file in files where seen.insert(file).inserted { selected.append(file) }
         activate(files.last)
     }
 
@@ -451,14 +461,19 @@ struct WorkspaceState: Codable {
         let lookPaths = drop ? additions.filter {
             Self.lookExtensions.contains($0.pathExtension.lowercased()) && !MediaFiles.isMedia($0)
         }.map(\.path) : []
-        if drop { additions.removeAll { lookPaths.contains($0.path) } }
+        if drop, !lookPaths.isEmpty {
+            let looks = Set(lookPaths)
+            additions.removeAll { looks.contains($0.path) }
+        }
+        var known = Set(files)
         for url in additions {
             guard MediaFiles.isMedia(url) else {
                 throw CLIError.failed("E_MEDIA", "Unsupported media item \(url.lastPathComponent).")
             }
-            if !files.contains(url.path) {
-                files.append(url.path)
-                if folder != nil { dropped.append(url.path) }
+            let path = url.path
+            if known.insert(path).inserted {
+                files.append(path)
+                if folder != nil { dropped.append(path) }
             }
         }
         AdditionalCommands.recordMedia(additions.map(\.path), in: &self)
@@ -475,20 +490,21 @@ struct WorkspaceState: Codable {
         let filter = override ?? self.filter
         // The app's one library filter: Media, Batch and the tray list the same files.
         let library = filter.library
-        let candidates = files.filter { file in
-            let url = URL(fileURLWithPath: file)
-            return library.matches(name: url.lastPathComponent, isVideo: GradeEngine.isVideo(url), mark: mark(for: file))
+        let byDate = filter.sort == "modified"
+        // Read each name and date once. The comparator runs about twelve times per file in a full library.
+        let candidates = files.compactMap { file -> (path: String, name: String, modified: Date?)? in
+            let url = URL(filePath: file, directoryHint: .notDirectory)
+            let name = url.lastPathComponent
+            guard library.matches(name: name, isVideo: GradeEngine.isVideo(url), mark: mark(for: file)) else { return nil }
+            guard byDate else { return (file, name, nil) }
+            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey])
+            return (file, name, values?.contentModificationDate ?? .distantPast)
         }
-        let dates: [String: Date] = filter.sort == "modified" ? Dictionary(uniqueKeysWithValues: candidates.map { file in
-            let date = try? URL(fileURLWithPath: file).resourceValues(forKeys: [.contentModificationDateKey])
-            return (file, date?.contentModificationDate ?? .distantPast)
-        }) : [:]
-        return candidates.sorted { (left: String, right: String) -> Bool in
-            if let a = dates[left], let b = dates[right], a != b { return a > b }
-            let order = URL(fileURLWithPath: left).lastPathComponent
-                .localizedStandardCompare(URL(fileURLWithPath: right).lastPathComponent)
-            return order == .orderedSame ? left < right : order == .orderedAscending
-        }
+        return candidates.sorted { left, right in
+            if let a = left.modified, let b = right.modified, a != b { return a > b }
+            let order = left.name.localizedStandardCompare(right.name)
+            return order == .orderedSame ? left.path < right.path : order == .orderedAscending
+        }.map { $0.path }
     }
 
     private static let lookExtensions = Cube.supportedExtensions.union(["icc", "look", "drx"])
@@ -697,9 +713,17 @@ struct WorkspaceLock: @unchecked Sendable {
         return envelope.state
     }
 
+    static func encodeSnapshot(_ state: WorkspaceState) throws -> Data {
+        try JSONEncoder().encode(StoredWorkspace(version: 1, state: state))
+    }
+
     func save(_ state: WorkspaceState) throws {
-        let data = try JSONEncoder().encode(StoredWorkspace(version: 1, state: state))
-        try data.write(to: url, options: .atomic)
+        try write(Self.encodeSnapshot(state))
+    }
+
+    /// Saves a state encoded as `encodeSnapshot` does.
+    func write(_ snapshot: Data) throws {
+        try snapshot.write(to: url, options: .atomic)
     }
 
     private struct StoredWorkspace: Codable {

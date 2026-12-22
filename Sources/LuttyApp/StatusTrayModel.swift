@@ -392,12 +392,9 @@ struct InfoAreaModel: Equatable, Sendable {
     }
 }
 
-// MARK: The pair
+// MARK: Shared text
 
-struct StatusTrayModel: Equatable, Sendable {
-    var preview = PreviewTrayModel()
-    var info = InfoAreaModel()
-
+enum StatusTrayModel {
     /// The static tool instructions that must never appear in either tray (`UXP-6`). They are written to the shared
     /// status string by their tool today (Retouch's begin and tool-selection messages) and stay true, if at all,
     /// only inside the tool's own section or mode bar.
@@ -439,26 +436,18 @@ extension Workspace {
         }
     }
 
-    /// The one place both split trays' inputs are gathered, called by the shell on every render.
+    /// The Preview tray's inputs, gathered by the shell on every render. `infoTrayModel` gathers the Info tray's.
     ///
     /// - Enforces `OA-1` / `OA-2` left toggles (`Timeline`, `Media` without file-count note, plus `Show Inspector`
     ///   whenever the Inspector is hidden).
     /// - Builds live `LastCommandState` across the active `historyDocument` (media edits, pending Auto Frame,
     ///   Unify reel, Composite, Capture Layout Studio, and Workflows Graph).
-    /// - Populates `InfoScope.totalCount` from `fileScopeCounts.total` and omits `Scope` when unfiltered with no
-    ///   multi-selection so library trivia never leaks into the tray.
-    /// - Enforces Settings/Help tab honesty (`UX-132`): muted `Identity` (if a file is open) + `Mode` (if
-    ///   Automation recording is running) + `Version` only.
-    func statusTrayModel(
-        regions: LuttyCore.PreviewLayout.Regions,
-        recovery: [String],
-        bundle: Bundle = .main
-    ) -> StatusTrayModel {
-        var model = StatusTrayModel()
-        model.preview.inspectorShown = regions.showsInspector
-        model.preview.resetUIDetail = Self.resetUIDetail(for: regions)
+    func previewTrayModel(regions: LuttyCore.PreviewLayout.Regions) -> PreviewTrayModel {
+        var preview = PreviewTrayModel()
+        preview.inspectorShown = regions.showsInspector
+        preview.resetUIDetail = Self.resetUIDetail(for: regions)
         let hasCompositeReturn = compositeReturn.isActive || loadedRecord?.composite.activeEditorReturnContext != nil
-        model.preview.compositeReturnLabel = (!isCompositeActive && hasCompositeReturn)
+        preview.compositeReturnLabel = (!isCompositeActive && hasCompositeReturn)
             ? (compositeReturn.returnLabel ?? loadedRecord?.composite.activeEditorReturnContext?.sourceURL.lastPathComponent ?? "Composite") : nil
 
         // Left zone (`OA-1`, `OA-2`): Inspector first, then Timeline, then Media (without file-count trivia).
@@ -498,25 +487,36 @@ extension Workspace {
         if !regions.showsInspector, !leftToggles.contains(where: { $0.id == "inspector" }) {
             leftToggles.insert(.showInspector, at: 0)
         }
-        model.preview.left = leftToggles
+        preview.left = leftToggles
 
         // Middle zone (`UX-131`, `UX-009`): Undo/Redo + live last-command read-out for the active document.
-        model.preview.middle = currentLastCommandState
-        model.preview.centreStatusText = StatusTrayModel.trayText(forStatus: status)
+        preview.middle = currentLastCommandState
+        preview.centreStatusText = StatusTrayModel.trayText(forStatus: status)
+        return preview
+    }
+
+    /// The Info tray's inputs.
+    ///
+    /// - Populates `InfoScope.totalCount` from the library count and omits `Scope` when unfiltered with no
+    ///   multi-selection so library trivia never leaks into the tray.
+    /// - Enforces Settings/Help tab honesty (`UX-132`): muted `Identity` (if a file is open) + `Mode` (if
+    ///   Automation recording is running) + `Version` only.
+    func infoTrayModel(recovery: [String], bundle: Bundle = .main) -> InfoAreaModel {
+        var info = InfoAreaModel()
 
         // Version (`UX-209`): lowest precedence on every tab.
         let appVersion = AppVersion(bundle: bundle)
-        model.info.versionLabel = appVersion.displayLabel
-        model.info.versionTooltip = appVersion.detailTooltip
+        info.versionLabel = appVersion.displayLabel
+        info.versionTooltip = appVersion.detailTooltip
 
         // Recording state (`UX-132`): visible on every tab, including Settings and Help.
-        model.info.recordingMode = currentRecordingInfoMode
+        info.recordingMode = currentRecordingInfoMode
 
         let isReferenceTab = page == .settings || page == .help || page == .updates
         let isReelSurface = (page == .unify || page == .export) && activeProject?.kind == .reel
         let isCompositeSurface = isCompositeActive || (page == .export && activeProject?.kind == .composite)
         if cullActive {
-            model.info.identity = InfoIdentity(
+            info.identity = InfoIdentity(
                 fileName: cullReviewProgressSummary,
                 detail: nil,
                 isEdited: false,
@@ -536,7 +536,7 @@ extension Workspace {
                 }
                 return nil
             }()
-            model.info.identity = InfoIdentity(
+            info.identity = InfoIdentity(
                 fileName: projectName,
                 detail: detail,
                 isEdited: false,
@@ -552,7 +552,7 @@ extension Workspace {
                 let out = composite.project.output
                 return "\(scenesText) · \(CompositeWorkspace.shortTime(composite.duration)) · \(out.width)×\(out.height)"
             }
-            model.info.identity = InfoIdentity(
+            info.identity = InfoIdentity(
                 fileName: projectName,
                 detail: detail,
                 isEdited: false,
@@ -560,21 +560,21 @@ extension Workspace {
                 tooltipPrefix: "Composite: "
             )
         } else if page == .record {
-            model.info.identity = InfoIdentity(
+            info.identity = InfoIdentity(
                 fileName: loadedRecord?.statusTrayIdleIdentity ?? "Record · Capture · Take 1",
                 detail: nil,
                 isEdited: false,
                 muted: false
             )
         } else if let url = selection {
-            model.info.identity = InfoIdentity(
+            info.identity = InfoIdentity(
                 fileName: url.lastPathComponent,
                 detail: isReferenceTab ? nil : currentIdentityDetail(for: url),
                 isEdited: isEdited(url),
                 muted: isReferenceTab
             )
         } else if let displayName = externalViewerDisplayName, !displayName.isEmpty {
-            model.info.identity = InfoIdentity(
+            info.identity = InfoIdentity(
                 fileName: "Viewer on \(displayName)",
                 detail: nil,
                 isEdited: false,
@@ -584,36 +584,35 @@ extension Workspace {
 
         // Settings, Help, and Updates are destination tabs (`UX-132`): omit Scope, Applied, and tool Mode, showing only
         // muted Identity (if a file is open) + Mode (if recording) + Version.
-        guard !isReferenceTab else { return model }
+        guard !isReferenceTab else { return info }
 
-        model.info.recoveryMessages = recovery
+        info.recoveryMessages = recovery
 
         if !isReelSurface && !isCompositeSurface, let selection {
             let line = EditSummaryGenerator.editsLine(for: editSummaryInput(for: selection))
-            model.info.applied = line.visibleSegments.map {
+            info.applied = line.visibleSegments.map {
                 InfoAppliedSegment(title: $0.title, sectionID: $0.sectionID)
             }
         }
 
-        let counts = fileScopeCounts
-        let scopeShownCount: Int? = (libraryFiltersActive || trayMedia.count != counts.total) ? trayMedia.count : nil
+        let shownCount = trayMedia.count
         let scope = InfoScope(
-            selectedCount: counts.selected,
-            shownCount: scopeShownCount,
-            totalCount: counts.total,
+            selectedCount: batchSelection.count,
+            shownCount: (libraryFiltersActive || shownCount != media.count) ? shownCount : nil,
+            totalCount: media.count,
             filtered: libraryFiltersActive
         )
-        model.info.scope = scope.isEmpty ? nil : scope
+        info.scope = scope.isEmpty ? nil : scope
 
-        model.info.mode = currentCanvasToolMode
-        model.info.progress = currentInfoProgress
+        info.mode = currentCanvasToolMode
+        info.progress = currentInfoProgress
 
         let tipContext = TimelyTipEngine.context(for: self, settings: .shared, appVersion: appVersion)
         if let infoTip = TimelyTipEngine.activeInfoTip(for: tipContext) {
-            model.info.activeTip = infoTip
-            model.info.tip = infoTip.text
+            info.activeTip = infoTip
+            info.tip = infoTip.text
         }
-        return model
+        return info
     }
 
     // MARK: Private builders

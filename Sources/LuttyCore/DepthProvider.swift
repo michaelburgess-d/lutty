@@ -5,8 +5,10 @@ import Foundation
 
 /// Output of one depth inference pass (model or camera auxiliary).
 package struct DepthInferenceResult: Sendable {
-    /// 16-bit normalized depth (`0 = near`, `65535 = far`), row-major top-left origin.
-    package let pixels: [UInt16]
+    private let suppliedPixels: [UInt16]?
+    /// 16-bit normalized depth (`0 = near`, `65535 = far`), row-major top-left origin. Quantized from
+    /// `rawInverseDepth` on every read when the backend supplied none, so read it once.
+    package var pixels: [UInt16] { suppliedPixels ?? CoreMLDepthBackend.quantizeInverseDepth(rawInverseDepth) }
     /// Raw relative inverse depth (higher = closer) prior to per-shot video affine alignment.
     package let rawInverseDepth: [Float]
     package let width: Int
@@ -15,14 +17,14 @@ package struct DepthInferenceResult: Sendable {
     package let modelID: String
 
     package init(
-        pixels: [UInt16],
+        pixels: [UInt16]? = nil,
         rawInverseDepth: [Float],
         width: Int,
         height: Int,
         origin: DepthOrigin = .model,
         modelID: String = CoreMLDepthBackend.manifestModelID
     ) {
-        self.pixels = pixels
+        suppliedPixels = pixels
         self.rawInverseDepth = rawInverseDepth
         self.width = width
         self.height = height
@@ -120,9 +122,7 @@ package struct CoreMLDepthBackend: DepthInferenceBackend {
         try Task.checkCancellation()
 
         let raw = try Self.extractInverseDepth(from: output, description: model.modelDescription)
-        let pixels = Self.quantizeInverseDepth(raw.values)
         return DepthInferenceResult(
-            pixels: pixels,
             rawInverseDepth: raw.values,
             width: raw.width,
             height: raw.height,

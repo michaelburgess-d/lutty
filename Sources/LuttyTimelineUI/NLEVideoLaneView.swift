@@ -40,7 +40,7 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
     package var snappingEnabled: Bool = true
     package var emptyLaneHint: String? = nil
     package var onDismissEmptyLaneHint: (() -> Void)? = nil
-    @ObservedObject package var state: NLETimelineViewState
+    package let state: NLETimelineViewState
     @ObservedObject package var filmstripLoader: NLEFilmstripLoader
     package let interaction: NLETimelineActionHandler
     package var itemAccessibilityLabel: ((NLEVideoItem) -> String)? = nil
@@ -862,6 +862,7 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
         if visibleWidth > 0 {
             let tiles = tileTimes(for: item, request: request, itemWidth: width)
             let loaded = filmstripLoader.thumbnails
+            let urlPath = url.standardizedFileURL.path
             Canvas { context, size in
                 guard !tiles.isEmpty, width > 0, size.width > 0, size.height > 0 else { return }
                 let stepW = width / CGFloat(tiles.count)
@@ -870,7 +871,7 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                 guard firstIdx <= lastIdx else { return }
                 for index in firstIdx...lastIdx {
                     let sampleTime = tiles[index]
-                    let key = NLEFilmstripCache.Key(url: url, timeSeconds: sampleTime, isStill: request.isStill)
+                    let key = NLEFilmstripCache.Key(urlPath: urlPath, timeSeconds: sampleTime, isStill: request.isStill)
                     guard let cgImage = loaded[key] else { continue }
                     let tileRect = CGRect(
                         x: CGFloat(index) * stepW - localStartX,
@@ -923,7 +924,7 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
     }
 
     private var sourceSignature: String {
-        Set(items.compactMap { $0.thumbnailRequest?.sourceURL?.standardizedFileURL.path })
+        Set(Set(items.compactMap { $0.thumbnailRequest?.sourceURL }).map { $0.standardizedFileURL.path })
             .sorted()
             .joined(separator: "|")
     }
@@ -933,6 +934,7 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
         let scale = Double(max(1, displayScale))
         var seen: Set<NLEFilmstripCache.Key> = []
         var requests: [NLEFilmstripLoader.TileRequest] = []
+        var paths: [URL: String] = [:]
         for item in items {
             guard item.kind != .gap,
                   item.kind != .chapterCard,
@@ -953,6 +955,8 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
             let samples = tileTimes(for: item, request: req, itemWidth: w)
             let itemSpan = item.timeRange.duration
             let count = samples.count
+            let urlPath = paths[url] ?? url.standardizedFileURL.path
+            paths[url] = urlPath
             for (idx, sampleTime) in samples.enumerated() {
                 if !visibleRange.isEmpty, itemSpan > 0, count > 1 {
                     let tileStart = item.timeRange.start + itemSpan * (Double(idx) / Double(count))
@@ -961,7 +965,8 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                         continue
                     }
                 }
-                let tileReq = NLEFilmstripLoader.TileRequest(url: url, timeSeconds: sampleTime, isStill: req.isStill)
+                let tileReq = NLEFilmstripLoader.TileRequest(url: url, urlPath: urlPath, timeSeconds: sampleTime,
+                                                             isStill: req.isStill)
                 if seen.insert(tileReq.key).inserted {
                     requests.append(tileReq)
                     if requests.count >= 160 { return requests }
@@ -1191,7 +1196,7 @@ private struct NLETrimHandleView: View {
     let pixelsPerSecond: Double
     let snapTargets: [NLESnapTarget]
     let snappingEnabled: Bool
-    @ObservedObject var state: NLETimelineViewState
+    let state: NLETimelineViewState
     let onCommitDelta: (Double) -> Void
 
     @StateObject private var handleState = HandleState()

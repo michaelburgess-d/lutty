@@ -451,8 +451,44 @@ package final class LiveCompositor: @unchecked Sendable {
         }
     }
 
+    /// The live frames sampled for one tick. Holding them also keeps capture from reusing their buffers, so the
+    /// same object always means the same picture.
+    private struct SourceFrames {
+        let camera: StreamPixelBufferBox?
+        let screen: StreamPixelBufferBox?
+        let background: VideoMediaSource.SampledFrame?
+        let content: VideoMediaSource.SampledFrame?
+
+        func isSame(as other: SourceFrames) -> Bool {
+            camera === other.camera && screen === other.screen
+                && Self.isSame(background, other.background) && Self.isSame(content, other.content)
+        }
+
+        private static func isSame(
+            _ lhs: VideoMediaSource.SampledFrame?,
+            _ rhs: VideoMediaSource.SampledFrame?
+        ) -> Bool {
+            guard let lhs, let rhs else { return lhs == nil && rhs == nil }
+            return lhs.pixelBuffer === rhs.pixelBuffer && lhs.geometry == rhs.geometry
+                && lhs.trackTransfer == rhs.trackTransfer
+        }
+    }
+
+    /// Everything that decides the picture of a composed frame, and up to two surfaces that show it.
+    private struct KeptFrame {
+        let configuration: RenderConfiguration
+        let sources: SourceFrames
+        let registeredFontCount: Int
+        var surfaces: [StreamIOSurfaceBox] = []
+
+        func isSame(as other: KeptFrame) -> Bool {
+            sources.isSame(as: other.sources) && registeredFontCount == other.registeredFontCount
+                && configuration == other.configuration
+        }
+    }
+
     /// Resources accessed strictly on `renderQueue`.
-    private final class RenderState {
+    private final class RenderState: @unchecked Sendable {
         let engine: GradeEngine
         let ciContext: CIContext
         var pool: CVPixelBufferPool?
@@ -461,6 +497,7 @@ package final class LiveCompositor: @unchecked Sendable {
         var cachedAssetsKey: Set<String> = []
         var preloadedBorderImages: [String: CIImage] = [:]
         var preloadedPartImages: [String: CIImage] = [:]
+        var keptFrame: KeptFrame?
 
         init() {
             if let device = MTLCreateSystemDefaultDevice(),
@@ -528,6 +565,20 @@ package final class LiveCompositor: @unchecked Sendable {
                 }
             }
             return keys
+        }
+
+        /// False while a still, border, part image or font hasn't loaded. Composing tries those again every frame.
+        func hasLoadedEverything(for configuration: RenderConfiguration) -> Bool {
+            for url in [configuration.backgroundURL, configuration.contentURL, configuration.secondaryContentURL] {
+                guard let url = url?.standardizedFileURL, MediaFormats.isStill(url) else { continue }
+                if stillImageCache[url] == nil { return false }
+            }
+            return cachedAssetsKey.allSatisfy { key in
+                let path = String(key.drop(while: { $0 != ":" }).dropFirst())
+                if key.hasPrefix("border:") { return preloadedBorderImages[path] != nil }
+                if key.hasPrefix("part:") { return preloadedPartImages[path] != nil }
+                return RecordLayoutAssetStore.registerFontIfNeeded(at: RecordLayoutAssetStore.resolveAssetURL(path))
+            }
         }
 
         func ensurePixelBufferPool(for size: StreamDisplaySize) -> CVPixelBufferPool? {
@@ -754,6 +805,7 @@ package final class LiveCompositor: @unchecked Sendable {
         contentVideo.stopAndClear()
         deliveryHub.unregisterOutput(id: "outputWindow")
         outputHub.clear()
+        renderQueue.async { [renderState] in renderState.keptFrame = nil }
     }
 
     // MARK: - Live Source Frame Ingestion (Any Thread)
@@ -979,6 +1031,26 @@ package final class LiveCompositor: @unchecked Sendable {
     private func renderOneFrameOnRenderQueue() {
         guard isRunning else { return }
         let config = configLock.withLock { $0 }
+        let sources = sampleSources(config: config)
+        var frame = KeptFrame(
+            configuration: config,
+            sources: sources,
+            registeredFontCount: RecordLayoutAssetStore.registeredFontCount
+        )
+        if let kept = renderState.keptFrame, kept.isSame(as: frame) {
+            frame.surfaces = kept.surfaces
+            if frame.surfaces.count == 2 {
+                // Outputs still get a frame every tick. Taking turns gives layers a surface they aren't showing, as
+                // composing again would.
+                frame.surfaces.swapAt(0, 1)
+                renderState.keptFrame = frame
+                deliveryHub.publishComposedFrame(frame.surfaces[1])
+                return
+            }
+        } else {
+            // It holds a screen capture surface, and capture has only three to fill.
+            renderState.keptFrame = nil
+        }
         guard let pool = renderState.ensurePixelBufferPool(for: config.canvasSize) else { return }
 
         var outputBuffer: CVPixelBuffer?
@@ -989,7 +1061,7 @@ package final class LiveCompositor: @unchecked Sendable {
         }
 
         let canvas = CGRect(origin: .zero, size: config.canvasSize.cgSize)
-        let slotImages = buildSlotImages(config: config)
+        let slotImages = buildSlotImages(config: config, sources: sources)
         let titleCard: CompositeTitleCard? = config.layout.id == "title-card"
             ? CompositeTitleCard(title: config.tokenContext?.title ?? StreamFormatConfiguration.defaultDisplayName)
             : nil
@@ -1018,22 +1090,35 @@ package final class LiveCompositor: @unchecked Sendable {
 
         guard isRunning else { return }
         let surfaceBox = StreamIOSurfaceBox(surface: surface, backingBuffer: pixelBuffer)
+        frame.surfaces.append(surfaceBox)
+        renderState.keptFrame = renderState.hasLoadedEverything(for: config) ? frame : nil
         deliveryHub.publishComposedFrame(surfaceBox)
     }
 
-    private func buildSlotImages(config: RenderConfiguration) -> [CompositeSlotRole: CIImage] {
-        let liveSources = sourceHub.currentSourceFrames()
+    private func sampleSources(config: RenderConfiguration) -> SourceFrames {
+        func videoFrame(_ url: URL?, from source: VideoMediaSource) -> VideoMediaSource.SampledFrame? {
+            guard let url, !MediaFormats.isStill(url), MediaFormats.isVideo(url) else { return nil }
+            return source.currentFrame()
+        }
+        let live = sourceHub.currentSourceFrames()
+        return SourceFrames(
+            camera: live[.camera],
+            screen: config.hasSelectedScreen ? live[.focus] : nil,
+            background: videoFrame(config.backgroundURL, from: backgroundVideo),
+            content: videoFrame(config.contentURL, from: contentVideo)
+        )
+    }
+
+    private func buildSlotImages(config: RenderConfiguration, sources: SourceFrames) -> [CompositeSlotRole: CIImage] {
         var slotImages: [CompositeSlotRole: CIImage] = [:]
 
-        if let bgImage = resolveMediaImage(url: config.backgroundURL, videoSource: backgroundVideo) {
+        if let bgImage = resolveMediaImage(url: config.backgroundURL, videoFrame: sources.background) {
             slotImages[.background] = bgImage
         }
 
-        let cameraImage = liveSources[.camera].map { Self.normalizedImage(from: $0.pixelBuffer) }
-        let screenImage = config.hasSelectedScreen
-            ? liveSources[.focus].map { Self.normalizedImage(from: $0.pixelBuffer) }
-            : nil
-        let primaryContentImage = resolveMediaImage(url: config.contentURL, videoSource: contentVideo)
+        let cameraImage = sources.camera.map { Self.normalizedImage(from: $0.pixelBuffer) }
+        let screenImage = sources.screen.map { Self.normalizedImage(from: $0.pixelBuffer) }
+        let primaryContentImage = resolveMediaImage(url: config.contentURL, videoFrame: sources.content)
         let secondaryStillImage = renderState.stillImage(for: config.secondaryContentURL)
 
         let baseFocus: CIImage?
@@ -1081,12 +1166,12 @@ package final class LiveCompositor: @unchecked Sendable {
         return slotImages
     }
 
-    private func resolveMediaImage(url: URL?, videoSource: VideoMediaSource) -> CIImage? {
+    private func resolveMediaImage(url: URL?, videoFrame: VideoMediaSource.SampledFrame?) -> CIImage? {
         guard let url else { return nil }
         if MediaFormats.isStill(url) {
             return renderState.stillImage(for: url)
         }
-        if MediaFormats.isVideo(url), let frame = videoSource.currentFrame() {
+        if let frame = videoFrame {
             if let geometry = frame.geometry {
                 let effectiveInput = Self.resolvedInputProfile(
                     for: frame.pixelBuffer,

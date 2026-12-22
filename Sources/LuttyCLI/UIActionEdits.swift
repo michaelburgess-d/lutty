@@ -544,7 +544,7 @@ struct UIActionEdits {
         let styleAutoMethod = SettingsStore.shared.string(for: "editing.styleAuto.method")
             .flatMap(StyleAutoMethod.init(rawValue:)) ?? .standard
         let options = Enhance.Options(steps: EnhanceStep.defaultSteps, declined: declined, styleAutoMethod: styleAutoMethod)
-        let result = try await Enhance.run(previous, source: file, options: options, analyzers: .live(engine: GradeEngine()))
+        let result = try await Enhance.run(previous, source: file, options: options, analyzers: .live(engine: GradeEngine(context: SharedCIContexts.working)))
         record(file, previous: previous, next: result.after, label: "Enhance", scope: .media)
     }
 

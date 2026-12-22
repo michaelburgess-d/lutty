@@ -74,8 +74,8 @@ extension Workspace {
         await migrateLegacyMarksIfNeeded(pendingRelinks: global.pendingMarkRelinks)
 
         // Legacy Composite projects are surfaced on the Project Hub for one-click import instead of being
-        // restored into the live workspace, where they would bleed across projects (Plan 101.2).
-        projectSession.legacyCompositeProjects = await LegacyLibraryImporter.discoverLegacyCompositeProjects()
+        // restored into the live workspace, where they would bleed across projects (Plan 101.2). Startup routing
+        // runs next, before the Hub is shown, and finds them (`refreshProjectHubState()`).
 
         let sampleOutcome = await reconcileSampleMissingFiles(samplesDirectory: samplesDirectory)
 
@@ -904,8 +904,8 @@ extension Workspace {
     /// at the same path. Styles are stamped with the revision loaded in memory, not the file on disk now, so a plan
     /// keyed before a reload is never reused for the new content. A changed file starts a reload, which plans again
     /// when it finishes. The media file itself is stamped by the Unify tab.
-    func unifyGrades(for files: [URL]) -> [(grade: Grade, fingerprint: Data)] {
-        reloadChangedStyleFiles()
+    func unifyGrades(for files: [URL], checkStyleFiles: Bool = true) -> [(grade: Grade, fingerprint: Data)] {
+        if checkStyleFiles { reloadChangedStyleFiles() }
         // Unread camera tags are read in the background; a changed default input re-plans through `gradesChanged`.
         inspectCameraTags(files)
         let encoder = JSONEncoder()
@@ -1025,6 +1025,7 @@ extension Workspace {
     }
 
     func flushLibrary() async -> Bool {
+        finishPendingRetouchCommits()
         guard hasDirtyLibrary else { return true }
         flushingLibrary = true
         defer { flushingLibrary = false }

@@ -182,9 +182,10 @@ struct TimelineEditorLeadingControls: View {
     }
 
     var body: some View {
+        let _ = BodyCounts.note("TimelineEditorLeadingControls")
         let segments = workspace.timelineSegments
         let selected = segments.first { $0.id == workspace.selectedTimelineSegment }
-        let canSplit = workspace.playhead > 0 && workspace.playhead < workspace.duration
+        let canSplit = workspace.playheadInsideClip
         let canDelete = workspace.canDeleteTimelineSegment || (selected?.isGap == true)
         let freeze = workspace.selectedFreezeFrame
         let speedTarget = workspace.speedTarget
@@ -281,38 +282,42 @@ struct TimelineEditorLeadingControls: View {
                     }
                 }
 
-                LuttyRailCell(
-                    title: "Insert Freeze Frame",
-                    detail: workspace.freezeUnavailableReason ?? "Hold the current frame at the playhead.",
-                    shortcut: .freezeFrame
-                ) {
-                    workspace.insertFreezeFrame()
-                } label: {
-                    Image(systemName: "snowflake")
-                        .font(LuttyTheme.iconSmallFont)
+                PlayheadScope {
+                    LuttyRailCell(
+                        title: "Insert Freeze Frame",
+                        detail: workspace.freezeUnavailableReason ?? "Hold the current frame at the playhead.",
+                        shortcut: .freezeFrame
+                    ) {
+                        workspace.insertFreezeFrame()
+                    } label: {
+                        Image(systemName: "snowflake")
+                            .font(LuttyTheme.iconSmallFont)
+                    }
+                    .disabled(!workspace.canInsertFreezeFrame)
+                    .accessibilityIdentifier("lutty.timeline.freeze")
+                    .tutorialTarget(.freeze)
                 }
-                .disabled(!workspace.canInsertFreezeFrame)
-                .accessibilityIdentifier("lutty.timeline.freeze")
-                .tutorialTarget(.freeze)
             }
 
             if onAddMoment != nil || onAddText != nil {
                 HStack(spacing: 2) {
                     if let onAddMoment {
-                        LuttyRailCell(
-                            title: "Add Moment",
-                            detail: workspace.canAddMoment
-                                ? "Mark a moment at the current playhead."
-                                : "Open a video clip to add a moment.",
-                            shortcut: .addMoment,
-                            action: onAddMoment
-                        ) {
-                            Image(systemName: "sparkles")
-                                .font(LuttyTheme.iconSmallFont)
+                        PlayheadScope {
+                            LuttyRailCell(
+                                title: "Add Moment",
+                                detail: workspace.canAddMoment
+                                    ? "Mark a moment at the current playhead."
+                                    : "Open a video clip to add a moment.",
+                                shortcut: .addMoment,
+                                action: onAddMoment
+                            ) {
+                                Image(systemName: "sparkles")
+                                    .font(LuttyTheme.iconSmallFont)
+                            }
+                            .disabled(!workspace.canAddMoment)
+                            .accessibilityIdentifier("lutty.timeline.addMoment")
+                            .tutorialTarget(.addMoment)
                         }
-                        .disabled(!workspace.canAddMoment)
-                        .accessibilityIdentifier("lutty.timeline.addMoment")
-                        .tutorialTarget(.addMoment)
                     }
 
                     if let onAddText {
@@ -348,8 +353,9 @@ struct TimelineEditorTrailingControls: View {
     var showConformChip: Bool? = nil
 
     var body: some View {
+        let _ = BodyCounts.note("TimelineEditorTrailingControls")
         let cutCount = max(0, workspace.timelineSegments.filter { !$0.isGap && !$0.isFreeze }.count - 1)
-        let hasEdits = workspace.grade.timeline.hasEdits
+        let hasEdits = workspace.ignoringSliderTicks { workspace.grade.timeline.hasEdits }
         let hasCuts = workspace.timelineSegments.count > 1
         let resetTitle = if cutCount > 0 {
             cutCount == 1 ? "Reset 1 Cut" : "Reset \(cutCount) Cuts"
@@ -399,7 +405,7 @@ struct TimelineEditorTrailingControls: View {
 
                 if workspace.isHighFPSConformEligible {
                     let sourceInt = Int(workspace.nativeSourceFPS.rounded())
-                    let current = workspace.grade.timeline.conformedFrameRate
+                    let current = workspace.ignoringSliderTicks { workspace.grade.timeline.conformedFrameRate }
                     let targets = HighFPSConform.targets(
                         forSourceFPS: workspace.nativeSourceFPS,
                         sourceFrameDuration: workspace.sourceFrameDuration
@@ -468,7 +474,7 @@ struct ShotContextMenuItems: View {
                 workspace.removeSelectedFreezeFrame()
             }
         } else {
-            let canSplit = workspace.playhead > 0 && workspace.playhead < workspace.duration
+            let canSplit = workspace.playheadInsideClip
             let canDelete = segments.filter { !$0.isGap && !$0.isFreeze }.count > 1
             let splitKey = LuttySettings.shared.shortcuts.bindings(for: .split).first.map { " (\($0.display))" } ?? ""
             LuttyNativeMenu.addItem(
@@ -538,7 +544,7 @@ struct ShotContextMenuItems: View {
                 workspace.removeSelectedFreezeFrame()
             }
         } else {
-            let canSplit = workspace.playhead > 0 && workspace.playhead < workspace.duration
+            let canSplit = workspace.playheadInsideClip
             let canDelete = segments.filter { !$0.isGap && !$0.isFreeze }.count > 1
             let splitKey = LuttySettings.shared.shortcuts.bindings(for: .split).first.map { " (\($0.display))" } ?? ""
             Text(header)
@@ -582,7 +588,7 @@ struct EmptyTimelineLaneContextMenuItems: View {
     @MainActor
     static func nsMenu(workspace: Workspace, nleState: NLETimelineViewState) -> NSMenu {
         let menu = LuttyNativeMenu.menu(title: "Timeline")
-        let canSplit = workspace.playhead > 0 && workspace.playhead < workspace.duration
+        let canSplit = workspace.playheadInsideClip
         LuttyNativeMenu.addItem(
             to: menu,
             title: "Split at Playhead",
@@ -622,7 +628,7 @@ struct EmptyTimelineLaneContextMenuItems: View {
     }
 
     var body: some View {
-        let canSplit = workspace.playhead > 0 && workspace.playhead < workspace.duration
+        let canSplit = workspace.playheadInsideClip
         Button("Split at Playhead") {
             workspace.splitTimeline()
         }

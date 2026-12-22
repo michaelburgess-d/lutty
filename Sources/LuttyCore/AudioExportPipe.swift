@@ -152,6 +152,7 @@ final class ProcessedAudioStream {
         if !pending.isEmpty { return pending.removeFirst() }
         guard !finished, let source else { return nil }
         do {
+            if let renderer, renderer.isReplaying { return try replay(renderer, isCancelled: isCancelled) }
             return try read(from: source, isCancelled: isCancelled)
         } catch {
             release()
@@ -186,9 +187,20 @@ final class ProcessedAudioStream {
         }
         try monitor?.check()
         let tail = try renderer?.finish() ?? []
+        renderer?.commitRecording()
         release()
         pending = tail
         return pending.isEmpty ? nil : pending.removeFirst()
+    }
+
+    /// The source stays unread: the renderer holds what it would deliver.
+    private func replay(_ renderer: AudioExportRenderer, isCancelled: () -> Bool) throws -> CMSampleBuffer? {
+        while !isAborted, !isCancelled(), let samples = try renderer.replayNext() {
+            pending = samples
+            if !pending.isEmpty { return pending.removeFirst() }
+        }
+        release()
+        return nil
     }
 
     func stopReading() {
@@ -216,6 +228,8 @@ final class AudioPipe {
         let plan: AudioTrackPlan
         let source: AudioSampleSource
         let monitor: AudioEditing.BoundaryTapMonitor?
+        /// What `source` reads, for a processed track.
+        let content: (track: AVAssetTrack, edit: AudioStageTape.Key.Edit)?
     }
 
     static func setup(track: AVAssetTrack, plan: AudioTrackPlan, boundaries: AudioEditing.BoundaryPlan,
@@ -229,7 +243,7 @@ final class AudioPipe {
             reader.add(passOutput)
             writer.add(passInput)
             return Setup(input: passInput, plan: plan, source: AssetReaderAudioSource(reader: reader, output: passOutput),
-                         monitor: nil)
+                         monitor: nil, content: nil)
         }
 
         let delivery = plan.delivery
@@ -255,8 +269,12 @@ final class AudioPipe {
         let input = try encodingInput(for: plan, writer: writer)
         reader.add(output)
         writer.add(input)
+        let range = reader.timeRange
+        let readsAll = range.start == .zero && range.duration == .positiveInfinity
         return Setup(input: input, plan: plan, source: AssetReaderAudioSource(reader: reader, output: output),
-                     monitor: monitor)
+                     monitor: monitor,
+                     content: (track: track, edit: AudioStageTape.Key.Edit.track(range: readsAll ? nil : range,
+                                                                                 boundaries: boundaries)))
     }
 
     static func setup(retimed: RetimedAudioExportInput, plan: AudioTrackPlan, writer: AVAssetWriter,
@@ -268,7 +286,8 @@ final class AudioPipe {
         let source = try retimed.makeSource(delivery: delivery)
         let input = try encodingInput(for: plan, writer: writer)
         writer.add(input)
-        return Setup(input: input, plan: plan, source: source, monitor: nil)
+        return Setup(input: input, plan: plan, source: source, monitor: nil,
+                     content: (track: retimed.track, edit: AudioStageTape.Key.Edit(retimed)))
     }
 
     private static func encodingInput(for plan: AudioTrackPlan, writer: AVAssetWriter) throws -> AVAssetWriterInput {
@@ -281,14 +300,18 @@ final class AudioPipe {
         return input
     }
 
-    init(_ setup: Setup, edits: AudioEdits, gain: Double, limiterCeilingDB: Double) throws {
+    /// With `tapes`, a track one of them holds is not decoded again. `recordsTape` adds this track's to them.
+    init(_ setup: Setup, edits: AudioEdits, gain: Double, limiterCeilingDB: Double, tapes: AudioStageTapes? = nil,
+         recordsTape: Bool = false) throws {
         input = setup.input
         var plan = setup.plan
         plan.delivery.limiterCeilingDB = limiterCeilingDB
         self.plan = plan
         let renderer: AudioExportRenderer? = if let delivery = plan.processedDelivery {
-            try AudioExportRenderer(edits: edits, gain: gain, delivery: delivery,
-                                    channelLabels: AudioEditing.channelLabels(for: plan.format))
+            try AudioEditing.passRenderer(
+                edits: edits, gain: gain, delivery: delivery, channelLabels: AudioEditing.channelLabels(for: plan.format),
+                key: setup.content.map { AudioStageTape.Key(track: $0.track, edit: $0.edit, edits: edits, delivery: delivery) },
+                tapes: tapes, records: recordsTape)
         } else { nil }
         stream = ProcessedAudioStream(source: setup.source, renderer: renderer, monitor: setup.monitor)
     }
@@ -336,6 +359,8 @@ struct AudioCalibrationCache {
 
     private(set) var boundaryPlans: [CMPersistentTrackID: AudioEditing.BoundaryPlan] = [:]
     private var calibrated: [CMPersistentTrackID: (key: Key, result: Result)] = [:]
+    /// The decoded and denoised audio its loudness passes, calibration encodes and final write share.
+    let tapes = AudioStageTapes()
 
     mutating func boundaries(
         for track: AVAssetTrack,
@@ -410,35 +435,38 @@ enum AudioCodecCeiling {
     /// than `loudnessReachedLU`, positive when quieter.
     static func calibrate(_ plan: AudioTrackPlan, track: AVAssetTrack, asset: AVAsset, edits: AudioEdits,
                           gain: Double, timeRange: CMTimeRange?, boundaries: AudioEditing.BoundaryPlan,
-                          in staging: ExportStaging, stallTimeout: Duration) async throws
+                          in staging: ExportStaging, stallTimeout: Duration,
+                          tapes: AudioStageTapes? = nil) async throws
         -> (plan: AudioTrackPlan, gain: Double, loudnessShortfallLU: Double?) {
         try await calibrate(plan, source: .track(asset: asset, track: track, timeRange: timeRange, boundaries: boundaries),
-                            edits: edits, gain: gain, in: staging, stallTimeout: stallTimeout)
+                            edits: edits, gain: gain, in: staging, stallTimeout: stallTimeout,
+                            tapes: tapes ?? AudioStageTapes())
     }
 
     static func calibrate(_ plan: AudioTrackPlan, retimed: RetimedAudioExportInput, edits: AudioEdits,
                           gain: Double, timeRange: CMTimeRange? = nil, in staging: ExportStaging,
-                          stallTimeout: Duration) async throws
+                          stallTimeout: Duration, tapes: AudioStageTapes? = nil) async throws
         -> (plan: AudioTrackPlan, gain: Double, loudnessShortfallLU: Double?) {
         try retimed.requireFullRange(timeRange)
         guard plan.processedDelivery != nil else {
             throw LuttyError.message("Retimed audio export requires a processed delivery.")
         }
         return try await calibrate(plan, source: .retimed(retimed), edits: edits, gain: gain, in: staging,
-                                   stallTimeout: stallTimeout)
+                                   stallTimeout: stallTimeout, tapes: tapes ?? AudioStageTapes())
     }
 
     private static func calibrate(_ plan: AudioTrackPlan, source: Source, edits: AudioEdits, gain: Double,
-                                  in staging: ExportStaging, stallTimeout: Duration) async throws
+                                  in staging: ExportStaging, stallTimeout: Duration, tapes: AudioStageTapes) async throws
         -> (plan: AudioTrackPlan, gain: Double, loudnessShortfallLU: Double?) {
         guard plan.verifiesAAC else { return (plan, gain, nil) }
         let reference = try await loudnessReference(plan, source: source, edits: edits, gain: gain,
-                                                    stallTimeout: stallTimeout)
+                                                    stallTimeout: stallTimeout, tapes: tapes)
         var shortfall: Double?
         let chosen = try await selectCandidate(delivery: plan.delivery, gain: gain, referenceLUFS: reference,
                                                loudnessShortfall: { shortfall = $0 }) { candidate, _ in
             try await measureCandidate(candidate.applied(to: plan).plan, source: source,
-                                       edits: edits, gain: candidate.gain, in: staging, stallTimeout: stallTimeout)
+                                       edits: edits, gain: candidate.gain, in: staging, stallTimeout: stallTimeout,
+                                       tapes: tapes)
         }
         guard let chosen else {
             throw LuttyError.message("The AAC encoder kept this audio above its \(plan.delivery.ceilingDB.formatted()) dBTP ceiling.")
@@ -480,7 +508,8 @@ enum AudioCodecCeiling {
     /// limiter, so the trimmed PCM is metered over the same full-length analysis; a truncated export,
     /// whose normalization also used the full length, compares against the target plus the trim.
     private static func loudnessReference(_ plan: AudioTrackPlan, source: Source, edits: AudioEdits,
-                                          gain: Double, stallTimeout: Duration) async throws -> Double? {
+                                          gain: Double, stallTimeout: Duration,
+                                          tapes: AudioStageTapes) async throws -> Double? {
         guard edits.normalizeLoudness, !edits.silencesTrack else { return nil }
         let target = edits.resolvedLoudnessTarget.lufs
         guard edits.gainDB != 0 else { return target }
@@ -493,10 +522,11 @@ enum AudioCodecCeiling {
             case let .track(asset, track, _, boundaries):
                 return try await AudioEditing.deliveredLoudnessLUFS(
                     of: track, asset: asset, edits: edits, gain: gain, delivery: pcm, boundaries: boundaries,
-                    recordProgress: { state.recordProgress() })
+                    tapes: tapes, recordProgress: { state.recordProgress() })
             case let .retimed(input):
                 return try await AudioEditing.deliveredLoudnessLUFS(
-                    of: input, edits: edits, gain: gain, delivery: pcm, recordProgress: { state.recordProgress() })
+                    of: input, edits: edits, gain: gain, delivery: pcm, tapes: tapes,
+                    recordProgress: { state.recordProgress() })
             }
         }
     }
@@ -599,8 +629,8 @@ enum AudioCodecCeiling {
 
     /// Encodes one candidate, measures it, and discards it before another candidate can start.
     private static func measureCandidate(_ plan: AudioTrackPlan, source: Source, edits: AudioEdits, gain: Double,
-                                         in staging: ExportStaging,
-                                         stallTimeout: Duration) async throws -> (truePeakDB: Double, integratedLUFS: Double?) {
+                                         in staging: ExportStaging, stallTimeout: Duration,
+                                         tapes: AudioStageTapes) async throws -> (truePeakDB: Double, integratedLUFS: Double?) {
         let scratch = try AudioCalibrationScratch(in: staging)
         // AVFoundation objects and the immutable plan cross to this worker as a unit.
         let setup = UncheckedBox {
@@ -618,7 +648,8 @@ enum AudioCodecCeiling {
                 route = try AudioPipe.setup(retimed: input, plan: plan, writer: writer)
                 editedEnd = input.duration
             }
-            let pipe = try AudioPipe(route, edits: edits, gain: gain, limiterCeilingDB: plan.delivery.limiterCeilingDB)
+            let pipe = try AudioPipe(route, edits: edits, gain: gain, limiterCeilingDB: plan.delivery.limiterCeilingDB,
+                                     tapes: tapes, recordsTape: true)
             guard writer.startWriting() else {
                 throw writer.error ?? LuttyError.message("Could not start audio encoding.")
             }
@@ -962,30 +993,21 @@ final class OfflineAudioEncode: @unchecked Sendable {
 struct TruePeakMeter {
     private let channels: Int
     private var detector: TruePeakDetector
-    private var frame: [Double]
     private(set) var peak = 0.0
 
     init(channels: Int) {
         self.channels = max(1, channels)
         detector = TruePeakDetector(channels: self.channels)
-        frame = [Double](repeating: 0, count: self.channels)
     }
 
     mutating func append(_ samples: UnsafeBufferPointer<Float>) {
-        let frames = samples.count / channels
-        for index in 0..<frames {
-            for channel in 0..<channels {
-                let value = Double(samples[index * channels + channel])
-                frame[channel] = value.isFinite ? value : 0
-            }
-            peak = max(peak, detector.push(frame, count: channels, measure: true))
-        }
+        guard let base = samples.baseAddress else { return }
+        detector.raise(&peak, interleaved: base, frames: samples.count / channels, silencingNonFinite: true)
     }
 
     /// Flushes the interpolator so a peak in the final samples is evaluated, and returns dBTP.
     mutating func finish() -> Double {
-        for channel in 0..<channels { frame[channel] = 0 }
-        for _ in 0..<TruePeakDetector.taps { peak = max(peak, detector.push(frame, count: channels, measure: true)) }
+        detector.raiseFlushing(&peak)
         return peak > 0 ? 20 * log10(peak) : -.infinity
     }
 }

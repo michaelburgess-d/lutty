@@ -184,7 +184,6 @@ final class CompositeWorkspace: ObservableObject {
     @Published var lastExportURL: URL?
     @Published var exportError: String?
     @Published private(set) var notice: String?
-    @Published private(set) var thumbnailRevision = 0
 
     // Single-recording Regions editing & detection state (Plan 81)
     @Published private(set) var isEditingRegions = false
@@ -319,9 +318,6 @@ final class CompositeWorkspace: ObservableObject {
             .store(in: &playbackCancellables)
         playback.$halfScaleActive.removeDuplicates().dropFirst()
             .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &playbackCancellables)
-        playback.$thumbnailRevision.removeDuplicates().dropFirst()
-            .sink { [weak self] _ in self?.thumbnailRevision &+= 1 }
             .store(in: &playbackCancellables)
         playback.$activeSceneID.removeDuplicates().dropFirst()
             .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -2458,7 +2454,6 @@ final class CompositeWorkspace: ObservableObject {
                 baseDirectory: baseDirectory,
                 tokenContext: tokenContext
             )
-            thumbnailRevision &+= 1
         } catch {
             plan = nil
             planError = error.localizedDescription

@@ -123,7 +123,8 @@ final class CullController: ObservableObject {
     private var cachedSummaryMedia: [URL] = []
     private var cachedSummary = CullSummary()
     private static let previewLimit = 6
-    private static let chunkSize = 4
+    /// Stored analyses read at once.
+    private static let lookupBatchSize = 256
     private static let flushInterval: TimeInterval = 0.3
     private static let regroupInterval: TimeInterval = 2.0
 
@@ -543,45 +544,93 @@ final class CullController: ObservableObject {
         await analysisGate.attachScheduler()
         guard !Task.isCancelled, run == runID, liveProgress.running else { return }
 
-        var queue = CullAnalysisQueue(order: workspace?.visibleMedia ?? analyzedMedia, pending: todo)
-        while !queue.isEmpty {
+        do {
+            // Everything already stored shows first, so only the rest waits for decoding.
+            let misses = try await receiveStoredAnalyses(todo, run: run)
             guard !Task.isCancelled, run == runID else { return }
-            guard await analysisGate.waitWhilePaused(isCurrent: { [weak self] in self?.runID == run }) else {
-                return
-            }
-            let chunk = queue.next(limit: Self.chunkSize, around: workspace?.selection)
-            guard !chunk.isEmpty else { break }
-            var chunkProfiles: [URL: InputProfile] = [:]
-            var chunkSnapshots: [URL: ProfileSnapshot] = [:]
-            for url in chunk {
-                let profile = explicitInputProfile(for: url)
-                if let profile { chunkProfiles[url] = profile }
-                chunkSnapshots[url] = ProfileSnapshot(profile)
-            }
-            let immutableProfiles = chunkProfiles
-            let results: [URL: CullAnalysis]
-            do {
-                results = try await analyzer.analyzeBatch(
-                    chunk,
-                    inputProfileForURL: { immutableProfiles[$0] }
-                )
-            } catch is CancellationError {
-                return
-            } catch {
-                guard !Task.isCancelled, run == runID else { return }
-                failRun(error)
-                return
-            }
+            flush(regroupImmediately: false)
+
+            let files = AnalysisFiles(queue: CullAnalysisQueue(order: analysisOrder, pending: misses))
+            try await analyzer.analyzeStream(
+                next: { [weak self] mayWait in
+                    await self?.nextStep(files, mayWait: mayWait, run: run) ?? .finished
+                },
+                receive: { [weak self] url, analysis in
+                    await self?.receive(url, analysis, from: files, run: run)
+                }
+            )
+        } catch is CancellationError {
+            return
+        } catch {
             guard !Task.isCancelled, run == runID else { return }
-            var received: [URL: CullAnalysis] = [:]
-            for url in chunk {
-                analyzedInputProfiles[url] = chunkSnapshots[url]
-                received[url] = results[url] ?? .failed(reason: "Analysis returned no result.")
-            }
-            receive(received)
+            failRun(error)
+            return
         }
-        guard run == runID else { return }
+        guard !Task.isCancelled, run == runID else { return }
         finishRun()
+    }
+
+    /// The files a run has still to hand out, and the profile each one was handed out with.
+    @MainActor
+    private final class AnalysisFiles {
+        var queue: CullAnalysisQueue
+        var snapshots: [URL: ProfileSnapshot] = [:]
+
+        init(queue: CullAnalysisQueue) { self.queue = queue }
+    }
+
+    private var analysisOrder: [URL] { workspace?.visibleMedia ?? analyzedMedia }
+
+    /// Receives every stored analysis among `todo` and returns the files without one.
+    private func receiveStoredAnalyses(_ todo: Set<URL>, run: UUID) async throws -> Set<URL> {
+        var queue = CullAnalysisQueue(order: analysisOrder, pending: todo)
+        var misses: Set<URL> = []
+        while !queue.isEmpty {
+            guard await analysisGate.waitWhilePaused(isCurrent: { [weak self] in self?.runID == run }) else {
+                throw CancellationError()
+            }
+            let batch = queue.next(limit: Self.lookupBatchSize, around: workspace?.selection)
+            guard !batch.isEmpty else { break }
+            var profiles: [URL: InputProfile] = [:]
+            var snapshots: [URL: ProfileSnapshot] = [:]
+            for url in batch {
+                let profile = explicitInputProfile(for: url)
+                if let profile { profiles[url] = profile }
+                snapshots[url] = ProfileSnapshot(profile)
+            }
+            let batchProfiles = profiles
+            let hits = try await analyzer.cachedAnalyses(for: batch, inputProfileForURL: { batchProfiles[$0] })
+            guard !Task.isCancelled, run == runID else { throw CancellationError() }
+            for url in batch {
+                if hits[url] != nil {
+                    analyzedInputProfiles[url] = snapshots[url]
+                } else {
+                    misses.insert(url)
+                }
+            }
+            if !hits.isEmpty { receive(hits) }
+        }
+        return misses
+    }
+
+    private func nextStep(_ files: AnalysisFiles, mayWait: Bool, run: UUID) async -> CullAnalyzer.StreamStep {
+        guard run == runID, !files.queue.isEmpty else { return .finished }
+        if analysisGate.currentState().isPaused {
+            guard mayWait else { return .wait }
+            guard await analysisGate.waitWhilePaused(isCurrent: { [weak self] in self?.runID == run }) else {
+                return .finished
+            }
+        }
+        guard let url = files.queue.next(limit: 1, around: workspace?.selection).first else { return .finished }
+        let profile = explicitInputProfile(for: url)
+        files.snapshots[url] = ProfileSnapshot(profile)
+        return .analyze(url, inputProfile: profile)
+    }
+
+    private func receive(_ url: URL, _ analysis: CullAnalysis, from files: AnalysisFiles, run: UUID) {
+        guard run == runID else { return }
+        analyzedInputProfiles[url] = files.snapshots.removeValue(forKey: url)
+        receive([url: analysis])
     }
 
     private func applyPauseState(_ state: BackgroundAnalysisGate.PauseState) {

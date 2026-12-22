@@ -74,23 +74,18 @@ public enum MomentAnalyzer {
         parameters: MomentDetector.Parameters = .init(),
         cache: AnalysisCache? = .shared
     ) -> Result? {
-        guard let cache, let fingerprint = SourceFingerprint(url) else { return nil }
-        let effectiveInput = inputProfile ?? PreviewMedia.defaultInput(for: url, inherited: nil)
-        let audioKey = try? makeAudioCacheKey(source: fingerprint)
-        let visualKey = try? makeVisualCacheKey(source: fingerprint, inputProfile: effectiveInput)
+        cachedSignals(for: url, inputProfile: inputProfile, cache: cache).map {
+            cachedResult(signals: $0, committed: committed, timeline: timeline, parameters: parameters)
+        }
+    }
 
-        let cachedAudio: MomentAudioSignals? = audioKey.flatMap { loadArtifact(MomentAudioSignals.self, for: $0, from: cache) }
-        let cachedVisual: MomentVisualSignals? = visualKey.flatMap { loadArtifact(MomentVisualSignals.self, for: $0, from: cache) }
-        guard cachedAudio != nil, cachedVisual != nil else { return nil }
-
-        let duration = max(cachedAudio?.duration ?? 0, cachedVisual?.duration ?? 0)
-        guard duration.isFinite, duration > 0 else { return nil }
-        let bundle = MomentSignalBundle(
-            duration: duration,
-            binDuration: cachedAudio?.binDuration ?? cachedVisual?.binDuration ?? binDuration,
-            audio: cachedAudio,
-            visual: cachedVisual
-        )
+    /// The result `cachedResult(for:)` gives for a clip whose cached signals are already loaded.
+    package static func cachedResult(
+        signals bundle: MomentSignalBundle,
+        committed: ClipMoments = ClipMoments(),
+        timeline: TimelineEdits = TimelineEdits(),
+        parameters: MomentDetector.Parameters = .init()
+    ) -> Result {
         let detected = MomentDetector.detect(
             signals: bundle,
             committed: committed,
@@ -101,8 +96,75 @@ public enum MomentAnalyzer {
             signals: bundle,
             suggested: detected.suggested,
             interest: detected.interest,
-            usedAudioCache: cachedAudio != nil,
-            usedVisualCache: cachedVisual != nil
+            usedAudioCache: true,
+            usedVisualCache: true
+        )
+    }
+
+    /// Both cached signal tracks, or nil unless both are cached. This answers whether `cachedResult` would find a
+    /// result, without scoring the moments.
+    package static func cachedSignals(
+        for url: URL,
+        inputProfile: InputProfile? = nil,
+        cache: AnalysisCache? = .shared
+    ) -> MomentSignalBundle? {
+        guard let cache, let keys = cacheKeys(for: url, inputProfile: inputProfile) else { return nil }
+        return signals(
+            audio: loadArtifact(MomentAudioSignals.self, for: keys.audio, from: cache),
+            visual: loadArtifact(MomentVisualSignals.self, for: keys.visual, from: cache)
+        )
+    }
+
+    /// `cachedSignals(for:)` for several clips, in order, with one cache connection per 32 clips. `visit` gets the
+    /// clip's index. Throws only when the task is cancelled.
+    package static func visitCachedSignals(
+        for clips: [(url: URL, inputProfile: InputProfile?)],
+        cache: AnalysisCache? = .shared,
+        _ visit: (Int, MomentSignalBundle?) -> Void
+    ) throws {
+        for start in stride(from: 0, to: clips.count, by: 32) {
+            try Task.checkCancellation()
+            let chunk = start..<min(start + 32, clips.count)
+            let keys = chunk.map { cacheKeys(for: clips[$0].url, inputProfile: clips[$0].inputProfile) }
+            guard let leases = try? cache?.openArtifacts(
+                for: keys.compactMap(\.self).flatMap { [$0.audio, $0.visual] }, touchLRU: false
+            ) else {
+                // One unreadable artifact fails the batch, but must not hide the other clips.
+                for index in chunk {
+                    try Task.checkCancellation()
+                    visit(index, cachedSignals(for: clips[index].url, inputProfile: clips[index].inputProfile, cache: cache))
+                }
+                continue
+            }
+            defer { leases.values.forEach { $0.release() } }
+            for (index, keys) in zip(chunk, keys) {
+                try Task.checkCancellation()
+                visit(index, keys.flatMap { keys in
+                    signals(
+                        audio: leases[keys.audio].flatMap { decodeArtifact(MomentAudioSignals.self, from: $0) },
+                        visual: leases[keys.visual].flatMap { decodeArtifact(MomentVisualSignals.self, from: $0) }
+                    )
+                })
+            }
+        }
+    }
+
+    private static func cacheKeys(
+        for url: URL, inputProfile: InputProfile?
+    ) -> (audio: AnalysisCacheKey, visual: AnalysisCacheKey)? {
+        guard let fingerprint = SourceFingerprint(url) else { return nil }
+        let effectiveInput = inputProfile ?? PreviewMedia.defaultInput(for: url, inherited: nil)
+        guard let audio = try? makeAudioCacheKey(source: fingerprint),
+              let visual = try? makeVisualCacheKey(source: fingerprint, inputProfile: effectiveInput) else { return nil }
+        return (audio, visual)
+    }
+
+    private static func signals(audio: MomentAudioSignals?, visual: MomentVisualSignals?) -> MomentSignalBundle? {
+        guard let audio, let visual else { return nil }
+        let duration = max(audio.duration, visual.duration)
+        guard duration.isFinite, duration > 0 else { return nil }
+        return MomentSignalBundle(
+            duration: duration, binDuration: audio.binDuration, audio: audio, visual: visual
         )
     }
 
@@ -202,25 +264,32 @@ public enum MomentAnalyzer {
                 throw LuttyError.message("Video duration is unavailable for \(url.lastPathComponent).")
             }
 
-            if audioSignals == nil {
+            let needsAudio = audioSignals == nil
+            let needsVisuals = visualSignals == nil
+            if needsAudio {
                 context?.reportProgress(AnalysisProgress(fraction: 0.05, stage: "Analysing audio", detail: url.lastPathComponent))
-                let computedAudio = try await analyzeAudio(asset: asset, duration: duration, context: context)
+            }
+            // The passes read the file separately and share no state. The audio result is handled first, so its
+            // error wins, and leaving early cancels the visual pass.
+            async let audioPass = needsAudio
+                ? analyzeAudio(asset: asset, duration: duration, context: context) : nil
+            async let visualPass = needsVisuals
+                ? analyzeVisuals(
+                    url: url,
+                    asset: asset,
+                    duration: duration,
+                    inputProfile: effectiveInput,
+                    context: context
+                ) : nil
+
+            if let computedAudio = try await audioPass {
                 try Task.checkCancellation()
                 audioSignals = computedAudio
                 if let cache, let audioKey {
                     storeArtifact(computedAudio, for: audioKey, into: cache)
                 }
             }
-
-            if visualSignals == nil {
-                context?.reportProgress(AnalysisProgress(fraction: 0.45, stage: "Analysing visuals", detail: url.lastPathComponent))
-                let computedVisual = try await analyzeVisuals(
-                    url: url,
-                    asset: asset,
-                    duration: duration,
-                    inputProfile: effectiveInput,
-                    context: context
-                )
+            if let computedVisual = try await visualPass {
                 try Task.checkCancellation()
                 visualSignals = computedVisual
                 if let cache, let visualKey {
@@ -312,6 +381,10 @@ public enum MomentAnalyzer {
     ) -> T? {
         guard let lease = try? cache.openArtifact(for: key, touchLRU: false) else { return nil }
         defer { lease.release() }
+        return decodeArtifact(type, from: lease)
+    }
+
+    private static func decodeArtifact<T: Decodable>(_ type: T.Type, from lease: ArtifactLease) -> T? {
         guard let data = try? lease.mappedData() else { return nil }
         return try? JSONDecoder().decode(type, from: data)
     }
@@ -616,6 +689,7 @@ public enum MomentAnalyzer {
         let localHalfWindow = max(1, framesPerBin / 2)
 
         var loudnessNovelty = [Float](repeating: 0, count: binCount)
+        var noveltyFloor = SlidingMedian(rmsLevelsDB)
         for bin in 0..<binCount {
             let sourceCenter = (Double(bin) + 0.5) * binDuration
             let audioTime = sourceCenter - audioStartOffset
@@ -629,7 +703,7 @@ public enum MomentAnalyzer {
 
             let floorStart = max(0, frameIdx - rollingHalfWindow)
             let floorEnd = min(rmsLevelsDB.count, frameIdx + rollingHalfWindow + 1)
-            let floorLevel = median(of: rmsLevelsDB[floorStart..<floorEnd])
+            let floorLevel = noveltyFloor.median(of: floorStart..<floorEnd)
 
             let novelty = max(0.0, min(1.0, (localLevel - floorLevel) / 12.0))
             loudnessNovelty[bin] = Float(novelty)
@@ -640,13 +714,14 @@ public enum MomentAnalyzer {
         let minGapSpacingFrames = max(1, Int((0.25 / rmsFrameDuration).rounded()))
         var lastGapFrame = -minGapSpacingFrames
         if rmsLevelsDB.count >= 3 {
+            var gapFloor = SlidingMedian(rmsLevelsDB)
             for idx in 1..<(rmsLevelsDB.count - 1) {
                 guard idx - lastGapFrame >= minGapSpacingFrames else { continue }
                 let level = rmsLevelsDB[idx]
                 guard level <= rmsLevelsDB[idx - 1] && level <= rmsLevelsDB[idx + 1] else { continue }
                 let floorStart = max(0, idx - rollingHalfWindow)
                 let floorEnd = min(rmsLevelsDB.count, idx + rollingHalfWindow + 1)
-                let floorLevel = median(of: rmsLevelsDB[floorStart..<floorEnd])
+                let floorLevel = gapFloor.median(of: floorStart..<floorEnd)
                 if level <= floorLevel - 3.0 || level <= -45.0 {
                     let timestamp = audioStartOffset + (Double(idx) + 0.5) * rmsFrameDuration
                     if timestamp >= 0 && timestamp <= duration {
@@ -691,13 +766,51 @@ public enum MomentAnalyzer {
     }
 
     private static func median(of slice: ArraySlice<Double>) -> Double {
-        guard !slice.isEmpty else { return -80 }
-        let sorted = slice.sorted()
+        median(ofSorted: slice.sorted())
+    }
+
+    private static func median(ofSorted sorted: [Double]) -> Double {
+        guard !sorted.isEmpty else { return -80 }
         let mid = sorted.count / 2
         if sorted.count % 2 == 1 {
             return sorted[mid]
         }
         return 0.5 * (sorted[mid - 1] + sorted[mid])
+    }
+
+    /// Medians of finite values over windows whose two ends only move forward. It keeps the window sorted, so each
+    /// value enters and leaves once instead of every window being sorted again.
+    package struct SlidingMedian {
+        private let values: [Double]
+        private var sorted: [Double] = []
+        private var window = 0..<0
+
+        package init(_ values: [Double]) {
+            self.values = values
+        }
+
+        package mutating func median(of next: Range<Int>) -> Double {
+            precondition(next.lowerBound >= window.lowerBound && next.upperBound >= window.upperBound)
+            for index in window.lowerBound..<min(next.lowerBound, window.upperBound) {
+                sorted.remove(at: position(of: values[index]))
+            }
+            for index in max(window.upperBound, next.lowerBound)..<next.upperBound {
+                sorted.insert(values[index], at: position(of: values[index]))
+            }
+            window = next
+            return MomentAnalyzer.median(ofSorted: sorted)
+        }
+
+        /// The first position whose value isn't less than `value`.
+        private func position(of value: Double) -> Int {
+            var low = 0
+            var high = sorted.count
+            while low < high {
+                let middle = (low + high) / 2
+                if sorted[middle] < value { low = middle + 1 } else { high = middle }
+            }
+            return low
+        }
     }
 
     // MARK: - Visual Pass
@@ -710,6 +823,7 @@ public enum MomentAnalyzer {
         context: AnalysisJobContext?
     ) async throws -> MomentVisualSignals {
         try Task.checkCancellation()
+        context?.reportProgress(AnalysisProgress(fraction: 0.45, stage: "Analysing visuals", detail: url.lastPathComponent))
         let binCount = max(1, Int(ceil(duration / binDuration)))
 
         // Gently adapt sampling step on very long (> 20 min) clips to stay within maxVisualFrames.
@@ -751,91 +865,20 @@ public enum MomentAnalyzer {
         var faceBins = [Float](repeating: 0, count: binCount)
         var saliencyBins = [Float](repeating: 0, count: binCount)
 
-        var previousCGImage: CGImage?
-        var previousLuma: [Float]?
         var decodedFrames = 0
-
-        for sampleIndex in 0..<sampleCount {
+        let samples = VisualSampleReader(
+            generator: generator, scrubber: scrubber, engine: engine, neutralGrade: neutralGrade,
+            duration: duration, sampleStep: sampleStep, sampleCount: sampleCount, context: context
+        )
+        // Samples decode in order. Vision looks at each sample alone or with the one before it, so those overlap.
+        try await withOrderedAnalysis(limit: 4) {
+            try await samples.next()
+        } analyse: { (sample: VisualSample) -> VisualMetrics in
+            measure(sample)
+        } consume: { metrics in
             try Task.checkCancellation()
-            try await context?.checkpoint()
-
-            let timestamp = min(max(0, duration - 0.01), (Double(sampleIndex) + 0.5) * sampleStep)
-            let cgImage: CGImage?
-            if let scrubber, let engine {
-                if let frame = try? await scrubber.frame(at: timestamp, precision: .fast) {
-                    let rendered = engine.render(frame.image, with: neutralGrade, at: frame.time, includeText: false)
-                    let extent = rendered.extent.integral
-                    if !extent.isEmpty, !extent.isInfinite {
-                        cgImage = engine.context.createCGImage(rendered, from: extent)
-                    } else {
-                        cgImage = nil
-                    }
-                } else {
-                    cgImage = nil
-                }
-            } else if let generator {
-                let cmTime = CMTime(seconds: timestamp, preferredTimescale: 600)
-                cgImage = try? await generator.image(at: cmTime).image
-            } else {
-                cgImage = nil
-            }
-            try Task.checkCancellation()
-
-            guard let cgImage else { continue }
+            let sampleIndex = metrics.sampleIndex
             decodedFrames += 1
-
-            let metrics: (instability: Float, motion: Float, faces: Float, saliency: Float, luma: [Float]?) = autoreleasepool {
-                let currentLuma = extractGrayscale64x36(from: cgImage)
-                var instability: Float = 0
-                var motion: Float = 0
-
-                if let prevImage = previousCGImage, let prevLuma = previousLuma, let curLuma = currentLuma {
-                    var shiftX: CGFloat = 0
-                    var shiftY: CGFloat = 0
-                    let regRequest = VNTranslationalImageRegistrationRequest(targetedCGImage: prevImage)
-                    let regHandler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-                    if (try? regHandler.perform([regRequest])) != nil,
-                       let observation = regRequest.results?.first as? VNImageTranslationAlignmentObservation {
-                        shiftX = observation.alignmentTransform.tx
-                        shiftY = observation.alignmentTransform.ty
-                    }
-                    let normX = Double(shiftX) / Double(max(1, cgImage.width))
-                    let normY = Double(shiftY) / Double(max(1, cgImage.height))
-                    let shiftMag = hypot(normX, normY)
-                    instability = Float(min(1.0, max(0.0, shiftMag / 0.12)))
-
-                    // Vision returns bottom-left shifts aligning prev -> cur: x_cur = x_prev + tx, y_cur_bl = y_prev_bl + ty.
-                    // Top-down luma rows flip Y (y_prev_td = y_cur_td + ty), while X stays left-to-right (x_prev = x_cur - tx).
-                    let dx = Int((-normX * Double(lumaGridWidth)).rounded())
-                    let dy = Int((normY * Double(lumaGridHeight)).rounded())
-                    let mad = shiftCompensatedMAD(current: curLuma, previous: prevLuma, dx: dx, dy: dy)
-                    motion = Float(min(1.0, max(0.0, mad / 0.18)))
-                }
-
-                let faceRequest = VNDetectFaceRectanglesRequest()
-                faceRequest.revision = VNDetectFaceRectanglesRequestRevision3
-                let saliencyRequest = VNGenerateAttentionBasedSaliencyImageRequest()
-                let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-                var faceScore: Float = 0
-                var saliencyScore: Float = 0
-                if (try? handler.perform([faceRequest, saliencyRequest])) != nil {
-                    if let faces = faceRequest.results, !faces.isEmpty {
-                        for face in faces {
-                            let area = Float(face.boundingBox.width * face.boundingBox.height)
-                            let sizeFactor = min(1.0, sqrt(max(0, area)) * 3.5)
-                            let candidate = min(1.0, max(0.0, face.confidence * (0.55 + 0.45 * sizeFactor)))
-                            faceScore = max(faceScore, candidate)
-                        }
-                    }
-                    if let salObs = saliencyRequest.results?.first as? VNSaliencyImageObservation {
-                        saliencyScore = computeSaliencyScore(from: salObs)
-                    }
-                }
-                return (instability, motion, faceScore, saliencyScore, currentLuma)
-            }
-
-            previousCGImage = cgImage
-            previousLuma = metrics.luma
 
             // Map sample onto overlapping 0.5 s bins.
             let spanStart = Double(sampleIndex) * sampleStep
@@ -855,6 +898,7 @@ public enum MomentAnalyzer {
                 let frac = 0.45 + 0.50 * (Double(sampleIndex + 1) / Double(sampleCount))
                 context?.reportProgress(AnalysisProgress(fraction: frac, stage: "Analysing visuals", detail: url.lastPathComponent))
             }
+            return true
         }
 
         try Task.checkCancellation()
@@ -870,6 +914,137 @@ public enum MomentAnalyzer {
             facePresence: faceBins,
             saliency: saliencyBins
         )
+    }
+
+    private struct DecodedSample: Sendable {
+        let image: CGImage
+        let luma: [Float]?
+    }
+
+    private struct VisualSample: Sendable {
+        let index: Int
+        let current: DecodedSample
+        /// The last sample that decoded before this one.
+        let previous: DecodedSample?
+    }
+
+    private struct VisualMetrics: Sendable {
+        let sampleIndex: Int
+        let instability: Float
+        let motion: Float
+        let faces: Float
+        let saliency: Float
+    }
+
+    /// Decodes the samples in order and skips those that fail. Calls to `next` must not overlap.
+    private final class VisualSampleReader: @unchecked Sendable {
+        private let generator: AVAssetImageGenerator?
+        private let scrubber: VideoScrubber?
+        private let engine: GradeEngine?
+        private let neutralGrade: Grade
+        private let duration: Double
+        private let sampleStep: Double
+        private let sampleCount: Int
+        private let context: AnalysisJobContext?
+        private var nextIndex = 0
+        private var previous: DecodedSample?
+
+        init(
+            generator: AVAssetImageGenerator?, scrubber: VideoScrubber?, engine: GradeEngine?, neutralGrade: Grade,
+            duration: Double, sampleStep: Double, sampleCount: Int, context: AnalysisJobContext?
+        ) {
+            self.generator = generator
+            self.scrubber = scrubber
+            self.engine = engine
+            self.neutralGrade = neutralGrade
+            self.duration = duration
+            self.sampleStep = sampleStep
+            self.sampleCount = sampleCount
+            self.context = context
+        }
+
+        func next() async throws -> VisualSample? {
+            while nextIndex < sampleCount {
+                try Task.checkCancellation()
+                try await context?.checkpoint()
+                let index = nextIndex
+                nextIndex += 1
+                let image = await decode(at: min(max(0, duration - 0.01), (Double(index) + 0.5) * sampleStep))
+                try Task.checkCancellation()
+                guard let image else { continue }
+                let current = DecodedSample(image: image, luma: MomentAnalyzer.extractGrayscale64x36(from: image))
+                defer { previous = current }
+                return VisualSample(index: index, current: current, previous: previous)
+            }
+            return nil
+        }
+
+        private func decode(at timestamp: Double) async -> CGImage? {
+            if let scrubber, let engine {
+                guard let frame = try? await scrubber.frame(at: timestamp, precision: .fast) else { return nil }
+                let rendered = engine.render(frame.image, with: neutralGrade, at: frame.time, includeText: false)
+                let extent = rendered.extent.integral
+                guard !extent.isEmpty, !extent.isInfinite else { return nil }
+                return engine.context.createCGImage(rendered, from: extent)
+            }
+            guard let generator else { return nil }
+            return try? await generator.image(at: CMTime(seconds: timestamp, preferredTimescale: 600)).image
+        }
+    }
+
+    private static func measure(_ sample: VisualSample) -> VisualMetrics {
+        autoreleasepool {
+            let cgImage = sample.current.image
+            var instability: Float = 0
+            var motion: Float = 0
+
+            if let previous = sample.previous, let prevLuma = previous.luma, let curLuma = sample.current.luma {
+                var shiftX: CGFloat = 0
+                var shiftY: CGFloat = 0
+                let regRequest = VNTranslationalImageRegistrationRequest(targetedCGImage: previous.image)
+                let regHandler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+                if (try? regHandler.perform([regRequest])) != nil,
+                   let observation = regRequest.results?.first as? VNImageTranslationAlignmentObservation {
+                    shiftX = observation.alignmentTransform.tx
+                    shiftY = observation.alignmentTransform.ty
+                }
+                let normX = Double(shiftX) / Double(max(1, cgImage.width))
+                let normY = Double(shiftY) / Double(max(1, cgImage.height))
+                let shiftMag = hypot(normX, normY)
+                instability = Float(min(1.0, max(0.0, shiftMag / 0.12)))
+
+                // Vision returns bottom-left shifts aligning prev -> cur: x_cur = x_prev + tx, y_cur_bl = y_prev_bl + ty.
+                // Top-down luma rows flip Y (y_prev_td = y_cur_td + ty), while X stays left-to-right (x_prev = x_cur - tx).
+                let dx = Int((-normX * Double(lumaGridWidth)).rounded())
+                let dy = Int((normY * Double(lumaGridHeight)).rounded())
+                let mad = shiftCompensatedMAD(current: curLuma, previous: prevLuma, dx: dx, dy: dy)
+                motion = Float(min(1.0, max(0.0, mad / 0.18)))
+            }
+
+            let faceRequest = VNDetectFaceRectanglesRequest()
+            faceRequest.revision = VNDetectFaceRectanglesRequestRevision3
+            let saliencyRequest = VNGenerateAttentionBasedSaliencyImageRequest()
+            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+            var faceScore: Float = 0
+            var saliencyScore: Float = 0
+            if (try? handler.perform([faceRequest, saliencyRequest])) != nil {
+                if let faces = faceRequest.results, !faces.isEmpty {
+                    for face in faces {
+                        let area = Float(face.boundingBox.width * face.boundingBox.height)
+                        let sizeFactor = min(1.0, sqrt(max(0, area)) * 3.5)
+                        let candidate = min(1.0, max(0.0, face.confidence * (0.55 + 0.45 * sizeFactor)))
+                        faceScore = max(faceScore, candidate)
+                    }
+                }
+                if let salObs = saliencyRequest.results?.first as? VNSaliencyImageObservation {
+                    saliencyScore = computeSaliencyScore(from: salObs)
+                }
+            }
+            return VisualMetrics(
+                sampleIndex: sample.index, instability: instability, motion: motion,
+                faces: faceScore, saliency: saliencyScore
+            )
+        }
     }
 
     private static func extractGrayscale64x36(from image: CGImage) -> [Float]? {

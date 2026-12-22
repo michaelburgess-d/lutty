@@ -924,7 +924,12 @@ public enum RecordBuiltInBorders {
         }
         let width = max(16, min(2048, Int(size.width.rounded())))
         let height = max(16, min(2048, Int(size.height.rounded())))
+        return CompositeRasterCache.image(for: .builtInBorder(assetID: assetID, width: width, height: height, tintHex: tintHex)) {
+            drawBorder(assetID: assetID, width: width, height: height, tintHex: tintHex)
+        }
+    }
 
+    private static func drawBorder(assetID: String, width: Int, height: Int, tintHex: String?) -> CGImage? {
         guard let ctx = CGContext(
             data: nil,
             width: width,
@@ -957,8 +962,7 @@ public enum RecordBuiltInBorders {
             return nil
         }
 
-        guard let cgImage = ctx.makeImage() else { return nil }
-        return CIImage(cgImage: cgImage)
+        return ctx.makeImage()
     }
 
     private static func makeColor(r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat) -> CGColor {
@@ -1253,6 +1257,8 @@ private extension RecordBuiltInBorders {
 /// Every method accepts an injectable root directory for deterministic unit tests and session exports.
 public enum RecordLayoutAssetStore {
     private static let registeredFontPaths = OSAllocatedUnfairLock(initialState: Set<String>())
+    /// Changes whenever a label's font name could start resolving to a newly registered file.
+    package static var registeredFontCount: Int { registeredFontPaths.withLock { $0.count } }
     private static let supportedImageExtensions: Set<String> = [
         "png", "heic", "heif", "webp", "jpg", "jpeg", "tif", "tiff", "svg", "pdf",
     ]

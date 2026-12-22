@@ -244,6 +244,10 @@ enum UnifyBeatTracker {
         var backlink = [Int](repeating: -1, count: count)
         let low = Int((period / 2).rounded())
         let high = Int((period * 2).rounded())
+        let costs = (low...high).map { lag in
+            let penalty = log(Double(lag) / period)
+            return tightness * penalty * penalty
+        }
         for index in 0..<count {
             if index.isMultiple(of: 512) { try Task.checkCancellation() }
             var bestPrevious = -1
@@ -252,9 +256,7 @@ enum UnifyBeatTracker {
             let upper = index - low
             if upper >= lower {
                 for previous in lower...upper {
-                    let ratio = Double(index - previous) / period
-                    let penalty = log(ratio)
-                    let value = score[previous] - tightness * penalty * penalty
+                    let value = score[previous] - costs[index - previous - low]
                     if value > bestValue {
                         bestValue = value
                         bestPrevious = previous

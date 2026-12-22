@@ -78,22 +78,27 @@ extension ProductionExport {
         return picture
     }
 
+    /// The source metadata a still export keeps, or nothing when it keeps none.
+    private static func stillProperties(of source: URL, includeMetadata: Bool) -> [String: Any] {
+        guard includeMetadata, !GradeEngine.isVideo(source),
+              let input = CGImageSourceCreateWithURL(source as CFURL, nil) else { return [:] }
+        return CGImageSourceCopyPropertiesAtIndex(input, CGImageSourceGetPrimaryImageIndex(input), nil) as? [String: Any] ?? [:]
+    }
+
     static func encodeStillImage(_ picture: CGImage, from source: URL, to destination: URL,
                                  width: Int, height: Int, format: MediaFormats.StillFormat,
                                  colorSpace: StillColorSpace, jpegQuality: Double?,
                                  grade: Grade, includeLocation: Bool,
                                  dpi: Int? = nil, includeMetadata: Bool = true,
                                  stripGPS: Bool = false, tiffCompression: Int? = nil,
-                                 stillHDR: Bool = false) throws {
+                                 stillHDR: Bool = false, sourceProperties: [String: Any]? = nil) throws {
         guard let encoder = CGImageDestinationCreateWithURL(destination as CFURL,
                                                             format.type.identifier as CFString, 1, nil) else {
             throw LuttyError.message("Could not create the export image.")
         }
 
         let effectiveLocation = includeLocation && !stripGPS
-        let input: [String: Any] = (!includeMetadata || GradeEngine.isVideo(source)) ? [:]
-            : (CGImageSourceCreateWithURL(source as CFURL, nil)
-                .flatMap { CGImageSourceCopyPropertiesAtIndex($0, CGImageSourceGetPrimaryImageIndex($0), nil) as? [String: Any] } ?? [:])
+        let input = sourceProperties ?? stillProperties(of: source, includeMetadata: includeMetadata)
         var metadata: [String: Any] = [kCGImagePropertyOrientation as String: 1]
         let tiffKey = kCGImagePropertyTIFFDictionary as String
         var tiffProperties: [String: Any] = [:]
@@ -173,18 +178,45 @@ extension ProductionExport {
         throw LuttyError.message("Could not write the export image.")
     }
 
+    /// A still already drawn for one target-size attempt.
+    struct DrawnStill {
+        let picture: CGImage
+        let plan: Plan
+    }
+
     static func writeStill(_ image: CIImage, from source: URL, to destination: URL, plan: Plan,
                            grade: Grade, engine: GradeEngine, includeLocation: Bool,
                            time: Double? = nil, pictureUnavailable: Bool = false,
                            pictureOwner: UUID? = nil, sourceTime: CMTime? = nil,
                            sourceIsHDR: Bool = false) throws {
+        var drawn: DrawnStill?
+        try writeStill(image, from: source, to: destination, plan: plan, grade: grade, engine: engine,
+                       includeLocation: includeLocation, time: time, pictureUnavailable: pictureUnavailable,
+                       pictureOwner: pictureOwner, sourceTime: sourceTime, sourceIsHDR: sourceIsHDR, reusing: &drawn)
+    }
+
+    /// Writes the still, drawing it only if `drawn` doesn't hold the same pixels. The attempts that share `drawn` must
+    /// differ only in image scale and quality: the scale shows in the plan's size, and drawing never reads the quality.
+    static func writeStill(_ image: CIImage, from source: URL, to destination: URL, plan: Plan,
+                           grade: Grade, engine: GradeEngine, includeLocation: Bool,
+                           time: Double? = nil, pictureUnavailable: Bool = false,
+                           pictureOwner: UUID? = nil, sourceTime: CMTime? = nil,
+                           sourceIsHDR: Bool = false, reusing drawn: inout DrawnStill?) throws {
         guard let format = MediaFormats.StillFormat(rawValue: plan.codec) else {
             throw LuttyError.message("This still format is unavailable.")
         }
-        let picture = try renderQuantizedStill(image, plan: plan, grade: grade, engine: engine,
+        let picture: CGImage
+        if let last = drawn, last.plan.width == plan.width, last.plan.height == plan.height,
+           last.plan.crop == plan.crop, last.plan.normalizedCrop == plan.normalizedCrop {
+            picture = last.picture
+        } else {
+            drawn = nil
+            picture = try renderQuantizedStill(image, plan: plan, grade: grade, engine: engine,
                                                time: time, pictureUnavailable: pictureUnavailable,
                                                pictureOwner: pictureOwner, sourceTime: sourceTime,
                                                sourceIsHDR: sourceIsHDR)
+            drawn = DrawnStill(picture: picture, plan: plan)
+        }
         try encodeStillImage(picture, from: source, to: destination, width: plan.width, height: plan.height,
                              format: format, colorSpace: plan.stillColorSpace, jpegQuality: plan.jpegQuality,
                              grade: grade, includeLocation: includeLocation,
@@ -209,6 +241,7 @@ extension ProductionExport {
         guard strip.width == split.stripWidth && strip.height == split.stripHeight else {
             throw LuttyError.message("Rendered carousel strip dimensions (\(strip.width)×\(strip.height)) do not match expected \(split.stripWidth)×\(split.stripHeight).")
         }
+        let properties = stillProperties(of: source, includeMetadata: plan.includeMetadata)
         for (tileRect, destination) in zip(split.tileRects, destinations) {
             guard let tile = strip.cropping(to: tileRect),
                   tile.width == split.slideWidth && tile.height == split.slideHeight else {
@@ -219,7 +252,7 @@ extension ProductionExport {
                                  grade: grade, includeLocation: includeLocation,
                                  dpi: plan.dpi, includeMetadata: plan.includeMetadata,
                                  stripGPS: plan.stripGPS, tiffCompression: plan.tiffCompression,
-                                 stillHDR: plan.stillHDR)
+                                 stillHDR: plan.stillHDR, sourceProperties: properties)
         }
     }
 
@@ -277,7 +310,7 @@ extension ProductionExport {
             preset: preset, aspect: aspect, settings: settings
         )
         try Task.checkCancellation()
-        let engine = GradeEngine()
+        let engine = GradeEngine(context: SharedCIContexts.working)
         let preparedGrade = resolvingLoudness(try await engine.preparedGrade(for: source, with: grade), preset: preset)
         let smartMaskWarnings: [String] = preparedGrade.styleLayers.enumerated().compactMap { index, layer in
             guard layer.enabled, layer.mask == .smart, layer.hasActiveContent,
@@ -316,21 +349,44 @@ extension ProductionExport {
         let stagedFiles = (0..<slideCount).map { index in
             folder.url.appending(path: "slide-\(index + 1).\(ext)")
         }
+        let inputs = UncheckedBox((
+            tiles: tiles, properties: stillProperties(of: source, includeMetadata: initialPlan.includeMetadata)
+        ))
         var quality = initialPlan.jpegQuality ?? 0.85
         for attempt in 0..<6 {
             try Task.checkCancellation()
-            for (tile, staged) in zip(tiles, stagedFiles) {
-                try folder.requireUnused(staged)
-                try autoreleasepool {
-                    try encodeStillImage(tile, from: source, to: staged, width: split.slideWidth, height: split.slideHeight,
-                                         format: format, colorSpace: initialPlan.stillColorSpace, jpegQuality: quality,
-                                         grade: preparedGrade, includeLocation: includeLocation,
-                                         dpi: initialPlan.dpi, includeMetadata: initialPlan.includeMetadata,
-                                         stripGPS: initialPlan.stripGPS, tiffCompression: initialPlan.tiffCompression,
-                                         stillHDR: initialPlan.stillHDR)
+            for staged in stagedFiles { try folder.requireUnused(staged) }
+            let attemptQuality = quality
+            typealias SlideResult = (index: Int, failure: (any Error)?)
+            var failures = [(any Error)?](repeating: nil, count: slideCount)
+            await withTaskGroup(of: SlideResult.self) { group in
+                for index in 0..<slideCount {
+                    if index >= 4, let result = await group.next() { failures[result.index] = result.failure }
+                    group.addTask {
+                        do {
+                            try autoreleasepool {
+                                try encodeStillImage(
+                                    inputs.value.tiles[index], from: source, to: stagedFiles[index],
+                                    width: split.slideWidth, height: split.slideHeight,
+                                    format: format, colorSpace: initialPlan.stillColorSpace, jpegQuality: attemptQuality,
+                                    grade: preparedGrade, includeLocation: includeLocation,
+                                    dpi: initialPlan.dpi, includeMetadata: initialPlan.includeMetadata,
+                                    stripGPS: initialPlan.stripGPS, tiffCompression: initialPlan.tiffCompression,
+                                    stillHDR: initialPlan.stillHDR, sourceProperties: inputs.value.properties)
+                            }
+                            return (index, nil)
+                        } catch {
+                            return (index, error)
+                        }
+                    }
                 }
-                try folder.recordWritten(staged)
+                for await result in group { failures[result.index] = result.failure }
             }
+            // Record every finished slide, so a failure leaves none behind, then report the first slide's error.
+            for index in 0..<slideCount where failures[index] == nil {
+                do { try folder.recordWritten(stagedFiles[index]) } catch { failures[index] = error }
+            }
+            if let failure = failures.lazy.compactMap({ $0 }).first { throw failure }
             guard let target = initialPlan.targetBytes else { break }
             var maxActual: Int64 = 0
             for staged in stagedFiles {

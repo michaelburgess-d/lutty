@@ -498,6 +498,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var displaySettingsChange: AnyCancellable?
     private var retryDraw: Task<Void, Never>?
     private var pendingMetricsUpdate: Task<Void, Never>?
+    private var prewarm: Task<Void, Never>?
     private var profileLastTrace: UInt64?
     private var profileLastSample: UInt64 = 0
     private var displayLink: CADisplayLink?
@@ -712,6 +713,23 @@ final class Renderer: NSObject, MTKViewDelegate {
         displayLink = nil
         pendingMetricsUpdate?.cancel()
         pendingMetricsUpdate = nil
+        prewarm?.cancel()
+    }
+
+    /// Compiles the kernels of the common edits once the first picture shows, so the first use of a control does
+    /// not wait for them. Each step waits until the viewer has been still for half a second.
+    private func prewarmKernels() {
+        guard prewarm == nil, !cleanExternalOutput else { return }
+        prewarm = Task.detached(priority: .utility) { [engine, renderVersion] in
+            for grade in GradeEngine.prewarmGrades() {
+                var seen: RenderVersion
+                repeat {
+                    seen = renderVersion.withLock({ $0 })
+                    do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                } while renderVersion.withLock({ $0 }) != seen
+                engine.prewarm(grade)
+            }
+        }
     }
 
     func clearMetrics() {
@@ -848,6 +866,9 @@ final class Renderer: NSObject, MTKViewDelegate {
             || sectionCompare == .retouch
         let activeRetouchOperation = workspace.retouchEditing && !retouchCompare
             ? workspace.retouchSession.activeOperation : nil
+        // Finished strokes still waiting for their donor search, other than the active one.
+        let waitingRetouchOperations = workspace.retouchEditing && !retouchCompare
+            ? workspace.retouchSession.pendingCommits.map(\.operation).filter { $0.id != activeRetouchOperation?.id } : []
         let activeRetouchRevision = workspace.retouchSession.liveStrokeRevision
         let hasTimedRetouch = workspace.grade.retouchOperations.contains(where: \.isTimed)
         let isAnimated = workspace.grade.hasAnimatedGrade
@@ -889,6 +910,7 @@ final class Renderer: NSObject, MTKViewDelegate {
            (!isAnimated && workspace.grade.textOverlays.isEmpty && !textHoverHost.hasActivePreview && !hasTrackedSmartMask && !hasTrackedDepthMap && !hasTimedRetouch) || lastOverlayTime == time { return }
         controlsChanged = true
         var grade = workspace.grade
+        grade.retouchOperations += waitingRetouchOperations
         if !workspace.isVideo {
             // Render with the input the loaded still was developed for, so a RAW whose development is
             // still reloading never meets the other rendering.
@@ -1184,6 +1206,14 @@ final class Renderer: NSObject, MTKViewDelegate {
             captureHandler = nil
         }
         let capturePixels = captureHandler != nil && workspace.needsContentSnapshot
+        let firstPicture: (@Sendable () -> Void)?
+        if prewarm == nil, source != nil, !cleanExternalOutput {
+            firstPicture = { [weak self] in
+                Task { @MainActor in self?.prewarmKernels() }
+            }
+        } else {
+            firstPicture = nil
+        }
         let queuedAt: UInt64?
         if let started, newTrace || started >= profileLastSample + 250_000_000 {
             profileLastSample = started
@@ -1201,7 +1231,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let trace = sampleTrace
         // Forget this frame so the next draw renders it again, unless a newer frame has been submitted since.
         // Slot accounting is separate: each submission returns its slot exactly once, wherever it ends.
-        let invalidate: @Sendable (_ gpuFailure: Bool) -> Void = { [weak self, weak view, gpuFailures] gpuFailure in
+        let invalidate: @Sendable (_ gpuFailure: Bool, _ superseded: Bool) -> Void = {
+            [weak self, weak view, gpuFailures] gpuFailure, superseded in
             Task { @MainActor in
                 guard let self else { return }
                 let latest = self.lastSubmittedVersion == version
@@ -1213,12 +1244,14 @@ final class Renderer: NSObject, MTKViewDelegate {
                 self.lastRender = nil
                 self.controlsChanged = true
                 if trace != nil, self.profileLastTrace == logicalTrace { self.profileLastTrace = nil }
-                if self.drawsOnDemand { view?.needsDisplay = true }
+                guard self.drawsOnDemand, let view else { return }
+                // The newest frame found no free slot, and one is free now: draw it without waiting for a refresh.
+                if superseded, view.window != nil { view.draw() } else { view.needsDisplay = true }
             }
         }
-        let discard: @Sendable () -> Void = { [frameSlots] in
+        let discard: @Sendable (_ superseded: Bool) -> Void = { [frameSlots] superseded in
             frameSlots.signal()
-            invalidate(false)
+            invalidate(false, superseded)
         }
         // A preview can rasterize brush masks and compile Core Image kernels on the CPU.
         // Keep that work off the UI thread, and cap the number of queued frames with frameSlots.
@@ -1227,7 +1260,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 // During playback or a scrub, skip queued frames once a newer one is available.
                 guard renderVersion.withLock({ $0 == version }) else {
                     if trace != nil { profile?.record("viewer.discard", trace: trace, since: queuedAt, outcome: "superseded") }
-                    discard()
+                    discard(true)
                     return
                 }
                 let commands = submission.commands
@@ -1283,7 +1316,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     )
                     guard renderVersion.withLock({ $0.source == version.source }) else {
                         if trace != nil { profile?.record("viewer.discard", trace: trace, since: queuedAt, outcome: "source changed") }
-                        discard()
+                        discard(false)
                         return
                     }
                     if trace != nil { profile?.record("viewer.graph", trace: trace, since: graphStart, page: page) }
@@ -1309,7 +1342,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     }
                     guard renderVersion.withLock({ $0.source == version.source }) else {
                         if trace != nil { profile?.record("viewer.discard", trace: trace, since: queuedAt, outcome: "source changed") }
-                        discard()
+                        discard(false)
                         return
                     }
                     if trace != nil { profile?.record("viewer.graph", trace: trace, since: graphStart, page: page) }
@@ -1337,7 +1370,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                         profile?.record("viewer.discard", trace: trace, since: queuedAt,
                                         outcome: encoded ? "no drawable" : "encode failed")
                     }
-                    discard()
+                    discard(false)
                     return
                 }
                 if renderVersion.withLock({ $0.source == version.source }) {
@@ -1357,7 +1390,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     if buffer.status == .completed {
                         gpuFailures.withLock { $0.completed() }
                     } else {
-                        invalidate(true)
+                        invalidate(true, false)
                     }
                     if trace != nil {
                         let gpuTime = max(0, buffer.gpuEndTime - buffer.gpuStartTime)
@@ -1365,7 +1398,10 @@ final class Renderer: NSObject, MTKViewDelegate {
                                         outcome: buffer.status == .completed ? "completed" : "failed",
                                         counts: ["gpuMicroseconds": Int(gpuTime * 1_000_000)])
                     }
-                    if buffer.status == .completed { captureHandler?(snapshot) }
+                    if buffer.status == .completed {
+                        captureHandler?(snapshot)
+                        firstPicture?()
+                    }
                 }
                 commands.commit()
             }

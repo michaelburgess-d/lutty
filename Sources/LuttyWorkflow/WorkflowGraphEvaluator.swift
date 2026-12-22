@@ -150,7 +150,8 @@ public struct WorkflowMediaContext: Sendable {
         namedLibraryFilters: [String: LibraryFilter] = [:],
         referenceDate: Date = Date(),
         includeBurstGrouping: Bool = true,
-        bestInBurstOverride: [URL: Bool]? = nil
+        bestInBurstOverride: [URL: Bool]? = nil,
+        facts: Set<WorkflowFact> = WorkflowFact.all
     ) async -> [URL: WorkflowMediaContext] {
         await inspectBatch(
             items,
@@ -159,7 +160,8 @@ public struct WorkflowMediaContext: Sendable {
             referenceDate: referenceDate,
             cache: .shared,
             includeBurstGrouping: includeBurstGrouping,
-            bestInBurstOverride: bestInBurstOverride
+            bestInBurstOverride: bestInBurstOverride,
+            facts: facts
         )
     }
 
@@ -176,7 +178,8 @@ public struct WorkflowMediaContext: Sendable {
         referenceDate: Date = Date(),
         cache: AnalysisCache?,
         includeBurstGrouping: Bool = true,
-        bestInBurstOverride: [URL: Bool]? = nil
+        bestInBurstOverride: [URL: Bool]? = nil,
+        facts: Set<WorkflowFact> = WorkflowFact.all
     ) async -> [URL: WorkflowMediaContext] {
         guard !items.isEmpty else { return [:] }
         let urls = items.map(\.url)
@@ -195,35 +198,16 @@ public struct WorkflowMediaContext: Sendable {
         }
 
         // 2. Read header-only EXIF / codec / alpha properties in bounded parallel workers.
-        let headersByURL: [URL: HeaderInfo] = await withTaskGroup(of: (URL, HeaderInfo).self) { group in
-            let maxWorkers = min(4, urls.count)
-            var nextIndex = 0
-            func enqueue() {
-                guard nextIndex < urls.count else { return }
-                let target = urls[nextIndex]
-                nextIndex += 1
-                group.addTask {
-                    guard !Task.isCancelled else { return (target, HeaderInfo()) }
-                    let info = await Self.readHeaderInfo(for: target)
-                    return (target, info)
-                }
-            }
-            for _ in 0..<maxWorkers { enqueue() }
-            var collected: [URL: HeaderInfo] = [:]
-            collected.reserveCapacity(urls.count)
-            while let (url, info) = await group.next() {
-                collected[url] = info
-                enqueue()
-            }
-            return collected
-        }
+        let headersByURL = facts.contains(.header) ? await Self.readHeaders(for: urls, cache: cache) : [:]
 
         // 3. Batch-read cached CullAnalysis (no Vision execution).
         let shouldComputeBurst = includeBurstGrouping && bestInBurstOverride == nil
-        let cullLookup = Self.readCachedCull(for: items, cache: cache, includeBurstGrouping: shouldComputeBurst)
+        let cullLookup = Self.readCachedCull(for: items, cache: facts.contains(.cull) ? cache : nil,
+                                             includeBurstGrouping: shouldComputeBurst)
 
         // 4. Batch-read cached AudioMatchProfile integrated loudness (no PCM decode).
-        let audioLUFSByURL = Self.readCachedAudioLoudness(for: items, metadataByURL: metadataByURL, cache: cache)
+        let audioLUFSByURL = Self.readCachedAudioLoudness(for: items, metadataByURL: metadataByURL,
+                                                          cache: facts.contains(.loudness) ? cache : nil)
 
         // 5. Assemble contexts with cached MomentAnalyzer signals and saved place names.
         var contexts: [URL: WorkflowMediaContext] = [:]
@@ -236,7 +220,7 @@ public struct WorkflowMediaContext: Sendable {
             var hasSpeech: Bool? = nil
             var momentsCount = item.moments.moments.count(where: { $0.state == .kept })
             var clipInterest: ClipInterest? = nil
-            if isVideo, let cachedMoments = MomentAnalyzer.cachedResult(
+            if isVideo, facts.contains(.moments), let cachedMoments = MomentAnalyzer.cachedResult(
                 for: item.url,
                 committed: item.moments,
                 timeline: item.grade.timeline,
@@ -281,19 +265,76 @@ public struct WorkflowMediaContext: Sendable {
         return contexts
     }
 
-    private struct HeaderInfo: Sendable {
+    private struct HeaderInfo: Codable, Sendable {
         var videoCodec: String?
         var hasAlpha: Bool?
         var lens: String?
         var iso: Double?
     }
 
-    private static func readHeaderInfo(for url: URL) async -> HeaderInfo {
-        guard url.isFileURL else { return HeaderInfo() }
+    private static func readHeaders(for urls: [URL], cache: AnalysisCache?) async -> [URL: HeaderInfo] {
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        // Bump the revision when header parsing changes.
+        let version = "macOS-\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)-rev1"
+        @Sendable func cacheKey(for url: URL) -> AnalysisCacheKey? {
+            // Matroska headers come from an external ffprobe, which can be added or removed between runs.
+            guard !MediaFormats.isMatroska(url), let source = SourceFingerprint(url) else { return nil }
+            return try? AnalysisCacheKey(source: source, featureID: "workflow.header", modelID: "native-reader",
+                                         modelVersion: version, parameters: ["ext": url.pathExtension.lowercased()],
+                                         schemaVersion: 1)
+        }
+        var headers: [URL: HeaderInfo] = [:]
+        headers.reserveCapacity(urls.count)
+        var keys: [URL: AnalysisCacheKey] = [:]
+        var generation: String?
+        if let cache {
+            for (url, key) in zip(urls, concurrentMap(urls, width: 4) { cacheKey(for: $0) }) { keys[url] = key }
+            if let snapshot = try? cache.get(Array(keys.values), touchLRU: false) {
+                generation = snapshot.generation
+                let decoder = JSONDecoder()
+                for (url, key) in keys {
+                    if let data = snapshot.hits[key] { headers[url] = try? decoder.decode(HeaderInfo.self, from: data) }
+                }
+            }
+        }
+
+        let missing = urls.filter { headers[$0] == nil }
+        var read: [(key: AnalysisCacheKey, payload: Data)] = []
+        let encoder = JSONEncoder()
+        await withTaskGroup(of: (URL, HeaderInfo?).self) { group in
+            var nextIndex = 0
+            func enqueue() {
+                guard nextIndex < missing.count else { return }
+                let target = missing[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    guard !Task.isCancelled else { return (target, nil) }
+                    return (target, await Self.readHeaderInfo(for: target))
+                }
+            }
+            for _ in 0..<min(4, missing.count) { enqueue() }
+            while let (url, info) = await group.next() {
+                headers[url] = info
+                // Only complete reads of a file that did not change meanwhile are kept.
+                if let info, let key = keys[url], cacheKey(for: url) == key, let payload = try? encoder.encode(info) {
+                    read.append((key, payload))
+                }
+                enqueue()
+            }
+        }
+        if let cache, let generation, !read.isEmpty, !Task.isCancelled {
+            try? cache.put(read, generation: generation)
+        }
+        return headers
+    }
+
+    /// Returns nil when the file could not be read.
+    private static func readHeaderInfo(for url: URL) async -> HeaderInfo? {
+        guard url.isFileURL else { return nil }
         let resolved = url.resolvingSymlinksInPath()
         guard let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey]),
               values.isRegularFile == true else {
-            return HeaderInfo()
+            return nil
         }
 
         if MediaFormats.isVideo(url) {
@@ -301,7 +342,7 @@ public struct WorkflowMediaContext: Sendable {
                 if let probe = try? await MediaFormats.probe(url) {
                     return HeaderInfo(videoCodec: probe.videoTracks.first?.codec, hasAlpha: probe.hasAlpha)
                 }
-                return HeaderInfo()
+                return nil
             }
             let asset = AVURLAsset(url: resolved, options: [
                 AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue,
@@ -311,7 +352,7 @@ public struct WorkflowMediaContext: Sendable {
                       !Task.isCancelled,
                       let formats = try? await track.load(.formatDescriptions),
                       let first = formats.first else {
-                    return HeaderInfo()
+                    return nil
                 }
                 let (codec, hasAlpha) = Self.videoCodecAndAlpha(from: first)
                 return HeaderInfo(videoCodec: codec, hasAlpha: hasAlpha)
@@ -326,7 +367,7 @@ public struct WorkflowMediaContext: Sendable {
                   let properties = CGImageSourceCopyPropertiesAtIndex(
                       source, CGImageSourceGetPrimaryImageIndex(source), options
                   ) as? [String: Any] else {
-                return HeaderInfo()
+                return nil
             }
             let hasAlpha = (properties[kCGImagePropertyHasAlpha as String] as? Bool) ?? false
             let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any]
@@ -346,7 +387,7 @@ public struct WorkflowMediaContext: Sendable {
             return HeaderInfo(hasAlpha: hasAlpha, lens: lens, iso: iso)
         }
 
-        return HeaderInfo()
+        return nil
     }
 
     private static func videoCodecAndAlpha(from format: CMFormatDescription) -> (codec: String, hasAlpha: Bool) {
@@ -725,7 +766,52 @@ public struct WorkflowDryRunReport: Codable, Equatable, Sendable {
     }
 }
 
+/// Groups of facts that `WorkflowMediaContext.inspectBatch` looks up only when a graph needs them. Metadata is always
+/// read, because steps use it too.
+public enum WorkflowFact: CaseIterable, Sendable {
+    /// Codec, alpha, lens and ISO.
+    case header
+    /// Cull score and best in burst.
+    case cull
+    case loudness
+    /// Speech, moments count and clip interest.
+    case moments
+
+    public static let all = Set(allCases)
+}
+
+public extension WorkflowPredicate {
+    /// The facts `evaluate(against:)` and `observedFactText(in:)` read. Has no `default`, so a new predicate must choose.
+    var requiredFacts: Set<WorkflowFact> {
+        switch self {
+        case .videoCodec, .hasAlpha, .lens, .iso:
+            [.header]
+        case .isBestInBurst, .cullQualityScore:
+            [.cull]
+        case .integratedLoudnessLUFS:
+            [.loudness]
+        case .hasSpeech, .momentsCount, .libraryFilter:
+            [.moments]
+        case .mediaKind, .isRAW, .fileExtension, .dynamicRange, .orientation, .aspectRatio, .width, .height, .longEdge,
+             .duration, .frameRate, .filename, .folderName, .cameraMake, .cameraModel, .captureDate, .hasGPS, .placeName,
+             .hasAudio, .cullMark, .hasStyle, .hasCrop, .hasTimelineEdits, .hasRetouch, .hasSmartMask, .isEdited:
+            []
+        }
+    }
+}
+
 public extension WorkflowCondition {
+    var requiredFacts: Set<WorkflowFact> {
+        switch self {
+        case .predicate(let predicate):
+            return predicate.requiredFacts
+        case .not(let inner):
+            return inner.requiredFacts
+        case .all(let children), .any(let children):
+            return children.reduce(into: []) { $0.formUnion($1.requiredFacts) }
+        }
+    }
+
     var usesBurstGrouping: Bool {
         switch self {
         case .predicate(.isBestInBurst):
@@ -741,6 +827,19 @@ public extension WorkflowCondition {
 }
 
 public extension WorkflowGraph {
+    var requiredFacts: Set<WorkflowFact> {
+        nodes.reduce(into: []) { facts, node in
+            switch node.kind {
+            case .ifElse(let condition), .filter(let condition):
+                facts.formUnion(condition.requiredFacts)
+            case .switchRoute(let cases):
+                for item in cases { facts.formUnion(item.condition.requiredFacts) }
+            case .input, .step, .merge, .exportPreset, .unify, .audioMatch, .composite:
+                break
+            }
+        }
+    }
+
     var usesBurstGrouping: Bool {
         nodes.contains { node in
             switch node.kind {

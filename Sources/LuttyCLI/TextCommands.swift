@@ -125,7 +125,7 @@ enum TextCommands {
             }
         } else if GradeEngine.isStill(url) {
             let rawLens = decision.geometry?.rawLensCorrection ?? true
-            rawBounds = try? GradeEngine().openStill(url, lensCorrection: rawLens).extent
+            rawBounds = try? GradeEngine(context: SharedCIContexts.working).openStill(url, lensCorrection: rawLens).extent
         } else {
             rawBounds = nil
         }
@@ -322,7 +322,7 @@ enum TextCommands {
             .map { URL(fileURLWithPath: $0) }
             .filter { catalog[$0] == nil }
         if !missing.isEmpty {
-            if let loaded = try? await MediaMetadataReader.readCatalog(missing, cache: readOnly ? nil : .shared) {
+            if let loaded = try? await MediaMetadataReader.readCatalog(missing, readOnly: readOnly) {
                 for (url, metadata) in loaded {
                     catalog[url] = metadata
                 }
@@ -366,7 +366,7 @@ enum TextCommands {
         let url = URL(fileURLWithPath: file)
         var catalog: [URL: MediaMetadata] = [:]
         let metadata: MediaMetadata?
-        if let loaded = try? await MediaMetadataReader.readCatalog([url], cache: readOnly ? nil : .shared),
+        if let loaded = try? await MediaMetadataReader.readCatalog([url], readOnly: readOnly),
            let entry = loaded[url] {
             metadata = entry
             catalog[url] = entry
@@ -394,7 +394,7 @@ enum TextCommands {
         let unique = files.filter { seen.insert($0).inserted }
         let urls = unique.map { URL(fileURLWithPath: $0) }
         var catalog: [URL: MediaMetadata] = [:]
-        if let loaded = try? await MediaMetadataReader.readCatalog(urls, cache: readOnly ? nil : .shared) {
+        if let loaded = try? await MediaMetadataReader.readCatalog(urls, readOnly: readOnly) {
             catalog = loaded
         } else {
             for url in urls {

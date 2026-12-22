@@ -20,7 +20,7 @@ extension WorkspaceOperation {
         grade = try await render.prepare(grade, source: file)
         let edge = try command.integer(command["long-edge"] ?? "160", in: 1...4096, label: "long edge")
         let playbackTime = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") }
-        let frame = try await render.frame(file, at: playbackTime, grade: grade)
+        let frame = try await render.frame(file, at: playbackTime, grade: grade, rendersRepeatedly: true)
         let directory = URL(fileURLWithPath: WorkspaceState.path(args[0]), isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let native = StockLook.allCases.map { ($0.rawValue, Cube(stock: $0)) }
@@ -803,8 +803,8 @@ extension WorkspaceOperation {
             return false
         }) == true)
         let useGraphExportTargets = automationRun && hasExplicitExportNodes && requestedSet == nil && requestedPresets.isEmpty && !hasMixedBatchPresets
-        let graphMediaContexts: [String: WorkflowMediaContext] = if isGraphAutomation {
-            await AutomationCommands.mediaContexts(for: files, in: state)
+        let graphMediaContexts: [String: WorkflowMediaContext] = if isGraphAutomation, let graph = automation?.workflow.graph {
+            await AutomationCommands.mediaContexts(for: files, in: state, graph: graph)
         } else {
             [:]
         }
@@ -1404,7 +1404,7 @@ extension WorkspaceOperation {
 
         let rawCarouselSlides = stringSettings["carouselSlides"]?.trimmingCharacters(in: .whitespacesAndNewlines)
         if command["slides"] == nil && (rawCarouselSlides == nil || rawCarouselSlides!.isEmpty) {
-            let image = try GradeEngine().openStill(input, lensCorrection: grade.geometry.rawLensCorrection)
+            let image = try GradeEngine(context: SharedCIContexts.working).openStill(input, lensCorrection: grade.geometry.rawLensCorrection)
             let cropped = grade.cropBounds(in: image.extent).size
             let slideHeight = preset.id == "instagram-portrait" ? 1440 : 1350
             let recommended = CarouselSplitPlan.recommendedSlideCount(for: cropped, slideWidth: 1080, slideHeight: slideHeight)
@@ -1622,8 +1622,8 @@ extension WorkspaceOperation {
         }
 
         let isGraphAutomation = automation?.workflow.hasGraph == true
-        let graphMediaContexts: [String: WorkflowMediaContext] = if isGraphAutomation {
-            await AutomationCommands.mediaContexts(for: files, in: state)
+        let graphMediaContexts: [String: WorkflowMediaContext] = if isGraphAutomation, let graph = automation?.workflow.graph {
+            await AutomationCommands.mediaContexts(for: files, in: state, graph: graph)
         } else {
             [:]
         }

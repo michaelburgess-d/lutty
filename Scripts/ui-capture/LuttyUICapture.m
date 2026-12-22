@@ -228,6 +228,17 @@ static void handle(NSString *line) {
       }
       postMouse(NSEventTypeLeftMouseUp, w, [pts.lastObject pointValue], 1);
     }
+  } else if ([cmd isEqualToString:@"pdrag"] && parts.count > 3) {
+    // pdrag MS X1,Y1 X2,Y2 ...: a pressed drag with one event every MS milliseconds, so the app draws between events.
+    NSWindow *w = mainWindow(); NSArray *pts = parsePoints(parts, 2); double step = [parts[1] doubleValue] / 1000.0;
+    if (pts.count >= 2) {
+      for (NSUInteger i = 0; i <= pts.count; i++) {
+        NSEventType type = i == 0 ? NSEventTypeLeftMouseDown : i == pts.count ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDragged;
+        NSPoint pt = [pts[MIN(i, pts.count - 1)] pointValue];
+        // A timer in common modes still fires while a control tracks the mouse in its own event loop.
+        [NSRunLoop.mainRunLoop addTimer:[NSTimer timerWithTimeInterval:i * step repeats:NO block:^(NSTimer *t) { postMouse(type, w, pt, 1); }] forMode:NSRunLoopCommonModes];
+      }
+    }
   } else if ([cmd isEqualToString:@"key"] && parts.count > 2) {
     // key KEYCODE CHARS [cmd|shift|opt ...]: a key press delivered to the key (or front) window.
     NSEventModifierFlags mods = 0;

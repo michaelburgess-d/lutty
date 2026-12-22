@@ -799,7 +799,8 @@ public enum ProductionExport {
             }
             return result
         }
-        let image = try GradeEngine().openStill(source, lensCorrection: grade.geometry.rawLensCorrection)
+        let image = try GradeEngine(context: SharedCIContexts.working)
+            .openStill(source, lensCorrection: grade.geometry.rawLensCorrection)
         return try configuration.resolve(bounds: image.extent, grade: grade, aspect: aspect, ext: ext)
     }
 
@@ -955,7 +956,8 @@ public enum ProductionExport {
         let staging = folder.url.appending(path: "output.\(ext)")
         let tools = ext == "mkv" ? try FFmpegTools() : nil
         let encodeDestination = tools == nil ? staging : folder.url.appending(path: "encode.mp4")
-        let engine = GradeEngine()
+        let engine = GradeEngine(context: configuration.outputsVideo
+            ? GradeEngine.overlappedContext() : SharedCIContexts.working)
         var workingGrade = grade
         var stabilisationTrack: StabilisationMotionTrack?
         if configuration.isVideoSource, workingGrade.stabilisation.enabled {
@@ -1094,12 +1096,15 @@ public enum ProductionExport {
             var audioCalibration = AudioCalibrationCache()
             var planningBytes = configuration.delivery.targetBytes
             for attempt in 0..<3 {
+                // Resolving the plan solves for its crop, which is the solution this export needs.
+                var planSolution: StabilisationSolution?
                 var plan = try configuration.resolve(bounds: video.bounds, grade: grade, aspect: aspect, ext: ext,
                                                      duration: video.duration.seconds, fps: video.fps,
                                                      audioTrackCount: audioTrackCount, planningBytes: planningBytes,
                                                      sourceWarnings: video.warnings, frameDuration: video.frameDuration,
                                                      contentComplexity: complexity, sourceIsHDR: sourceIsHDR,
-                                                     stabilisationTrack: stabilisationTrack)
+                                                     stabilisationTrack: stabilisationTrack,
+                                                     onStabilisationSolved: { planSolution = $0 })
                 var exportGrade = grade
                 if exportGrade.stabilisation.enabled {
                     let gradeNormCrop = exportGrade.normalizedCrop(for: video.bounds.size)
@@ -1121,10 +1126,11 @@ public enum ProductionExport {
                                                              audioTrackCount: audioTrackCount, planningBytes: planningBytes,
                                                              sourceWarnings: video.warnings, frameDuration: video.frameDuration,
                                                              contentComplexity: complexity, sourceIsHDR: sourceIsHDR,
-                                                             stabilisationTrack: stabilisationTrack)
+                                                             stabilisationTrack: stabilisationTrack,
+                                                             onStabilisationSolved: { planSolution = $0 })
                         }
                         if let track = stabilisationTrack {
-                            exportGrade.stabilisationSolution = Self.solveStabilisation(
+                            exportGrade.stabilisationSolution = planSolution ?? Self.solveStabilisation(
                                 track: track,
                                 grade: exportGrade,
                                 planNormalizedCrop: plan.normalizedCrop,
@@ -1141,7 +1147,8 @@ public enum ProductionExport {
                         for track in video.audio { _ = try await audioCalibration.boundaries(for: track) }
                         loudness = try await AudioEditing.measureLoudness(
                             for: video.asset, edits: exportGrade.audio, deliveries: deliveries,
-                            boundaryPlans: audioCalibration.boundaryPlans, tracks: video.audio)
+                            boundaryPlans: audioCalibration.boundaryPlans, tracks: video.audio,
+                            tapes: audioCalibration.tapes)
                     }
                 }
                 let effectiveVideoLocation = includeLocation && !plan.stripGPS
@@ -1213,18 +1220,21 @@ public enum ProductionExport {
             }
             var imageScale = 1.0
             var qualityCap = 1.0
+            var drawn: DrawnStill?
             for attempt in 0..<6 {
                 try Task.checkCancellation()
+                var planSolution: StabilisationSolution?
                 let plan = try configuration.resolve(bounds: frame.image.extent, grade: grade, aspect: aspect, ext: ext,
                                                      imageScale: imageScale, qualityCap: qualityCap,
-                                                     stabilisationTrack: stabilisationTrack)
+                                                     stabilisationTrack: stabilisationTrack,
+                                                     onStabilisationSolved: { planSolution = $0 })
                 var exportGrade = grade
                 if exportGrade.stabilisation.enabled {
                     let gradeNormCrop = exportGrade.normalizedCrop(for: frame.image.extent.size)
                     let cropDiffers = !Self.normalizedCropMatches(plan.normalizedCrop, gradeNormCrop)
                     if cropDiffers || exportGrade.stabilisationSolution == nil,
                        let track = stabilisationTrack {
-                        exportGrade.stabilisationSolution = Self.solveStabilisation(
+                        exportGrade.stabilisationSolution = planSolution ?? Self.solveStabilisation(
                             track: track,
                             grade: exportGrade,
                             planNormalizedCrop: plan.normalizedCrop,
@@ -1243,7 +1253,7 @@ public enum ProductionExport {
                                    pictureUnavailable: frame.isGap,
                                    pictureOwner: frame.isGap ? nil : frame.pictureOwner,
                                    sourceTime: frame.isGap ? .invalid : frame.sourceTime,
-                                   sourceIsHDR: posterSourceIsHDR)
+                                   sourceIsHDR: posterSourceIsHDR, reusing: &drawn)
                 }
                 try folder.recordWritten(staging)
                 guard let target = plan.targetBytes else { break }
@@ -1264,6 +1274,7 @@ public enum ProductionExport {
             let image = try engine.openStill(source, lensCorrection: grade.geometry.rawLensCorrection, input: grade.input)
             var imageScale = 1.0
             var qualityCap = 1.0
+            var drawn: DrawnStill?
             for attempt in 0..<6 {
                 try Task.checkCancellation()
                 let plan = try configuration.resolve(bounds: image.extent, grade: grade, aspect: aspect, ext: ext,
@@ -1271,7 +1282,7 @@ public enum ProductionExport {
                 try folder.requireUnused(staging)
                 try autoreleasepool {
                     try writeStill(image, from: source, to: staging, plan: plan, grade: grade, engine: engine,
-                                   includeLocation: includeLocation)
+                                   includeLocation: includeLocation, reusing: &drawn)
                 }
                 try folder.recordWritten(staging)
                 guard let target = plan.targetBytes else { break }
@@ -2310,7 +2321,8 @@ extension ProductionExport {
                      imageScale: Double = 1, qualityCap: Double = 1, sourceWarnings: [String] = [],
                      frameDuration: CMTime? = nil, contentComplexity: Double? = nil,
                      sourceIsHDR: Bool = false, estimatedStillBytesOverride: Int64? = nil,
-                     stabilisationTrack: StabilisationMotionTrack? = nil) throws -> Plan {
+                     stabilisationTrack: StabilisationMotionTrack? = nil,
+                     onStabilisationSolved: ((StabilisationSolution) -> Void)? = nil) throws -> Plan {
             let isVideo = outputsVideo
             let framing = grade.framing(in: bounds)
             let canvas = framing.canvas
@@ -2527,12 +2539,14 @@ extension ProductionExport {
                 let gradeNormCrop = grade.normalizedCrop(for: bounds.size)
                 let cropDiffers = !ProductionExport.normalizedCropMatches(normalizedCrop, gradeNormCrop)
                 if let track = stabilisationTrack, (cropDiffers || grade.stabilisationSolution == nil) {
-                    effectiveStabilisationSolution = ProductionExport.solveStabilisation(
+                    let solution = ProductionExport.solveStabilisation(
                         track: track,
                         grade: grade,
                         planNormalizedCrop: normalizedCrop,
                         sourceExtent: bounds
                     )
+                    effectiveStabilisationSolution = solution
+                    onStabilisationSolved?(solution)
                 } else {
                     effectiveStabilisationSolution = grade.stabilisationSolution
                 }

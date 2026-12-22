@@ -251,9 +251,8 @@ public enum ProjectPackageStore: Sendable {
             throw ProjectError.ioFailed("Could not initialise project edits database: \(error.localizedDescription)")
         }
 
-        let resolvedMedia = validatedManifest.mediaItems.map {
-            ProjectPathResolver.resolve(mediaRef: $0, packageURL: standardizedPackage, checkSymlinkEscape: true)
-        }
+        let resolvedMedia = ProjectPathResolver.resolve(
+            mediaRefs: validatedManifest.mediaItems, packageURL: standardizedPackage)
         let resolvedFolder = validatedManifest.linkedFolder.flatMap {
             ProjectPathResolver.resolve(folderRef: $0, packageURL: standardizedPackage).url
         }
@@ -350,9 +349,7 @@ public enum ProjectPackageStore: Sendable {
             )
         }
 
-        let resolvedMedia = manifest.mediaItems.map {
-            ProjectPathResolver.resolve(mediaRef: $0, packageURL: standardizedPackage, checkSymlinkEscape: true)
-        }
+        let resolvedMedia = ProjectPathResolver.resolve(mediaRefs: manifest.mediaItems, packageURL: standardizedPackage)
         let folderResolution = manifest.linkedFolder.map {
             ProjectPathResolver.resolve(folderRef: $0, packageURL: standardizedPackage)
         }
@@ -727,9 +724,8 @@ public enum ProjectPackageStore: Sendable {
                 dryRun: false
             )
             opened.manifest = consolidation.updatedManifest
-            opened.resolvedMedia = consolidation.updatedManifest.mediaItems.map {
-                ProjectPathResolver.resolve(mediaRef: $0, packageURL: standardizedDestination, checkSymlinkEscape: true)
-            }
+            opened.resolvedMedia = ProjectPathResolver.resolve(
+                mediaRefs: consolidation.updatedManifest.mediaItems, packageURL: standardizedDestination)
         }
         return opened
     }

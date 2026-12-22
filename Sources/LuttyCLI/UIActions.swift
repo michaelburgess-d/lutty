@@ -1273,7 +1273,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 let grade = try state.decision(file).grade(library: state.styleURLs)
                 try await applyNavigation(.navigate(page: "picture"))
                 try await applyNavigation(.stopPlayback)
-                guard let proposal = try await GradeEngine().suggestFrame(for: URL(fileURLWithPath: file), grade: grade) else { return }
+                guard let proposal = try await GradeEngine(context: SharedCIContexts.working).suggestFrame(for: URL(fileURLWithPath: file), grade: grade) else { return }
                 try await applyNavigation(.setCropDraft(proposal.rectangle, geometry: proposal.geometry.normalized, file: file))
             }
         case .commitCrop:

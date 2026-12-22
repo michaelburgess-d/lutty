@@ -252,15 +252,54 @@ package enum FrameRankAnalysis {
             return (existingCached, nil)
         }
 
+        let decoded = try await decodeFrame(at: seconds, timeline: timeline, grade: grade)
+        guard let rendered = try measureFrame(
+            decoded, grade: grade, edited: edited, engine: engine, keepsImage: semanticModel != nil,
+            localQuery: localQuery, existingCached: existingCached
+        ) else { return nil }
+        try Task.checkCancellation()
+
+        var clipEmbedding: [Float]?
+        if let semanticModel, let cgImage = rendered.cgImageForCLIP {
+            clipEmbedding = try await semanticModel.embed(image: cgImage)
+        }
+        return (rendered.sample, clipEmbedding)
+    }
+
+    package struct DecodedFrame: Sendable {
+        let pts: CMTime
+        let frame: VideoPreviewFrame
+        let isHDRToneMapped: Bool
+    }
+
+    /// The decoding half of `analyzeFrame`. `timeline` reads fastest when times ascend.
+    package static func decodeFrame(
+        at seconds: Double, timeline: VideoFrameTimeline, grade: Grade
+    ) async throws -> DecodedFrame {
         let pts = try await timeline.steppedTimestamp(from: seconds, by: 0)
         let decoded = try await timeline.batchFrame(at: pts, input: grade.input, longEdge: analysisLongEdge)
         try Task.checkCancellation()
-
-        let actualSeconds = decoded.time
         let hdr = await timeline.hasHDRTransfer
         let isHDRToneMapped = grade.input.hdrTransferOverride != nil || (grade.input == .display && hdr)
+        return DecodedFrame(pts: pts, frame: decoded, isHDRToneMapped: isHDRToneMapped)
+    }
 
-        let rendered: (sample: FrameRankSample, cgImageForCLIP: CGImage?)? = try autoreleasepool {
+    /// The per-frame half of `analyzeFrame`, except the OpenCLIP embedding of the image it returns when `keepsImage`.
+    package static func measureFrame(
+        _ source: DecodedFrame,
+        grade: Grade,
+        edited: Bool,
+        engine: GradeEngine,
+        keepsImage: Bool,
+        localQuery: FrameVisualQuery?,
+        existingCached: FrameRankSample?
+    ) throws -> (sample: FrameRankSample, cgImageForCLIP: CGImage?)? {
+        let pts = source.pts
+        let decoded = source.frame
+        let actualSeconds = decoded.time
+        let isHDRToneMapped = source.isHDRToneMapped
+
+        return try autoreleasepool {
             let outputCI: CIImage
             if edited {
                 outputCI = engine.render(
@@ -301,17 +340,8 @@ package enum FrameRankAnalysis {
                 sample.localScore = evidence.score
                 sample.localReasons = evidence.reasons
             }
-            return (sample, semanticModel != nil ? cgImage : nil)
+            return (sample, keepsImage ? cgImage : nil)
         }
-
-        guard let rendered else { return nil }
-        try Task.checkCancellation()
-
-        var clipEmbedding: [Float]?
-        if let semanticModel, let cgImage = rendered.cgImageForCLIP {
-            clipEmbedding = try await semanticModel.embed(image: cgImage)
-        }
-        return (rendered.sample, clipEmbedding)
     }
 
     /// Extracts low-level spatial blocks, histogram, tonal spread, colorfulness, and attention-saliency

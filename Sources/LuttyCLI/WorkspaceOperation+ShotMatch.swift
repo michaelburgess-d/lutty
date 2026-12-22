@@ -35,7 +35,7 @@ extension WorkspaceOperation {
             throw CLIError.usage("Choose either --file or --scope.")
         }
         let spec = try await prepareApplySpec()
-        let matcher = ShotMatcher(engine: GradeEngine(), useCache: true)
+        let matcher = ShotMatcher(engine: GradeEngine(context: SharedCIContexts.working), useCache: true)
 
         let preparedRef: PreparedShotMatchReference
         do {
@@ -214,7 +214,7 @@ extension WorkspaceOperation {
 
     private func applyShotMatch() async throws -> (Any, WorkspaceState?) {
         let spec = try await prepareApplySpec()
-        let matcher = ShotMatcher(engine: GradeEngine(), useCache: spec.useCache)
+        let matcher = ShotMatcher(engine: GradeEngine(context: SharedCIContexts.working), useCache: spec.useCache)
         let preparedReference: PreparedShotMatchReference
         do {
             preparedReference = try await matcher.prepareReference(

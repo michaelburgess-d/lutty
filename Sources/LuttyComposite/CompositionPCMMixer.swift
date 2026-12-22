@@ -226,12 +226,6 @@ public final class CompositionAudioMixer: CompositionAudioProvider, @unchecked S
     private protocol VoiceStream: AnyObject {
         var masterStartFrame: Int64 { get }
         var masterEndFrame: Int64 { get }
-        var voiceStartSeconds: Double { get }
-        var editedDurationSeconds: Double { get }
-        var baseGain: Double { get }
-        var gainEnvelope: CompositionGainEnvelope { get }
-        var fadeInDuration: Double { get }
-        var fadeOutDuration: Double { get }
 
         /// Accumulates frames for `[chunkStartFrame, chunkStartFrame + frameCount)` into interleaved
         /// stereo `destination` (`frameCount * 2` floats), applying envelope and fade gains.
@@ -249,12 +243,7 @@ public final class CompositionAudioMixer: CompositionAudioProvider, @unchecked S
     private final class FileVoiceStream: VoiceStream {
         let masterStartFrame: Int64
         let masterEndFrame: Int64
-        let voiceStartSeconds: Double
-        let editedDurationSeconds: Double
-        let baseGain: Double
-        let gainEnvelope: CompositionGainEnvelope
-        let fadeInDuration: Double
-        let fadeOutDuration: Double
+        private let voiceGain: CompositionVoiceGain
 
         private var prepared: MediaFormats.PreparedVideo?
         private var source: AudioSampleSource?
@@ -275,15 +264,17 @@ public final class CompositionAudioMixer: CompositionAudioProvider, @unchecked S
             source: AudioSampleSource,
             renderer: AudioExportRenderer
         ) {
-            self.voiceStartSeconds = voice.masterOffset.seconds
-            self.editedDurationSeconds = editedDurationSeconds
             self.masterStartFrame = Int64((voice.masterOffset.seconds * sampleRate).rounded())
             let localFrames = Int64((editedDurationSeconds * sampleRate).rounded())
             self.masterEndFrame = self.masterStartFrame + max(0, localFrames)
-            self.baseGain = voice.baseGain
-            self.gainEnvelope = voice.gainEnvelope
-            self.fadeInDuration = voice.fadeInDuration
-            self.fadeOutDuration = voice.fadeOutDuration
+            self.voiceGain = CompositionVoiceGain(
+                voiceStartSeconds: voice.masterOffset.seconds,
+                editedDurationSeconds: editedDurationSeconds,
+                baseGain: voice.baseGain,
+                gainEnvelope: voice.gainEnvelope,
+                fadeInDuration: voice.fadeInDuration,
+                fadeOutDuration: voice.fadeOutDuration
+            )
             self.prepared = prepared
             self.source = source
             self.renderer = renderer
@@ -341,22 +332,16 @@ public final class CompositionAudioMixer: CompositionAudioProvider, @unchecked S
                 pendingReadOffsetFrames += advance
                 let availableNow = Int(min(neededLocalEnd, bufferLastLocal) - currentLocal)
 
-                for i in 0..<availableNow {
-                    let mFrame = currentMaster + Int64(i)
-                    let mSeconds = Double(mFrame) / sampleRate
-                    let gain = Float(CompositionAudioVoice.evaluateEffectiveGain(
-                        atMasterTime: mSeconds,
-                        voiceStartSeconds: voiceStartSeconds,
-                        editedDurationSeconds: editedDurationSeconds,
-                        baseGain: baseGain,
-                        gainEnvelope: gainEnvelope,
-                        fadeInDuration: fadeInDuration,
-                        fadeOutDuration: fadeOutDuration
-                    ))
-                    let srcIdx = (pendingReadOffsetFrames + i) * 2
-                    let dstIdx = Int(mFrame - masterStart) * 2
-                    destination[dstIdx + 0] += pendingInterleaved[srcIdx + 0] * gain
-                    destination[dstIdx + 1] += pendingInterleaved[srcIdx + 1] * gain
+                let sourceBase = pendingReadOffsetFrames * 2
+                let destinationBase = Int(currentMaster - masterStart) * 2
+                pendingInterleaved.withUnsafeBufferPointer { source in
+                    destination.withUnsafeMutableBufferPointer { mixed in
+                        voiceGain.forEachRun(from: currentMaster, count: availableNow, sampleRate: sampleRate) { run, gain in
+                            for i in (run.lowerBound * 2)..<(run.upperBound * 2) {
+                                mixed[destinationBase + i] += source[sourceBase + i] * gain
+                            }
+                        }
+                    }
                 }
 
                 pendingReadOffsetFrames += availableNow
@@ -465,24 +450,22 @@ public final class CompositionAudioMixer: CompositionAudioProvider, @unchecked S
     private final class SyntheticVoiceStream: VoiceStream {
         let masterStartFrame: Int64
         let masterEndFrame: Int64
-        let voiceStartSeconds: Double
-        let editedDurationSeconds: Double
-        let baseGain: Double
-        let gainEnvelope: CompositionGainEnvelope
-        let fadeInDuration: Double
-        let fadeOutDuration: Double
+        private let voiceGain: CompositionVoiceGain
         private let renderSample: @Sendable (Int64, Double) -> (Float, Float)
 
         init(voice: CompositionSyntheticVoice, sampleRate: Double) {
-            self.voiceStartSeconds = voice.masterOffset.seconds
-            self.editedDurationSeconds = max(0, voice.duration.seconds)
+            let editedDurationSeconds = max(0, voice.duration.seconds)
             self.masterStartFrame = Int64((voice.masterOffset.seconds * sampleRate).rounded())
-            let localFrames = Int64((self.editedDurationSeconds * sampleRate).rounded())
+            let localFrames = Int64((editedDurationSeconds * sampleRate).rounded())
             self.masterEndFrame = self.masterStartFrame + max(0, localFrames)
-            self.baseGain = voice.baseGain
-            self.gainEnvelope = voice.gainEnvelope
-            self.fadeInDuration = voice.fadeInDuration
-            self.fadeOutDuration = voice.fadeOutDuration
+            self.voiceGain = CompositionVoiceGain(
+                voiceStartSeconds: voice.masterOffset.seconds,
+                editedDurationSeconds: editedDurationSeconds,
+                baseGain: voice.baseGain,
+                gainEnvelope: voice.gainEnvelope,
+                fadeInDuration: voice.fadeInDuration,
+                fadeOutDuration: voice.fadeOutDuration
+            )
             self.renderSample = voice.renderSample
         }
 
@@ -498,23 +481,17 @@ public final class CompositionAudioMixer: CompositionAudioProvider, @unchecked S
             let overlapEnd = min(masterEnd, masterEndFrame)
             guard overlapStart < overlapEnd else { return }
 
-            for mFrame in overlapStart..<overlapEnd {
-                if isCancelled() { throw CancellationError() }
-                let localFrame = mFrame - masterStartFrame
-                let (l, r) = renderSample(localFrame, sampleRate)
-                let mSeconds = Double(mFrame) / sampleRate
-                let gain = Float(CompositionAudioVoice.evaluateEffectiveGain(
-                    atMasterTime: mSeconds,
-                    voiceStartSeconds: voiceStartSeconds,
-                    editedDurationSeconds: editedDurationSeconds,
-                    baseGain: baseGain,
-                    gainEnvelope: gainEnvelope,
-                    fadeInDuration: fadeInDuration,
-                    fadeOutDuration: fadeOutDuration
-                ))
-                let dstIdx = Int(mFrame - masterStart) * 2
-                destination[dstIdx + 0] += l * gain
-                destination[dstIdx + 1] += r * gain
+            try voiceGain.forEachRun(
+                from: overlapStart, count: Int(overlapEnd - overlapStart), sampleRate: sampleRate
+            ) { run, gain in
+                for i in run {
+                    if isCancelled() { throw CancellationError() }
+                    let mFrame = overlapStart + Int64(i)
+                    let (l, r) = renderSample(mFrame - masterStartFrame, sampleRate)
+                    let dstIdx = Int(mFrame - masterStart) * 2
+                    destination[dstIdx + 0] += l * gain
+                    destination[dstIdx + 1] += r * gain
+                }
             }
         }
 

@@ -4,6 +4,7 @@ import CoreGraphics
 import CoreImage
 import Foundation
 import ImageIO
+import os
 import Vision
 
 /// On-device photo and video quality analyzer for Batch Culling (Plan 51).
@@ -215,64 +216,17 @@ public actor CullAnalyzer {
             resolvedInputs[url] = await Self.resolvedInputProfile(for: url, inherited: inherited)
         }
 
-        // Pre-compute fingerprints and cache keys once.
-        typealias CacheLookup = (
-            fingerprint: SourceFingerprint,
-            key: AnalysisCacheKey,
-            featurePrintKey: AnalysisCacheKey?
-        )
-        var lookups: [URL: CacheLookup] = [:]
-        if cache != nil {
-            for url in urls {
-                try Task.checkCancellation()
-                let standardized = url.standardizedFileURL
-                let profile = resolvedInputs[url] ?? .display
-                if let fp = SourceFingerprint(standardized),
-                   let key = Self.cacheKey(for: fp, inputProfile: profile) {
-                    let fpKey = Self.featurePrintCacheKey(for: fp, inputProfile: profile)
-                    lookups[url] = (fp, key, fpKey)
-                }
-            }
-        }
-
-        let generation: String?
+        let lookups = try cacheLookups(for: urls, resolvedInputs: resolvedInputs)
+        let stored = try force ? nil : storedAnalyses(for: urls, lookups: lookups)
+        let generation = stored?.generation ?? (try? cache?.generation())
         var completed = 0
-        if !force, let cache, !lookups.isEmpty {
-            var keysToFetch: [AnalysisCacheKey] = []
-            keysToFetch.reserveCapacity(lookups.count * 2)
-            for lookup in lookups.values {
-                keysToFetch.append(lookup.key)
-                if let fpKey = lookup.featurePrintKey {
-                    keysToFetch.append(fpKey)
-                }
+        if let stored {
+            for url in urls {
+                guard let hit = stored.hits[url] else { continue }
+                results[url] = hit
+                completed += 1
+                onProgress?(completed, total, url, hit)
             }
-            if let snapshot = try? cache.get(keysToFetch) {
-                generation = snapshot.generation
-                let decoder = JSONDecoder()
-                for url in urls {
-                    try Task.checkCancellation()
-                    guard let lookup = lookups[url],
-                          let data = snapshot.hits[lookup.key],
-                          let decoded = try? decoder.decode(CullAnalysis.self, from: data),
-                          decoded.version == CullAnalysis.currentVersion,
-                          !decoded.analysisFailed else { continue }
-                    let hydrated: CullAnalysis
-                    if decoded.featurePrintData != nil {
-                        hydrated = decoded
-                    } else if let fpKey = lookup.featurePrintKey, let fpData = snapshot.hits[fpKey] {
-                        hydrated = decoded.withFeaturePrintData(fpData)
-                    } else {
-                        continue
-                    }
-                    results[url] = hydrated
-                    completed += 1
-                    onProgress?(completed, total, url, hydrated)
-                }
-            } else {
-                generation = try? cache.generation()
-            }
-        } else {
-            generation = try? cache?.generation()
         }
 
         let misses = urls.filter { results[$0] == nil }
@@ -319,62 +273,247 @@ public actor CullAnalyzer {
                    let cacheHandle,
                    let cacheGeneration {
                     pendingWrites.append(PendingCacheWrite(
-                        url: url,
-                        fingerprint: lookup.fingerprint,
-                        key: lookup.key,
-                        featurePrintKey: lookup.featurePrintKey,
-                        analysis: analysis
+                        url: url, lookup: lookup, analysis: analysis, generation: cacheGeneration
                     ))
                     if pendingWrites.count >= Self.cacheWriteBatchSize {
-                        Self.flushBatchWrites(pendingWrites, to: cacheHandle, generation: cacheGeneration)
+                        Self.flushBatchWrites(pendingWrites, to: cacheHandle)
                         pendingWrites.removeAll(keepingCapacity: true)
                     }
                 }
                 enqueueNext()
             }
 
-            if !pendingWrites.isEmpty, let cacheHandle, let cacheGeneration {
-                Self.flushBatchWrites(pendingWrites, to: cacheHandle, generation: cacheGeneration)
+            if !pendingWrites.isEmpty, let cacheHandle {
+                Self.flushBatchWrites(pendingWrites, to: cacheHandle)
             }
         }
 
         return results
     }
 
-    private struct PendingCacheWrite: Sendable {
+    /// The analyses already stored for `urls`, read in one go. Decodes no media; files without an entry are absent.
+    public func cachedAnalyses(
+        for urls: [URL],
+        inputProfileForURL: (@Sendable (URL) -> InputProfile?)? = nil
+    ) async throws -> [URL: CullAnalysis] {
+        guard cache != nil, !urls.isEmpty else { return [:] }
+        var resolvedInputs: [URL: InputProfile] = [:]
+        resolvedInputs.reserveCapacity(urls.count)
+        for url in urls {
+            try Task.checkCancellation()
+            resolvedInputs[url] = await Self.resolvedInputProfile(for: url, inherited: inputProfileForURL?(url))
+        }
+        let lookups = try cacheLookups(for: urls, resolvedInputs: resolvedInputs)
+        return try storedAnalyses(for: urls, lookups: lookups)?.hits ?? [:]
+    }
+
+    /// What `analyzeStream` should do next.
+    public enum StreamStep: Sendable {
+        case analyze(URL, inputProfile: InputProfile?)
+        /// Nothing to hand out for now, such as while the run is paused.
+        case wait
+        case finished
+    }
+
+    /// Analyses the files `next` hands out, at most `maxConcurrency` at a time, and passes each result to `receive`
+    /// as it completes. A slow file holds up only its own worker.
+    ///
+    /// `next(false)` must answer at once. When it answers `.wait` and nothing is running, results are stored and
+    /// `next(true)` is called, which may suspend until there is something to do.
+    public func analyzeStream(
+        next: @Sendable (_ mayWait: Bool) async -> StreamStep,
+        receive: @Sendable (URL, CullAnalysis) async -> Void
+    ) async throws {
+        let cache = self.cache
+        let engine = self.engine
+        let limit = maxConcurrency
+
+        try await withThrowingTaskGroup(of: StreamedAnalysis.self) { group in
+            var writes: [PendingCacheWrite] = []
+            var lastWrite = ContinuousClock.now
+
+            func store() {
+                if let cache { Self.flushBatchWrites(writes, to: cache) }
+                writes.removeAll(keepingCapacity: true)
+                lastWrite = .now
+            }
+
+            do {
+                var running = 0
+                var finished = false
+                while true {
+                    filling: while !finished, running < limit {
+                        var step = await next(false)
+                        if case .wait = step {
+                            if running > 0 { break filling }
+                            store()
+                            step = await next(true)
+                        }
+                        try Task.checkCancellation()
+                        switch step {
+                        case .analyze(let url, let inputProfile):
+                            running += 1
+                            group.addTask {
+                                try await Self.analyzeStreamed(
+                                    url, inputProfile: inputProfile, cache: cache, engine: engine
+                                )
+                            }
+                        case .wait:
+                            continue filling
+                        case .finished:
+                            finished = true
+                        }
+                    }
+                    guard let result = try await group.next() else { break }
+                    running -= 1
+                    if let write = result.write { writes.append(write) }
+                    try Task.checkCancellation()
+                    await receive(result.url, result.analysis)
+                    if writes.count >= Self.cacheWriteBatchSize || ContinuousClock.now - lastWrite >= .seconds(2) {
+                        store()
+                    }
+                }
+            } catch {
+                // Writing is skipped in a cancelled task, and these results are finished work.
+                if let cache, !writes.isEmpty {
+                    let finished = writes
+                    await Task.detached { Self.flushBatchWrites(finished, to: cache) }.value
+                }
+                throw error
+            }
+            store()
+        }
+    }
+
+    private struct StreamedAnalysis: Sendable {
         let url: URL
+        let analysis: CullAnalysis
+        let write: PendingCacheWrite?
+    }
+
+    private static func analyzeStreamed(
+        _ url: URL, inputProfile: InputProfile?, cache: AnalysisCache?, engine: GradeEngine
+    ) async throws -> StreamedAnalysis {
+        try Task.checkCancellation()
+        let standardized = url.standardizedFileURL
+        let resolvedInput = await resolvedInputProfile(for: url, inherited: inputProfile)
+        try Task.checkCancellation()
+        let lookup = cache == nil ? nil : cacheLookup(for: url, inputProfile: resolvedInput)
+
+        // Read before decoding, so clearing the cache meanwhile discards the write.
+        var generation: String?
+        if let cache, let lookup {
+            if let snapshot = try? cache.get(lookup.keys) {
+                generation = snapshot.generation
+                if let hit = storedAnalysis(for: lookup, in: snapshot.hits, decoder: JSONDecoder()) {
+                    return StreamedAnalysis(url: url, analysis: hit, write: nil)
+                }
+            } else {
+                generation = try? cache.generation()
+            }
+        }
+
+        let analysis = try await computeAnalysis(for: standardized, inputProfile: resolvedInput, engine: engine)
+        try Task.checkCancellation()
+        var write: PendingCacheWrite?
+        if !analysis.analysisFailed, let lookup, let generation {
+            write = PendingCacheWrite(url: url, lookup: lookup, analysis: analysis, generation: generation)
+        }
+        return StreamedAnalysis(url: url, analysis: analysis, write: write)
+    }
+
+    private struct CacheLookup: Sendable {
         let fingerprint: SourceFingerprint
         let key: AnalysisCacheKey
         let featurePrintKey: AnalysisCacheKey?
+
+        var keys: [AnalysisCacheKey] { [key] + (featurePrintKey.map { [$0] } ?? []) }
+    }
+
+    private static func cacheLookup(for url: URL, inputProfile: InputProfile) -> CacheLookup? {
+        guard let fingerprint = SourceFingerprint(url.standardizedFileURL),
+              let key = cacheKey(for: fingerprint, inputProfile: inputProfile) else { return nil }
+        return CacheLookup(
+            fingerprint: fingerprint,
+            key: key,
+            featurePrintKey: featurePrintCacheKey(for: fingerprint, inputProfile: inputProfile)
+        )
+    }
+
+    private func cacheLookups(
+        for urls: [URL], resolvedInputs: [URL: InputProfile]
+    ) throws -> [URL: CacheLookup] {
+        guard cache != nil else { return [:] }
+        var lookups: [URL: CacheLookup] = [:]
+        lookups.reserveCapacity(urls.count)
+        for url in urls {
+            try Task.checkCancellation()
+            lookups[url] = Self.cacheLookup(for: url, inputProfile: resolvedInputs[url] ?? .display)
+        }
+        return lookups
+    }
+
+    /// Valid stored analyses and the cache generation they were read at, or nil when the cache could not be read.
+    private func storedAnalyses(
+        for urls: [URL], lookups: [URL: CacheLookup]
+    ) throws -> (hits: [URL: CullAnalysis], generation: String)? {
+        guard let cache, !lookups.isEmpty,
+              let snapshot = try? cache.get(lookups.values.flatMap(\.keys)) else { return nil }
+        let decoder = JSONDecoder()
+        var hits: [URL: CullAnalysis] = [:]
+        hits.reserveCapacity(urls.count)
+        for url in urls where hits[url] == nil {
+            try Task.checkCancellation()
+            guard let lookup = lookups[url] else { continue }
+            hits[url] = Self.storedAnalysis(for: lookup, in: snapshot.hits, decoder: decoder)
+        }
+        return (hits, snapshot.generation)
+    }
+
+    private static func storedAnalysis(
+        for lookup: CacheLookup, in payloads: [AnalysisCacheKey: Data], decoder: JSONDecoder
+    ) -> CullAnalysis? {
+        guard let data = payloads[lookup.key],
+              let decoded = try? decoder.decode(CullAnalysis.self, from: data),
+              decoded.version == CullAnalysis.currentVersion,
+              !decoded.analysisFailed else { return nil }
+        if decoded.featurePrintData != nil { return decoded }
+        guard let featurePrintKey = lookup.featurePrintKey, let data = payloads[featurePrintKey] else { return nil }
+        return decoded.withFeaturePrintData(data)
+    }
+
+    private struct PendingCacheWrite: Sendable {
+        let url: URL
+        let lookup: CacheLookup
         let analysis: CullAnalysis
+        let generation: String
     }
 
     private static func flushBatchWrites(
         _ batch: [PendingCacheWrite],
-        to cache: AnalysisCache,
-        generation: String
+        to cache: AnalysisCache
     ) {
         guard !batch.isEmpty, !Task.isCancelled else { return }
         let encoder = JSONEncoder()
-        var entries: [(key: AnalysisCacheKey, payload: Data)] = []
-        entries.reserveCapacity(batch.count * 2)
+        var entriesByGeneration: [String: [(key: AnalysisCacheKey, payload: Data)]] = [:]
         for item in batch {
             guard !Task.isCancelled,
-                  SourceFingerprint(item.url.standardizedFileURL) == item.fingerprint else {
+                  SourceFingerprint(item.url.standardizedFileURL) == item.lookup.fingerprint else {
                 continue
             }
-            if let fpKey = item.featurePrintKey, let fpData = item.analysis.featurePrintData {
+            if let fpKey = item.lookup.featurePrintKey, let fpData = item.analysis.featurePrintData {
                 guard let cullPayload = try? encoder.encode(item.analysis.withFeaturePrintData(nil)) else {
                     continue
                 }
-                entries.append((item.key, cullPayload))
-                entries.append((fpKey, fpData))
+                entriesByGeneration[item.generation, default: []].append((item.lookup.key, cullPayload))
+                entriesByGeneration[item.generation, default: []].append((fpKey, fpData))
             } else if let cullPayload = try? encoder.encode(item.analysis) {
-                entries.append((item.key, cullPayload))
+                entriesByGeneration[item.generation, default: []].append((item.lookup.key, cullPayload))
             }
         }
-        guard !entries.isEmpty else { return }
-        try? cache.put(entries, generation: generation)
+        for (generation, entries) in entriesByGeneration {
+            try? cache.put(entries, generation: generation)
+        }
     }
 
     /// Maximum side length (in native pixels) decoded by `nativeROISharpness` for bounded 1:1 burst tie-breaks.
@@ -647,30 +786,27 @@ public actor CullAnalyzer {
         engine: GradeEngine
     ) async throws -> CullAnalysis {
         try Task.checkCancellation()
-        let captureDate = await resolveCaptureDate(for: url)
-        try Task.checkCancellation()
+        // The metadata read overlaps the decode.
+        async let captureDate = resolveCaptureDate(for: url)
 
         guard FileManager.default.fileExists(atPath: url.path) else {
-            return .failed(captureDate: captureDate, reason: "File not found.")
+            return .failed(captureDate: await captureDate, reason: "File not found.")
         }
 
         do {
             if MediaFormats.isVideo(url) {
-                return try await analyzeVideo(
-                    url,
-                    captureDate: captureDate,
-                    inputProfile: inputProfile,
-                    engine: engine
-                )
+                let analysis = try await analyzeVideo(url, inputProfile: inputProfile, engine: engine)
+                return analysis.withCaptureDate(await captureDate)
             } else if MediaFormats.isStill(url) {
-                return try await analyzeStill(url, captureDate: captureDate, engine: engine)
+                let analysis = try await analyzeStill(url, engine: engine)
+                return analysis.withCaptureDate(await captureDate)
             } else {
-                return .failed(captureDate: captureDate, reason: "Unsupported media format.")
+                return .failed(captureDate: await captureDate, reason: "Unsupported media format.")
             }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            return .failed(captureDate: captureDate, reason: error.localizedDescription)
+            return .failed(captureDate: await captureDate, reason: error.localizedDescription)
         }
     }
 
@@ -683,7 +819,6 @@ public actor CullAnalyzer {
 
     private static func analyzeStill(
         _ url: URL,
-        captureDate: Date?,
         engine: GradeEngine
     ) async throws -> CullAnalysis {
         try Task.checkCancellation()
@@ -705,7 +840,7 @@ public actor CullAnalyzer {
             }
 
             try Task.checkCancellation()
-            return try analyzeCGImageSync(image, captureDate: captureDate)
+            return try analyzeCGImageSync(image, captureDate: nil)
         }
     }
 
@@ -767,7 +902,6 @@ public actor CullAnalyzer {
 
     private static func analyzeVideo(
         _ url: URL,
-        captureDate: Date?,
         inputProfile: InputProfile,
         engine: GradeEngine
     ) async throws -> CullAnalysis {
@@ -788,41 +922,46 @@ public actor CullAnalyzer {
             logGrade.rendering = .standard
             logGrade.autoMode = .off
         }
+        let sampleGrade = logGrade
 
         let maxSampleSeconds = max(0, durationSeconds - 1.0 / max(timeline.fps, 1.0))
 
         var frameAnalyses: [CullAnalysis] = []
         frameAnalyses.reserveCapacity(videoSamplePositions.count)
 
-        for fraction in videoSamplePositions {
-            try Task.checkCancellation()
-            let sampleSeconds = min(max(0, durationSeconds * fraction), maxSampleSeconds)
-            guard let previewFrame = try? await timeline.frame(
-                at: sampleSeconds,
-                input: inputProfile,
-                longEdge: analysisLongEdge
-            ) else {
-                continue
+        // Decode and render the next sample while this one is analysed.
+        let positions = OSAllocatedUnfairLock(initialState: videoSamplePositions[...])
+        try await withOrderedPrefetch(depth: 1) { () -> CGImage? in
+            while let fraction = positions.withLock({ $0.popFirst() }) {
+                try Task.checkCancellation()
+                let sampleSeconds = min(max(0, durationSeconds * fraction), maxSampleSeconds)
+                guard let previewFrame = try? await timeline.frame(
+                    at: sampleSeconds,
+                    input: inputProfile,
+                    longEdge: analysisLongEdge
+                ) else {
+                    continue
+                }
+                try Task.checkCancellation()
+                let displayImage: CGImage? = autoreleasepool {
+                    let scaled = PreviewMedia.scaled(previewFrame.image, longEdge: analysisLongEdge)
+                    let outputCI: CIImage
+                    if isLog {
+                        outputCI = engine.render(scaled, with: sampleGrade, includeText: false)
+                    } else {
+                        // For .display, .hlg, and .pq, VideoFrameTimeline / GradeEngine.videoFrame
+                        // already applies canonical Rec.709 decode or HDRTransform.working BT.2408 shoulder.
+                        outputCI = scaled
+                    }
+                    return renderToSRGBCGImage(outputCI, context: engine.context)
+                }
+                if let displayImage { return displayImage }
             }
+            return nil
+        } consume: { displayImage in
             try Task.checkCancellation()
             let frameResult: CullAnalysis? = autoreleasepool {
-                let scaled = PreviewMedia.scaled(previewFrame.image, longEdge: analysisLongEdge)
-                let outputCI: CIImage
-                if isLog {
-                    outputCI = engine.render(scaled, with: logGrade, includeText: false)
-                } else {
-                    // For .display, .hlg, and .pq, VideoFrameTimeline / GradeEngine.videoFrame
-                    // already applies canonical Rec.709 decode or HDRTransform.working BT.2408 shoulder.
-                    outputCI = scaled
-                }
-                guard let displayImage = renderToSRGBCGImage(outputCI, context: engine.context) else {
-                    return nil
-                }
-                return try? analyzeCGImageSync(
-                    displayImage,
-                    captureDate: captureDate,
-                    isHDRToneMapped: isHDRToneMapped
-                )
+                try? analyzeCGImageSync(displayImage, captureDate: nil, isHDRToneMapped: isHDRToneMapped)
             }
             if let frameResult {
                 frameAnalyses.append(frameResult)
@@ -833,10 +972,10 @@ public actor CullAnalyzer {
             throw LuttyError.message("Could not extract any frames from \(url.lastPathComponent).")
         }
 
-        return aggregateVideoFrames(frameAnalyses, captureDate: captureDate)
+        return aggregateVideoFrames(frameAnalyses)
     }
 
-    private static func aggregateVideoFrames(_ frames: [CullAnalysis], captureDate: Date?) -> CullAnalysis {
+    private static func aggregateVideoFrames(_ frames: [CullAnalysis]) -> CullAnalysis {
         let sorted = frames.sorted { $0.compositeScore > $1.compositeScore }
         let best = sorted[0]
         let top = Array(sorted.prefix(2))
@@ -922,7 +1061,7 @@ public actor CullAnalyzer {
             faces: best.faces,
             compositeScore: composite,
             featurePrintData: best.featurePrintData,
-            captureDate: captureDate,
+            captureDate: nil,
             analysisFailed: false,
             failureReason: nil,
             anyChannelClippedHighlights: avgAnyChannelClipped,
@@ -945,17 +1084,16 @@ public actor CullAnalyzer {
         let yRange: Range<Int>
     }
 
-    private static func analyzeCGImageSync(
-        _ cgImage: CGImage,
-        captureDate: Date?,
-        useAesthetics: Bool = true,
-        isHDRToneMapped: Bool = false
-    ) throws -> CullAnalysis {
+    private struct VisionMeasurements {
+        let featurePrintData: Data?
+        let aestheticsScore: Float?
+        let isUtility: Bool?
+        let faceEntries: [DetectedFaceEntry]
+    }
+
+    private static func measureWithVision(_ cgImage: CGImage, useAesthetics: Bool) throws -> VisionMeasurements {
         let width = cgImage.width
         let height = cgImage.height
-        guard width > 0, height > 0 else {
-            throw LuttyError.message("Image has empty dimensions.")
-        }
 
         // 1. Batched core Vision requests sharing one image pyramid.
         // Run VNDetectFaceRectanglesRequest (Rev 3) first so yaw & pitch are reliably populated.
@@ -1064,6 +1202,45 @@ public actor CullAnalyzer {
             faceEntries = []
         }
 
+        return VisionMeasurements(
+            featurePrintData: featurePrintData,
+            aestheticsScore: aestheticsScore,
+            isUtility: isUtility,
+            faceEntries: faceEntries
+        )
+    }
+
+    private static func analyzeCGImageSync(
+        _ cgImage: CGImage,
+        captureDate: Date?,
+        useAesthetics: Bool = true,
+        isHDRToneMapped: Bool = false
+    ) throws -> CullAnalysis {
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width > 0, height > 0 else {
+            throw LuttyError.message("Image has empty dimensions.")
+        }
+
+        // Vision and the whole-image pixel statistics don't depend on each other.
+        nonisolated(unsafe) var vision: Result<VisionMeasurements, any Error>?
+        nonisolated(unsafe) var pixels: Result<ImageMetrics, any Error>?
+        DispatchQueue.concurrentPerform(iterations: 2) { part in
+            autoreleasepool {
+                if part == 0 {
+                    vision = Result { try measureWithVision(cgImage, useAesthetics: useAesthetics) }
+                } else {
+                    pixels = Result { try computeImageMetrics(cgImage: cgImage, isHDRToneMapped: isHDRToneMapped) }
+                }
+            }
+        }
+        let measured = try vision!.get()
+        let imageMetrics = try pixels!.get()
+        let featurePrintData = measured.featurePrintData
+        let aestheticsScore = measured.aestheticsScore
+        var isUtility = measured.isUtility
+        let faceEntries = measured.faceEntries
+
         let faces = faceEntries.map(\.face)
 
         // Identify primary faces (top-2 by area with height >= 50% of largest) for eye-landmark sharpness ROIs.
@@ -1081,8 +1258,8 @@ public actor CullAnalyzer {
         }
 
         // 3. Accelerate vImage noise-compensated sharpness, per-channel clipping, and face-ROI exposure metrics.
-        let pixelMetrics = try computeVImageMetrics(
-            cgImage: cgImage,
+        let pixelMetrics = computePixelMetrics(
+            image: imageMetrics,
             primaryFaceBox: primaryEntry?.face.boundingBox,
             primaryFaceEntries: primaryFaceEntries,
             isHDRToneMapped: isHDRToneMapped
@@ -1426,12 +1603,29 @@ public actor CullAnalyzer {
         )
     }
 
-    private static func computeVImageMetrics(
-        cgImage: CGImage,
-        primaryFaceBox: CGRect?,
-        primaryFaceEntries: [DetectedFaceEntry],
-        isHDRToneMapped: Bool = false
-    ) throws -> PixelMetrics {
+    /// Pixel statistics that don't depend on the faces found.
+    private struct ImageMetrics {
+        let raster: RasterBuffers
+        let clippedHighlights: Float
+        let anyChannelClippedHighlights: Float
+        let achromaticClippedHighlights: Float
+        let crushedShadows: Float
+        let meanLuminance: Float
+        let dominantBinFraction: Float
+        let dominantBinLuminance: Float
+        /// Nil when the image is too small to measure.
+        let sharpness: (buffers: SharpnessBuffers, noiseSigma: Float, tiled: TiledSharpnessResult)?
+    }
+
+    /// The level at which any one channel counts as clipped. See `computeImageMetrics` for tone-mapped HDR.
+    private static func clipThreshold(isHDRToneMapped: Bool) -> UInt8 { isHDRToneMapped ? 255 : 253 }
+
+    /// The interior the 3×3 kernels measure without touching the image edge.
+    private static func sharpnessInsets(width: Int, height: Int) -> (x: Range<Int>, y: Range<Int>) {
+        (width > 4 ? 2..<(width - 2) : 1..<(width - 1), height > 4 ? 2..<(height - 2) : 1..<(height - 1))
+    }
+
+    private static func computeImageMetrics(cgImage: CGImage, isHDRToneMapped: Bool) throws -> ImageMetrics {
         var raster = try rasterizeToSRGBAndLuma(cgImage: cgImage)
         let width = raster.width
         let height = raster.height
@@ -1441,7 +1635,7 @@ public actor CullAnalyzer {
         // Per-channel RGB highlight clipping & shadow crush directly from XRGB8888 buffer.
         // For BT.2408 HDR-tonemapped frames (HLG/PQ), 700-950 nit speculars compress into 252-254
         // below the 1000-nit peak, so only full-scale 255 counts as clipped.
-        let anyChannelClipThreshold: UInt8 = isHDRToneMapped ? 255 : 253
+        let anyChannelClipThreshold = clipThreshold(isHDRToneMapped: isHDRToneMapped)
         let achromaticClipThreshold: UInt8 = isHDRToneMapped ? 255 : 252
         var anyChannelClippedCount = 0
         var achromaticClippedCount = 0
@@ -1487,6 +1681,56 @@ public actor CullAnalyzer {
         }
         let dominantBinFraction = Float(Double(modeBandCount) / total)
         let dominantBinLuminance = Float(modeBin) / 255.0
+
+        var sharpness: (buffers: SharpnessBuffers, noiseSigma: Float, tiled: TiledSharpnessResult)?
+        if width > 2, height > 2 {
+            // Noise-compensated sharpness convolutions on luminance.
+            let buffers = try computeSharpnessBuffers(lumaBytes: &raster.lumaBytes, width: width, height: height)
+            let insets = sharpnessInsets(width: width, height: height)
+
+            let noiseSigma = estimateImmerkaerNoiseSigma(
+                immerkaer: buffers.immerkaer,
+                lumaBytes: raster.lumaBytes,
+                width: width,
+                xRange: insets.x,
+                yRange: insets.y
+            )
+
+            let tiled = evaluateTiledSharpnessAndEdges(
+                smoothed: buffers.smoothed,
+                lapSmoothed: buffers.lapSmoothed,
+                width: width,
+                xRange: insets.x,
+                yRange: insets.y,
+                noiseSigma: noiseSigma,
+                topFraction: 0.12
+            )
+            sharpness = (buffers, noiseSigma, tiled)
+        }
+
+        return ImageMetrics(
+            raster: raster,
+            clippedHighlights: clippedHighlights,
+            anyChannelClippedHighlights: anyChannelClipped,
+            achromaticClippedHighlights: achromaticClipped,
+            crushedShadows: crushedShadows,
+            meanLuminance: meanLuminance,
+            dominantBinFraction: dominantBinFraction,
+            dominantBinLuminance: dominantBinLuminance,
+            sharpness: sharpness
+        )
+    }
+
+    private static func computePixelMetrics(
+        image: ImageMetrics,
+        primaryFaceBox: CGRect?,
+        primaryFaceEntries: [DetectedFaceEntry],
+        isHDRToneMapped: Bool
+    ) -> PixelMetrics {
+        let raster = image.raster
+        let width = raster.width
+        let height = raster.height
+        let anyChannelClipThreshold = clipThreshold(isHDRToneMapped: isHDRToneMapped)
 
         // Primary face-ROI exposure (median luma & any-channel highlight clipping).
         var faceMedianLuminance: Float?
@@ -1540,50 +1784,30 @@ public actor CullAnalyzer {
             }
         }
 
-        guard width > 2, height > 2 else {
+        guard let sharpness = image.sharpness else {
             return PixelMetrics(
                 frameSharpness: 0,
                 faceSharpness: nil,
-                clippedHighlights: clippedHighlights,
-                anyChannelClippedHighlights: anyChannelClipped,
-                achromaticClippedHighlights: achromaticClipped,
-                crushedShadows: crushedShadows,
-                meanLuminance: meanLuminance,
+                clippedHighlights: image.clippedHighlights,
+                anyChannelClippedHighlights: image.anyChannelClippedHighlights,
+                achromaticClippedHighlights: image.achromaticClippedHighlights,
+                crushedShadows: image.crushedShadows,
+                meanLuminance: image.meanLuminance,
                 faceMedianLuminance: faceMedianLuminance,
                 faceClippedHighlights: faceClippedHighlights,
                 heuristicUtility: false
             )
         }
 
-        // Noise-compensated sharpness convolutions on luminance.
-        let buffers = try computeSharpnessBuffers(lumaBytes: &raster.lumaBytes, width: width, height: height)
-        let insetX = width > 4 ? 2..<(width - 2) : 1..<(width - 1)
-        let insetY = height > 4 ? 2..<(height - 2) : 1..<(height - 1)
-
-        let noiseSigma = estimateImmerkaerNoiseSigma(
-            immerkaer: buffers.immerkaer,
-            lumaBytes: raster.lumaBytes,
-            width: width,
-            xRange: insetX,
-            yRange: insetY
-        )
-
-        let tiled = evaluateTiledSharpnessAndEdges(
-            smoothed: buffers.smoothed,
-            lapSmoothed: buffers.lapSmoothed,
-            width: width,
-            xRange: insetX,
-            yRange: insetY,
-            noiseSigma: noiseSigma,
-            topFraction: 0.12
-        )
-
+        let buffers = sharpness.buffers
+        let tiled = sharpness.tiled
+        let insets = sharpnessInsets(width: width, height: height)
         let eyeROIs = buildEyeSharpnessROIs(
             primaryFaceEntries: primaryFaceEntries,
             imageWidth: width,
             imageHeight: height,
-            insetX: insetX,
-            insetY: insetY
+            insetX: insets.x,
+            insetY: insets.y
         )
         let faceSharpness: Float? = eyeROIs.isEmpty
             ? nil
@@ -1592,12 +1816,12 @@ public actor CullAnalyzer {
                 lapSmoothed: buffers.lapSmoothed,
                 width: width,
                 rois: eyeROIs,
-                noiseSigma: noiseSigma
+                noiseSigma: sharpness.noiseSigma
             )
 
         let heuristicUtility = CullScoring.evaluateUtilityHeuristic(
-            dominantBinFraction: dominantBinFraction,
-            dominantBinLuminance: dominantBinLuminance,
+            dominantBinFraction: image.dominantBinFraction,
+            dominantBinLuminance: image.dominantBinLuminance,
             strongEdgeFraction: tiled.strongEdgeFraction,
             axisAlignedEdgeRatio: tiled.axisAlignedEdgeRatio,
             hasFaces: primaryFaceBox != nil
@@ -1606,11 +1830,11 @@ public actor CullAnalyzer {
         return PixelMetrics(
             frameSharpness: tiled.frameSharpness,
             faceSharpness: faceSharpness,
-            clippedHighlights: clippedHighlights,
-            anyChannelClippedHighlights: anyChannelClipped,
-            achromaticClippedHighlights: achromaticClipped,
-            crushedShadows: crushedShadows,
-            meanLuminance: meanLuminance,
+            clippedHighlights: image.clippedHighlights,
+            anyChannelClippedHighlights: image.anyChannelClippedHighlights,
+            achromaticClippedHighlights: image.achromaticClippedHighlights,
+            crushedShadows: image.crushedShadows,
+            meanLuminance: image.meanLuminance,
             faceMedianLuminance: faceMedianLuminance,
             faceClippedHighlights: faceClippedHighlights,
             heuristicUtility: heuristicUtility
@@ -1931,6 +2155,14 @@ public actor CullAnalyzer {
 
 package extension CullAnalysis {
     func withFeaturePrintData(_ data: Data?) -> CullAnalysis {
+        replacing(featurePrintData: data, captureDate: captureDate)
+    }
+
+    fileprivate func withCaptureDate(_ date: Date?) -> CullAnalysis {
+        replacing(featurePrintData: featurePrintData, captureDate: date)
+    }
+
+    private func replacing(featurePrintData: Data?, captureDate: Date?) -> CullAnalysis {
         CullAnalysis(
             version: version,
             aestheticsScore: aestheticsScore,
@@ -1945,7 +2177,7 @@ package extension CullAnalysis {
             isUnderexposed: isUnderexposed,
             faces: faces,
             compositeScore: compositeScore,
-            featurePrintData: data,
+            featurePrintData: featurePrintData,
             captureDate: captureDate,
             analysisFailed: analysisFailed,
             failureReason: failureReason,

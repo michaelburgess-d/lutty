@@ -268,8 +268,9 @@ public actor DepthResolver {
                 try await context.checkpoint()
                 return try await engine.estimateDepth(input.image)
             }
+            let pixels = result.pixels
             guard let cgImage = DepthMap.makeGray16Image(
-                pixels: result.pixels,
+                pixels: pixels,
                 width: result.width,
                 height: result.height
             ) else {
@@ -277,7 +278,7 @@ public actor DepthResolver {
             }
             let guideLuma = Self.extractGuideLuma(from: input.image, width: result.width, height: result.height)
             let stats = DepthMap.computeStatistics(
-                pixels: result.pixels,
+                pixels: pixels,
                 width: result.width,
                 height: result.height,
                 guideLuma: guideLuma
@@ -289,7 +290,7 @@ public actor DepthResolver {
                 modelID: result.modelID,
                 origin: result.origin,
                 statistics: stats,
-                pixels: result.pixels
+                pixels: pixels
             )
             await self.recordComputedMap(map, key: effectiveKey, fingerprint: fingerprint, source: source, generation: nil)
             return map

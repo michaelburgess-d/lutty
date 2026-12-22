@@ -1,0 +1,14 @@
+{
+ "cli.startup.help": 0.95, "cli.startup.usage-error": 0.95, "cli.settings.list": 0.95,
+ "cli.capabilities": 3, "library.open-1000": 1.5, "library.list-1000": 3, "library.edit-20-commands": 1.6,
+ "project.add-1000": 2, "project.info-1000": 2, "project.list-200-videos": 3, "project.mark-with-40-styles": 3,
+ "still.frame-24mp": 1.5, "still.frame-raw": 1.3, "still.preview-render": 1.3, "still.style-thumbnails": 2,
+ "still.batch-export-24x24mp": 1.5, "still.queue-300-tiny": 4, "still.retouched-render": 2,
+ "video.export-1080p-60s": 1.5, "video.export-1080p-12s-edited": 1.4, "video.export-12s-clean-audio": 1.6,
+ "video.export-12s-retouched": 3.5, "video.export-far-transition": 5, "video.export-4k10-10s": 1.3,
+ "video.frame-grab": 1.3, "video.frames-extract-24": 1.8,
+ "analysis.shots-60s": 2, "analysis.moments-60s": 2, "analysis.cull-120": 1.5, "analysis.stabilise-8s": 1.5,
+ "analysis.depth-8s": 1.6, "analysis.mask-subject-8s": 1.6, "audio.waveform-60s": 1.3, "audio.profile-60s": 1.3,
+ "unify.plan": 1.8, "unify.run": 1.8,
+ "composite.run-12s": 1.5, "composite.run-styled-60s": 2.5, "composite.frame-late": 4
+}

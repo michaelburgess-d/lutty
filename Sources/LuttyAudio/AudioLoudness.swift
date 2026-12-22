@@ -149,16 +149,35 @@ package struct AudioLoudnessMeter {
 
     package mutating func append(_ data: UnsafePointer<Float>?, frames: Int, channels: Int) {
         guard channels == self.channels.count else { return }
-        for frame in 0..<frames {
-            for channel in 0..<channels {
-                let raw = Double(data?[frame * channels + channel] ?? 0)
-                let sample = raw.isFinite ? raw : 0
-                peak = max(peak, abs(sample))
-                accumulatedEnergy += self.channels[channel].energy(sample)
+        // Moved out for the call, so the loop checks uniqueness once rather than once per sample.
+        var states = self.channels
+        self.channels = []
+        defer { self.channels = states }
+        var peak = self.peak
+        var energy = accumulatedEnergy
+        states.withUnsafeMutableBufferPointer { states in
+            var frame = 0
+            while frame < frames {
+                let end = min(frames, frame + windowFrames - accumulatedFrames)
+                accumulatedFrames += end - frame
+                while frame < end {
+                    for channel in 0..<channels {
+                        let raw = data.map { Double($0[frame * channels + channel]) } ?? 0
+                        let sample = raw.isFinite ? raw : 0
+                        peak = max(peak, abs(sample))
+                        energy += states[channel].energy(sample)
+                    }
+                    frame += 1
+                }
+                if accumulatedFrames == windowFrames {
+                    accumulatedEnergy = energy
+                    finishWindow()
+                    energy = 0
+                }
             }
-            accumulatedFrames += 1
-            if accumulatedFrames == windowFrames { finishWindow() }
         }
+        accumulatedEnergy = energy
+        self.peak = peak
     }
 
     private mutating func finishWindow() {
