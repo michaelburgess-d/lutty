@@ -26,7 +26,7 @@ from .lock import BuildLock, wait_for_load
 from .models import sync_bundled_models
 from .profiles import BuildProfile
 from .swiftpm import resolve_bin_path, run_swift
-from .toolchain import check_required_tools, verify_release_toolchain
+from .toolchain import check_required_tools, detect_toolchain, verify_release_toolchain
 
 
 SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$")
@@ -286,10 +286,12 @@ def _release_cache_entry(
         ["/usr/bin/shasum", "-a", "256", *[str(p) for p in hash_targets]],
         text=True,
     )
+    # Key on the toolchain in use: more than one is approved for releases.
+    toolchain = detect_toolchain(config, pinned=True)
     header = "\n".join([
         release_commit,
-        config.toolchain.release_compiler,
-        config.toolchain.release_sdk_build,
+        toolchain.swift_version,
+        toolchain.sdk_build,
         ",".join(products),
         str(config.build.jobs),
     ])

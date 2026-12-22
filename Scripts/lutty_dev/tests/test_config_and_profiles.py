@@ -5,13 +5,15 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent.parent.parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
-from lutty_dev import find_repo_root
+from lutty_dev import find_repo_root, toolchain
 from lutty_dev.config import (
     _parse_toml_fallback,
     detect_native_debug_marker,
@@ -24,6 +26,36 @@ from lutty_dev.bundle import package_app
 from lutty_dev.profiles import resolve_profile
 from lutty_dev.swiftpm import build_swift_command, parse_package_manifest
 from lutty_dev.test import FAST_SERIAL_PATTERNS, TestUsageError, validate_swift_test_args
+
+
+class TestReleaseToolchain(unittest.TestCase):
+    def _verify(self, compiler: str, sdk_build: str) -> tuple[bool, str]:
+        info = replace(
+            toolchain.detect_toolchain(self.config),
+            swift_version=f"Apple Swift version 6.4 ({compiler})",
+            sdk_build=sdk_build,
+        )
+        with mock.patch.object(toolchain, "detect_toolchain", return_value=info):
+            ok, msg, _ = toolchain.verify_release_toolchain(self.config)
+        return ok, msg
+
+    def setUp(self) -> None:
+        self.config = load_config(find_repo_root(), env={})
+
+    def test_each_approved_pair_is_accepted(self) -> None:
+        approved = self.config.toolchain.release_toolchains
+        self.assertEqual([tc.clt for tc in approved], ["27.0", "27.2"])
+        for tc in approved:
+            self.assertTrue(self._verify(tc.compiler, tc.sdk_build)[0], tc.clt)
+
+    def test_mixed_and_unknown_toolchains_are_refused(self) -> None:
+        old, new = self.config.toolchain.release_toolchains
+        for compiler, sdk in ((old.compiler, new.sdk_build), (new.compiler, old.sdk_build),
+                              ("swiftlang-9.9.9 clang-9999", old.sdk_build), (old.compiler, "")):
+            ok, msg = self._verify(compiler, sdk)
+            self.assertFalse(ok)
+            self.assertIn("CLT 27.0", msg)
+            self.assertIn("CLT 27.2", msg)
 
 
 class TestConfigAndToml(unittest.TestCase):

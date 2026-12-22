@@ -41,7 +41,7 @@ All build, static check, test, model, and release workflows go through `Scripts/
 - **Check load before building.** `uptime` should show a load average below about 12. If it doesn't, wait.
 - **Rebuild only what changed.** Workspace code is split across Workspace.swift and its extensions in LuttyApp. Group related changes before rebuilding the app.
 
-On the 12-core Mac mini, the coordinator can start with two independent four-job build slots in separate worktrees, with the default `.build` in each. Keep tests serial inside each suite and use measured load and completion times to adjust the slots. The release build stays on the Mac with the pinned release toolchain. [Development handoff](Plans/development-resume.md)
+On the 12-core Mac mini, the coordinator can start with two independent four-job build slots in separate worktrees, with the default `.build` in each. Keep tests serial inside each suite and use measured load and completion times to adjust the slots. Build releases on any Mac whose Command Line Tools match an entry in `release_toolchains` in `Scripts/lutty-dev.toml`. `Scripts/dev doctor` reports whether this one does. [Development handoff](Plans/development-resume.md)
 
 ## Batching development
 

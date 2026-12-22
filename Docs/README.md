@@ -14,7 +14,7 @@ The installer verifies the release archive's SHA-256 checksum, signs Lutty ad ho
 
 ## Build from source
 
-Requires macOS 14 or later and a Swift 6 toolchain (Command Line Tools — no Xcode required). Release builds target arm64 and use the pinned Command Line Tools configured in [`Scripts/lutty-dev.toml`](../Scripts/lutty-dev.toml). For development, use `./Scripts/dev build` (default `fast` profile builds `dist/Lutty.app` only), `./Scripts/dev build --profile complete` (app + CLI + bundled models), `./Scripts/dev check` (all 6 static checks), and `./Scripts/dev test` (default Swift `fast` tier). Packaging uses `rsvg-convert` from librsvg to build the icon and empty-viewer artwork, and ad-hoc signs the app for local use.
+Requires macOS 14 or later and a Swift 6 toolchain (Command Line Tools — no Xcode required). Release builds target arm64 and use one of the approved Command Line Tools versions listed in [`Scripts/lutty-dev.toml`](../Scripts/lutty-dev.toml). For development, use `./Scripts/dev build` (default `fast` profile builds `dist/Lutty.app` only), `./Scripts/dev build --profile complete` (app + CLI + bundled models), `./Scripts/dev check` (all 6 static checks), and `./Scripts/dev test` (default Swift `fast` tier). Packaging uses `rsvg-convert` from librsvg to build the icon and empty-viewer artwork, and ad-hoc signs the app for local use.
 
 ```sh
 ./Scripts/dev build

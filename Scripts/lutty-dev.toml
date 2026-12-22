@@ -15,8 +15,11 @@ load_limit = 12.0
 
 [toolchain]
 clt_path = "/Library/Developer/CommandLineTools"
-release_compiler = "swiftlang-6.4.2.1.9 clang-2100.4.1.1"
-release_sdk_build = "26B118"
+# Exact Command Line Tools a release may be built with. Add one only after a verified release build.
+release_toolchains = [
+    { clt = "27.0", compiler = "swiftlang-6.4.0.34.1 clang-2100.3.34.1", sdk_build = "26A425" },
+    { clt = "27.2", compiler = "swiftlang-6.4.2.1.9 clang-2100.4.1.1", sdk_build = "26B118" }
+]
 
 [release]
 repo = "michaelburgess-d/lutty"

@@ -324,11 +324,20 @@ class BuildConfig:
     models_cache_dir: str = "~/Library/Caches/Lutty/BuildModels"
 
 
+@dataclass(frozen=True)
+class ReleaseToolchain:
+    clt: str
+    compiler: str
+    sdk_build: str
+
+
 @dataclass
 class ToolchainConfig:
     clt_path: str = "/Library/Developer/CommandLineTools"
-    release_compiler: str = "swiftlang-6.4.2.1.9 clang-2100.4.1.1"
-    release_sdk_build: str = "26B118"
+    release_toolchains: tuple[ReleaseToolchain, ...] = (
+        ReleaseToolchain("27.0", "swiftlang-6.4.0.34.1 clang-2100.3.34.1", "26A425"),
+        ReleaseToolchain("27.2", "swiftlang-6.4.2.1.9 clang-2100.4.1.1", "26B118"),
+    )
 
 
 @dataclass
@@ -413,10 +422,11 @@ def _apply_toml_layer(cfg: DevConfig, data: Mapping[str, Any]) -> None:
     if isinstance(tc, Mapping):
         if "clt_path" in tc:
             cfg.toolchain.clt_path = str(tc["clt_path"])
-        if "release_compiler" in tc:
-            cfg.toolchain.release_compiler = str(tc["release_compiler"])
-        if "release_sdk_build" in tc:
-            cfg.toolchain.release_sdk_build = str(tc["release_sdk_build"])
+        if "release_toolchains" in tc:
+            cfg.toolchain.release_toolchains = tuple(
+                ReleaseToolchain(str(item["clt"]), str(item["compiler"]), str(item["sdk_build"]))
+                for item in tc["release_toolchains"]
+            )
 
     rel = data.get("release")
     if isinstance(rel, Mapping):

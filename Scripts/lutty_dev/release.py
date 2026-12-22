@@ -317,8 +317,8 @@ def run_preflight(
         short_sha=short_sha,
         dirty=dirty,
         prerelease=prerelease,
-        compiler=tc_info.swift_version.splitlines()[0] if tc_info.swift_version else config.toolchain.release_compiler,
-        sdk_build=tc_info.sdk_build or config.toolchain.release_sdk_build,
+        compiler=tc_info.swift_version.splitlines()[0] if tc_info.swift_version else "unknown",
+        sdk_build=tc_info.sdk_build or "unknown",
         changelog_bullets=cl_bullets,
         warnings=warnings,
     )

@@ -115,21 +115,23 @@ def detect_toolchain(config: DevConfig, *, pinned: bool = False) -> ToolchainInf
 
 
 def verify_release_toolchain(config: DevConfig) -> tuple[bool, str, ToolchainInfo]:
-    """Verify the pinned CLT Swift compiler and macOS SDK build required for releases."""
+    """Verify that the pinned CLT compiler and macOS SDK are one of the approved release pairs."""
     info = detect_toolchain(config, pinned=True)
-    expected_compiler = config.toolchain.release_compiler
-    expected_sdk = config.toolchain.release_sdk_build
 
     if not info.swift_version:
         return False, "Failed to query `xcrun swift --version` under pinned Command Line Tools.", info
-    if f"({expected_compiler})" not in info.swift_version or info.sdk_build != expected_sdk:
-        msg = (
-            f"Lutty release builds require CLT 27.2 ({expected_compiler}, macOS SDK build {expected_sdk}).\n"
-            f"{info.swift_version}\n"
-            f"Selected SDK build: {info.sdk_build or '(unknown)'}"
-        )
-        return False, msg, info
-    return True, f"Pinned CLT OK ({expected_compiler}, SDK {expected_sdk})", info
+    for tc in config.toolchain.release_toolchains:
+        if f"({tc.compiler})" in info.swift_version and info.sdk_build == tc.sdk_build:
+            return True, f"Pinned CLT {tc.clt} OK ({tc.compiler}, SDK {tc.sdk_build})", info
+    approved = " or ".join(
+        f"CLT {tc.clt} ({tc.compiler}, macOS SDK build {tc.sdk_build})" for tc in config.toolchain.release_toolchains
+    )
+    msg = (
+        f"Lutty release builds require {approved or 'an approved toolchain, and none is configured'}.\n"
+        f"{info.swift_version}\n"
+        f"Selected SDK build: {info.sdk_build or '(unknown)'}"
+    )
+    return False, msg, info
 
 
 def verify_native_debug_toolchain(config: DevConfig) -> tuple[bool, str]:
