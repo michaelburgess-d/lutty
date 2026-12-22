@@ -3,8 +3,8 @@ import Foundation
 import LuttyFoundation
 import os
 
-/// Copies one file from a camera or a card into a folder, which it makes if needed, and checks it. Nothing is ever overwritten: a different file
-/// with the same name makes this copy `name (2)`, and an identical one is left alone.
+/// Copies one file from a camera or a card into a folder, which it makes if needed, and checks it. Nothing is ever
+/// overwritten: a different file with the same name makes this copy `name (2)`, and an identical one is left alone.
 ///
 /// Bytes go to a hidden file first. An interrupted copy resumes from it. A cancelled one removes it.
 struct VerifiedCopy: Sendable {

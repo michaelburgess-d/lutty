@@ -2,7 +2,7 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
-## Unreleased
+## v2.1.0 — 2026-12-22
 
 - **The picture fills the viewer** — Photos and clips open fitted to the viewer instead of at actual size, and Full Screen Preview fills the screen. Percentages always mean actual pixels, and pinch or ⌘-scroll zooms at the pointer. Choose the opening zoom in Settings.
 - **Location left out of exports** — New projects and command-line exports no longer include where a photo was taken unless you ask for it with the setting or `--location include`. The export summary says when it is included. Projects you already have keep their choice.
@@ -41,7 +41,6 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 - **Cloud AI without surprises** — Saving a key no longer turns Cloud AI on, new setups suggest a US$20 monthly limit, and prices show before you ask for a quote. If your limits can't be read, nothing can be saved over them. Disconnect OpenRouter… asks before it deletes your key.
 - **Reels that fit your media** — A new reel takes its shape from your files, in the app and the command line, and choosing a folder for a new Reel or Talk project adds its clips. Closing the project before it has done so no longer loses that.
 - **Composite title cards** — Edit a card's words, background and length after adding it. Composite has fewer sections, and shows export results beside the Export button.
-- **Find Frames** — Its button is beside the timecode, Export stays in view and counts what it has saved, and labels are in plain words.
 - **More you can undo** — Deleting a custom style or a saved workflow can be undone, and Reset Crop & Framing also clears straighten, rotate and flip. Retouched files now count as edited.
 - **Menu bar acts on the right file** — Dropped files that can't be opened no longer let it enhance or export another file, and are named. Enhance & Export waits for every file to open and for Enhance to finish, and exports nothing if it doesn't. Share never offers an older export.
 - **Choose what Enhance does** — Its steps are one list with checkboxes, and you can turn single corrections off afterwards.
@@ -85,7 +84,6 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 - **Masks wait for the subject** — While a tracked subject is out of sight, its mask is no longer drawn in the last place it was seen.
 - **Exports include your last heal** — Exporting, saving a frame or copying edits straight after a Spot Heal stroke no longer leaves it out.
 - **Still treatments** — Find Frames matches SDR source brightness and compares film and book looks. Use `frames extract` for video or `frames treat` for existing JPEGs and PNGs. Both support two independent .cube LUTs or built-in styles.
-
 - **Find Frames** — Find dialogue, times or marked Moments in videos, compare stills with smart picks and contact sheets, and replay selections from `lutty-cli help frames`. Capture consecutive frames or every Nth source frame and optionally add a fitted top-right film and time label with centred, outlined dialogue. Choose the fonts independently. Subtitle reading now includes UTF-16 with a BOM and a Windows-1252 fallback.
 - **Go to Time** — Jump to an elapsed time from the Go menu or the transport time readout.
 - **Smoother editing** — Dragging sliders and scrubbing the timeline leave the window freer to respond, and autosave now writes projects in the background.
