@@ -778,7 +778,7 @@ package enum MaskOpticalFlow {
 /// Off-actor cancellable video mask tracker orchestrated through `AnalysisScheduler`
 /// and persisted as chunked LZ4 `.lmask` packs via `MaskTrackStore` (`AnalysisArtifactStore`).
 public enum SmartMaskTracker {
-    package static let trackSchemaVersion = 2
+    package static let trackSchemaVersion = 3
     private static let samKeyframeInterval = 3
     private static let samIoURepromptThreshold = 0.88
     /// Forward-backward warp consistency below this forces a SAM keyframe.

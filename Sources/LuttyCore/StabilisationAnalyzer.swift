@@ -21,7 +21,7 @@ public actor StabilisationAnalyzer {
     public static let featureID = "stabilisation.motion"
     public static let modelID = "apple.vision.registration"
     public static let modelVersion = "1"
-    public static let analyzerVersion = 1
+    public static let analyzerVersion = 2
     public static let workingLongEdge = 640
     public static let rollingShutterStripCount = 8
     private static let schemaVersion = 1

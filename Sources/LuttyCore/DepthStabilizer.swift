@@ -47,7 +47,7 @@ public struct DepthTrackResult: Sendable {
 /// 3. Edge-preserving temporal EMA (`alpha = 0.45 + 0.55 * motionWeight * colorDiffWeight`)
 ///    using flow-warped luminance difference, streamed frame-by-frame in O(1) RAM.
 public enum DepthStabilizer {
-    public static let algorithmVersion = 1
+    public static let algorithmVersion = 2
     public static let baseAlpha: Float = 0.45
     public static let huberDelta: Float = 0.05
     public static let flowConsistencyLimitPx: Float = 2.5
