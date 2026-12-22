@@ -251,16 +251,16 @@ struct RecordAVCaptureAdapterTests {
         #expect(voice[21_696..<26_400].contains { abs($0) > 0.35 })
 
         // In a long take a slow microphone falls further and further behind. Here each buffer is 10 ms later than the
-        // last one ended, which packs an hour of drift into seconds. When 200 ms is then lost, the silence makes up for
-        // everything that is missing, so the last buffer is back in step with the picture.
+        // last one ended, which packs an hour of drift into seconds. When 300 ms is then lost, the silence makes up for
+        // everything that is missing, so the last buffer is back in step with the picture. It takes more than one piece.
         let slow = Kit.Studio(at: 300_000)
         let slowDir = try await slow.start(Kit.takeConfiguration(
             in: scratch.appendingPathComponent("Slow"), microphone: Kit.microphoneConfig
         ))
-        try slow.sendVoice(at: (0..<10).map { 300_000 + $0 * 110 } + [301_290])
-        #expect(try await slow.stop(at: 301_400).status == .completed)
+        try slow.sendVoice(at: (0..<40).map { 300_000 + $0 * 110 } + [304_690])
+        #expect(try await slow.stop(at: 304_800).status == .completed)
         let slowVoice = try Kit.readSamples(from: slowDir.appendingPathComponent("voice.wav"))
-        #expect(slowVoice.count == 1_390 * 48)
+        #expect(slowVoice.count == 4_790 * 48)
 
         // With nothing lost, the sound may still never end up half a second out.
         let long = Kit.Studio(at: 400_000)
@@ -270,10 +270,8 @@ struct RecordAVCaptureAdapterTests {
         try long.sendVoice(at: (0..<65).map { 400_000 + $0 * 110 })
         let longSession = try await long.stop(at: 407_200)
         let longVoice = try Kit.readSamples(from: longDir.appendingPathComponent("voice.wav"))
-        withKnownIssue("The microphone stops for good when it falls 500 ms behind") {
-            #expect(longSession.status == .completed, "\(long.faults.values.map(\.1))")
-            #expect(abs(Double(longVoice.count) / 48_000 - 7.14) <= 0.5)
-        }
+        #expect(longSession.status == .completed, "\(long.faults.values.map(\.1))")
+        #expect(abs(Double(longVoice.count) / 48_000 - 7.14) <= 0.5)
 
         // A gap too long to fill stops the microphone only.
         let gap = Kit.Studio(at: 200_000)

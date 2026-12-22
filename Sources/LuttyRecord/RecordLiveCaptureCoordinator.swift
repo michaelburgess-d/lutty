@@ -1469,14 +1469,9 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                                     let minSilenceNS = try RecordClock.addNanoseconds(currentLastNS, 1)
                                     let maxSilenceNS = try RecordClock.offsetNanoseconds(from: remainingChunks, to: hostNS)
                                     let silenceNS = min(maxSilenceNS, max(minSilenceNS, idealSilenceNS))
-                                    let silenceSpan = try RecordClock.offsetNanoseconds(from: startNS, to: silenceNS)
-                                    let chunkEndDurationNS = try exactAudioDurationNanoseconds(
-                                        frameCount: wavWrittenFrames + chunkFrames,
-                                        sampleRate: audioConfig.sampleRate
-                                    )
-                                    guard silenceNS > currentLastNS,
-                                          silenceNS < hostNS,
-                                          chunkEndDurationNS >= silenceSpan else {
+                                    // The first pieces may still end behind their own time: they make up for lag from
+                                    // before the last buffer. The writer sets how far behind the sound may be.
+                                    guard silenceNS > currentLastNS, silenceNS < hostNS else {
                                         throw RecordCaptureAdapterError.invalidTimestamp(
                                             "Unable to align silence fill timestamp for audio gap."
                                         )
