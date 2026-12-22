@@ -13,6 +13,8 @@ public actor LibraryStore {
     public static let shared = LibraryStore()
 
     public let file: URL
+    /// Every change is refused, whoever asks for it.
+    public let isReadOnly: Bool
     private let supportedCapabilities: Set<String>
     private let busyTimeoutMilliseconds: Int32
     private var database: LibraryDatabase?
@@ -21,9 +23,11 @@ public actor LibraryStore {
     public init(
         file: URL = URL.applicationSupportDirectory.appending(path: "Lutty/library.sqlite"),
         supportedCapabilities: Set<String> = LibraryCapability.supported,
-        busyTimeoutMilliseconds: Int32 = 5_000
+        busyTimeoutMilliseconds: Int32 = 5_000,
+        isReadOnly: Bool = false
     ) {
         self.file = file
+        self.isReadOnly = isReadOnly
         self.supportedCapabilities = supportedCapabilities
         self.busyTimeoutMilliseconds = max(0, busyTimeoutMilliseconds)
     }
@@ -38,8 +42,29 @@ public actor LibraryStore {
 
     /// Best-effort WAL truncate checkpoint followed by closing the persistent database connection.
     public func checkpointAndClose() {
+        guard !isReadOnly else {
+            close()
+            return
+        }
         database?.checkpointAndClose()
         database = nil
+    }
+
+    /// Copies the database, with every edit saved so far, to `destination`. It runs on the actor, so a save made at the
+    /// same moment is either wholly in the copy or wholly after it. Does nothing when there is no database yet.
+    public func copyDatabase(to destination: URL) throws {
+        guard !isRetired else {
+            throw LibraryStoreError.unavailable("this project was closed and moved")
+        }
+        checkpointAndClose()
+        let files = FileManager.default
+        guard files.fileExists(atPath: file.path) else { return }
+        try files.copyItem(at: file, to: destination)
+        // Another connection can keep the checkpoint from finishing. The rest of the edits are then in the log.
+        let log = URL(fileURLWithPath: file.path + "-wal")
+        if let size = try? log.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 {
+            try files.copyItem(at: log, to: URL(fileURLWithPath: destination.path + "-wal"))
+        }
     }
 
     /// Closes the database for good. Used before its project is moved or deleted: the store normally reopens on
@@ -78,7 +103,7 @@ public actor LibraryStore {
     }
 
     public func saveMutations(_ batch: LibraryMutationBatch) throws {
-        try withDatabase { try $0.saveMutations(batch) }
+        try withDatabase(writing: true) { try $0.saveMutations(batch) }
     }
 
     public func migrateLegacyMarks(
@@ -86,7 +111,7 @@ public actor LibraryStore {
         legacyAlreadyMigrated: Bool = false,
         pendingRelinks: [LibrarySnapshot.MarkRelink]? = nil
     ) throws -> MediaMarkTable.MigrationResult {
-        try withDatabase {
+        try withDatabase(writing: true) {
             try $0.migrateLegacyMarks(
                 legacyMarks,
                 legacyAlreadyMigrated: legacyAlreadyMigrated,
@@ -100,23 +125,27 @@ public actor LibraryStore {
     }
 
     public func saveSnapshot(_ snapshot: LibrarySnapshot) throws {
-        try withDatabase { try $0.saveSnapshot(snapshot) }
+        try withDatabase(writing: true) { try $0.saveSnapshot(snapshot) }
     }
 
     public func remapFilePaths(_ mapping: [String: String]) throws -> Int {
-        try withDatabase { try $0.remapFilePaths(mapping) }
+        try withDatabase(writing: true) { try $0.remapFilePaths(mapping) }
     }
 
     public func importSlice(
         _ slice: LibraryFolderSlice,
         folderDefaults: [String: LibrarySnapshot.FolderSettings] = [:]
     ) throws {
-        try withDatabase { try $0.importSlice(slice, folderDefaults: folderDefaults) }
+        try withDatabase(writing: true) { try $0.importSlice(slice, folderDefaults: folderDefaults) }
     }
 
-    private func withDatabase<T>(_ operation: (LibraryDatabase) throws -> T) throws -> T {
+    private func withDatabase<T>(writing: Bool = false, _ operation: (LibraryDatabase) throws -> T) throws -> T {
         guard !isRetired else {
             throw LibraryStoreError.unavailable("this project was closed and moved")
+        }
+        // Opening a database that isn't there would create one.
+        guard !isReadOnly || (!writing && FileManager.default.fileExists(atPath: file.path)) else {
+            throw LibraryStoreError.unavailable("this project is open read-only")
         }
         let db: LibraryDatabase
         if let existing = database {

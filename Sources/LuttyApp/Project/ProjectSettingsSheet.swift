@@ -41,7 +41,7 @@ struct ProjectSettingsSheet: View {
                                 severity: .error,
                                 title: "Project Notice",
                                 message: errorMessage,
-                                dismissal: .dismiss { workspace.projectSession.errorMessage = nil }
+                                dismissal: .dismiss(workspace.dismissProjectError)
                             )
                             .accessibilityIdentifier("lutty.project.settings.errorBanner")
                         }
@@ -187,14 +187,13 @@ struct ProjectSettingsSheet: View {
         }
         let nextName = model.draftName
         let renameDisk = !project.isScratch && model.renameOnDisk
-        workspace.projectSession.errorMessage = nil
+        workspace.projectSession.clearError()
         Task {
             await workspace.renameProject(to: nextName, renameOnDisk: renameDisk)
             if workspace.projectSession.errorMessage == nil {
                 workspace.projectSession.showingProjectSettings = false
-            } else if let updated = workspace.projectSession.activeProject {
-                model.draftName = updated.displayName
             }
+            // Otherwise the name stays in the field, ready to try again.
         }
     }
 
@@ -256,9 +255,11 @@ struct ProjectSettingsSheet: View {
     private func applyRename(project: ActiveProject) {
         let nextName = model.draftName
         let renameDisk = !project.isScratch && model.renameOnDisk
+        workspace.projectSession.clearError()
         Task {
             await workspace.renameProject(to: nextName, renameOnDisk: renameDisk)
-            if let updated = workspace.projectSession.activeProject {
+            // After a failure the name stays in the field, ready to try again.
+            if workspace.projectSession.errorMessage == nil, let updated = workspace.projectSession.activeProject {
                 model.draftName = updated.displayName
             }
         }

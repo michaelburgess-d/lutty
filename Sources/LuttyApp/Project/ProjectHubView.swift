@@ -374,7 +374,7 @@ private struct ProjectHubBannersSection: View {
                     LuttyBanner(
                         severity: .error,
                         message: errorMessage,
-                        dismissal: .dismiss { workspace.projectSession.errorMessage = nil }
+                        dismissal: .dismiss(workspace.dismissProjectError)
                     )
                     .accessibilityIdentifier("lutty.project.hub.errorBanner")
                 }

@@ -657,7 +657,10 @@ private struct UnifyReelCoverControls: View {
     var body: some View {
         let hasCoverTime = reelSettings.coverTimeSeconds != nil
         let gridOffset = reelSettings.coverGridOffset
-        let renderKey = "\(unify.plan?.duration ?? 0)|\(unify.options.canvas.rawValue)|\((coverTime * 100).rounded())|\((gridOffset * 100).rounded())"
+        let renderKey = unify.prepared.map {
+            UnifyCoverKey(plan: $0.plan, options: $0.options, sourceFingerprints: $0.keys.map(\.fingerprint),
+                          seconds: coverTime, gridOffset: gridOffset)
+        }
 
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             HStack(alignment: .top, spacing: 10) {

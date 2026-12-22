@@ -106,14 +106,17 @@ public enum ScratchProjectManager: Sendable {
         )
     }
 
-    /// Saves a scratch project to a permanent `.luttyproj` destination and removes the scratch bundle.
+    /// Saves a scratch project to a permanent `.luttyproj` destination and removes the scratch bundle. With
+    /// `removesScratch` false it stays, so its project can still be used until the copy is ready to take over. Call
+    /// `removePromotedScratch(at:libraryStore:)` then.
     public static func promoteScratch(
         at scratchURL: URL,
         libraryStore: LibraryStore?,
         to destinationURL: URL,
         newName: String? = nil,
         consolidateMedia: Bool = false,
-        overwrite: Bool = false
+        overwrite: Bool = false,
+        removesScratch: Bool = true
     ) async throws -> OpenedProjectPackage {
         let standardizedScratch = scratchURL.standardizedFileURL
         let promoted = try await ProjectPackageStore.saveAs(
@@ -126,13 +129,33 @@ public enum ScratchProjectManager: Sendable {
         )
 
         // Only remove the scratch bundle after the destination has been safely created and opened.
-        if isRegularProjectDirectory(at: standardizedScratch),
-           standardizedScratch.pathExtension == ProjectPackageLayout.fileExtension {
-            await libraryStore?.retire()
-            try? FileManager.default.removeItem(at: standardizedScratch)
+        if removesScratch {
+            await removePromotedScratch(at: standardizedScratch, libraryStore: libraryStore)
         }
 
         return promoted
+    }
+
+    /// Deletes a scratch bundle whose project now lives somewhere else, with everything in it.
+    public static func removePromotedScratch(at scratchURL: URL, libraryStore: LibraryStore?) async {
+        let standardized = scratchURL.standardizedFileURL
+        guard isRegularProjectDirectory(at: standardized),
+              standardized.pathExtension == ProjectPackageLayout.fileExtension else { return }
+        await libraryStore?.retire()
+        try? FileManager.default.removeItem(at: standardized)
+    }
+
+    /// Clears up after a project that was made to be opened straight away, when it wasn’t: the person cancelled a
+    /// question about the project they had open. Left behind, it would come back on the Project Hub as unsaved work.
+    /// Returns `true` when `packageURL` is the open project, so there was nothing to clear up.
+    public static func settleNewScratch(
+        at packageURL: URL,
+        openProject: URL?,
+        root: URL = defaultScratchRoot
+    ) async -> Bool {
+        if openProject?.standardizedFileURL == packageURL.standardizedFileURL { return true }
+        await discardScratch(at: packageURL, libraryStore: nil, root: root)
+        return false
     }
 
     /// Moves a file to the Trash and returns where it went. Tests pass their own, so they never use the real Trash.
@@ -236,12 +259,14 @@ public enum ScratchProjectManager: Sendable {
     /// permanent delete; everything else goes through `trashScratch`.
     ///
     /// Closes `libraryStore` for good, then deletes `scratchURL` only when it is a non-symlink
-    /// `.luttyproj` directory directly inside `root` (and not locked exclusively by another session).
+    /// `.luttyproj` directory directly inside `root` (and not locked exclusively by another session). Returns
+    /// `false` when it is still there.
+    @discardableResult
     public static func discardScratch(
         at scratchURL: URL,
         libraryStore: LibraryStore?,
         root: URL = defaultScratchRoot
-    ) async {
+    ) async -> Bool {
         await libraryStore?.retire()
 
         let standardizedScratch = scratchURL.standardizedFileURL
@@ -251,10 +276,11 @@ public enum ScratchProjectManager: Sendable {
               isRegularProjectDirectory(at: standardizedScratch),
               isDirectChild(standardizedScratch, ofDirectory: standardizedRoot),
               !ProjectPackageStore.isLockedExclusively(at: standardizedScratch) else {
-            return
+            return !FileManager.default.fileExists(atPath: standardizedScratch.path)
         }
 
         try? FileManager.default.removeItem(at: standardizedScratch)
+        return !FileManager.default.fileExists(atPath: standardizedScratch.path)
     }
 
     /// Discovers abandoned, non-empty/mutated scratch projects in `root` that are not currently locked

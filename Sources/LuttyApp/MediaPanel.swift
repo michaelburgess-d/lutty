@@ -132,7 +132,7 @@ struct MediaPanel: View {
                         .font(LuttyTheme.captionFont.weight(.semibold))
                         .foregroundStyle(LuttyTheme.secondary)
                         .accessibilityHidden(true)
-                    Text("Media tray is hidden")
+                    Text("Media Tray is hidden")
                         .font(LuttyTheme.secondaryFont.weight(.medium))
                         .foregroundStyle(LuttyTheme.primary)
                     Spacer(minLength: 0)
@@ -141,7 +141,7 @@ struct MediaPanel: View {
                     LuttyIconButton(
                         title: "Show Strip",
                         systemImage: MediaSelector.symbol(.strip),
-                        detail: "Show the Media tray as a single strip of thumbnails.",
+                        detail: "Show the Media Tray as a single strip of thumbnails.",
                         showsTitle: true
                     ) {
                         workspace.setSelectorSize(.strip)
@@ -150,7 +150,7 @@ struct MediaPanel: View {
                     LuttyIconButton(
                         title: "Show Grid",
                         systemImage: MediaSelector.symbol(.grid),
-                        detail: "Show the Media tray as a resizable grid of thumbnails.",
+                        detail: "Show the Media Tray as a resizable grid of thumbnails.",
                         showsTitle: true
                     ) {
                         workspace.setSelectorSize(.grid)
@@ -197,7 +197,7 @@ struct MediaPanel: View {
                             detail: "\(workspace.missingFiles.count)") {
                 HStack(spacing: 8) {
                     LuttyIconButton(title: "Locate Folder…", systemImage: "folder",
-                                    detail: "Finds missing files by name in one folder and its subfolders. "
+                                    detail: "Finds missing files in one folder and its subfolders. "
                                         + "You see what it found before anything changes.",
                                     showsTitle: true, action: workspace.locateMissingFolder)
                         .disabled(!workspace.saveEnabled)
@@ -845,7 +845,8 @@ private struct MissingFolderSearchSummary: View {
     let search: MissingFolderSearch
 
     var body: some View {
-        let count = search.matches(missing: workspace.missingFiles).count
+        let choices = search.choices(missing: workspace.missingFiles)
+        let count = choices.count(where: search.selection.isTicked)
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 if search.plan == nil {
@@ -856,23 +857,66 @@ private struct MissingFolderSearchSummary: View {
                     .foregroundStyle(LuttyTheme.primary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if choices.count > Self.longList {
+                ScrollView(.vertical) { rows(choices) }
+                    .frame(height: 260)
+            } else if !choices.isEmpty {
+                rows(choices)
+            }
             HStack(spacing: 8) {
                 if count > 0 {
                     LuttyIconButton(title: "Relink \(count) \(count == 1 ? "File" : "Files")", systemImage: "link",
                                     detail: "Moves the saved edits, moments and marks to the files found, "
-                                        + "and adds them to the tray.",
+                                        + "and adds them to the Media Tray.",
                                     prominent: true, showsTitle: true, action: workspace.relinkFolderMatches)
                         .accessibilityIdentifier("lutty.media.missing.relinkFound")
                 }
-                LuttyIconButton(title: count > 0 || search.plan == nil ? "Cancel" : "Dismiss", systemImage: "xmark",
-                                detail: "Leaves the missing files as they are.", showsTitle: true) {
-                    workspace.missingFolderSearch = nil
-                }
+                LuttyIconButton(title: !choices.isEmpty || search.plan == nil ? "Cancel" : "Dismiss", systemImage: "xmark",
+                                detail: "Leaves the missing files as they are.", showsTitle: true,
+                                action: workspace.cancelMissingFolderSearch)
             }
         }
         .padding(LuttyTheme.rowSpacing)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+    }
+
+    /// More rows than this scroll in place, so the buttons stay near.
+    private static let longList = 6
+
+    private func rows(_ choices: [MissingFolderSearch.Selection.Choice]) -> some View {
+        LazyVStack(alignment: .leading, spacing: 6) {
+            ForEach(choices) { choice in row(choice) }
+        }
+    }
+
+    private func row(_ choice: MissingFolderSearch.Selection.Choice) -> some View {
+        let old = choice.match.missing.path, new = choice.match.replacement.path
+        return Toggle(isOn: Binding(
+            get: { search.selection.isTicked(choice) },
+            set: { workspace.missingFolderSearch?.selection.set(choice, ticked: $0) }
+        )) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: old)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                Text(verbatim: "→ \(new)")
+                    .foregroundStyle(LuttyTheme.primary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                if !choice.isClear {
+                    Text("Only the name matches")
+                        .foregroundStyle(LuttyTheme.warning)
+                }
+            }
+            .font(LuttyTheme.captionFont)
+        }
+        .toggleStyle(.checkbox)
+        .frame(minHeight: 24)
+        .optionTooltip(choice.match.missing.lastPathComponent, detail: "\(old)\n→ \(new)")
+        .accessibilityLabel("Relink \(old) to \(new)")
+        .accessibilityHint(choice.isClear ? "" : "Only the name matches. Check it before you tick it.")
     }
 }
 

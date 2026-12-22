@@ -361,7 +361,10 @@ extension Workspace {
         let revision = folderScanRequest
         let folder = url.standardizedFileURL
         let recursive = includeSubfolders
+        // Scanning the same folder again only brings its own files up to date.
+        let isRescan = folder == (requestedFolder ?? currentFolder)
         requestedFolder = folder
+        projectSession.unresolvedMedia.folderOpened(folder)
         let scan = Task.detached(priority: .utility) {
             let files = try MediaFiles.scan(folder, recursive: recursive)
             try Task.checkCancellation()
@@ -385,28 +388,44 @@ extension Workspace {
             do {
                 let found = try await scan.value
                 guard let self, self.folderScanRequest == revision else { return }
-                let preparedSlice: PreparedFolderLibrarySlice?
-                if self.saveEnabled {
-                    let foundMedia = found.urls.filter { GradeEngine.isStill($0) || GradeEngine.isVideo($0) }
-                    preparedSlice = await self.fetchLibrarySlice(
-                        forFolder: folder,
-                        recursive: recursive,
-                        foundMedia: foundMedia,
-                        revision: revision
-                    )
-                    guard self.folderScanRequest == revision else { return }
-                } else {
-                    preparedSlice = nil
-                }
-                self.addFiles(found.urls, replaceMedia: true, preservingOrder: true, mediaDates: found.dates,
+                let foundMedia = found.urls.filter { GradeEngine.isStill($0) || GradeEngine.isVideo($0) }
+                // Opening a project brings in its other files itself, in their own order, from `completion`.
+                let addsWaitingFiles = completion == nil
+                var preparedSlice: PreparedFolderLibrarySlice?
+                var loose: [URL] = []
+                // Files added while the edits are read have to stay as well, with their edits.
+                repeat {
+                    while let adding = self.styleImportTask {
+                        await adding.value
+                        guard self.folderScanRequest == revision else { return }
+                    }
+                    loose = isRescan
+                        ? self.looseFiles(in: folder, recursive: recursive, includingWaiting: addsWaitingFiles) : []
+                    if self.saveEnabled {
+                        preparedSlice = await self.fetchLibrarySlice(
+                            forFolder: folder,
+                            recursive: recursive,
+                            foundMedia: foundMedia,
+                            keeping: loose,
+                            revision: revision
+                        )
+                        guard self.folderScanRequest == revision else { return }
+                    }
+                } while isRescan && (self.styleImportTask != nil
+                    || self.looseFiles(in: folder, recursive: recursive, includingWaiting: addsWaitingFiles) != loose)
+                var dates = found.dates
+                for file in loose { dates[file] = self.mediaDates[file] }
+                let slice = preparedSlice
+                self.addFiles(found.urls + loose, replaceMedia: true, preservingOrder: true, mediaDates: dates,
                               isCurrent: { [weak self] in self?.folderScanRequest == revision },
                               prepareMedia: { [self] in
-                    if let preparedSlice {
-                        installPreparedFolderLibrarySlice(preparedSlice)
+                    if let slice {
+                        installPreparedFolderLibrarySlice(slice)
                     } else {
-                        missingFiles = sampleMissingFiles
+                        missingFiles = missingIncludingUnresolved(sampleMissingFiles)
                     }
                     currentFolder = folder
+                    folderFiles = Set(foundMedia.map(\.standardizedFileURL))
                     // UX-034: opening a user folder hides bundled examples unless the user explicitly toggled them.
                     setShowExamplesDefault(false)
                     recentFolders.removeAll { $0 == folder }
@@ -425,6 +444,10 @@ extension Workspace {
                     resetTextTokenMetadata()
                 }, completion: { [self] in
                     succeeded(doing: "open the folder")
+                    if addsWaitingFiles, projectSession.unresolvedMedia.isLoading {
+                        projectSession.unresolvedMedia.finishLoading(present: media)
+                        missingFiles = missingIncludingUnresolved(missingFiles)
+                    }
                     folderScan = nil
                     requestedFolder = nil
                     // UX-095 / O-16: apply capture-date folder defaults (Captured / Day vs Name / None)
@@ -468,6 +491,14 @@ extension Workspace {
                 completion?()
             }
         }
+    }
+
+    /// The files in the tray that scanning `folder` again must leave there. `includingWaiting` adds the project's files
+    /// that were still on their way when an earlier scan was replaced by this one.
+    private func looseFiles(in folder: URL, recursive: Bool, includingWaiting: Bool) -> [URL] {
+        let waiting = includingWaiting ? projectSession.unresolvedMedia.loadingURLs : []
+        return LinkedFolderMedia.looseFiles(
+            in: media + waiting, foundBefore: folderFiles, folder: folder, recursive: recursive)
     }
 
     func rescanFolder() {
@@ -708,6 +739,7 @@ extension Workspace {
                 if try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
                     additions += try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil,
                                                                              options: .skipsHiddenFiles)
+                    succeeded(doing: "add \(url.lastPathComponent)")
                 } else {
                     additions.append(url)
                 }
@@ -809,6 +841,7 @@ extension Workspace {
                 // The neutral-ramp analysis suggests Conversion for log-to-display LUTs and flags ramp problems.
                 if let notice = cube.importNotice { styleNotice = notice }
                 importedLooks.insert(url)
+                succeeded(doing: "add \(url.lastPathComponent)")
             case .failure(let error):
                 unsupportedStyles[url] = FailureText.plainReason(for: error)
                 messages.append(FailureText(doing: "add \(url.lastPathComponent)", error: error))
@@ -842,6 +875,9 @@ extension Workspace {
                 changed = true
             }
         }
+        if !replaceMedia {
+            for url in ordered where !styles.contains(url) { succeeded(doing: "add \(url.lastPathComponent)") }
+        }
         media = (replaceMedia ? [] : media) + imported
         inspectCameraTags(imported, refresh: true)
         batchSelection.formIntersection(media)
@@ -870,9 +906,14 @@ extension Workspace {
             scheduleFolderEnhance()
             scheduleFolderAnalyze(urls: imported)
         }
+        if messages.isEmpty { succeeded(doing: "add some files") }
         if let message = messages.first {
-            report(messages.count == 1 ? message
-                : FailureText(doing: "add \(messages.count) files", reason: message.text, details: message.details))
+            let others = messages.count - 1
+            report(others == 0 ? message
+                : FailureText(doing: "add some files",
+                              reason: "\(message.text) \(others) other \(others == 1 ? "file" : "files") "
+                                  + "couldn’t be added either.",
+                              details: message.details))
         } else if let warning = missingStyleWarning(for: grade) {
             status = warning
         } else {
@@ -1024,6 +1065,8 @@ extension Workspace {
     func select(_ url: URL?) {
         if page == .generation, generationLoaded, url != nil { generation.clearJobPreview() }
         guard selection != url else { return }
+        // A number still being typed, or a held key, belongs to the file on screen.
+        LuttyOpenEdits.finish()
         if url != nil, cropDraftNeedsConfirmation {
             leaveCropOrConfirm { [weak self] in
                 self?.select(url)

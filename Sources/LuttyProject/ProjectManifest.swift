@@ -213,6 +213,9 @@ public struct ProjectManifest: Codable, Equatable, Sendable {
     public var tabOverrides: ProjectTabOverrides
     public var viewState: ProjectViewState
     public var requiredCapabilities: Set<String>
+    /// Where the package was when its files were last written. Paths inside the package are stored in full, so when
+    /// it is opened somewhere else they are updated from here.
+    public var packagePath: String?
     public var unknownFields: [String: LibraryJSONValue]
 
     public init(
@@ -229,6 +232,7 @@ public struct ProjectManifest: Codable, Equatable, Sendable {
         tabOverrides: ProjectTabOverrides = .init(),
         viewState: ProjectViewState = .init(),
         requiredCapabilities: Set<String> = [ProjectCapability.v1],
+        packagePath: String? = nil,
         unknownFields: [String: LibraryJSONValue] = [:]
     ) {
         self.schemaVersion = schemaVersion
@@ -244,6 +248,7 @@ public struct ProjectManifest: Codable, Equatable, Sendable {
         self.tabOverrides = tabOverrides
         self.viewState = viewState
         self.requiredCapabilities = requiredCapabilities
+        self.packagePath = packagePath
         self.unknownFields = unknownFields
     }
 
@@ -261,6 +266,7 @@ public struct ProjectManifest: Codable, Equatable, Sendable {
         case tabOverrides
         case viewState
         case requiredCapabilities
+        case packagePath
     }
 
     private static let knownKeys = Set(CodingKeys.allCases.map(\.rawValue))
@@ -280,6 +286,7 @@ public struct ProjectManifest: Codable, Equatable, Sendable {
         tabOverrides = try container.decodeIfPresent(ProjectTabOverrides.self, forKey: .tabOverrides) ?? .init()
         viewState = try container.decodeIfPresent(ProjectViewState.self, forKey: .viewState) ?? .init()
         requiredCapabilities = Set(try container.decodeIfPresent([String].self, forKey: .requiredCapabilities) ?? [])
+        packagePath = try container.decodeIfPresent(String.self, forKey: .packagePath)
         unknownFields = try projectDecodeUnknownFields(from: decoder, knownKeys: Self.knownKeys)
     }
 
@@ -298,6 +305,7 @@ public struct ProjectManifest: Codable, Equatable, Sendable {
         try container.encode(tabOverrides, forKey: .tabOverrides)
         try container.encode(viewState, forKey: .viewState)
         try container.encode(requiredCapabilities.sorted(), forKey: .requiredCapabilities)
+        try container.encodeIfPresent(packagePath, forKey: .packagePath)
         try projectEncodeUnknownFields(unknownFields, to: encoder, knownKeys: Self.knownKeys)
     }
 

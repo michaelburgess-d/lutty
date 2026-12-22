@@ -31,8 +31,8 @@ public enum DontSaveChoice: String, WorkflowChoice {
 
     public var title: String {
         switch self {
-        case .moveToTrash: "Move the project to the Trash"
-        case .keepCopy: "Keep a copy to recover"
+        case .moveToTrash: "Move to the Trash"
+        case .keepCopy: "Keep a copy"
         }
     }
 
@@ -148,15 +148,15 @@ public enum ExpandPreviewChoice: String, WorkflowChoice {
 
     public var title: String {
         switch self {
-        case .everything: "Inspector, timeline and media strip"
+        case .everything: "Everything else"
         case .inspector: "Inspector only"
         }
     }
 
     public var summary: String {
         switch self {
-        case .everything: "The picture takes the whole window."
-        case .inspector: "The timeline and media strip stay where they are."
+        case .everything: "The picture takes the whole window. The Inspector, timeline and Media Tray come back afterwards."
+        case .inspector: "The timeline and Media Tray stay where they are."
         }
     }
 }

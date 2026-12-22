@@ -2411,6 +2411,7 @@ final class RecordWorkspace: ObservableObject {
             onFailure?(Self.failure("add the picture", unaffected: "The layout is unchanged.", error))
             return
         }
+        onSuccess?("add the picture")
         overlaySourcePathsByImportedPath[importedPath] = standardized.path
         let existingIDs = Set(activeLayout.slots.map(\.id) + (activeLayout.customParts ?? []).map(\.id))
         let newID = Self.uniqueOverlayPartID(prefix: "image", existing: existingIDs)
@@ -2448,6 +2449,7 @@ final class RecordWorkspace: ObservableObject {
             onFailure?(Self.failure("add the border picture", unaffected: "The layout is unchanged.", error))
             return
         }
+        onSuccess?("add the border picture")
         let updated: CompositeLayout
         if activeLayout.slot(id: partID) != nil {
             updated = activeLayout.updatingSlot(id: partID) { slot in
@@ -2479,6 +2481,7 @@ final class RecordWorkspace: ObservableObject {
             onFailure?(Self.failure("add the font", unaffected: "The layout is unchanged.", error))
             return
         }
+        onSuccess?("add the font")
         let updated = activeLayout.updatingCustomPart(id: partID) { part in
             guard case var .text(spec) = part.content else { return }
             spec.fontAssetPath = imported.relativePath
@@ -5508,6 +5511,9 @@ final class RecordWorkspace: ObservableObject {
 /// Project takes directory, `record.json` snapshot/apply, and project-switch reset (Plan 101.2).
 /// In this file so the hooks can reuse `RecordWorkspace`'s private setup state without widening access.
 extension RecordWorkspace {
+    /// Whether takes go into the open project rather than the shared folder.
+    var keepsTakesInProject: Bool { projectTakesDirectoryOverride != nil }
+
     /// Points Capture/Stream takes at `url` (a saved project's `takes/` folder), or restores the
     /// app-global sessions folder when `url` is `nil` (scratch project, Project Hub, or close).
     /// Applied under `loadingSetup` so the project path never leaks into global Record preferences.

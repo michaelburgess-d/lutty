@@ -14,19 +14,23 @@ struct ActiveProject: Equatable {
     var exportConfiguration: ProjectExportConfiguration
     var isScratch: Bool
     var hasUserMutations: Bool
+    /// Another copy of Lutty has it open for editing. Nothing is written to it from here.
+    var isReadOnly: Bool
 
     init(
         packageURL: URL,
         manifest: ProjectManifest,
         exportConfiguration: ProjectExportConfiguration,
         isScratch: Bool,
-        hasUserMutations: Bool = false
+        hasUserMutations: Bool = false,
+        isReadOnly: Bool = false
     ) {
         self.packageURL = packageURL.standardizedFileURL
         self.manifest = manifest
         self.exportConfiguration = exportConfiguration
         self.isScratch = isScratch
         self.hasUserMutations = hasUserMutations
+        self.isReadOnly = isReadOnly
     }
 
     var id: UUID { manifest.id }
@@ -61,14 +65,34 @@ final class ProjectSessionStore {
     var showingProjectSettings: Bool = false
     var showingNewProjectSheet: Bool = false
     var isTransitioning: Bool = false
+    /// Why nothing can be edited for a moment, or nil. Shown over the workspace.
+    var editingPauseReason: String?
     var saveBanner: String? = nil
-    var errorMessage: String? = nil
+    /// The failure on the Project Hub or in Project Settings, and what failed, in the words given to `FailureText`.
+    private(set) var errorMessage: String? = nil
+    @ObservationIgnored private(set) var errorAction: String?
     var lastLegacyFolderImportNotice: String? = nil
 
     @ObservationIgnored private var saveBannerTask: Task<Void, Never>?
-    /// Nesting depth of `withProjectTransition` in `WorkspaceProject.swift`; `isTransitioning` stays
-    /// true until the outermost transition finishes.
-    @ObservationIgnored var transitionDepth = 0
+    /// Runs one project transition at a time. See `withProjectTransition` in `WorkspaceProject.swift`.
+    @ObservationIgnored let transitions = ProjectTransitionGate()
+    /// Files the project lists that aren't in the Media Tray, so saving doesn't drop them.
+    @ObservationIgnored var unresolvedMedia = UnresolvedProjectMedia()
+
+    func showError(_ message: String, doing: String? = nil) {
+        errorMessage = message
+        errorAction = doing
+    }
+
+    func clearError() {
+        errorAction = nil
+        if errorMessage != nil { errorMessage = nil }
+    }
+
+    /// Clears the error only when it is about `doing`.
+    func clearError(doing: String) {
+        if errorAction == doing { clearError() }
+    }
 
     var activeTabPolicy: ProjectTabPolicy {
         activeProject?.tabPolicy ?? ProjectTabPolicy(kind: .mediaEdit)
@@ -77,7 +101,7 @@ final class ProjectSessionStore {
     var hasActiveProject: Bool { activeProject != nil }
 
     var hasUnsavedScratchProject: Bool {
-        activeProject.map { $0.isScratch && $0.hasUserMutations } ?? false
+        activeProject.map { $0.isScratch && $0.hasUserMutations && !$0.isReadOnly } ?? false
     }
 
     var windowTitle: String {
@@ -90,7 +114,8 @@ final class ProjectSessionStore {
         return project.kind.windowSubtitle(
             projectName: project.displayName,
             neverSaved: project.isScratch,
-            hasUserChanges: project.hasUserMutations)
+            hasUserChanges: project.hasUserMutations,
+            isReadOnly: project.isReadOnly)
     }
 
     var representedURL: URL? {
@@ -125,6 +150,7 @@ final class ProjectSessionStore {
         lockHandle?.release()
         lockHandle = nil
         activeLibraryStore = nil
+        unresolvedMedia = UnresolvedProjectMedia()
         activeProject = nil
     }
 }

@@ -112,9 +112,7 @@ enum ProjectCommands {
             mediaItems: mediaItems
         )
 
-        let unifyState: ProjectUnifyState? = kind == .reel
-            ? ProjectUnifyState(commit: UnifyCommit(files: scannedURLs, options: UnifyOptions()))
-            : nil
+        let unifyState = kind == .reel ? await newReelState(scannedURLs.map { UnifySource(url: $0) }) : nil
         let compositeProject: CompositeProject? = kind == .composite
             ? CompositeProject(name: name)
             : nil
@@ -298,7 +296,8 @@ enum ProjectCommands {
             // Non-destructively initialize missing kind sidecars so export planning works immediately.
             if newKind == .reel, opened.unifyState == nil {
                 let urls = opened.resolvedMedia.compactMap(\.resolvedURL)
-                let state = ProjectUnifyState(commit: UnifyCommit(files: urls, options: UnifyOptions()))
+                let sources = await gradedSources(urls, in: opened)
+                let state = await newReelState(sources)
                 try ProjectPackageStore.saveUnifyState(state, in: opened.packageURL)
                 opened.unifyState = state
             } else if newKind == .composite, opened.compositeProject == nil {
@@ -447,7 +446,13 @@ enum ProjectCommands {
 
                 if opened.manifest.kind == .reel {
                     var unify = opened.unifyState ?? ProjectUnifyState()
-                    unify.commit = UnifyCommit(files: unify.commit.files + addedURLs, options: unify.commit.options)
+                    let untouched = await newReelState([]).commit
+                    if opened.unifyState == nil || unify.commit == untouched {
+                        // The first media sets the shape of a new, untouched Reel, as it does in the app.
+                        unify.commit = await newReelState(addedURLs.map { UnifySource(url: $0) }).commit
+                    } else {
+                        unify.commit = UnifyCommit(files: unify.commit.files + addedURLs, options: unify.commit.options)
+                    }
                     try ProjectPackageStore.saveUnifyState(unify, in: opened.packageURL)
                     opened.unifyState = unify
                 }
@@ -783,6 +788,11 @@ enum ProjectCommands {
 
         return try await ProjectWorkspaceBridge.withLockedProject(at: projectPath, exclusive: false) { opened in
             let selectedURLs = try await resolveSpawnMediaURLs(scope: scope, in: opened)
+            var reelOptions = UnifyOptions()
+            if kind == .reel {
+                let sources = await gradedSources(selectedURLs, in: opened)
+                reelOptions = await UnifyOptions.newReel(of: sources)
+            }
             let spawned = try await ProjectPackageStore.spawn(
                 from: opened.packageURL,
                 sourceLibraryStore: opened.libraryStore,
@@ -790,6 +800,7 @@ enum ProjectCommands {
                 kind: kind,
                 name: name,
                 selectedURLs: selectedURLs,
+                reelOptions: reelOptions,
                 overwrite: force
             )
             await spawned.libraryStore.checkpointAndClose()
@@ -1415,9 +1426,7 @@ enum ProjectCommands {
                     linkedFolder: linkedFolder,
                     mediaItems: mediaItems
                 )
-                let unifyState: ProjectUnifyState? = kind == .reel
-                    ? ProjectUnifyState(commit: UnifyCommit(files: scannedURLs, options: UnifyOptions()))
-                    : nil
+                let unifyState = kind == .reel ? await newReelState(scannedURLs.map { UnifySource(url: $0) }) : nil
 
                 let opened = try await ProjectPackageStore.create(
                     at: destURL,
@@ -1724,6 +1733,20 @@ enum ProjectCommands {
         if lower.contains("3:4") || lower.contains("portrait") { return .portrait3x4 }
         if lower.contains("1:1") || lower.contains("square") { return .square1x1 }
         return .feed4x5
+    }
+
+    /// A new Reel of `sources`, whose shape follows them as it does in the app.
+    private static func newReelState(_ sources: [UnifySource]) async -> ProjectUnifyState {
+        ProjectUnifyState(commit: UnifyCommit(files: sources.map(\.url), options: await UnifyOptions.newReel(of: sources)))
+    }
+
+    /// `files` with the project's edits, since a crop can turn a wide picture upright.
+    private static func gradedSources(_ files: [URL], in opened: OpenedProjectPackage) async -> [UnifySource] {
+        guard let (state, _) = try? await ProjectWorkspaceBridge.hydrateWorkspaceState(from: opened) else {
+            return files.map { UnifySource(url: $0) }
+        }
+        let styles = state.styleURLs
+        return files.map { UnifySource(url: $0, grade: (try? state.decision($0.path).grade(library: styles)) ?? Grade()) }
     }
 
     private static func effectiveUnifyCommit(for opened: OpenedProjectPackage) -> UnifyCommit {

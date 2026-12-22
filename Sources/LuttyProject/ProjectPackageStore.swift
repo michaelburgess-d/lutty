@@ -74,6 +74,8 @@ public struct ProjectConsolidationResult: Codable, Equatable, Sendable {
     public var bytesCopied: Int64
     public var updatedManifest: ProjectManifest
     public var dryRun: Bool
+    /// Where the copied files went, for anything held in memory that names them.
+    public var pathRemap: ProjectPathRemap
 
     public init(
         copiedMediaCount: Int,
@@ -81,7 +83,8 @@ public struct ProjectConsolidationResult: Codable, Equatable, Sendable {
         skippedCount: Int,
         bytesCopied: Int64,
         updatedManifest: ProjectManifest,
-        dryRun: Bool
+        dryRun: Bool,
+        pathRemap: ProjectPathRemap = ProjectPathRemap()
     ) {
         self.copiedMediaCount = copiedMediaCount
         self.copiedStyleCount = copiedStyleCount
@@ -89,6 +92,7 @@ public struct ProjectConsolidationResult: Codable, Equatable, Sendable {
         self.bytesCopied = bytesCopied
         self.updatedManifest = updatedManifest
         self.dryRun = dryRun
+        self.pathRemap = pathRemap
     }
 }
 
@@ -105,6 +109,9 @@ public struct OpenedProjectPackage: Sendable {
     public var resolvedLinkedFolder: URL?
     public var libraryStore: LibraryStore
     public var remappedEditCount: Int
+    /// What moved since the project was last written, already applied to everything here.
+    public var pathRemap: ProjectPathRemap
+    /// Nothing may be written to this package.
     public var isReadOnly: Bool
 
     public init(
@@ -119,6 +126,7 @@ public struct OpenedProjectPackage: Sendable {
         resolvedLinkedFolder: URL? = nil,
         libraryStore: LibraryStore,
         remappedEditCount: Int = 0,
+        pathRemap: ProjectPathRemap = ProjectPathRemap(),
         isReadOnly: Bool = false
     ) {
         self.packageURL = packageURL
@@ -132,6 +140,7 @@ public struct OpenedProjectPackage: Sendable {
         self.resolvedLinkedFolder = resolvedLinkedFolder
         self.libraryStore = libraryStore
         self.remappedEditCount = remappedEditCount
+        self.pathRemap = pathRemap
         self.isReadOnly = isReadOnly
     }
 }
@@ -190,7 +199,8 @@ public enum ProjectPackageStore: Sendable {
         overwrite: Bool = false
     ) async throws -> OpenedProjectPackage {
         let standardizedPackage = packageURL.standardizedFileURL
-        let validatedManifest = try validateManifest(manifest, supportedCapabilities: ProjectCapability.supported)
+        var validatedManifest = try validateManifest(manifest, supportedCapabilities: ProjectCapability.supported)
+        validatedManifest.packagePath = storedPackagePath(standardizedPackage)
         let effectiveExport = exportConfiguration ?? ProjectExportConfiguration.newProject(validatedManifest.kind)
 
         try preparePackageDirectoryForCreate(at: standardizedPackage, overwrite: overwrite)
@@ -310,7 +320,7 @@ public enum ProjectPackageStore: Sendable {
             exportConfiguration = ProjectExportConfiguration.savedProjectConfiguration(for: manifest.kind)
         }
 
-        var unifyState: ProjectUnifyState? = try readOptionalJSON(
+        let unifyState: ProjectUnifyState? = try readOptionalJSON(
             ProjectUnifyState.self,
             from: standardizedPackage.appending(path: ProjectPackageLayout.unifyStateFileName),
             fileName: ProjectPackageLayout.unifyStateFileName
@@ -322,7 +332,7 @@ public enum ProjectPackageStore: Sendable {
             )
         }
 
-        var compositeProject = try readOptionalCompositeProject(
+        let compositeProject = try readOptionalCompositeProject(
             from: standardizedPackage.appending(path: ProjectPackageLayout.compositeProjectFileName)
         )
 
@@ -350,8 +360,12 @@ public enum ProjectPackageStore: Sendable {
             )
         }
 
+        let packageMove = manifest.packagePath.flatMap {
+            ProjectPathRemap.PackageMove(from: $0, to: standardizedPackage.path)
+        }
+        let movedWithPackage = ProjectPathRemap(packageMove: packageMove)
         let resolvedMedia = manifest.mediaItems.map {
-            ProjectPathResolver.resolve(mediaRef: $0, packageURL: standardizedPackage, checkSymlinkEscape: true)
+            resolveMedia($0, in: standardizedPackage, following: movedWithPackage)
         }
         let folderResolution = manifest.linkedFolder.map {
             ProjectPathResolver.resolve(folderRef: $0, packageURL: standardizedPackage)
@@ -360,13 +374,17 @@ public enum ProjectPackageStore: Sendable {
 
         let editsURL = standardizedPackage.appending(path: ProjectPackageLayout.editsDatabaseFileName)
         try validateNotSymlinkIfPresent(at: editsURL, expectDirectory: false)
-        let libraryStore = LibraryStore(file: editsURL)
+        let libraryStore = LibraryStore(file: editsURL, isReadOnly: readOnly)
 
-        let mapping = ProjectPathResolver.pathRemapping(from: resolvedMedia)
+        let remap = ProjectPathRemap(
+            files: ProjectPathResolver.pathRemapping(from: resolvedMedia),
+            packageMove: packageMove
+        )
         var remappedEditCount = 0
 
         let originalManifest = manifest
         manifest.mediaItems = resolvedMedia.map(\.updatedRef)
+        manifest.packagePath = storedPackagePath(standardizedPackage)
         if var folderRef = manifest.linkedFolder, let newFolderURL = resolvedLinkedFolder {
             let newFolderPath = LibraryPathKey.normalizedFolderPath(newFolderURL.path)
             if newFolderPath != LibraryPathKey.normalizedFolderPath(folderRef.absolutePath) {
@@ -382,31 +400,7 @@ public enum ProjectPackageStore: Sendable {
             }
         }
 
-        if !readOnly {
-            if !mapping.isEmpty {
-                do {
-                    remappedEditCount = try await libraryStore.remapFilePaths(mapping)
-                } catch {
-                    await libraryStore.close()
-                    throw ProjectError.ioFailed("Could not remap relocated media edits: \(error.localizedDescription)")
-                }
-
-                if var currentUnify = unifyState, remapUnifyState(&currentUnify, using: mapping) {
-                    unifyState = currentUnify
-                    try saveUnifyState(currentUnify, in: standardizedPackage)
-                }
-                if var currentComposite = compositeProject, remapCompositeProject(&currentComposite, using: mapping) {
-                    compositeProject = currentComposite
-                    try saveCompositeProject(currentComposite, in: standardizedPackage)
-                }
-            }
-
-            if manifest != originalManifest {
-                try saveManifest(manifest, in: standardizedPackage)
-            }
-        }
-
-        return OpenedProjectPackage(
+        var opened = OpenedProjectPackage(
             packageURL: standardizedPackage,
             manifest: manifest,
             exportConfiguration: exportConfiguration,
@@ -417,17 +411,79 @@ public enum ProjectPackageStore: Sendable {
             resolvedMedia: resolvedMedia,
             resolvedLinkedFolder: resolvedLinkedFolder,
             libraryStore: libraryStore,
-            remappedEditCount: remappedEditCount,
+            pathRemap: remap,
             isReadOnly: readOnly
         )
+        do {
+            try remap.apply(to: &opened)
+        } catch {
+            throw ProjectError.ioFailed("Could not update where this project’s files are: \(error.localizedDescription)")
+        }
+
+        if !readOnly {
+            if !remap.isEmpty {
+                do {
+                    remappedEditCount = try await remap.apply(to: libraryStore)
+                } catch {
+                    await libraryStore.close()
+                    throw ProjectError.ioFailed("Could not remap relocated media edits: \(error.localizedDescription)")
+                }
+                if opened.exportConfiguration != exportConfiguration {
+                    try saveExportConfiguration(opened.exportConfiguration, in: standardizedPackage)
+                }
+                if let state = opened.unifyState, state != unifyState {
+                    try saveUnifyState(state, in: standardizedPackage)
+                }
+                if let composite = opened.compositeProject, composite != compositeProject {
+                    try saveCompositeProject(composite, in: standardizedPackage)
+                }
+                if let state = opened.recordState, state != recordState {
+                    try saveRecordState(state, in: standardizedPackage)
+                }
+                if let state = opened.batchState, state != batchState {
+                    try saveBatchState(state, in: standardizedPackage)
+                }
+            }
+
+            // Last, because it records where the paths written above are.
+            if manifest != originalManifest {
+                try saveManifest(manifest, in: standardizedPackage)
+            }
+        }
+        opened.remappedEditCount = remappedEditCount
+        return opened
+    }
+
+    /// Resolves one file. A file inside the package that can't be found is still expected inside the package where
+    /// it is now, not where it used to be.
+    private static func resolveMedia(
+        _ ref: ProjectMediaRef,
+        in packageURL: URL,
+        following move: ProjectPathRemap
+    ) -> ResolvedMediaRef {
+        let resolved = ProjectPathResolver.resolve(mediaRef: ref, packageURL: packageURL, checkSymlinkEscape: true)
+        guard resolved.resolvedURL == nil, let path = move.newPath(for: ref.absolutePath) else { return resolved }
+        var moved = ref
+        moved.absolutePath = path
+        return ResolvedMediaRef(ref: moved, resolvedURL: nil, tier: .missing, didRelocate: false, updatedRef: moved)
+    }
+
+    private static func storedPackagePath(_ packageURL: URL) -> String {
+        LibraryPathKey.normalizedFolderPath(packageURL.path)
     }
 
     // MARK: - Atomic Persistence Helpers
 
     public static func saveManifest(_ manifest: ProjectManifest, in packageURL: URL) throws {
+        try writeManifest(manifest, pathsFrom: storedPackagePath(packageURL.standardizedFileURL), in: packageURL)
+    }
+
+    /// `pathsFrom` is the package that the full paths in this one's files point into.
+    private static func writeManifest(_ manifest: ProjectManifest, pathsFrom: String, in packageURL: URL) throws {
         let standardizedPackage = packageURL.standardizedFileURL
         try validatePackageDirectory(at: standardizedPackage, mustExist: true)
-        let validated = try validateManifest(manifest, supportedCapabilities: ProjectCapability.supported)
+        var validated = try validateManifest(manifest, supportedCapabilities: ProjectCapability.supported)
+        validated.packagePath = pathsFrom
         try writeJSON(
             validated,
             to: standardizedPackage.appending(path: ProjectPackageLayout.manifestFileName),
@@ -601,9 +657,9 @@ public enum ProjectPackageStore: Sendable {
 
     // MARK: - Save As, Consolidate & Spawn
 
-    /// Checkpoints the source WAL, clones the package cleanly to `destinationURL` (excluding `.project.lock`
-    /// and transient SQLite WAL/SHM files), assigns a fresh project identity, updates relative paths,
-    /// and optionally consolidates external media.
+    /// Clones the package cleanly to `destinationURL` (excluding `.project.lock` and transient SQLite WAL/SHM
+    /// files), assigns a fresh project identity, updates every path that points into the package, and optionally
+    /// consolidates external media. The source is only read, and stays usable while it is copied.
     public static func saveAs(
         from sourceURL: URL,
         sourceLibraryStore: LibraryStore?,
@@ -627,17 +683,6 @@ public enum ProjectPackageStore: Sendable {
 
         try validateDestinationForReplace(at: standardizedDestination, overwrite: overwrite)
 
-        // Checkpoint the source WAL before copying so edits.sqlite is self-contained.
-        if let sourceLibraryStore {
-            await sourceLibraryStore.checkpointAndClose()
-        } else {
-            let sourceEdits = standardizedSource.appending(path: ProjectPackageLayout.editsDatabaseFileName)
-            if FileStatIdentity.stat(at: sourceEdits) != nil {
-                let tempStore = LibraryStore(file: sourceEdits)
-                await tempStore.checkpointAndClose()
-            }
-        }
-
         let destinationParent = standardizedDestination.deletingLastPathComponent()
         try ensureNonSymlinkDirectory(at: destinationParent)
 
@@ -655,6 +700,14 @@ public enum ProjectPackageStore: Sendable {
         }
 
         try copyPackageContents(from: standardizedSource, to: stagingURL, isRoot: true)
+        let sourceEdits = standardizedSource.appending(path: ProjectPackageLayout.editsDatabaseFileName)
+        try validateNotSymlinkIfPresent(at: sourceEdits, expectDirectory: false)
+        do {
+            try await (sourceLibraryStore ?? LibraryStore(file: sourceEdits)).copyDatabase(
+                to: stagingURL.appending(path: ProjectPackageLayout.editsDatabaseFileName))
+        } catch {
+            throw ProjectError.ioFailed("Could not copy this project’s edits: \(error.localizedDescription)")
+        }
 
         let stagedManifestURL = stagingURL.appending(path: ProjectPackageLayout.manifestFileName)
         var manifest: ProjectManifest = try readRequiredJSON(
@@ -671,8 +724,8 @@ public enum ProjectPackageStore: Sendable {
         manifest.modifiedAt = Date()
 
         // Recompute sibling-relative paths relative to the new destination's parent directory.
-        // Package-relative items retain their previous `absolutePath` here so `open(at:)` cleanly
-        // remaps any managed media rows inside `edits.sqlite` to the new package path.
+        // Everything inside the package keeps its previous full path here. `open(at:)` updates them all, because the
+        // manifest still says which package they point into.
         manifest.mediaItems = manifest.mediaItems.map { ref in
             var copy = ref
             if ref.packageRelativePath == nil {
@@ -701,7 +754,11 @@ public enum ProjectPackageStore: Sendable {
             manifest.linkedFolder = folderRef
         }
 
-        try saveManifest(manifest, in: stagingURL)
+        try writeManifest(
+            manifest,
+            pathsFrom: manifest.packagePath ?? storedPackagePath(standardizedSource),
+            in: stagingURL
+        )
 
         if overwrite, FileStatIdentity.stat(at: standardizedDestination) != nil {
             do {
@@ -727,11 +784,51 @@ public enum ProjectPackageStore: Sendable {
                 dryRun: false
             )
             opened.manifest = consolidation.updatedManifest
+            try consolidation.pathRemap.apply(to: &opened)
+            opened.pathRemap = opened.pathRemap.followed(by: consolidation.pathRemap)
             opened.resolvedMedia = consolidation.updatedManifest.mediaItems.map {
                 ProjectPathResolver.resolve(mediaRef: $0, packageURL: standardizedDestination, checkSymlinkEscape: true)
             }
         }
         return opened
+    }
+
+    /// Copies files that were added to `sourceURL` after `saveAs` copied it, such as a take recorded meanwhile, so the
+    /// source can be removed. Files the copy already has are left alone.
+    public static func copyAddedFiles(from sourceURL: URL, to destinationURL: URL) throws {
+        for name in [
+            ProjectPackageLayout.mediaDirectoryName, ProjectPackageLayout.takesDirectoryName,
+            ProjectPackageLayout.stylesDirectoryName, ProjectPackageLayout.workflowsDirectoryName,
+        ] {
+            let source = sourceURL.standardizedFileURL.appending(path: name, directoryHint: .isDirectory)
+            guard FileStatIdentity.stat(at: source) != nil else { continue }
+            try validateNotSymlinkIfPresent(at: source, expectDirectory: true)
+            let destination = destinationURL.standardizedFileURL.appending(path: name, directoryHint: .isDirectory)
+            try copyMissingEntries(from: source, to: destination)
+        }
+    }
+
+    private static func copyMissingEntries(from sourceDir: URL, to destDir: URL) throws {
+        if FileStatIdentity.stat(at: destDir) == nil { try createPrivateDirectory(at: destDir) }
+        let entries: [URL]
+        do {
+            entries = try FileManager.default.contentsOfDirectory(at: sourceDir, includingPropertiesForKeys: nil)
+        } catch {
+            throw ProjectError.ioFailed("Could not enumerate '\(sourceDir.lastPathComponent)': \(error.localizedDescription)")
+        }
+        for entry in entries {
+            let target = destDir.appending(path: entry.lastPathComponent)
+            guard let info = FileStatIdentity.stat(at: entry) else { continue }
+            if (info.mode & S_IFMT) == S_IFDIR {
+                try copyMissingEntries(from: entry, to: target)
+            } else if (info.mode & S_IFMT) == S_IFREG, FileStatIdentity.stat(at: target) == nil {
+                do {
+                    try FileManager.default.copyItem(at: entry, to: target)
+                } catch {
+                    throw ProjectError.ioFailed("Could not copy '\(entry.lastPathComponent)': \(error.localizedDescription)")
+                }
+            }
+        }
     }
 
     /// Copies external referenced media into `<Project>.luttyproj/media/` with collision-safe names,
@@ -755,6 +852,7 @@ public enum ProjectPackageStore: Sendable {
             missingError: .invalidPackage("Missing \(ProjectPackageLayout.manifestFileName).")
         )
         var manifest = try validateManifest(rawManifest, supportedCapabilities: ProjectCapability.supported)
+        let original = manifest
 
         let mediaDir = standardizedPackage.appending(
             path: ProjectPackageLayout.mediaDirectoryName,
@@ -883,22 +981,17 @@ public enum ProjectPackageStore: Sendable {
                     throw ProjectError.ioFailed("Could not remap edits after consolidating media: \(error.localizedDescription)")
                 }
 
-                let unifyURL = standardizedPackage.appending(path: ProjectPackageLayout.unifyStateFileName)
-                if var unifyState: ProjectUnifyState = try readOptionalJSON(
-                    ProjectUnifyState.self,
-                    from: unifyURL,
-                    fileName: ProjectPackageLayout.unifyStateFileName
-                ), remapUnifyState(&unifyState, using: pathMapping) {
-                    try saveUnifyState(unifyState, in: standardizedPackage)
-                }
-
-                let compositeURL = standardizedPackage.appending(path: ProjectPackageLayout.compositeProjectFileName)
-                if var composite = try readOptionalCompositeProject(from: compositeURL),
-                   remapCompositeProject(&composite, using: pathMapping) {
-                    try saveCompositeProject(composite, in: standardizedPackage)
-                }
             }
-            try saveManifest(manifest, in: standardizedPackage)
+            do {
+                try remapSidecars(in: standardizedPackage, using: ProjectPathRemap(files: pathMapping))
+                try saveManifest(manifest, in: standardizedPackage)
+            } catch {
+                // The edits moved already. Left there, they would belong to files the project doesn't list.
+                try? await restoreOriginalPaths(
+                    ProjectPathRemap(files: pathMapping), in: standardizedPackage, libraryStore: libraryStore,
+                    manifest: original)
+                throw error
+            }
         }
 
         return ProjectConsolidationResult(
@@ -907,13 +1000,50 @@ public enum ProjectPackageStore: Sendable {
             skippedCount: skippedCount,
             bytesCopied: bytesCopied,
             updatedManifest: manifest,
-            dryRun: dryRun
+            dryRun: dryRun,
+            pathRemap: ProjectPathRemap(files: pathMapping)
         )
+    }
+
+    /// Puts a project back to its original files after its media was copied in but nothing could take the copies up.
+    /// Edits saved to the originals meanwhile are newer, so they stay. Copies that nothing lists any more are removed.
+    ///
+    /// - Parameter live: what the project saves now, still naming the original files.
+    public static func undoConsolidation(
+        _ result: ProjectConsolidationResult,
+        in packageURL: URL,
+        libraryStore: LibraryStore,
+        keeping live: ProjectSidecars
+    ) async throws {
+        let standardizedPackage = packageURL.standardizedFileURL
+        try await restoreOriginalPaths(
+            result.pathRemap, in: standardizedPackage, libraryStore: libraryStore, manifest: live.manifest)
+        try live.write(to: standardizedPackage)
+        let mediaPrefix = LibraryPathKey.normalizedFolderPath(
+            standardizedPackage.appending(path: ProjectPackageLayout.mediaDirectoryName).path) + "/"
+        let listed = Set(live.manifest.mediaItems.map { LibraryPathKey.normalizedFilePath($0.absolutePath) })
+        for copy in Set(result.pathRemap.files.values) where copy.hasPrefix(mediaPrefix) && !listed.contains(copy) {
+            try? FileManager.default.removeItem(atPath: copy)
+        }
+    }
+
+    private static func restoreOriginalPaths(
+        _ remap: ProjectPathRemap,
+        in packageURL: URL,
+        libraryStore: LibraryStore,
+        manifest: ProjectManifest
+    ) async throws {
+        let back = remap.reversed(
+            preferring: Set(manifest.mediaItems.map { LibraryPathKey.normalizedFilePath($0.absolutePath) }))
+        guard !back.isEmpty else { return }
+        _ = try await libraryStore.remapFilePaths(back.files)
+        try remapSidecars(in: packageURL, using: back)
+        try saveManifest(manifest, in: packageURL)
     }
 
     /// Creates a new `.luttyproj` of `kind` seeded from `selectedURLs`, copying their persisted edits,
     /// marks, moments, enhance settings, and post notes from `sourceLibraryStore`, and initializing
-    /// `unify.json` or `composite.json` when appropriate.
+    /// `unify.json` or `composite.json` when appropriate. A Reel starts with `reelOptions`.
     public static func spawn(
         from sourceURL: URL,
         sourceLibraryStore: LibraryStore,
@@ -921,6 +1051,7 @@ public enum ProjectPackageStore: Sendable {
         kind: ProjectKind,
         name: String,
         selectedURLs: [URL],
+        reelOptions: UnifyOptions = UnifyOptions(),
         overwrite: Bool = false
     ) async throws -> OpenedProjectPackage {
         let standardizedSource = sourceURL.standardizedFileURL
@@ -948,7 +1079,7 @@ public enum ProjectPackageStore: Sendable {
         )
 
         let unifyState: ProjectUnifyState? = kind == .reel
-            ? ProjectUnifyState(commit: UnifyCommit(files: canonicalURLs, options: UnifyOptions()))
+            ? ProjectUnifyState(commit: UnifyCommit(files: canonicalURLs, options: reelOptions))
             : nil
 
         let compositeProject: CompositeProject? = kind == .composite
@@ -1610,6 +1741,8 @@ public enum ProjectPackageStore: Sendable {
     private static func copyPackageContents(from sourceDir: URL, to destDir: URL, isRoot: Bool) throws {
         let excludedRootNames: Set<String> = [
             ProjectPackageLayout.lockFileName,
+            // Copied by its own store, so a save can't land halfway through.
+            ProjectPackageLayout.editsDatabaseFileName,
             "\(ProjectPackageLayout.editsDatabaseFileName)-wal",
             "\(ProjectPackageLayout.editsDatabaseFileName)-shm",
         ]
@@ -1701,32 +1834,27 @@ public enum ProjectPackageStore: Sendable {
         return Int64(info.st_size)
     }
 
-    private static func remapUnifyState(_ state: inout ProjectUnifyState, using mapping: [String: String]) -> Bool {
-        var changed = false
-        let updatedFiles = state.commit.files.map { fileURL -> URL in
-            let normalized = LibraryPathKey.normalizedFilePath(fileURL.path)
-            if let remapped = mapping[normalized], remapped != normalized {
-                changed = true
-                return URL(fileURLWithPath: remapped)
-            }
-            return fileURL
+    /// Updates paths in the project files written beside the manifest.
+    private static func remapSidecars(in packageURL: URL, using remap: ProjectPathRemap) throws {
+        if let state: ProjectUnifyState = try readOptionalJSON(
+            ProjectUnifyState.self,
+            from: packageURL.appending(path: ProjectPackageLayout.unifyStateFileName),
+            fileName: ProjectPackageLayout.unifyStateFileName
+        ), let updated = try remap.updated(state) {
+            try saveUnifyState(updated, in: packageURL)
         }
-        if changed {
-            state.commit = UnifyCommit(files: updatedFiles, options: state.commit.options)
+        if let composite = try readOptionalCompositeProject(
+            from: packageURL.appending(path: ProjectPackageLayout.compositeProjectFileName)
+        ), let updated = try remap.updated(composite) {
+            try saveCompositeProject(updated, in: packageURL)
         }
-        return changed
-    }
-
-    private static func remapCompositeProject(_ project: inout CompositeProject, using mapping: [String: String]) -> Bool {
-        var changed = false
-        for index in project.sources.indices {
-            let normalized = LibraryPathKey.normalizedFilePath(project.sources[index].path)
-            if let remapped = mapping[normalized], remapped != normalized {
-                project.sources[index].path = remapped
-                changed = true
-            }
+        if let state: ProjectRecordState = try readOptionalJSON(
+            ProjectRecordState.self,
+            from: packageURL.appending(path: ProjectPackageLayout.recordStateFileName),
+            fileName: ProjectPackageLayout.recordStateFileName
+        ), let updated = try remap.updated(state) {
+            try saveRecordState(updated, in: packageURL)
         }
-        return changed
     }
 
     private static func makeSeededCompositeProject(name: String, mediaURLs: [URL]) -> CompositeProject {

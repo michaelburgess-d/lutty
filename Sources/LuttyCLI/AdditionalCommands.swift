@@ -25,14 +25,15 @@ enum AdditionalCommands {
         }
     }
 
-    static func mediaMissing(_ command: Invocation, state: inout WorkspaceState) throws -> (Any, WorkspaceState?) {
+    static func mediaMissing(_ command: Invocation, state: inout WorkspaceState,
+                             fingerprints: [String: UnifyFileFingerprint]) throws -> (Any, WorkspaceState?) {
         switch command.command.id {
         case "media missing list":
             return (mediaMissingList(state: state), nil)
         case "media missing relink":
             return try mediaMissingRelink(command, state: &state)
         case "media missing relink-folder":
-            return try mediaMissingRelinkFolder(command, state: &state)
+            return try mediaMissingRelinkFolder(command, state: &state, fingerprints: fingerprints)
         case "media missing dismiss":
             return try mediaMissingDismiss(command, state: &state)
         default:
@@ -117,20 +118,26 @@ enum AdditionalCommands {
         return try relinkAsset(from: old, to: command.arguments[1], in: &state)
     }
 
-    /// Relinks every missing file found by name in one folder, as Locate Folder… does in the app.
+    /// Relinks every missing file with one clear match in a folder, as Locate Folder… does in the app.
     private static func mediaMissingRelinkFolder(
-        _ command: Invocation, state: inout WorkspaceState
+        _ command: Invocation, state: inout WorkspaceState, fingerprints: [String: UnifyFileFingerprint]
     ) throws -> (Any, WorkspaceState?) {
         let folder = URL(fileURLWithPath: WorkspaceState.path(command.arguments[0]))
         guard (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
             throw CLIError.failed("E_MEDIA", "Folder not found: \(folder.path)")
         }
         let missing = missingPaths(in: state)
-        let plan = try MissingMediaResolver.folderRelinkPlan(missing: missing.map { URL(fileURLWithPath: $0) }, in: folder)
+        let plan = try MissingMediaResolver.folderRelinkPlan(
+            missing: missing.map { URL(fileURLWithPath: $0) }, in: folder,
+            projectFiles: Set(state.files.map { URL(fileURLWithPath: $0).standardizedFileURL.path }),
+            fingerprints: fingerprints
+        )
         let dryRun = command["dry-run"] != nil
         var next = state
         var relinked: [[String: String]] = []
-        var skipped: [[String: String]] = []
+        var skipped = plan.alreadyInProject.map {
+            ["old": $0.missing.path, "new": $0.replacement.path, "reason": "The replacement is already in the project."]
+        }
         for match in plan.matches {
             do {
                 _ = try relinkAsset(from: match.missing.path, to: match.replacement.path, in: &next)
@@ -141,7 +148,8 @@ enum AdditionalCommands {
         }
         let result: [String: Any] = [
             "dryRun": dryRun, "relinked": relinked, "skipped": skipped,
-            "unclear": plan.unclear.map(\.path), "notFound": plan.notFound.map(\.path),
+            "unclear": plan.unclear.map { ["old": $0.missing.path, "candidates": $0.candidates.map(\.path)] as [String: Any] },
+            "notFound": plan.notFound.map(\.path),
         ]
         guard !dryRun, !relinked.isEmpty else { return (result, nil) }
         state = next

@@ -390,22 +390,76 @@ public enum MissingMediaResolver {
             }
         }
 
+        /// A missing file and the files with its name, none of which is clearly it.
+        public struct Unclear: Sendable, Equatable {
+            public let missing: URL
+            public let candidates: [URL]
+
+            public init(missing: URL, candidates: [URL]) {
+                self.missing = missing
+                self.candidates = candidates
+            }
+        }
+
         /// Files with one clear replacement.
         public var matches: [Match] = []
-        /// Files whose name fits several files equally well. The person picks those one at a time.
-        public var unclear: [URL] = []
+        /// Files whose name was found, but where nothing else says which file is the right one.
+        public var unclear: [Unclear] = []
+        /// Files whose clear replacement is in the project already, so relinking would merge two files.
+        public var alreadyInProject: [Match] = []
         public var notFound: [URL] = []
 
-        public init(matches: [Match] = [], unclear: [URL] = [], notFound: [URL] = []) {
+        public init(matches: [Match] = [], unclear: [Unclear] = [], alreadyInProject: [Match] = [],
+                    notFound: [URL] = []) {
             self.matches = matches
             self.unclear = unclear
+            self.alreadyInProject = alreadyInProject
             self.notFound = notFound
         }
     }
 
-    /// Looks through `folder` and its subfolders for files named like the missing ones. It reads names only, so a
-    /// large folder has no file limit.
-    public static func folderRelinkPlan(missing: [URL], in folder: URL) throws -> FolderRelinkPlan {
+    /// The replacements a person can choose from a plan, and the ones that are ticked. Clear ones start ticked. A file
+    /// with the same name and nothing else to go by is listed but starts unticked.
+    public struct FolderRelinkSelection: Sendable, Equatable {
+        public struct Choice: Sendable, Equatable, Identifiable {
+            public let match: FolderRelinkPlan.Match
+            /// More than the name agrees.
+            public let isClear: Bool
+
+            public var id: URL { match.missing }
+        }
+
+        public let choices: [Choice]
+        private var ticked: Set<URL>
+
+        public init(_ plan: FolderRelinkPlan) {
+            choices = plan.matches.map { Choice(match: $0, isClear: true) }
+                + plan.unclear.filter { $0.candidates.count == 1 }.map {
+                    Choice(match: .init(missing: $0.missing, replacement: $0.candidates[0]), isClear: false)
+                }
+            ticked = Set(plan.matches.map(\.missing))
+        }
+
+        public func isTicked(_ choice: Choice) -> Bool { ticked.contains(choice.id) }
+
+        /// One file can't replace two, so ticking a choice unticks another that uses the same file.
+        public mutating func set(_ choice: Choice, ticked isTicked: Bool) {
+            guard isTicked else {
+                ticked.remove(choice.id)
+                return
+            }
+            for other in choices where other.match.replacement == choice.match.replacement { ticked.remove(other.id) }
+            ticked.insert(choice.id)
+        }
+    }
+
+    /// Looks through `folder` and its subfolders for files named like the missing ones. It reads names, and the size
+    /// and dates of files that match, so a large folder has no file limit.
+    /// - Parameters:
+    ///   - projectFiles: Files in the project already. They never replace a missing file.
+    ///   - fingerprints: What the project recorded about each missing file, by path.
+    public static func folderRelinkPlan(missing: [URL], in folder: URL, projectFiles: Set<String> = [],
+                                        fingerprints: [String: UnifyFileFingerprint] = [:]) throws -> FolderRelinkPlan {
         let root = folder.standardizedFileURL
         guard try root.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
             throw LuttyError.message("Choose a folder.")
@@ -420,12 +474,15 @@ public enum MissingMediaResolver {
                   (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
             candidates.append(file)
         }
-        return folderRelinkPlan(missing: missing, candidates: candidates)
+        return folderRelinkPlan(missing: missing, candidates: candidates, projectFiles: projectFiles,
+                                fingerprints: fingerprints)
     }
 
-    /// Matches by name, ignoring capitals. When several files share the name, the one whose folders match the old
-    /// path furthest wins, so `Day 2/IMG_0001.jpg` finds the copy in `Day 2`.
-    public static func folderRelinkPlan(missing: [URL], candidates: [URL]) -> FolderRelinkPlan {
+    /// Matches by name, ignoring capitals, when something else agrees too. That is the recorded size and dates when
+    /// there are any, and otherwise the folder: `Day 2/IMG_0001.jpg` finds the copy in `Day 2`. Cameras reuse names,
+    /// so the name alone is never enough.
+    public static func folderRelinkPlan(missing: [URL], candidates: [URL], projectFiles: Set<String> = [],
+                                        fingerprints: [String: UnifyFileFingerprint] = [:]) -> FolderRelinkPlan {
         let missingFiles = missing.map(\.standardizedFileURL)
         let missingPaths = Set(missingFiles.map(\.path))
         let byName = Dictionary(
@@ -437,21 +494,37 @@ public enum MissingMediaResolver {
         var plan = FolderRelinkPlan()
         for file in missingFiles {
             let named = byName[file.lastPathComponent.lowercased()] ?? []
-            let furthest = named.map { sharedTrailingComponents(file, $0) }.max() ?? 0
-            let best = named.filter { sharedTrailingComponents(file, $0) == furthest }
-            if best.isEmpty {
-                plan.notFound.append(file)
-            } else if best.count == 1 {
-                plan.matches.append(.init(missing: file, replacement: best[0]))
+            let free = named.filter { !projectFiles.contains($0.path) }
+            let recorded = fingerprints[file.path]
+            if let replacement = clearReplacement(for: file, among: free, recorded: recorded) {
+                plan.matches.append(.init(missing: file, replacement: replacement))
+            } else if !free.isEmpty {
+                plan.unclear.append(.init(missing: file, candidates: free))
+            } else if let used = clearReplacement(for: file, among: named, recorded: recorded) {
+                plan.alreadyInProject.append(.init(missing: file, replacement: used))
             } else {
-                plan.unclear.append(file)
+                plan.notFound.append(file)
             }
         }
         // One file can't replace two.
         let uses = Dictionary(grouping: plan.matches, by: \.replacement)
-        plan.unclear += plan.matches.filter { uses[$0.replacement, default: []].count > 1 }.map(\.missing)
-        plan.matches.removeAll { uses[$0.replacement, default: []].count > 1 }
+        let shared = plan.matches.filter { uses[$0.replacement, default: []].count > 1 }
+        plan.unclear += shared.map { FolderRelinkPlan.Unclear(missing: $0.missing, candidates: [$0.replacement]) }
+        plan.matches.removeAll { shared.contains($0) }
         return plan
+    }
+
+    private static func clearReplacement(for file: URL, among named: [URL],
+                                         recorded: UnifyFileFingerprint?) -> URL? {
+        var agreeing = named
+        if let recorded {
+            agreeing = named.filter { UnifyFileFingerprint.resolved($0)?.isLikelySameFile(as: recorded) == true }
+            if agreeing.count == 1 { return agreeing[0] }
+        }
+        let furthest = agreeing.map { sharedTrailingComponents(file, $0) }.max() ?? 0
+        let best = agreeing.filter { sharedTrailingComponents(file, $0) == furthest }
+        // The file name is the first shared part, so 2 means the folder agrees as well.
+        return furthest >= 2 && best.count == 1 ? best[0] : nil
     }
 
     private static func sharedTrailingComponents(_ a: URL, _ b: URL) -> Int {

@@ -21,9 +21,7 @@ extension Workspace {
     }
 
     var effectivePendingLibraryMutations: LibraryMutationBatch {
-        guard var combined = inFlightLibraryMutations else { return pendingLibraryMutations }
-        combined.merge(pendingLibraryMutations)
-        return combined
+        libraryWrites.unsaved
     }
 
     private struct MissingReconciliationPlan: Sendable {
@@ -41,8 +39,8 @@ extension Workspace {
         activeSamplesDirectory = samplesDirectory
         // With a project mounted, its `edits.sqlite` slice state is owned by project mount/teardown
         // (`WorkspaceProject.swift`); the app-global assets below were already loaded at startup.
-        if hasActiveProject {
-            saveEnabled = true
+        if let project = projectSession.activeProject {
+            saveEnabled = !project.isReadOnly && !isCaptureSession
             libraryMarksLoaded = true
             return true
         }
@@ -106,6 +104,7 @@ extension Workspace {
         forFolder folder: URL,
         recursive: Bool,
         foundMedia: [URL] = [],
+        keeping looseFiles: [URL] = [],
         revision: Int
     ) async -> PreparedFolderLibrarySlice? {
         guard libraryRecoveryMessage == nil else { return nil }
@@ -117,7 +116,7 @@ extension Workspace {
         for url in activeCompositeSourceURLs() {
             extraPathsSet.insert(LibraryPathKey.normalizedFilePath(url.path))
         }
-        for url in sampleMissingFiles {
+        for url in sampleMissingFiles + projectSession.unresolvedMedia.missingURLs + looseFiles {
             extraPathsSet.insert(LibraryPathKey.normalizedFilePath(url.path))
         }
         for entry in editHistory.entries {
@@ -182,7 +181,13 @@ extension Workspace {
         loaded.formUnion(overlaid.postNotes.keys)
         loadedLibraryFiles = loaded
         workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
-        missingFiles = sampleMissingFiles
+        missingFiles = missingIncludingUnresolved(sampleMissingFiles)
+    }
+
+    /// The files to show as missing: `found`, plus every file the project lists that still can't be found. Those stay
+    /// until they are removed or relinked, whichever folder is open.
+    func missingIncludingUnresolved(_ found: [URL]) -> [URL] {
+        Self.mergeMissingFileURLs(found, projectSession.unresolvedMedia.missingURLs)
     }
 
     /// Loads per-file library state for specific URLs not yet present in `loadedLibraryFiles`, overlays pending
@@ -352,7 +357,7 @@ extension Workspace {
             guard !Task.isCancelled, self.folderScanRequest == revision else { return }
 
             let outcome = self.applyMissingReconciliation(plan)
-            self.missingFiles = Self.mergeMissingFileURLs(self.sampleMissingFiles, outcome.unresolved)
+            self.missingFiles = self.missingIncludingUnresolved(self.sampleMissingFiles + outcome.unresolved)
             if outcome.changed {
                 self.scheduleLibraryWrite()
             }
@@ -392,22 +397,44 @@ extension Workspace {
             self.sampleMissingFiles = outcome.unresolved.filter {
                 MissingMediaResolver.sampleSubpath(from: $0.path) != nil
             }
-            self.missingFiles = outcome.unresolved
+            self.addReturnedProjectFiles()
+            self.missingFiles = self.missingIncludingUnresolved(outcome.unresolved)
             if outcome.changed {
                 self.scheduleLibraryWrite()
             }
-            if !outcome.unresolved.isEmpty {
+            if !self.missingFiles.isEmpty {
                 LuttySectionRegistry.open("media.missing")
             }
             if let collision = outcome.collision {
                 self.status = collision
             } else {
                 self.status = Self.missingCheckStatusMessage(
-                    missingCount: outcome.unresolved.count,
+                    missingCount: self.missingFiles.count,
                     skippedUnmountedCount: plan.skippedUnmountedCount
                 )
             }
         }
+    }
+
+    /// Adds project files that are back where they were, for example because their disk was connected again.
+    private func addReturnedProjectFiles() {
+        let returned = projectSession.unresolvedMedia.missingURLs.filter {
+            FileManager.default.fileExists(atPath: $0.path)
+        }
+        guard !returned.isEmpty else { return }
+        add(returned, preservingOrder: true, completion: { [weak self] in
+            guard let self else { return }
+            for url in returned where media.contains(url) { projectSession.unresolvedMedia.forget(url) }
+            missingFiles.removeAll { returned.contains($0) && self.media.contains($0) }
+        })
+    }
+
+    /// The person removed this missing file, or its edits now belong to `replacement`.
+    private func forgetUnresolved(_ missing: URL, relinkedTo replacement: URL? = nil) {
+        guard projectSession.unresolvedMedia.keeps(missing.path) else { return }
+        projectSession.unresolvedMedia.forget(missing)
+        if let replacement, !media.contains(replacement) { add([replacement]) }
+        scheduleProjectSidecarSave()
     }
 
     private nonisolated static func missingCheckStatusMessage(
@@ -618,6 +645,7 @@ extension Workspace {
                     }
                 } else {
                     applyRelink(missing, to: canonicalReplacement, bookmark: plan.targetBookmarks[targetKey])
+                    forgetUnresolved(missing, relinkedTo: canonicalReplacement)
                     changed = true
                 }
             case .prune:
@@ -1005,13 +1033,11 @@ extension Workspace {
         guard saveEnabled else { return }
         libraryRevision += 1
         guard !flushingLibrary else { return }
-        let previousWrite = writeLibraryTask
-        previousWrite?.cancel()
+        // Cancelling only drops the wait. A write that has started finishes, and `libraryWrites` runs the next after it.
+        writeLibraryTask?.cancel()
         writeLibraryTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled, let self else { return }
-            await previousWrite?.value
-            guard !Task.isCancelled else { return }
             _ = await self.writeLibraryRevision()
         }
     }
@@ -1019,8 +1045,7 @@ extension Workspace {
     var hasDirtyLibrary: Bool {
         saveEnabled && (
             savedLibraryRevision < libraryRevision
-                || inFlightLibraryMutations != nil
-                || !pendingLibraryMutations.isEmpty
+                || !libraryWrites.isIdle
                 || !libraryBookmarkTasks.isEmpty
         )
     }
@@ -1041,9 +1066,7 @@ extension Workspace {
             }
         }
         while saveEnabled && (
-            savedLibraryRevision < libraryRevision
-                || inFlightLibraryMutations != nil
-                || !pendingLibraryMutations.isEmpty
+            savedLibraryRevision < libraryRevision || !libraryWrites.isIdle
         ) {
             guard await writeLibraryRevision() else { return false }
         }
@@ -1053,32 +1076,17 @@ extension Workspace {
     /// Names the automatic save of edits in its failure, and clears that failure when it works again.
     static let savingChanges = "save your changes"
 
+    /// Writes everything pending, after any write already running. `true` means every edit made before the call is on
+    /// disk.
     private func writeLibraryRevision() async -> Bool {
         let revision = libraryRevision
-        let batch = pendingLibraryMutations
-        pendingLibraryMutations = LibraryMutationBatch()
-        guard !batch.isEmpty else {
-            if revision > savedLibraryRevision {
-                savedLibraryRevision = revision
-                succeeded(doing: Self.savingChanges)
-            }
-            return true
-        }
-        inFlightLibraryMutations = batch
+        let store = activeLibraryStore
         do {
-            try await activeLibraryStore.saveMutations(batch)
-            inFlightLibraryMutations = nil
-            if revision > savedLibraryRevision {
-                savedLibraryRevision = revision
-                succeeded(doing: Self.savingChanges)
-            }
-            return true
+            try await libraryWrites.write { try await store.saveMutations($0) }
         } catch {
-            var restored = batch
-            restored.merge(pendingLibraryMutations)
-            pendingLibraryMutations = restored
-            inFlightLibraryMutations = nil
-            if !Task.isCancelled, (flushingLibrary || revision == libraryRevision), revision > savedLibraryRevision {
+            // Another project may be open by now. Its own saves say how they went.
+            guard store === activeLibraryStore else { return false }
+            if !Task.isCancelled, flushingLibrary || revision == libraryRevision {
                 let tryAgain = LuttyRemedy("Try Again", detail: "Saves your changes again.") { [weak self] in
                     self?.scheduleLibraryWrite()
                 }
@@ -1086,6 +1094,12 @@ extension Workspace {
             }
             return false
         }
+        guard store === activeLibraryStore else { return true }
+        if revision > savedLibraryRevision {
+            savedLibraryRevision = revision
+            succeeded(doing: Self.savingChanges)
+        }
+        return true
     }
 
     // MARK: - Folder Defaults & Relinking
@@ -1114,11 +1128,18 @@ extension Workspace {
         panel.allowedContentTypes = extensions.sorted().compactMap { UTType(filenameExtension: $0) }
         guard panel.runModal() == .OK, let replacement = panel.url?.standardizedFileURL else { return }
         Task { @MainActor [weak self] in
-            guard let self, await completeRelink(missing, to: replacement) else { return }
-            scheduleLibraryWrite()
-            add([replacement], completion: { [weak self] in
-                self?.select(replacement)
-            })
+            guard let self else { return }
+            switch await completeRelink(missing, to: replacement) {
+            case .relinked:
+                scheduleLibraryWrite()
+                add([replacement], completion: { [weak self] in
+                    self?.select(replacement)
+                })
+            case .refused(let reason):
+                report(FailureText(doing: "relink the file", unaffected: "Its saved edits are unchanged.", reason: reason))
+            case .reported, .notMissing:
+                break
+            }
         }
     }
 
@@ -1132,14 +1153,20 @@ extension Workspace {
         panel.message = "Choose the folder your missing files are in now. Its subfolders are searched too."
         panel.prompt = "Search"
         guard panel.runModal() == .OK, let folder = panel.url?.standardizedFileURL else { return }
+        cancelMissingFolderSearch()
         let missing = missingFiles
+        let projectFiles = Set(media.map { LibraryPathKey.normalizedFilePath($0.path) })
+        let fingerprints = recordedFingerprints()
         missingFolderSearch = MissingFolderSearch(folder: folder, plan: nil)
-        Task { @MainActor [weak self] in
-            let found = await Task.detached(priority: .userInitiated) {
-                Result { try MissingMediaResolver.folderRelinkPlan(missing: missing, in: folder) }
-            }.value
+        missingFolderSearchTask = Task { @MainActor [weak self] in
+            let search = Task.detached(priority: .userInitiated) {
+                try MissingMediaResolver.folderRelinkPlan(missing: missing, in: folder, projectFiles: projectFiles,
+                                                          fingerprints: fingerprints)
+            }
+            let found = await withTaskCancellationHandler { await search.result } onCancel: { search.cancel() }
             // Cancelled, or another folder was chosen meanwhile.
-            guard let self, missingFolderSearch == MissingFolderSearch(folder: folder, plan: nil) else { return }
+            guard let self, !Task.isCancelled else { return }
+            missingFolderSearchTask = nil
             switch found {
             case .success(let plan):
                 let search = MissingFolderSearch(folder: folder, plan: plan)
@@ -1153,27 +1180,48 @@ extension Workspace {
         }
     }
 
-    /// Relinks every match the summary listed.
+    /// Stops the search, or puts away what it found. The missing files stay as they are.
+    func cancelMissingFolderSearch() {
+        missingFolderSearchTask?.cancel()
+        missingFolderSearchTask = nil
+        if missingFolderSearch != nil { missingFolderSearch = nil }
+    }
+
+    /// What the project recorded about its files, by path, to recognise one that has moved.
+    private func recordedFingerprints() -> [String: UnifyFileFingerprint] {
+        let recorded = (projectSession.activeProject?.manifest.mediaItems ?? []).compactMap { item in
+            item.fingerprint.map { (LibraryPathKey.normalizedFilePath(item.absolutePath), $0) }
+        }
+        return Dictionary(recorded, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Relinks every match that is ticked in the summary.
     func relinkFolderMatches() {
         guard saveEnabled, let search = missingFolderSearch else { return }
-        let matches = search.matches(missing: missingFiles)
-        missingFolderSearch = nil
+        let matches = search.tickedMatches(missing: missingFiles)
+        cancelMissingFolderSearch()
         guard !matches.isEmpty else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
             var relinked: [URL] = []
+            var refusals: [String] = []
             for match in matches {
-                if await completeRelink(match.missing, to: match.replacement) { relinked.append(match.replacement) }
+                switch await completeRelink(match.missing, to: match.replacement) {
+                case .relinked: relinked.append(match.replacement)
+                case .refused(let reason): refusals.append(reason)
+                case .reported, .notMissing: break
+                }
             }
-            let refused = matches.count - relinked.count
-            let refusedNote = refused == 0 ? "" : refused == 1
-                ? " 1 file was left because its replacement already has edits."
-                : " \(refused) files were left because their replacements already have edits."
-            let message = "Relinked \(relinked.count) \(relinked.count == 1 ? "file" : "files")." + refusedNote
+            let left = MissingFolderSearch.refusalNote(refusals)
             guard !relinked.isEmpty else {
-                status = message
+                if !refusals.isEmpty {
+                    report(FailureText(doing: "relink the files", unaffected: "Their saved edits are unchanged.", reason: left))
+                }
                 return
             }
+            succeeded(doing: "relink the files")
+            let message = "Relinked \(relinked.count) \(relinked.count == 1 ? "file" : "files")."
+                + (left.isEmpty ? "" : " " + left)
             scheduleLibraryWrite()
             add(relinked, completion: { [weak self] in
                 self?.status = message
@@ -1182,17 +1230,26 @@ extension Workspace {
         }
     }
 
-    /// Moves a missing file's edits, moments and marks to `replacement`. Returns false, with the reason in `status`,
-    /// when it can't. The caller saves the library and adds the file.
-    private func completeRelink(_ missing: URL, to replacement: URL) async -> Bool {
-        guard saveEnabled else { return false }
+    private enum RelinkOutcome {
+        case relinked
+        /// Why the replacement can't be used, as a sentence.
+        case refused(String)
+        /// It failed, and the person has been told.
+        case reported
+        /// The file was found or removed meanwhile, or the project can't be saved.
+        case notMissing
+    }
+
+    /// Moves a missing file's edits, moments and marks to `replacement`. The caller saves the library, adds the file
+    /// and says why a replacement was refused.
+    private func completeRelink(_ missing: URL, to replacement: URL) async -> RelinkOutcome {
+        guard saveEnabled else { return .notMissing }
         let canonicalMissing = missing.standardizedFileURL
         let canonicalReplacement = replacement.standardizedFileURL
         guard MediaFiles.isMedia(canonicalReplacement),
               GradeEngine.isVideo(canonicalMissing) == GradeEngine.isVideo(canonicalReplacement),
               canonicalMissing != canonicalReplacement else {
-            status = "Choose a different file of the same media type."
-            return false
+            return .refused(Self.relinkKindProblem)
         }
 
         let missingKey = LibraryPathKey.normalizedFilePath(canonicalMissing.path)
@@ -1200,7 +1257,7 @@ extension Workspace {
         func stillMissing() -> Bool {
             missingFiles.contains { $0 == missing || $0.standardizedFileURL == canonicalMissing }
         }
-        guard stillMissing() else { return false }
+        guard stillMissing() else { return .notMissing }
 
         let initialSourceSlice: LibraryFolderSlice
         let initialTargetPresence: LibraryFileRecordPresence
@@ -1209,9 +1266,9 @@ extension Workspace {
             initialTargetPresence = try await activeLibraryStore.hasRecords(for: targetKey)
         } catch {
             report(error, doing: "relink the file", unaffected: "Its saved edits are unchanged.")
-            return false
+            return .reported
         }
-        guard saveEnabled, stillMissing() else { return false }
+        guard saveEnabled, stillMissing() else { return .notMissing }
 
         let initialSourceOverlaid = initialSourceSlice.applying(effectivePendingLibraryMutations) { $0 == missingKey }
         if let problem = relinkProblemLocal(
@@ -1220,14 +1277,13 @@ extension Workspace {
             targetPresence: initialTargetPresence,
             sourceDefaultsOverride: .some(initialSourceOverlaid.inheritedDefaults[missingKey])
         ) {
-            status = problem
-            return false
+            return .refused(problem)
         }
 
         let bookmark = await Task.detached(priority: .utility) {
             try? canonicalReplacement.bookmarkData(options: .minimalBookmark)
         }.value
-        guard saveEnabled, stillMissing() else { return false }
+        guard saveEnabled, stillMissing() else { return .notMissing }
 
         let freshSourceSlice: LibraryFolderSlice
         let freshTargetPresence: LibraryFileRecordPresence
@@ -1236,9 +1292,9 @@ extension Workspace {
             freshTargetPresence = try await activeLibraryStore.hasRecords(for: targetKey)
         } catch {
             report(error, doing: "relink the file", unaffected: "Its saved edits are unchanged.")
-            return false
+            return .reported
         }
-        guard saveEnabled, stillMissing() else { return false }
+        guard saveEnabled, stillMissing() else { return .notMissing }
 
         let freshSourceOverlaid = freshSourceSlice.applying(effectivePendingLibraryMutations) { $0 == missingKey }
         if let problem = relinkProblemLocal(
@@ -1247,18 +1303,18 @@ extension Workspace {
             targetPresence: freshTargetPresence,
             sourceDefaultsOverride: .some(freshSourceOverlaid.inheritedDefaults[missingKey])
         ) {
-            status = problem
-            return false
+            return .refused(problem)
         }
 
         mergeSliceWithPendingOverlay(freshSourceSlice, keys: [missingKey])
         loadedLibraryFiles.insert(missingKey)
 
         applyRelink(canonicalMissing, to: canonicalReplacement, bookmark: bookmark)
+        forgetUnresolved(canonicalMissing)
         missingFiles.removeAll { $0 == missing || $0.standardizedFileURL == canonicalMissing }
         sampleMissingFiles.removeAll { $0 == missing || $0.standardizedFileURL == canonicalMissing }
         succeeded(doing: "relink the file")
-        return true
+        return .relinked
     }
 
     /// Whether a missing media entry has user-modified edits, moments, marks, enhance preferences, or post notes.
@@ -1286,6 +1342,7 @@ extension Workspace {
         guard missingFiles.contains(where: { $0 == missing || $0.standardizedFileURL == target }) else { return }
         missingFiles.removeAll { $0 == missing || $0.standardizedFileURL == target }
         sampleMissingFiles.removeAll { $0 == missing || $0.standardizedFileURL == target }
+        forgetUnresolved(missing)
         removeLibraryRecords(for: missing)
         status = "Removed \(missing.lastPathComponent) from missing media."
         scheduleLibraryWrite()
@@ -1298,6 +1355,7 @@ extension Workspace {
         missingFiles.removeAll()
         sampleMissingFiles.removeAll()
         for url in removed {
+            forgetUnresolved(url)
             removeLibraryRecords(for: url)
         }
         status = removed.count == 1
@@ -1340,6 +1398,8 @@ extension Workspace {
         resetTextTokenMetadata(for: missing)
     }
 
+    private static let relinkKindProblem = "Choose a different file of the same kind."
+
     func relinkProblemLocal(
         _ missing: URL,
         to replacement: URL,
@@ -1351,7 +1411,7 @@ extension Workspace {
         guard MediaFiles.isMedia(canonicalReplacement),
               GradeEngine.isVideo(canonicalMissing) == GradeEngine.isVideo(canonicalReplacement),
               canonicalMissing != canonicalReplacement else {
-            return "Choose a different file of the same media type."
+            return Self.relinkKindProblem
         }
         let sourceKey = LibraryPathKey.normalizedFilePath(canonicalMissing.path)
         let targetKey = LibraryPathKey.normalizedFilePath(canonicalReplacement.path)
@@ -1404,7 +1464,7 @@ extension Workspace {
                   LibraryPathKey.normalizedFilePath($0.source) == targetKey
                       || LibraryPathKey.normalizedFilePath($0.destination) == targetKey
               }) else {
-            return "\(canonicalReplacement.lastPathComponent) already has saved or open decisions. Choose another file to relink."
+            return "\(canonicalReplacement.lastPathComponent) already has edits or marks of its own, so it can’t replace a missing file."
         }
         return nil
     }
@@ -1468,35 +1528,72 @@ extension Workspace {
     }
 }
 
-/// One Locate Folder… search: the folder, and what was found once the search ends.
+/// One Locate Folder… search: the folder, what was found once the search ends, and what the person has ticked.
 struct MissingFolderSearch: Equatable {
+    typealias Selection = MissingMediaResolver.FolderRelinkSelection
+
     let folder: URL
     let plan: MissingMediaResolver.FolderRelinkPlan?
+    var selection: Selection
 
-    /// The matches for files that are still missing.
-    func matches(missing: [URL]) -> [MissingMediaResolver.FolderRelinkPlan.Match] {
+    init(folder: URL, plan: MissingMediaResolver.FolderRelinkPlan?) {
+        self.folder = folder
+        self.plan = plan
+        selection = Selection(plan ?? .init())
+    }
+
+    /// The replacements to choose from, for files that are still missing.
+    func choices(missing: [URL]) -> [Selection.Choice] {
         let current = Set(missing.map(\.standardizedFileURL))
-        return (plan?.matches ?? []).filter { current.contains($0.missing) }
+        return selection.choices.filter { current.contains($0.match.missing) }
+    }
+
+    func tickedMatches(missing: [URL]) -> [MissingMediaResolver.FolderRelinkPlan.Match] {
+        choices(missing: missing).filter(selection.isTicked).map(\.match)
     }
 
     /// False once none of the files it looked for are missing, so an old result doesn't come back with a new folder.
     func isCurrent(missing: [URL]) -> Bool {
         guard let plan else { return true }
         let current = Set(missing.map(\.standardizedFileURL))
-        return (plan.matches.map(\.missing) + plan.unclear + plan.notFound).contains { current.contains($0) }
+        return (plan.matches.map(\.missing) + plan.unclear.map(\.missing) + plan.alreadyInProject.map(\.missing)
+            + plan.notFound).contains { current.contains($0) }
     }
 
     func summary(missing: [URL]) -> String {
         guard let plan else { return "Looking in “\(folder.lastPathComponent)”…" }
-        let found = matches(missing: missing).count
         let current = Set(missing.map(\.standardizedFileURL))
-        let unclear = plan.unclear.filter { current.contains($0) }.count
-        var text = found == 0
-            ? "No missing files found in “\(folder.lastPathComponent)”."
-            : "Found \(found) of \(missing.count) missing \(missing.count == 1 ? "file" : "files") in “\(folder.lastPathComponent)”."
-        if unclear > 0 {
-            text += " \(unclear) \(unclear == 1 ? "has" : "have") more than one file with the same name. Relink \(unclear == 1 ? "it" : "them") one at a time."
+        let choices = self.choices(missing: missing)
+        let found = choices.count(where: \.isClear)
+        let nameOnly = choices.count - found
+        let several = plan.unclear.count(where: { $0.candidates.count > 1 && current.contains($0.missing) })
+        let used = plan.alreadyInProject.count(where: { current.contains($0.missing) })
+        var parts = [found == 0
+            ? "No clear match in “\(folder.lastPathComponent)”."
+            : "Found \(found) of \(missing.count) missing \(missing.count == 1 ? "file" : "files") in “\(folder.lastPathComponent)”."]
+        if nameOnly > 0 {
+            parts.append(nameOnly == 1
+                ? "1 file has the same name but may be a different one. Check it before you tick it."
+                : "\(nameOnly) files have the same name but may be different ones. Check them before you tick them.")
         }
-        return text
+        if several > 0 {
+            parts.append(several == 1
+                ? "1 has more than one possible match. Relink it by itself."
+                : "\(several) have more than one possible match. Relink them one at a time.")
+        }
+        if used > 0 {
+            parts.append(used == 1 ? "1 was found, but it’s in this project already."
+                : "\(used) were found, but they’re in this project already.")
+        }
+        return parts.joined(separator: " ")
+    }
+
+    /// Why some files were left, from the reason each one was refused. Empty when none were.
+    static func refusalNote(_ reasons: [String]) -> String {
+        guard !reasons.isEmpty else { return "" }
+        let count = reasons.count == 1 ? "1 file was left." : "\(reasons.count) files were left."
+        var shown: [String] = []
+        for reason in reasons where !shown.contains(reason) && shown.count < 2 { shown.append(reason) }
+        return ([count] + shown).joined(separator: " ")
     }
 }

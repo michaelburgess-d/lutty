@@ -27,4 +27,12 @@ public struct UnifyFileFingerprint: Codable, Hashable, Sendable {
                     modifiedSeconds: info.st_mtimespec.tv_sec, modifiedNanoseconds: info.st_mtimespec.tv_nsec,
                     changedSeconds: info.st_ctimespec.tv_sec, changedNanoseconds: info.st_ctimespec.tv_nsec)
     }
+
+    /// Whether `other` is probably this file in another place. A file moved on one disk keeps its number and birth
+    /// time. A copy keeps its size and modified time, which some disks round to 2 seconds.
+    public func isLikelySameFile(as other: Self) -> Bool {
+        if device == other.device, inode == other.inode, birthSeconds == other.birthSeconds,
+           birthNanoseconds == other.birthNanoseconds { return true }
+        return size == other.size && abs(modifiedSeconds - other.modifiedSeconds) <= 2
+    }
 }

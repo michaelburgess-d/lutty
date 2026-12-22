@@ -461,7 +461,7 @@ struct WorkspaceLibraryTests {
 
     // MARK: Relinking a folder
 
-    @Test func folderRelinkMatchesByNameThenByFolder() {
+    @Test func folderRelinkNeedsMoreThanTheName() {
         func url(_ path: String) -> URL { URL(fileURLWithPath: path) }
         let plan = MissingMediaResolver.folderRelinkPlan(
             missing: [url("/old/Day 1/A.jpg"), url("/old/Day 2/A.jpg"), url("/old/B.jpg"), url("/old/C.mp4"), url("/old/D.jpg")],
@@ -471,18 +471,92 @@ struct WorkspaceLibraryTests {
         #expect(plan.matches == [
             .init(missing: url("/old/Day 1/A.jpg"), replacement: url("/new/Day 1/a.jpg")),
             .init(missing: url("/old/Day 2/A.jpg"), replacement: url("/new/Day 2/A.jpg")),
-            .init(missing: url("/old/C.mp4"), replacement: url("/new/C.mp4")),
         ])
-        #expect(plan.unclear == [url("/old/B.jpg")])
+        #expect(plan.unclear == [
+            .init(missing: url("/old/B.jpg"), candidates: [url("/new/x/B.jpg"), url("/new/y/B.jpg")]),
+            .init(missing: url("/old/C.mp4"), candidates: [url("/new/C.mp4")]),
+        ])
         #expect(plan.notFound == [url("/old/D.jpg")])
     }
 
     @Test func folderRelinkNeverGivesOneFileToTwo() {
-        let first = URL(fileURLWithPath: "/one/A.jpg"), second = URL(fileURLWithPath: "/two/A.jpg")
-        let plan = MissingMediaResolver.folderRelinkPlan(missing: [first, second],
-                                                         candidates: [URL(fileURLWithPath: "/new/A.jpg")])
+        let first = URL(fileURLWithPath: "/one/Day/A.jpg"), second = URL(fileURLWithPath: "/two/Day/A.jpg")
+        let found = URL(fileURLWithPath: "/new/Day/A.jpg")
+        let plan = MissingMediaResolver.folderRelinkPlan(missing: [first, second], candidates: [found])
         #expect(plan.matches.isEmpty)
-        #expect(plan.unclear == [first, second])
+        #expect(plan.unclear == [.init(missing: first, candidates: [found]), .init(missing: second, candidates: [found])])
+
+        // Nothing starts ticked, and ticking one unticks the other.
+        var selection = MissingMediaResolver.FolderRelinkSelection(plan)
+        let choices = selection.choices
+        let listed = choices.map(\.match.missing), ticked = choices.filter { selection.isTicked($0) }
+        #expect(listed == [first, second])
+        #expect(ticked.isEmpty)
+        selection.set(choices[0], ticked: true)
+        selection.set(choices[1], ticked: true)
+        #expect(!selection.isTicked(choices[0]))
+        #expect(selection.isTicked(choices[1]))
+        selection.set(choices[1], ticked: false)
+        #expect(!selection.isTicked(choices[1]))
+    }
+
+    /// Cameras reuse names, so `Day 2/IMG_1.jpg` must not stand in for `Day 1/IMG_1.jpg`.
+    @Test func folderRelinkLeavesTheSameNameInAnotherFolderUnclear() {
+        func url(_ path: String) -> URL { URL(fileURLWithPath: path) }
+        let missing = url("/old/Day 1/IMG_1.jpg"), other = url("/new/Day 2/IMG_1.jpg")
+        let plan = MissingMediaResolver.folderRelinkPlan(missing: [missing], candidates: [other])
+        #expect(plan.matches.isEmpty)
+        #expect(plan.unclear == [.init(missing: missing, candidates: [other])])
+    }
+
+    @Test func folderRelinkSkipsFilesInTheProject() {
+        func url(_ path: String) -> URL { URL(fileURLWithPath: path) }
+        let missing = [url("/old/Day 1/A.jpg"), url("/old/Day 1/B.jpg"), url("/old/C.jpg")]
+        let plan = MissingMediaResolver.folderRelinkPlan(
+            missing: missing, candidates: ["A", "B", "C"].map { url("/new/Day 1/\($0).jpg") },
+            projectFiles: ["/new/Day 1/B.jpg", "/new/Day 1/C.jpg"]
+        )
+        #expect(plan.matches == [.init(missing: missing[0], replacement: url("/new/Day 1/A.jpg"))])
+        #expect(plan.alreadyInProject == [.init(missing: missing[1], replacement: url("/new/Day 1/B.jpg"))])
+        // Only its name matched, so nothing says that file is this one.
+        #expect(plan.notFound == [missing[2]])
+    }
+
+    /// The recorded size and dates find a file its folder doesn't, and rule out one its folder would accept.
+    @Test func folderRelinkChecksTheRecordedFingerprint() throws {
+        let root = try Self.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func write(_ path: String, modified: TimeInterval) throws -> URL {
+            let url = root.appending(path: path)
+            try Self.touch(url)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: modified)],
+                                                  ofItemAtPath: url.path)
+            return url
+        }
+        let copy = try write("moved/IMG_1.jpg", modified: 1_000_000)
+        let impostor = try write("moved/Day 1/IMG_2.jpg", modified: 2_000_000)
+        // The originals are gone by the time the search runs. Only what was recorded about them is left.
+        let original = try write("Day 1/IMG_1.jpg", modified: 1_000_000)
+        let other = try write("Day 1/IMG_2.jpg", modified: 1_000_000)
+        var recorded: [String: UnifyFileFingerprint] = [:]
+        for file in [original, other] {
+            recorded[file.standardizedFileURL.path] = try #require(UnifyFileFingerprint.resolved(file))
+        }
+        try FileManager.default.removeItem(at: root.appending(path: "Day 1"))
+
+        let plan = try MissingMediaResolver.folderRelinkPlan(
+            missing: [original, other], in: root.appending(path: "moved"),
+            fingerprints: recorded
+        )
+        let match = try #require(plan.matches.first)
+        #expect(plan.matches.count == 1)
+        #expect(match.missing == original.standardizedFileURL)
+        #expect(match.replacement.resolvingSymlinksInPath().path == copy.resolvingSymlinksInPath().path)
+        let unclear = try #require(plan.unclear.first)
+        #expect(plan.unclear.count == 1)
+        #expect(unclear.missing == other.standardizedFileURL)
+        let candidates = unclear.candidates.map { $0.resolvingSymlinksInPath().path }
+        #expect(candidates == [impostor.resolvingSymlinksInPath().path])
     }
 
     @Test func folderRelinkSearchesSubfolders() throws {
@@ -492,7 +566,7 @@ struct WorkspaceLibraryTests {
         try Self.touch(moved)
         // A folder can have a photo's name.
         try FileManager.default.createDirectory(at: root.appending(path: "IMG_2.jpg"), withIntermediateDirectories: true)
-        let gone = ["/gone/IMG_1.jpg", "/gone/IMG_2.jpg"].map { URL(fileURLWithPath: $0) }
+        let gone = ["/gone/Day 1/IMG_1.jpg", "/gone/Day 1/IMG_2.jpg"].map { URL(fileURLWithPath: $0) }
 
         let plan = try MissingMediaResolver.folderRelinkPlan(missing: gone, in: root)
         #expect(plan.matches.map(\.missing) == [gone[0]])

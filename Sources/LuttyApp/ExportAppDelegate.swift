@@ -86,6 +86,8 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        // Quitting while the last project is still reopening isn't a crash, so the next launch may try it again.
+        UserDefaults.standard.removeObject(forKey: Workspace.reopenAttemptKey)
         if let run = workspace?.tutorials.run {
             LuttySettings.shared.saveResumeTutorial(guideID: run.guide.rawValue, stepIndex: run.index)
             workspace?.restoreTutorialStashesForQuit()
@@ -102,171 +104,78 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !deciding else { return .terminateLater }
         guard let workspace else {
-            if let question = RecordWorkspace.loaded?.liveWorkQuestion(before: .quit), !Self.confirm(question) {
+            if let question = RecordWorkspace.loaded?.liveWorkQuestion(before: .quit), !question.confirm() {
                 return .terminateCancel
             }
             RecordWorkspace.loaded?.stream.goOffAirSynchronously()
             return .terminateNow
         }
-        // Anything live asks first, in one question. A recording then finishes its files before the other quit
-        // checks run (plan 82). The programme stays on air until Lutty really quits, in case a later check is
-        // cancelled.
-        if let record = RecordWorkspace.loaded, let question = record.liveWorkQuestion(before: .quit) {
-            deciding = true
-            Task { @MainActor in
-                guard Self.confirm(question) else {
-                    deciding = false
-                    sender.reply(toApplicationShouldTerminate: false)
-                    return
-                }
-                if record.blocksQuit { await record.finishForQuit() }
-                deciding = false
-                // Exports and unsaved projects still get their own questions; those flows reply later.
-                if continueTermination(sender, workspace: workspace) == .terminateNow {
-                    sender.reply(toApplicationShouldTerminate: true)
-                }
-            }
-            return .terminateLater
-        }
-        return continueTermination(sender, workspace: workspace)
-    }
-
-    private static func confirm(_ question: LiveWorkQuestion) -> Bool {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = question.title
-        alert.informativeText = question.message
-        // The safe choice is first, so Return never stops something live.
-        alert.addButton(withTitle: question.cancelTitle)
-        alert.addButton(withTitle: question.confirmTitle)
-        return alert.runModal() == .alertSecondButtonReturn
-    }
-
-    /// The quit checks after anything live has been dealt with: an unsaved project, then running exports.
-    private func continueTermination(
-        _ sender: NSApplication, workspace: Workspace
-    ) -> NSApplication.TerminateReply {
-        let hasUnsavedScratch = workspace.projectSession.hasUnsavedScratchProject && !workspace.isPracticeProject
-        let hasPendingExports = workspace.hasPendingExports
-            || RecordWorkspace.loaded?.composite.isExporting == true
-        guard hasUnsavedScratch || hasPendingExports else {
-            let hasActiveModels = workspace.modelsLoaded && workspace.models.hasActiveDownloads
-            let hasActiveProject = workspace.projectSession.hasActiveProject
-            guard hasActiveProject || workspace.hasDirtyLibrary || hasActiveModels || workspace.saveEnabled else {
-                RecordWorkspace.loaded?.stream.goOffAirSynchronously()
-                return .terminateNow
-            }
-            deciding = true
-            Task { @MainActor in
-                await finishQuit(sender, workspace: workspace)
-            }
-            return .terminateLater
+        let isLive = RecordWorkspace.loaded?.liveWorkQuestion(before: .quit) != nil
+        let isExporting = workspace.hasPendingExports || RecordWorkspace.loaded?.composite.isExporting == true
+        let isDownloading = workspace.modelsLoaded && workspace.models.hasActiveDownloads
+        guard isLive || isExporting || isDownloading || workspace.projectSession.hasActiveProject
+                || workspace.projectSession.isTransitioning || workspace.hasDirtyLibrary || workspace.saveEnabled
+        else {
+            RecordWorkspace.loaded?.stream.goOffAirSynchronously()
+            return .terminateNow
         }
         deciding = true
         Task { @MainActor in
-            var choice: UnsavedProjectChoice?
-            if workspace.projectSession.hasUnsavedScratchProject, !workspace.isPracticeProject {
-                choice = await askToSaveBeforeQuit(workspace: workspace)
-                if choice == .cancel {
-                    deciding = false
-                    sender.reply(toApplicationShouldTerminate: false)
-                    return
-                }
-            }
-            if workspace.hasPendingExports || RecordWorkspace.loaded?.composite.isExporting == true {
-                workspace.jobs.beginQuitRequest()
-                // Ask the Unify tab only if it exists; reading `workspace.unify` would create it.
-                let unify = UnifyWorkspace.loaded
-                let draft = unify?.hasActiveDraftWork == true
-                let compositeExporting = RecordWorkspace.loaded?.composite.isExporting == true
-                let exporting = workspace.exportJobs.contains { [.waiting, .rendering].contains($0.status) }
-                    || unify?.hasActiveExportWork == true
-                    || compositeExporting
-                let alert = NSAlert()
-                if draft && !exporting {
-                    alert.messageText = "Stop rendering the reel preview and quit?"
-                    alert.informativeText = "Lutty stops it before quitting. Your reel isn’t affected."
-                    alert.addButton(withTitle: "Keep Rendering")
-                    alert.addButton(withTitle: "Stop and Quit")
-                } else {
-                    alert.messageText = "Cancel exports and quit?"
-                    alert.informativeText = (draft ? "Lutty also stops rendering the reel preview. " : "")
-                        + "Lutty removes its own temporary files. A video already being copied may finish first. "
-                        + "If anything is left at a destination, Lutty shows where before quitting."
-                    alert.addButton(withTitle: "Keep Exporting")
-                    alert.addButton(withTitle: "Cancel Exports and Quit")
-                }
-                guard alert.runModal() == .alertSecondButtonReturn else {
-                    _ = workspace.jobs.finishQuitRequest()
-                    deciding = false
-                    sender.reply(toApplicationShouldTerminate: false)
-                    return
-                }
-                await workspace.cancelAllExports()
-                if RecordWorkspace.loaded?.composite.isExporting == true {
-                    RecordWorkspace.loaded?.composite.cancelExport()
-                }
-                let remaining = workspace.jobs.finishQuitRequest()
-                if !remaining.isEmpty { Self.showRemaining(remaining) }
-            }
-            await finishQuit(sender, workspace: workspace, choice: choice)
+            var quits = false
+            // Waits for a project that is being opened or saved, so quitting never cuts it short.
+            await workspace.withProjectTransition { quits = await quit(workspace) }
+            deciding = false
+            sender.reply(toApplicationShouldTerminate: quits)
         }
         return .terminateLater
     }
 
-    /// Returns `.cancel` when the person backs out, including from the save panel, or when saving fails.
-    private func askToSaveBeforeQuit(workspace: Workspace) async -> UnsavedProjectChoice {
-        let title = workspace.projectSession.activeProject?.displayName ?? "Untitled Project"
-        let choice = workspace.presentUnsavedProjectAlert(displayName: title, quitting: true)
-        guard choice == .save else { return choice }
-        return await workspace.saveUnsavedProject() ? .save : .cancel
-    }
+    /// Asks everything first, then stops what is live, cancels exports, saves and closes the project. Returns `false`
+    /// when the person chose to stay. The programme stays on air until Lutty really quits.
+    private func quit(_ workspace: Workspace) async -> Bool {
+        guard let agreement = await workspace.agreeToClose(quitting: true, cancelExports: {
+            await Self.cancelExports(in: workspace)
+        }) else { return false }
 
-    private func finishQuit(
-        _ sender: NSApplication, workspace: Workspace, choice: UnsavedProjectChoice? = nil
-    ) async {
+        let hadActiveProject = workspace.projectSession.hasActiveProject
+        let activeStore = workspace.activeLibraryStore
+        let disposal = workspace.projectDisposal(after: agreement.choice)
+        // Stopping took a while, and a take or an edit may have been added. A project that isn't being kept must not
+        // stop Lutty quitting because a last write failed.
+        if disposal.keepsFiles, !agreement.abandonsChanges {
+            var isSaved = await (hadActiveProject ? workspace.flushProject() : workspace.flushLibrary())
+            while isSaved, workspace.hasDirtyLibrary { isSaved = await workspace.flushLibrary() }
+            if !isSaved {
+                let name = workspace.projectSession.activeProject?.displayName
+                guard workspace.confirmLosingUnsavedChanges(to: name, quitting: true) else { return false }
+            }
+        }
+
+        // Nothing can stop Lutty quitting from here on.
         if workspace.modelsLoaded && workspace.models.hasActiveDownloads {
             await workspace.models.pauseAllDownloadsAndWait(timeout: .seconds(2))
         } else {
             _ = await ModelStore.shared.pauseAllDownloads()
-        }
-        let hadActiveProject = workspace.projectSession.hasActiveProject
-        let activeStore = workspace.activeLibraryStore
-        let disposal = workspace.projectDisposal(after: choice)
-        var changesAbandoned = false
-        if hadActiveProject, disposal.keepsFiles, !(await workspace.flushProject()) {
-            let name = workspace.projectSession.activeProject?.displayName ?? "Untitled Project"
-            guard workspace.confirmLosingUnsavedChanges(to: name, quitting: true) else {
-                deciding = false
-                sender.reply(toApplicationShouldTerminate: false)
-                return
-            }
-            changesAbandoned = true
-        }
-        // A project that isn't being kept must not stop Lutty quitting because a last write failed.
-        while disposal.keepsFiles, !changesAbandoned, workspace.hasDirtyLibrary {
-            guard await workspace.flushLibrary() else {
-                deciding = false
-                sender.reply(toApplicationShouldTerminate: false)
-                return
-            }
         }
         if hadActiveProject {
             await workspace.closeProjectForQuit(disposal: disposal)
         }
         let sharedLibraryPath = await LibraryStore.shared.file.path
         if workspace.saveEnabled,
-           activeStore !== LibraryStore.shared,
+           activeStore !== LibraryStore.shared || !hadActiveProject,
            FileManager.default.fileExists(atPath: sharedLibraryPath) {
-            await LibraryStore.shared.checkpointAndClose()
-        } else if workspace.saveEnabled,
-                  !hadActiveProject,
-                  FileManager.default.fileExists(atPath: sharedLibraryPath) {
             await LibraryStore.shared.checkpointAndClose()
         }
         RecordWorkspace.loaded?.stream.goOffAirSynchronously()
-        deciding = false
-        sender.reply(toApplicationShouldTerminate: true)
+        return true
+    }
+
+    private static func cancelExports(in workspace: Workspace) async {
+        guard workspace.hasPendingExports || RecordWorkspace.loaded?.composite.isExporting == true else { return }
+        workspace.jobs.beginQuitRequest()
+        await workspace.cancelExportsAndWait()
+        let remaining = workspace.jobs.finishQuitRequest()
+        if !remaining.isEmpty { showRemaining(remaining) }
     }
 
     /// Before quitting, say where interrupted exports left something, so the location is not lost.
@@ -275,9 +184,9 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
         alert.alertStyle = .warning
         alert.messageText = remaining.count == 1 ? "Check this file before using it" : "Check these files before using them"
         alert.informativeText = remaining.map(\.message).joined(separator: "\n\n")
-        alert.addButton(withTitle: "Show in Finder and Quit")
+        let show = alert.addButton(withTitle: "Show in Finder and Quit")
         alert.addButton(withTitle: "Quit")
-        if alert.runModal() == .alertFirstButtonReturn {
+        if alert.runModal(escapeChooses: show) == .alertFirstButtonReturn {
             NSWorkspace.shared.activateFileViewerSelecting(remaining.map(\.url))
         }
     }
@@ -291,5 +200,19 @@ extension RecordWorkspace {
             ? .finishing
             : (blocksQuit || isRecording ? .running : .none)
         return LiveWorkQuestion(action: action, recording: recording, isOnAir: stream.isOnAir)
+    }
+}
+
+extension LiveWorkQuestion {
+    /// Asks. Returns `true` to go ahead. The safe choice has Return and Escape, so neither stops something live.
+    @MainActor
+    func confirm() -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = message
+        let keep = alert.addButton(withTitle: cancelTitle)
+        alert.addButton(withTitle: confirmTitle)
+        return alert.runModal(escapeChooses: keep) == .alertSecondButtonReturn
     }
 }
