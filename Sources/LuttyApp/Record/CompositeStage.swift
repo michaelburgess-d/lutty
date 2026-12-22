@@ -84,28 +84,17 @@ struct CompositeStage: View {
         }
     }
 
-    private var exportPreviewModeBarModel: CanvasModeBarModel {
-        let out = composite.project.output
-        let sceneCount = composite.project.scenes.count
-        let scenesText = "\(sceneCount) \(sceneCount == 1 ? "scene" : "scenes")"
-        let durationText = CompositeWorkspace.shortTime(composite.duration)
-        return .passive(
-            "Composite Export preview · \(out.width) × \(out.height) · \(out.frameRate.title) fps · \(durationText) (\(scenesText))",
-            systemImage: Page.export.icon
-        )
-    }
-
     private var viewerColumn: some View {
         let studio = record.compositeStudioAdapter()
         let logicalW = CGFloat(max(2, composite.project.output.width))
         let logicalH = CGFloat(max(2, composite.project.output.height))
-        let hasDeliverableContent = !composite.project.sources.isEmpty || composite.selectedScene?.titleCard != nil
+        let hasContent = composite.hasContent
 
         return VStack(spacing: 0) {
             if isExportPreview {
                 exportPreviewToolbar
-            } else if !composite.isEditingRegions {
-                RecordLayoutStudioToolbar(studio: studio)
+            } else if !composite.isEditingRegions && hasContent {
+                RecordLayoutStudioToolbar(studio: studio, showsLayoutMenu: false)
             }
 
             ZStack {
@@ -117,7 +106,7 @@ struct CompositeStage: View {
                 // Direct-manipulation Layout Studio overlay aligned to the letterboxed Metal canvas rect.
                 // Hidden while playing, editing single-recording Regions, or drawing a Focus Region.
                 // In Export preview mode (`isExportPreview`), interactivity is disabled so only passive guides show.
-                if !composite.isPlaying && !composite.isEditingRegions && !composite.isEditingFocusRegion {
+                if hasContent && !composite.isPlaying && !composite.isEditingRegions && !composite.isEditingFocusRegion {
                     GeometryReader { geo in
                         let fitted = CGSize(width: logicalW, height: logicalH).aspectFit(in: geo.size)
                         let fittedSize = CGSize(width: max(1, fitted.width), height: max(1, fitted.height))
@@ -129,7 +118,7 @@ struct CompositeStage: View {
                             suppressTabKey: composite.isPlaying,
                             onInspectPart: { partID in
                                 composite.selectedStudioPartID = partID
-                                LuttySectionRegistry.open("record.composite.styles")
+                                LuttySectionRegistry.open("record.composite.layoutParts")
                                 workspace.showLayoutRegion(.inspector)
                             }
                         )
@@ -151,61 +140,12 @@ struct CompositeStage: View {
                     }
                 }
 
-                if isExportPreview {
-                    if !hasDeliverableContent {
-                        VStack(spacing: 10) {
-                            Image(systemName: "rectangle.split.2x1")
-                                .font(LuttyTheme.emptyStateGlyphFont)
-                                .foregroundStyle(LuttyTheme.secondary)
-                                .accessibilityHidden(true)
-                            Text("No sources in this Composite yet.")
-                                .font(LuttyTheme.bodyFont)
-                                .foregroundStyle(LuttyTheme.secondary)
-                            Button("Open Sources in Composite") {
-                                workspace.openCompositeTab()
-                                LuttySectionRegistry.open("record.composite.sources")
-                            }
-                            .buttonStyle(LuttyButtonStyle(prominent: true))
-                            .accessibilityIdentifier("lutty.composite.exportPreview.openSources")
-                            .optionTooltip(
-                                "Open Sources in Composite",
-                                detail: "Switch to Composite and open Sources to add camera, screen, slides, or audio files."
-                            )
-                        }
-                        .multilineTextAlignment(.center)
-                        .padding(24)
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("lutty.composite.exportPreview.emptyState")
+                if !hasContent && !composite.isEditingRegions {
+                    if isExportPreview {
+                        emptyExport
                     } else {
-                        VStack(spacing: 0) {
-                            CanvasModeBar(model: exportPreviewModeBarModel)
-                                .padding(.top, 12)
-                            Spacer(minLength: 0)
-                        }
-                        .allowsHitTesting(false)
+                        emptyStage
                     }
-                } else if !composite.isEditingRegions && !hasDeliverableContent {
-                    VStack(spacing: 10) {
-                        Image(systemName: "rectangle.3.group")
-                            .font(LuttyTheme.emptyStateGlyphFont)
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .accessibilityHidden(true)
-                        Text("Click or drag media from the tray below, or add files to start compositing.")
-                            .font(LuttyTheme.bodyFont)
-                            .foregroundStyle(LuttyTheme.secondary)
-                        Text("Press 1–9 to switch layouts, Tab or N to cycle focus, and B to cut a scene.")
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(LuttyTheme.secondary)
-                        HStack(spacing: 8) {
-                            Button("Add Sources…", action: composite.presentAddSourcesPanel)
-                                .buttonStyle(LuttyButtonStyle(prominent: true))
-                            Button("New from One Recording…", action: composite.presentNewFromSingleRecordingPanel)
-                                .buttonStyle(LuttyButtonStyle())
-                        }
-                        .padding(.top, 2)
-                    }
-                    .multilineTextAlignment(.center)
-                    .padding(24)
                 }
 
                 if !isExportPreview && composite.isEditingRegions {
@@ -222,6 +162,67 @@ struct CompositeStage: View {
                 }
             }
         }
+    }
+
+    // MARK: - Nothing Added Yet
+
+    private var emptyExport: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "rectangle.split.2x1")
+                .font(LuttyTheme.emptyStateGlyphFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .accessibilityHidden(true)
+            Text("Nothing to export yet.")
+                .font(LuttyTheme.bodyFont)
+                .foregroundStyle(LuttyTheme.secondary)
+            Button("Add Sources…") {
+                workspace.openCompositeTab()
+                LuttySectionRegistry.open("record.composite.sources")
+                composite.presentAddSourcesPanel()
+            }
+            .buttonStyle(LuttyButtonStyle(prominent: true))
+            .accessibilityIdentifier("lutty.composite.exportPreview.openSources")
+            .optionTooltip("Add Sources", detail: "Choose recordings, videos, photos or sound files.")
+        }
+        .multilineTextAlignment(.center)
+        .padding(24)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.composite.exportPreview.emptyState")
+    }
+
+    private var emptyStage: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "rectangle.3.group")
+                .font(LuttyTheme.emptyStateGlyphFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .accessibilityHidden(true)
+            Text("Record a talk, or add a camera, screen or video file to start.")
+                .font(LuttyTheme.bodyFont)
+                .foregroundStyle(LuttyTheme.secondary)
+            Button("Record a Talk") {
+                record.section = .capture
+                workspace.page = .record
+            }
+            .buttonStyle(LuttyButtonStyle(prominent: true))
+            .accessibilityIdentifier("lutty.composite.empty.record")
+            .optionTooltip("Record a Talk", detail: "Opens Record, where you film your camera and screen together.")
+            HStack(spacing: 8) {
+                Button("Add Sources…", action: composite.presentAddSourcesPanel)
+                    .accessibilityIdentifier("lutty.composite.empty.addSources")
+                    .optionTooltip("Add Sources", detail: "Choose recordings, videos, photos or sound files.")
+                Button("Split One Recording…", action: composite.presentNewFromSingleRecordingPanel)
+                    .accessibilityIdentifier("lutty.composite.empty.splitRecording")
+                    .optionTooltip(
+                        "Split One Recording",
+                        detail: "For a video that shows the screen and the camera together. Lutty finds each part so you can lay them out again."
+                    )
+            }
+            .buttonStyle(LuttyButtonStyle())
+        }
+        .multilineTextAlignment(.center)
+        .padding(24)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.composite.empty")
     }
 
     // MARK: - Fallback Stage Drag & Drop

@@ -25,6 +25,18 @@ struct ProjectSafetyTests {
         #expect(ProjectClosePolicy.disposal(neverSaved: false, hasUserChanges: true, isCaptureSession: true) == .keep)
     }
 
+    @Test func practiceProjectsNeverWaitAsUnsavedWork() {
+        func disposal(changed: Bool = true, neverSaved: Bool = true, choice: UnsavedProjectChoice? = nil) -> ProjectDisposal {
+            ProjectClosePolicy.disposal(neverSaved: neverSaved, hasUserChanges: changed, isPractice: true,
+                                        choice: choice, dontSave: .keepCopy)
+        }
+        #expect(disposal() == .moveToTrash)
+        #expect(disposal(changed: false) == .removeUntouched)
+        // Once it is saved it is a project like any other.
+        #expect(disposal(neverSaved: false) == .keep)
+        #expect(disposal(choice: .save) == .keep)
+    }
+
     @Test func dontSaveDoesWhatTheSettingSays() {
         func disposal(_ setting: DontSaveChoice, choice: UnsavedProjectChoice? = .dontSave, changed: Bool = true)
             -> ProjectDisposal {

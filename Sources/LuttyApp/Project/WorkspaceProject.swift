@@ -115,7 +115,8 @@ extension Workspace {
     /// Creates a project of `kind` and mounts it, closing any current project first. Without a
     /// `destinationURL` the project starts as a scratch package; with one it is created in place.
     /// `folder` becomes the linked folder (legacy folder edits are imported non-destructively),
-    /// `mediaURLs` are added explicitly, and `loadExamples` brings in the bundled samples.
+    /// `mediaURLs` are added explicitly, with the media in any further folders among them, and `loadExamples` brings
+    /// in the bundled samples.
     func createProject(
         kind: ProjectKind,
         name: String? = nil,
@@ -154,15 +155,12 @@ extension Workspace {
                 await mountOpenedProject(opened, isScratch: isScratch, lock: lock)
                 startNewProjectExportPresets(opened.exportConfiguration, kind: kind)
                 configureWorkspaceForKind(kind)
-                if let folder {
-                    await openProjectFolder(folder)
+                if kind == .reel {
+                    unify.beginNewReel()
+                    // A project saved to a chosen place keeps its shape even if it is closed while still empty.
+                    if !isScratch, !isCaptureSession { try persistProjectSidecarsNow() }
                 }
-                if !mediaURLs.isEmpty {
-                    let files = mediaURLs.map(\.standardizedFileURL)
-                    await addAndWait(files)
-                    seedProject(kind, with: files.filter { media.contains($0) })
-                    projectSession.markUserMutation()
-                }
+                await addNewProjectMedia(kind, folder: folder, others: mediaURLs)
                 if loadExamples {
                     await loadProjectExamples(for: kind)
                 }
@@ -196,14 +194,49 @@ extension Workspace {
         }
     }
 
-    /// Puts files chosen for a new Reel or Talk project straight into it, so nobody has to add them twice.
-    private func seedProject(_ kind: ProjectKind, with files: [URL]) {
-        guard !files.isEmpty else { return }
-        switch kind {
-        case .reel: unify.add(files)
-        case .composite: record.composite.addSourceFilesWithSmartRoles(files, fitStarterLayout: true)
-        case .mediaEdit, .stream: break
+    /// Links `folder` and adds everything else that was chosen, then puts it all in a new Reel or Talk, so nobody has
+    /// to add their files twice.
+    private func addNewProjectMedia(_ kind: ProjectKind, folder: URL?, others: [URL]) async {
+        guard let folder else {
+            if !others.isEmpty { await finishNewProjectMedia(kind, folder: nil, others: others) }
+            return
         }
+        // A folder scan that another one replaces never reports back, so creating the project doesn't wait for it.
+        let projectID = projectSession.activeProject?.id
+        await openProjectFolder(folder) { [weak self] in
+            guard let self, self.projectSession.activeProject?.id == projectID else { return }
+            Task { @MainActor in await self.finishNewProjectMedia(kind, folder: folder, others: others) }
+        }
+    }
+
+    private func finishNewProjectMedia(_ kind: ProjectKind, folder: URL?, others: [URL]) async {
+        let projectID = projectSession.activeProject?.id
+        let recursive = includeSubfolders
+        var fromFolders = folder == nil ? [] : media.filter { !examples.contains($0) }
+        let picked = others.map(\.standardizedFileURL).filter { !NewProjectMedia.isFolder($0) }
+        let chosen = await Task.detached(priority: .userInitiated) {
+            NewProjectMedia.files(in: others, recursive: recursive)
+        }.value
+        guard projectSession.activeProject?.id == projectID else { return }
+        if !chosen.isEmpty {
+            await addAndWait(chosen, preservingOrder: true)
+            guard projectSession.activeProject?.id == projectID else { return }
+        }
+        let known = Set(media)
+        let pickedFiles = Set(picked)
+        fromFolders += chosen.filter { !pickedFiles.contains($0) }
+        let start = NewProjectMedia.starting(kind, fromFolders: fromFolders.filter(known.contains),
+                                             picked: picked.filter(known.contains))
+        if !start.files.isEmpty {
+            switch kind {
+            case .reel: unify.add(start.files)
+            case .composite: record.composite.addSourceFilesWithSmartRoles(start.files, fitStarterLayout: true)
+            case .mediaEdit, .stream: break
+            }
+        }
+        if let notice = start.notice(kind) { status = notice }
+        projectSession.markUserMutation()
+        scheduleProjectSidecarSave()
     }
 
     /// Bundled examples inside a fresh project. Reel projects also seed the storyboard so Compose
@@ -237,7 +270,7 @@ extension Workspace {
 
     /// Opens `folder` as the active project's linked folder, importing any legacy global-library edits
     /// for its files into the project's `edits.sqlite` first (the legacy library is never modified).
-    private func openProjectFolder(_ folder: URL) async {
+    private func openProjectFolder(_ folder: URL, completion: (() -> Void)? = nil) async {
         let standardized = folder.standardizedFileURL
         if let discovery = await LegacyLibraryImporter.discoverLegacyEdits(
             forFolder: standardized,
@@ -258,7 +291,7 @@ extension Workspace {
                 projectSession.errorMessage = error.localizedDescription
             }
         }
-        openFolder(standardized)
+        openFolder(standardized, completion: completion)
         projectSession.markUserMutation()
         scheduleProjectSidecarSave()
     }
@@ -1264,7 +1297,7 @@ extension Workspace {
             await stopProjectCloseBlocker(blocker)
         }
         var choice: UnsavedProjectChoice?
-        if confirmUnsaved && !isCaptureSession && projectSession.hasUnsavedScratchProject {
+        if confirmUnsaved && !isCaptureSession && projectSession.hasUnsavedScratchProject && !isPracticeProject {
             choice = presentUnsavedProjectAlert(displayName: project.displayName)
             switch choice {
             case .save:
@@ -1292,6 +1325,7 @@ extension Workspace {
             neverSaved: project.isScratch,
             hasUserChanges: project.hasUserMutations,
             isCaptureSession: isCaptureSession,
+            isPractice: isPracticeProject,
             choice: choice,
             dontSave: LuttySettings.shared.choice(DontSaveChoice.self))
     }
@@ -1547,6 +1581,8 @@ extension Workspace {
         resetTextTokenMetadata()
         exportJobs = []
         lastCompletedExportOutputs = []
+        lastExportRun = nil
+        missingFolderSearch = nil
         status = "Open a folder or drop files to start."
         page = .media
         // Last, once nothing in the workspace refers to the project any more.
@@ -1558,10 +1594,10 @@ extension Workspace {
 
     /// Debounced (400 ms) save of `project.json`, `export.json`, and the active kind sidecar.
     /// Also marks the project as user-mutated, so Unify, Composite, Record, and Batch edits all count
-    /// towards the scratch save prompt.
-    func scheduleProjectSidecarSave() {
+    /// towards the scratch save prompt. Pass `marksChange: false` for details read from the files, which nobody edited.
+    func scheduleProjectSidecarSave(marksChange: Bool = true) {
         guard projectSession.activeProject != nil, !isCaptureSession else { return }
-        projectSession.markUserMutation()
+        if marksChange { projectSession.markUserMutation() }
         projectSidecarSaveTask?.cancel()
         projectSidecarSaveTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
@@ -1764,7 +1800,7 @@ extension Workspace {
     func syncProjectExportConfigurationFromWorkspace() {
         guard var project = projectSession.activeProject else { return }
         var configuration = project.exportConfiguration
-        configuration.mediaEdit.scope = switch exportScope {
+        configuration.mediaEdit.scope = switch ownExportScope {
         case .current: .current
         case .selected: .selected
         case .filtered: .shown

@@ -212,7 +212,7 @@ extension Workspace {
         case .shown:
             return FileScopeLabel.shownFiles(visibleMedia.count, of: media.count)
         case .unifyReel:
-            return "Unify reel"
+            return "Reel"
         case .compositeProject:
             return "Composite project"
         }

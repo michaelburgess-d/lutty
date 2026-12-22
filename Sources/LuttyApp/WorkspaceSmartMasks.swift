@@ -1142,7 +1142,7 @@ extension Workspace {
         edit("Duplicate \(current.name) with Inverted Mask", scope: .styles, grade: settings)
         if stylesDrilledMaskID != nil || copy.isLocalMask {
             drillIntoLocalMask(copy.id)
-            LuttySectionRegistry.open("styles.mask")
+            openMaskEditor()
         } else {
             selectedStyleLayer = copy.id
         }
@@ -1540,18 +1540,21 @@ extension Workspace {
 
     /// Unified `+ Add Mask` Choice 1: Subject mask. Creates a Subject Local Mask, drills straight into it,
     /// and automatically starts full-clip tracking (`Follow Motion` ON) on video.
-    func addSubjectLocalMask() {
+    /// - Parameter inverted: Covers everything but the subject, which is the background.
+    func addSubjectLocalMask(inverted: Bool = false) {
         guard let asset = selection else { return }
         prepareForNewLocalMask()
 
         var settings = grade
         promoteLegacyStyle(in: &settings)
-        let name = StyleStackEditing.uniqueLayerName(base: "Subject Mask", in: settings.styleLayers)
+        let name = StyleStackEditing.uniqueLayerName(base: inverted ? "Background Mask" : "Subject Mask", in: settings.styleLayers)
+        var refinement = SmartMaskRefinement()
+        refinement.invert = inverted
         let config = SmartMaskConfig(
             kind: .subject,
             instances: nil,
             sourceTime: smartMaskSourceTime(),
-            refinement: SmartMaskRefinement()
+            refinement: refinement
         )
         let newLayer = StyleLayerDecision(
             name: name,
@@ -1562,11 +1565,10 @@ extension Workspace {
             smartMask: config
         )
         settings.styleLayers.append(newLayer)
-        edit("Add Subject Mask", scope: .styles, grade: settings)
+        edit(inverted ? "Add Background Mask" : "Add Subject Mask", scope: .styles, grade: settings)
         drillIntoLocalMask(newLayer.id)
         if page != .looks { page = .looks }
-        LuttySectionRegistry.open("styles.mask")
-        LuttySectionRegistry.open("styles.library")
+        openMaskEditor()
 
         let autoTrackVideo = isVideo
         runSmartMaskResolution(
@@ -1605,8 +1607,7 @@ extension Workspace {
         edit("Add Object Mask", scope: .styles, grade: settings)
         drillIntoLocalMask(newLayer.id)
         if page != .looks { page = .looks }
-        LuttySectionRegistry.open("styles.mask")
-        LuttySectionRegistry.open("styles.library")
+        openMaskEditor(showingSelection: true)
         if !models.isReady(CoreMLSAM2Backend.manifestModelID) {
             smartMaskSession.clickDownloadPromptLayerID = newLayer.id
             status = "Download Subject Masks (SAM 2.1) to select objects by clicking"
@@ -1651,8 +1652,7 @@ extension Workspace {
         edit("Add \(baseName)", scope: .styles, grade: settings)
         drillIntoLocalMask(newLayer.id)
         if page != .looks { page = .looks }
-        LuttySectionRegistry.open("styles.mask")
-        LuttySectionRegistry.open("styles.library")
+        openMaskEditor(showingSelection: true)
 
         let depthAvailable = depthSession.hasCameraAuxiliaryDepth
             || grade.depthMap != nil
@@ -1669,13 +1669,14 @@ extension Workspace {
     }
 
     /// Unified `+ Add Mask` Choice 5: Person or camera auxiliary matte (`Hair`, `Skin`, `Sky`).
-    func addPersonOrAuxiliaryLocalMask(kind: SmartMaskKind) {
+    func addPersonOrAuxiliaryLocalMask(kind: SmartMaskKind, name baseTitle: String? = nil,
+                                       adjustments: PictureAdjustments? = nil) {
         guard let asset = selection, kind.isSupported else { return }
         prepareForNewLocalMask()
 
         var settings = grade
         promoteLegacyStyle(in: &settings)
-        let baseName = "\(kind.title) Mask"
+        let baseName = baseTitle ?? "\(kind.title) Mask"
         let name = StyleStackEditing.uniqueLayerName(base: baseName, in: settings.styleLayers)
         let config = SmartMaskConfig(
             kind: kind,
@@ -1689,14 +1690,14 @@ extension Workspace {
             strength: 1.0,
             enabled: true,
             mask: .smart,
-            smartMask: config
+            smartMask: config,
+            adjustments: adjustments
         )
         settings.styleLayers.append(newLayer)
         edit("Add \(baseName)", scope: .styles, grade: settings)
         drillIntoLocalMask(newLayer.id)
         if page != .looks { page = .looks }
-        LuttySectionRegistry.open("styles.mask")
-        LuttySectionRegistry.open("styles.library")
+        openMaskEditor()
 
         let autoTrackVideo = isVideo && kind == .person
         runSmartMaskResolution(
@@ -1712,6 +1713,26 @@ extension Workspace {
                 self.trackSmartMask(layerID: committedID, scope: .clip, anchorAtPlayhead: false)
             } : nil
         )
+    }
+
+    /// The camera's own skin matte when the photo has one, otherwise every person found.
+    var brightenFaceMaskKind: SmartMaskKind {
+        smartMaskSession.availableCameraMattes.contains(.cameraSkin) ? .cameraSkin : .person
+    }
+
+    /// Adds a mask over the people in the picture with Exposure already raised, for the most common local edit.
+    func addBrightenFaceMask() {
+        var adjustments = PictureAdjustments()
+        adjustments.exposure = 0.5
+        addPersonOrAuxiliaryLocalMask(kind: brightenFaceMaskKind, name: "Brighten Face", adjustments: adjustments)
+    }
+
+    /// Opens a mask on what people make masks for: its light sliders. Selection opens too when the mask still needs
+    /// something chosen.
+    func openMaskEditor(showingSelection: Bool = false) {
+        LuttySectionRegistry.open("styles.mask.controls")
+        LuttySectionRegistry.open("styles.controls.light")
+        if showingSelection { LuttySectionRegistry.open("styles.mask") }
     }
 
     private func prepareForNewLocalMask() {
@@ -4678,6 +4699,8 @@ extension Workspace {
                 self.smartMaskSession.status[layerID] = .failed(reason: reason, tag: tag, config: config)
                 self.status = reason
                 self.announceSmartMaskStatus(reason)
+                // Selection holds the reason and Try Again.
+                if self.stylesDrilledMaskID == layerID { LuttySectionRegistry.open("styles.mask") }
 
             case .success(let matte):
                 if matte.isEmpty, let emptyReason = rejectEmptyMatteReason {
@@ -4743,6 +4766,8 @@ extension Workspace {
                     self.announceSmartMaskStatus(resolvedStatus.message)
                 } else if config.kind == .person, matte.instanceCount >= 2 {
                     self.announceSmartMaskStatus("\(config.kind.title) mask ready, \(matte.instanceCount) people detected.")
+                    // Selection lets the person choose who to keep.
+                    if self.stylesDrilledMaskID == target { LuttySectionRegistry.open("styles.mask") }
                 } else {
                     self.announceSmartMaskStatus("\(config.kind.title) mask ready.")
                 }

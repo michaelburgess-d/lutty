@@ -119,7 +119,7 @@ enum ApplyEditsTargetScope: String, CaseIterable, Identifiable {
     var id: Self { self }
 }
 
-/// Unified transfer popover launched from `Styles › Look › Apply Edits to…` (Plan 115 §2.2).
+/// Unified transfer popover launched from `Adjustments › More › Apply Edits to…` (Plan 115 §2.2).
 /// Shares the exact `RecipeGroup` checklist (including v10 `.source` `"Source Profile"`) and UXP-5 multi-file scopes,
 /// with a single primary apply button and a secondary `"Save as Recipe…"` action.
 struct ApplyEditsToPopover: View {
@@ -149,7 +149,7 @@ struct ApplyEditsToPopover: View {
 
     private func targetURLs(for scope: ApplyEditsTargetScope) -> Set<URL> {
         var set: Set<URL> = switch scope {
-        case .selected: workspace.selectedTargets
+        case .selected: workspace.batchSelection
         case .shown: Set(workspace.visibleMedia)
         case .picked: Set(workspace.media.filter { workspace.workflow.mark(for: $0) == .pick })
         case .folder: Set(workspace.media)
@@ -190,7 +190,7 @@ struct ApplyEditsToPopover: View {
         let counts = workspace.fileScopeCounts
         switch form.scope {
         case .selected:
-            return "Select another file; this one is the source."
+            return "Select files in the tray, or choose another group."
         case .shown:
             return counts.total <= 1 ? "Add more files to the folder first." : "Clear filters to show other files."
         case .picked:
@@ -319,7 +319,8 @@ struct ApplyEditsToPopover: View {
                     title: applyTitle,
                     systemImage: "checkmark.circle",
                     detail: scopeDisabledReason ?? "Apply the ticked groups to the chosen scope. ⌘Z restores them.",
-                    prominent: true,
+                    // Save Recipe is the one filled button while its form is open.
+                    prominent: !form.savingRecipe,
                     showsTitle: true
                 ) {
                     applyNow(groups: groups, targets: targets)
@@ -334,15 +335,8 @@ struct ApplyEditsToPopover: View {
         .frame(width: 340, alignment: .leading)
         .onAppear {
             form.selectedGroups = Set([.styles, .picture]).intersection(offeredGroups)
-            if targetURLs(for: .selected).isEmpty {
-                if !targetURLs(for: .picked).isEmpty {
-                    form.scope = .picked
-                } else if !targetURLs(for: .shown).isEmpty {
-                    form.scope = .shown
-                } else {
-                    form.scope = .folder
-                }
-            }
+            // Stays on Selected with none selected: a wider group is the person's choice, never a fallback.
+            form.scope = .selected
         }
     }
 

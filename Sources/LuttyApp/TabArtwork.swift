@@ -16,12 +16,12 @@ struct LuttyPaneMasthead: View {
     /// Compact top inset so tab titles sit flush at the top edge while preserving hover-pill clearance.
     static let verticalPadding: CGFloat = 4
     private static let titleHeight: CGFloat = 28
-    private static let artWidth: CGFloat = 72
 
     let title: String
     let page: Page
     var inspectorWidth: CGFloat = LuttyTheme.inspectorMinWidth
     @EnvironmentObject private var workspace: Workspace
+    /// Redraws the title when the theme changes.
     @ObservedObject private var settings = LuttySettings.shared
 
     var body: some View {
@@ -29,22 +29,7 @@ struct LuttyPaneMasthead: View {
             mastheadTitle
                 .frame(height: Self.titleHeight, alignment: .leading)
                 .layoutPriority(1)
-            if settings.showArt {
-                TabArtwork(page: page)
-                    .frame(minWidth: 0, maxWidth: Self.artWidth)
-                    .frame(height: Self.height)
-                    .opacity(0.28)
-                    .mask(
-                        LinearGradient(
-                            colors: [.clear, .black.opacity(0.85), .black],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    )
-                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
-            } else {
-                Spacer(minLength: 0)
-            }
+            Spacer(minLength: 0)
         }
         .frame(height: Self.height, alignment: .top)
     }
@@ -137,7 +122,7 @@ struct LuttyPaneMasthead: View {
             Text(text)
                 .font(LuttyTheme.mastheadFont(for: metrics))
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(min(1, 11 / metrics.fontSize))
             if hasLiveDot {
                 Circle()
                     .fill(LuttyTheme.live)
@@ -283,7 +268,7 @@ struct LuttyPaneMasthead: View {
     @ViewBuilder
     private func composeMastheadTitle(policy: ProjectTabPolicy) -> some View {
         let allWords: [(tab: ProjectTab, word: LuttyWord<ComposeSection>)] = [
-            (.unify, LuttyWord(.unify, title: "Unify", accessibilityTitle: "Unify, build a storyboard reel",
+            (.unify, LuttyWord(.unify, title: "Reel", accessibilityTitle: "Reel, build a storyboard reel",
                                detail: "Combine selected photos and videos into one finished reel with a shared style.",
                                systemImage: "film.stack",
                                shortcut: .unifyTab, identifier: "lutty.section.unify")),
@@ -483,7 +468,7 @@ private struct CloudAIMastheadSwitcher: View {
 }
 
 /// Shared 4-pointed concave diamond star geometry and hover-sparkle specification used by both
-/// `LuttyWatermarkWordmark` (LHS) and `TabWatermarkBadge` (RHS).
+/// `LuttyWatermarkWordmark`.
 private enum WatermarkSparkle {
     struct Spec {
         let nx: CGFloat
@@ -512,7 +497,7 @@ private enum WatermarkSparkle {
     }
 }
 
-/// Watermarked Lutty wordmark placed in the bottom-left of every tab at ~1.5x the former masthead size.
+/// Watermarked Lutty wordmark at the end of every tab's content, at ~1.5x the former masthead size.
 /// Stays quiet and low-contrast at rest with zero idle animation; on mouse-over it illuminates with a luminous
 /// halo, a masked specular sheen across the calligraphy, and twinkling 4-pointed sparkles around the strokes.
 struct LuttyWatermarkWordmark: View {
@@ -693,209 +678,6 @@ struct LuttyWatermarkWordmark: View {
         }
         .frame(width: Self.size.width + 16, height: Self.size.height + 14)
         .offset(x: 2, y: 0)
-    }
-}
-
-/// Watermarked rail tab icon and title placed in the bottom-right of every inspector pane, directly opposite
-/// `LuttyWatermarkWordmark` (`Plan 131`). Quiet at rest with zero idle animation; on mouse-over it illuminates with
-/// a tab-accent radial glow, a masked specular sheen across the icon and title, and twinkling 4-pointed sparkles.
-struct TabWatermarkBadge: View {
-    static let height: CGFloat = LuttyWatermarkWordmark.size.height
-
-    let page: Page
-    var projectKind: ProjectKind? = nil
-    var policy: ProjectTabPolicy? = nil
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @StateObject private var hoverState = HoverState()
-
-    @MainActor
-    private final class HoverState: ObservableObject {
-        @Published var isHovered = false
-        var hoverStartedAt = Date.now
-    }
-
-    private static let sparkles: [WatermarkSparkle.Spec] = [
-        WatermarkSparkle.Spec(nx: 0.14, ny: 0.24, maxRadius: 5.6, speed: 3.3, phase: 0.4, usesTabAccent: false),
-        WatermarkSparkle.Spec(nx: 0.88, ny: 0.22, maxRadius: 5.0, speed: 3.7, phase: 1.7, usesTabAccent: true),
-        WatermarkSparkle.Spec(nx: 0.48, ny: 0.18, maxRadius: 4.2, speed: 2.8, phase: 2.9, usesTabAccent: false),
-        WatermarkSparkle.Spec(nx: 0.26, ny: 0.78, maxRadius: 3.8, speed: 3.5, phase: 4.1, usesTabAccent: true),
-        WatermarkSparkle.Spec(nx: 0.72, ny: 0.76, maxRadius: 4.4, speed: 2.6, phase: 5.2, usesTabAccent: false),
-        WatermarkSparkle.Spec(nx: 0.95, ny: 0.62, maxRadius: 3.9, speed: 3.1, phase: 1.1, usesTabAccent: true),
-    ]
-
-    private var rootPage: Page {
-        page.railPage
-    }
-
-    private var resolvedPolicy: ProjectTabPolicy? {
-        policy ?? projectKind.map { ProjectTabPolicy(kind: $0) }
-    }
-
-    private var title: String {
-        if let resolvedPolicy {
-            return rootPage.railLabel(for: resolvedPolicy)
-        }
-        return rootPage.railLabel
-    }
-
-    private var symbol: String {
-        if let resolvedPolicy {
-            return rootPage.railIcon(for: resolvedPolicy)
-        }
-        return rootPage.icon
-    }
-
-    private var accent: Color {
-        LuttyTheme.railAccent(for: rootPage)
-    }
-
-    var body: some View {
-        let hovered = hoverState.isHovered
-        badgeBase
-            .opacity(hovered ? 1.0 : 0.20)
-            .saturation(hovered ? 1.0 : 0.45)
-            .brightness(hovered ? 0.10 : 0)
-            .shadow(color: accent.opacity(hovered ? 0.68 : 0), radius: hovered ? 9 : 0, x: 0, y: 0)
-            .shadow(color: Color.white.opacity(hovered ? 0.36 : 0), radius: hovered ? 3 : 0, x: 0, y: 0)
-            .background {
-                Ellipse()
-                    .fill(
-                        RadialGradient(
-                            colors: [
-                                accent.opacity(0.36),
-                                accent.opacity(0.16),
-                                Color.clear,
-                            ],
-                            center: .center,
-                            startRadius: 2,
-                            endRadius: 68
-                        )
-                    )
-                    .padding(.horizontal, -14)
-                    .padding(.vertical, -8)
-                    .blur(radius: 9)
-                    .scaleEffect(hovered ? 1.04 : 0.76)
-                    .opacity(hovered ? 1 : 0)
-                    .allowsHitTesting(false)
-            }
-            .overlay {
-                if hovered && !reduceMotion {
-                    animatedSheenAndSparkles
-                        .allowsHitTesting(false)
-                } else if hovered && reduceMotion {
-                    staticReducedMotionSparkles
-                        .allowsHitTesting(false)
-                }
-            }
-            .padding(.vertical, 3)
-            .contentShape(Rectangle())
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: hovered)
-            .onHover { inside in
-                if inside && !hoverState.isHovered {
-                    hoverState.hoverStartedAt = .now
-                }
-                hoverState.isHovered = inside
-            }
-            .accessibilityHidden(true)
-    }
-
-    private var badgeBase: some View {
-        HStack(spacing: 6) {
-            Image(systemName: symbol)
-                .font(LuttyTheme.watermarkIconFont)
-                .fixedSize()
-            Text(title)
-                .font(LuttyTheme.watermarkTitleFont)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-        }
-        .foregroundStyle(accent)
-        .frame(height: Self.height, alignment: .trailing)
-    }
-
-    /// Mounted strictly while hovered (with Reduce Motion off) so idle tabs run zero animation frames.
-    private var animatedSheenAndSparkles: some View {
-        GeometryReader { proxy in
-            let size = proxy.size
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
-                let elapsed = max(0, context.date.timeIntervalSince(hoverState.hoverStartedAt))
-                let entry = min(1.0, elapsed / 0.22)
-                let sweepCycle = elapsed.truncatingRemainder(dividingBy: 2.6) / 2.6
-                let sweepOffset = CGFloat(-0.65 + sweepCycle * 2.3) * max(size.width, 64)
-
-                ZStack {
-                    LinearGradient(
-                        colors: [
-                            .clear,
-                            Color.white.opacity(0.45 * entry),
-                            accent.opacity(0.32 * entry),
-                            .clear,
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    .frame(width: 40, height: Self.height + 16)
-                    .rotationEffect(.degrees(18))
-                    .offset(x: sweepOffset)
-                    .frame(width: size.width, height: size.height)
-                    .mask { badgeBase }
-                    .blendMode(.plusLighter)
-
-                    Canvas { graphics, canvasSize in
-                        for spec in Self.sparkles {
-                            let wave = 0.5 + 0.5 * sin(elapsed * spec.speed + spec.phase)
-                            let twinkle = pow(wave, 2.4)
-                            let intensity = twinkle * entry
-                            guard intensity > 0.04 else { continue }
-
-                            let driftY = CGFloat(-1.8 * sin(elapsed * spec.speed * 0.5 + spec.phase))
-                            let center = CGPoint(
-                                x: spec.nx * canvasSize.width,
-                                y: spec.ny * canvasSize.height + driftY
-                            )
-                            let radius = spec.maxRadius * CGFloat(0.38 + 0.78 * twinkle)
-                            let angle = CGFloat(0.28 * sin(elapsed * spec.speed * 0.6 + spec.phase))
-                            let coreColor: Color = spec.usesTabAccent ? accent : .white
-                            let haloColor: Color = accent
-
-                            let haloRadius = radius * 1.05
-                            let haloRect = CGRect(
-                                x: center.x - haloRadius,
-                                y: center.y - haloRadius,
-                                width: haloRadius * 2,
-                                height: haloRadius * 2
-                            )
-                            graphics.fill(
-                                Path(ellipseIn: haloRect),
-                                with: .color(haloColor.opacity(intensity * 0.36))
-                            )
-
-                            let star = WatermarkSparkle.starPath(center: center, radius: radius, rotation: angle)
-                            graphics.fill(star, with: .color(coreColor.opacity(0.20 + 0.80 * intensity)))
-                        }
-                    }
-                    .frame(width: size.width + 14, height: size.height + 14)
-                }
-                .frame(width: size.width, height: size.height)
-            }
-        }
-    }
-
-    private var staticReducedMotionSparkles: some View {
-        GeometryReader { proxy in
-            let size = proxy.size
-            Canvas { graphics, canvasSize in
-                for spec in Self.sparkles.prefix(2) {
-                    let center = CGPoint(x: spec.nx * canvasSize.width, y: spec.ny * canvasSize.height)
-                    let star = WatermarkSparkle.starPath(center: center, radius: spec.maxRadius * 0.85, rotation: 0)
-                    let color: Color = spec.usesTabAccent ? accent : .white
-                    graphics.fill(star, with: .color(color.opacity(0.9)))
-                }
-            }
-            .frame(width: size.width + 14, height: size.height + 14)
-            .frame(width: size.width, height: size.height)
-        }
     }
 }
 
@@ -1199,7 +981,7 @@ private struct LuttySwitcherWord<Value: Hashable>: View {
                     .font(LuttyTheme.wordSwitcherFont(size: fit.size, width: fit.width))
                     .foregroundStyle(current || highlighted ? LuttyTheme.primary : LuttyTheme.secondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .minimumScaleFactor(min(1, 11 / fit.size))
                 if word.hasLiveDot {
                     Circle()
                         .fill(LuttyTheme.live)

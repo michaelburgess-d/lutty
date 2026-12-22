@@ -484,7 +484,7 @@ extension Workspace {
         if !savedWorkflow.runsOnFiles {
             let name = savedWorkflow.name
             automation.batchWorkflowID = nil
-            BatchApplySessionStore.shared.staleUnifyWorkflowNotice = "\"\(name)\" now has only Unify steps. Choose another workflow."
+            BatchApplySessionStore.shared.staleUnifyWorkflowNotice = "\"\(name)\" now has only Reel steps. Choose another workflow."
         }
     }
 

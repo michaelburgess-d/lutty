@@ -90,7 +90,7 @@ public enum GenerationReviewBlocker: Equatable, Sendable {
     /// One short sentence for the page. `output` names the active mode's row, such as "Video".
     public func message(output: String, cleanup: Bool) -> String {
         switch self {
-        case .disconnected: "Enable and connect OpenRouter in Settings › Cloud AI to review costs."
+        case .disconnected: "Turn on Cloud AI and connect OpenRouter to see the cost."
         case .busy: "Waiting for the current request to finish."
         case .noModel: cleanup ? "Choose a Cloud Edit model." : "Choose a model in the \(output) row."
         case .noPrompt: cleanup ? "Describe the changes to make." : "Describe what to make."

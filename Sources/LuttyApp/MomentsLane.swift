@@ -281,7 +281,7 @@ struct MomentsLaneLeadingControls: View {
                 .font(LuttyTheme.captionFont.weight(.medium))
                 .foregroundStyle(LuttyTheme.secondary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.75)
+                .allowsTightening(true)
                 .accessibilityHidden(true)
         }
     }
@@ -562,8 +562,7 @@ struct MomentsLaneTrack: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .accessibilityLabel("\(count) moments near \(near)")
-        .accessibilityHint("Choose one to select it and jump to it.")
-        .help("\(count) moments close together near \(near). Click to choose one.")
+        .optionTooltip("\(count) Moments", detail: "They sit close together near \(near). Click to choose one.")
         .offset(x: min(max(0, width - clusterWidth), max(0, group.x - clusterWidth / 2)))
     }
 
@@ -835,7 +834,7 @@ private struct MomentPointGlyph: View {
     }
 }
 
-/// A 20-point icon button for the compact row, with the shared surface and tooltip.
+/// A 24-point icon button for the compact row, with the shared surface and tooltip.
 private struct MomentsLaneButton: View {
     let title: String
     let systemImage: String
@@ -849,7 +848,7 @@ private struct MomentsLaneButton: View {
             Image(systemName: systemImage)
                 .font(LuttyTheme.captionFont.weight(.semibold))
                 .foregroundStyle(LuttyTheme.primary)
-                .frame(width: 22, height: 20)
+                .frame(width: 24, height: 24)
                 .background { LuttyTheme.optionSurface(selected: false) }
                 .contentShape(Rectangle())
         }

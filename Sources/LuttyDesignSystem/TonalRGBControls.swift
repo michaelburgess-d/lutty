@@ -82,7 +82,6 @@ package struct TonalRGBControls: View {
                         Text(range.title)
                             .font(LuttyTheme.captionFont.weight(selected ? .semibold : .medium))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.85)
                         if adjusted {
                             Circle()
                                 .fill(LuttyTheme.looksRailAccent)

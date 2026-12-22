@@ -15,32 +15,32 @@ extension Workspace {
         selectionAnchor = nil
     }
 
-    /// Targets marked by keyboard shortcuts: the selection on Batch, or the selection containing the current file on Media.
-    var markTargets: Set<URL> { page == .batch ? batchSelection : selectedTargets }
+    /// Cull is showing one file at full size, so marks decide on that file and not on a selection out of sight.
+    var cullingFullSize: Bool { cullActive && !multiPreviewEffective }
 
-    /// Marks the selection on Batch; on Media, the selection when the current file is in it, or the current file.
+    /// What P, X and U mark: the selection on Batch; the file on screen in full-size Cull; elsewhere the selection,
+    /// or the file on screen when nothing is selected.
+    var markTargets: Set<URL> {
+        guard page != .batch else { return batchSelection }
+        return LibrarySelection.markTargets(current: selection, selection: batchSelection,
+                                            cullingFullSize: cullingFullSize)
+    }
+
+    /// Marks `markTargets` as one undo step and reports how many files changed.
     func markCurrent(_ mark: MediaMark) {
         guard libraryMarksLoaded, page == .media || page == .batch else { return }
         let targets = markTargets
         guard !targets.isEmpty else { return }
         let changedCount = targets.count { workflow.mark(for: $0) != mark }
         if markMedia(mark, urls: targets) {
-            reportWorkflowStatus(Self.markStatusMessage(mark, count: changedCount))
+            reportWorkflowStatus(LibrarySelection.markStatus(mark, changed: changedCount))
         }
         tutorials.perform(.mark(mark))
         afterMarkingCurrent(mark, targets: targets)
     }
 
-    private static func markStatusMessage(_ mark: MediaMark, count: Int) -> String {
-        switch mark {
-        case .pick: count == 1 ? "Marked Pick" : "Marked \(count) Picks"
-        case .reject: count == 1 ? "Marked Reject" : "Marked \(count) Rejects"
-        case .unmarked: count == 1 ? "Cleared mark" : "Cleared \(count) marks"
-        }
-    }
-
     /// Saves the current graded video frame directly to the active project's configured `ProjectExportDestination`
-    /// and logs it in `Recent Deliveries` so `Show in Finder`, `Share…`, and `Save to Photos` work immediately
+    /// and logs it in `Recent Exports` so `Show in Finder`, `Share…`, and `Save to Photos` work immediately
     /// (Plan 117 §2.3).
     func saveCurrentFrameToExports() {
         guard let source = selection, isVideo else { return }
@@ -211,6 +211,15 @@ struct MediaMarkMenu: View {
     var enabled: Bool = true
     let apply: (MediaMark) -> Void
 
+    /// The mark command without its key, for a title that adds a file count.
+    static func name(for mark: MediaMark) -> String {
+        switch mark {
+        case .pick: "Pick"
+        case .reject: "Reject"
+        case .unmarked: "Clear Mark on"
+        }
+    }
+
     static func actionTitle(for mark: MediaMark) -> String {
         switch mark {
         case .pick: "Pick  P"
@@ -328,11 +337,14 @@ enum CanonicalMediaThumbnailMenu {
 
         // 3. Mark (+ burst group actions in Cull, + clip-version stack actions when applicable)
         LuttyNativeMenu.addSeparator(to: menu)
-        let currentMark = workspace.workflow.mark(for: url)
+        let menuTargets: Set<URL> = selectable ? workspace.editPasteTargets(clicked: url) : [url]
         let marksLoaded = workspace.libraryMarksLoaded
         for mark in MediaMark.allCases {
-            let base = MediaMarkMenu.actionTitle(for: mark)
-            let isCurrentMark = (mark == currentMark)
+            // P, X and U act on the preview, so the key hint is left off when the menu acts on a selection.
+            let base = menuTargets.count > 1
+                ? LibrarySelection.title(MediaMarkMenu.name(for: mark), count: menuTargets.count)
+                : MediaMarkMenu.actionTitle(for: mark)
+            let isCurrentMark = menuTargets.allSatisfy { workspace.workflow.mark(for: $0) == mark }
             let title: String
             if !marksLoaded {
                 title = "\(base) (loading marks…)"
@@ -351,9 +363,10 @@ enum CanonicalMediaThumbnailMenu {
                 symbol: mark.icon,
                 checked: isCurrentMark && mark != .unmarked,
                 enabled: marksLoaded && !isCurrentMark,
-                toolTip: !marksLoaded ? "Library marks are still loading." : nil
+                toolTip: !marksLoaded ? "Library marks are still loading."
+                    : menuTargets.count > 1 ? "Changes all \(menuTargets.count) selected files. ⌘Z undoes it." : nil
             ) {
-                workspace.markMedia(mark, urls: [url])
+                workspace.markFiles(mark, urls: menuTargets)
             }
         }
 
@@ -453,34 +466,35 @@ enum CanonicalMediaThumbnailMenu {
         // 4. Edits
         LuttyNativeMenu.addSeparator(to: menu)
         let pasteTargets = selectable ? workspace.editPasteTargets(clicked: url) : Set<URL>()
-        let canPaste = !pasteTargets.isEmpty && workspace.canPasteEdits
-        let pasteSuffix = pasteTargets.isEmpty ? " (not in library)" : (workspace.canPasteEdits ? "" : " (nothing copied)")
-        let pasteScopeTip: String? = if canPaste {
-            pasteTargets.count > 1
-                ? "Paste copied edits to \(pasteTargets.count) selected files."
-                : "Paste copied edits to this file."
-        } else {
-            pasteTargets.isEmpty ? "Add this file to the library before pasting edits." : "Copy edits from another file first."
-        }
+        let recipients = workspace.pasteRecipients(pasteTargets)
+        let pasteProblem = pasteTargets.isEmpty ? "Add this file to the library before pasting edits."
+            : workspace.pasteEditsUnavailableReason(targets: pasteTargets)
+        let canPaste = pasteProblem == nil
+        let pasteSuffix = pasteTargets.isEmpty ? " (not in library)"
+            : !workspace.canPasteEdits ? " (nothing copied)"
+            : recipients.isEmpty ? " (copied from this file)" : ""
+        let pasteTip = pasteProblem ?? (recipients.count > 1
+            ? "Changes \(recipients.count) selected files. One Undo restores them."
+            : "Changes this file only.")
 
         LuttyNativeMenu.addItem(to: menu, title: "Copy Edits  ⇧⌘C", symbol: "doc.on.doc") {
             workspace.copyEdits(from: url)
         }
         LuttyNativeMenu.addItem(
             to: menu,
-            title: "Paste Edits  ⇧⌘V\(pasteSuffix)",
+            title: workspace.pasteEditsTitle(targets: pasteTargets, onScreen: url) + pasteSuffix,
             symbol: "doc.on.clipboard",
             enabled: canPaste,
-            toolTip: pasteScopeTip
+            toolTip: pasteTip
         ) {
             workspace.pasteEdits(to: pasteTargets)
         }
         LuttyNativeMenu.addItem(
             to: menu,
-            title: "Paste Special…  ⌥⇧⌘V\(pasteSuffix)",
+            title: "Paste Special…\(pasteSuffix)",
             symbol: "list.bullet.clipboard",
             enabled: canPaste,
-            toolTip: pasteScopeTip
+            toolTip: pasteTip
         ) {
             workspace.pasteEditsSpecial(to: pasteTargets)
         }
@@ -569,6 +583,35 @@ enum CanonicalMediaThumbnailMenu {
             }
         }
 
+        // 6. Files
+        LuttyNativeMenu.addSeparator(to: menu)
+        if (workspace.activeProject?.kind ?? .mediaEdit) == .mediaEdit {
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: LibrarySelection.title("Export", count: menuTargets.count) + "…",
+                symbol: "square.and.arrow.up",
+                enabled: selectable,
+                toolTip: menuTargets.count > 1
+                    ? "Open Export with the \(menuTargets.count) selected files." : "Open Export with this file."
+            ) {
+                if menuTargets.count > 1 {
+                    workspace.openExport(once: .selected)
+                } else {
+                    workspace.chooseMedia(url, modifiers: [])
+                    workspace.openExport(once: .current)
+                }
+            }
+        }
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: "Show in Finder",
+            symbol: "folder",
+            toolTip: menuTargets.count > 1
+                ? "Show the \(menuTargets.count) original files in Finder." : "Show the original file in Finder."
+        ) {
+            NSWorkspace.shared.activateFileViewerSelecting(Array(menuTargets))
+        }
+
         LuttyNativeMenu.trimTrailingSeparators(in: menu)
         return menu
     }
@@ -585,7 +628,7 @@ struct SaveFrameMenuItems: View {
             .menuShortcut(.grabFrame, in: settings.shortcuts)
             .disabled(!canCapture)
             .help(canCapture
-                  ? "Save this graded frame directly to the project's Exports folder and log it in Recent Deliveries."
+                  ? "Save this graded frame directly to the project's Exports folder and list it in Recent Exports."
                   : "Select a video first.")
         Button("Save Frame As…", systemImage: "square.and.arrow.down.on.square", action: workspace.saveCurrentFrame)
             .disabled(!canCapture)
@@ -605,7 +648,7 @@ struct SaveFrameMenuItems: View {
         Button("Find Frames…", systemImage: "film.stack", action: workspace.openFrameFinder)
             .disabled(!canCapture)
             .help(canCapture
-                  ? "Search subtitles, timestamps, Moments, or smart picks to compare and export stills."
+                  ? "Find still pictures in this video by what is said, by time or by moment, and export them."
                   : "Select a video first.")
     }
 }

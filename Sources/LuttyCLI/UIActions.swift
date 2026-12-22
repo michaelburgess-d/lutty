@@ -1489,7 +1489,11 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         if state.view.page == "batch" { return state.selected }
         let current = state.current.map { URL(fileURLWithPath: $0) }
         let selected = Set(state.selected.map { URL(fileURLWithPath: $0) })
-        return LibrarySelection.targets(current: current, selection: selected).map(\.path).sorted()
+        // Not `shortcutContext.cullActive`: the shortcut context asks for these targets.
+        let cullActive = state.view.page == "media" && nav.cullMode
+        return LibrarySelection.markTargets(current: current, selection: selected,
+                                            cullingFullSize: cullActive && multiPreview == nil)
+            .map(\.path).sorted()
     }
 
     private var currentURL: URL? {

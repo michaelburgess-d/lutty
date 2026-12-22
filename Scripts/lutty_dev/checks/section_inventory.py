@@ -5,7 +5,8 @@ No build needed. Reads UI target Swift sources via the shared `SwiftSourceCache`
     registered id is used (expanding computed enum ids dynamically);
   * each id's prefix matches its scope, every tab and Settings subsection has a section, and no
     disclosure opts out of the collapsed default with `defaultExpanded: true`;
-  * every inspector's top-level views are sections.
+  * every inspector's top-level views are sections;
+  * every id a button or an Export blocker opens is registered.
 """
 
 from __future__ import annotations
@@ -55,6 +56,7 @@ _REG_ALLCASES_RE = re.compile(
 _LITERAL_STR_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 _CALL_IDENT_RE = re.compile(r"(?:Self\.)?(\w+)(\(.*\))?", re.S)
 _DISCLOSURE_CALL_RE = re.compile(r"\bLuttyDisclosure\(")
+_OPEN_SECTION_RE = re.compile(r"\bopenInspectorSection\(")
 _DEFAULT_EXPANDED_RE = re.compile(r"defaultExpanded:\s*true")
 _ID_ARG_RE = re.compile(r'\bid:\s*("(?:[^"\\]|\\.)*"|[^,\n]+)')
 _LEVEL_GROUP_RE = re.compile(r"level:\s*\.group")
@@ -299,6 +301,30 @@ def disclosures(
     return used
 
 
+# `openInspectorSection` handles these itself: the timeline lanes, and the retired Deliver section.
+OPENABLE = {"timeline", "export.deliver"}
+
+
+def opened_sections(src: Source) -> list[tuple[str, str]]:
+    """Every literal id passed to `openInspectorSection(...)` or returned by `exportHeaderBlockedReason`."""
+    spans: list[tuple[pathlib.Path, int, int]] = []
+    for path, m in src.masked.items():
+        for found in _OPEN_SECTION_RE.finditer(m):
+            if not m[: found.start()].endswith("func "):
+                spans.append((path, found.end() - 1, match(m, found.end() - 1)))
+    path = src.file("WorkspaceExport.swift")
+    blocked = src.masked[path].find("var exportHeaderBlockedReason")
+    if blocked >= 0:
+        brace = src.masked[path].index("{", blocked)
+        spans.append((path, brace, match(src.masked[path], brace)))
+    found_ids: list[tuple[str, str]] = []
+    for path, a, b in spans:
+        for literal in _LITERAL_STR_RE.finditer(src.files[path], a, b):
+            if re.fullmatch(r"[a-z]\w*(?:\.\w+)+|timeline", literal.group(1)):
+                found_ids.append((literal.group(1), f"{path.name}:{src.line_no(path, literal.start())}"))
+    return found_ids
+
+
 def walk(
     src: Source,
     path: pathlib.Path,
@@ -427,6 +453,9 @@ def check(
     for scope in scopes:
         if not any(s == scope and lvl == "section" for lvl, s in all_registered):
             errors.append(f"registry: scope {scope} has no section")
+    for ident, where in opened_sections(src):
+        if ident not in entries and ident not in OPENABLE and not ident.startswith(tuple(dynamic)):
+            errors.append(f"{where}: opens {ident}, which is not in LuttySectionRegistry")
     for path, owner, span, where in inspector_roots(src):
         walk(src, path, owner, span, where, errors, set())
     return errors, len(entries) + len(dynamic), len(used)
@@ -446,10 +475,12 @@ MUTATIONS = [
      '    var body: some View {\n        Text("Loose")\n', "is outside any section"),
     ("a bare control in a member", "AudioPanel.swift", '    private var cleanup: some View {\n',
      '    private var cleanup: some View {\n        Text("Loose")\n', "is outside any section"),
-    ("a top-level group", "AudioPanel.swift", 'LuttyDisclosure("Waveform", id: "audio.waveform")',
-     'LuttyDisclosure("Waveform", id: "audio.waveform", level: .group)', "group-level disclosure at the top"),
+    ("a top-level group", "AudioPanel.swift", 'LuttyDisclosure("Waveform", id: "audio.waveform", systemImage: "waveform")',
+     'LuttyDisclosure("Waveform", id: "audio.waveform", systemImage: "waveform", level: .group)', "group-level disclosure at the top"),
     ("an expanded default", "TextPanel.swift", 'id: "text.presets", systemImage: "textformat"',
      'id: "text.presets", systemImage: "textformat", defaultExpanded: true', "defaultExpanded: true"),
+    ("an Export blocker for a section that doesn't exist", "WorkspaceExport.swift",
+     'files.", "export.presets")', 'files.", "export.scope")', "opens export.scope, which is not in"),
     ("a computed id without an expansion", "LuttySettingsPanel.swift", '"settings.shortcuts.\\(group.rawValue)"',
      '"settings.keys.\\(group.rawValue)"', "has no known expansion"),
     ("a bare control in AI Generation", "GenerationPanel.swift",

@@ -340,7 +340,7 @@ public enum SingleClipNLEAdapter {
             ))
         }
         if !fxAndKeyframeItems.isEmpty {
-            let laneTitle = !grade.videoFX.isEmpty ? "FX / KF" : (grade.clipMotion.hasKeyframes ? "Motion" : "Focus")
+            let laneTitle = !grade.videoFX.isEmpty ? "Effects" : (grade.clipMotion.hasKeyframes ? "Motion" : "Focus")
             lanes.append(
                 NLELane(
                     id: "lane.keyframes",

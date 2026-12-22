@@ -334,7 +334,7 @@ extension Workspace {
             kind: .media,
             detail: "Matching to \(referenceName)",
             scope: targetURL.lastPathComponent,
-            sourceDestination: .picture(file: targetURL, section: "styles.layers"),
+            sourceDestination: .picture(file: targetURL, section: "styles.controls"),
             deduplicationKey: "shot-match:\(targetURL.standardizedFileURL.path)",
             isStillValid: { [weak self] in
                 guard let self else { return false }
@@ -1245,7 +1245,7 @@ extension Workspace {
         }
 
         edit(label, scope: .styles, grade: next)
-        LuttySectionRegistry.open("styles.layers")
+        LuttySectionRegistry.open("styles.controls")
         tutorials.perform(.selectMatchReference)
         shotMatchState.singleErrorMessage = nil
         let summary = "Matched to \(reference.displayName)."

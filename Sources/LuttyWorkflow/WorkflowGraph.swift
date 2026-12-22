@@ -184,6 +184,18 @@ public struct WorkflowExportTarget: Codable, Equatable, Sendable {
         self.settings = settings
     }
 
+    /// Presets that used to include location have no "Default": saving always writes a choice for them, so the
+    /// inspector shows one too.
+    public var needsLocationChoice: Bool { ExportPresetCatalog.includedLocationBeforeOptIn.contains(presetID) }
+
+    /// This target with another preset. A preset that needs a location choice starts at leaving it out.
+    public func choosing(presetID: String) -> WorkflowExportTarget {
+        var target = self
+        target.presetID = presetID
+        if target.needsLocationChoice, target.includeLocation == nil { target.includeLocation = false }
+        return target
+    }
+
     private enum CodingKeys: String, CodingKey {
         case presetID, kind, aspect, includeLocation, settings
     }
@@ -413,7 +425,7 @@ public struct WorkflowNode: Codable, Identifiable, Equatable, Sendable {
         case .filter: return "Filter"
         case .merge: return "Merge"
         case .exportPreset(let target): return "Export: \(target.presetID)"
-        case .unify: return "Unify"
+        case .unify: return "Reel"
         case .audioMatch: return "Match Audio"
         case .composite: return "Composite"
         }
@@ -438,7 +450,7 @@ public struct WorkflowNode: Codable, Identifiable, Equatable, Sendable {
         case .filter: "Filter"
         case .merge: "Merge"
         case .exportPreset: "Export"
-        case .unify: "Unify"
+        case .unify: "Reel"
         case .audioMatch: "Match Audio"
         case .composite: "Composite"
         }

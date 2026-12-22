@@ -294,7 +294,10 @@ struct ExternalDisplayTransportMenu: View {
 /// `InfoTray`, avoiding duplicate filename chrome) and direct local-only icon groups on the trailing side:
 /// - **Edit / Auto:** `Enhance`, `Revert Edits`
 /// - **Frame:** `Save Frame`
-/// - **Display / View:** `Single | Multi` (+ Multi paging when active), `Guides`, `Expand Preview`, `Full Screen Preview`, `External Display` (`Show Viewer On…`)
+/// - **Display / View:** `Single | Multi` (+ Multi paging when active), `Guides`, `Full Screen Preview`, `External Display` (`Show Viewer On…`)
+///
+/// When the strip is narrow, labels go in order of importance: Guides, Frame, Add Media, the project's name, Revert.
+/// Enhance keeps its label at every normal window size. Expand Preview is in the View menu, the palette and its key.
 @MainActor
 struct StagePreviewTopStrip: View {
     @ObservedObject var workspace: Workspace
@@ -315,27 +318,25 @@ struct StagePreviewTopStrip: View {
         let showsEnhance = !isStreamProject && Workspace.enhanceTabs.contains(workspace.page)
         let showsResetEdits = !isStreamProject && !isReferenceTab
         let multiActive = workspace.multiPreviewEffective
-        let compactProjectPill = widthBox.value < 880 || multiActive
-        let compactAddMedia = widthBox.value < 780 || multiActive
-        let compactEnhance = widthBox.value < 760 || multiActive
-        let compactFrame = widthBox.value < 700 || multiActive
-        let compactGuides = widthBox.value < 820 || multiActive
+        let compactGuides = widthBox.value < 850 || multiActive
+        let compactFrame = widthBox.value < 805 || multiActive
+        let compactAddMedia = widthBox.value < 750 || multiActive
+        let compactProjectPill = widthBox.value < 690 || multiActive
+        let compactRevert = widthBox.value < 620 || multiActive
+        let compactEnhance = widthBox.value < 440
         let compactSpacing = widthBox.value < 700 || multiActive
         let hasGroupA = showsEnhance || showsResetEdits
         let showsStageViewControls = regions.showsPreviewControls
-        let showsExpand = regions.showsRail
         let showsFullscreen = WorkspaceSurface.stagePages.contains(workspace.page.automationName)
 
         let canRevertEdits = workspace.selection.map { workspace.isEdited($0) } ?? false
         let resetDetail: String = if let lockReason {
             lockReason
         } else if canRevertEdits, let name = workspace.selection?.lastPathComponent, !name.isEmpty {
-            "Revert edits on \(name) to its original look. Undo (⌘Z) restores them."
+            "Puts \(name) back to its original look. ⌘Z brings the edits back."
         } else {
-            "No edits to reset."
+            "No edits to revert."
         }
-
-        let expanded = workspace.isPreviewExpanded
 
         PreviewTopStripBar(showsProjectDivider: showsAddMedia, compactProjectPill: compactProjectPill) {
             if showsAddMedia {
@@ -358,7 +359,8 @@ struct StagePreviewTopStrip: View {
                 if showsResetEdits {
                     StageRevertEditsButton(
                         canRevert: canRevertEdits && lockReason == nil,
-                        compact: compactEnhance,
+                        count: canRevertEdits ? max(1, workspace.editsLineSummary().segments.count) : 0,
+                        compact: compactRevert,
                         detail: resetDetail,
                         action: workspace.resetCurrentEdits
                     )
@@ -384,23 +386,6 @@ struct StagePreviewTopStrip: View {
                         MultiPreviewPaging(workspace: workspace, model: workspace.multiPreview, compact: true)
                     }
                     StageGuidesHUDControl(workspace: workspace, compact: compactGuides)
-                }
-
-                if showsExpand {
-                    PreviewTopStripButton(
-                        systemImage: "arrow.left.and.right",
-                        isSelected: expanded,
-                        accessibilityLabel: "Expand Preview"
-                    ) {
-                        workspace.toggleExpandedPreview()
-                    }
-                    .accessibilityValue(expanded ? "Expanded" : "Not expanded")
-                    .accessibilityIdentifier("lutty.stage.expandPreview")
-                    .optionTooltip(
-                        "Expand Preview",
-                        detail: workspace.expandPreviewDetail,
-                        action: .expandPreview
-                    )
                 }
 
                 if showsFullscreen {
@@ -522,10 +507,11 @@ private struct StageTopStripSaveFrameMenu: View {
 }
 
 /// Clearly legible labelled **Revert** control beside Enhance (`DESIGN-GUIDE.md §5.4`, DG-10).
-/// Stays discoverable even when clean, and elevates onto a tonal pill with a warm indicator when edits exist.
+/// Stays discoverable even when clean. With edits it shows how many kinds of edit the file has, in an amber badge.
 @MainActor
 private struct StageRevertEditsButton: View {
     let canRevert: Bool
+    let count: Int
     var compact: Bool = false
     let detail: String
     let action: () -> Void
@@ -546,9 +532,12 @@ private struct StageRevertEditsButton: View {
                         .lineLimit(1)
                 }
                 if canRevert {
-                    Circle()
-                        .fill(LuttyTheme.warning)
-                        .frame(width: 5, height: 5)
+                    Text("\(count)")
+                        .font(LuttyTheme.captionFont.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(LuttyTheme.warning)
+                        .padding(.horizontal, 5)
+                        .frame(minWidth: 16, minHeight: 16)
+                        .background { Capsule().fill(LuttyTheme.warning.opacity(0.18)) }
                         .accessibilityHidden(true)
                 }
             }
@@ -568,7 +557,7 @@ private struct StageRevertEditsButton: View {
         .opacity(canRevert ? 1 : 0.62)
         .onHover { hover.isHovered = $0 }
         .accessibilityLabel("Revert Edits")
-        .accessibilityValue(canRevert ? "Has edits" : "No edits")
+        .accessibilityValue(count == 0 ? "No edits" : count == 1 ? "1 edit" : "\(count) edits")
         .accessibilityIdentifier("lutty.stage.resetEdits")
         .optionTooltip("Revert Edits", detail: detail, action: .resetEdits)
     }

@@ -531,8 +531,8 @@ package struct LuttyPicker<Value: Hashable>: View {
     }
 }
 
-/// A row of icon or titled choices in one outlined group. The chosen one has the accent outline and accent content;
-/// the others sit plain on the pane's background.
+/// A row of icon or titled choices in one outlined group. The chosen one is raised, with brighter
+/// words and an accent line under it; the others sit plain on the pane's background.
 package struct LuttySegments<Value: Hashable>: View {
     package let title: String
     @Binding package var selection: Value
@@ -612,6 +612,7 @@ package struct LuttySegments<Value: Hashable>: View {
                                 .fill(LuttyTheme.elevated)
                         }
                     }
+                    .luttySelectedUnderline(selected)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

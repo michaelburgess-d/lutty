@@ -796,13 +796,13 @@ struct FrameProcessingTests {
         motionAndExposure.picture.exposure = 0.5
         let combinedChange = EditHistoryChange(media: url, before: base, after: motionAndExposure)
         #expect(combinedChange.inferredLabel != "Adjust Motion Blur")
-        #expect(combinedChange.inferredLabel == "Adjust Style Controls")
+        #expect(combinedChange.inferredLabel == "Change Adjustments")
 
         // Temporal denoise + motion blur together also falls through.
         var bothFX = temporalOn
         bothFX.picture.motionBlur = 0.5
         let bothFXChange = EditHistoryChange(media: url, before: base, after: bothFX)
-        #expect(bothFXChange.inferredLabel == "Adjust Style Controls")
+        #expect(bothFXChange.inferredLabel == "Change Adjustments")
 
         // Depth-only change still yields its depth label.
         var withBlur = base

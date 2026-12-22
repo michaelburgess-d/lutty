@@ -462,7 +462,7 @@ public struct ShortcutContext: Equatable, Sendable {
         case .returnToComposite:
             return (hasCompositeReturnTarget && !recordCompositeActive) ? nil : "Open a Composite source in the editor first"
         case .switchTrayToTakes:
-            return recordCompositeActive ? nil : "Only on Compose › Composite"
+            return recordCompositeActive ? nil : "Only in Composite"
         case .enhance:
             return enhanceUnavailableReason
         case .freezeFrame:

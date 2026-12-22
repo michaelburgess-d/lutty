@@ -14,6 +14,13 @@ extension Workspace {
         selectionAnchor = url
     }
 
+    /// Command-click on a tile: the first one starts a selection that includes the file on screen, later ones add or
+    /// remove the clicked file. The file on screen does not change.
+    func commandClickSelection(_ url: URL) {
+        batchSelection = LibrarySelection.commandClicking(url, in: batchSelection, current: selection)
+        selectionAnchor = url
+    }
+
     /// Adds every file shown to the selection. Selected files the filters hide stay selected.
     func selectShown() {
         batchSelection.formUnion(shownMedia)

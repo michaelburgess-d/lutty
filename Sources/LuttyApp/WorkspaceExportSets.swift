@@ -191,10 +191,6 @@ extension Workspace {
         batch: Bool,
         quick: QuickExportConfiguration? = nil
     ) -> Bool {
-        if exportPreparation != nil {
-            status = "Already preparing an export."
-            return false
-        }
         guard !set.members.isEmpty else {
             status = "This export set has no presets."
             return false
@@ -310,10 +306,7 @@ extension Workspace {
             )
         }
 
-        exportJobs += pending
-        ensureExportGroupBackgroundJob(groupID)
-        syncExportGroupBackgroundJob(groupID)
-        scheduleExports()
+        queueExportRun(pending, name: groupName)
         if !batch && quick == nil { tutorials.exportSetQueued(pending) }
 
         if let first = skipped.first {
@@ -340,13 +333,13 @@ extension Workspace {
             }
             return (state, exportJobProgress[job.id] ?? 0)
         }
-        return ExportGroupSummary.summarize(id: groupID, name: first.groupName ?? "Export Set", items: items)
+        return ExportGroupSummary.summarize(id: groupID, name: first.groupName ?? first.groupTitle ?? "Export", items: items)
     }
 
     func cancelExportGroup(_ groupID: UUID) {
-        let isExportSet = exportJobs.contains { $0.groupID == groupID && $0.isExportSetGroup }
+        let isCombined = exportJobs.contains { $0.groupID == groupID && $0.isCombinedGroup }
         let hasRendering = exportJobs.contains { $0.groupID == groupID && $0.status == .rendering }
-        if isExportSet && hasRendering {
+        if isCombined && hasRendering {
             jobs.markCancelRequested(groupID)
         }
         let activeIDs = exportJobs
@@ -355,7 +348,7 @@ extension Workspace {
         for id in activeIDs {
             cancelExport(id)
         }
-        if isExportSet {
+        if isCombined {
             syncExportGroupBackgroundJob(groupID)
         }
     }
@@ -368,6 +361,7 @@ extension Workspace {
                 && job.grade != nil
         }
         guard !retryIndices.isEmpty else { return }
+        lastExportRun = nil
         var names = ExportNames(reserving: reservedExportDestinations)
         for index in retryIndices {
             let id = exportJobs[index].id

@@ -67,7 +67,7 @@ private struct ShotSuggestionTick: View {
             var line = Path()
             line.move(to: CGPoint(x: size.width / 2, y: 0))
             line.addLine(to: CGPoint(x: size.width / 2, y: size.height))
-            let amber = Color.orange.opacity(selected ? 1 : 0.85)
+            let amber = LuttyTheme.warning.opacity(selected ? 1 : 0.85)
             context.stroke(line, with: .color(amber),
                            style: StrokeStyle(lineWidth: selected ? 2 : 1.25, dash: selected ? [] : [3, 2]))
             if selected {

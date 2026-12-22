@@ -99,11 +99,13 @@ struct WorkspaceStageTests {
         }
     }
 
-    /// Switching media type moves only the canvas edge: the selector stays, the transport slot grows above it.
+    /// Switching media type moves only the canvas edge while the full strip is kept for video: the selector stays,
+    /// the transport slot grows above it.
     @Test func mediaTypeChangesOnlyMoveTheCanvasEdge() {
         let size = CGSize(width: 1120 - 330, height: 740 - 40)
         let still = PreviewLayout(in: size, transport: .none, mode: .editor, hasFilmstrip: true)
-        let clip = PreviewLayout(in: size, transport: .clip, mode: .editor, hasFilmstrip: true)
+        let clip = PreviewLayout(in: size, preferences: LayoutPreferences(fullStripForVideo: true), transport: .clip,
+                                 mode: .editor, hasFilmstrip: true)
         let storyboard = PreviewLayout(in: size, transport: .storyboard, mode: .editor, hasFilmstrip: true)
         #expect(still.mediaSelectorTop == clip.mediaSelectorTop && clip.mediaSelectorTop == storyboard.mediaSelectorTop)
         #expect(still.canvasHeight - clip.canvasHeight == PreviewLayout.videoShelfHeight)
@@ -112,7 +114,9 @@ struct WorkspaceStageTests {
         #expect(storyboard.transportTop == storyboard.mediaSelectorTop - (PreviewLayout.transportHeight + PreviewLayout.unifyLanesHeight))
         // The legacy initializer still describes the clip tray.
         let legacy = PreviewLayout(in: size, video: true, mode: .editor, hasFilmstrip: true)
-        #expect(legacy.transport == .clip && legacy.trayTop == clip.trayTop)
+        let slim = PreviewLayout(in: size, transport: .clip, mode: .editor, hasFilmstrip: true)
+        #expect(legacy.transport == .clip && legacy.trayTop == slim.trayTop)
+        #expect(slim.canvasHeight - clip.canvasHeight == PreviewLayout.mediaSelectorHeight - PreviewLayout.mediaRowHeight)
     }
 
     @Test func momentsLaneKeepsTheMediaSelectorAnchored() {
@@ -135,7 +139,8 @@ struct WorkspaceStageTests {
             for transport in TrayTransport.allCases {
                 let layout = PreviewLayout(in: column, transport: transport, mode: .editor, hasFilmstrip: true,
                                            hasPhotoStyles: transport == .none, mediaGallery: .filmstrip)
-                #expect(layout.filmstripHeight == PreviewLayout.mediaSelectorHeight, "\(width)x\(height)")
+                let expected = transport == .clip ? PreviewLayout.mediaRowHeight : PreviewLayout.mediaSelectorHeight
+                #expect(layout.filmstripHeight == expected, "\(width)x\(height) \(transport)")
                 #expect(layout.canvasHeight >= 150, "\(width)x\(height) \(transport)")
             }
         }
@@ -150,24 +155,27 @@ struct WorkspaceStageTests {
                                      mode: .editor, hasFilmstrip: true, mediaGallery: .filmstrip)
         let grid = PreviewLayout(in: size, video: true, mode: .editor, hasFilmstrip: true, mediaGallery: .grid)
         let legacy = PreviewLayout(in: size, video: true, mode: .editor, hasFilmstrip: true)
-        for layout in [portrait, grid, legacy] {
+        for layout in [portrait, legacy] {
             #expect(layout.canvasHeight == filmstrip.canvasHeight)
             #expect(layout.filmstripHeight == filmstrip.filmstripHeight)
             #expect(layout.mediaSelectorTop == filmstrip.mediaSelectorTop)
         }
-        #expect(filmstrip.filmstripHeight == PreviewLayout.mediaSelectorHeight)
-        #expect(filmstrip.shelfTop == 700 - PreviewLayout.mediaSelectorHeight - PreviewLayout.videoShelfHeight)
+        #expect(filmstrip.filmstripHeight == PreviewLayout.mediaRowHeight)
+        #expect(filmstrip.shelfTop == 700 - PreviewLayout.mediaRowHeight - PreviewLayout.videoShelfHeight)
+        // Two rows need the full height.
+        #expect(grid.filmstripHeight == PreviewLayout.mediaSelectorHeight)
         #expect(filmstrip.mediaSelectorTop + filmstrip.filmstripHeight == 700)
     }
 
     /// A still on Media shows its style shelf directly above the tray; other tabs give that room to the canvas.
-    /// The selector stays put and lines up with the selector shown for a clip.
+    /// The selector stays put and lines up with the full strip shown for a clip.
     @Test func stillStyleShelfOnlyMovesTheCanvasEdge() {
         let size = CGSize(width: 840, height: 700)
         let media = PreviewLayout(in: size, video: false, mode: .editor, hasFilmstrip: true, hasPhotoStyles: true,
                                   mediaGallery: .filmstrip)
         let looks = PreviewLayout(in: size, video: false, mode: .editor, hasFilmstrip: true, mediaGallery: .filmstrip)
-        let clip = PreviewLayout(in: size, video: true, mode: .editor, hasFilmstrip: true, mediaGallery: .filmstrip)
+        let clip = PreviewLayout(in: size, preferences: LayoutPreferences(fullStripForVideo: true), transport: .clip,
+                                 mode: .editor, hasFilmstrip: true)
         #expect(media.styleCarouselHeight == PreviewLayout.videoShelfHeight)
         #expect(looks.styleCarouselHeight == 0)
         #expect(media.filmstripHeight == looks.filmstripHeight)

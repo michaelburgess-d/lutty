@@ -13,7 +13,16 @@ extension WorkspaceOperation {
                 throw CLIError.usage("Audio settings require video assets.")
             }
             let update: (AudioEdits) throws -> AudioEdits
-            if id == "audio preset" {
+            if id == "audio preset", ["clearer-speech", "clearerspeech"].contains(args[0].lowercased()) {
+                guard command["channel"] == nil else {
+                    throw CLIError.usage("clearer-speech sets the whole clip, so it takes no --channel.")
+                }
+                update = { audio in
+                    var edited = audio
+                    edited.applyClearerSpeech()
+                    return edited
+                }
+            } else if id == "audio preset" {
                 guard let preset = AudioEQPreset.parse(args[0]) else {
                     throw CLIError.usage("Choose an EQ preset from audio presets.")
                 }

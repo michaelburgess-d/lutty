@@ -82,7 +82,7 @@ package struct RailIcon: View {
                     .font(LuttyTheme.captionFont.weight(selected ? .semibold : .medium))
                     .foregroundStyle(labelColor)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .allowsTightening(true)
                     .padding(.horizontal, 2)
                     .frame(maxWidth: LuttyTheme.railWidth)
                     // The outer rail button owns the spoken name; keep the caption visual-only.

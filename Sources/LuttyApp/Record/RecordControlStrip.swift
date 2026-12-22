@@ -103,7 +103,7 @@ struct RecordControlStripView: View {
                 RecordControlStripElapsedText(meters: record.meters)
                 if live.isOnAir {
                     LuttyStatusPill("On Air", icon: "dot.radiowaves.left.and.right", tint: LuttyTheme.live, style: .capsule)
-                        .help("You are on air too. Stop ends the recording only.")
+                        .optionTooltip("On Air", detail: "You are on air too. Stop ends the recording only.")
                 }
                 if record.cueCount > 0 {
                     let badge = record.lastCueFeedback.map { "\($0) (\(record.cueCount))" }
@@ -122,7 +122,7 @@ struct RecordControlStripView: View {
                 } label: {
                     Label("Mark", systemImage: "bookmark")
                 }
-                .help("Mark this moment in the take.")
+                .optionTooltip("Mark", detail: "Mark this moment, so you can find it when you edit.")
                 .accessibilityLabel("Mark")
                 Button {
                     Task { await record.stopRecording() }
@@ -132,9 +132,9 @@ struct RecordControlStripView: View {
                         Text("Stop")
                     }
                 }
-                .help(live.isOnAir
-                      ? "Stop recording and save the take’s files. You stay on air."
-                      : "Stop recording and save the take’s files.")
+                .optionTooltip("Stop Recording", detail: live.isOnAir
+                    ? "Save the take’s files. You stay on air."
+                    : "Save the take’s files.")
                 .accessibilityLabel("Stop recording")
                 .disabled(record.phase != .recording)
             }
@@ -142,7 +142,7 @@ struct RecordControlStripView: View {
                 strip(symbol: "exclamationmark.triangle.fill", tint: LuttyTheme.error, text: fault.message) {
                     Button("Keep Recording") { record.keepRecordingDespiteFaults() }
                         .buttonStyle(LuttyButtonStyle(compact: true))
-                        .help("Carry on with the sources that are left.")
+                        .optionTooltip("Keep Recording", detail: "Carry on with the sources that are left.")
                 }
             }
             if record.isRecording, let notice = live.mutedRecordingNotice {
@@ -150,7 +150,7 @@ struct RecordControlStripView: View {
                       text: record.isSpeakingWhileMuted ? "You’re muted. \(notice)" : notice) {
                     Button("Unmute") { record.setMicrophoneMuted(false) }
                         .buttonStyle(LuttyButtonStyle(compact: true))
-                        .help("Record your voice again.")
+                        .optionTooltip("Unmute", detail: "Record your voice again.")
                 }
             }
         }

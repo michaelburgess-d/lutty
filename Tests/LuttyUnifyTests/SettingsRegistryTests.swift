@@ -268,6 +268,27 @@ struct SettingsRegistryTests {
 
     // MARK: - 4. Overrides-Only Persistence, Resets & Export/Import Round-Trip
 
+    /// Return in the command palette moves a setting to its next value. Every value it can reach must be valid, and
+    /// anything that costs money, shares data or needs a permission opens its page instead.
+    @Test func quickChangesStayValidAndLeaveSensitiveSettingsAlone() throws {
+        for descriptor in SettingsRegistry.all where descriptor.changesInPlace {
+            var value = descriptor.defaultValue
+            var seen = 0
+            repeat {
+                value = try descriptor.validate(#require(descriptor.nextValue(after: value)))
+                seen += 1
+            } while value != descriptor.defaultValue && seen < 20
+            #expect(value == descriptor.defaultValue, "\(descriptor.key) never comes back to its default")
+        }
+        let tips = try #require(SettingsRegistry.descriptor(for: "appearance.tips.enabled"))
+        #expect(tips.nextValue(after: .bool(true)) == .bool(false))
+        for key in ["ai.cloud.enabled", "ai.generation.defaultMode", "ai.generation.stripReferenceMetadata",
+                    "media.placeNames.enabled", "editing.history.coalesceMs", "tools.ffmpegPath"] {
+            let descriptor = try #require(SettingsRegistry.descriptor(for: key))
+            #expect(!descriptor.changesInPlace && descriptor.nextValue(after: descriptor.defaultValue) == nil)
+        }
+    }
+
     @Test func overridesPersistenceResetAndExportImport() throws {
         let dir = try makeTempDirectory("roundtrip")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -948,6 +969,7 @@ struct SettingsRegistryTests {
             "appearance.tooltips.delay",
             "appearance.tooltips.duration",
             "appearance.layout.selector",
+            "appearance.layout.fullStripForVideo",
             "appearance.layout.gridFraction",
             "appearance.layout.showLanes",
             "appearance.layout.showInspector",
@@ -1210,7 +1232,12 @@ struct SettingsRegistryTests {
         #expect(removeOlder.section == .models && removeOlder.defaultValue == .bool(true))
 
         let tipsEnabled = try #require(SettingsRegistry.descriptor(for: "appearance.tips.enabled"))
-        #expect(tipsEnabled.section == .appearance && tipsEnabled.title == "Show timely tips" && tipsEnabled.defaultValue == .bool(true))
+        #expect(tipsEnabled.section == .appearance && tipsEnabled.title == "Show tips in the status bar" && tipsEnabled.defaultValue == .bool(true))
+
+        // Reel previews are prepared while idle unless the person turns that off.
+        let reelPreviews = try #require(SettingsRegistry.descriptor(for: UnifyIdlePreview.settingKey))
+        #expect(reelPreviews.section == .editing && reelPreviews.defaultValue == .bool(true))
+        #expect(SettingsRegistry.uiSectionID(forKey: reelPreviews.key) == "editing")
 
         // 2. `.appliesToNewEdits` flag & effectiveAppliesToNote (UX-255).
         #expect(SettingFlags.appliesToNewEdits.names == ["appliesToNewEdits"])

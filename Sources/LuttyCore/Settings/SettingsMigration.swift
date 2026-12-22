@@ -166,6 +166,7 @@ public enum SettingsMigration {
 
         if let layout = resolvedLayout {
             candidateOverrides["appearance.layout.selector"] = .string(layout.selector.rawValue)
+            candidateOverrides["appearance.layout.fullStripForVideo"] = .bool(layout.fullStripForVideo)
             candidateOverrides["appearance.layout.gridFraction"] = .double(layout.gridFraction)
             candidateOverrides["appearance.layout.showLanes"] = .bool(layout.lanes)
             candidateOverrides["appearance.layout.showInspector"] = .bool(layout.inspector)

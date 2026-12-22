@@ -35,7 +35,7 @@ struct ExportSetsControls: View {
             set: { workspace.chooseExportSet($0) }
         )
         VStack(alignment: .leading, spacing: 8) {
-            LuttyRowNote("Exports every compatible preset in the set in one grouped run.")
+            LuttyRowNote("Exports each file once for every preset in the set that fits it.")
             if let loadError = ExportSetStore.shared.loadError {
                 LuttyBanner(severity: .warning, message: loadError)
             }
@@ -73,7 +73,12 @@ struct ExportSetsControls: View {
                     )
             }
             if let set = selectedSet {
-                ExportSetMemberBadges(members: set.members)
+                let outputs = workspace.exportSetOutputs
+                if outputs.isEmpty {
+                    ExportSetMemberBadges(members: set.members)
+                } else {
+                    ExportSetOutputRows(workspace: workspace, outputs: outputs)
+                }
                 let scoped = workspace.exportScopedURLs(for: workspace.exportScope)
                 let unavailable = workspace.exportSetUnavailableReason(set, scope: workspace.exportScope)
                 LuttyFlowLayout(spacing: 8, rowSpacing: 6) {
@@ -121,6 +126,55 @@ struct ExportSetsControls: View {
     }
 }
 
+/// What the set makes from the file on screen, one row each. Choosing a row shows that output on the stage.
+private struct ExportSetOutputRows: View {
+    @ObservedObject var workspace: Workspace
+    let outputs: [ExportSetOutput]
+
+    var body: some View {
+        let shown = workspace.exportSetPreviewMember?.id
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(outputs) { output in
+                let isShown = output.id == shown
+                Button { workspace.exportSetPreviewMemberID = output.id } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Image(systemName: isShown ? "eye.fill" : "eye")
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(isShown ? LuttyTheme.accent : LuttyTheme.secondary)
+                            .frame(width: 18)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(output.name)
+                                .font(LuttyTheme.secondaryFont.weight(isShown ? .semibold : .regular))
+                                .foregroundStyle(LuttyTheme.primary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text(output.detail)
+                                .font(LuttyTheme.captionFont)
+                                .foregroundStyle(LuttyTheme.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 5)
+                    .background { LuttyTheme.optionSurface(selected: isShown, cornerRadius: LuttyTheme.fieldCornerRadius) }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .luttyPressFocus(cornerRadius: LuttyTheme.fieldCornerRadius)
+                .accessibilityLabel(output.name)
+                .accessibilityValue(output.detail)
+                .accessibilityAddTraits(isShown ? .isSelected : [])
+                .optionTooltip("Show This Output", detail: "Shows on the stage how \(output.name) will be framed.")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Files this set makes")
+        .accessibilityIdentifier("lutty.export.sets.outputs")
+    }
+}
+
 /// Compact pill strip showing the ordered presets in an Export Set.
 struct ExportSetMemberBadges: View {
     let members: [ExportSetMember]
@@ -134,203 +188,6 @@ struct ExportSetMemberBadges: View {
             .font(LuttyTheme.secondaryFont)
             .foregroundStyle(LuttyTheme.secondary)
             .fixedSize(horizontal: false, vertical: true)
-    }
-}
-
-/// Queue card showing a grouped Export Set with shared progress and per-output rows.
-struct ExportGroupQueueCard: View {
-    let summary: ExportGroupSummary
-    let jobs: [AppExportJob]
-    @ObservedObject var workspace: Workspace
-    @StateObject private var disclosure = BoolBox(true)
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Button {
-                    disclosure.value.toggle()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: disclosure.value ? "chevron.down" : "chevron.right")
-                            .font(LuttyTheme.microFont.weight(.semibold))
-                            .foregroundStyle(LuttyTheme.secondary)
-                        Text(summary.name)
-                            .font(LuttyTheme.bodyFont.weight(.semibold))
-                            .lineLimit(1)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(summary.name) outputs")
-                .accessibilityValue(disclosure.value ? "Expanded" : "Collapsed")
-                .help(disclosure.value ? "Hide individual outputs in this group." : "Show individual outputs in this group.")
-                Spacer(minLength: 4)
-                Text(summary.statusText)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(summary.failedCount > 0 ? LuttyTheme.warning : LuttyTheme.secondary)
-                    .monospacedDigit()
-            }
-            ProgressView(value: summary.fraction)
-                .accessibilityLabel("\(summary.name) progress")
-                .accessibilityValue(summary.statusText)
-            let hasRetryable = jobs.contains { ($0.status == .failed || $0.status == .cancelled) && $0.grade != nil }
-            if !summary.isFinished || hasRetryable {
-                HStack(spacing: 8) {
-                    if !summary.isFinished {
-                        LuttyIconButton(
-                            title: "Cancel Group",
-                            systemImage: "xmark",
-                            detail: "Cancel all remaining exports in this group.",
-                            showsTitle: true
-                        ) {
-                            workspace.cancelExportGroup(summary.id)
-                        }
-                    }
-                    if hasRetryable {
-                        LuttyIconButton(
-                            title: "Retry Failed",
-                            systemImage: "arrow.clockwise",
-                            detail: "Re-queue failed and cancelled exports in this group.",
-                            showsTitle: true
-                        ) {
-                            workspace.retryFailedInExportGroup(summary.id)
-                        }
-                    }
-                }
-            }
-            if disclosure.value {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(jobs) { job in
-                        ExportJobRowView(job: job, workspace: workspace)
-                    }
-                }
-                .padding(.leading, 8)
-            }
-        }
-        .padding(LuttyTheme.rowSpacing)
-        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.controlCornerRadius) }
-    }
-}
-
-/// Shared single export job row used for both standalone queue items and group members.
-struct ExportJobRowView: View {
-    let job: AppExportJob
-    @ObservedObject var workspace: Workspace
-
-    var body: some View {
-        let rawOutputs = [job.destination] + (job.coverOutput.map { [$0] } ?? [])
-        let shareable = ShareButton.shareableOutputs(finished: job.status == .done, outputs: rawOutputs)
-        let hasOutput = !shareable.isEmpty
-        VStack(alignment: .leading, spacing: 6) {
-            Text(job.destination.lastPathComponent).lineLimit(1).font(LuttyTheme.bodyFont.weight(.semibold))
-            let statusLine = job.error ?? job.actualBytes.map {
-                "Done · \($0.formatted(.byteCount(style: .file)))"
-            } ?? job.status.rawValue.capitalized
-            Text(job.userPresetTitle.map { "\($0) · \(statusLine)" } ?? statusLine)
-                .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-            if job.status == .done {
-                let extras = [
-                    job.coverOutput.map { "Cover: \($0.lastPathComponent)" },
-                    job.captionSidecarOutput.map { "Caption: \($0.lastPathComponent)" },
-                ].compactMap { $0 }
-                if !extras.isEmpty {
-                    Text(extras.joined(separator: " · "))
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .lineLimit(2)
-                }
-                ForEach(job.warnings, id: \.self) { warning in
-                    Label(warning, systemImage: "exclamationmark.triangle")
-                        .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.warning)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            switch job.status {
-            case .waiting, .rendering:
-                LuttyIconButton(
-                    title: "Cancel Export",
-                    systemImage: "xmark",
-                    detail: "Stop this export job.",
-                    showsTitle: true
-                ) {
-                    workspace.cancelExport(job.id)
-                }
-            case .failed, .cancelled:
-                LuttyIconButton(
-                    title: "Retry Export",
-                    systemImage: "arrow.clockwise",
-                    detail: "Run this export job again with its saved settings.",
-                    showsTitle: true
-                ) {
-                    workspace.retryExport(job.id)
-                }
-                .disabled(job.grade == nil)
-            case .done:
-                PhotosExportActions(photos: workspace.photos, url: job.destination, exportID: job.id, jobs: workspace.jobs) {
-                    LuttyIconButton(
-                        title: "Reveal in Finder",
-                        systemImage: "folder",
-                        detail: "Reveal the exported file in Finder.",
-                        showsTitle: true
-                    ) {
-                        NSWorkspace.shared.activateFileViewerSelecting([job.destination])
-                    }
-                    .disabled(!hasOutput)
-                    if hasOutput { ShareButton(urls: shareable) }
-                }
-            }
-        }
-        .help(job.remaining?.path ?? job.destination.path)
-        .contextMenu {
-            if let remaining = job.remaining, job.status == .failed {
-                Button("Reveal Remaining File in Finder", systemImage: "folder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([remaining])
-                }
-            }
-            if hasOutput {
-                Button("Reveal in Finder", systemImage: "folder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([job.destination])
-                }
-                Button("Share…", systemImage: "square.and.arrow.up") { ShareButton.present(urls: shareable) }
-                Button("Copy Path", systemImage: "doc.on.doc") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(job.destination.path, forType: .string)
-                }
-                if !workspace.postNotes(for: job.source).caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Button("Copy Caption", systemImage: "text.quote") {
-                        _ = workspace.copyCaptionToPasteboard(for: job.source)
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Queue presentation item grouping jobs that share an Export Set `groupID`.
-enum ExportQueueDisplayItem: Identifiable {
-    case single(AppExportJob)
-    case group(id: UUID, jobs: [AppExportJob])
-
-    var id: UUID {
-        switch self {
-        case let .single(job): job.id
-        case let .group(id, _): id
-        }
-    }
-
-    static func grouped(from jobs: [AppExportJob]) -> [ExportQueueDisplayItem] {
-        var items: [ExportQueueDisplayItem] = []
-        var seenGroups: Set<UUID> = []
-        for job in jobs {
-            if let groupID = job.groupID {
-                guard seenGroups.insert(groupID).inserted else { continue }
-                let members = jobs.filter { $0.groupID == groupID }
-                items.append(.group(id: groupID, jobs: members))
-            } else {
-                items.append(.single(job))
-            }
-        }
-        return items
     }
 }
 

@@ -622,6 +622,13 @@ final class LuttySettings: ObservableObject {
             SettingsMigration.mirrorToLegacyDefaults(val, for: "editing.crop.guide", defaults: defaults)
         }
     }
+    /// Whether a Reel's preview is rendered before anyone presses Play (`timeline.reelPreviewsWhileIdle`). On by default.
+    @Published var reelPreviewsWhileIdle: Bool {
+        didSet {
+            guard !syncingFromStore else { return }
+            _ = try? store.set(.bool(reelPreviewsWhileIdle), for: "timeline.reelPreviewsWhileIdle")
+        }
+    }
     @Published var rippleDelete: Bool {
         didSet {
             guard !syncingFromStore else { return }
@@ -878,16 +885,11 @@ final class LuttySettings: ObservableObject {
         styleAutoMethod = store.string(for: "editing.styleAuto.method").flatMap(StyleAutoMethod.init(rawValue:)) ?? .standard
         cropGuide = store.string(for: "editing.crop.guide").flatMap(CropGuideOverlay.init(settingSlug:)) ?? .thirds
         rippleDelete = store.bool(for: "editing.timeline.rippleDelete")
-        let resolvedCredentialSource = store.string(for: "ai.openRouter.credentialSource")
+        reelPreviewsWhileIdle = store.bool(for: "timeline.reelPreviewsWhileIdle")
+        openRouterCredentialSource = store.string(for: "ai.openRouter.credentialSource")
             .flatMap(GenerationWorkspace.CredentialSource.init(rawValue:)) ?? .disconnected
-        openRouterCredentialSource = resolvedCredentialSource
-        let storedCloudAIEnabled = store.value(for: "ai.cloud.enabled")?.boolValue ?? false
-        if !store.isOverridden("ai.cloud.enabled"), resolvedCredentialSource != .disconnected {
-            cloudAIEnabled = true
-            _ = try? store.set(.bool(true), for: "ai.cloud.enabled")
-        } else {
-            cloudAIEnabled = storedCloudAIEnabled
-        }
+        // Saving a key never turns Cloud AI on: only the person's own choice does.
+        cloudAIEnabled = store.value(for: "ai.cloud.enabled")?.boolValue ?? false
         generationDefaultMode = GenerationWorkspace.composerKind(
             store.string(for: "ai.generation.defaultMode").flatMap(GenerationKind.init(rawValue:)) ?? .image
         )
@@ -1210,6 +1212,7 @@ final class LuttySettings: ObservableObject {
         let info = value.placement(for: .info)
         _ = try? store.setValues([
             "appearance.layout.selector": .string(value.selector.rawValue),
+            "appearance.layout.fullStripForVideo": .bool(value.fullStripForVideo),
             "appearance.layout.gridFraction": .double(value.gridFraction),
             "appearance.layout.showLanes": .bool(value.lanes),
             "appearance.layout.showInspector": .bool(value.inspector),
@@ -1330,6 +1333,8 @@ final class LuttySettings: ObservableObject {
         if cropGuide != nextCropGuide { cropGuide = nextCropGuide }
         let nextRipple = store.bool(for: "editing.timeline.rippleDelete")
         if rippleDelete != nextRipple { rippleDelete = nextRipple }
+        let nextReelPreviews = store.bool(for: "timeline.reelPreviewsWhileIdle")
+        if reelPreviewsWhileIdle != nextReelPreviews { reelPreviewsWhileIdle = nextReelPreviews }
         let nextCloudAIEnabled = store.value(for: "ai.cloud.enabled")?.boolValue ?? false
         if cloudAIEnabled != nextCloudAIEnabled { cloudAIEnabled = nextCloudAIEnabled }
         let nextCred = store.string(for: "ai.openRouter.credentialSource")
@@ -1375,6 +1380,7 @@ final class LuttySettings: ObservableObject {
            let selector = SelectorSize(rawValue: raw) {
             result.selector = selector
         }
+        result.fullStripForVideo = store.bool(for: "appearance.layout.fullStripForVideo")
         result.gridFraction = store.double(for: "appearance.layout.gridFraction")
         result.lanes = store.bool(for: "appearance.layout.showLanes")
         result.inspector = store.bool(for: "appearance.layout.showInspector")
@@ -1461,6 +1467,14 @@ final class LuttySettings: ObservableObject {
         guard !collapsedSections.isEmpty || !expandedSections.isEmpty || hadSavedSection else { return }
         collapsedSections = []
         expandedSections = []
+        save()
+    }
+
+    /// Puts back the saved sections Reset UI forgot.
+    func restoreSections(collapsed: Set<String>, expanded: Set<String>) {
+        guard collapsed != collapsedSections || expanded != expandedSections else { return }
+        collapsedSections = collapsed
+        expandedSections = expanded
         save()
     }
 

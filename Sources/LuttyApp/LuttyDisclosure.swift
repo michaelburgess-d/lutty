@@ -53,6 +53,8 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
     var systemImage: String?
     /// Short text at the end of the title row, such as a count. VoiceOver reads it with the title.
     var detail: String?
+    /// The whole text for the tooltip when `detail` is shortened. Nil shows `detail` there too.
+    private var fullDetail: String?
     /// Shows a small spinner in the title row, such as while a list loads.
     var busy = false
     var level = Level.section
@@ -106,7 +108,7 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
     /// Controls at the end of the title row while expanded, before any reset button and chevron.
     /// They are not part of the title's click area.
     func accessory<NewAccessory: View>(@ViewBuilder _ accessory: () -> NewAccessory) -> LuttyDisclosure<Content, NewAccessory> {
-        LuttyDisclosure<Content, NewAccessory>(
+        var copy = LuttyDisclosure<Content, NewAccessory>(
             title,
             id: id,
             systemImage: systemImage,
@@ -121,6 +123,15 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
             compareConfig: compareConfig,
             content: content
         )
+        copy.fullDetail = fullDetail
+        return copy
+    }
+
+    /// Shows `text` in the tooltip of a shortened `detail`, such as the whole name of a camera profile.
+    func detailTooltip(_ text: String?) -> LuttyDisclosure<Content, Accessory> {
+        var copy = self
+        copy.fullDetail = text
+        return copy
     }
 
     /// Per-subheading reset icon rendered after any accessory and immediately before the trailing chevron.
@@ -203,7 +214,7 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
                                 .foregroundStyle(LuttyTheme.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
-                                .help(detail)
+                                .optionTooltip(title, detail: fullDetail ?? detail)
                         }
                     }
                     .frame(maxWidth: .infinity, minHeight: section ? 28 : 24, alignment: .leading)
@@ -263,7 +274,8 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
                 .padding(.top, section ? 10 : 6)
             }
         }
-        .padding(.top, section ? 14 : 6)
+        // The list's own spacing separates closed sections; an open one gets a little more above it.
+        .padding(.top, section ? (open ? 6 : 0) : 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .onAppear {

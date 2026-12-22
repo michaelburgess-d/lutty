@@ -161,6 +161,10 @@ final class Workspace: ObservableObject {
             self?.automation.captureUnify(before: before, after: after, title: label, mergeKey: coalesces ? label : nil)
         }
         model.onStateChanged = { [weak self] in self?.scheduleProjectSidecarSave() }
+        model.idlePreviewConditions = { [weak self] in
+            guard let self, !self.isCaptureSession else { return (false, false) }
+            return (LuttySettings.shared.reelPreviewsWhileIdle, self.hasPendingExports)
+        }
         return model
     }()
     /// Set once `unify` exists, so quitting can ask about its work without creating it.
@@ -247,8 +251,14 @@ final class Workspace: ObservableObject {
     /// Cleared when leaving `Media`, showing the selector, or calling `resetLayout()`.
     @Published var mediaVisitManuallyHidTray = false
 
-    /// What Expand Preview hid, for putting it back. Cleared once all of it shows again.
-    var previewExpansion: PreviewExpansion?
+    /// What Expand Preview hid, for putting it back. Cleared once all of it shows again. Saved, so it is still known
+    /// after a relaunch.
+    var previewExpansion: PreviewExpansion? = Workspace.savedPreviewExpansion {
+        didSet {
+            guard previewExpansion != oldValue, !isCaptureSession else { return }
+            Workspace.savedPreviewExpansion = previewExpansion
+        }
+    }
 
     /// Temporary per-visit selector reveal on `Media` when `layout.selector == .hidden` (Plan 115 Decision 2A),
     /// or while Find Frames temporarily replaces the media selector with candidate thumbnails,
@@ -561,9 +571,13 @@ final class Workspace: ObservableObject {
             recordPhase: activeRecordPhase,
             lanesOverride: surfaceLanesOverride,
             selectorOverride: effectiveSelectorOverride,
-            cullActive: page == .media && cull.isCullMode
+            cullActive: page == .media && cull.isCullMode,
+            needsFullStrip: needsFullStrip
         )
     }
+
+    /// Find Frames shows its candidates in the selector's place, and only choosing files fits the slim row.
+    private var needsFullStrip: Bool { frameFinderOpen || traySelectorRole != .choose }
 
     /// Bounds-independent region eligibility, control placement and picture anchor for the current workspace state.
     var columnRegions: LuttyCore.PreviewLayout.Regions {
@@ -599,7 +613,8 @@ final class Workspace: ObservableObject {
             recordPhase: activeRecordPhase,
             lanesOverride: surfaceLanesOverride,
             selectorOverride: effectiveSelectorOverride,
-            cullActive: page == .media && cull.isCullMode
+            cullActive: page == .media && cull.isCullMode,
+            needsFullStrip: needsFullStrip
         )).pictureAnchor
     }
 
@@ -954,7 +969,7 @@ final class Workspace: ObservableObject {
         LibrarySelection.summary(selected: batchSelection.count, hidden: hiddenSelectionCount)
     }
 
-    /// What a "Selected" command acts on: the selection when the current file is in it, otherwise the current file.
+    /// What a command acts on: the selection when there is one, otherwise the file on screen.
     var selectedTargets: Set<URL> { LibrarySelection.targets(current: selection, selection: batchSelection) }
 
     /// True when the env-gated hybrid filename+semantic text search branch is active in `filteredMedia`.
@@ -1256,6 +1271,8 @@ final class Workspace: ObservableObject {
         Task { [styleThumbnails] in await styleThumbnails.reset(to: generation) }
     }
     @Published var exportPreviewPlan: ProductionExport.Plan?
+    /// The output of the chosen export set to show on the stage. Nil shows the first one the file can make.
+    @Published var exportSetPreviewMemberID: UUID?
     var exportPreviewSource: URL?
     let previewEngine = GradeEngine()
     var frameRevision = 0
@@ -1469,7 +1486,7 @@ final class Workspace: ObservableObject {
             settings.look = nil
             mode.apply(key: nil, name: "", to: &settings.styleLayers)
             selectedStyleLayer = nil
-            edit("Clear Style Layers", scope: .styles, grade: settings)
+            edit("Clear Styles", scope: .styles, grade: settings)
         }
     }
 
@@ -1531,6 +1548,10 @@ final class Workspace: ObservableObject {
     /// Shows the hovered style over the committed stack without changing it. See `StyleStackEditing.audition`.
     func applyHoverStyle(to settings: inout Grade) {
         guard let preview = styleHoverPreview else { return }
+        if let custom = preview.custom {
+            if !brushEditing { applyCustomStyleValues(custom, onto: drilledLocalMaskLayer?.id, in: &settings, stableIDs: true) }
+            return
+        }
         let key = styleToken(preview.look)
         if preview.look != nil, key == nil { return }
         promoteLegacyStyle(in: &settings)
@@ -1757,6 +1778,9 @@ final class Workspace: ObservableObject {
     @Published var carouselSplitAlignment = 0.0
     @Published var carouselSplitFocusSlide: Int? = nil
     @Published var exportScope = AppExportScope.current
+    /// Set while `exportScope` came from a hand-off such as Export Picks, with what to go back to.
+    var oneTimeExportScope: OneTimeChoice<AppExportScope>?
+    var oneTimeExportScopeProjectID: UUID?
     @Published var exportLocation = false {
         didSet { if !isApplyingSavedExportPreset && oldValue != exportLocation { detachUserExportPresetIfNeeded() } }
     }
@@ -1857,6 +1881,10 @@ final class Workspace: ObservableObject {
         get { exportProgressStore.jobProgress }
         set { exportProgressStore.jobProgress = newValue }
     }
+    /// What the last press of Export came to, until the next one starts.
+    @Published var lastExportRun: ExportRunResult?
+    /// Exports asked for while another was still preparing, in order.
+    var exportsAwaitingPreparation: [@MainActor () -> Void] = []
     var exportTasks: [UUID: Task<Void, Never>] = [:] {
         didSet {
             let handles = Array(exportTasks.values)
@@ -2057,6 +2085,7 @@ final class Workspace: ObservableObject {
                 }
                 cancelCrop()
             }
+            if oldValue == .export { endOneTimeExportScope() }
             leavePreviewFullscreen()
             TextPresetHoverPreviewHost.shared.cancel()
             TextInlineEditFocusBus.shared.clear()
@@ -2436,6 +2465,8 @@ final class Workspace: ObservableObject {
     }
     @Published var recentFolders: [URL] = []
     @Published var missingFiles: [URL] = []
+    /// What Locate Folder… found, waiting for the person to relink or cancel.
+    @Published var missingFolderSearch: MissingFolderSearch?
     var sampleMissingFiles: [URL] = []
     struct PendingBookmarkCapture {
         let id: UUID
@@ -2577,6 +2608,7 @@ final class Workspace: ObservableObject {
                 }
             }
         let launchedForCapture = layoutStore.captureLayout != nil
+        if !launchedForCapture { resumeCloudJobsAtLaunch() }
         placeNames.onPersist = { [weak self] dictionary in
             guard let self, !self.isCaptureSession, !launchedForCapture else { return }
             self.persistPlaceNames(dictionary)
@@ -2910,7 +2942,7 @@ final class Workspace: ObservableObject {
         if inferred != "Edit Media" && inferred != "Adjust Style" {
             return (inferred, .styles)
         }
-        return ("Edit Style Layers", .styles)
+        return ("Edit Styles", .styles)
     }
 
     private func continuousEditKey(from original: Grade) -> String? {

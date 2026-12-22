@@ -677,7 +677,7 @@ extension Workspace {
         retouchSession.pointerState.sampling.resetAlignment()
         retouchSession.clearSourceOverlayPreview()
         retouchSession.revision &+= 1
-        reportRetouch("Reset donor alignment.")
+        reportRetouch("Reset the area to copy from.")
     }
 
     func clearRetouchDonorSource() {
@@ -1191,7 +1191,7 @@ extension Workspace {
                     var next = grade
                     next.retouchOperations[index] = .stroke(stroke)
                     edit("Next Retouch Source", scope: .picture, grade: next)
-                    reportRetouch("Tried next donor source.")
+                    reportRetouch("Trying another area to copy from.")
                     return
                 }
             }
@@ -1201,9 +1201,9 @@ extension Workspace {
             return
         }
         if retouchSession.activeDonorSource != nil {
-            reportRetouch("Donor source ready. Option-click or Right-click to pick a new source.")
+            reportRetouch("Copying from this area. Option-click or right-click to pick a new one.")
         } else {
-            reportRetouch("Select a spot or pick a donor source first.")
+            reportRetouch("Select a spot or choose an area to copy from first.")
         }
     }
 

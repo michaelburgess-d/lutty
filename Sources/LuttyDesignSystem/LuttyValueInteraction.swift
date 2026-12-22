@@ -152,6 +152,13 @@ final class LuttyValueInteraction: ObservableObject {
                                  anchor: spec.track.neutral, quantize: spec.quantize))
     }
 
+    /// What dragging and clicking do here, for the status bar.
+    var pointerHint: String? {
+        HoverHints.line("⌥ drag for small steps", spec?.resetTo == nil ? nil : "Double-click resets")
+    }
+
+    let hintID = UUID().uuidString
+
     /// Puts back the default as one undo step. Inside a drag or click it joins that gesture.
     func reset() {
         cancelEntry(keepingFocus: false)
@@ -407,9 +414,15 @@ extension View {
             focused: focused, ringOutset: ringOutset, cornerRadius: cornerRadius,
             onKey: { interaction.handle($0) },
             onScroll: { interaction.step(by: $0, from: .scroll) },
-            onHover: { interaction.isHovered = $0 },
+            onHover: {
+                interaction.isHovered = $0
+                LuttyHintStore.shared.hover(interaction.hintID, $0 ? interaction.pointerHint : nil)
+            },
             onFocus: { interaction.focusChanged($0) },
-            onClose: { interaction.close() }
+            onClose: {
+                interaction.close()
+                LuttyHintStore.shared.hover(interaction.hintID, nil)
+            }
         )
     }
 
@@ -582,7 +595,7 @@ struct LuttyValueReadout: View {
                 .monospacedDigit()
                 .foregroundStyle(hover.isHovered && isEnabled ? LuttyTheme.primary : colour)
                 .lineLimit(1)
-                .minimumScaleFactor(0.85)
+                .minimumScaleFactor(0.88)
                 .frame(width: width, alignment: .trailing)
                 .frame(minHeight: 24)
                 .contentShape(Rectangle())

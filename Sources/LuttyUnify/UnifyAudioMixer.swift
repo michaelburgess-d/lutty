@@ -47,7 +47,7 @@ final class UnifyAudioMixer {
          progress: (@Sendable (Double) async -> Void)?) async throws {
         self.plan = plan
         guard let totalFrames = Int(exactly: (plan.duration * Self.rate).rounded()) else {
-            throw LuttyError.message("The Unify plan has invalid audio timing. Plan the video again.")
+            throw LuttyError.message("The reel plan has invalid audio timing. Plan the reel again.")
         }
         self.totalFrames = totalFrames
         let playing = plan.segments.filter { $0.playsAudio && $0.item.map(sources.indices.contains) == true }
@@ -273,7 +273,7 @@ private final class ClipStream {
         guard start >= 0, length > 0,
               let first = Int(exactly: (start * rate).rounded()),
               let count = Int(exactly: (length * rate).rounded()), first <= Int.max - count else {
-            throw LuttyError.message("A Unify segment has invalid source timing. Plan the video again.")
+            throw LuttyError.message("A shot in the reel has invalid timing. Plan the reel again.")
         }
         let range = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 48_000),
                                 duration: CMTime(seconds: length + 0.05, preferredTimescale: 48_000))

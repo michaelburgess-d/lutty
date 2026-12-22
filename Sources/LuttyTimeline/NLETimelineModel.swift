@@ -1347,6 +1347,8 @@ public enum NLETimelineGeometry {
         return ticks
     }
 
+    /// The transport shows `M:SS.t`, so the ruler writes minutes the same way: `M:SS`, `M:SS.t` for a step under a
+    /// second, `M:SS.cc` where a tenth would round, and `M:SS:FF` at frame level.
     public static func formatRulerLabel(
         time: Double,
         step: Double,
@@ -1366,7 +1368,7 @@ public enum NLETimelineGeometry {
             let totalSeconds = totalFrames / fpsInt
             let minutes = totalSeconds / 60
             let seconds = totalSeconds % 60
-            return String(format: "%02d:%02d:%02d", locale: posix, minutes, seconds, frame)
+            return String(format: "%d:%02d:%02d", locale: posix, minutes, seconds, frame)
         }
         if step.isFinite, step < 1.0 {
             let rawCentiseconds = (safeTime * 100.0).rounded()
@@ -1375,13 +1377,17 @@ public enum NLETimelineGeometry {
             let totalSeconds = totalCentiseconds / 100
             let minutes = totalSeconds / 60
             let seconds = totalSeconds % 60
-            return String(format: "%02d:%02d.%02d", locale: posix, minutes, seconds, centiseconds)
+            let tenthsAreExact = (step * 10 - (step * 10).rounded()).magnitude < 1e-6
+            if tenthsAreExact {
+                return String(format: "%d:%02d.%d", locale: posix, minutes, seconds, centiseconds / 10)
+            }
+            return String(format: "%d:%02d.%02d", locale: posix, minutes, seconds, centiseconds)
         }
         let rawSeconds = safeTime.rounded()
         let totalSeconds = rawSeconds.isFinite ? Int(min(Double(Int.max / 2), max(0, rawSeconds))) : 0
         let minutes = totalSeconds / 60
         let seconds = totalSeconds % 60
-        return String(format: "%02d:%02d", locale: posix, minutes, seconds)
+        return String(format: "%d:%02d", locale: posix, minutes, seconds)
     }
 
     // MARK: Magnetic Snapping

@@ -407,8 +407,9 @@ package struct NLETimelineView: View {
         "\(formatTimecode(current)) / \(formatTimecode(total))"
     }
 
+    /// The transport's format, `M:SS.t`, so a time reads the same in the timeline as beside Play.
     package static func formatTimecode(_ seconds: Double) -> String {
-        LuttyTimeFormat.centiseconds(seconds)
+        LuttyTimeFormat.tenths(seconds, rounding: .down)
     }
 
     package static func formatDurationShort(_ seconds: Double) -> String {

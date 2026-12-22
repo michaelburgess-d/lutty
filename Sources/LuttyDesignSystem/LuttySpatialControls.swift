@@ -140,7 +140,7 @@ package struct LuttyScrubberPill: View {
     private func labels(spec: LuttyValueSpec, shown: String) -> some View {
         if interaction.isEntering {
             HStack(spacing: 4) {
-                titleText.minimumScaleFactor(0.85)
+                titleText.minimumScaleFactor(titleScaleFloor)
                 Spacer(minLength: 0)
                 LuttyValueField(interaction: interaction, name: spec.name, fontSize: 11)
                     .frame(width: 60)
@@ -151,10 +151,13 @@ package struct LuttyScrubberPill: View {
             ViewThatFits(in: .horizontal) {
                 row(spec: spec, shown: shown, title: titleText.fixedSize())
                 row(spec: spec, shown: Self.withoutUnit(shown), title: titleText.fixedSize())
-                row(spec: spec, shown: Self.withoutUnit(shown), title: titleText.minimumScaleFactor(0.8))
+                row(spec: spec, shown: Self.withoutUnit(shown), title: titleText.minimumScaleFactor(titleScaleFloor))
             }
         }
     }
+
+    /// Keeps the title at 11 pt or larger. The compact title already is 11.
+    private var titleScaleFloor: CGFloat { compact ? 1 : 0.88 }
 
     private var titleText: some View {
         Text(title)

@@ -2,14 +2,14 @@ import LuttyCore
 import SwiftUI
 
 /// Styles › TouchUp › Depth Effects inspector section (`id: "picture.depth"`).
-/// Staged disclosure (UX-066): leads with simple Background Blur (`Off | Light | Strong`) and Atmospheric Haze
-/// (`Amount`) ahead of a nested `Fine-Tune` disclosure, plus Cinematic Focus on Cinematic-mode clips (`UX-253`).
+/// Two groups and no deeper level: Background Blur (`Off | Light | Strong`, then amount, focus and shape) and Haze.
 /// Video depth analysis buttons appear only on video clips once Blur or Haze > 0 (`UX-066`, `UX-067`).
 struct DepthEffectsControls: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var session: DepthSession
     @ObservedObject private var models: ModelStoreController
     @ObservedObject private var tutorials: GuidedTutorials
+    @Environment(\.luttyCaptureSession) private var captureSession
 
     init(workspace: Workspace) {
         self.workspace = workspace
@@ -56,23 +56,10 @@ struct DepthEffectsControls: View {
             || workspace.grade.depthMap?.track != nil
     }
 
-    private var revealsFineTune: Bool {
-        session.isPickingFocus
-            || depth.blur.focusMode == .manual
-            || depth.blur.focusMode == .point
-            || tutorials.expected == .depthPickFocus
-            || tutorials.expected == .depthBlur
-    }
-
     var body: some View {
         LuttyDisclosure("Depth Effects", id: "picture.depth", systemImage: "camera.aperture",
                         detail: headerDetail, busy: isBusy, revealed: expectsDepthTutorial) {
             VStack(alignment: .leading, spacing: 10) {
-                if session.cinematicFocus.isCinematicClip {
-                    cinematicFocusGroup
-                    LuttyDivider()
-                }
-
                 statusBar
 
                 if showsDownloadPrompt {
@@ -89,17 +76,13 @@ struct DepthEffectsControls: View {
                     .tutorialTarget(activeDepthDownloadTarget)
                 }
 
-                // Level 1 (UX-066): simple task rows up front
-                stagedBackgroundBlurRow
-                stagedAtmosphericHazeRow
+                backgroundBlurGroup
+                hazeGroup
 
                 if showsVideoAnalysis {
                     LuttyDivider()
                     videoAnalysisSection
                 }
-
-                // Level 2 (UX-066): advanced Focus, Focus Range, Bokeh Options, and Haze tuning
-                fineTuneDisclosure
 
                 if showsLookDepthMaskLink {
                     lookDepthMaskCrossLink
@@ -107,13 +90,13 @@ struct DepthEffectsControls: View {
             }
             .disabled(workspace.selection == nil)
             .task { await models.refreshIfNeeded() }
-            .task(id: workspace.selection) { await workspace.refreshCinematicFocusAvailability() }
+            .onAppear { openBlurOnFirstVisit() }
         }
         .accessory {
             LuttyIconMenu(
                 title: "Depth Overlay",
                 systemImage: session.overlayMode == .off ? "square.3.layers.3d" : "square.3.layers.3d.top.filled",
-                detail: "Preview the estimated depth map or in-focus plane."
+                detail: "Show how far away each part of the picture is, or what is in focus."
             ) {
                 ForEach(DepthOverlayMode.allCases, id: \.self) { mode in
                     Button {
@@ -130,7 +113,7 @@ struct DepthEffectsControls: View {
             .disabled(workspace.selection == nil)
         }
         .resetAction(title: "Reset Depth Effects",
-                     detail: "Reset Lens Blur and Atmospheric Haze to defaults.",
+                     detail: "Turn off background blur and haze.",
                      target: "off",
                      disabled: workspace.selection == nil || workspace.grade.picture.depth == nil) {
             workspace.resetDepthEffects()
@@ -144,14 +127,21 @@ struct DepthEffectsControls: View {
         }
     }
 
-    // MARK: - UXP-3 Header Summary (UX-068, UX-253)
+    /// Background Blur is what most people open Depth Effects for, so it starts open. Once either group has a saved
+    /// choice, that choice wins.
+    private func openBlurOnFirstVisit() {
+        guard !captureSession else { return }
+        let settings = LuttySettings.shared
+        let saved = settings.collapsedSections.union(settings.expandedSections)
+        guard saved.isDisjoint(with: ["picture.depth.blur", "picture.depth.haze"]) else { return }
+        settings.setSections(["picture.depth.blur"], expanded: true)
+    }
+
+    // MARK: - UXP-3 Header Summary (UX-068)
 
     private var headerDetail: String? {
         guard workspace.selection != nil else { return nil }
         var parts: [String] = []
-        if session.cinematicFocus.isCinematicClip && session.cinematicFocus.isEdited {
-            parts.append(session.cinematicFocus.headerSummary)
-        }
         if workspace.grade.picture.hasDepthEffects {
             let d = depth
             if !d.blur.isIdentity {
@@ -172,122 +162,261 @@ struct DepthEffectsControls: View {
         return false
     }
 
-    // MARK: - Cinematic Focus (UX-253, hidden completely on non-Cinematic media)
+    // MARK: - Background Blur
 
-    private var cinematicFocusGroup: some View {
-        let cf = session.cinematicFocus
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text("Cinematic Focus")
-                    .font(LuttyTheme.secondaryFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.primary)
-                    .accessibilityAddTraits(.isHeader)
-                LuttyStatusPill("From camera", tint: LuttyTheme.accent)
-                Spacer(minLength: 4)
-                Text(cf.headerSummary)
-                    .font(LuttyTheme.captionFont.monospacedDigit())
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .lineLimit(1)
-            }
+    private static let blurIsOffReason = "Turn on background blur first."
 
-            HStack(spacing: 6) {
-                Button {
-                    workspace.toggleChoosingCinematicFocus()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "viewfinder.circle")
-                            .accessibilityHidden(true)
-                        Text(cf.isPickingSubject ? "Picking Subject…" : "Choose Focus Subject")
-                            .font(LuttyTheme.secondaryFont.weight(.medium))
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(LuttyButtonStyle(prominent: cf.isPickingSubject))
-                .optionTooltip(
-                    "Choose Focus Subject",
-                    detail: "Click a subject on the video canvas to focus on it from the playhead forward."
-                )
-
-                Button("Revert to Recorded Focus") {
-                    workspace.revertCinematicFocusToRecorded()
-                }
-                .font(LuttyTheme.secondaryFont.weight(.medium))
-                .buttonStyle(LuttyButtonStyle())
-                .optionTooltip(
-                    "Revert to Recorded Focus",
-                    detail: "Restores the camera's recorded focus decisions and aperture. ⌘Z undoes."
-                )
-                .luttyDisabled(reason: cf.isEdited ? nil : "This clip already uses its recorded focus.")
-            }
-
-            LuttySlider(
-                title: "Aperture",
-                value: Binding(
-                    get: { session.cinematicFocus.aperture },
-                    set: { workspace.setCinematicAperture($0) }
-                ),
-                range: cf.apertureRange,
-                step: 0.1,
-                marker: cf.recordedAperture,
-                readout: cf.formattedAperture,
-                resetTo: cf.recordedAperture,
-                accessibilityTitle: "Cinematic aperture",
-                defaultLabel: "the recorded f/\(String(format: "%.1f", cf.recordedAperture))"
-            )
-            .optionTooltip(
-                "Aperture",
-                detail: "Adjust simulated depth-of-field f-stop. The tick marks the camera's recorded f/\(String(format: "%.1f", cf.recordedAperture)) aperture."
-            )
-        }
-    }
-
-    // MARK: - Staged Level 1 Controls (UX-066)
-
-    private var stagedBackgroundBlurRow: some View {
+    /// Pick Focus stays available with blur off, because picking a subject also turns blur on.
+    private var backgroundBlurGroup: some View {
         let blur = depth.blur
-        let matched = BackgroundBlurPreset.matching(amount: blur.amount)
-        return VStack(alignment: .leading, spacing: 5) {
-            LuttyGroupLabel("Background Blur")
-            LuttySegments(
-                title: "Background Blur",
-                selection: Binding<BackgroundBlurPreset?>(
-                    get: { matched },
-                    set: { if let preset = $0 { workspace.setBackgroundBlurPreset(preset) } }
-                ),
-                choices: BackgroundBlurPreset.allCases.map { LuttyChoice($0, $0.title) },
-                showsTitle: true,
-                detail: { preset in
-                    guard let preset else { return "" }
-                    return preset == .off
-                        ? "Turn background blur off."
-                        : "Apply \(preset.title.lowercased()) (\(Int((preset.amount * 100).rounded()))%) background blur focused on the foreground subject."
+        let blurIsOff = blur.amount <= 0
+        let focusReason = blurIsOff ? Self.blurIsOffReason : nil
+        return LuttyDisclosure(
+            "Background Blur",
+            id: "picture.depth.blur",
+            detail: blurIsOff ? nil : blur.amount.formatted(.percent.precision(.fractionLength(0))),
+            level: .group,
+            revealed: session.isPickingFocus
+                || tutorials.expected == .depthPickFocus
+                || tutorials.expected == .depthBlur
+        ) {
+            VStack(alignment: .leading, spacing: 8) {
+                blurPresetRow
+                blurAmountRow
+                focusModeRow(disabledReason: focusReason)
+                focusSliders(disabledReason: focusReason)
+                blurShapeControls(disabledReason: focusReason)
+                // Video-only focus keyframes (omitted on stills, UX-067)
+                if workspace.isVideo {
+                    focusKeyframesRow(keyframes: blur.keyframes)
+                        .luttyDisabled(reason: focusReason)
                 }
-            )
+            }
+            .padding(.leading, LuttyTheme.groupIndent)
+        }
+        .resetAction(title: "Reset Background Blur",
+                     detail: "Turn blur off and reset its focus and shape.",
+                     target: "off",
+                     disabled: workspace.selection == nil || blur == LensBlurSettings()) {
+            workspace.resetLensBlur()
         }
     }
 
-    private var stagedAtmosphericHazeRow: some View {
-        let haze = depth.haze
-        return VStack(alignment: .leading, spacing: 4) {
-            LuttyGroupLabel("Atmospheric Haze")
-            LuttySlider(
-                title: "Amount",
-                value: workspace.atmosphericHazeBinding(\.amount),
-                range: 0...1,
-                readout: haze.amount.formatted(.percent.precision(.fractionLength(0))),
-                resetTo: 0,
-                accessibilityTitle: "Atmospheric haze amount",
-                onEditingChanged: { editing in
-                    workspace.depthSliderEditing(editing)
-                    if !editing && workspace.grade.picture.effectiveDepth.haze.amount > 0 {
-                        workspace.tutorials.perform(.depthHaze)
-                    }
+    private var blurPresetRow: some View {
+        let matched = BackgroundBlurPreset.matching(amount: depth.blur.amount)
+        return LuttySegments(
+            title: "Background Blur",
+            selection: Binding<BackgroundBlurPreset?>(
+                get: { matched },
+                set: { if let preset = $0 { workspace.setBackgroundBlurPreset(preset) } }
+            ),
+            choices: BackgroundBlurPreset.allCases.map { LuttyChoice($0, $0.title) },
+            showsTitle: true,
+            detail: { preset in
+                guard let preset else { return "" }
+                return preset == .off
+                    ? "Turn background blur off."
+                    : "Keep the subject sharp and blur the background by \(Int((preset.amount * 100).rounded()))%."
+            }
+        )
+    }
+
+    private var blurAmountRow: some View {
+        LuttySlider(
+            title: "Amount",
+            value: workspace.lensBlurBinding(\.amount),
+            range: 0...1,
+            readout: depth.blur.amount.formatted(.percent.precision(.fractionLength(0))),
+            resetTo: 0,
+            accessibilityTitle: "Background blur amount",
+            onEditingChanged: { editing in
+                workspace.depthSliderEditing(editing)
+                if !editing && workspace.grade.picture.effectiveDepth.blur.amount > 0 {
+                    workspace.tutorials.perform(.depthBlur)
                 }
-            )
-            .optionTooltip("Atmospheric Haze", detail: "Adds distance-based atmospheric fog in scene light.")
+            }
+        )
+        .optionTooltip("Blur Amount", detail: "How soft everything outside the focus range looks.")
+        .tutorialTarget(.depthBlur, enabled: !showsDownloadPrompt)
+    }
+
+    private func focusModeRow(disabledReason: String?) -> some View {
+        let blur = depth.blur
+        let hasKeyframes = workspace.isVideo && !blur.keyframes.isEmpty
+        let settled = !session.isPickingFocus && !hasKeyframes && disabledReason == nil
+        return HStack(spacing: 6) {
+            focusModeButton(title: "Auto Focus", selected: settled && blur.focusMode == .autoForeground) {
+                workspace.setLensBlurFocusMode(.autoForeground)
+            }
+            .optionTooltip("Auto Focus", detail: "Focus on whatever is nearest the camera.")
+            .luttyDisabled(reason: disabledReason)
+
+            focusModeButton(
+                title: session.isPickingFocus ? "Picking…" : "Pick Focus",
+                systemImage: "scope",
+                selected: session.isPickingFocus || (settled && blur.focusMode == .point)
+            ) {
+                workspace.togglePickingDepthFocus()
+            }
+            .optionTooltip("Pick Focus", detail: "Click what should be sharp. Turns on blur if it’s off.", action: .pickFocusPoint)
+            .accessibilityLabel("Pick focus point in viewer")
+            .tutorialTarget(.depthPickFocus, enabled: !showsDownloadPrompt)
+
+            focusModeButton(title: "Manual", selected: settled && blur.focusMode == .manual) {
+                workspace.setLensBlurFocusMode(.manual)
+            }
+            .optionTooltip("Manual Focus", detail: "Set the distance yourself with the Focus slider.")
+            .luttyDisabled(reason: disabledReason)
         }
-        .tutorialTarget(.depthHaze, enabled: !showsDownloadPrompt)
+    }
+
+    private func focusSliders(disabledReason: String?) -> some View {
+        let blur = depth.blur
+        let resolvedFocus = blur.resolvedFocus(
+            atSourceTime: workspace.depthSourceTime(),
+            depthMap: workspace.grade.depthMap,
+            editedTime: workspace.overlayTime,
+            timeline: workspace.grade.timeline
+        )
+        return VStack(alignment: .leading, spacing: 8) {
+            LuttySlider(
+                title: "Focus",
+                value: workspace.lensBlurBinding(\.focus),
+                range: 0...1,
+                readout: resolvedFocus.formatted(.percent.precision(.fractionLength(0))),
+                resetTo: 0.25,
+                accessibilityTitle: "Focus distance",
+                onEditingChanged: workspace.depthSliderEditing
+            )
+            .optionTooltip("Focus", detail: "The distance that is sharp, from near (0%) to far (100%).")
+
+            LuttySlider(
+                title: "Range",
+                value: workspace.lensBlurBinding(\.focusRange),
+                range: 0...1,
+                readout: blur.focusRange.formatted(.percent.precision(.fractionLength(0))),
+                resetTo: 0.15,
+                accessibilityTitle: "Focus range",
+                onEditingChanged: workspace.depthSliderEditing
+            )
+            .optionTooltip("Focus Range", detail: "How much in front of and behind the focus distance stays sharp.")
+        }
+        .luttyDisabled(reason: disabledReason)
+    }
+
+    private func blurShapeControls(disabledReason: String?) -> some View {
+        let blur = depth.blur
+        return VStack(alignment: .leading, spacing: 8) {
+            LuttyPicker(
+                "Shape",
+                selection: Binding(
+                    get: { depth.blur.aperture },
+                    set: { workspace.setLensBlurAperture($0) }
+                ),
+                choices: ApertureShape.allCases.map { .init($0, $0.title) }
+            )
+            .optionTooltip("Shape", detail: "The shape that blurred lights take.")
+            .accessibilityLabel("Shape of blurred lights")
+
+            LuttySlider(
+                title: "Highlights",
+                value: workspace.lensBlurBinding(\.highlightBoost),
+                range: 0...1,
+                readout: blur.highlightBoost.formatted(.percent.precision(.fractionLength(0))),
+                resetTo: 0.25,
+                accessibilityTitle: "Blurred highlight brightness",
+                onEditingChanged: workspace.depthSliderEditing
+            )
+            .optionTooltip("Highlights", detail: "How brightly lights glow in the blurred area.")
+
+            LuttySlider(
+                title: "Edge Protection",
+                value: workspace.lensBlurBinding(\.edgeProtect),
+                range: 0...1,
+                readout: blur.edgeProtect.formatted(.percent.precision(.fractionLength(0))),
+                resetTo: 0.80,
+                accessibilityTitle: "Subject edge protection",
+                onEditingChanged: workspace.depthSliderEditing
+            )
+            .optionTooltip("Edge Protection", detail: "Stops the blur from spreading over the edges of the subject.")
+        }
+        .luttyDisabled(reason: disabledReason)
+    }
+
+    // MARK: - Haze
+
+    private var hazeGroup: some View {
+        let haze = depth.haze
+        let tintPercent = Int((haze.tint * 100).rounded())
+        return LuttyDisclosure(
+            "Haze",
+            id: "picture.depth.haze",
+            detail: haze.amount > 0 ? haze.amount.formatted(.percent.precision(.fractionLength(0))) : nil,
+            level: .group,
+            revealed: tutorials.expected == .depthHaze
+        ) {
+            VStack(alignment: .leading, spacing: 8) {
+                LuttySlider(
+                    title: "Amount",
+                    value: workspace.atmosphericHazeBinding(\.amount),
+                    range: 0...1,
+                    readout: haze.amount.formatted(.percent.precision(.fractionLength(0))),
+                    resetTo: 0,
+                    accessibilityTitle: "Haze amount",
+                    onEditingChanged: { editing in
+                        workspace.depthSliderEditing(editing)
+                        if !editing && workspace.grade.picture.effectiveDepth.haze.amount > 0 {
+                            workspace.tutorials.perform(.depthHaze)
+                        }
+                    }
+                )
+                .optionTooltip("Haze Amount", detail: "Adds mist that gets thicker with distance.")
+                .tutorialTarget(.depthHaze, enabled: !showsDownloadPrompt)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    LuttySlider(
+                        title: "Start",
+                        value: workspace.atmosphericHazeBinding(\.startDistance),
+                        range: 0...1,
+                        readout: haze.startDistance.formatted(.percent.precision(.fractionLength(0))),
+                        resetTo: 0.30,
+                        accessibilityTitle: "Haze start distance",
+                        onEditingChanged: workspace.depthSliderEditing
+                    )
+                    .optionTooltip("Start", detail: "How far away the haze begins.")
+
+                    LuttySlider(
+                        title: "Falloff",
+                        value: workspace.atmosphericHazeBinding(\.falloff),
+                        range: 0...1,
+                        readout: haze.falloff.formatted(.percent.precision(.fractionLength(0))),
+                        resetTo: 0.50,
+                        accessibilityTitle: "Haze falloff",
+                        onEditingChanged: workspace.depthSliderEditing
+                    )
+                    .optionTooltip("Falloff", detail: "Whether haze builds up gradually or mostly in the far distance.")
+
+                    LuttySlider(
+                        title: "Tint",
+                        value: workspace.atmosphericHazeBinding(\.tint, range: -1...1),
+                        range: -1...1,
+                        readout: tintPercent > 0 ? "+\(tintPercent)%" : "\(tintPercent)%",
+                        resetTo: 0,
+                        accessibilityTitle: "Haze tint",
+                        onEditingChanged: workspace.depthSliderEditing
+                    )
+                    .optionTooltip("Tint", detail: "Makes the haze cooler (left) or warmer (right).")
+                }
+                .luttyDisabled(reason: haze.amount > 0 ? nil : "Raise the haze amount first.")
+            }
+            .padding(.leading, LuttyTheme.groupIndent)
+        }
+        .resetAction(title: "Reset Haze",
+                     detail: "Turn haze off and reset its distance and tint.",
+                     target: "off",
+                     disabled: workspace.selection == nil || haze == AtmosphericHazeSettings()) {
+            workspace.resetAtmosphericHaze()
+        }
     }
 
     // MARK: - Status & Badges
@@ -311,7 +440,7 @@ struct DepthEffectsControls: View {
                 AnalysisInspectorStatusRow(input: input, actions: statusActions(for: status),
                                            badgeDetail: badgeDetail, cameraBadgeDetail: cameraBadgeDetail)
             } else if !showsDownloadPrompt {
-                LuttyEmptyState("Download the On-Device depth model to estimate depth for Lens Blur and Atmospheric Haze.",
+                LuttyEmptyState("Background blur and haze need a small model that works out how far away things are. It runs on this Mac.",
                                 title: "Depth model required") {
                     HStack(spacing: 6) {
                         Button {
@@ -323,7 +452,7 @@ struct DepthEffectsControls: View {
                         .buttonStyle(LuttyButtonStyle(prominent: true))
                         .accessibilityLabel("Download depth model")
                         .optionTooltip("Download Depth Model",
-                                       detail: "Download the On-Device depth model used by Lens Blur and Atmospheric Haze.")
+                                       detail: "Download the model that background blur and haze need. It runs on this Mac.")
                         Spacer(minLength: 4)
                         OnDeviceBadge(detail: badgeDetail)
                     }
@@ -331,7 +460,7 @@ struct DepthEffectsControls: View {
             }
 
             if case .ready(_, true, _) = status {
-                LuttyBanner(severity: .info, message: "Scene looks mostly flat — depth separation may be subtle.")
+                LuttyBanner(severity: .info, message: "This picture has little depth, so the effect may be subtle.")
             }
         }
     }
@@ -349,7 +478,7 @@ struct DepthEffectsControls: View {
         }
     }
 
-    // MARK: - Video Depth Stabilisation (Video only, shown when Blur or Haze > 0; UX-066, UX-067)
+    // MARK: - Video Depth Stabilisation (video only, shown when Blur or Haze > 0; UX-066, UX-067)
 
     @ViewBuilder
     private var videoAnalysisSection: some View {
@@ -375,8 +504,8 @@ struct DepthEffectsControls: View {
                                 .font(LuttyTheme.secondaryFont.weight(.medium))
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(LuttyButtonStyle(prominent: true))
-                        .optionTooltip("Analyse Shot", detail: "Faster; may flicker at cuts. Stabilises depth across the active shot.")
+                        .buttonStyle(LuttyButtonStyle(prominent: !showsDownloadPrompt))
+                        .optionTooltip("Analyse Shot", detail: "Steadies blur and haze in this shot. Faster, but may flicker at cuts.")
 
                         Button {
                             workspace.analyzeVideoDepth(scope: .clip)
@@ -386,7 +515,7 @@ struct DepthEffectsControls: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(LuttyButtonStyle())
-                        .optionTooltip("Analyse Clip", detail: "Steadier across cuts. Stabilises depth across every shot in this video clip.")
+                        .optionTooltip("Analyse Clip", detail: "Steadies blur and haze in the whole clip. Slower, and smoother across cuts.")
                     } else {
                         if !fullClip {
                             Button {
@@ -396,7 +525,7 @@ struct DepthEffectsControls: View {
                                     .font(LuttyTheme.secondaryFont.weight(.medium))
                             }
                             .buttonStyle(LuttyButtonStyle())
-                            .optionTooltip("Analyse Clip", detail: "Steadier across cuts. Stabilises depth across the entire clip.")
+                            .optionTooltip("Analyse Clip", detail: "Steadies blur and haze in the whole clip, and across cuts.")
                         }
                         Button {
                             workspace.analyzeVideoDepth(scope: .shot, force: true)
@@ -405,7 +534,7 @@ struct DepthEffectsControls: View {
                                 .font(LuttyTheme.secondaryFont.weight(.medium))
                         }
                         .buttonStyle(LuttyButtonStyle())
-                        .optionTooltip("Reanalyse Depth", detail: "Recompute stabilised depth for the active shot.")
+                        .optionTooltip("Reanalyse Depth", detail: "Work out the depth of this shot again.")
                         Spacer(minLength: 0)
                     }
                 }
@@ -413,182 +542,7 @@ struct DepthEffectsControls: View {
         }
     }
 
-    // MARK: - Staged Level 2: Fine-Tune Disclosure (UX-066)
-
-    private var fineTuneDisclosure: some View {
-        let blur = depth.blur
-        let haze = depth.haze
-        let fineTuned = blur.focusMode != .autoForeground
-            || abs(blur.focusRange - 0.15) > 0.005
-            || !blur.keyframes.isEmpty
-            || workspace.canResetBokehOptions
-            || abs(haze.startDistance - 0.30) > 0.005
-            || abs(haze.falloff - 0.50) > 0.005
-            || abs(haze.tint) > 0.005
-        return LuttyDisclosure(
-            "Fine-Tune",
-            id: "picture.depth.fineTune",
-            detail: fineTuned ? "Adjusted" : nil,
-            level: .group,
-            revealed: revealsFineTune
-        ) {
-            VStack(alignment: .leading, spacing: 10) {
-                lensBlurFineTuneSection
-                LuttyDivider()
-                hazeFineTuneSection
-            }
-            .padding(.leading, LuttyTheme.groupIndent)
-        }
-    }
-
-    // MARK: - Lens Blur Fine-Tune
-
-    private var lensBlurFineTuneSection: some View {
-        let blur = depth.blur
-        let hasKeyframes = workspace.isVideo && !blur.keyframes.isEmpty
-        let resolvedFocus = blur.resolvedFocus(
-            atSourceTime: workspace.depthSourceTime(),
-            depthMap: workspace.grade.depthMap,
-            editedTime: workspace.overlayTime,
-            timeline: workspace.grade.timeline
-        )
-        let focusSummaryLabel = hasKeyframes ? "Keyframed" : blur.focusMode.title
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                LuttyGroupLabel("Lens Blur", detail: "\(focusSummaryLabel) · \(Int((resolvedFocus * 100).rounded()))%")
-                if blur != LensBlurSettings() {
-                    LuttyResetButton(
-                        title: "Reset Lens Blur",
-                        detail: "Reset Lens Blur settings to defaults.",
-                        target: "defaults",
-                        undoable: true
-                    ) {
-                        workspace.resetLensBlur()
-                    }
-                }
-            }
-
-            HStack(spacing: 6) {
-                focusModeButton(title: "Auto Focus", selected: !session.isPickingFocus && !hasKeyframes && blur.focusMode == .autoForeground) {
-                    workspace.setLensBlurFocusMode(.autoForeground)
-                }
-                .optionTooltip("Auto Foreground Focus", detail: "Automatically focus on the foreground subject.")
-
-                focusModeButton(
-                    title: session.isPickingFocus ? "Picking…" : "Pick Focus",
-                    systemImage: "scope",
-                    selected: session.isPickingFocus || (!hasKeyframes && blur.focusMode == .point)
-                ) {
-                    workspace.togglePickingDepthFocus()
-                }
-                .optionTooltip("Pick Focus", detail: "Click any point in the image to focus on its depth.", action: .pickFocusPoint)
-                .accessibilityLabel("Pick focus point in viewer")
-                .tutorialTarget(.depthPickFocus, enabled: !showsDownloadPrompt)
-
-                focusModeButton(title: "Manual", selected: !session.isPickingFocus && !hasKeyframes && blur.focusMode == .manual) {
-                    workspace.setLensBlurFocusMode(.manual)
-                }
-                .optionTooltip("Manual Focus", detail: "Set the focus distance directly with the Focus slider.")
-            }
-
-            LuttySlider(
-                title: "Blur",
-                value: workspace.lensBlurBinding(\.amount),
-                range: 0...1,
-                readout: blur.amount.formatted(.percent.precision(.fractionLength(0))),
-                resetTo: 0,
-                accessibilityTitle: "Lens blur strength",
-                onEditingChanged: { editing in
-                    workspace.depthSliderEditing(editing)
-                    if !editing && workspace.grade.picture.effectiveDepth.blur.amount > 0 {
-                        workspace.tutorials.perform(.depthBlur)
-                    }
-                }
-            )
-            .optionTooltip("Blur", detail: "Fine control over out-of-focus lens blur strength.")
-            .tutorialTarget(.depthBlur, enabled: !showsDownloadPrompt)
-
-            LuttySlider(
-                title: "Focus",
-                value: workspace.lensBlurBinding(\.focus),
-                range: 0...1,
-                readout: resolvedFocus.formatted(.percent.precision(.fractionLength(0))),
-                resetTo: 0.25,
-                accessibilityTitle: "Focus distance",
-                onEditingChanged: workspace.depthSliderEditing
-            )
-            .optionTooltip("Focus", detail: "Distance of the sharp focus plane from near to far.")
-
-            LuttySlider(
-                title: "Focus Range",
-                value: workspace.lensBlurBinding(\.focusRange),
-                range: 0...1,
-                readout: blur.focusRange.formatted(.percent.precision(.fractionLength(0))),
-                resetTo: 0.15,
-                accessibilityTitle: "Depth of field range",
-                onEditingChanged: workspace.depthSliderEditing
-            )
-            .optionTooltip("Focus Range", detail: "Width of the depth band kept sharp around the focus plane.")
-
-            bokehOptionsDisclosure
-
-            // Video-only focus keyframes (omitted on stills, UX-067)
-            if workspace.isVideo {
-                focusKeyframesRow(keyframes: blur.keyframes)
-            }
-        }
-    }
-
-    private var bokehOptionsDisclosure: some View {
-        let blur = depth.blur
-        let adjusted = blur.aperture != .circular
-            || abs(blur.highlightBoost - 0.25) > 0.005
-            || abs(blur.edgeProtect - 0.80) > 0.005
-        return LuttyDisclosure("Bokeh Options", id: "picture.depth.bokeh",
-                               detail: adjusted ? "Adjusted" : nil, level: .group) {
-            VStack(alignment: .leading, spacing: 8) {
-                LuttySlider(
-                    title: "Highlight Boost",
-                    value: workspace.lensBlurBinding(\.highlightBoost),
-                    range: 0...1,
-                    readout: blur.highlightBoost.formatted(.percent.precision(.fractionLength(0))),
-                    resetTo: 0.25,
-                    accessibilityTitle: "Bokeh highlight boost",
-                    onEditingChanged: workspace.depthSliderEditing
-                )
-                .optionTooltip("Highlight Boost", detail: "Emphasises bright specular highlights inside bokeh discs.")
-
-                LuttyPicker(
-                    "Aperture",
-                    selection: Binding(
-                        get: { depth.blur.aperture },
-                        set: { workspace.setLensBlurAperture($0) }
-                    ),
-                    choices: ApertureShape.allCases.map { .init($0, $0.title) }
-                )
-                .optionTooltip("Aperture", detail: "Shape of out-of-focus bokeh highlights.")
-                .accessibilityLabel("Lens aperture shape")
-
-                LuttySlider(
-                    title: "Edge Protect",
-                    value: workspace.lensBlurBinding(\.edgeProtect),
-                    range: 0...1,
-                    readout: blur.edgeProtect.formatted(.percent.precision(.fractionLength(0))),
-                    resetTo: 0.80,
-                    accessibilityTitle: "Foreground edge protection",
-                    onEditingChanged: workspace.depthSliderEditing
-                )
-                .optionTooltip("Edge Protect", detail: "Prevents background blur from bleeding across sharp foreground edges.")
-            }
-            .padding(.leading, LuttyTheme.groupIndent)
-        }
-        .resetAction(title: "Reset Bokeh Options",
-                     detail: "Reset aperture shape, highlight boost and edge protection.",
-                     target: "default bokeh options",
-                     disabled: !workspace.canResetBokehOptions) {
-            workspace.resetBokehOptions()
-        }
-    }
+    // MARK: - Focus Keyframes
 
     private func focusKeyframesRow(keyframes: [DepthFocusKeyframe]) -> some View {
         let atPlayhead = workspace.depthFocusKeyframeAtPlayhead
@@ -602,7 +556,7 @@ struct DepthEffectsControls: View {
                         .lineLimit(1)
                 }
                 .buttonStyle(LuttyButtonStyle())
-                .optionTooltip("Focus Keyframe", detail: "Record the current focus depth at the playhead to rack focus over time.")
+                .optionTooltip("Focus Keyframe", detail: "Save the focus distance at the playhead. Add more to move focus over time.")
 
                 if atPlayhead != nil {
                     LuttyIconButton(
@@ -656,62 +610,6 @@ struct DepthEffectsControls: View {
         }
     }
 
-    // MARK: - Atmospheric Haze Fine-Tune
-
-    private var hazeFineTuneSection: some View {
-        let haze = depth.haze
-        let tintPercent = Int((haze.tint * 100).rounded())
-        let tintReadout = tintPercent == 0 ? "0" : (tintPercent > 0 ? "+\(tintPercent)" : "\(tintPercent)")
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                LuttyGroupLabel("Haze Tuning")
-                if haze != AtmosphericHazeSettings() {
-                    LuttyResetButton(
-                        title: "Reset Atmospheric Haze",
-                        detail: "Reset Atmospheric Haze settings to defaults.",
-                        target: "defaults",
-                        undoable: true
-                    ) {
-                        workspace.resetAtmosphericHaze()
-                    }
-                }
-            }
-
-            LuttySlider(
-                title: "Start Distance",
-                value: workspace.atmosphericHazeBinding(\.startDistance),
-                range: 0...1,
-                readout: haze.startDistance.formatted(.percent.precision(.fractionLength(0))),
-                resetTo: 0.30,
-                accessibilityTitle: "Haze start distance",
-                onEditingChanged: workspace.depthSliderEditing
-            )
-            .optionTooltip("Start Distance", detail: "Depth where atmospheric haze begins to build.")
-
-            LuttySlider(
-                title: "Falloff",
-                value: workspace.atmosphericHazeBinding(\.falloff),
-                range: 0...1,
-                readout: haze.falloff.formatted(.percent.precision(.fractionLength(0))),
-                resetTo: 0.50,
-                accessibilityTitle: "Haze falloff",
-                onEditingChanged: workspace.depthSliderEditing
-            )
-            .optionTooltip("Falloff", detail: "Controls whether haze builds gradually or concentrates in the far distance.")
-
-            LuttySlider(
-                title: "Tint",
-                value: workspace.atmosphericHazeBinding(\.tint, range: -1...1),
-                range: -1...1,
-                readout: tintReadout,
-                resetTo: 0,
-                accessibilityTitle: "Haze airlight tint",
-                onEditingChanged: workspace.depthSliderEditing
-            )
-            .optionTooltip("Tint", detail: "Colour temperature of the scattered atmospheric light (cool to warm).")
-        }
-    }
-
     private var showsLookDepthMaskLink: Bool {
         guard workspace.selection != nil else { return false }
         if workspace.grade.picture.hasDepthEffects
@@ -726,22 +624,12 @@ struct DepthEffectsControls: View {
     private var lookDepthMaskCrossLink: some View {
         VStack(alignment: .leading, spacing: 4) {
             LuttyDivider()
-            LuttyRowNote(
-                "Want to colour-grade foreground or background separately? Add a Depth Mask in Look — both share the same cached depth map.",
-                font: LuttyTheme.captionFont
-            )
-            Button {
+            Button("Add a Depth Mask in Look") {
                 workspace.page = .looks
-            } label: {
-                Text("Go to Look")
-                    .font(LuttyTheme.captionFont.weight(.semibold))
             }
+            .font(LuttyTheme.captionFont.weight(.semibold))
             .buttonStyle(LuttyLinkButtonStyle())
-            .accessibilityLabel("Go to Look to add a Depth Mask")
-            .optionTooltip(
-                "Go to Look",
-                detail: "Switch to Styles › Look to add a Depth Mask for foreground or background colour grading, reusing the cached Depth Anything V2 map with no recomputation."
-            )
+            .optionTooltip("Go to Look", detail: "Adjust just the foreground or background.")
         }
     }
 
@@ -762,7 +650,6 @@ struct DepthEffectsControls: View {
                 Text(title)
                     .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
             }
             .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
             .padding(.horizontal, 6)

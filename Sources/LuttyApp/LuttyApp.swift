@@ -32,7 +32,8 @@ struct LuttyApp: App {
                 .frame(minWidth: 820, minHeight: 570)
                 .preferredColorScheme(.dark)
         }
-        .defaultSize(width: 1120, height: 740)
+        // The size a new window opens at. macOS keeps a window's own size once someone has changed it.
+        .defaultSize(DefaultWindowSize.forMainScreen)
         .commands {
             CommandGroup(replacing: .appSettings) {
                 AppSettingsMenuCommands(workspace: workspace)
@@ -78,6 +79,14 @@ struct LuttyApp: App {
                 HelpMenuCommands(workspace: workspace)
             }
         }
+    }
+}
+
+/// 1440 × 900, or the part of the screen that is free of the menu bar and the Dock when that is smaller.
+private enum DefaultWindowSize {
+    @MainActor static var forMainScreen: CGSize {
+        guard let visible = NSScreen.main?.visibleFrame.size else { return CGSize(width: 1440, height: 900) }
+        return CGSize(width: min(1440, visible.width), height: min(900, visible.height))
     }
 }
 
@@ -802,6 +811,11 @@ private struct AppMediaSelectorCommands: View {
                 Text(MediaSelector.title(size)).tag(size)
             }
         }
+        Toggle("Full Strip for Video", isOn: Binding(
+            get: { workspace.layout.fullStripForVideo },
+            set: { workspace.setVideoStrip(full: $0) }
+        ))
+        .help("Off: a video gets one slim row of thumbnails and a larger picture. On: it keeps the full strip with names.")
     }
 }
 
@@ -1018,7 +1032,7 @@ private struct MediaMenuCommands: View {
 
             Button("Find Frames…", action: workspace.openFrameFinder)
                 .disabled(saveFrameAvailability.isDisabled)
-                .help(saveFrameAvailability.tooltip(whenEnabled: "Search subtitles, timestamps, Moments, or smart picks to compare and export stills."))
+                .help(saveFrameAvailability.tooltip(whenEnabled: "Find still pictures in this video by what is said, by time or by moment, and export them."))
 
             let enhanceAvailability = ActionAvailability.firstBlocker([
                 loaded,
@@ -1090,7 +1104,7 @@ private struct ClipMenuCommands: View {
         Divider()
 
         Group {
-            item(.addTitle, "Add an opening title at the playhead.", ready, showsKey: workspace.page == .text)
+            item(.addTitle, "Add a title at the playhead and type its words on the picture.", ready)
             item(.addMoment, "Mark the frame at the playhead as a moment.", ready)
             item(.findMoments, "Look through the clip for its best moments.",
                  .firstBlocker([ready, .when(!workspace.moments.running,

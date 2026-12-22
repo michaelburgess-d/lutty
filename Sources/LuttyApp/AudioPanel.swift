@@ -134,8 +134,23 @@ struct AudioPanel: View {
     var body: some View {
         // section-inventory: header
         AudioContextHeader(workspace: workspace)
+        // Reels and composites name the clip in the card above.
+        if !AudioContextScopeCard.isRelevant(for: workspace) {
+            // section-inventory: header
+            EditingScopeLine(workspace: workspace)
+        }
+        if workspace.isVideo, workspace.selection != nil {
+            // section-inventory: header
+            clearerSpeech
+        }
         Group {
-            if workspace.audioChannelCount > 0 {
+            if !workspace.isVideo || workspace.selection == nil {
+                // section-inventory: header
+                LuttyEmptyState("Audio works on the sound of a video.", title: "Audio", systemImage: "waveform") {
+                    VideoNeededActions(workspace: workspace)
+                }
+                .accessibilityIdentifier("lutty.audio.emptyState")
+            } else if workspace.audioChannelCount > 0 {
                 if workspace.grade.audio.removed {
                     track
                 } else {
@@ -146,22 +161,55 @@ struct AudioPanel: View {
                     equalizer
                     track
                     matchSection
-                    LuttyDisclosure("Waveform", id: "audio.waveform") {
+                    LuttyDisclosure("Waveform", id: "audio.waveform", systemImage: "waveform") {
                         AudioVisualizer(workspace: workspace)
                     }
                     .accessibilityHint("View the source waveform and live post-processing output meters.")
                 }
             } else {
-                LuttyDisclosure("Audio Track", id: "audio.track") {
-                    Label(workspace.isVideo ? workspace.audioLaneStatus : "Select a video with audio.",
-                          systemImage: "waveform")
-                        .foregroundStyle(LuttyTheme.secondary)
+                LuttyDisclosure("Audio Track", id: "audio.track", systemImage: "hifispeaker") {
+                    LuttyRowNote(workspace.audioLaneStatus, font: LuttyTheme.secondaryFont)
                 }
                 .accessibilityHint("Shows audio track status for the selected clip.")
             }
         }
         .onChange(of: workspace.selection) {
             controls.separateChannels = false
+        }
+    }
+
+    // MARK: - Clearer Speech
+
+    /// The usual fix for someone talking, in one press and one undo step. The sections below show what it set.
+    private var clearerSpeech: some View {
+        let audio = workspace.grade.audio
+        let isSet = audio.hasClearerSpeech
+        let reason: String? = if workspace.audioChannelCount == 0 {
+            "This clip has no sound to clear up."
+        } else if audio.removed {
+            "Restore the audio track first, under Track."
+        } else if isSet {
+            "Clearer Speech is already on. Change any part of it below."
+        } else {
+            nil
+        }
+        return VStack(alignment: .leading, spacing: 4) {
+            Button {
+                workspace.applyClearerSpeech()
+            } label: {
+                Label("Clearer Speech", systemImage: isSet ? "checkmark" : "person.wave.2")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(LuttyButtonStyle())
+            .optionTooltip("Clearer Speech",
+                           detail: "For a clip of someone talking: evens the loudness, keeps the voice and lifts the words.")
+            .luttyDisabled(reason: reason, title: "Clearer Speech")
+            .accessibilityIdentifier("lutty.audio.clearerSpeech")
+            if isSet {
+                LuttyRowNote("Set Normalise Loudness, Voice to Isolate, and the Speech Clearer curve.", font: LuttyTheme.captionFont)
+            } else if workspace.audioChannelCount == 0 {
+                LuttyRowNote("This clip has no sound.", font: LuttyTheme.captionFont)
+            }
         }
     }
 
@@ -260,7 +308,7 @@ struct AudioPanel: View {
         let normaliseOn = workspace.grade.audio.normalizeLoudness
         let automatic = ProductionExport.defaultLoudnessTarget(forPreset: workspace.activeExportPresetID)
         let gainLabel = normaliseOn ? "Trim after normalising" : "Gain"
-        return LuttyDisclosure("Loudness", id: "audio.level", detail: loudnessHeaderDetail,
+        return LuttyDisclosure("Loudness", id: "audio.level", systemImage: "speaker.wave.2", detail: loudnessHeaderDetail,
                                revealed: tutorials.expected == .audioNormalize) {
             VStack(alignment: .leading, spacing: 4) {
                 Toggle("Normalise Loudness", isOn: $workspace.grade.audio.normalizeLoudness)
@@ -388,7 +436,7 @@ struct AudioPanel: View {
     private var cleanup: some View {
         let denoiseEngineNote = engines.map { " Engine: \($0.denoiseTitle)." } ?? ""
         let voiceEngineNote = engines.map { " Engine: \($0.voiceTitle)." } ?? ""
-        return LuttyDisclosure("Cleanup", id: "audio.cleanup", detail: cleanupHeaderDetail,
+        return LuttyDisclosure("Cleanup", id: "audio.cleanup", systemImage: "waveform.badge.minus", detail: cleanupHeaderDetail,
                                revealed: [.audioDenoise, .audioRumble].contains(tutorials.expected)) {
             VStack(alignment: .leading, spacing: 3) {
                 adjustment("Denoise", value: $workspace.grade.audio.noiseReduction, range: AudioEdits.noiseRange, percent: true)
@@ -404,7 +452,7 @@ struct AudioPanel: View {
             LuttySegments(
                 title: "Voice",
                 selection: $workspace.grade.audio.voiceMode,
-                choices: AudioEdits.VoiceMode.allCases.map { LuttyChoice($0, $0.title) },
+                choices: [LuttyChoice(.off, "Off"), LuttyChoice(.isolate, "Isolate"), LuttyChoice(.reduce, "Reduce")],
                 showsTitle: true,
                 symbol: { mode in
                     switch mode {
@@ -559,7 +607,7 @@ struct AudioPanel: View {
     private var equalizer: some View {
         let eqChannel = activeEQChannel
         let provenance = AudioEQPreset.provenance(for: workspace.grade.audio, channel: eqChannel)
-        return LuttyDisclosure("Equaliser", id: "audio.equalizer", detail: equaliserHeaderDetail) {
+        return LuttyDisclosure("Equaliser", id: "audio.equalizer", systemImage: "slider.vertical.3", detail: equaliserHeaderDetail) {
             eqTaskPresets(provenance: provenance, channel: eqChannel)
             if case .modified(let origin) = provenance {
                 Text("Custom (from \(origin.taskTitle))")
@@ -613,8 +661,8 @@ struct AudioPanel: View {
                             .frame(width: 24, height: 13)
                         Text(preset.taskTitle)
                             .font(LuttyTheme.captionFont.weight(.medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
                     }
                     .padding(.horizontal, 2)
                     .frame(maxWidth: .infinity, minHeight: 38)
@@ -741,7 +789,7 @@ struct AudioPanel: View {
 
     /// The track and its mutes, or Restore when the track is removed. Reset sits in the section's title row.
     private var track: some View {
-        LuttyDisclosure("Track", id: "audio.track", detail: trackHeaderDetail) {
+        LuttyDisclosure("Track", id: "audio.track", systemImage: "hifispeaker", detail: trackHeaderDetail) {
             if workspace.grade.audio.removed {
                 LuttyIconButton(title: "Restore Audio Track", systemImage: "arrow.uturn.backward",
                                 detail: "Restores the clip's audio track in preview and export. ⌘Z undoes it.",
@@ -786,7 +834,7 @@ struct AudioPanel: View {
 
     /// Unified Match Audio entry point: match this clip to one reference, or match multiple clips together.
     private var matchSection: some View {
-        LuttyDisclosure("Match Audio", id: "audio.match") { matchControls }
+        LuttyDisclosure("Match Audio", id: "audio.match", systemImage: "equal.circle") { matchControls }
             .accessibilityHint("Match this clip to a reference or match multiple video clips together.")
             .paletteTarget(.audioMatch)
             .sheet(isPresented: $matchTo.isPresented) {

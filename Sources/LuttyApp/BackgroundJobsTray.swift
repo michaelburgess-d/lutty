@@ -32,6 +32,14 @@ struct JobsStatusItem: View {
         }
     }
 
+    /// With no room for a word, the symbol says what the number counts.
+    static func compactSymbol(activeCount: Int, pausedCount: Int, failedCount: Int, readyCount: Int) -> String {
+        if activeCount > 0 { return "list.bullet.clipboard" }
+        if readyCount > 0 { return "arrow.down.circle" }
+        if pausedCount > 0 { return "pause.circle" }
+        return failedCount > 0 ? "exclamationmark.triangle" : "list.bullet.clipboard"
+    }
+
     static func badgeNote(
         activeCount: Int,
         pausedCount: Int,
@@ -40,22 +48,22 @@ struct JobsStatusItem: View {
         compact: Bool
     ) -> String {
         if activeCount > 0 && readyCount > 0 {
-            return compact ? "\(activeCount)·\(readyCount)" : "\(activeCount) · \(readyCount) ready"
+            return compact ? "\(activeCount)" : "\(activeCount) · \(readyCount) ready"
         }
         if activeCount > 0 && pausedCount > 0 {
-            return compact ? "\(activeCount)·\(pausedCount)" : "\(activeCount) · \(pausedCount) paused"
+            return compact ? "\(activeCount)" : "\(activeCount) · \(pausedCount) paused"
         }
         if activeCount > 0 {
             return "\(activeCount)"
         }
         if readyCount > 0 {
-            return compact ? "\(readyCount)r" : "\(readyCount) ready"
+            return compact ? "\(readyCount)" : "\(readyCount) ready"
         }
         if pausedCount > 0 {
-            return compact ? "\(pausedCount)p" : "\(pausedCount) paused"
+            return compact ? "\(pausedCount)" : "\(pausedCount) paused"
         }
         if failedCount > 0 {
-            return compact ? "" : (failedCount == 1 ? "1 failed" : "\(failedCount) failed")
+            return compact ? "\(failedCount)" : (failedCount == 1 ? "1 failed" : "\(failedCount) failed")
         }
         return ""
     }
@@ -122,7 +130,9 @@ struct JobsStatusItem: View {
         }
         StatusItem(
             id: "jobs",
-            symbol: "list.bullet.clipboard",
+            symbol: compact ? Self.compactSymbol(activeCount: activeCount, pausedCount: pausedCount,
+                                                 failedCount: failedCount, readyCount: readyCount)
+                : "list.bullet.clipboard",
             title: "Activity",
             note: note,
             active: true,
@@ -713,7 +723,7 @@ private struct JobRow: View {
                         .font(LuttyTheme.secondaryFont.weight(.medium))
                         .foregroundStyle(LuttyTheme.primary)
                         .lineLimit(1)
-                        .help(entry.title)
+                        .optionTooltip(entry.title, detail: entry.statusSummaryLine)
                     let meta = headerMetadataLine
                     if !meta.isEmpty {
                         Text("· \(meta)")

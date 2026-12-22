@@ -645,6 +645,12 @@ def audio_editing(cli, root):
     cli.call("audio", "set", '{"eqPresetID":"unknown-curve"}', expected=("E_USAGE", 2))
     cli.call("audio", "preset", "flat")
     assert "eqPresetID" not in cli.call("audio", "show")
+    # Clearer Speech, the one-click preset: level, voice and tone together; the mute set earlier stays.
+    cli.call("audio", "preset", "clearer-speech", "--channel", "left", expected=("E_USAGE", 2))
+    cli.call("audio", "preset", "clearer-speech")
+    speech = cli.call("audio", "show")
+    assert speech["normalizeLoudness"] and speech["voiceMode"] == "isolate", speech
+    assert speech["eqPresetID"] == "podcast" and speech["leftMuted"], speech
     cli.call("audio", "set", '{"removed":true}')
     job = cli.call("export", "run", root / "out", "--preset", "whatsapp-480p")["jobs"][0]
     assert job["status"] == "done", job

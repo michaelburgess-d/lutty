@@ -1303,6 +1303,23 @@ def composite_cli(cli, root):
     assert card_res["project"]["scenes"][0]["layoutID"] == "title-card", card_res["project"]["scenes"]
     assert card_res["project"]["scenes"][0]["titleCard"]["title"] == "Intro Card", card_res["project"]["scenes"]
 
+    # A card's background and length can be changed after it is added.
+    card_id = card_res["project"]["scenes"][0]["id"]
+    edited_card = cli.call(
+        "composite", "scene", proj_path,
+        "--action", "update",
+        "--id", card_id,
+        "--background-hex", "#1A2233",
+        "--background-bottom-hex", "#07090E",
+        "--duration", "0.6",
+        "--ripple",
+        without_workspace=True,
+    )
+    edited_scene = next(s for s in edited_card["project"]["scenes"] if s["id"] == card_id)
+    assert edited_scene["durationSeconds"] == 0.6, edited_scene
+    assert edited_scene["titleCard"]["background"] != card_res["project"]["scenes"][0]["titleCard"]["background"], edited_scene
+    assert edited_scene["titleCard"]["title"] == "Intro Card", edited_scene
+
     # Remove extra source cleanly after testing focus
     removed_src = cli.call(
         "composite", "source", proj_path,

@@ -193,7 +193,7 @@ public struct Cube: Identifiable, Sendable {
     public static let unavailableLUT = "unavailable"
     public var partial: Bool { kind.partial }
     public var status: String { partial ? "partial" : "ready" }
-    /// Table LUTs that can replace the built-in log rendering under Input Style.
+    /// Table LUTs that can replace the built-in log rendering under Input Profile › Conversion.
     public var canBeTechnical: Bool { isTableLUT }
     var isTableLUT: Bool { kind == .cube || kind == .cube1D || kind == .threeDL || kind == .hald || kind == .clf }
 
@@ -393,13 +393,13 @@ public struct Cube: Identifiable, Sendable {
     /// "input" when the neutral ramp looks like a log-to-display transform, otherwise "creative".
     public var suggestedRole: String { analysis?.suggestsInputTransform == true ? "input" : "creative" }
 
-    /// A one-line import notice: the Input Style suggestion and any ramp warnings.
+    /// A one-line import notice: the Conversion suggestion and any ramp warnings.
     public var importNotice: String? {
         guard let analysis else { return nil }
         if analysis.suggestsInputTransform {
             let profile = analysis.consistentWithSLog3 ? " (consistent with S-Log3)" : ""
-            return "\(title) looks like a log-to-display transform\(profile). To use it as an input transform, "
-                + "set Input to the camera log profile and choose it under Input Style."
+            return "\(title) looks made for log footage\(profile). To use it that way, "
+                + "set Input Profile to the camera’s log format and choose it under Conversion."
         }
         return analysis.warnings.first.map { "\(title): \($0)" }
     }

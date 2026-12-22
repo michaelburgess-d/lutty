@@ -121,6 +121,21 @@ struct WorkspaceTray: View {
         timelineMetrics(for: workspace, windowHeight: windowHeight, showsMoments: showsMoments).totalHeight
     }
 
+    // Status-bar hints for the tray's regions. Each names the person's own keys, and leaves out a key they turned off.
+
+    private static var timelineHint: String? {
+        let keys = LuttySettings.shared.shortcuts
+        return HoverHints.line(
+            "Drag an end to trim",
+            keys.bindings(for: .split).first.map { "\($0.display) splits" },
+            keys.bindings(for: .playPause).first.map { "\($0.display) plays" }
+        )
+    }
+
+    private static var mediaHint: String? {
+        HoverHints.line("⌘-click selects more", "⇧-click selects a range")
+    }
+
     /// Exact extra tray height needed for active transient rows (`MultiEntryOfferBanner`, `multiPreviewSingleReason`,
     /// `ShotSuggestionsReviewPill`, `TimelineHiddenEditsTrace`), shared with `WorkspaceView` (`B-B1`).
     static func requiredExtraTrayHeight(for workspace: Workspace, showsLanes: Bool) -> CGFloat {
@@ -130,7 +145,7 @@ struct WorkspaceTray: View {
         if regions.controlsPlacement == .clipTransport {
             if workspace.showsMultiEntryOfferBanner {
                 extra += multiOfferBannerHeight
-            } else if workspace.layout.arrangement == .multi && !workspace.multiPreviewEffective {
+            } else if workspace.showsMultiReasonRow {
                 extra += multiReasonBannerHeight
             }
         }
@@ -152,11 +167,26 @@ struct WorkspaceTray: View {
             case .clip:
                 // Clean view-only transport row (`UX-025`, `UX-026`, `UX-027`, `B-B2`):
                 // Playback (`TransportView`) | View-only `PreviewControls`. File actions & External Display live in `StagePreviewTopStrip`.
-                ViewThatFits(in: .horizontal) {
-                    transportRow(compactTransport: false, foldPreviewChrome: false, minimumScrubWidth: TimelineControl.comfortableWidth)
-                    transportRow(compactTransport: true, foldPreviewChrome: false, minimumScrubWidth: TimelineControl.comfortableWidth)
-                    transportRow(compactTransport: true, foldPreviewChrome: true, minimumScrubWidth: TimelineControl.comfortableWidth)
-                    transportRow(compactTransport: true, foldPreviewChrome: true, minimumScrubWidth: 44)
+                // With lanes showing, the ruler scrubs and the timeline's tools take the bar's place.
+                Group {
+                    if layout.showsLanes {
+                        ViewThatFits(in: .horizontal) {
+                            if TimelineTrimTip.applies(to: workspace) { toolsRow(.all, showsTip: true) }
+                            toolsRow(.all)
+                            toolsRow(.all, compactTransport: true)
+                            toolsRow(.main, compactTransport: true)
+                            toolsRow(.main, compactTransport: true, foldPreviewChrome: true)
+                            toolsRow(.none, compactTransport: true, foldPreviewChrome: true)
+                            toolsRow(.none, compactTransport: true, foldPreviewChrome: true, foldsViewTools: true)
+                        }
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            transportRow(compactTransport: false, foldPreviewChrome: false, minimumScrubWidth: TimelineControl.comfortableWidth)
+                            transportRow(compactTransport: true, foldPreviewChrome: false, minimumScrubWidth: TimelineControl.comfortableWidth)
+                            transportRow(compactTransport: true, foldPreviewChrome: true, minimumScrubWidth: TimelineControl.comfortableWidth)
+                            transportRow(compactTransport: true, foldPreviewChrome: true, minimumScrubWidth: 44)
+                        }
+                    }
                 }
                 .frame(height: LuttyCore.PreviewLayout.transportHeight)
                 .frame(maxWidth: .infinity)
@@ -168,7 +198,7 @@ struct WorkspaceTray: View {
                         MultiEntryOfferBanner(workspace: workspace)
                             .frame(maxWidth: .infinity, minHeight: Self.multiOfferBannerHeight, maxHeight: Self.multiOfferBannerHeight)
                             .background(LuttyTheme.rail)
-                    } else if workspace.layout.arrangement == .multi && !workspace.multiPreviewEffective {
+                    } else if workspace.showsMultiReasonRow {
                         Text(workspace.multiPreviewSingleReason)
                             .font(LuttyTheme.captionFont)
                             .foregroundStyle(LuttyTheme.secondary)
@@ -197,6 +227,7 @@ struct WorkspaceTray: View {
                         windowHeight: resolvedWindowHeight
                     )
                     .background(LuttyTheme.rail)
+                    .luttyHint("timeline") { TimelineTrimTip.applies(to: workspace) ? nil : Self.timelineHint }
                     .accessibilityIdentifier("lutty.tray.timeline")
                 } else if workspace.isVideo && workspace.grade.timeline.hasEdits {
                     TimelineHiddenEditsTrace(workspace: workspace)
@@ -283,11 +314,20 @@ struct WorkspaceTray: View {
                     .clipped()
                     .background(LuttyTheme.rail)
                     .devLabel("FrameFinderCandidateTray", row: 1)
+                } else if layout.usesMediaRow {
+                    MediaRow(workspace: workspace)
+                        .frame(height: layout.filmstripHeight)
+                        .clipped()
+                        .luttyHint("media") { Self.mediaHint }
+                        .background(LuttyTheme.rail)
+                        .accessibilityIdentifier("lutty.tray.mediaSelector")
+                        .devLabel("MediaRow", row: 1)
                 } else {
                     MediaSelector(workspace: workspace, height: layout.filmstripHeight, columnHeight: layout.columnHeight,
                                   maximumGridHeight: layout.maximumGridHeight)
                         .frame(height: layout.filmstripHeight)
                         .clipped()
+                        .luttyHint("media") { Self.mediaHint }
                         .background(LuttyTheme.rail)
                         .accessibilityIdentifier("lutty.tray.mediaSelector")
                         .devLabel("MediaSelector", row: 1)
@@ -316,6 +356,39 @@ struct WorkspaceTray: View {
                 minimumScrubWidth: minimumScrubWidth
             )
             .devLabel("TransportView", row: 1)
+            if layout.controlsPlacement == .clipTransport {
+                PreviewControls(
+                    workspace: workspace,
+                    foldPreviewChrome: foldPreviewChrome,
+                    showsVideoFileActions: false
+                )
+                .devLabel("PreviewControls", row: 1)
+            }
+        }
+        .padding(.trailing, Self.rowTrailingInset)
+        .frame(height: LuttyCore.PreviewLayout.transportHeight)
+    }
+
+    /// The transport row while the lanes show: Play and the time, the timeline's tools, then the preview's controls.
+    private func toolsRow(
+        _ labels: LuttyToolLabels,
+        compactTransport: Bool = false,
+        foldPreviewChrome: Bool = false,
+        foldsViewTools: Bool = false,
+        showsTip: Bool = false
+    ) -> some View {
+        HStack(spacing: 6) {
+            TransportView(workspace: workspace, compact: compactTransport, lanesShown: true)
+                .fixedSize(horizontal: true, vertical: false)
+                .devLabel("TransportView", row: 1)
+            ClipTimelineTools(
+                workspace: workspace,
+                nleState: workspace.nleTimelineState,
+                foldsViewTools: foldsViewTools,
+                showsTip: showsTip
+            )
+            .luttyToolLabels(labels)
+            .devLabel("ClipTimelineTools", row: 1)
             if layout.controlsPlacement == .clipTransport {
                 PreviewControls(
                     workspace: workspace,
@@ -457,7 +530,7 @@ private struct ShotSuggestionsReviewPill: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("Shot detection sensitivity: Low, Balanced or High. Re-thresholds immediately without rescanning.")
+            .optionTooltip("Sensitivity", detail: "High finds more shot changes, Low finds fewer. The list changes at once.")
             .accessibilityLabel("Shot detection sensitivity")
         }
         .padding(.horizontal, TimelineLaneLayout.inset)
@@ -576,7 +649,7 @@ private struct WorkspaceTrayTimelineStack: View {
                 }
             }
         }
-        let keyframesLaneTitle = keyframesLane?.title ?? "FX / KF"
+        let keyframesLaneTitle = keyframesLane?.title ?? "Effects"
         let momentActions = MomentsLaneActions(
             select: workspace.selectMoment,
             seek: { workspace.scrub(to: $0, precise: true) },
@@ -661,50 +734,36 @@ private struct WorkspaceTrayTimelineStack: View {
         }
         .onChange(of: workspace.grade.timeline.hasEdits) { _, hasEdits in
             // The first cut or trim shows the tip has done its job.
-            if hasEdits { settings.dismissTip(Self.trimTipID) }
+            if hasEdits { settings.dismissTip(TimelineTrimTip.tipID) }
         }
         .onDisappear {
             filmstripLoader.cancelAll()
         }
     }
 
-    // 1. Compact vertical LHS rail (58 pt): Zoom −/+ cells, edit icon cells (+ Moment / + Text), and Audio Mute cell.
+    // 1. The rail names each lane and mutes the audio. The tools are in the transport row above (`ClipTimelineTools`).
     private func leadingTrackColumn(ctx: TrackContext) -> some View {
-        let audioSlotHeight: CGFloat = min(ctx.metrics.audioHeight, 28)
-        let upperRailHeight = max(0, ctx.metrics.totalHeight - audioSlotHeight)
-        return VStack(alignment: .center, spacing: 0) {
-            VStack(alignment: .center, spacing: 0) {
-                NLEZoomToolbarControls(
-                    state: nleState,
-                    duration: workspace.duration,
-                    frameRate: ctx.snapshot.frameRate,
-                    canZoom: ctx.snapshot.capabilities.canZoom,
-                    canSnap: ctx.snapshot.capabilities.canSnap,
-                    compact: true,
-                    verticalGrid: true,
-                    anchorTimeProvider: { workspace.playhead }
-                )
-
-                Spacer().frame(height: 4)
-
-                TimelineEditorLeadingControls(
-                    workspace: workspace,
-                    compact: true,
-                    showsMoments: ctx.metrics.showsMoments,
-                    hasOverlays: ctx.metrics.hasOverlays,
-                    onAddMoment: { ctx.momentActions.add?(workspace.playhead) },
-                    onAddText: { workspace.addTextOverlay(.openingTitle) }
-                )
-
-                Spacer(minLength: 0)
-            }
-            .frame(width: ctx.leadingWidth, height: upperRailHeight, alignment: .top)
-
+        VStack(alignment: .center, spacing: 0) {
+            Color.clear.frame(height: ctx.metrics.rulerHeight).accessibilityHidden(true)
+            if ctx.metrics.showsMoments { laneName("Moments", height: ctx.metrics.momentsHeight) }
+            if ctx.metrics.hasOverlays { laneName("Titles", height: ctx.metrics.overlaysHeight) }
+            if ctx.metrics.hasKeyframes { laneName(ctx.keyframesLaneTitle, height: ctx.metrics.keyframesHeight) }
+            laneName("Video", height: ctx.metrics.videoHeight)
             AudioTimelineLeadingControls(workspace: workspace, compact: true)
-                .frame(width: ctx.leadingWidth, height: max(0, audioSlotHeight), alignment: .center)
+                .frame(width: ctx.leadingWidth, height: ctx.metrics.audioHeight, alignment: .center)
         }
         .frame(width: ctx.leadingWidth, height: ctx.metrics.totalHeight, alignment: .top)
         .clipped()
+    }
+
+    /// The lanes speak their own names, so VoiceOver skips these.
+    private func laneName(_ name: String, height: CGFloat) -> some View {
+        Text(name)
+            .font(LuttyTheme.captionFont)
+            .foregroundStyle(LuttyTheme.secondary)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .center)
+            .accessibilityHidden(true)
     }
 
     // 2. Center synchronized horizontal ScrollView with continuous playhead
@@ -750,6 +809,7 @@ private struct WorkspaceTrayTimelineStack: View {
                         state: nleState,
                         interaction: ctx.interaction
                     )
+                    .tutorialTarget(.scrub)
 
                     if ctx.metrics.showsMoments {
                         WorkspaceTrayMomentsTrack(
@@ -799,11 +859,6 @@ private struct WorkspaceTrayTimelineStack: View {
             .frame(width: contentWidth, height: ctx.metrics.totalHeight, alignment: .topLeading)
         }
         .gesture(pinchZoomGesture(ctx: ctx, viewportWidth: viewportWidth))
-        .overlay(alignment: .topTrailing) {
-            if showsTrimTip, viewportWidth >= 320 {
-                trimTip.frame(height: ctx.metrics.rulerHeight)
-            }
-        }
         .onAppear {
             if abs(nleState.lastViewportWidth - viewportWidth) > 0.5 {
                 nleState.lastViewportWidth = viewportWidth
@@ -814,31 +869,6 @@ private struct WorkspaceTrayTimelineStack: View {
                 nleState.lastViewportWidth = nextWidth
             }
         }
-    }
-
-    private static let trimTipID = "timeline.emptyLaneHint"
-
-    /// One tip about cutting, until the first cut or trim. It sits at the end of the ruler, off the filmstrip.
-    private var showsTrimTip: Bool {
-        !settings.isTipDismissed(Self.trimTipID) && workspace.isVideo && workspace.duration > 0
-            && !workspace.grade.timeline.hasEdits
-    }
-
-    private var trimTip: some View {
-        let split = settings.shortcuts.bindings(for: .split).first.map { " · \($0.display) to split" } ?? ""
-        return HStack(spacing: 2) {
-            Text("Drag a shot's ends to trim\(split)")
-                .font(LuttyTheme.captionFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .lineLimit(1)
-                .allowsHitTesting(false)
-            LuttyCloseButton(label: "Dismiss Tip", detail: "Hides this tip for good.") {
-                settings.dismissTip(Self.trimTipID)
-            }
-        }
-        .padding(.leading, 9)
-        .background(LuttyTheme.surface, in: Capsule())
-        .accessibilityElement(children: .contain)
     }
 
     private func timelineOverlayLane(
@@ -1088,7 +1118,7 @@ private struct WorkspaceTrayTimelineStack: View {
                 timelineFocused = true
                 workspace.handleNLESelectAudioSplit(join: join)
             },
-            showsSourceTag: true,
+            showsSourceTag: false,
             laneNativeMenu: {
                 audioLaneNativeMenu()
             },
@@ -1145,25 +1175,22 @@ private struct WorkspaceTrayTimelineStack: View {
                     .foregroundStyle(LuttyTheme.secondary)
                     .frame(width: ctx.trailingWidth, height: ctx.metrics.overlaysHeight, alignment: .center)
                     .accessibilityLabel(titleText)
-                    .help(titleText)
+                    .optionTooltip("Titles", detail: "\(titleText) on this clip.")
             }
 
             if ctx.metrics.hasKeyframes {
-                Text(ctx.keyframesLaneTitle)
-                    .font(LuttyTheme.microFont.weight(.medium))
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .lineLimit(1)
-                    .frame(width: ctx.trailingWidth, height: ctx.metrics.keyframesHeight, alignment: .center)
-                    .accessibilityLabel(ctx.keyframesLaneTitle)
-                    .help("Creative Video FX spans and clip motion keyframes.")
+                Color.clear
+                    .frame(width: ctx.trailingWidth, height: ctx.metrics.keyframesHeight)
+                    .accessibilityHidden(true)
             }
 
-            TimelineEditorTrailingControls(
-                workspace: workspace,
-                nleState: nleState,
-                compact: true,
-                showConformChip: true
-            )
+            Group {
+                if workspace.isHighFPSConformEligible {
+                    HighFPSConformChip(workspace: workspace)
+                } else {
+                    Color.clear.accessibilityHidden(true)
+                }
+            }
             .frame(width: ctx.trailingWidth, height: ctx.metrics.videoHeight, alignment: .center)
 
             Color.clear
@@ -1336,7 +1363,7 @@ private struct WorkspaceTrayMomentsTrailing: View {
                 Image(systemName: "chevron.left")
                     .font(LuttyTheme.microFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.primary)
-                    .frame(width: 19, height: 24)
+                    .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1355,7 +1382,7 @@ private struct WorkspaceTrayMomentsTrailing: View {
                 Image(systemName: "chevron.right")
                     .font(LuttyTheme.microFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.primary)
-                    .frame(width: 19, height: 24)
+                    .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

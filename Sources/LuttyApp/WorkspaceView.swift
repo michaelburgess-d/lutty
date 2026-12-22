@@ -465,6 +465,7 @@ struct WorkspaceView: View {
             showsInspector: showsHub ? isHubUtility : nil
         ) {
             WorkspaceColumnHost(workspace: workspace, automation: workspace.automation, layout: layout)
+                .undoNoticeBanner(LayoutUndoNotices.shared)
         } inspector: {
             editorControls
         }
@@ -696,7 +697,11 @@ private struct PreviewTrayHost: View {
 
     var body: some View {
         let hasActiveJobs = jobs.activeCount > 0 || jobs.pausedCount > 0 || jobs.failedCount > 0 || jobs.readyDownloadCount > 0
-        PreviewTray(
+        let notice = EnhancePresentation.confirmation(in: workspace.lastCommandNotice)
+        var model = self.model
+        // The info area shows it beside this tray, with room for the Details button.
+        if notice != nil, model.inspectorShown { model.middle.readout = nil }
+        return PreviewTray(
             model: model,
             foldedInfo: foldedInfo,
             availableWidth: availableWidth,
@@ -711,11 +716,12 @@ private struct PreviewTrayHost: View {
             onShowInspector: { workspace.toggleLayoutRegion(.inspector) },
             onUndo: { workspace.performHistory(.undo) },
             onRedo: { workspace.performHistory(.redo) },
-            onResetUI: workspace.resetUI,
             onReturnToComposite: workspace.completeReturnToCompositeFromEditor,
             onDismissCompositeReturn: workspace.dismissCompositeEditorReturnContext,
             onTapRecording: onTapRecording,
             onRecoveryAction: onRecoveryAction,
+            notice: notice,
+            onNoticeDetails: workspace.showEnhanceDetails,
             jobsItem: { tier in
                 JobsStatusItem(
                     jobs: jobs,
@@ -817,6 +823,7 @@ private struct InfoTrayHost: View {
         if isProjectHub && hideHubVersion {
             info.versionLabel = ""
         }
+        info.notice = isProjectHub ? nil : EnhancePresentation.confirmation(in: workspace.lastCommandNotice)
         return InfoTray(
             model: info,
             isProjectHub: isProjectHub,
@@ -830,6 +837,7 @@ private struct InfoTrayHost: View {
                 workspace.jobs.requestShowActivity()
             },
             onRecoveryAction: onRecoveryAction,
+            onNoticeDetails: workspace.showEnhanceDetails,
             onTapVersion: {
                 workspace.openInspectorSection("updates.whatsNew")
             },
@@ -840,7 +848,8 @@ private struct InfoTrayHost: View {
                 if let tip = info.activeTip {
                     TimelyTipEngine.dismiss(tip)
                 }
-            }
+            },
+            showsHints: settings.showTimelyTips && tutorials.run == nil
         )
         .devLabel("InfoTray")
     }
@@ -1384,8 +1393,8 @@ extension Workspace {
                 "Timeline — cuts, speed and moments of the current file."
             }
         case .storyboard:
-            lanes ? "Hide the Unify reel timeline, transitions and soundtrack."
-                : "Show the Unify reel timeline, transitions and soundtrack."
+            lanes ? "Hide the reel's timeline, transitions and soundtrack."
+                : "Show the reel's timeline, transitions and soundtrack."
         }
         var toggles = [
             StatusToggle(id: "inspector", title: "Inspector", shown: inspector,
@@ -1499,8 +1508,8 @@ struct StatusItem: View {
     var note = ""
     var active = true
     var enabled = true
-    /// Least width and height. Undo and Redo, used constantly, take 28 pt.
-    var minimumSize: CGFloat = 24
+    /// Least width and height. The bar is on every screen and holds the controls used most.
+    var minimumSize: CGFloat = 28
     /// Optional accent or status highlight on the symbol (e.g. open popover, active or failed jobs).
     var symbolTint: Color? = nil
     /// Optional tint on the trailing note (e.g. active or failed jobs).

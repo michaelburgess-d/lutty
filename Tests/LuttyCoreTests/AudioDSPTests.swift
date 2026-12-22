@@ -99,6 +99,30 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
 
 // MARK: - #3 Look-ahead peak limiter
 
+@Test(.fastTest, .timeLimit(.minutes(1))) func clearerSpeechSetsItsThreePartsAndLeavesTheRest() {
+    var audio = AudioEdits()
+    audio.gainDB = 3
+    audio.leftMuted = true
+    audio.noiseReduction = 0.4
+    audio.highPassHz = 90
+    audio.loudnessTarget = .broadcast
+    #expect(!audio.hasClearerSpeech)
+
+    audio.applyClearerSpeech()
+    #expect(audio.hasClearerSpeech && audio.isValid)
+    #expect(audio.normalizeLoudness && audio.voiceMode == .isolate)
+    #expect(AudioEQPreset.podcast.matches(audio, channel: .both))
+    #expect(audio.gainDB == 3 && audio.leftMuted && audio.noiseReduction == 0.4)
+    #expect(audio.highPassHz == 90 && audio.loudnessTarget == .broadcast)
+
+    // Pressing it again changes nothing, and undoing any part means it is no longer on.
+    var again = audio
+    again.applyClearerSpeech()
+    #expect(again == audio)
+    again.voiceMode = .off
+    #expect(!again.hasClearerSpeech)
+}
+
 @Test(.fastTest, .timeLimit(.minutes(1))) func lookAheadLimiterHasLowTHDAndIsTransparentBelowCeiling() {
     let rate = 48_000.0
     let freq = 995.0 // 199 exact cycles in 0.20 s (zero Goertzel spectral leakage, 6.7x faster than 3 s)

@@ -48,6 +48,10 @@ struct WorkspaceStage: View {
                 // A content capture keeps the live Viewer: it paints the rendered frame inside the canvas, under
                 // the AppKit text selection, so the capture shows the same outline and handles as the window.
                 Viewer(workspace: workspace)
+                    .luttyHint("viewer") {
+                        HoverHints.line(LuttySettings.shared.shortcuts.bindings(for: .compareNormalized).first
+                            .map { "Hold \($0.display) to see the original" })
+                    }
                     .devLabel("Viewer", row: 1)
             } else {
                 LuttyTheme.canvas

@@ -16,8 +16,7 @@ struct FrameFinderInspector: View {
     let inspectorWidth: CGFloat
 
     @StateObject private var dropTargeted = BoolBox(false)
-    @StateObject private var advancedTimingOpen = BoolBox(false)
-    @StateObject private var weightsSectionOpen = BoolBox(false)
+    @StateObject private var advancedOpen = BoolBox(false)
     @StateObject private var deliveryOptionsOpen = BoolBox(false)
     @StateObject private var creditOptionsOpen = BoolBox(false)
     @StateObject private var treatmentsOpen = BoolBox(false)
@@ -27,12 +26,16 @@ struct FrameFinderInspector: View {
     var body: some View {
         VStack(spacing: 0) {
             inspectorHeader
+            exportHeader
+                .padding(.horizontal, LuttyTheme.paneInset)
+                .padding(.bottom, 6)
             ScrollView {
                 VStack(alignment: .leading, spacing: LuttyTheme.sectionSpacing) {
                     statusBanners
                     locateSection
-                    windowAndPickSection
-                    deliverySection
+                    whichFramesSection
+                    saveAsSection
+                    advancedSection
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, LuttyTheme.paneInset)
@@ -101,24 +104,12 @@ struct FrameFinderInspector: View {
 
                 Spacer(minLength: 4)
 
-                Button {
-                    workspace.closeFrameFinder()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(LuttyTheme.iconSmallFont.weight(.medium))
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .frame(width: 24, height: 24)
-                        .background {
-                            RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                                .fill(LuttyTheme.surface)
-                        }
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
-                .accessibilityLabel("Close Find Frames")
-                .accessibilityIdentifier("lutty.frameFinder.close")
-                .optionTooltip("Close Find Frames", detail: "Return to the previous inspector and media selector (Esc).")
+                LuttyCloseButton(
+                    label: "Close Find Frames",
+                    detail: "Goes back to what you were doing. The frames you chose stay until you open another video.",
+                    accessibilityIdentifier: "lutty.frameFinder.close",
+                    action: workspace.closeFrameFinder
+                )
             }
 
             if let source = controller.activeSourceURL {
@@ -130,7 +121,7 @@ struct FrameFinderInspector: View {
                         .truncationMode(.middle)
                     if controller.hasTimelineEdits {
                         LuttyStatusPill(
-                            controller.renderMode == .edited ? "Edited clock" : "Source clock",
+                            controller.renderMode == .edited ? "Edited times" : "Original times",
                             tint: controller.renderMode == .edited ? LuttyTheme.accent : LuttyTheme.secondary
                         )
                     }
@@ -142,141 +133,113 @@ struct FrameFinderInspector: View {
         .padding(.bottom, 6)
     }
 
-    // MARK: - Quiet Dismissable Status Banners
+    // MARK: - Export, Always in View
+
+    private var exportHeader: some View {
+        PrimaryActionHeader(
+            title: controller.primaryExportTitle,
+            systemImage: "square.and.arrow.up",
+            consequence: controller.exportConsequence,
+            blockedReason: exportBlockedReason,
+            identifier: "lutty.frameFinder.export",
+            running: exportRunning
+        ) {
+            controller.startExport()
+        }
+        .banner { exportBanner }
+    }
+
+    @ViewBuilder
+    private var exportBanner: some View {
+        if let error = controller.exportError {
+            LuttyBanner(
+                severity: .error,
+                title: "The frames weren’t exported",
+                message: error,
+                actionTitle: controller.sheetOnly ? nil : "Choose Another Folder…",
+                action: controller.sheetOnly ? nil : { controller.chooseDestinationDirectoryPanel() },
+                dismissAction: { controller.clearExportError() }
+            )
+        } else if let completion = controller.lastExportCompletion {
+            LuttyBanner(
+                title: exportedHeadline(completion),
+                message: exportedPlace(completion),
+                systemImage: "checkmark.circle",
+                actionTitle: "Show in Finder",
+                action: { controller.revealLastExportInFinder() },
+                dismissAction: { controller.clearLastExportCompletion() }
+            )
+        }
+    }
+
+    private func exportedPlace(_ completion: FrameExportCompletion) -> String {
+        if let directory = completion.directory { return "In “\(directory.lastPathComponent)”." }
+        if let sheet = completion.sheetURL { return "Saved as \(sheet.lastPathComponent)." }
+        return ""
+    }
+
+    private var exportRunning: PrimaryActionHeader.Running? {
+        guard controller.exporting else { return nil }
+        let done = controller.exportedCount, total = controller.exportTotal
+        return .init(
+            title: done == 0 ? "Getting ready" : "Saving \(done) of \(total)",
+            fraction: done > 0 && total > 0 ? Double(done) / Double(total) : nil,
+            cancelDetail: "Stops this export. No files are kept from it.",
+            cancel: controller.cancelExport
+        )
+    }
+
+    private var exportBlockedReason: PrimaryActionHeader.BlockedReason? {
+        if controller.canExport { return nil }
+        if controller.planning { return .init(message: "Finding frames…") }
+        if controller.planError != nil { return .init(message: "Fix the problem below to export") }
+        if controller.reviewItems.isEmpty {
+            return .init(message: "Find frames first", detail: "Choose where to look. The frames appear under the preview.")
+        }
+        return .init(message: "Tick at least one frame under the preview")
+    }
+
+    private func exportedHeadline(_ completion: FrameExportCompletion) -> String {
+        if completion.sheetURL != nil && completion.stillCount == 0 { return "Exported a contact sheet" }
+        return completion.stillCount == 1 ? "Exported 1 frame" : "Exported \(completion.stillCount) frames"
+    }
+
+    // MARK: - Notices
 
     @ViewBuilder
     private var statusBanners: some View {
         if let notice = controller.noticeMessage {
-            quietBanner(
-                severity: .info,
-                message: notice,
-                dismiss: { controller.noticeMessage = nil }
-            )
+            LuttyBanner(message: notice, dismissAction: { controller.noticeMessage = nil })
         }
         if let error = controller.planError {
-            quietBanner(
-                severity: .error,
-                message: error,
-                dismiss: { controller.clearPlanError() }
-            )
+            LuttyBanner(severity: .error, message: error, dismissAction: controller.clearPlanError)
         }
-        if let exportError = controller.exportError {
-            quietBanner(
-                severity: .error,
-                message: exportError,
-                dismiss: { controller.clearExportError() }
-            )
-        }
-        if let plan = controller.currentPlan, !plan.warnings.isEmpty, !controller.planWarningsDismissed {
-            quietBanner(
-                severity: .warning,
-                message: plan.warnings.joined(separator: " "),
-                dismiss: { controller.planWarningsDismissed = true }
-            )
-        }
-        if let completion = controller.lastExportCompletion {
-            exportCompletionBanner(completion)
-        }
-    }
-
-    private func quietBanner(
-        severity: LuttyNoticeSeverity,
-        message: String,
-        dismiss: @escaping () -> Void
-    ) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: severity.defaultSystemImage)
-                .font(LuttyTheme.captionFont.weight(.semibold))
-                .foregroundStyle(severity.tint)
-                .padding(.top, 1)
-                .accessibilityHidden(true)
-            Text(message)
-                .font(LuttyTheme.captionFont)
-                .foregroundStyle(LuttyTheme.primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button(action: dismiss) {
-                Image(systemName: "xmark")
-                    .font(LuttyTheme.microFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .frame(width: 20, height: 20)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
-            .accessibilityLabel("Dismiss notice")
-            .optionTooltip("Dismiss", detail: "Dismiss this notice.")
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background {
-            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                .fill(LuttyTheme.surface)
-        }
-    }
-
-    private func exportCompletionBanner(_ completion: FrameExportCompletion) -> some View {
-        let headline: String = if completion.sheetURL != nil && completion.stillCount == 0 {
-            "Saved labelled contact sheet."
-        } else if completion.stillCount == 1 {
-            "Exported 1 still."
-        } else {
-            "Exported \(completion.stillCount) stills."
-        }
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(LuttyTheme.iconSmallFont)
-                    .foregroundStyle(LuttyTheme.success)
-                    .accessibilityHidden(true)
-                Text(headline)
-                    .font(LuttyTheme.secondaryFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.primary)
-                Spacer(minLength: 4)
-                Button("Reveal in Finder") {
-                    controller.revealLastExportInFinder()
-                }
-                .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                .optionTooltip("Reveal in Finder", detail: "Show the exported stills in Finder.")
-                Button {
-                    controller.clearLastExportCompletion()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(LuttyTheme.microFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .frame(width: 20, height: 20)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
-                .accessibilityLabel("Dismiss export notice")
-                .optionTooltip("Dismiss", detail: "Dismiss this export completion notice.")
+        if !controller.planWarningsDismissed {
+            let problems = controller.planProblems
+            if !problems.isEmpty {
+                LuttyBanner(severity: .warning, message: problems.joined(separator: " "),
+                            dismissAction: { controller.planWarningsDismissed = true })
             }
         }
-        .padding(10)
-        .background {
-            RoundedRectangle(cornerRadius: LuttyTheme.cardCornerRadius)
-                .fill(LuttyTheme.surface)
-        }
     }
 
-    // MARK: - 1. Locate Section
+    // MARK: - 1. Where
 
     private var locateSection: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
-            LuttyGroupLabel("LOCATE")
+            LuttyGroupLabel("1  Where")
 
             LuttySegments(
-                title: "Locate mode",
+                title: "Where to look",
                 selection: $controller.locateMode,
                 choices: FrameLocateMode.allCases.map { LuttyChoice($0, $0.title) },
                 showsTitle: true,
                 symbol: { $0.symbol },
                 detail: { mode in
                     switch mode {
-                    case .subtitles: "Search dialogue from an embedded subtitle track or dropped SRT/VTT file."
-                    case .time: "Jump to exact timestamps, comma-separated picks, or a time range."
-                    case .moments: "Pick frames around marked Moments on this clip."
+                    case .subtitles: "Look at the moment a word or line is spoken, using the video’s subtitles."
+                    case .time: "Look at times you type, or between two times."
+                    case .moments: "Look around the moments you marked in this video."
                     }
                 }
             )
@@ -306,19 +269,19 @@ struct FrameFinderInspector: View {
                     ),
                     choices: controller.availableSubtitleSources.map { LuttyChoice($0, $0.displayTitle) },
                     showsTitle: false,
-                    accessibilityTitle: "Subtitle track or sidecar file"
+                    accessibilityTitle: "Subtitles to search"
                 )
                 .optionTooltip(
-                    "Subtitle Source",
-                    detail: "Choose an embedded subtitle stream or a same-name SRT/VTT sidecar. Sources are kept separate."
+                    "Subtitles",
+                    detail: "Use subtitles inside the video, or an SRT or VTT file with the same name beside it."
                 )
 
-                Button("Open SRT…") {
+                Button("Open File…") {
                     controller.chooseSubtitleFilePanel()
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
                 .accessibilityIdentifier("lutty.frameFinder.openSRT")
-                .optionTooltip("Open Subtitle File", detail: "Choose an external .srt or .vtt file, or drop one onto this pane.")
+                .optionTooltip("Open Subtitle File", detail: "Choose an SRT or VTT file, or drop one here.")
             }
 
             if controller.loadingSubtitles {
@@ -331,10 +294,10 @@ struct FrameFinderInspector: View {
             }
 
             if !controller.loadedSubtitles.warnings.isEmpty && !controller.subtitleWarningsDismissed {
-                quietBanner(
+                LuttyBanner(
                     severity: .warning,
                     message: controller.loadedSubtitles.warnings.prefix(3).joined(separator: " "),
-                    dismiss: { controller.subtitleWarningsDismissed = true }
+                    dismissAction: { controller.subtitleWarningsDismissed = true }
                 )
             }
 
@@ -347,7 +310,7 @@ struct FrameFinderInspector: View {
 
             if controller.loadedSubtitles.cues.isEmpty && !controller.loadingSubtitles {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Drop an .srt or .vtt file here, or choose an embedded subtitle track above.")
+                    Text("Drop an SRT or VTT file here, or choose subtitles above.")
                         .font(LuttyTheme.captionFont)
                         .foregroundStyle(LuttyTheme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -377,15 +340,8 @@ struct FrameFinderInspector: View {
 
                 HStack(spacing: 6) {
                     LuttyChip(
-                        "Regex",
-                        detail: "Treat the search query as a regular expression.",
-                        isSelected: controller.subtitleRegex
-                    ) {
-                        controller.subtitleRegex.toggle()
-                    }
-                    LuttyChip(
-                        "Adjacent",
-                        detail: "Match phrases split across two adjacent subtitle cues.",
+                        "Across Lines",
+                        detail: "Also finds words split between two subtitle lines.",
                         isSelected: controller.subtitleAdjacent
                     ) {
                         controller.subtitleAdjacent.toggle()
@@ -399,22 +355,22 @@ struct FrameFinderInspector: View {
                         .accessibilityIdentifier("lutty.frameFinder.allMatches")
                         .optionTooltip(
                             "Select All Matches",
-                            detail: "Include all \(controller.subtitleMatches.count) matching cues for batch review."
+                            detail: "Finds frames at all \(controller.subtitleMatches.count) matching lines."
                         )
                     }
                 }
 
-                LuttyFormRow("Anchor") {
+                LuttyFormRow("Moment") {
                     LuttySegments(
-                        title: "Cue anchor",
+                        title: "Moment in the line",
                         selection: $controller.cueAnchor,
                         choices: FrameCueAnchor.allCases.map { LuttyChoice($0, $0.title) },
                         showsTitle: true,
                         detail: { anchor in
                             switch anchor {
-                            case .start: "Anchor sampling at the start of the subtitle cue."
-                            case .middle: "Anchor sampling at the midpoint of the subtitle cue (default)."
-                            case .end: "Anchor sampling at the end of the subtitle cue, useful for reactions."
+                            case .start: "Look at the start of the line."
+                            case .middle: "Look at the middle of the line."
+                            case .end: "Look at the end of the line, where reactions often are."
                             }
                         }
                     )
@@ -430,13 +386,13 @@ struct FrameFinderInspector: View {
         let matches = controller.subtitleMatches
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(matches.isEmpty ? "No matching cues" : "\(matches.count) \(matches.count == 1 ? "cue" : "cues") · \(controller.selectedSubtitleMatchIDs.count) selected")
+                Text(matches.isEmpty ? "No matching lines" : "\(matches.count) \(matches.count == 1 ? "line" : "lines") · \(controller.selectedSubtitleMatchIDs.count) selected")
                     .font(LuttyTheme.captionFont.monospacedDigit())
                     .foregroundStyle(LuttyTheme.secondary)
                 Spacer()
-                Text("⇧-click range · ⌘-click multi")
-                    .font(LuttyTheme.microFont)
-                    .foregroundStyle(LuttyTheme.muted)
+                Text("⇧ or ⌘-click for more")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
             }
 
             if !matches.isEmpty {
@@ -493,7 +449,7 @@ struct FrameFinderInspector: View {
                             controller.setRangeStartToPlayhead()
                         }
                         .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                        .optionTooltip("Set Start to Playhead", detail: "Set range start to the current playhead time.")
+                        .optionTooltip("Set Start to Playhead", detail: "Starts looking at the playhead.")
                     }
 
                     HStack(spacing: 6) {
@@ -517,7 +473,7 @@ struct FrameFinderInspector: View {
                             controller.setRangeEndToPlayhead()
                         }
                         .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                        .optionTooltip("Set End to Playhead", detail: "Set range end to the current playhead time.")
+                        .optionTooltip("Set End to Playhead", detail: "Stops looking at the playhead.")
                     }
                 }
             } else {
@@ -537,11 +493,11 @@ struct FrameFinderInspector: View {
                         .accessibilityLabel("Time or comma-separated times")
                         .accessibilityIdentifier("lutty.frameFinder.timeInput")
 
-                    Button("Seek") {
+                    Button("Go") {
                         controller.seekToTimeInput()
                     }
                     .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                    .optionTooltip("Seek to Time", detail: "Seek the preview to the entered time (seconds, MM:SS.mmm, or HH:MM:SS.mmm).")
+                    .optionTooltip("Go to Time", detail: "Shows this time in the preview. Type seconds, or minutes and seconds such as 5:40.")
                 }
 
                 HStack(spacing: 6) {
@@ -549,35 +505,33 @@ struct FrameFinderInspector: View {
                         controller.usePlayheadForTime()
                     }
                     .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                    .optionTooltip("Use Playhead", detail: "Copy the current playhead time into the time field.")
+                    .optionTooltip("Use Playhead", detail: "Fills in the time at the playhead.")
 
-                    Button("+ Add Point") {
+                    Button("Add Time") {
                         controller.addTimePointFromInput()
                     }
                     .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                    .optionTooltip("Add Time Point", detail: "Add entered timestamp(s) to a multi-point pick list.")
+                    .optionTooltip("Add Time", detail: "Adds the time you typed to a list, so you can look at several.")
 
-                    Button("+ Playhead") {
+                    Button("Add Playhead") {
                         controller.addPlayheadAsTimePoint()
                     }
                     .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                    .optionTooltip("Add Playhead to List", detail: "Append the current playhead timestamp to the pick list.")
+                    .optionTooltip("Add Playhead", detail: "Adds the time at the playhead to the list.")
                 }
 
                 if !controller.timePoints.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
-                            Text("Pinned Times (\(controller.timePoints.count))")
+                            Text("Times (\(controller.timePoints.count))")
                                 .font(LuttyTheme.captionFont.weight(.medium))
                                 .foregroundStyle(LuttyTheme.secondary)
                             Spacer()
                             Button("Clear") {
                                 controller.clearTimePoints()
                             }
-                            .buttonStyle(.plain)
-                            .font(LuttyTheme.captionFont)
-                            .foregroundStyle(LuttyTheme.accent)
-                            .optionTooltip("Clear Pinned Times", detail: "Remove all listed timestamps.")
+                            .buttonStyle(LuttyLinkButtonStyle())
+                            .optionTooltip("Clear Times", detail: "Empties the list.")
                         }
                         LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                             ForEach(controller.timePoints) { point in
@@ -586,19 +540,11 @@ struct FrameFinderInspector: View {
                                         .font(LuttyTheme.captionFont.monospaced())
                                         .monospacedDigit()
                                         .foregroundStyle(LuttyTheme.primary)
-                                    Button {
+                                    LuttyCloseButton(label: "Remove \(point.label)", detail: "Takes this time off the list.") {
                                         controller.removeTimePoint(point.id)
-                                    } label: {
-                                        Image(systemName: "xmark")
-                                            .font(LuttyTheme.microFont.weight(.semibold))
-                                            .foregroundStyle(LuttyTheme.secondary)
                                     }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("Remove \(point.label)")
-                                    .optionTooltip("Remove Timestamp", detail: "Remove \(point.label) from the pick list.")
                                 }
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 4)
+                                .padding(.leading, 7)
                                 .background {
                                     RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                                         .fill(LuttyTheme.surface)
@@ -624,49 +570,49 @@ struct FrameFinderInspector: View {
         let moments = controller.availableMoments
         return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             HStack(spacing: 6) {
-                Button("+ Add Moment") {
+                Button("Add Moment") {
                     controller.addMomentAtPlayhead()
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
                 .disabled(!workspace.canAddMoment)
                 .accessibilityIdentifier("lutty.frameFinder.addMoment")
-                .optionTooltip("Add Moment at Playhead", detail: "Persist an undoable Moment at the current playhead (M).")
+                .optionTooltip("Add Moment at Playhead", detail: "Marks this place in the video, so you can come back to it. Press M to do the same.")
 
-                Button("Prev") {
+                Button("Previous") {
                     workspace.navigateMoment(forward: false)
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
                 .disabled(moments.isEmpty)
-                .optionTooltip("Previous Moment", detail: "Jump to the previous Moment.")
+                .optionTooltip("Previous Moment", detail: "Shows the moment before this one.")
 
                 Button("Next") {
                     workspace.navigateMoment(forward: true)
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
                 .disabled(moments.isEmpty)
-                .optionTooltip("Next Moment", detail: "Jump to the next Moment.")
+                .optionTooltip("Next Moment", detail: "Shows the moment after this one.")
 
                 Spacer(minLength: 4)
 
                 LuttyChip(
-                    controller.momentsKeptOnly ? "Kept only" : "All moments",
-                    detail: "Toggle between kept Moments only or kept plus suggested Moments.",
+                    "Kept Only",
+                    detail: "Leaves out moments Lutty suggested and you haven’t kept.",
                     isSelected: controller.momentsKeptOnly
                 ) {
                     controller.momentsKeptOnly.toggle()
                 }
             }
 
-            LuttyFormRow("Moment Use") {
+            LuttyFormRow("Look at") {
                 LuttySegments(
-                    title: "Moment scope",
+                    title: "Look at",
                     selection: $controller.momentsScope,
                     choices: FrameMomentsScope.allCases.map { LuttyChoice($0, $0.title) },
                     showsTitle: true,
                     detail: { scope in
                         switch scope {
-                        case .point: "Use the exact marked point (independent of the Moment's 2 s before / 3 s after span)."
-                        case .wholeRange: "Sample across the Moment's entire stored range."
+                        case .point: "Only the marked point."
+                        case .wholeRange: "Everything from the moment’s start to its end."
                         }
                     }
                 )
@@ -674,7 +620,7 @@ struct FrameFinderInspector: View {
             }
 
             if moments.isEmpty {
-                Text("No \(controller.momentsKeptOnly ? "kept " : "")Moments on this clip yet. Press M over visible footage or click + Add Moment.")
+                Text("No \(controller.momentsKeptOnly ? "kept " : "")moments in this video yet. Press M at a place you like, or click Add Moment.")
                     .font(LuttyTheme.captionFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -695,7 +641,7 @@ struct FrameFinderInspector: View {
                             controller.selectAllMoments()
                         }
                         .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                        .optionTooltip("Select All Moments", detail: "Sample around every listed Moment.")
+                        .optionTooltip("Select All Moments", detail: "Finds frames at every moment in the list.")
                     }
                 }
 
@@ -733,9 +679,9 @@ struct FrameFinderInspector: View {
                                             }
                                         }
                                         Text("\(FrameSearch.timecode(moment.sourceStart.seconds)) – \(FrameSearch.timecode(moment.sourceEnd.seconds))")
-                                            .font(LuttyTheme.microFont.monospaced())
+                                            .font(LuttyTheme.captionFont.monospaced())
                                             .monospacedDigit()
-                                            .foregroundStyle(LuttyTheme.muted)
+                                            .foregroundStyle(LuttyTheme.secondary)
                                     }
                                 }
                                 .padding(.horizontal, 8)
@@ -749,7 +695,7 @@ struct FrameFinderInspector: View {
                             .buttonStyle(.plain)
                             .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
                             .accessibilityLabel("Moment at \(FrameSearch.timecode(moment.sourceTime.seconds)), \(selected ? "selected" : "not selected")\(cutAway ? ", cut from edited timeline" : "")")
-                            .optionTooltip("Select Moment", detail: "Click to preview, Shift-click for a range, or Command-click to toggle.")
+                            .optionTooltip("Select Moment", detail: "Shows this moment. Shift-click or Command-click to choose several.")
                         }
                     }
                 }
@@ -758,25 +704,25 @@ struct FrameFinderInspector: View {
         }
     }
 
-    // MARK: - 2. Window & Smart Pick Section
+    // MARK: - 2. Which Frames
 
-    private var windowAndPickSection: some View {
+    private var whichFramesSection: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
-            LuttyGroupLabel("WINDOW & PICK")
+            LuttyGroupLabel("2  Which Frames")
 
             LuttySegments(
-                title: "Window mode",
+                title: "Search around it",
                 selection: $controller.windowKind,
                 choices: controller.availableWindowKinds.map { LuttyChoice($0, $0.title) },
                 showsTitle: true,
                 detail: { kind in
                     switch kind {
-                    case .exact: "Capture one exact frame at the anchor."
-                    case .sequence: "Start at the anchor and advance by a fixed number of source frames."
-                    case .around: "Sample before and after the anchor."
-                    case .duringCue: "Stay inside the subtitle cue duration."
-                    case .range: "Sample across the full start-to-end range."
-                    case .wholeFilm: "Run smart ranking across the entire video."
+                    case .exact: "The one frame at that moment."
+                    case .sequence: "Several frames one after another, starting at that moment."
+                    case .around: "A few seconds before and after that moment."
+                    case .duringCue: "Only while the line is spoken."
+                    case .range: "Everything between the start and the end."
+                    case .wholeFilm: "The whole video."
                     }
                 }
             )
@@ -789,7 +735,7 @@ struct FrameFinderInspector: View {
                 sequenceControls
             } else if (controller.renderMode == .edited || controller.pickMode.isSmart)
                         && (controller.locateMode != .moments || controller.momentsScope == .point) {
-                Text("For a frame sequence, select Sample and Source.")
+                Text("To take frames one after another, choose By Time and the Original look.")
                     .font(LuttyTheme.captionFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -815,15 +761,13 @@ struct FrameFinderInspector: View {
                 )
             }
 
-            // Pick mode (Sample vs Smart Pick modes)
             LuttyPicker(
-                "Pick Mode",
+                "Which frames",
                 selection: $controller.pickMode,
-                choices: FrameSmartPickMode.allCases.map { LuttyChoice($0, $0.title) },
-                accessibilityTitle: "Frame pick mode"
+                choices: FrameSmartPickMode.allCases.map { LuttyChoice($0, $0.title) }
             )
             .accessibilityIdentifier("lutty.frameFinder.pickMode")
-            .optionTooltip("Pick Mode", detail: controller.pickMode.summary)
+            .optionTooltip("Which Frames", detail: controller.pickMode.summary)
 
             if controller.windowKind != .exact && controller.windowKind != .sequence {
                 countAndDistributionControls
@@ -833,38 +777,32 @@ struct FrameFinderInspector: View {
                 smartPickOptionsView
             }
 
-            // Render Clock & Frame FX
-            LuttyFormRow("Render") {
-                LuttySegments(
-                    title: "Render mode",
-                    selection: $controller.renderMode,
-                    choices: FrameRenderClockMode.allCases.map { LuttyChoice($0, $0.title) },
-                    showsTitle: true,
-                    detail: { mode in
-                        switch mode {
-                        case .source: "Render unmodified source frames using original source timestamps."
-                        case .edited: "Render with current grade, crop, overlays, and timeline cuts."
-                        }
+        }
+    }
+
+    /// How saved frames look: as filmed, or with this video's edits.
+    @ViewBuilder
+    private var lookControls: some View {
+        LuttyFormRow("Look") {
+            LuttySegments(
+                title: "Look",
+                selection: $controller.renderMode,
+                choices: FrameRenderClockMode.allCases.map { LuttyChoice($0, $0.title) },
+                showsTitle: true,
+                detail: { mode in
+                    switch mode {
+                    case .source: "As filmed, without your edits. Times are the original video’s."
+                    case .edited: "With your colour, crop, text and cuts. Times are the edited video’s."
                     }
-                )
-                .frame(width: 170)
-            }
+                }
+            )
+            .frame(width: 170)
+        }
 
-            if controller.renderMode == .edited {
-                Toggle("Include Frame FX", isOn: $controller.includeFrameFX)
-                    .font(LuttyTheme.secondaryFont)
-                    .accessibilityLabel("Include Frame FX")
-                    .optionTooltip("Include Frame FX", detail: "Apply temporal denoise, motion blur, or super-resolution settings during export.")
-            }
-
-            // Advanced Timing disclosure (σ, seed, sync offsets) — collapsed by default
-            FrameFinderDisclosureBox(
-                title: controller.samplesInterval ? "Timing, σ & Sync" : "Timing & Sync",
-                detail: advancedTimingSummary,
-                isOpen: $advancedTimingOpen.value
-            ) {
-                advancedTimingControls
-            }
+        if controller.renderMode == .edited {
+            Toggle("Include Frame FX", isOn: $controller.includeFrameFX)
+                .font(LuttyTheme.secondaryFont)
+                .optionTooltip("Include Frame FX", detail: "Adds this video’s noise reduction, motion blur and enlarging. Exporting takes longer.")
         }
     }
 
@@ -872,8 +810,8 @@ struct FrameFinderInspector: View {
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             HStack {
                 LuttyChip(
-                    controller.symmetricWindow ? "Symmetric ±" : "Before / After",
-                    detail: "Switch between symmetric ± seconds around the anchor or independent Before and After windows.",
+                    "Different Before and After",
+                    detail: "Sets the time before and after the moment separately.",
                     isSelected: !controller.symmetricWindow
                 ) {
                     controller.symmetricWindow.toggle()
@@ -882,7 +820,7 @@ struct FrameFinderInspector: View {
                 Text(
                     controller.symmetricWindow
                         ? "±\(String(format: "%.1f", controller.beforeSeconds)) s"
-                        : "-\(String(format: "%.1f", controller.beforeSeconds)) s / +\(String(format: "%.1f", controller.afterSeconds)) s"
+                        : "−\(String(format: "%.1f", controller.beforeSeconds)) s / +\(String(format: "%.1f", controller.afterSeconds)) s"
                 )
                 .font(LuttyTheme.captionFont.monospaced())
                 .monospacedDigit()
@@ -921,19 +859,19 @@ struct FrameFinderInspector: View {
 
     private var sequenceControls: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            sequenceNumber("Count / Target", value: $controller.pickCount, maximum: 200,
-                           label: "Frames per sequence")
-            sequenceNumber("Step (frames)", value: $controller.sequenceStep, maximum: Int(Int32.max),
-                           label: "Source frames per step")
+            sequenceNumber("How many", value: $controller.pickCount, maximum: 200,
+                           label: "How many frames")
+            sequenceNumber("Take one in every", value: $controller.sequenceStep, maximum: Int(Int32.max),
+                           label: "Take one frame in every")
             if controller.reviewItems.contains(where: { $0.pinned || $0.manuallyReplaced || !$0.included }) {
-                Text("Use Regenerate to update reviewed rows and choose whether to keep pinned frames.")
+                Text("You have already chosen frames. Click Find Again to update them; you can keep the ones you pinned.")
                     .font(LuttyTheme.captionFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Text(controller.sequenceStep == 1
-                 ? "Consecutive source frames starting at each anchor."
-                 : "Start at each anchor and advance \(controller.sequenceStep) source frames between picks.")
+                 ? "Every frame, one after another, from each moment."
+                 : "One frame in every \(controller.sequenceStep), from each moment.")
                 .font(LuttyTheme.captionFont.monospacedDigit())
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -952,6 +890,7 @@ struct FrameFinderInspector: View {
                     .frame(width: 100, height: LuttyTheme.formControlHeight)
                     .luttyInputSurface()
                     .accessibilityLabel(label)
+                    .optionTooltip(label, detail: "Type a number, or use the arrows.")
                 Stepper(label, value: bounded, in: 1...maximum)
                     .labelsHidden()
                     .accessibilityLabel(label)
@@ -963,14 +902,13 @@ struct FrameFinderInspector: View {
     private var countAndDistributionControls: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             if controller.pickMode == .perShot {
-                Toggle("Uncapped (all detected shots)", isOn: $controller.uncappedPerShot)
+                Toggle("Every shot", isOn: $controller.uncappedPerShot)
                     .font(LuttyTheme.secondaryFont)
-                    .accessibilityLabel("Uncapped per-shot picks")
-                    .optionTooltip("Uncapped Per Shot", detail: "Sets count to 0 so every detected shot yields a pick.")
+                    .optionTooltip("Every Shot", detail: "Finds a frame in every shot, however many there are.")
             }
 
             if !(controller.pickMode == .perShot && controller.uncappedPerShot) {
-                LuttyFormRow("Count / Target") {
+                LuttyFormRow("How many") {
                     HStack(spacing: 8) {
                         Text("\(controller.pickCount)")
                             .font(LuttyTheme.secondaryFont.monospaced().weight(.semibold))
@@ -983,9 +921,9 @@ struct FrameFinderInspector: View {
                             in: 1...200
                         )
                         .labelsHidden()
-                        .accessibilityLabel("Frames per target")
+                        .accessibilityLabel("How many frames")
                         .accessibilityValue("\(controller.pickCount)")
-                        .optionTooltip("Count per Target", detail: "Number of frames sampled or ranked for each target.")
+                        .optionTooltip("How Many", detail: "How many frames to find at each moment.")
                     }
                 }
             }
@@ -993,14 +931,14 @@ struct FrameFinderInspector: View {
             if controller.pickMode == .sample {
                 LuttyFormRow("Spacing") {
                     LuttySegments(
-                        title: "Sampling distribution",
+                        title: "Spacing",
                         selection: $controller.distribution,
                         choices: FrameDistributionKind.allCases.map { LuttyChoice($0, $0.title) },
                         showsTitle: true,
                         detail: { dist in
                             switch dist {
-                            case .uniform: "Evenly spaced bins across the full window (default)."
-                            case .normal: "Concentrates picks near the centre of the window."
+                            case .uniform: "The same time between frames."
+                            case .normal: "More frames near the middle, fewer at the ends."
                             }
                         }
                     )
@@ -1014,7 +952,7 @@ struct FrameFinderInspector: View {
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             if controller.pickMode == .visual {
                 VStack(alignment: .leading, spacing: 6) {
-                    TextField("Describe what to look for…", text: $controller.visualPrompt)
+                    TextField("Describe what to look for, such as a red car", text: $controller.visualPrompt)
                         .textFieldStyle(.plain)
                         .font(LuttyTheme.secondaryFont)
                         .padding(.horizontal, 8)
@@ -1024,36 +962,32 @@ struct FrameFinderInspector: View {
                                 .fill(LuttyTheme.canvas)
                         }
                         .onSubmit { controller.scheduleAutoPlan(immediate: true) }
-                        .accessibilityLabel("Visual description")
-                        .optionTooltip("Visual Description", detail: "Optional text prompt for matching frames visually.")
+                        .accessibilityLabel("What to look for")
+                        .optionTooltip("What to Look For", detail: "Lutty looks for frames that match these words. Nothing leaves this Mac.")
 
                     HStack(spacing: 6) {
-                        Button(controller.referenceImageURL == nil ? "Reference Image…" : controller.referenceImageURL!.lastPathComponent) {
+                        Button(controller.referenceImageURL == nil ? "Match a Picture…" : controller.referenceImageURL!.lastPathComponent) {
                             controller.chooseReferenceImagePanel()
                         }
                         .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                        .optionTooltip("Reference Image", detail: "Choose a still image to visually match against.")
+                        .optionTooltip("Match a Picture", detail: "Finds frames that look like a picture you choose.")
 
                         if controller.referenceImageURL != nil {
-                            Button {
+                            LuttyCloseButton(label: "Stop Matching This Picture", detail: "Goes back to matching only your words.") {
                                 controller.referenceImageURL = nil
                                 controller.scheduleAutoPlan(immediate: true)
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(LuttyTheme.captionFont)
-                                    .foregroundStyle(LuttyTheme.secondary)
                             }
-                            .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                            .accessibilityLabel("Clear reference image")
-                            .optionTooltip("Clear Reference", detail: "Remove the reference image.")
                         }
 
                         Spacer(minLength: 4)
-                        Button("Apply") {
+                        Button("Find") {
                             controller.scheduleAutoPlan(immediate: true)
                         }
                         .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                        .optionTooltip("Run Visual Match", detail: "Re-rank frames with the visual description and reference image.")
+                        .optionTooltip("Find", detail: "Looks again with these words and this picture.")
+                    }
+                    if let note = controller.planNote {
+                        LuttyRowNote(note, font: LuttyTheme.captionFont)
                     }
                 }
             }
@@ -1065,154 +999,162 @@ struct FrameFinderInspector: View {
                             controller.addFavouriteImagesPanel(directories: false)
                         }
                         .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                        .optionTooltip("Add Favourite Stills", detail: "Choose reference stills that represent your preferred look.")
+                        .optionTooltip("Add Favourites", detail: "Choose pictures you like. Lutty finds frames that look like them.")
 
                         Button("Add Folder…") {
                             controller.addFavouriteImagesPanel(directories: true)
                         }
                         .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                        .optionTooltip("Add Favourites Folder", detail: "Add all images from a folder as Personal ranking references.")
+                        .optionTooltip("Add Folder", detail: "Uses every picture in a folder.")
 
                         if !controller.favouriteImageURLs.isEmpty {
                             Button("Clear") {
                                 controller.clearFavouriteURLs()
                             }
-                            .buttonStyle(.plain)
-                            .font(LuttyTheme.captionFont)
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .optionTooltip("Clear Favourites", detail: "Remove all favourite reference images.")
+                            .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+                            .optionTooltip("Clear Favourites", detail: "Forgets these pictures. The files stay where they are.")
                         }
                     }
 
                     if !controller.favouriteImageURLs.isEmpty {
-                        Text("\(controller.favouriteImageURLs.count) favourite \(controller.favouriteImageURLs.count == 1 ? "image" : "images") loaded")
+                        Text("\(controller.favouriteImageURLs.count) \(controller.favouriteImageURLs.count == 1 ? "picture" : "pictures") to match")
                             .font(LuttyTheme.captionFont.monospacedDigit())
                             .foregroundStyle(LuttyTheme.secondary)
                     }
                 }
             }
 
-            FrameFinderDisclosureBox(
-                title: "Smart Weights & Limit",
-                detail: controller.hasNonDefaultWeights ? "Custom" : "Default",
-                isOpen: $weightsSectionOpen.value
-            ) {
-                VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-                    LuttySlider(
-                        title: "Quality",
-                        value: $controller.weightQuality,
-                        range: 0.0...2.0,
-                        step: 0.05,
-                        readout: String(format: "%.2f×", controller.weightQuality),
-                        resetTo: 1.0,
-                        onEditingChanged: { editing in
-                            if !editing { controller.scheduleAutoPlan() }
-                        }
-                    )
-                    LuttySlider(
-                        title: "Relevance",
-                        value: $controller.weightRelevance,
-                        range: 0.0...2.0,
-                        step: 0.05,
-                        readout: String(format: "%.2f×", controller.weightRelevance),
-                        resetTo: 1.0,
-                        onEditingChanged: { editing in
-                            if !editing { controller.scheduleAutoPlan() }
-                        }
-                    )
-                    LuttySlider(
-                        title: "Diversity",
-                        value: $controller.weightDiversity,
-                        range: 0.0...2.0,
-                        step: 0.05,
-                        readout: String(format: "%.2f×", controller.weightDiversity),
-                        resetTo: 1.0,
-                        onEditingChanged: { editing in
-                            if !editing { controller.scheduleAutoPlan() }
-                        }
-                    )
-                    LuttySlider(
-                        title: "Proximity",
-                        value: $controller.weightProximity,
-                        range: 0.0...2.0,
-                        step: 0.05,
-                        readout: String(format: "%.2f×", controller.weightProximity),
-                        resetTo: 1.0,
-                        onEditingChanged: { editing in
-                            if !editing { controller.scheduleAutoPlan() }
-                        }
-                    )
+        }
+    }
 
-                    LuttyFormRow("Candidate Limit") {
-                        HStack(spacing: 8) {
-                            Text("\(controller.candidateLimit)")
-                                .font(LuttyTheme.captionFont.monospaced())
-                                .monospacedDigit()
-                                .foregroundStyle(LuttyTheme.primary)
-                            Stepper("Candidate limit", value: $controller.candidateLimit, in: 20...1200, step: 40)
-                                .labelsHidden()
-                                .onChange(of: controller.candidateLimit) { _, _ in
-                                    controller.scheduleAutoPlan()
-                                }
-                                .accessibilityLabel("Maximum smart candidates per target")
-                                .optionTooltip("Candidate Limit", detail: "Maximum frames analysed per target (default 600).")
-                        }
-                    }
-
-                    if controller.hasNonDefaultWeights {
-                        Button("Reset Weights") {
-                            controller.resetSmartWeights()
-                        }
-                        .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                        .optionTooltip("Reset Smart Weights", detail: "Restore quality, relevance, diversity, proximity, and candidate limit to defaults.")
-                    }
+    private var qualityControls: some View {
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            LuttyGroupLabel("What Makes a Good Frame", detail: controller.hasNonDefaultWeights ? "Changed" : nil)
+            LuttySlider(
+                title: "Sharp",
+                value: $controller.weightQuality,
+                range: 0.0...2.0,
+                step: 0.05,
+                readout: String(format: "%.2f×", controller.weightQuality),
+                resetTo: 1.0,
+                onEditingChanged: { editing in
+                    if !editing { controller.scheduleAutoPlan() }
                 }
+            )
+            LuttySlider(
+                title: "Matches words",
+                value: $controller.weightRelevance,
+                range: 0.0...2.0,
+                step: 0.05,
+                readout: String(format: "%.2f×", controller.weightRelevance),
+                resetTo: 1.0,
+                onEditingChanged: { editing in
+                    if !editing { controller.scheduleAutoPlan() }
+                }
+            )
+            LuttySlider(
+                title: "Varied",
+                value: $controller.weightDiversity,
+                range: 0.0...2.0,
+                step: 0.05,
+                readout: String(format: "%.2f×", controller.weightDiversity),
+                resetTo: 1.0,
+                onEditingChanged: { editing in
+                    if !editing { controller.scheduleAutoPlan() }
+                }
+            )
+            LuttySlider(
+                title: "Close to the moment",
+                value: $controller.weightProximity,
+                range: 0.0...2.0,
+                step: 0.05,
+                readout: String(format: "%.2f×", controller.weightProximity),
+                resetTo: 1.0,
+                onEditingChanged: { editing in
+                    if !editing { controller.scheduleAutoPlan() }
+                }
+            )
+
+            LuttyFormRow("Frames to check") {
+                HStack(spacing: 8) {
+                    Text("\(controller.candidateLimit)")
+                        .font(LuttyTheme.captionFont.monospaced())
+                        .monospacedDigit()
+                        .foregroundStyle(LuttyTheme.primary)
+                    Stepper("Frames to check", value: $controller.candidateLimit, in: 20...1200, step: 40)
+                        .labelsHidden()
+                        .onChange(of: controller.candidateLimit) { _, _ in
+                            controller.scheduleAutoPlan()
+                        }
+                        .accessibilityLabel("Frames to check at each moment")
+                        .optionTooltip("Frames to Check", detail: "How many frames Lutty looks at for each moment. More takes longer and can find better ones. It starts at 600.")
+                }
+            }
+
+            if controller.hasNonDefaultWeights {
+                Button("Reset") {
+                    controller.resetSmartWeights()
+                }
+                .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
+                .accessibilityLabel("Reset what makes a good frame")
+                .optionTooltip("Reset", detail: "Puts these sliders and Frames to check back to how they started.")
             }
         }
     }
 
-    private var advancedTimingSummary: String? {
-        var parts: [String] = []
-        if controller.samplesInterval, controller.distribution == .normal,
-           !controller.sigmaText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            parts.append("σ \(controller.sigmaText)s")
-        }
-        if controller.samplesInterval && controller.useRandomSampling {
-            parts.append("Seed \(controller.seedText)")
-        }
-        if abs(controller.subtitleOffsetSeconds) > 0.0005 {
-            parts.append(String(format: "Sync %+.2fs", controller.subtitleOffsetSeconds))
-        }
-        if abs(controller.targetOffsetSeconds) > 0.0005 {
-            parts.append(String(format: "Offset %+.2fs", controller.targetOffsetSeconds))
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    // MARK: - Advanced
+
+    /// Names what is set in Advanced, so a closed section never hides a change.
+    private var advancedDetail: String? {
+        let changed = (controller.locateMode == .subtitles && controller.subtitleRegex)
+            || (controller.pickMode.isSmart && controller.hasNonDefaultWeights)
+            || (controller.samplesInterval && controller.useRandomSampling)
+            || (controller.samplesInterval && controller.distribution == .normal
+                && !controller.sigmaText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            || abs(controller.subtitleOffsetSeconds) > 0.0005
+            || abs(controller.targetOffsetSeconds) > 0.0005
+        return changed ? "Changed" : nil
     }
 
-    private var advancedTimingControls: some View {
+    private var advancedSection: some View {
+        LuttyDisclosure("Advanced", id: "video.frames.advanced", detail: advancedDetail, expanded: $advancedOpen.value) {
+            VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+                if controller.locateMode == .subtitles {
+                    Toggle("Use a regular expression", isOn: $controller.subtitleRegex)
+                        .font(LuttyTheme.secondaryFont)
+                        .accessibilityIdentifier("lutty.frameFinder.regex")
+                        .optionTooltip("Regular Expression", detail: "Reads what you type in the search box as a pattern, such as colou?r.")
+                }
+                timingControls
+                if controller.pickMode.isSmart {
+                    qualityControls
+                }
+                planControls
+            }
+        }
+    }
+
+    private var timingControls: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             if controller.samplesInterval && controller.distribution == .normal {
-                LuttyFormRow("Normal σ (s)", field: true) {
-                    TextField("Default width ÷ 6", text: $controller.sigmaText)
+                LuttyFormRow("Spread (seconds)", field: true) {
+                    TextField("Automatic", text: $controller.sigmaText)
                         .textFieldStyle(.plain)
                         .font(LuttyTheme.secondaryFont.monospaced())
                         .monospacedDigit()
                         .padding(.horizontal, 8)
                         .frame(height: LuttyTheme.formControlHeight)
-                        .background {
-                            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
-                                .fill(LuttyTheme.canvas)
-                        }
+                        .luttyInputSurface()
                         .onSubmit { controller.scheduleAutoPlan(immediate: true) }
-                        .accessibilityLabel("Normal distribution sigma in seconds")
+                        .accessibilityLabel("How far frames spread from the middle, in seconds")
+                        .optionTooltip("Spread", detail: "How far frames spread from the middle. A smaller number keeps them closer. This is the standard deviation.")
                 }
             }
 
             if controller.samplesInterval {
-                Toggle("Random draw (seeded)", isOn: $controller.useRandomSampling)
+                Toggle("Choose times at random", isOn: $controller.useRandomSampling)
                     .font(LuttyTheme.secondaryFont)
-                    .accessibilityLabel("Random draw with seed")
-                    .optionTooltip("Random Draw", detail: "Draw reproducible random samples using the seed below instead of deterministic quantiles.")
+                    .optionTooltip("Choose Times at Random", detail: "Picks random times instead of evenly planned ones. The same number below always gives the same frames.")
 
                 if controller.useRandomSampling {
                     LuttyFormRow("Seed", field: true) {
@@ -1223,17 +1165,15 @@ struct FrameFinderInspector: View {
                                 .monospacedDigit()
                                 .padding(.horizontal, 8)
                                 .frame(height: LuttyTheme.formControlHeight)
-                                .background {
-                                    RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
-                                        .fill(LuttyTheme.canvas)
-                                }
+                                .luttyInputSurface()
                                 .onSubmit { controller.scheduleAutoPlan(immediate: true) }
                                 .accessibilityLabel("Random seed")
-                            Button("Roll") {
+                                .optionTooltip("Seed", detail: "Keep this number to get the same random frames again.")
+                            Button("New Seed") {
                                 controller.rollRandomSeed()
                             }
                             .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                            .optionTooltip("New Seed", detail: "Generate a new random seed and resample.")
+                            .optionTooltip("New Seed", detail: "Uses another number, so you get different random frames.")
                         }
                     }
                 }
@@ -1241,27 +1181,63 @@ struct FrameFinderInspector: View {
 
             if controller.locateMode == .subtitles || controller.credit.hasSubtitles {
                 LuttySlider(
-                    title: "Subtitle Sync",
+                    title: "Subtitle timing",
                     value: $controller.subtitleOffsetSeconds,
                     range: -10.0...10.0,
                     step: 0.05,
                     readout: String(format: "%+.2f s", controller.subtitleOffsetSeconds),
                     resetTo: 0.0
                 )
+                .optionTooltip("Subtitle Timing", detail: "Moves the subtitles earlier or later when they don’t match the speech.")
             }
 
             LuttySlider(
-                title: "Target Offset",
+                title: "Move every moment",
                 value: $controller.targetOffsetSeconds,
                 range: -10.0...10.0,
                 step: 0.05,
                 readout: String(format: "%+.2f s", controller.targetOffsetSeconds),
                 resetTo: 0.0
             )
+            .optionTooltip("Move Every Moment", detail: "Looks a little before or after each moment you chose. Use it to catch a reaction just after a line.")
         }
     }
 
-    // MARK: - 3. Delivery Section
+    /// Repeating a search later, in Lutty or in Terminal.
+    private var planControls: some View {
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            LuttyGroupLabel("Use Again")
+            HStack(spacing: 6) {
+                Button("Save Plan…") {
+                    controller.savePlanToFile()
+                }
+                .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
+                .disabled(!controller.canExport)
+                .optionTooltip("Save Plan", detail: "Saves the frames you chose to a file, so you can export the same ones again later.")
+
+                Button("Load Plan…") {
+                    controller.loadPlanFromFile()
+                }
+                .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
+                .optionTooltip("Load Plan", detail: "Brings back frames from a plan you saved for this video.")
+            }
+
+            Button {
+                controller.copyCLICommand()
+            } label: {
+                Label("Copy CLI Command", systemImage: "terminal")
+            }
+            .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
+            .disabled(!controller.canExport)
+            .accessibilityIdentifier("lutty.frameFinder.copyCLI")
+            .optionTooltip(
+                "Copy CLI Command",
+                detail: "Copies a command that exports the same frames from Terminal."
+            )
+        }
+    }
+
+    // MARK: - 3. Save As
 
     private static let creditFontChoices = FrameCredit.fontFamilies.map { LuttyChoice($0, $0) }
 
@@ -1274,13 +1250,16 @@ struct FrameFinderInspector: View {
             ),
             choices: Self.creditFontChoices
         )
+        .optionTooltip(label, detail: "Used for these words on every frame.")
     }
 
     private var creditControls: some View {
-        FrameFinderDisclosureBox(
-            title: "Credits & Subtitles",
+        LuttyDisclosure(
+            "Credits & Subtitles",
+            id: "video.frames.credits",
             detail: controller.activeCredit == nil ? "Off" : "On",
-            isOpen: $creditOptionsOpen.value
+            level: .group,
+            expanded: $creditOptionsOpen.value
         ) {
             VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                 LuttyFormRow("Title", field: true) {
@@ -1295,40 +1274,42 @@ struct FrameFinderInspector: View {
                         .accessibilityLabel("Film title and year")
                         .accessibilityIdentifier("lutty.frameFinder.creditTitle")
                 }
-                Text("The title and elapsed time appear at the top right. Leave the title blank to omit both.")
+                Text("The title and the time appear at the top right of each frame. Leave the title blank to leave both out.")
                     .font(LuttyTheme.captionFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
                 if controller.activeCredit?.title.isEmpty == false {
-                    fontPicker("Credit Font", family: $controller.credit.creditFont)
+                    fontPicker("Title font", family: $controller.credit.creditFont)
                         .accessibilityIdentifier("lutty.frameFinder.creditFont")
                 }
 
                 HStack(spacing: 6) {
                     LuttyPicker(
-                        "Subtitle",
+                        "Subtitles",
                         selection: Binding(get: { controller.creditSource }, set: { controller.selectCreditSource($0) }),
                         choices: controller.availableCreditSources.map { LuttyChoice($0, $0.displayTitle) },
                         showsTitle: true,
-                        accessibilityTitle: "Burn in active subtitles"
+                        accessibilityTitle: "Subtitles to show on each frame"
                     )
-                    .optionTooltip("Credit Subtitle", detail: "Centre up to two lines at the bottom of each frame. Choose None to omit subtitles.")
+                    .optionTooltip("Subtitles on Frames", detail: "Writes the line being spoken at the bottom of each frame, up to two lines. Choose None to leave it out.")
                     Button("Open…") { controller.chooseSubtitleFilePanel(forCredit: true) }
                         .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                        .accessibilityLabel("Open credit subtitles")
+                        .accessibilityLabel("Open subtitles to show on each frame")
+                        .optionTooltip("Open Subtitle File", detail: "Choose an SRT or VTT file for the words on each frame.")
                 }
                 if controller.selectedSubtitleSource != .none && controller.creditSource != controller.selectedSubtitleSource {
-                    Button("Use selected subtitles") { controller.selectCreditSource(controller.selectedSubtitleSource) }
+                    Button("Use the Ones You Searched") { controller.selectCreditSource(controller.selectedSubtitleSource) }
                         .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
+                        .optionTooltip("Use the Ones You Searched", detail: "Shows the subtitles chosen under Where on each frame.")
                 }
                 if controller.credit.hasSubtitles {
-                    fontPicker("Subtitle Font", family: $controller.credit.subtitleFont)
+                    fontPicker("Subtitle font", family: $controller.credit.subtitleFont)
                         .accessibilityIdentifier("lutty.frameFinder.subtitleFont")
                 }
                 if controller.activeCredit != nil {
                     LuttySlider(
-                        title: "Text Size",
+                        title: "Text size",
                         value: $controller.credit.scale,
                         range: 0.75...1.5,
                         step: 0.05,
@@ -1340,24 +1321,22 @@ struct FrameFinderInspector: View {
         }
     }
 
-    private var deliverySection: some View {
+    private var saveAsSection: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
-            LuttyGroupLabel(
-                "DELIVER",
-                detail: controller.uniqueIncludedCount > 0 ? "\(controller.uniqueIncludedCount) unique" : nil
-            )
+            LuttyGroupLabel("3  Save As")
 
-            // Format & Destination
+            lookControls
+
             LuttyFormRow("Format") {
                 LuttySegments(
-                    title: "Still format",
+                    title: "Picture format",
                     selection: $controller.outputFormat,
                     choices: FrameOutputFormat.allCases.map { LuttyChoice($0, $0.title) },
                     showsTitle: true,
                     detail: { fmt in
                         switch fmt {
-                        case .png: "Lossless full-resolution PNG stills (default)."
-                        case .jpeg: "High-quality JPEG stills."
+                        case .png: "Full size with nothing lost. The files are larger."
+                        case .jpeg: "Full size in smaller files, good for sharing."
                         }
                     }
                 )
@@ -1365,155 +1344,70 @@ struct FrameFinderInspector: View {
             }
 
             if !controller.sheetOnly {
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Destination")
-                            .font(LuttyTheme.captionFont)
-                            .foregroundStyle(LuttyTheme.secondary)
-                        Text(controller.destinationDirectory?.lastPathComponent ?? "Choose folder…")
+                LuttyFormRow("Folder") {
+                    HStack(spacing: 8) {
+                        Text(controller.destinationDirectory?.lastPathComponent ?? "Not chosen yet")
                             .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(LuttyTheme.primary)
+                            .foregroundStyle(controller.destinationDirectory == nil ? LuttyTheme.secondary : LuttyTheme.primary)
                             .lineLimit(1)
                             .truncationMode(.middle)
+                            .optionTooltip("Folder", detail: controller.destinationDirectory?.path ?? "Lutty asks for a folder when you export.")
+                        Button("Choose…") {
+                            controller.chooseDestinationDirectoryPanel()
+                        }
+                        .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
+                        .accessibilityLabel("Choose a folder for the frames")
+                        .optionTooltip("Choose Folder", detail: "Choose where the frames are saved. A small file listing their times, frames.json, goes there too.")
                     }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                LuttyDisclosure("Colour & Looks", id: "video.frames.looks", detail: controller.treatment.summary,
+                                level: .group, expanded: $treatmentsOpen.value) {
+                    FrameTreatmentControls(controller: controller)
+                }
+
+                creditControls
+
+                LuttyDisclosure("Contact Sheet & Details", id: "video.frames.sheet", detail: deliverySummary,
+                                level: .group, expanded: $deliveryOptionsOpen.value) {
+                    sheetControls
+                }
+            }
+        }
+    }
+
+    private var sheetControls: some View {
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            Toggle("Add a contact sheet", isOn: $controller.includeContactSheet)
+                .font(LuttyTheme.secondaryFont)
+                .disabled(controller.sheetOnly)
+                .optionTooltip("Add a Contact Sheet", detail: "Also saves one picture showing every frame with its time.")
+
+            Toggle("Contact sheet only", isOn: $controller.sheetOnly)
+                .font(LuttyTheme.secondaryFont)
+                .optionTooltip("Contact Sheet Only", detail: "Saves the one picture and leaves out the separate frames.")
+
+            if controller.includeContactSheet || controller.sheetOnly {
+                HStack(spacing: 6) {
+                    Text(controller.customSheetURL?.lastPathComponent ?? "Named automatically")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                     Spacer(minLength: 4)
-                    Button("Choose…") {
-                        controller.chooseDestinationDirectoryPanel()
+                    Button("Save Sheet To…") {
+                        controller.chooseCustomSheetPanel()
                     }
                     .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                    .optionTooltip("Choose Destination", detail: "Select the folder where stills and frames.json will be written.")
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background {
-                    RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                        .fill(LuttyTheme.surface)
+                    .optionTooltip("Save Sheet To", detail: "Choose the contact sheet’s name and folder.")
                 }
             }
 
-            FrameFinderDisclosureBox(
-                title: "Still Colour & Looks",
-                detail: controller.treatment.summary,
-                isOpen: $treatmentsOpen.value
-            ) {
-                FrameTreatmentControls(controller: controller)
-            }
-
-            creditControls
-
-            FrameFinderDisclosureBox(
-                title: "Contact Sheet, Manifest & Plan",
-                detail: deliverySummary,
-                isOpen: $deliveryOptionsOpen.value
-            ) {
-                VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-                    Toggle("Write labelled contact sheet", isOn: $controller.includeContactSheet)
-                        .font(LuttyTheme.secondaryFont)
-                        .disabled(controller.sheetOnly)
-                        .accessibilityLabel("Write labelled contact sheet")
-                        .optionTooltip("Labelled Contact Sheet", detail: "Generate a labelled contact sheet alongside the stills.")
-
-                    Toggle("Contact sheet only (skip individual stills)", isOn: $controller.sheetOnly)
-                        .font(LuttyTheme.secondaryFont)
-                        .accessibilityLabel("Export contact sheet only")
-                        .optionTooltip("Contact Sheet Only", detail: "Write only the labelled contact sheet image without individual still files.")
-
-                    if controller.includeContactSheet || controller.sheetOnly {
-                        HStack(spacing: 6) {
-                            Text(controller.customSheetURL?.lastPathComponent ?? "Default filename")
-                                .font(LuttyTheme.captionFont)
-                                .foregroundStyle(LuttyTheme.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer(minLength: 4)
-                            Button("Sheet Path…") {
-                                controller.chooseCustomSheetPanel()
-                            }
-                            .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                            .optionTooltip("Choose Sheet Path", detail: "Set a custom output path for the contact sheet.")
-                        }
-                    }
-
-                    Toggle("Include dialogue text in manifest", isOn: $controller.includeTextInManifest)
-                        .font(LuttyTheme.secondaryFont)
-                        .accessibilityLabel("Include dialogue text in frames.json manifest")
-                        .optionTooltip("Include Dialogue in Manifest", detail: "Store matched dialogue in frames.json independently of the text on each still.")
-
-                    HStack(spacing: 6) {
-                        Button("Save Plan…") {
-                            controller.savePlanToFile()
-                        }
-                        .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                        .disabled(!controller.canExport)
-                        .optionTooltip("Save Plan", detail: "Save the reviewed selection to picks.json for exact CLI or app replay.")
-
-                        Button("Load Plan…") {
-                            controller.loadPlanFromFile()
-                        }
-                        .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                        .optionTooltip("Load Plan", detail: "Load a saved picks.json file into the review strip.")
-                    }
-                }
-            }
-
-            // Primary CTA (strictly ONE prominent solid accent button in the inspector!)
-            VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-                if controller.exporting {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("Exporting frames…")
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(LuttyTheme.primary)
-                        Spacer()
-                        Button("Cancel") {
-                            controller.cancelExport()
-                        }
-                        .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                        .optionTooltip("Cancel Export", detail: "Cancel the running frame export job.")
-                    }
-                    .padding(10)
-                    .background {
-                        RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                            .fill(LuttyTheme.surface)
-                    }
-                } else {
-                    Button {
-                        controller.startExport()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "square.and.arrow.up")
-                                .font(LuttyTheme.iconSmallFont.weight(.semibold))
-                                .accessibilityHidden(true)
-                            Text(controller.primaryExportTitle)
-                                .font(LuttyTheme.secondaryFont.weight(.semibold))
-                                .monospacedDigit()
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(LuttyButtonStyle(prominent: true))
-                    .disabled(!controller.canExport)
-                    .accessibilityIdentifier("lutty.frameFinder.export")
-                    .optionTooltip(
-                        controller.primaryExportTitle,
-                        detail: "Export the included stills with any chosen credits as a cancellable background job."
-                    )
-                }
-
-                Button {
-                    controller.copyCLICommand()
-                } label: {
-                    Label("Copy CLI Command", systemImage: "terminal")
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(LuttyButtonStyle(prominent: false))
-                .disabled(!controller.canExport)
-                .accessibilityIdentifier("lutty.frameFinder.copyCLI")
-                .optionTooltip(
-                    "Copy CLI Command",
-                    detail: "Copy the equivalent lutty-cli command (recipe when untouched, exact times or saved plan after review)."
-                )
-            }
+            Toggle("List the spoken words", isOn: $controller.includeTextInManifest)
+                .font(LuttyTheme.secondaryFont)
+                .optionTooltip("List the Spoken Words", detail: "Adds the words spoken at each frame to frames.json, the file that lists the frames’ times. Nothing is written on the pictures.")
         }
     }
 
@@ -1525,7 +1419,7 @@ struct FrameFinderInspector: View {
             parts.append("Contact sheet")
         }
         if controller.includeTextInManifest {
-            parts.append("With text")
+            parts.append("Spoken words")
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
@@ -1572,14 +1466,14 @@ private struct FrameSubtitleMatchRowView: View {
                                     .monospacedDigit()
                                     .foregroundStyle(LuttyTheme.primary)
                                 Text("– \(FrameSearch.timecode(adjustedEnd))")
-                                    .font(LuttyTheme.microFont.monospaced())
+                                    .font(LuttyTheme.captionFont.monospaced())
                                     .monospacedDigit()
-                                    .foregroundStyle(LuttyTheme.muted)
+                                    .foregroundStyle(LuttyTheme.secondary)
                                 Spacer(minLength: 2)
                                 Text(cueLabel)
-                                    .font(LuttyTheme.microFont.monospaced())
+                                    .font(LuttyTheme.captionFont.monospaced())
                                     .monospacedDigit()
-                                    .foregroundStyle(LuttyTheme.muted)
+                                    .foregroundStyle(LuttyTheme.secondary)
                             }
                             Text(highlightedText(row.text, query: query, regex: isRegex))
                                 .font(LuttyTheme.captionFont)
@@ -1593,36 +1487,37 @@ private struct FrameSubtitleMatchRowView: View {
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
-                .accessibilityLabel("Cue \(cueLabel) at \(FrameSearch.timecode(adjustedStart)), \(row.text), \(isSelected ? "selected" : "not selected")")
+                .accessibilityLabel("Line \(cueLabel) at \(FrameSearch.timecode(adjustedStart)), \(row.text), \(isSelected ? "selected" : "not selected")")
+                .optionTooltip("Select Line", detail: "Shows this line’s moment. Shift-click or Command-click to choose several.")
 
                 if row.precedingCue != nil || row.followingCue != nil {
                     Button {
                         onToggleExpand()
                     } label: {
-                        Text(isExpanded ? "Less" : "Ctx")
-                            .font(LuttyTheme.microFont.weight(.medium))
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .font(LuttyTheme.captionFont.weight(.medium))
                             .foregroundStyle(LuttyTheme.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
+                            .frame(width: 24, height: 24)
                             .background {
                                 RoundedRectangle(cornerRadius: LuttyTheme.microCornerRadius)
                                     .fill(LuttyTheme.canvas)
                             }
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
-                    .accessibilityLabel(isExpanded ? "Hide adjacent lines" : "Show adjacent lines")
-                    .optionTooltip("Adjacent Context", detail: "Show the neighbouring subtitle lines before and after this cue.")
+                    .accessibilityLabel(isExpanded ? "Hide nearby lines" : "Show nearby lines")
+                    .optionTooltip(isExpanded ? "Hide Nearby Lines" : "Nearby Lines", detail: isExpanded ? "Shows only this line." : "Shows the lines just before and after this one.")
                 }
             }
 
             if isExpanded {
                 VStack(alignment: .leading, spacing: 3) {
                     if let prev = row.precedingCue {
-                        contextLine(prefix: "Prev", cue: prev)
+                        contextLine(prefix: "Before", cue: prev)
                     }
                     if let next = row.followingCue {
-                        contextLine(prefix: "Next", cue: next)
+                        contextLine(prefix: "After", cue: next)
                     }
                 }
                 .padding(.leading, 20)
@@ -1649,11 +1544,11 @@ private struct FrameSubtitleMatchRowView: View {
     private func contextLine(prefix: String, cue: FrameCue) -> some View {
         HStack(alignment: .top, spacing: 6) {
             Text(prefix)
-                .font(LuttyTheme.microFont.weight(.semibold))
-                .foregroundStyle(LuttyTheme.muted)
-                .frame(width: 28, alignment: .leading)
+                .font(LuttyTheme.captionFont.weight(.semibold))
+                .foregroundStyle(LuttyTheme.secondary)
+                .frame(width: 42, alignment: .leading)
             Text(cue.text.replacingOccurrences(of: "\n", with: " "))
-                .font(LuttyTheme.microFont)
+                .font(LuttyTheme.captionFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1828,17 +1723,17 @@ private struct FrameFinderWindowRuler: View {
 
             HStack {
                 Text(FrameSearch.timecode(summary.windowStart))
-                    .font(LuttyTheme.microFont.monospaced())
+                    .font(LuttyTheme.captionFont.monospaced())
                     .monospacedDigit()
                     .foregroundStyle(LuttyTheme.secondary)
                 Spacer()
-                Text("Anchor \(FrameSearch.timecode(summary.anchorTime))")
-                    .font(LuttyTheme.microFont.monospaced())
+                Text("Moment \(FrameSearch.timecode(summary.anchorTime))")
+                    .font(LuttyTheme.captionFont.monospaced())
                     .monospacedDigit()
-                    .foregroundStyle(LuttyTheme.muted)
+                    .foregroundStyle(LuttyTheme.secondary)
                 Spacer()
                 Text(FrameSearch.timecode(summary.windowEnd))
-                    .font(LuttyTheme.microFont.monospaced())
+                    .font(LuttyTheme.captionFont.monospaced())
                     .monospacedDigit()
                     .foregroundStyle(LuttyTheme.secondary)
             }
@@ -1849,13 +1744,13 @@ private struct FrameFinderWindowRuler: View {
                 .fill(LuttyTheme.surface)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Sampling window ruler")
-        .accessibilityValue("Window from \(FrameSearch.timecode(summary.windowStart)) to \(FrameSearch.timecode(summary.windowEnd)), \(picks.count) picks")
+        .accessibilityLabel("Where Lutty looks")
+        .accessibilityValue("From \(FrameSearch.timecode(summary.windowStart)) to \(FrameSearch.timecode(summary.windowEnd)), \(picks.count) \(picks.count == 1 ? "frame" : "frames")")
         .optionTooltip(
-            "Sampling Ruler",
+            "Where Lutty Looks",
             detail: summary.isDraggable
-                ? "Drag window handles to adjust start and end, or click to scrub the playhead. Shaded bar marks the cue duration."
-                : "Shows cue duration, resolved frame ticks, and playhead. Click to seek."
+                ? "Drag either end to look at more or less of the video. Click to show that moment. The grey bar is the line or moment, and the marks are the frames found."
+                : "The grey bar is the line or moment, and the marks are the frames found. Click to show that moment."
         )
     }
 
@@ -1864,64 +1759,5 @@ private struct FrameFinderWindowRuler: View {
             .fill(LuttyTheme.primary)
             .frame(width: 4, height: 18)
             .offset(x: x - 2)
-    }
-}
-
-// MARK: - Local Lightweight Collapsible Section (Outside LuttySectionRegistry)
-
-@MainActor
-private struct FrameFinderDisclosureBox<Content: View>: View {
-    let title: String
-    var detail: String? = nil
-    @Binding var isOpen: Bool
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button {
-                luttyWithAnimation(.easeInOut(duration: 0.14)) {
-                    isOpen.toggle()
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Text(title)
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                        .foregroundStyle(LuttyTheme.primary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if let detail, !detail.isEmpty {
-                        Text(detail)
-                            .font(LuttyTheme.captionFont.monospacedDigit())
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    Image(systemName: "chevron.right")
-                        .font(LuttyTheme.microFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .rotationEffect(.degrees(isOpen ? 90 : 0))
-                        .accessibilityHidden(true)
-                }
-                .padding(.horizontal, 10)
-                .frame(minHeight: 30)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
-            .accessibilityLabel(detail.map { "\(title), \($0)" } ?? title)
-            .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
-            .optionTooltip(title, detail: isOpen ? "Collapse \(title.lowercased())." : "Expand \(title.lowercased()).")
-
-            if isOpen {
-                content()
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 10)
-                    .padding(.top, 4)
-            }
-        }
-        .background {
-            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                .fill(LuttyTheme.surface)
-        }
     }
 }

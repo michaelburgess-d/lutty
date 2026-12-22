@@ -65,6 +65,8 @@ public struct PreviewLayout {
     /// Retained for callers that size their own strips. The shared tray uses `mediaSelectorHeight`.
     public static let minimumFilmstripHeight: CGFloat = 88
     public static let mediaSelectorHeight: CGFloat = 112
+    /// The single row of small thumbnails a clip gets instead of the strip, so the picture keeps the room.
+    public static let mediaRowHeight: CGFloat = 48
     public static let transportHeight: CGFloat = 34
     public static let videoLaneHeight: CGFloat = 40
     public static let momentLaneHeight: CGFloat = 24
@@ -141,6 +143,8 @@ public struct PreviewLayout {
     /// The media selector is hidden by preference while there is media to show. It takes no room; the window's
     /// status line offers Show Media.
     public var selectorCollapsed: Bool { regions.selectorCollapsed }
+    /// The strip is one slim row, because a clip is open (`Regions.usesMediaRow`).
+    public var usesMediaRow: Bool { regions.usesMediaRow }
     /// The preview's controls are on screen: in the clip's transport row, or in their own row (`controlsRowHeight`).
     public var showsPreviewControls: Bool { regions.showsPreviewControls }
     /// Height of the preview's own controls row, directly below the canvas and above any Media style carousel: one
@@ -255,7 +259,7 @@ public struct PreviewLayout {
 
         let usable = max(1, bounds.height - resolvedVideoControlsHeight - resolvedExtra - regions.controlsRowHeight)
         let reserve = regions.showsStyleCarousel ? Self.videoShelfHeight : 0
-        let fixed = min(Self.mediaSelectorHeight, max(0, usable - reserve - 1))
+        let fixed = min(regions.usesMediaRow ? Self.mediaRowHeight : Self.mediaSelectorHeight, max(0, usable - reserve - 1))
         let strip: CGFloat
         if !regions.showsSelector {
             strip = 0
@@ -274,7 +278,8 @@ public struct PreviewLayout {
 
     /// The column for the user's layout preferences.
     ///
-    /// - The selector takes no room when hidden, `mediaSelectorHeight` for the strip and rows, and `gridFraction` of
+    /// - The selector takes no room when hidden, `mediaSelectorHeight` for the strip and rows (`mediaRowHeight` for the
+    ///   strip while a clip is open, unless `fullStripForVideo`), and `gridFraction` of
     ///   the column for the grid: at least `minimumGridSelectorHeight`, leaving the canvas (and any Media style shelf)
     ///   at least `minimumCanvasHeightWithGrid`, and never smaller than the strip would be. The grid keeps its
     ///   place across tabs and media types unless the canvas minimum shrinks it in a short window.
@@ -381,6 +386,8 @@ extension PreviewLayout {
         public var selectorOverride: SelectorSize?
         /// True while `Media › Cull` is active; suppresses `PhotoStyleCarousel` on stills (Plan 115).
         public var cullActive: Bool
+        /// True while something else borrows the selector's place and needs its full height, such as Find Frames.
+        public var needsFullStrip: Bool
 
         public init(page: String,
                     preferences: LayoutPreferences = .defaults,
@@ -393,7 +400,8 @@ extension PreviewLayout {
                     recordPhase: RecordPhaseKind? = nil,
                     lanesOverride: Bool? = nil,
                     selectorOverride: SelectorSize? = nil,
-                    cullActive: Bool = false) {
+                    cullActive: Bool = false,
+                    needsFullStrip: Bool = false) {
             self.page = page
             self.preferences = preferences
             self.mode = mode
@@ -406,6 +414,7 @@ extension PreviewLayout {
             self.lanesOverride = lanesOverride
             self.selectorOverride = selectorOverride
             self.cullActive = cullActive
+            self.needsFullStrip = needsFullStrip
         }
     }
 
@@ -443,6 +452,12 @@ extension PreviewLayout {
         /// Measured `PreviewLayout.showsSelector` (`filmstripHeight > 0`) matches this at all normal heights and
         /// only drops to false in a degenerate column too short to leave 1 pt for the canvas.
         public let showsSelector: Bool
+        /// The strip shows as one slim row of small thumbnails (`mediaRowHeight`), because a clip with its transport
+        /// and timeline is open and the person hasn't asked for the full strip. Photos, Cull, Find Frames, Reel,
+        /// Composite and recordings keep the full strip.
+        public let usesMediaRow: Bool
+        /// The slim row is one of the selector's sizes here, whichever one is showing.
+        public let offersMediaRow: Bool
         /// Media/Styles still style shelf wants to show (`showsRail && hasPhotoStyleShelf && media == .still && arrangement == .single && transport == .none`, `UX-020`).
         /// Measured `PreviewLayout.showsStyleCarousel` (`styleCarouselHeight > 0`) matches this at all normal heights.
         public let showsStyleCarousel: Bool
@@ -527,7 +542,8 @@ extension PreviewLayout {
                       controlsPlacement: controlsPlacement, effectiveLanes: effectiveLanes,
                       showsLanes: showsLanes,
                       momentsReady: momentsReady, selectorEligible: selectorEligible,
-                      showsSelector: showsSelector, showsStyleCarousel: showsStyleCarousel)
+                      showsSelector: showsSelector, showsStyleCarousel: showsStyleCarousel,
+                      keepsFullStrip: inputs.cullActive || inputs.needsFullStrip)
         }
 
         /// Internal memberwise init shared by `init(inputs:)` and legacy `PreviewLayout` initializers so there is
@@ -535,7 +551,8 @@ extension PreviewLayout {
         init(surface: WorkspaceSurface, mode: PreviewMode, preferences: LayoutPreferences,
              selectorRole: TraySelectorRole, transport: TrayTransport,
              controlsPlacement: PreviewControlsPlacement, effectiveLanes: Bool, showsLanes: Bool,
-             momentsReady: Bool, selectorEligible: Bool, showsSelector: Bool, showsStyleCarousel: Bool) {
+             momentsReady: Bool, selectorEligible: Bool, showsSelector: Bool, showsStyleCarousel: Bool,
+             keepsFullStrip: Bool = false) {
             let showsRail = mode.showsEditorChrome
             self.surface = surface
             self.mode = mode
@@ -554,6 +571,10 @@ extension PreviewLayout {
             self.selectorEligible = selectorEligible
             self.selectorCollapsed = selectorEligible && preferences.selector == .hidden
             self.showsSelector = showsSelector
+            let offersMediaRow = selectorEligible && transport == .clip && !keepsFullStrip
+            self.offersMediaRow = offersMediaRow
+            self.usesMediaRow = showsSelector && offersMediaRow && preferences.selector == .strip
+                && !preferences.fullStripForVideo
             self.showsStyleCarousel = showsStyleCarousel
             self.pictureAnchor = Self.resolvedPictureAnchor(showsRail: showsRail, showsLanes: showsLanes,
                                                             showsSelector: showsSelector)

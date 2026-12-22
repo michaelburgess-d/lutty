@@ -28,6 +28,23 @@ struct SpokenInterfaceTests {
         #expect(SpokenShortcut.hint("Splits the clip.", shortcut: "") == "Splits the clip.")
     }
 
+    // MARK: - Status bar hints
+
+    @Test func theInnermostHintWinsAndLeavingItBringsBackTheOuterOne() {
+        var hints = HoverHints()
+        hints.enter("panel", "Panel")
+        hints.enter("slider", "Slider")
+        #expect(hints.current == "Slider")
+        hints.enter("slider", "Slider now")
+        hints.leave("slider")
+        #expect(hints.current == "Panel")
+        hints.leave("missing")
+        hints.leave("panel")
+        #expect(hints.current == nil)
+        #expect(HoverHints.line("Drag to trim", nil, "B splits") == "Drag to trim · B splits")
+        #expect(HoverHints.line(nil, nil) == nil)
+    }
+
     // MARK: - Announcements
 
     @Test func theSameMessageFromTwoPlacesIsSpokenOnce() {

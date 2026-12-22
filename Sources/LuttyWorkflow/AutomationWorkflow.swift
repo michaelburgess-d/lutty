@@ -410,7 +410,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             throw LuttyError.message("This workflow needs a newer version of Lutty.")
         }
         guard declaredVersion >= 2 || unify.isEmpty else {
-            throw LuttyError.message("Unify steps need a version 2 workflow.")
+            throw LuttyError.message("Reel steps need a version 2 workflow.")
         }
         guard !mislabelledLUTRecords else {
             throw LuttyError.message("Preset LUT records need a version 3 workflow.")
@@ -1662,7 +1662,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             } else if !styles.upserts.isEmpty {
                 parts.append("\(styles.upserts.count) style layers")
             } else {
-                parts.append("Style Layers")
+                parts.append("Styles")
             }
         }
 

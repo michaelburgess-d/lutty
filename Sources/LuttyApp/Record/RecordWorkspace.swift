@@ -1625,7 +1625,7 @@ final class RecordWorkspace: ObservableObject {
     /// Plain Simple-mode layout choices mapped onto built-in presets (UX-111).
     static let simpleLayoutOptions: [(id: String, title: String)] = [
         ("camera", "Camera only"),
-        ("presenter", "Me + screen"),
+        ("presenter", "Presenter"),
         ("screen", "Screen only"),
     ]
 
@@ -2658,7 +2658,7 @@ final class RecordWorkspace: ObservableObject {
                 }
             },
             onRevealLayoutSection: { [weak self] in
-                self?.revealAndHighlightSection("record.composite.layouts")
+                self?.revealAndHighlightSection("record.composite.scene")
             },
             onEnterFocusRegionMode: { [weak comp] in
                 comp?.enterFocusRegionEditing()

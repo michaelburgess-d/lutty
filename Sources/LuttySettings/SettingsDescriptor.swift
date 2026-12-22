@@ -47,7 +47,7 @@ public enum SettingSection: String, CaseIterable, Codable, Identifiable, Sendabl
         case .audio: "Audio"
         case .export: "Export"
         case .record: "Record"
-        case .unify: "Unify"
+        case .unify: "Reel"
         case .models: "Models"
         case .ai: "AI"
         case .privacy: "Privacy"

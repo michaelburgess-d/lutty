@@ -47,7 +47,16 @@ enum FrameWindowKind: String, CaseIterable, Identifiable, Sendable {
     case wholeFilm = "Whole Film"
 
     var id: Self { self }
-    var title: String { rawValue }
+    var title: String {
+        switch self {
+        case .exact: "Exact"
+        case .sequence: "In a Row"
+        case .around: "Around It"
+        case .duringCue: "During Line"
+        case .range: "Range"
+        case .wholeFilm: "Whole Video"
+        }
+    }
 }
 
 enum FrameDistributionKind: String, CaseIterable, Identifiable, Sendable {
@@ -58,8 +67,8 @@ enum FrameDistributionKind: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .uniform: "Uniform"
-        case .normal: "Normal"
+        case .uniform: "Even"
+        case .normal: "Mostly Middle"
         }
     }
 }
@@ -80,31 +89,31 @@ enum FrameSmartPickMode: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .sample: "Sample"
+        case .sample: "By Time"
         case .best: "Best"
-        case .diverse: "Diverse"
-        case .perShot: "Per Shot"
+        case .diverse: "Varied"
+        case .perShot: "From Each Shot"
         case .portrait: "Portrait"
         case .cinematic: "Cinematic"
         case .reaction: "Reaction"
         case .storyboard: "Storyboard"
-        case .visual: "Visual Match"
-        case .personal: "Personal"
+        case .visual: "Looks Like"
+        case .personal: "Like My Favourites"
         }
     }
 
     var summary: String {
         switch self {
-        case .sample: "Deterministic evenly spaced or Normal-distributed picks."
-        case .best: "Ranks frames by sharpness, exposure, and visual clarity."
-        case .diverse: "Selects visually distinct frames across the window."
-        case .perShot: "Picks representative frames from each detected shot."
-        case .portrait: "Prioritises clear faces, expressions, and eye contact."
-        case .cinematic: "Prefers strong composition, framing, and tonal balance."
-        case .reaction: "Targets expressive moments and reactions after delivery."
-        case .storyboard: "Builds a visual sequence of narrative beats."
-        case .visual: "Matches frames to a visual description or reference image."
-        case .personal: "Ranks frames toward your chosen favourite reference stills."
+        case .sample: "Takes frames at regular times, whatever they show."
+        case .best: "Finds the sharpest, best-exposed frames."
+        case .diverse: "Finds frames that look different from each other."
+        case .perShot: "Finds a good frame in every shot."
+        case .portrait: "Finds clear faces with open eyes and good expressions."
+        case .cinematic: "Finds strong composition and balanced light."
+        case .reaction: "Finds expressive faces just after a line is spoken."
+        case .storyboard: "Finds frames that tell the story in order."
+        case .visual: "Finds frames that match your words or a picture."
+        case .personal: "Finds frames like the pictures you choose."
         }
     }
 
@@ -119,7 +128,7 @@ enum FrameRenderClockMode: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .source: "Source"
+        case .source: "Original"
         case .edited: "Edited"
         }
     }
@@ -475,7 +484,7 @@ final class FrameFinderController: ObservableObject {
                 includeFrameFX = false
             } else if windowKind == .sequence {
                 windowKind = .exact
-                noticeMessage = "Sequence uses source frames. Switched to Exact for edited output."
+                noticeMessage = "In a Row works only with the Original look, so Lutty now finds the one frame at each moment."
             }
             scheduleAutoPlan()
         }
@@ -535,6 +544,8 @@ final class FrameFinderController: ObservableObject {
         }
     }
     @Published private(set) var exporting = false
+    @Published private(set) var exportedCount = 0
+    @Published private(set) var exportTotal = 0
     @Published private(set) var exportError: String? = nil
     @Published private(set) var lastExportCompletion: FrameExportCompletion? = nil
     @Published var noticeMessage: String? = nil
@@ -752,7 +763,7 @@ final class FrameFinderController: ObservableObject {
             workspace.scrub(to: edited, precise: true)
             noticeMessage = nil
         } else {
-            noticeMessage = "Source time \(FrameSearch.timecode(sourceSeconds)) is cut from the edited timeline."
+            noticeMessage = "The original time \(FrameSearch.timecode(sourceSeconds)) is cut from your edited video."
         }
     }
 
@@ -1984,7 +1995,7 @@ final class FrameFinderController: ObservableObject {
         }
         hasAnyManualReviewEdits = true
         snapshotCurrentReviewedRows()
-        noticeMessage = "Kept \(keptIDs.count) \(keptIDs.count == 1 ? "still" : "stills") (one per row)."
+        noticeMessage = "Kept \(keptIDs.count) \(keptIDs.count == 1 ? "frame" : "frames"), one per row."
     }
 
     func stepInspectedFrame(by delta: Int) {
@@ -2238,7 +2249,7 @@ final class FrameFinderController: ObservableObject {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
-        panel.message = "Choose a destination folder for exported stills."
+        panel.message = "Choose a folder for the frames you export."
         panel.directoryURL = destinationDirectory ?? activeSourceURL?.deletingLastPathComponent()
         guard panel.runModal() == .OK, let url = panel.url else { return }
         destinationDirectory = url.standardizedFileURL
@@ -2276,12 +2287,40 @@ final class FrameFinderController: ObservableObject {
     var primaryExportTitle: String {
         let count = uniqueIncludedCount
         if sheetOnly {
-            return count == 0 ? "Export Contact Sheet…" : "Export Contact Sheet (\(count))…"
+            // Asks where to save, unless a place was already chosen.
+            return customSheetURL == nil ? "Export Contact Sheet…" : "Export Contact Sheet"
         }
-        if count == 0 {
-            return "Export Stills…"
+        return switch count {
+        case 0: "Export Frames"
+        case 1: "Export 1 Frame"
+        default: "Export \(count) Frames"
         }
-        return count == 1 ? "Export 1 still…" : "Export \(count) stills…"
+    }
+
+    /// What Export will save and where: "PNG · full size · Pictures/Lutty Frames".
+    var exportConsequence: String {
+        if sheetOnly {
+            let frames = uniqueIncludedCount == 1 ? "1 frame" : "\(uniqueIncludedCount) frames"
+            return "\(frames) on one sheet" + (customSheetURL.map { " · \(Self.shortPath($0))" } ?? "")
+        }
+        var parts = [outputFormat.title, "full size"]
+        if includeContactSheet { parts.append("contact sheet") }
+        if let destinationDirectory { parts.append(Self.shortPath(destinationDirectory)) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// The last two parts of a path, which is enough to recognise a folder.
+    private static func shortPath(_ url: URL) -> String {
+        url.standardizedFileURL.pathComponents.filter { $0 != "/" }.suffix(2).joined(separator: "/")
+    }
+
+    /// Warnings worth a yellow banner. How frames were matched is only a note.
+    var planProblems: [String] {
+        currentPlan?.warnings.filter { $0 != FramePlan.subjectMatchingNote } ?? []
+    }
+
+    var planNote: String? {
+        currentPlan?.warnings.first { $0 == FramePlan.subjectMatchingNote }
     }
 
     var canExport: Bool {
@@ -2291,7 +2330,7 @@ final class FrameFinderController: ObservableObject {
     func startExport() {
         guard let workspace, let source = activeSourceURL, let exportPlan = buildExportablePlan() else { return }
         guard !exportPlan.picks.isEmpty else {
-            exportError = "Select at least one candidate frame to export."
+            exportError = "Choose at least one frame to export."
             return
         }
 
@@ -2332,9 +2371,11 @@ final class FrameFinderController: ObservableObject {
         let renderGrade = preparedGrade(for: source, workspace: workspace)
         exportError = nil
         lastExportCompletion = nil
+        exportedCount = 0
+        exportTotal = uniqueCount
         exporting = true
 
-        let jobTitle = sheetOnly ? "Export Contact Sheet" : "Export \(uniqueCount) \(uniqueCount == 1 ? "Still" : "Stills")"
+        let jobTitle = sheetOnly ? "Export Contact Sheet" : "Export \(uniqueCount) \(uniqueCount == 1 ? "Frame" : "Frames")"
         let detail = targetSheet?.lastPathComponent ?? targetDir?.lastPathComponent ?? source.lastPathComponent
 
         let jobID = workspace.jobs.start(
@@ -2361,7 +2402,10 @@ final class FrameFinderController: ObservableObject {
                     directory: targetDir,
                     sheet: targetSheet,
                     savePlan: nil,
-                    dryRun: false
+                    dryRun: false,
+                    progress: { [weak self] done, total in
+                        await self?.noteExported(done, of: total, job: jobID)
+                    }
                 )
                 guard let self else { return }
                 let writtenFiles: [URL] = if let targetDir {
@@ -2387,7 +2431,7 @@ final class FrameFinderController: ObservableObject {
                 self.lastExportCompletion = completion
                 let summary = self.sheetOnly
                     ? "Saved contact sheet (\(resultPlan.picks.count) frames)."
-                    : "Exported \(resultPlan.picks.count) \(resultPlan.picks.count == 1 ? "still" : "stills")."
+                    : "Exported \(resultPlan.picks.count) \(resultPlan.picks.count == 1 ? "frame" : "frames")."
                 workspace.jobs.finish(
                     jobID,
                     state: .completed,
@@ -2404,7 +2448,6 @@ final class FrameFinderController: ObservableObject {
                 self.exporting = false
                 self.exportTask = nil
                 workspace.jobs.finish(jobID, state: .cancelled, detail: "Cancelled")
-                self.noticeMessage = "Frame export cancelled."
             } catch {
                 guard let self else { return }
                 self.exporting = false
@@ -2414,6 +2457,14 @@ final class FrameFinderController: ObservableObject {
             }
         }
         exportTask = task
+    }
+
+    private func noteExported(_ done: Int, of total: Int, job: UUID) {
+        guard exporting else { return }
+        exportedCount = done
+        exportTotal = total
+        workspace?.jobs.updateFraction(job, fraction: total > 0 ? Double(done) / Double(total) : 0,
+                                       detail: "Saving \(done) of \(total)")
     }
 
     func cancelExport() {
@@ -2519,7 +2570,7 @@ final class FrameFinderController: ObservableObject {
             inspectedPickID = reviewItems.first?.id
             hasAnyManualReviewEdits = true
             planError = nil
-            noticeMessage = "Loaded \(reviewItems.count) picks from \(url.lastPathComponent)."
+            noticeMessage = "Loaded \(reviewItems.count) \(reviewItems.count == 1 ? "frame" : "frames") from \(url.lastPathComponent)."
             refreshPreviews(for: decoded)
         } catch {
             planError = "Could not load plan: \(error.localizedDescription)"
@@ -2726,7 +2777,7 @@ final class FrameFinderController: ObservableObject {
         let command = buildCLICommand()
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(command, forType: .string)
-        noticeMessage = "Copied CLI command to clipboard."
+        noticeMessage = "Copied the command. Paste it into Terminal."
         workspace?.reportWorkflowStatus("Copied Find Frames CLI command.")
     }
 

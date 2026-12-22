@@ -223,6 +223,12 @@ _BARE_ANIMATION_RE = re.compile(r"(?<![A-Za-z0-9_])withAnimation\s*[({]")
 _REDUCE_MOTION_RE = re.compile(r"reduceMotion", re.IGNORECASE)
 _WORDS_RE = re.compile(r"\b(?:Text|Label|TextField)\s*\(")
 _UPPERCASE_RE = re.compile(r"\.textCase\s*\(\s*\.uppercase\s*\)|\.uppercased\s*\(")
+# System hues ignore Graphite and Neon (F22). Black, white, clear, primary and secondary stay allowed.
+_HUES = "red|orange|yellow|green|mint|teal|cyan|blue|indigo|purple|pink|brown"
+_SYSTEM_COLOR_RE = re.compile(
+    rf"\bColor\.(?:accentColor|{_HUES})\b"
+    rf"|(?:\.(?:foregroundStyle|foregroundColor|fill|stroke|strokeBorder|tint|background|color)\s*\(\s*)\.(?:{_HUES})\b"
+)
 _IDENT_TAIL_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*$")
 
 
@@ -577,6 +583,12 @@ def scan_text_and_motion(
                 add(m.start(), "dimmed-text", text[m.start() : close + 1],
                     "dimmed text fails contrast; use secondary or muted at full strength")
 
+    theme_spans = lutty_theme_spans(masked)
+    for m in _SYSTEM_COLOR_RE.finditer(masked):
+        if not in_spans(m.start(), theme_spans):
+            add(m.start(), "system-colour", text[m.start() : m.end()],
+                "use a LuttyTheme colour: accent, warning, error, success, live, guide or marker")
+
     for m in _BARE_ANIMATION_RE.finditer(masked):
         close = match(masked, m.end() - 1)
         argument = masked[m.end() : close] if close > 0 and masked[m.end() - 1] == "(" else ""
@@ -882,6 +894,26 @@ SELF_TEST_CASES: list[tuple[str, str, str, int, int, str | None]] = [
         2,
         0,
         "bare-animation",
+    ),
+    (
+        "system hues caught; theme, black and white pass",
+        "Sample.swift",
+        """
+        import SwiftUI
+        struct Demo: View {
+            var body: some View {
+                Text("A").foregroundStyle(.orange)
+                Circle().fill(Color.cyan.opacity(0.5))
+                Text("B").foregroundStyle(Color.accentColor)
+                Text("C").foregroundStyle(LuttyTheme.warning)
+                Text("D").foregroundStyle(.white)
+                Button("E") { perform(.redo) }
+            }
+        }
+        """,
+        3,
+        0,
+        "system-colour",
     ),
 ]
 

@@ -1577,7 +1577,10 @@ enum ProjectCommands {
                 exportSetIncludesLocation: selectedSet.map { set in
                     let projectDefault = !config.mediaEdit.stripGPS && config.mediaEdit.includeMetadata
                     return set.members.contains { $0.resolvedLocation(defaultLocation: projectDefault) }
-                }
+                },
+                carouselOrderTitle: config.mediaEdit.carouselUseGridOrder
+                    && state.profileGridOrder?[state.profileGridOrderKey]?.isEmpty == false
+                    ? "Profile Grid order" : "Library order"
             )
 
         case .reel:

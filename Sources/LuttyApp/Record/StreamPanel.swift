@@ -29,7 +29,7 @@ struct StreamStage: View {
         .focusable(true)
         .focused($stageFocused)
         .focusEffectDisabled()
-        .luttyFocusRing(stageFocused, cornerRadius: 0)
+        .luttyKeyboardFocusRing(stageFocused, cornerRadius: 0)
         .onKeyPress { press in
             handleStageKeyPress(press)
         }
@@ -47,9 +47,9 @@ struct StreamStage: View {
 
     private var currentLayoutTitle: String {
         if let option = RecordWorkspace.layoutOptions.first(where: { $0.id == record.layoutID }) {
-            return "\(option.number) \(option.name)"
+            return "Layout: \(option.name)"
         }
-        return record.layoutName
+        return "Layout: \(record.layoutName)"
     }
 
     private var topBar: some View {
@@ -78,7 +78,7 @@ struct StreamStage: View {
                     Button {
                         stream.selectLayout(id: option.id)
                     } label: {
-                        let title = "\(option.number)  \(option.name)"
+                        let title = "\(option.name) (\(option.number))"
                         if record.layoutID == option.id {
                             Label(title, systemImage: "checkmark")
                         } else {
@@ -94,7 +94,7 @@ struct StreamStage: View {
             .menuStyle(.button)
             .buttonStyle(.plain)
             .accessibilityLabel("Layout")
-            .accessibilityValue(currentLayoutTitle)
+            .accessibilityValue(record.layoutName)
             .optionTooltip("Layout", detail: "Switch the Stream layout. Keys 1–9 switch it while the stage has focus.")
 
             PreviewTopStripButton(
@@ -364,9 +364,9 @@ struct StreamPanel: View {
         }
 
         LuttyDisclosure(
-            "Stream",
+            "Layout & Recording",
             id: "record.stream",
-            systemImage: "dot.radiowaves.left.and.right",
+            systemImage: "rectangle.3.group",
             detail: record.layoutName
         ) {
             streamSection
@@ -540,7 +540,7 @@ struct StreamPanel: View {
                 ),
                 choices: RecordWorkspace.layoutOptions.map { option in
                     let key = record.cueKeyDisplay(forLayoutNumber: option.number)
-                    return LuttyChoice(option.id, key.map { "\(option.name)  \($0)" } ?? "\(option.number)  \(option.name)")
+                    return LuttyChoice(option.id, key.map { "\(option.name)  \($0)" } ?? option.name)
                 }
             )
             .optionTooltip("Layout", detail: "Switch the Stream layout. Keys 1–9 switch it while the stage has focus.")
@@ -589,7 +589,8 @@ struct StreamPanel: View {
 
     private var sourcesSection: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            RecordDevicePicker(record: record, device: .camera)
+            // The header and the stage have the button that allows the camera.
+            RecordDevicePicker(record: record, device: .camera, asksForAccess: false)
             RecordScreenPicker(record: record)
             contentRow(index: 0, slot: .content1, url: record.content1)
             contentRow(index: 1, slot: .content2, url: record.content2)

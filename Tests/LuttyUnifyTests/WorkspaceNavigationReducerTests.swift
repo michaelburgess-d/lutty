@@ -239,7 +239,7 @@ struct WorkspaceNavigationReducerTests {
         #expect(noSelectionMedia.headlessPaletteUnavailableReason(for: .returnToComposite) == "Open a Composite source in the editor first")
         #expect(noSelectionMedia.canPerformAppShortcut(.switchTrayToTakes) == false)
         #expect(noSelectionMedia.canPerformHeadlessShortcut(.switchTrayToTakes) == false)
-        #expect(noSelectionMedia.headlessPaletteUnavailableReason(for: .switchTrayToTakes) == "Only on Compose › Composite")
+        #expect(noSelectionMedia.headlessPaletteUnavailableReason(for: .switchTrayToTakes) == "Only in Composite")
 
         let readyEditor = ShortcutContext(page: "looks", hasBatchSelection: true, hasCompositeReturnTarget: true)
         #expect(readyEditor.canPerformAppShortcut(.addSelectionToComposite) == true)

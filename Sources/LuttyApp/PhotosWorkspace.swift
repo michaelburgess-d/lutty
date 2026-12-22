@@ -312,30 +312,33 @@ struct PhotosImportControl<Leading: View>: View {
     var body: some View {
         let failures = photos.importFailures
         VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 8) {
+            LuttyFlowLayout(spacing: 8, rowSpacing: 6) {
                 leading
-                LuttyIconButton(title: "Import from Photos", systemImage: "photo.on.rectangle.angled",
-                                detail: "Choose photos and videos from your Photos library.") {
+                LuttyIconButton(title: "Import from Photos…", systemImage: "photo.on.rectangle.angled",
+                                detail: "Choose photos and videos from your Photos library. Lutty copies them, so the "
+                                    + "originals stay as they are.", showsTitle: true) {
                     picker.presented = true
                 }
                 .disabled(photos.importing)
                 if photos.importing {
                     LuttyIconButton(
-                        title: "Cancel Photos Import",
+                        title: "Cancel Import",
                         systemImage: "xmark",
-                        detail: "Stop copying the remaining items from Photos."
+                        detail: "Stop copying the remaining items from Photos. Items already copied stay.",
+                        showsTitle: true
                     ) {
                         photos.cancelImport(jobs: workspace.jobs)
                     }
                 } else if FileManager.default.fileExists(atPath: photos.store.directory.path) {
                     LuttyIconButton(title: "Open Photos Imports", systemImage: "folder",
-                                    detail: "Browse the media already copied from Photos.") {
+                                    detail: "Browse the media already copied from Photos.", showsTitle: true) {
                         workspace.openFolder(photos.store.directory)
                     }
                 }
             }
             if let message = photos.importMessage {
-                Text(message).font(LuttyTheme.secondaryFont).foregroundStyle(.secondary).lineLimit(3).help(message)
+                Text(message).font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if !failures.isEmpty {
                 DisclosureGroup("\(failures.count) Import Errors") {
@@ -377,10 +380,10 @@ struct PhotosExportActions<Leading: View>: View {
                     switch photos.saves[exportID] {
                     case .saving:
                         Label("Saving to Photos…", systemImage: "photo.badge.arrow.down")
-                            .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+                            .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                     case .saved:
                         Label("Added to Photos", systemImage: "checkmark")
-                            .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+                            .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                     case .failed, nil:
                         LuttyIconButton(title: "Save to Photos", systemImage: "photo.badge.arrow.down",
                                         detail: "Add this exported file to your Photos library.",
@@ -390,7 +393,7 @@ struct PhotosExportActions<Leading: View>: View {
                 }
             }
             if case let .failed(message) = photos.saves[exportID] {
-                Text(message).font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+                Text(message).font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

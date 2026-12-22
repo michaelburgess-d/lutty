@@ -82,8 +82,13 @@ extension WorkspaceOperation {
             let size = try command.choice(args[0], from: SelectorSize.allCases.map(\.rawValue), label: "selector size")
             let range = LayoutPreferences.gridFractionRange
             let fraction = try command["fraction"].map { try command.number($0, in: range, label: "grid fraction") }
+            let video = try command["video"].map { try command.choice($0, from: ["row", "full"], label: "video strip") }
+            if video != nil, size != SelectorSize.strip.rawValue {
+                throw CLIError.usage("--video chooses the strip a video gets, so it needs view selector strip.")
+            }
             state.view.updateLayout { preferences in
                 preferences.setSelector(SelectorSize(rawValue: size) ?? .strip)
+                if let video { preferences.setFullStripForVideo(video == "full") }
                 if let fraction { preferences.setGridFraction(fraction) }
             }
         case "view lanes":
@@ -299,6 +304,8 @@ extension WorkspaceOperation {
         }
         if let top = preview.previewControlsTop { layout["previewControlsTop"] = top }
         layout["selector"] = preview.selector.rawValue
+        layout["usesMediaRow"] = preview.usesMediaRow
+        layout["fullStripForVideo"] = preferences.fullStripForVideo
         if preview.selector == .grid { layout["gridFraction"] = preferences.gridFraction }
         layout["lanes"] = preview.effectiveLanes
         layout["infoArea"] = await buildInfoArea(page: effectivePage)
@@ -402,7 +409,12 @@ extension WorkspaceOperation {
 
         let currentEditInput: EditSummaryInput? = state.current.map { current in
             let grade = (try? state.decision(current).grade(library: state.styleURLs)) ?? Grade()
-            return EditSummaryInput(grade: grade, moments: state.moments(for: current))
+            let untouched = (try? AdditionalCommands.defaultDecision(current, state: state)
+                .grade(library: state.styleURLs)) ?? Grade()
+            return EditSummaryInput(
+                grade: grade, moments: state.moments(for: current),
+                sourceDefault: EditState.SourceDefault(untouched: untouched, source: URL(fileURLWithPath: current))
+            )
         }
 
         let identityValue: Any

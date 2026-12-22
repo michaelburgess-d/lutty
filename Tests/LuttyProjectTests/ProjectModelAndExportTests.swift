@@ -574,6 +574,18 @@ struct ProjectModelAndExportTests {
             activePresetTitle: "Web Crisp 2048")
         #expect(carousel.actionTitle == "Export Carousel (6 Slides)")
         #expect(carousel.consequenceLine == "Feed 4:5 · Profile Grid order · → Exports/Product Shoot/Product Shoot-carousel/")
+        #expect(!carousel.isBlocked)
+
+        // The order named is the one the slides will have, whatever the saved flag asks for.
+        let oneSlide = ProjectExportPlan.resolveMediaEdit(
+            projectName: "Product Shoot", packageURL: savedPackage, isScratch: false, config: carouselConfig,
+            scopedFiles: [ProjectExportScopedFile(name: "P1.jpg", isVideo: false)], currentFileName: "P1.jpg",
+            exportSetName: nil, exportSetOutputCount: 0,
+            photoPresetTitle: "Web Crisp 2048", videoPresetTitle: "YouTube 1080p",
+            activePresetTitle: "Web Crisp 2048", carouselOrderTitle: "Library order")
+        #expect(oneSlide.actionTitle == "Export Carousel (1 Slide)")
+        #expect(oneSlide.consequenceLine.contains("Library order"))
+        #expect(oneSlide.blockedReason == ProjectExportPlan.carouselNeedsMoreFiles)
 
         let bundledExample = ProjectExportPlan.resolveMediaEdit(
             projectName: "Untitled Photo & Video", packageURL: nil, isScratch: true, config: config,
@@ -593,6 +605,13 @@ struct ProjectModelAndExportTests {
             activePresetTitle: "Web Crisp 2048")
         #expect(exportSet.actionTitle == "Export Set (9 Outputs)")
         #expect(exportSet.consequenceLine == "Video + Vertical + Poster · 3 files · → Exports/Product Shoot/")
+        let oneOutput = ProjectExportPlan.resolveMediaEdit(
+            projectName: "Product Shoot", packageURL: savedPackage, isScratch: false, config: setConfig,
+            scopedFiles: Array(mixedFiles.prefix(1)), currentFileName: "P1.jpg",
+            exportSetName: "Poster", exportSetOutputCount: 1,
+            photoPresetTitle: "Web Crisp 2048", videoPresetTitle: "YouTube 1080p",
+            activePresetTitle: "Web Crisp 2048")
+        #expect(oneOutput.actionTitle == "Export Set (1 Output)")
 
         let empty = ProjectExportPlan.resolveMediaEdit(
             projectName: "Product Shoot", packageURL: savedPackage, isScratch: false, config: config,

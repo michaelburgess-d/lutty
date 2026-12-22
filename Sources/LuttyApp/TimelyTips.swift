@@ -73,7 +73,7 @@ struct TimelyTip: Identifiable, Equatable, Hashable, Sendable {
                 kind: .trayToggles,
                 title: "Restore Hidden Panels",
                 trayText: "Tip: Show panels bottom-left",
-                detail: "Timeline, Media, and Inspector can be shown again any time from the bottom-left preview tray toggles or Reset UI.",
+                detail: "Show the timeline, media or Inspector again with the buttons at the bottom of the window. View ▸ Reset UI brings everything back.",
                 actionLabel: "Got It",
                 symbol: "sidebar.left"
             )

@@ -1,10 +1,16 @@
 import LuttyCore
 
-/// Reset UI (plan 57): the status line's leftmost item, View ▸ Reset UI, the command palette and any shortcut the
-/// person assigns (`ShortcutAction.resetUI`) all call `resetUI()`. The CLI's `ui action reset-ui` resets its own view
+/// The one place "Layout reset · Undo" shows: over the stage.
+@MainActor
+enum LayoutUndoNotices {
+    static let shared = UndoNoticeCenter()
+}
+
+/// Reset UI (plan 57): View ▸ Reset UI, the command palette, Settings › Interface and any shortcut the person assigns (`ShortcutAction.resetUI`) all call `resetUI()`. The CLI's `ui action reset-ui` resets its own view
 /// layout the same way.
 ///
-/// It is a layout preference, like Reset Layout: not undoable and not recorded by Automation. It leaves edits, the
+/// It is a layout preference, like Reset Layout: not in the edit history and not recorded by Automation. Its notice
+/// offers Undo, which puts back the layout and the open sections. It leaves edits, the
 /// selection, the page, shortcuts, theme and every other preference alone.
 @MainActor
 extension Workspace {
@@ -63,10 +69,23 @@ extension Workspace {
         // Through `changeLayout`, which is capture-aware: a capture session resets its in-memory copy, never the
         // person's saved layout.
         if previewFullscreen { leavePreviewFullscreen() }
+        let settings = LuttySettings.shared
+        let before = (layout: layout, expansion: previewExpansion, lanes: surfaceLanesOverride,
+                      collapsed: settings.collapsedSections, expanded: settings.expandedSections)
         resetLayout()
         resetSections()
         lastCommandNotice = "Layout reset"
         status = "Layout reset"
+        LayoutUndoNotices.shared.show("Layout reset", systemImage: "arrow.uturn.backward") { [weak self] in
+            guard let self else { return }
+            self.changeLayout { $0 = before.layout }
+            self.previewExpansion = before.expansion
+            self.surfaceLanesOverride = before.lanes
+            if !self.isCaptureSession {
+                settings.restoreSections(collapsed: before.collapsed, expanded: before.expanded)
+            }
+            self.status = "Layout restored"
+        }
     }
 
     /// The masthead chevron: Collapse All or Expand All for one tab or Settings subsection, mounted or not. Generation's

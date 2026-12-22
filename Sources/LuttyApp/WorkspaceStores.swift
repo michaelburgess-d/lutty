@@ -88,6 +88,8 @@ final class EnhanceStore {
 struct StyleHoverPreview {
     let id: UUID
     let look: Cube?
+    /// A saved custom style, previewed as a click would apply it. `look` is nil then.
+    var custom: CustomAdjustmentStyle?
 }
 
 @MainActor @Observable
@@ -141,6 +143,8 @@ final class ViewportZoomStore {
 @MainActor @Observable
 final class ExportProgressStore {
     var jobProgress: [UUID: Double] = [:]
+    /// The pace of everything exporting now. Views redraw with `jobProgress`, so this needn't be observed.
+    @ObservationIgnored var timeEstimate = ExportTimeEstimate()
 }
 
 /// Interactive search queries and background metadata revision isolated from `Workspace.objectWillChange`

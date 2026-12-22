@@ -466,7 +466,7 @@ package struct NLEAudioLaneView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Audio waveform")
         .accessibilityHint("Source waveform: the original recording, before Gain, Normalise and Cleanup.")
-        .help("Click or drag to scrub the edited timeline. Right-click for audio track options.")
+        .help("Click or drag to move the playhead. Right-click for sound options. The waveform is the original recording, before Gain, Normalise and Cleanup.")
     }
 
     private func audioWaveformTrackSurface(
@@ -633,10 +633,11 @@ package struct NLEAudioLaneView: View {
             .offset(x: clampedX, y: verticalInset + 2)
             .accessibilityLabel(isJCut ? "J-Cut \(formatted)" : "L-Cut \(formatted)")
             .accessibilityHint("Click to edit J/L audio split and crossfade.")
-            .help(
-                isJCut
-                    ? "J-Cut (\(formatted)) — Incoming audio leads picture cut. Click to adjust."
-                    : "L-Cut (\(formatted)) — Outgoing audio trails past picture cut. Click to adjust."
+            .optionTooltip(
+                isJCut ? "J-Cut \(formatted)" : "L-Cut \(formatted)",
+                detail: isJCut
+                    ? "The next shot’s sound starts before its picture. Click to adjust."
+                    : "This shot’s sound carries on under the next picture. Click to adjust."
             )
         }
     }
@@ -784,7 +785,7 @@ package struct NLEAudioLaneView: View {
     ) -> some View {
         Canvas { context, size in
             if item.ducked {
-                context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color.orange.opacity(0.10)))
+                context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(LuttyTheme.warning.opacity(0.10)))
             }
             drawWaveformChannels(
                 item: item,
@@ -879,7 +880,7 @@ package struct NLEAudioLaneView: View {
         height: CGFloat
     ) -> some View {
         // UX-076: subtle "Source" (and "Muted" when muted) caption tag at top-trailing edge
-        if showsSourceTag && width >= 64 {
+        if (showsSourceTag || item.isMuted) && width >= 64 {
             HStack(spacing: 4) {
                 if item.isMuted {
                     Text("Muted")
@@ -889,7 +890,7 @@ package struct NLEAudioLaneView: View {
                         .padding(.vertical, 0.5)
                         .background(LuttyTheme.canvas.opacity(0.75), in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
                 }
-                AudioSourceWaveformTag()
+                if showsSourceTag { AudioSourceWaveformTag() }
             }
             .padding(.top, 2)
             .padding(.trailing, 4)
@@ -995,7 +996,7 @@ package struct NLEAudioLaneView: View {
         }
         context.stroke(
             envPath,
-            with: .color(Color.yellow.opacity(item.isMuted ? 0.35 : 0.85)),
+            with: .color(LuttyTheme.marker.opacity(item.isMuted ? 0.35 : 0.85)),
             lineWidth: 1.25
         )
     }

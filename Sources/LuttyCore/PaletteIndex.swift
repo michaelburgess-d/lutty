@@ -142,12 +142,14 @@ package struct PaletteEntry: Identifiable, Equatable, Sendable {
     package let shortcutAction: ShortcutAction?
     package let settingKey: String?
     package let subtitle: String?
+    /// A setting's value now, such as "On" or "Graphite".
+    package let valueText: String?
 
     package var isEnabled: Bool { disabledReason == nil }
 
     package init(id: String, kind: Kind, title: String, keywords: [String] = [], shortcutText: String? = nil,
                  suggestedAction: String, disabledReason: String? = nil, shortcutAction: ShortcutAction? = nil,
-                 settingKey: String? = nil, subtitle: String? = nil) {
+                 settingKey: String? = nil, subtitle: String? = nil, valueText: String? = nil) {
         self.id = id
         self.kind = kind
         self.title = title
@@ -158,6 +160,7 @@ package struct PaletteEntry: Identifiable, Equatable, Sendable {
         self.shortcutAction = shortcutAction
         self.settingKey = settingKey
         self.subtitle = subtitle
+        self.valueText = valueText
     }
 }
 
@@ -171,6 +174,25 @@ package struct PaletteIndex: Sendable {
             self.count = count
         }
     }
+
+    /// What the palette lists first before anything is typed, after the person's own recent and frequent commands.
+    package static let starterIDs = [
+        "action:\(ShortcutAction.openFolder.rawValue)",
+        "action:\(ShortcutAction.enhance.rawValue)",
+        "action:\(ShortcutAction.quickExport.rawValue)",
+        "action:\(ShortcutAction.undo.rawValue)",
+        tourEntry.id,
+    ]
+
+    /// The first-run tour, which opens Help › Start Here.
+    package static let tourEntry = PaletteEntry(
+        id: "tutorial:tour",
+        kind: .tutorial,
+        title: "Take the 2-Minute Tour",
+        keywords: ["tour", "start here", "getting started", "new", "learn", "help", "introduction"],
+        suggestedAction: "Start Tour",
+        subtitle: "Help › Start Here"
+    )
 
     private let entries: [IndexedEntry]
 

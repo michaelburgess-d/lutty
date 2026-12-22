@@ -56,6 +56,8 @@ struct UnifyBrowser: View {
             if workspace.awaitingCapture { SettingsCaptureProbe(workspace: workspace) }
         }
         .background { UnifyTutorialSamples(workspace: workspace, unify: unify, tutorials: workspace.tutorials) }
+        .onAppear { unify.previewAppeared(true) }
+        .onDisappear { unify.previewAppeared(false) }
     }
 
     @StateObject private var toolbarWidthBox = ValueBox<CGFloat>(720)
@@ -121,7 +123,7 @@ struct UnifyBrowser: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .layoutPriority(-1)
-                .help(selectionSummary)
+                .luttyBannerTooltip("In This Reel", detail: selectionSummary)
             otherFolders
         } trailing: {
             if !unify.selection.isEmpty {
@@ -170,7 +172,6 @@ struct UnifyBrowser: View {
                 Section("In reel from other folders") {
                     ForEach(outside, id: \.self) { url in
                         Button("Remove \(url.lastPathComponent) from Reel") { unify.remove(url) }
-                            .help(url.path)
                     }
                 }
                 Divider()
@@ -187,10 +188,11 @@ struct UnifyBrowser: View {
             .menuStyle(.button)
             .buttonStyle(.plain)
             .fixedSize()
-            .help(outside.count == 1
-                  ? "1 file in the reel is from another folder. It still plays in the reel. Choose it to remove it."
-                  : "\(outside.count) files in the reel are from other folders. They still play in the reel. Choose one to remove it.")
             .accessibilityLabel("\(outside.count) in reel from other folders")
+            .optionTooltip(
+                "Files from Other Folders",
+                detail: "They play in the reel but aren’t in the folder shown below. Choose one to take it out."
+            )
         }
     }
 
@@ -303,7 +305,11 @@ struct UnifyBrowser: View {
                     .multilineTextAlignment(.center)
                     .accessibilityAddTraits(.isHeader)
 
-                GhostStoryboardStrip(hoveredTemplate: unify.hoveredTemplate)
+                if unify.offersCanvasChoice {
+                    ReelShapeChoice(unify: unify)
+                } else {
+                    GhostStoryboardStrip(hoveredTemplate: unify.hoveredTemplate)
+                }
 
                 HStack(spacing: 10) {
                     LuttyIconButton(
@@ -339,22 +345,24 @@ struct UnifyBrowser: View {
                     .foregroundStyle(LuttyTheme.secondary)
                     .accessibilityHidden(true)
 
-                Text("Build a Storyboard")
+                Text("Make a Reel")
                     .font(LuttyTheme.titleFont)
                     .accessibilityAddTraits(.isHeader)
 
-                Text("Open a folder of photos and videos — or drop files here — to build a Unify reel.")
+                Text("Open a folder of photos and videos, or drop files here.")
                     .font(LuttyTheme.bodyFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 420)
 
+                if unify.offersCanvasChoice { ReelShapeChoice(unify: unify) }
+
                 HStack(spacing: 10) {
                     LuttyIconButton(
                         title: "Open Folder…",
                         systemImage: "folder",
-                        detail: "Choose a folder of photos and videos to build a Unify reel.",
+                        detail: "Choose a folder of photos and videos for this reel.",
                         shortcut: .openFolder,
                         prominent: true,
                         showsTitle: true,
@@ -433,6 +441,42 @@ private struct UnifyAddMediaMenu: View {
             detail: "Open a folder or add photos and videos to your library.",
             action: .openFolder
         )
+    }
+}
+
+/// A new reel's shape, asked once while it is empty. Without a choice here, the first files added set it.
+private struct ReelShapeChoice: View {
+    @ObservedObject var unify: UnifyWorkspace
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                ForEach(UnifyOptions.Canvas.newProjectChoices, id: \.self) { canvas in
+                    LargeIconButton(
+                        title: canvas.shapeName,
+                        subtitle: canvas.shapeRatio,
+                        isSelected: unify.options.canvas == canvas,
+                        size: .compact
+                    ) {
+                        unify.chooseCanvas(canvas)
+                    } icon: {
+                        RoundedRectangle(cornerRadius: LuttyTheme.microCornerRadius)
+                            .strokeBorder(LuttyTheme.primary, lineWidth: 1.5)
+                            .aspectRatio(canvas.size.width / canvas.size.height, contentMode: .fit)
+                            .frame(width: 44, height: 40)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(width: 104)
+                    .optionTooltip("\(canvas.shapeName) \(canvas.shapeRatio)", detail: canvas.shapeUse)
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Reel shape")
+            Text("You can change this at any time under Format.")
+                .font(LuttyTheme.captionFont)
+                .foregroundStyle(LuttyTheme.secondary)
+        }
+        .accessibilityIdentifier("lutty.unify.shapeChoice")
     }
 }
 
@@ -539,28 +583,6 @@ private struct UnifyPreview: View {
         return hovered
     }
 
-    private var exportPreviewModeBarModel: CanvasModeBarModel {
-        let aspect: String = switch unify.options.canvas {
-        case .landscape1080, .landscape4K: "16:9"
-        case .portrait1080: "9:16"
-        case .square1080: "1:1"
-        case .portrait4x5: "4:5"
-        }
-        let updatingSuffix = (unify.isUpdating && unify.still != nil) ? " · Updating…" : ""
-        if let plan = unify.plan {
-            let shots = UnifyFormat.count(UnifyFormat.shotCount(in: plan), "shot")
-            return .passive(
-                "Reel Export preview · \(plan.width) × \(plan.height) · \(aspect) · \(UnifyFormat.duration(plan.duration)) (\(shots))\(updatingSuffix)",
-                systemImage: Page.export.icon
-            )
-        }
-        let size = unify.options.canvas.size
-        return .passive(
-            "Reel Export preview · \(Int(size.width)) × \(Int(size.height)) · \(aspect)\(updatingSuffix)",
-            systemImage: Page.export.icon
-        )
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
@@ -574,7 +596,7 @@ private struct UnifyPreview: View {
                 } else if unify.showsDraft, unify.draftIsCurrent {
                     UnifyDraftPlayer(player: unify.player)
                         .accessibilityElement()
-                        .accessibilityLabel("Draft playback")
+                        .accessibilityLabel("Reel preview")
                 } else if let still = unify.still, !unify.selection.isEmpty {
                     Image(decorative: still, scale: 1)
                         .resizable()
@@ -584,20 +606,14 @@ private struct UnifyPreview: View {
                         .accessibilityLabel(unify.isStale
                             ? "Previous storyboard frame"
                             : "Storyboard frame at \(UnifyFormat.duration(unify.inspectTime))")
+                    // The strip below says what went wrong and offers the way out, so the stage only says it is old.
                     if unify.isStale {
-                        staleOverlay
-                    } else if let error = unify.stillError, !unify.isUpdating {
-                        problem(error).padding(12).background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
+                        stagePill("Preview is out of date", systemImage: "clock.arrow.circlepath", accent: false)
+                    } else if unify.stillError != nil, !unify.isUpdating {
+                        stagePill("This frame can’t be shown", systemImage: "exclamationmark.triangle", accent: false)
                     }
                 } else {
                     placeholder
-                }
-            }
-            .overlay(alignment: .top) {
-                if isExportPreview {
-                    CanvasModeBar(model: exportPreviewModeBarModel)
-                        .padding(.top, 12)
-                        .allowsHitTesting(false)
                 }
             }
             .overlay(alignment: .topLeading) {
@@ -615,23 +631,19 @@ private struct UnifyPreview: View {
         if let hovered = hoveredOtherTemplate {
             stagePill("Previewing \(hovered.title) — click to apply", systemImage: hovered.icon, accent: true)
         } else if unify.isUpdating, unify.still != nil {
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.mini)
-                Text("Updating…")
-                    .font(LuttyTheme.secondaryFont)
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(.black.opacity(0.68), in: Capsule())
-            .allowsHitTesting(false)
+            ProgressView()
+                .controlSize(.small)
+                .padding(6)
+                .background(.black.opacity(0.68), in: Capsule())
+                .allowsHitTesting(false)
+                .accessibilityLabel("Updating the reel")
         } else if !unify.showsDraft,
                   !unify.draftIsCurrent,
                   !unify.isStale,
                   unify.stillError == nil,
                   unify.plan != nil,
                   unify.still != nil {
-            stagePill("Frame preview — press Play to watch it move", systemImage: "play.circle", accent: false)
+            stagePill("Still frame. Press Play to watch it move", systemImage: "play.circle", accent: false)
         }
     }
 
@@ -645,99 +657,24 @@ private struct UnifyPreview: View {
             .allowsHitTesting(false)
     }
 
-    private var staleOverlay: some View {
-        let reason = unify.statusError ?? "Planning failed."
-        return VStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(LuttyTheme.titleFont)
-                .foregroundStyle(LuttyTheme.warning)
-                .accessibilityHidden(true)
-            Text("Couldn't update: \(reason) Showing the previous version.")
-                .font(LuttyTheme.secondaryFont)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.white.opacity(0.92))
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 360)
-            HStack(spacing: 8) {
-                LuttyIconButton(
-                    title: "Retry",
-                    systemImage: "arrow.clockwise",
-                    detail: "Read the files and soundtrack again and rebuild the storyboard.",
-                    showsTitle: true
-                ) {
-                    unify.retry()
-                }
-                if unify.soundtrackIssue != nil {
-                    LuttyIconButton(
-                        title: "Remove Soundtrack",
-                        systemImage: "xmark",
-                        detail: "Clear the soundtrack from this Unify reel.",
-                        showsTitle: true
-                    ) {
-                        unify.options.audio.soundtrack = nil
-                    }
-                }
-            }
-        }
-        .padding(14)
-        .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
-    }
-
+    /// Nothing to show yet. Progress is where Export is, and problems are in the strip below.
     @ViewBuilder
     private var placeholder: some View {
-        VStack(spacing: 10) {
-            if unify.isUpdating {
-                if case let .analyzing(done, total) = unify.status {
-                    ProgressView(value: Double(done), total: Double(max(1, total))).frame(width: 220)
-                    Text("Analysing \(min(done + 1, total)) of \(total)…").foregroundStyle(LuttyTheme.secondary)
-                } else {
-                    ProgressView().controlSize(.small)
-                    Text("Updating…").foregroundStyle(LuttyTheme.secondary)
-                }
-            } else {
-                switch unify.status {
-                case .empty:
-                    Image(systemName: Page.unify.icon).font(.largeTitle).foregroundStyle(LuttyTheme.secondary)
-                        .accessibilityLabel("Preview")
-                case let .analyzing(done, total):
-                    ProgressView(value: Double(done), total: Double(max(1, total))).frame(width: 220)
-                    Text("Analysing \(min(done + 1, total)) of \(total)…").foregroundStyle(LuttyTheme.secondary)
-                case .planning:
-                    ProgressView().controlSize(.small)
-                    Text("Updating…").foregroundStyle(LuttyTheme.secondary)
-                case .ready:
-                    if let error = unify.stillError { problem(error) } else { ProgressView().controlSize(.small) }
-                case let .failed(message):
-                    problem(message)
-                }
+        if unify.isUpdating || (unify.status == .ready && unify.stillError == nil) {
+            VStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("Getting the reel ready").foregroundStyle(LuttyTheme.secondary)
             }
-        }
-    }
-
-    private func problem(_ message: String) -> some View {
-        VStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle").font(LuttyTheme.titleFont).foregroundStyle(LuttyTheme.warning)
-                .accessibilityHidden(true)
-            Text(message).multilineTextAlignment(.center).foregroundStyle(LuttyTheme.secondary)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 24)
-            HStack(spacing: 8) {
-                LuttyIconButton(title: "Retry", systemImage: "arrow.clockwise",
-                                detail: "Read the files and soundtrack again and rebuild the storyboard.", showsTitle: true) {
-                    unify.retry()
-                }
-                if unify.soundtrackIssue != nil {
-                    LuttyIconButton(
-                        title: "Remove Soundtrack",
-                        systemImage: "xmark",
-                        detail: "Clear the soundtrack from this Unify reel.",
-                        showsTitle: true
-                    ) {
-                        unify.options.audio.soundtrack = nil
-                    }
-                }
+            .accessibilityElement(children: .combine)
+        } else {
+            VStack(spacing: 10) {
+                Image(systemName: Page.unify.icon)
+                    .font(.largeTitle)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .accessibilityHidden(true)
+                Text("Nothing to show yet").foregroundStyle(LuttyTheme.secondary)
             }
+            .accessibilityElement(children: .combine)
         }
     }
 }
@@ -766,8 +703,8 @@ private struct UnifyDraftPlayer: NSViewRepresentable {
     }
 }
 
-/// Slim, conditional status & recovery strip shown below `UnifyPreview` ONLY when there is an active
-/// orientation mismatch suggestion, failed-file recovery, stale plan error, or planning warning.
+/// What is wrong with the reel and how to put it right, under the preview. It is the only place that says so: the
+/// stage and the Export button point here.
 @MainActor
 private struct UnifyStatusStrip: View {
     @ObservedObject var workspace: Workspace
@@ -777,8 +714,24 @@ private struct UnifyStatusStrip: View {
         unify.selection.filter { unify.issues[$0] != nil }
     }
 
+    /// The planning error, unless the row for unreadable files already says it.
+    private var planningError: String? {
+        guard let error = unify.statusError, unify.soundtrackIssue != nil || failedURLs.isEmpty else { return nil }
+        return error
+    }
+
+    private var previewError: String? {
+        if case let .failed(message) = unify.draft { return message }
+        return nil
+    }
+
+    private var frameError: String? {
+        guard unify.statusError == nil, failedURLs.isEmpty, !unify.isUpdating else { return nil }
+        return unify.stillError
+    }
+
     private var hasAnyContent: Bool {
-        unify.isStale
+        planningError != nil || previewError != nil || frameError != nil
             || unify.activeOrientationMismatch != nil
             || !failedURLs.isEmpty
             || !(unify.plan?.warnings.isEmpty ?? true)
@@ -787,21 +740,33 @@ private struct UnifyStatusStrip: View {
     var body: some View {
         if hasAnyContent {
             VStack(alignment: .leading, spacing: 5) {
-                if unify.isStale {
-                    let reason = unify.statusError ?? "Planning failed."
-                    HStack(spacing: 6) {
-                        Label("Couldn't update: \(reason) Showing the previous version.", systemImage: "exclamationmark.triangle.fill")
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(LuttyTheme.warning)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .help("Couldn't update: \(reason) Showing the previous version.")
-                        Spacer(minLength: 4)
-                        Button("Retry") { unify.retry() }
+                if let planningError {
+                    LuttyBanner(
+                        severity: .warning,
+                        title: unify.isStale ? "The reel couldn’t be updated" : "The reel couldn’t be made",
+                        message: planningError,
+                        actionTitle: "Try Again",
+                        action: { unify.retry() }
+                    )
+                    if unify.soundtrackIssue != nil {
+                        Button("Remove the Soundtrack") { unify.options.audio.soundtrack = nil }
                             .buttonStyle(LuttyLinkButtonStyle())
-                            .fixedSize()
-                            .help("Retry analysing files and rebuilding the reel.")
+                            .optionTooltip("Remove the Soundtrack", detail: "The reel then plays without music. The file isn’t deleted.")
                     }
+                }
+
+                if let previewError {
+                    LuttyBanner(
+                        severity: .warning,
+                        title: "The preview couldn’t be made",
+                        message: previewError,
+                        actionTitle: "Try Again",
+                        action: { unify.togglePlayback() }
+                    )
+                }
+
+                if let frameError {
+                    LuttyBanner(severity: .warning, message: frameError, actionTitle: "Try Again", action: { unify.retry() })
                 }
 
                 if let mismatch = unify.activeOrientationMismatch {
@@ -813,13 +778,13 @@ private struct UnifyStatusStrip: View {
                 }
 
                 if let warnings = unify.plan?.warnings, let first = warnings.first {
-                    let summary = warnings.count > 1 ? "\(first) (+\(warnings.count - 1) more)" : first
+                    let summary = warnings.count > 1 ? "\(first) (and \(warnings.count - 1) more)" : first
                     Label(summary, systemImage: "exclamationmark.triangle.fill")
                         .font(LuttyTheme.captionFont)
                         .foregroundStyle(LuttyTheme.warning)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .help(warnings.joined(separator: "\n"))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .luttyBannerTooltip("About This Reel", detail: warnings.joined(separator: "\n"))
                 }
             }
             .padding(.horizontal, 12)
@@ -835,13 +800,13 @@ private struct UnifyStatusStrip: View {
     }
 
     private func orientationMismatchPill(_ mismatch: UnifyWorkspace.OrientationMismatch) -> some View {
-        let orientationWord = mismatch.clipsArePortrait ? "portrait" : "landscape"
+        let orientationWord = mismatch.clipsArePortrait ? "upright" : "wide"
         return HStack(spacing: 8) {
             Image(systemName: "rectangle.portrait.rotate")
                 .font(LuttyTheme.captionFont)
                 .foregroundStyle(LuttyTheme.accent)
                 .accessibilityHidden(true)
-            Text("\(mismatch.mismatchedCount) of \(mismatch.totalCount) files are \(orientationWord) — Switch to \(mismatch.suggestedLabel)?")
+            Text("\(mismatch.mismatchedCount) of \(mismatch.totalCount) files are \(orientationWord).")
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.primary)
                 .lineLimit(2)
@@ -851,20 +816,11 @@ private struct UnifyStatusStrip: View {
             }
             .buttonStyle(LuttyLinkButtonStyle())
             .fixedSize()
-            .help("Switch the reel canvas to \(mismatch.suggestedLabel). Undoable with ⌘Z.")
+            .optionTooltip("Switch to \(mismatch.suggestedLabel)", detail: "Changes the reel’s shape so these files fill the picture. You can undo it.")
             Spacer(minLength: 0)
-            Button {
+            LuttyCloseButton(label: "Keep This Shape", detail: "Hides this suggestion.") {
                 unify.dismissOrientationMismatch()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .help("Dismiss this orientation suggestion.")
-            .accessibilityLabel("Dismiss orientation suggestion")
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 5)
@@ -888,23 +844,23 @@ private struct UnifyStatusStrip: View {
             Text(title)
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .help(detail)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .luttyBannerTooltip("Files Lutty Can’t Read", detail: detail)
             Spacer(minLength: 4)
-            Button(urls.count == 1 ? "Retry" : "Retry Failed") {
+            Button("Try Again") {
                 unify.retry()
             }
             .buttonStyle(LuttyButtonStyle(compact: true))
             .font(LuttyTheme.captionFont.weight(.medium))
-            .optionTooltip("Retry Failed Files", detail: "Read the failed files again and rebuild the reel.")
+            .optionTooltip("Try Again", detail: "Read the failed files again and rebuild the reel.")
 
-            Button(urls.count == 1 ? "Remove from Reel" : "Remove Failed") {
+            Button("Remove from Reel") {
                 unify.remove(urls)
             }
             .buttonStyle(LuttyButtonStyle(compact: true))
             .font(LuttyTheme.captionFont.weight(.medium))
-            .optionTooltip("Remove Failed from Reel", detail: "Remove unreadable files from the reel. Files on disk are not deleted.")
+            .optionTooltip("Remove from Reel", detail: "Takes unreadable files out of the reel. The files themselves aren’t deleted.")
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 5)

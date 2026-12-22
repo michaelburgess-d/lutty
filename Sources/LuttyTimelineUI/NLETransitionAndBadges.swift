@@ -20,6 +20,8 @@ package struct NLETransitionJoinView: View {
     package var isHighlighted: Bool = false
     /// Shows a + on a plain cut beside the selected shot.
     package var showsAddTransition: Bool = false
+    /// The shots on either side, so each join has its own spoken name.
+    package var shotTitles: (before: String, after: String)? = nil
     package let onSelect: () -> Void
     package let onResize: (Double) -> Void
     package var onRemoveCut: (() -> Void)? = nil
@@ -45,6 +47,13 @@ package struct NLETransitionJoinView: View {
                 cursorPushed = false
             }
         }
+    }
+
+    /// "Dissolve between Lavender and Pacific Ocean". The length is the value.
+    private func spokenName(isCut: Bool) -> String {
+        let kind = isCut ? "Cut" : join.kindTitle
+        guard let shotTitles else { return isCut ? kind : "\(kind) transition" }
+        return "\(kind) between \(shotTitles.before) and \(shotTitles.after)"
     }
 
     private var effectiveHitHeight: CGFloat {
@@ -74,7 +83,7 @@ package struct NLETransitionJoinView: View {
             joinState.setCursorPushed(false)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(isCut ? "Cut" : "\(join.kindTitle) transition")
+        .accessibilityLabel(spokenName(isCut: isCut))
         .accessibilityValue(join.duration > 0 ? NLETimelineView.formatDurationShort(join.duration) : "Cut at \(NLETimelineView.formatTimecode(join.joinTime))")
         .accessibilityHint(
             canEdit
@@ -126,7 +135,7 @@ package struct NLETransitionJoinView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Cut at \(NLETimelineView.formatTimecode(join.joinTime))")
+            .accessibilityLabel(spokenName(isCut: true))
             .luttyContextMenu(isEnabled: canRemoveCut && onRemoveCut != nil) {
                 guard let onRemoveCut, canRemoveCut else { return nil }
                 let menu = LuttyNativeMenu.menu(title: "Cut")
@@ -173,7 +182,7 @@ package struct NLETransitionJoinView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(join.kindTitle) transition")
+        .accessibilityLabel(spokenName(isCut: false))
         .luttyContextMenu(isEnabled: canEdit && onRemoveTransition != nil) {
             guard let onRemoveTransition else { return nil }
             let menu = LuttyNativeMenu.menu(title: "Transition")
@@ -229,12 +238,12 @@ package struct NLETransitionJoinView: View {
         switch join.kind {
         case .cut: .secondary
         case .crossfade, .dissolve: LuttyTheme.accent
-        case .dipToBlack: .indigo
+        case .dipToBlack: LuttyTheme.looksRailAccent
         case .dipToWhite: LuttyTheme.primary
-        case .slide, .wipe: .teal
-        case .whipBlur, .zoomCut: .purple
+        case .slide, .wipe: LuttyTheme.guide
+        case .whipBlur, .zoomCut: LuttyTheme.looksRailAccent
         case .flash, .filmBurn: LuttyTheme.warning
-        case .beatCut: .mint
+        case .beatCut: LuttyTheme.success
         }
     }
 
@@ -249,6 +258,7 @@ package struct NLETransitionJoinView: View {
         isSelected: Bool,
         isHighlighted: Bool = false,
         showsAddTransition: Bool = false,
+        shotTitles: (before: String, after: String)? = nil,
         onSelect: @escaping () -> Void,
         onResize: @escaping (Double) -> Void,
         onRemoveCut: (() -> Void)? = nil,
@@ -264,6 +274,7 @@ package struct NLETransitionJoinView: View {
         self.isSelected = isSelected
         self.isHighlighted = isHighlighted
         self.showsAddTransition = showsAddTransition
+        self.shotTitles = shotTitles
         self.onSelect = onSelect
         self.onResize = onResize
         self.onRemoveCut = onRemoveCut
@@ -307,6 +318,11 @@ package struct NLEDiamondTransitionShape: Shape {
 /// by category with counts (`"Styles 2 · Mask · Crop"`) when tight. Plain click jumps to the owning
 /// inspector section; right-click offers **Bypass** / **Enable**; `⌥`-click remains an accelerator.
 package struct NLEEffectBadgeStrip: View {
+    /// "Show 1 Effect" or "Show All 3 Effects".
+    package static func showEffectsTitle(count: Int) -> String {
+        count == 1 ? "Show 1 Effect" : "Show All \(count) Effects"
+    }
+
     package let badges: [NLEEffectBadge]
     package let availableWidth: CGFloat
     package var compact: Bool = false
@@ -343,8 +359,8 @@ package struct NLEEffectBadgeStrip: View {
                         }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Show all \(badges.count) effects")
-                .help("Show all \(badges.count) applied effects.")
+                .accessibilityLabel(Self.showEffectsTitle(count: badges.count))
+                .optionTooltip(Self.showEffectsTitle(count: badges.count), detail: "Open an effect, or turn it off and on.")
                 .popover(isPresented: $showingOverflowPopover.value, arrowEdge: .bottom) {
                     NLEEffectOverflowPopover(
                         title: "Applied Effects (\(badges.count))",
@@ -383,8 +399,8 @@ package struct NLEEffectBadgeStrip: View {
                             }
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Show all \(badges.count) effects")
-                    .help("Show all \(badges.count) applied effects.")
+                    .accessibilityLabel(Self.showEffectsTitle(count: badges.count))
+                    .optionTooltip(Self.showEffectsTitle(count: badges.count), detail: "Open an effect, or turn it off and on.")
                     .popover(isPresented: $showingOverflowPopover.value, arrowEdge: .bottom) {
                         NLEEffectOverflowPopover(
                             title: "Applied Effects (\(badges.count))",
@@ -491,9 +507,9 @@ package struct NLEEffectBadgeStrip: View {
 
     package static func sectionDisplayName(_ sectionID: String) -> String {
         switch sectionID {
-        case "styles.layers": "Style Layers"
+        case "styles.layers": "Local Masks"
         case "styles.controls": "Adjustments"
-        case "styles.source": "Source"
+        case "styles.source": "Input Profile"
         case "picture.crop": "Crop & Framing"
         case "picture.geometry": "Crop & Framing"
         case "picture.perspective": "Perspective & Lens"
@@ -503,13 +519,17 @@ package struct NLEEffectBadgeStrip: View {
         case "video.transitions": "Transitions"
         case "video.motion": "Clip Motion"
         case "video.fx": "Video FX"
-        case "video.frameProcessing": "Frame Processing"
+        case "video.frameProcessing", "styles.controls.motion": "Motion & Noise"
         case "timeline.retime": "Shot Speed"
         case "audio.track": "Audio Track"
         case "audio.level": "Loudness"
-        case "audio.cleanup": "Audio Cleanup"
-        case "audio.equalizer": "Audio Equaliser"
-        case "audio.match": "Loudness"
+        case "audio.cleanup": "Cleanup"
+        case "audio.equalizer": "Equaliser"
+        case "audio.match": "Match Audio"
+        case "unify.transitions": "Transitions and Motion"
+        case "unify.look": "Grading"
+        case "unify.audio", "record.composite.audio": "Audio"
+        case "record.composite.scenes": "Scenes"
         default: sectionID
         }
     }

@@ -19,70 +19,89 @@ struct CompositePrimaryActionHeader: View {
     }
 
     var body: some View {
-        Group {
-            if composite.isExporting {
-                PrimaryActionHeader(
-                    title: "Cancel Export",
-                    systemImage: "xmark.circle",
-                    consequence: "Exporting \(composite.project.name)… \(Int((composite.exportProgress * 100).rounded()))%",
-                    identifier: "lutty.composite.export",
-                    prominentTint: LuttyTheme.error,
-                    isBusy: true,
-                    action: composite.cancelExport
-                )
-                .banner {
-                    ProgressView(value: composite.exportProgress)
-                        .accessibilityLabel("Export progress")
-                }
-            } else {
-                let plan = workspace.compositeExportPlan()
-                let askEachTime = workspace.activeProject?.exportConfiguration.composite.askDestinationEachTime ?? false
-                let buttonTitle = askEachTime ? "\(plan.actionTitle)…" : plan.actionTitle
-                let canExport = composite.plan != nil && composite.duration > 0 && !plan.isBlocked
-                let blocked: PrimaryActionHeader.BlockedReason? = canExport ? nil : PrimaryActionHeader.BlockedReason(
-                    message: plan.blockedReason ?? "Add sources to export",
-                    detail: "Open Sources to add or relink video, camera, screen, or audio files."
-                ) {
-                    LuttySectionRegistry.open("record.composite.sources")
-                }
-                PrimaryActionHeader(
-                    title: buttonTitle,
-                    systemImage: "square.and.arrow.up",
-                    consequence: plan.consequenceLine,
-                    blockedReason: blocked,
-                    identifier: "lutty.composite.export"
-                ) {
-                    workspace.exportCurrentProject()
-                }
-                .trailingActions {
-                    HStack(spacing: 4) {
-                        LuttyIconButton(
-                            title: "Configure…",
-                            systemImage: "slider.horizontal.3",
-                            detail: "Open Export to configure Composite resolution, codec, destination, and post notes.",
-                            showsTitle: true
-                        ) {
-                            workspace.page = .export
-                            LuttySectionRegistry.open("export.composite.output")
-                        }
-                        .accessibilityIdentifier("lutty.composite.configureExport")
-
-                        if composite.lastExportURL != nil {
-                            LuttyIconButton(
-                                title: "Reveal",
-                                systemImage: "folder",
-                                detail: "Reveal the last exported video in Finder.",
-                                showsTitle: true
-                            ) {
-                                composite.revealLastExport()
-                            }
-                            .accessibilityIdentifier("lutty.composite.revealLast")
-                        }
-                    }
-                }
+        let plan = workspace.compositeExportPlan()
+        let askEachTime = workspace.activeProject?.exportConfiguration.composite.askDestinationEachTime ?? false
+        PrimaryActionHeader(
+            title: askEachTime ? "\(plan.actionTitle)…" : plan.actionTitle,
+            systemImage: "square.and.arrow.up",
+            consequence: plan.consequenceLine,
+            blockedReason: composite.exportBlockedReason(missingFiles: composite.missingSourceCount) {
+                LuttySectionRegistry.open("record.composite.sources")
+            },
+            identifier: "lutty.composite.export",
+            running: composite.headerRunning
+        ) {
+            workspace.exportCurrentProject()
+        }
+        .banner {
+            CompositeExportResultBanner(composite: composite)
+            if let notice = composite.notice {
+                LuttyBanner(message: notice, dismissAction: composite.dismissNotice)
+                    .accessibilityIdentifier("lutty.composite.notice")
             }
         }
         .accessibilityIdentifier("lutty.composite.readinessHeader")
+    }
+}
+
+extension CompositeWorkspace {
+    var missingSourceCount: Int {
+        project.sources.count { !FileManager.default.fileExists(atPath: resolvedURL(for: $0).path) }
+    }
+
+    /// Why the talk can't be exported yet, in the same words on Compose and Export. Nil when it can.
+    func exportBlockedReason(missingFiles: Int, openSources: @escaping () -> Void) -> PrimaryActionHeader.BlockedReason? {
+        if missingFiles > 0 {
+            return .init(
+                message: missingFiles == 1 ? "1 source file is missing" : "\(missingFiles) source files are missing",
+                detail: "Opens Sources. Put the file back where it was, or remove the source and add it again.",
+                openFixingSection: openSources
+            )
+        }
+        if project.sources.isEmpty {
+            return .init(message: "Add sources to export", detail: "Opens Sources, where you add recordings, photos and sound.",
+                         openFixingSection: openSources)
+        }
+        if plan == nil || duration <= 0 {
+            return .init(message: planError == nil ? "Getting the timeline ready" : "Fix the problem under the preview to export")
+        }
+        return nil
+    }
+}
+
+/// How the last export went, under the button that started it. Compose and Export both use it.
+@MainActor
+struct CompositeExportResultBanner: View {
+    @ObservedObject var composite: CompositeWorkspace
+
+    var body: some View {
+        if composite.isExporting {
+            EmptyView()
+        } else if let error = composite.exportError {
+            LuttyBanner(
+                severity: .error,
+                title: "Export stopped",
+                message: "\(error) Your project is unchanged.",
+                actionTitle: composite.retryLastExport == nil ? nil : "Try Again",
+                action: composite.retryLastExport,
+                dismissAction: composite.dismissLastExportStatus
+            )
+            .accessibilityIdentifier("lutty.composite.export.failed")
+            Button("Choose Another Folder…", action: composite.presentExportVideoPanel)
+                .buttonStyle(LuttyLinkButtonStyle())
+                .optionTooltip("Choose Another Folder", detail: "Exports again to a folder and name you pick now.")
+                .accessibilityIdentifier("lutty.composite.export.chooseFolder")
+        } else if let output = composite.lastExportURL {
+            LuttyBanner(
+                title: "Exported \(output.lastPathComponent)",
+                message: "In “\(output.deletingLastPathComponent().lastPathComponent)”.",
+                systemImage: "checkmark.circle",
+                actionTitle: "Show in Finder",
+                action: composite.revealLastExport,
+                dismissAction: composite.dismissLastExportStatus
+            )
+            .accessibilityIdentifier("lutty.composite.export.done")
+        }
     }
 }
 
@@ -96,52 +115,16 @@ struct CompositePanel: View {
     @StateObject private var cardDraft = TitleCardDraft()
 
     @MainActor private final class TitleCardDraft: ObservableObject {
-        @Published var title = "Title"
-        @Published var subtitle = ""
-        @Published var speaker = ""
-        @Published var date = "{date}"
-        @Published var durationSeconds = 3.0
-        @Published var backgroundKind = BackgroundKind.solid
-        @Published var primaryHex = "#111318"
-        @Published var bottomHex = "#07090E"
-        @Published var imagePath = ""
-        @Published var blurredSourceID = ""
-        @Published var shiftTimeline = true
+        @Published var card = CompositeTitleCard(title: "Title", date: "{date}")
+        @Published var seconds = 3.0
+        @Published var pushesRestLater = true
         @Published var editingExisting = true
 
-        enum BackgroundKind: String, CaseIterable, Identifiable {
-            case solid = "Solid"
-            case gradient = "Gradient"
-            case image = "Image"
-            case blurredSource = "Blurred Source"
-
-            var id: Self { self }
-        }
-
-        func makeCard(fallbackSourceID: String?) -> CompositeTitleCard {
-            let background: CompositeTitleCardBackground = switch backgroundKind {
-            case .solid: .solid(hex: primaryHex.isEmpty ? "#111318" : primaryHex)
-            case .gradient: .gradient(
-                topHex: primaryHex.isEmpty ? "#1A2233" : primaryHex,
-                bottomHex: bottomHex.isEmpty ? "#07090E" : bottomHex
-            )
-            case .image: imagePath.isEmpty ? .solid(hex: "#111318") : .image(path: imagePath)
-            case .blurredSource:
-                if !blurredSourceID.isEmpty {
-                    .blurredSource(sourceID: blurredSourceID)
-                } else if let fallbackSourceID {
-                    .blurredSource(sourceID: fallbackSourceID)
-                } else {
-                    .solid(hex: "#111318")
-                }
-            }
-            return CompositeTitleCard(
-                title: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Title" : title,
-                subtitle: subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : subtitle,
-                speaker: speaker.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : speaker,
-                date: date.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : date,
-                background: background
-            )
+        /// An empty title would add a card nobody can see.
+        var finished: CompositeTitleCard {
+            var copy = card
+            if copy.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { copy.title = "Title" }
+            return copy
         }
     }
 
@@ -150,71 +133,72 @@ struct CompositePanel: View {
                         detail: "\(composite.project.sources.count)") {
             sourcesContent
         }
-        LuttyDisclosure("Scene", id: "record.composite.scene", systemImage: "film.stack",
-                        detail: composite.selectedScene.map { $0.name ?? composite.project.layout(forID: $0.layoutID)?.name ?? $0.layoutID } ?? "None") {
-            sceneContent
+        // Before there is anything to watch, the other sections would only show controls that do nothing.
+        if composite.hasContent {
+            LuttyDisclosure("Scene", id: "record.composite.scene", systemImage: "film.stack",
+                            detail: composite.selectedScene.map { $0.name ?? composite.project.layout(forID: $0.layoutID)?.name ?? $0.layoutID } ?? "None") {
+                sceneContent
+            }
+            .resetAction(title: "Reset Scene Layout",
+                         detail: "Puts this scene’s layout back to how it started. Its sources and timing stay.",
+                         disabled: composite.isPlaying || !composite.hasCustomizedActiveLayout) {
+                composite.resetStudioLayoutToTemplate()
+            }
         }
-        LuttyDisclosure("Layout", id: "record.composite.layouts", systemImage: "rectangle.3.group",
-                        detail: composite.activeLayoutName) {
-            layoutsContent
+        if composite.hasContent || composite.isEditingRegions || composite.isDetectingRegions {
+            LuttyDisclosure("Regions", id: "record.composite.regions", systemImage: "viewfinder.rectangular",
+                            detail: regionsSectionDetail,
+                            busy: composite.isDetectingRegions,
+                            revealed: composite.isEditingRegions) {
+                CompositeRegionsSectionContent(composite: composite)
+            }
+            .paletteTarget(.compositeRegions)
         }
-        .resetAction(title: "Reset Layout",
-                     detail: "Reset this scene's layout customisations to its template.",
-                     disabled: composite.isPlaying || !composite.hasCustomizedActiveLayout) {
-            composite.resetStudioLayoutToTemplate()
-        }
-        LuttyDisclosure("Regions", id: "record.composite.regions", systemImage: "viewfinder.rectangular",
-                        detail: regionsSectionDetail,
-                        busy: composite.isDetectingRegions,
-                        revealed: composite.isEditingRegions) {
-            CompositeRegionsSectionContent(composite: composite)
-        }
-        .paletteTarget(.compositeRegions)
         LuttyDisclosure("Titles", id: "record.composite.titles", systemImage: "textformat",
                         detail: titlesSectionDetail) {
             titlesContent
         }
-        LuttyDisclosure("Audio", id: "record.composite.audio", systemImage: "waveform",
-                        detail: audioSectionDetail) {
-            audioContent
-        }
-        .resetAction(title: "Reset Composite Audio",
-                     detail: "Restore default primary voice, levels, ducking and fades.",
-                     disabled: composite.project.audio == CompositeAudioSettings()) {
-            composite.resetAudioSettings()
-        }
-        LuttyDisclosure("Output", id: "record.composite.output", systemImage: "square.and.arrow.up",
-                        detail: outputSectionDetail,
-                        revealed: composite.isExporting) {
-            outputContent
-        }
-        .resetAction(title: "Reset Composite Output",
-                     detail: "Restore default canvas size, frame rate, format, dynamic range and preview settings.",
-                     disabled: composite.isExporting || composite.project.output == CompositeOutputSettings()) {
-            composite.resetOutputSettings()
-        }
-        LuttyDisclosure("Layout Parts", id: "record.composite.layoutParts", systemImage: "square.3.layers.3d",
-                        detail: "\(composite.activeEditableLayout.unifiedLayerOrder().count)") {
-            RecordLayoutPartsContent(studio: record.compositeStudioAdapter())
-        }
-        .resetAction(title: "Reset Layout Parts",
-                     detail: "Reset all layout parts to the active template.",
-                     disabled: composite.isPlaying || !composite.hasCustomizedActiveLayout) {
-            composite.resetStudioLayoutToTemplate()
-        }
-        let styleTargetID = composite.selectedStudioPartID
-        LuttyDisclosure("Part Styling", id: "record.composite.styles", systemImage: "paintbrush",
-                        detail: selectedStudioStyleDetail) {
-            RecordStylesContent(studio: record.compositeStudioAdapter())
-        }
-        .resetAction(title: "Reset Part Style",
-                     detail: "Reset the selected layout part to its template defaults.",
-                     disabled: composite.isPlaying
-                         || styleTargetID == nil
-                         || !(styleTargetID.map { composite.hasCustomizedStudioPart($0) } ?? false)) {
-            if let styleTargetID {
-                composite.resetStudioPartToTemplate(styleTargetID)
+        if composite.hasContent {
+            LuttyDisclosure("Audio", id: "record.composite.audio", systemImage: "waveform",
+                            detail: audioSectionDetail) {
+                audioContent
             }
+            .resetAction(title: "Reset Composite Audio",
+                         detail: "Restore default primary voice, levels, ducking and fades.",
+                         disabled: composite.project.audio == CompositeAudioSettings()) {
+                composite.resetAudioSettings()
+            }
+            LuttyDisclosure("Output", id: "record.composite.output", systemImage: "square.and.arrow.up",
+                            detail: outputSectionDetail) {
+                outputContent
+            }
+            .resetAction(title: "Reset Composite Output",
+                         detail: "Restore default canvas size, frame rate, format, dynamic range and preview settings.",
+                         disabled: composite.isExporting || composite.project.output == CompositeOutputSettings()) {
+                composite.resetOutputSettings()
+            }
+            LuttyDisclosure("Layout Parts", id: "record.composite.layoutParts", systemImage: "square.3.layers.3d",
+                            detail: selectedPartDetail) {
+                layoutPartsContent
+            }
+            .resetAction(title: "Reset Part",
+                         detail: "Puts the selected part back to how the layout started.",
+                         disabled: composite.isPlaying
+                             || !(composite.selectedStudioPartID.map { composite.hasCustomizedStudioPart($0) } ?? false)) {
+                if let part = composite.selectedStudioPartID {
+                    composite.resetStudioPartToTemplate(part)
+                }
+            }
+        }
+    }
+
+    private var layoutPartsContent: some View {
+        let studio = record.compositeStudioAdapter()
+        return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            RecordLayoutPartsContent(studio: studio)
+            LuttyDivider()
+            LuttyGroupLabel("Style", detail: composite.selectedStudioPartID.map { studio.partName(for: $0) })
+            RecordStylesContent(studio: studio)
         }
     }
 
@@ -229,16 +213,14 @@ struct CompositePanel: View {
     }
 
     private var outputSectionDetail: String {
-        if composite.isExporting {
-            return "\(Int((composite.exportProgress * 100).rounded()))%"
-        }
         let out = composite.project.output
         return "\(out.width)×\(out.height) · \(out.frameRate.title) fps"
     }
 
-    // MARK: - 1. Layouts (3×3 grid of 9 built-in layouts)
+    // MARK: - 1. Layouts, inside Scene
 
-    private var layoutsContent: some View {
+    private var layoutGrid: some View {
+        let studio = record.compositeStudioAdapter()
         let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
         return VStack(alignment: .leading, spacing: 8) {
             LazyVGrid(columns: columns, spacing: 6) {
@@ -246,10 +228,28 @@ struct CompositePanel: View {
                     layoutTile(layout)
                 }
             }
-            Text("Click a tile or press 1–9 while playing to switch layouts at the playhead.")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if !studio.userLayouts.isEmpty {
+                LuttyTitleMenu(
+                    "Saved Layouts",
+                    systemImage: "rectangle.3.group",
+                    fillsWidth: true,
+                    detail: "Uses a layout you saved from Layout Parts."
+                ) {
+                    ForEach(studio.userLayouts, id: \.id) { saved in
+                        Button {
+                            studio.onSelectNamedLayout(saved)
+                        } label: {
+                            if studio.layout.id == saved.id {
+                                Label(saved.name, systemImage: "checkmark")
+                            } else {
+                                Text(saved.name)
+                            }
+                        }
+                    }
+                }
+                .accessibilityIdentifier("lutty.composite.scene.savedLayouts")
+            }
+            LuttyRowNote("Press 1–9 to switch layout at the playhead.")
         }
     }
 
@@ -299,11 +299,13 @@ struct CompositePanel: View {
         .buttonStyle(.plain)
         .accessibilityLabel("\(layout.number). \(layout.name)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .help("\(layout.name) (Key \(layout.number))")
+        .optionTooltip(layout.name, detail: "Uses this layout from the playhead on. At the start of a scene, it changes that whole scene.")
     }
 
-    private var selectedStudioStyleDetail: String {
-        guard let targetID = composite.selectedStudioPartID else { return "None" }
+    private var selectedPartDetail: String {
+        guard let targetID = composite.selectedStudioPartID else {
+            return "\(composite.activeEditableLayout.unifiedLayerOrder().count)"
+        }
         return record.compositeStudioAdapter().partName(for: targetID)
     }
 
@@ -367,16 +369,7 @@ struct CompositePanel: View {
                         }
                     ))
                 }
-                let customLayoutChoices: [LuttyChoice<String>] = composite.project.customLayouts
-                    .filter { CompositeLayout.builtIn(id: $0.id) == nil }
-                    .map { LuttyChoice($0.id, $0.name) }
-                LuttyPicker("Layout", selection: Binding(
-                    get: { scene.layoutID },
-                    set: { composite.switchLayout(id: $0) }
-                ), choices: CompositeLayout.builtIn.map { layout in
-                    let key = record.cueKeyDisplay(forLayoutNumber: layout.number)
-                    return LuttyChoice(layout.id, key.map { "\(layout.name)  \($0)" } ?? layout.name)
-                } + customLayoutChoices)
+                layoutGrid
 
                 LuttyPicker("Focus", selection: Binding(
                     get: { scene.focusSourceID ?? "" },
@@ -386,6 +379,7 @@ struct CompositePanel: View {
                         }
                     }
                 ), choices: sourceChoices)
+                .optionTooltip("Focus", detail: "The recording shown largest in this scene. Automatic follows the layout.")
 
                 LuttyPicker("Content", selection: Binding(
                     get: { scene.secondarySourceID ?? "" },
@@ -395,6 +389,7 @@ struct CompositePanel: View {
                         }
                     }
                 ), choices: sourceChoices)
+                .optionTooltip("Content", detail: "The recording shown beside or behind the focus, such as your slides.")
 
                 HStack(spacing: 6) {
                     LuttyPicker("Focus region", selection: Binding(
@@ -405,11 +400,12 @@ struct CompositePanel: View {
                             }
                         }
                     ), choices: CompositeFocusRegionPreset.allCases.map { LuttyChoice($0, $0.rawValue) })
+                    .optionTooltip("Focus Region", detail: "Zooms into one part of the focus recording. Draw your own with the button beside this.")
 
                     LuttyIconButton(
                         title: "Zoom to Focus Region…",
                         systemImage: "viewfinder",
-                        detail: "Draw and resize the focus region directly on the source canvas.",
+                        detail: "Draw the part to zoom into on the preview.",
                         prominent: composite.isEditingFocusRegion
                     ) {
                         if composite.isEditingFocusRegion {
@@ -424,7 +420,7 @@ struct CompositePanel: View {
                 LuttyIconButton(
                     title: "Suggest Scenes",
                     systemImage: "sparkles",
-                    detail: "Preview suggested scene cuts on the timeline before committing them.",
+                    detail: "Shows possible scene changes on the timeline. Nothing changes until you accept them.",
                     showsTitle: true
                 ) {
                     composite.runSuggestScenes()
@@ -442,7 +438,8 @@ struct CompositePanel: View {
                             s.transitionIn = mode == "crossfade" ? .crossfade(durationSeconds: 0.35) : .cut
                         }
                     }
-                ), choices: [LuttyChoice("cut", "Cut"), LuttyChoice("crossfade", "Crossfade (0.35s)")])
+                ), choices: [LuttyChoice("cut", "Cut"), LuttyChoice("crossfade", "Crossfade (0.35 s)")])
+                .optionTooltip("Transition In", detail: "How this scene starts: at once, or by fading from the one before.")
 
                 HStack(spacing: 8) {
                     LuttyIconButton(
@@ -479,38 +476,35 @@ struct CompositePanel: View {
 
     private var sourcesContent: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            HStack(spacing: 6) {
+            LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                 LuttyIconButton(
-                    title: "Add Source…",
+                    title: "Add Sources…",
                     systemImage: "plus",
-                    detail: "Choose video, photo, or audio files to add to this Composite project.",
-                    prominent: true,
+                    detail: "Choose recordings, videos, photos or sound files.",
                     showsTitle: true
                 ) {
                     composite.presentAddSourcesPanel()
                 }
                 LuttyIconButton(
-                    title: "One Recording…",
+                    title: "Split One Recording…",
                     systemImage: "viewfinder.rectangular",
-                    detail: "New from One Recording… (carve Screen & Camera regions from one video).",
+                    detail: "For a video that shows the screen and the camera together. Lutty finds each part so you can lay them out again.",
                     showsTitle: true
                 ) {
                     composite.presentNewFromSingleRecordingPanel()
                 }
-                Spacer(minLength: 0)
                 if composite.isProbingSources || composite.isSyncingAudio {
                     ProgressView().controlSize(.small)
                 }
             }
 
             if composite.project.sources.count >= 2 || !composite.suggestedRoleSourceIDs.isEmpty {
-                HStack(spacing: 6) {
+                LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                     if !composite.suggestedRoleSourceIDs.isEmpty {
                         LuttyIconButton(
                             title: "Accept All Roles",
                             systemImage: "checkmark.circle",
-                            detail: "Accept all suggested source roles in one undoable step.",
-                            prominent: true,
+                            detail: "Lutty guessed what each file is. This keeps every guess.",
                             showsTitle: true
                         ) {
                             composite.acceptAllSuggestedRoles()
@@ -548,28 +542,30 @@ struct CompositePanel: View {
                     get: { source.role },
                     set: { composite.setSourceRole(id: source.id, role: $0) }
                 ), choices: CompositeSourceRole.allCases.map { LuttyChoice($0, CompositeWorkspace.roleTitle($0)) })
+                .optionTooltip("Role", detail: "Tells Lutty what this recording shows, so each layout puts it in the right place.")
 
                 LuttyValueRow("Offset", value: CompositeWorkspace.offsetText(source.offsetSeconds))
 
                 let frameStep = composite.project.output.frameRate.frameDuration.seconds
                 LuttyFlowLayout(spacing: 4, rowSpacing: 4) {
-                    nudgeButton("-1s") { composite.nudgeSourceOffset(id: source.id, deltaSeconds: -1.0) }
-                    nudgeButton("-0.1s") { composite.nudgeSourceOffset(id: source.id, deltaSeconds: -0.1) }
-                    nudgeButton("-1f") { composite.nudgeSourceOffset(id: source.id, deltaSeconds: -frameStep) }
-                    nudgeButton("+1f") { composite.nudgeSourceOffset(id: source.id, deltaSeconds: frameStep) }
-                    nudgeButton("+0.1s") { composite.nudgeSourceOffset(id: source.id, deltaSeconds: 0.1) }
-                    nudgeButton("+1s") { composite.nudgeSourceOffset(id: source.id, deltaSeconds: 1.0) }
+                    nudgeButton("−1 s") { composite.nudgeSourceOffset(id: source.id, deltaSeconds: -1.0) }
+                    nudgeButton("−0.1 s") { composite.nudgeSourceOffset(id: source.id, deltaSeconds: -0.1) }
+                    nudgeButton("−1 frame") { composite.nudgeSourceOffset(id: source.id, deltaSeconds: -frameStep) }
+                    nudgeButton("+1 frame") { composite.nudgeSourceOffset(id: source.id, deltaSeconds: frameStep) }
+                    nudgeButton("+0.1 s") { composite.nudgeSourceOffset(id: source.id, deltaSeconds: 0.1) }
+                    nudgeButton("+1 s") { composite.nudgeSourceOffset(id: source.id, deltaSeconds: 1.0) }
                 }
 
                 HStack(spacing: 8) {
                     Button("Reset Offset") { composite.resetSourceOffset(id: source.id) }
                         .buttonStyle(LuttyButtonStyle(compact: true))
                         .disabled(abs(source.offsetSeconds) < 0.0005)
+                        .optionTooltip("Reset Offset", detail: "Starts this recording at the beginning again, with the offset at zero.")
                     Spacer(minLength: 0)
                     LuttyIconButton(
                         title: "Remove",
                         systemImage: "trash",
-                        detail: "Remove this source from the Composite project.",
+                        detail: "Takes this recording out of the project. The file stays where it is.",
                         role: .destructive,
                         showsTitle: true
                     ) {
@@ -585,7 +581,7 @@ struct CompositePanel: View {
                         "Fix in Editor…",
                         systemImage: "slider.horizontal.3",
                         fillsWidth: true,
-                        detail: "Open this source in Styles or Video with a persistent Back to Composite return pill."
+                        detail: "Opens this recording in Styles or Video. Back to Composite brings you here again."
                     ) {
                         Button("Styles › Look") {
                             composite.requestFixSourceInEditor(source: source, targetPage: .looks)
@@ -614,7 +610,7 @@ struct CompositePanel: View {
                 }
 
                 if source.role.isVisual && !source.isStillImage {
-                    let profileChoices: [LuttyChoice<String>] = [LuttyChoice("auto", "Auto (Display)")]
+                    let profileChoices: [LuttyChoice<String>] = [LuttyChoice("auto", "Automatic")]
                         + InputProfile.videoProfiles.map { LuttyChoice($0.rawValue, $0.title) }
                     LuttyPicker("Colour profile", selection: Binding(
                         get: { source.inputProfile?.rawValue ?? "auto" },
@@ -625,6 +621,7 @@ struct CompositePanel: View {
                             )
                         }
                     ), choices: profileChoices)
+                    .optionTooltip("Colour Profile", detail: "How this recording’s colours were captured. Change it if they look flat or too strong.")
                 }
 
                 if let pointerPath = source.pointerLogPath {
@@ -680,7 +677,9 @@ struct CompositePanel: View {
                             composite.acceptSuggestedRole(for: source.id)
                         }
                         .font(LuttyTheme.captionFont.weight(.semibold))
-                        .buttonStyle(LuttyButtonStyle(prominent: true, compact: true))
+                        .buttonStyle(LuttyButtonStyle(compact: true))
+                        .accessibilityLabel("Accept \(roleTitle) for \(CompositeWorkspace.displayLabel(for: source))")
+                        .optionTooltip("Accept \(roleTitle)", detail: "Lutty guessed this from the file. Choose another role below if it’s wrong.")
                     }
 
                     if let warning {
@@ -689,7 +688,7 @@ struct CompositePanel: View {
                             icon: "exclamationmark.triangle.fill",
                             tint: LuttyTheme.warning
                         )
-                        .help(warning.message)
+                        .optionTooltip("Shown Larger Than It Was Recorded", detail: warning.message)
                     }
 
                     if source.hasAudio || source.role.isAudioOnly {
@@ -726,176 +725,81 @@ struct CompositePanel: View {
         Button(label, action: action)
             .font(LuttyTheme.captionFont.weight(.medium).monospacedDigit())
             .buttonStyle(LuttyButtonStyle(compact: true))
+            .optionTooltip("Move by \(label)", detail: "Moves this recording against the others, to bring picture and sound together.")
     }
 
     // MARK: - 4. Titles
 
-    private static let titleColorPresets = ["#111318", "#1A2233", "#1E293B", "#2D1B4E", "#0F2A24", "#FFFFFF"]
-
     private var titlesContent: some View {
         let selectedCard = composite.selectedScene?.titleCard
-        let hasExistingCard = selectedCard != nil
-        let showEdit = hasExistingCard && cardDraft.editingExisting
         let visualSources = composite.project.sources.filter(\.role.isVisual)
 
         return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            if hasExistingCard {
+            if selectedCard != nil {
                 LuttySegments(
-                    title: "Title Card Mode",
+                    title: "Title Card",
                     selection: $cardDraft.editingExisting,
                     choices: [
-                        LuttyChoice(true, "Edit Selected"),
-                        LuttyChoice(false, "Insert New"),
+                        LuttyChoice(true, "This Card"),
+                        LuttyChoice(false, "New Card"),
                     ],
                     showsTitle: true,
-                    detail: { $0 ? "Edit the selected scene’s title card." : "Insert a new title card scene." }
+                    detail: { $0 ? "Changes the title card selected on the timeline." : "Sets up another title card to add." }
                 )
             }
 
-            if showEdit, let card = selectedCard {
-                LuttyFormRow("Title", field: true) {
-                    TextField("Title", text: Binding(
-                        get: { card.title },
-                        set: { value in composite.updateSelectedTitleCard { $0.title = value } }
-                    ))
-                }
-                LuttyFormRow("Subtitle", field: true) {
-                    TextField("Subtitle", text: Binding(
-                        get: { card.subtitle ?? "" },
-                        set: { value in composite.updateSelectedTitleCard { $0.subtitle = value.isEmpty ? nil : value } }
-                    ))
-                }
-                LuttyFormRow("Speaker", field: true) {
-                    TextField("Speaker", text: Binding(
-                        get: { card.speaker ?? "" },
-                        set: { value in composite.updateSelectedTitleCard { $0.speaker = value.isEmpty ? nil : value } }
-                    ))
-                }
-                LuttyFormRow("Date", field: true) {
-                    TextField("{date}", text: Binding(
-                        get: { card.date ?? "" },
-                        set: { value in composite.updateSelectedTitleCard { $0.date = value.isEmpty ? nil : value } }
-                    ))
-                }
-            } else {
-                LuttyFormRow("Title", field: true) {
-                    TextField("Title", text: $cardDraft.title)
-                }
-                LuttyFormRow("Subtitle", field: true) {
-                    TextField("Optional subtitle", text: $cardDraft.subtitle)
-                }
-                LuttyFormRow("Speaker", field: true) {
-                    TextField("Optional speaker", text: $cardDraft.speaker)
-                }
-                LuttyFormRow("Date", field: true) {
-                    TextField("{date} or text", text: $cardDraft.date)
-                }
-
-                LuttyPicker("Background", selection: $cardDraft.backgroundKind,
-                            choices: TitleCardDraft.BackgroundKind.allCases.map { LuttyChoice($0, $0.rawValue) })
-
-                switch cardDraft.backgroundKind {
-                case .solid:
-                    LuttyFormRow("Colour", field: true) {
-                        LuttyColorSwatchRow(
-                            hex: $cardDraft.primaryHex,
-                            presets: Self.titleColorPresets,
-                            showsHexField: true,
-                            hexPlaceholder: "#111318",
-                            swatchSize: 16
-                        )
-                    }
-                case .gradient:
-                    LuttyFormRow("Top colour", field: true) {
-                        LuttyColorSwatchRow(
-                            hex: $cardDraft.primaryHex,
-                            presets: Self.titleColorPresets,
-                            showsHexField: true,
-                            hexPlaceholder: "#1A2233",
-                            swatchSize: 16
-                        )
-                    }
-                    LuttyFormRow("Bottom colour", field: true) {
-                        LuttyColorSwatchRow(
-                            hex: $cardDraft.bottomHex,
-                            presets: Self.titleColorPresets,
-                            showsHexField: true,
-                            hexPlaceholder: "#07090E",
-                            swatchSize: 16
-                        )
-                    }
-                case .image:
-                    LuttyFormRow("Image", field: true) {
-                        Button(cardDraft.imagePath.isEmpty ? "Choose…" : URL(fileURLWithPath: cardDraft.imagePath).lastPathComponent) {
-                            let panel = NSOpenPanel()
-                            panel.allowedContentTypes = [.image]
-                            panel.allowsMultipleSelection = false
-                            if panel.runModal() == .OK, let url = panel.url {
-                                cardDraft.imagePath = url.path
-                            }
-                        }
-                    }
-                case .blurredSource:
-                    if let firstVisual = visualSources.first {
-                        let validSelection = visualSources.contains(where: { $0.id == cardDraft.blurredSourceID })
-                            ? cardDraft.blurredSourceID
-                            : firstVisual.id
-                        LuttyPicker("Source", selection: Binding(
-                            get: { validSelection },
-                            set: { cardDraft.blurredSourceID = $0 }
-                        ), choices: visualSources.map { LuttyChoice($0.id, CompositeWorkspace.displayLabel(for: $0)) })
-                    }
-                }
-
-                LuttySlider(
-                    title: "Duration",
-                    value: $cardDraft.durationSeconds,
-                    range: 1.0...12.0,
-                    step: 0.5,
-                    readout: String(format: "%.1f s", cardDraft.durationSeconds),
-                    resetTo: 3.0
+            if let selectedCard, cardDraft.editingExisting {
+                CompositeTitleCardEditor(
+                    card: Binding(
+                        get: { composite.selectedScene?.titleCard ?? selectedCard },
+                        set: { next in composite.updateSelectedTitleCard { $0 = next } }
+                    ),
+                    seconds: Binding(
+                        get: { composite.selectedTitleCardSeconds ?? 3 },
+                        set: composite.setSelectedTitleCardSeconds
+                    ),
+                    sources: visualSources
                 )
-                Toggle("Shift timeline (At Start only)", isOn: $cardDraft.shiftTimeline)
+            } else {
+                CompositeTitleCardEditor(card: $cardDraft.card, seconds: $cardDraft.seconds, sources: visualSources)
+
+                Toggle("Start everything else after it", isOn: $cardDraft.pushesRestLater)
                     .optionTooltip(
-                        "Shift Timeline (At Start Only)",
-                        detail: "Push existing sources and scenes forward when inserting a title card at the start. Ignored by At Playhead."
+                        "Start Everything Else After It",
+                        detail: "For a card added at the start. Turn this off to lay the card over the beginning of the recording instead."
                     )
 
-                HStack(spacing: 8) {
+                LuttyFlowLayout(spacing: 8, rowSpacing: 6) {
                     LuttyIconButton(
-                        title: "At Start",
+                        title: "Add at Start",
                         systemImage: "text.badge.plus",
-                        detail: "Insert the title card at the start of the timeline.",
-                        prominent: true,
+                        detail: "Opens your talk with this card.",
                         showsTitle: true
                     ) {
-                        let card = cardDraft.makeCard(fallbackSourceID: visualSources.first?.id)
-                        composite.insertTitleCard(
-                            card,
-                            atStart: true,
-                            durationSeconds: cardDraft.durationSeconds,
-                            shiftTimeline: cardDraft.shiftTimeline
-                        )
+                        addCard(atStart: true)
                     }
                     LuttyIconButton(
-                        title: "At Playhead",
+                        title: "Add at Playhead",
                         systemImage: "plus.rectangle",
-                        detail: "Insert the title card at the current playhead time.",
+                        detail: "Covers the recording with this card from the playhead. The sound carries on.",
                         showsTitle: true
                     ) {
-                        let card = cardDraft.makeCard(fallbackSourceID: visualSources.first?.id)
-                        composite.insertTitleCard(
-                            card,
-                            atStart: false,
-                            durationSeconds: cardDraft.durationSeconds,
-                            shiftTimeline: false
-                        )
+                        addCard(atStart: false)
                     }
                 }
             }
 
-            LuttyRowNote("Supports tokens such as {date} and {name}.", font: LuttyTheme.captionFont)
+            LuttyRowNote("{date} becomes the date and {name} the project’s name.", font: LuttyTheme.captionFont)
         }
+    }
+
+    private func addCard(atStart: Bool) {
+        composite.insertTitleCard(
+            cardDraft.finished,
+            atStart: atStart,
+            durationSeconds: cardDraft.seconds,
+            shiftTimeline: atStart && cardDraft.pushesRestLater
+        )
     }
 
     // MARK: - 5. Audio (`Plan 113`)
@@ -983,6 +887,9 @@ struct CompositePanel: View {
                         set: { composite.setSourceAudioEnabled(id: source.id, enabled: $0) }
                     ))
                     .disabled(isDuplicate)
+                    .optionTooltip(isActiveVoice ? "Leave Out This Sound" : "Use This Sound", detail: isDuplicate
+                        ? "This is the same sound as another recording, so it’s left out to avoid an echo."
+                        : "Chooses whether the finished video includes the sound of \(sourceName).")
                     Spacer(minLength: 4)
                     if isDuplicate {
                         LuttyStatusPill("Duplicate", tint: LuttyTheme.secondary)
@@ -1001,7 +908,7 @@ struct CompositePanel: View {
                             .accessibilityIdentifier("lutty.composite.audio.cleanUp.\(source.id)")
                             .optionTooltip(
                                 "Clean Up in Video › Audio",
-                                detail: "Open \(sourceName) in Video › Audio for denoise, voice isolation, equaliser, and loudness, with a Back to Composite return pill."
+                                detail: "Opens \(sourceName) in Video › Audio, where you can reduce noise and even out the volume. Back to Composite brings you here again."
                             )
                         }
                     }
@@ -1035,7 +942,6 @@ struct CompositePanel: View {
 
     private var outputContent: some View {
         let out = composite.project.output
-        let plan = workspace.compositeExportPlan()
         let formatLabel = CompositeFormatPreset.matching(container: out.container, codec: out.codec).rawValue
 
         return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
@@ -1046,26 +952,21 @@ struct CompositePanel: View {
             .optionTooltip("Canvas", detail: "Switch canvas aspect ratio and resolution while composing scenes.")
             .accessibilityIdentifier("lutty.composite.output.canvas")
 
-            VStack(alignment: .leading, spacing: 4) {
-                LuttyValueRow("Format", value: "\(out.width)×\(out.height) · \(out.frameRate.title) fps · \(formatLabel) · \(out.dynamicRange.title)")
-                LuttyValueRow("Destination", value: plan.destinationLabel)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("\(out.frameRate.title) fps · \(formatLabel) · \(out.dynamicRange.title)")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("lutty.composite.output.summary")
+                Spacer(minLength: 0)
+                Button("Change in Export") {
+                    workspace.page = .export
+                    LuttySectionRegistry.open("export.composite.output")
+                }
+                .buttonStyle(LuttyLinkButtonStyle())
+                .optionTooltip("Change in Export", detail: "Opens Export, where you set frame rate, format, dynamic range, name and folder.")
+                .accessibilityIdentifier("lutty.composite.output.fullExportSettings")
             }
-            .padding(LuttyTheme.rowSpacing)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("lutty.composite.output.summary")
-
-            LuttyIconButton(
-                title: "Full Export Settings →",
-                systemImage: "square.and.arrow.up",
-                detail: "Open the Export tab to configure frame rate, codec, HDR, destination, and chapters.",
-                showsTitle: true
-            ) {
-                workspace.page = .export
-                LuttySectionRegistry.open("export.composite.output")
-            }
-            .accessibilityIdentifier("lutty.composite.output.fullExportSettings")
 
             Toggle("Half-scale live preview", isOn: Binding(
                 get: { out.halfScalePreview },
@@ -1074,12 +975,6 @@ struct CompositePanel: View {
             .optionTooltip("Half-Scale Preview",
                            detail: "Preview at half resolution while playing to keep frame rate smooth on 8 GB Macs. Paused frames and exports remain full resolution.")
             .accessibilityIdentifier("lutty.composite.output.halfScalePreview")
-
-            if let error = composite.exportError {
-                LuttyBanner(severity: .error, message: error)
-            } else if let notice = composite.notice {
-                LuttyRowNote(notice)
-            }
         }
     }
 }

@@ -431,6 +431,47 @@ package struct LuttyListRow<Content: View>: View {
     }
 }
 
+private struct SelectedTick: ViewModifier {
+    let selected: Bool
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .topTrailing) {
+            if selected, differentiateWithoutColor || contrast == .increased {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(LuttyTheme.captionFont.weight(.bold))
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(LuttyTheme.accentInk, LuttyTheme.accent)
+                    .padding(2)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+extension View {
+    /// The 2 pt line under the chosen one of several words or icons, so the choice doesn't rest on a small change of shade.
+    package func luttySelectedUnderline(_ selected: Bool, inset: CGFloat = 8) -> some View {
+        overlay(alignment: .bottom) {
+            if selected {
+                Capsule()
+                    .fill(LuttyTheme.accent)
+                    .frame(height: 2)
+                    .padding(.horizontal, inset)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    /// Adds a tick to a chosen tile or swatch when Differentiate Without Colour or Increase Contrast is on.
+    package func luttySelectedTick(_ selected: Bool) -> some View {
+        modifier(SelectedTick(selected: selected))
+    }
+}
+
 /// Shared preset colour swatch strip with optional `"None"` clear chip and optional inline hex input field
 /// (reusable across Record Styles and Composite Titles).
 package struct LuttyColorSwatchRow: View {
@@ -528,6 +569,7 @@ package struct LuttyColorSwatchRow: View {
                         }
                         .frame(width: swatchSize, height: swatchSize)
                         .frame(width: max(24, swatchSize), height: max(24, swatchSize))
+                        .luttySelectedTick(isSelected)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

@@ -155,20 +155,20 @@ extension Grade {
         var warnings: [String] = []
         if input.isLog, let technical = technicalLook, technical.canBeTechnical, let analysis = technical.analysis,
            !analysis.suggestsInputTransform {
-            warnings.append("Input Style “\(technical.title)” does not look like a log-to-display transform "
+            warnings.append("The Conversion “\(technical.title)” does not look like a log-to-display transform "
                 + "(\(analysis.summary.lowercased())), so the picture may stay flat or look wrong.")
         }
         if let look, look.analysis?.suggestsInputTransform == true {
             if input.isLog && rendersScene {
                 warnings.append("“\(look.title)” looks like a log-to-display transform, and Lutty's built-in rendering "
                     + "already converts the log input. Using both doubles the log transform: choose it under "
-                    + "Input Style instead, or choose a creative style.")
+                    + "Conversion in Input Profile instead, or choose a creative style.")
             } else if input.isLog {
-                warnings.append("The Input Style and “\(look.title)” both look like log-to-display transforms, "
+                warnings.append("The Conversion and “\(look.title)” both look like log-to-display transforms, "
                     + "so the log conversion is applied twice.")
             } else {
                 warnings.append("“\(look.title)” looks like a log-to-display transform. For log footage, set Input "
-                    + "to the camera log profile and choose this LUT as the Input Style.")
+                    + "Profile to the camera’s log format and choose this LUT under Conversion.")
             }
         }
         return warnings

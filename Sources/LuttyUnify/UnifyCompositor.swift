@@ -96,11 +96,11 @@ final class UnifyCompositor {
 
         init(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, engine: GradeEngine) throws {
             guard plan.width > 0, plan.height > 0, plan.frameCount > 0, !plan.segments.isEmpty else {
-                throw LuttyError.message("The Unify plan is empty.")
+                throw LuttyError.message("The reel plan is empty.")
             }
             guard UnifyOptions.frameRates.contains(plan.fps), plan.duration.isFinite,
                   abs(plan.duration - Double(plan.frameCount) / Double(plan.fps)) < 1e-6 else {
-                throw LuttyError.message("The Unify plan has invalid timing. Plan the video again.")
+                throw LuttyError.message("The reel plan has invalid timing. Plan the reel again.")
             }
             let observe = UnifyTimelineWork.observe
             observe?(.validation)
@@ -113,17 +113,17 @@ final class UnifyCompositor {
                       [segment.sourceStart, segment.sourceDuration].compactMap({ $0 }).allSatisfy({
                           $0.isFinite && $0 >= 0 && $0 < Double(Int.max) / (UnifyAudioMixer.rate * 2)
                       }) else {
-                    throw LuttyError.message("The Unify plan has an invalid segment. Plan the video again.")
+                    throw LuttyError.message("The reel plan has an invalid segment. Plan the reel again.")
                 }
                 if let item = segment.item {
                     guard sources.indices.contains(item), segment.source.map({ $0 == sources[item].url.path }) ?? true else {
-                        throw LuttyError.message("The Unify plan does not match the sources. Plan the video again.")
+                        throw LuttyError.message("The reel plan does not match the sources. Plan the reel again.")
                     }
                 } else if segment.kind == .photo || segment.kind == .clip {
-                    throw LuttyError.message("The Unify plan does not match the sources. Plan the video again.")
+                    throw LuttyError.message("The reel plan does not match the sources. Plan the reel again.")
                 }
                 if let item = segment.backdropItem, !sources.indices.contains(item) {
-                    throw LuttyError.message("The Unify plan does not match the sources. Plan the video again.")
+                    throw LuttyError.message("The reel plan does not match the sources. Plan the reel again.")
                 }
             }
             self.plan = plan

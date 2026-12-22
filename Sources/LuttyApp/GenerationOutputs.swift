@@ -31,13 +31,14 @@ struct GenerationStagePreview: View {
 
     @ViewBuilder private var stage: some View {
         if waiting || [.submitting, .pending, .running].contains(job.state) {
-            placeholder(symbol: waiting ? nil : "pause.circle", title: inProgressTitle, detail: inProgressDetail)
+            placeholder(symbol: waiting ? nil : "clock", title: inProgressTitle, detail: inProgressDetail)
         } else if job.state == .ready {
             placeholder(symbol: "arrow.down.circle", title: "Ready to download",
                         detail: "Download from Generated Outputs or Activity to preview it here.")
         } else if job.state != .completed {
-            placeholder(symbol: job.statusSymbol(waiting: false), title: job.state.title,
-                        detail: job.message ?? "This job produced no file.", tint: LuttyTheme.warning)
+            let problem = job.problem()
+            placeholder(symbol: job.statusSymbol(waiting: false), title: problem?.title ?? job.state.title,
+                        detail: problem?.message ?? job.message ?? "This job made no file.", tint: LuttyTheme.warning)
         } else if let file {
             switch GenerationOutputKind(file) {
             case .missing:
@@ -65,12 +66,12 @@ struct GenerationStagePreview: View {
 
     private var inProgressTitle: String {
         if waiting { return job.state == .ready ? "Downloading" : "Waiting for OpenRouter" }
-        return job.state == .submitting ? "Submitting" : "Not monitored"
+        return job.state == .submitting ? "Sending" : "Still being made"
     }
 
     private var inProgressDetail: String {
         if waiting { return "Opens here when ready." }
-        return "Resume monitoring from Generated Outputs or Activity to check status."
+        return "Lutty isn’t checking this one. Choose Check Again in Generated Outputs."
     }
 
     private func placeholder(symbol: String?, title: String, detail: String, tint: Color = LuttyTheme.secondary) -> some View {
@@ -239,7 +240,7 @@ extension GenerationJob {
     func statusSymbol(waiting: Bool) -> String {
         if waiting { return "hourglass" }
         switch state {
-        case .submitting, .pending, .running: return "pause.circle"
+        case .submitting, .pending, .running: return "clock"
         case .ready: return "arrow.down.circle"
         case .completed: return kind.symbol
         case .cancelled: return "xmark.circle"
@@ -252,8 +253,14 @@ extension GenerationJobState {
     var title: String {
         switch self {
         case .ready: "Ready to download"
-        case .unresolved: "Charge unresolved"
-        default: rawValue.capitalized
+        case .unresolved: "Charge not confirmed"
+        case .submitting: "Sending"
+        case .pending: "Waiting to start"
+        case .running: "Being made"
+        case .completed: "Done"
+        case .failed: "Didn’t work"
+        case .cancelled: "Cancelled"
+        case .expired: "Expired"
         }
     }
 

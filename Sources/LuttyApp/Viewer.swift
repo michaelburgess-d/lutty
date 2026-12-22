@@ -75,6 +75,7 @@ struct Viewer: NSViewRepresentable {
             view.showCaptureSnapshot(workspace.captureImage)
         }
         context.coordinator.updateDrawing(in: view)
+        if !cleanExternalOutput { view.openRequestedTextEditor() }
     }
 
     static func dismantleNSView(_ view: CanvasView, coordinator: Renderer) {
@@ -305,6 +306,17 @@ final class CanvasView: MTKView {
         textAdjustmentPopover = popover
     }
 
+    /// Opens the words of a title just added by Add Title, once the update that draws it has finished.
+    func openRequestedTextEditor() {
+        guard let id = TextInlineEditFocusBus.shared.takeCanvasRequest() else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window != nil else { return }
+            self.showTextAdjustments(for: id, at: self.textInteraction.bounds(of: id) ?? .zero)
+            // The words take the keys only in the key window.
+            self.textAdjustmentPopover?.contentViewController?.view.window?.makeKey()
+        }
+    }
+
     func closeTextAdjustments() {
         textAdjustmentPopover?.close()
         textAdjustmentPopover = nil
@@ -425,10 +437,17 @@ private struct ViewerTextAdjustPopover: View {
     @ObservedObject var workspace: Workspace
     let overlayID: UUID
     let onDismiss: () -> Void
+    @ObservedObject private var focusBus = TextInlineEditFocusBus.shared
+
+    init(workspace: Workspace, overlayID: UUID, onDismiss: @escaping () -> Void) {
+        self.workspace = workspace
+        self.overlayID = overlayID
+        self.onDismiss = onDismiss
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            TextOverlayEditor(workspace: workspace, overlayID: overlayID)
+            TextOverlayEditor(workspace: workspace, overlayID: overlayID, focusRequest: focusBus.request)
             if workspace.page != .text {
                 Divider()
                 HStack {

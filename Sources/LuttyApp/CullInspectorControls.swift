@@ -13,20 +13,18 @@ struct CullInspectorControls: View {
             multiPreviewNotice
         }
         markingRow
+        if workspace.cullingFullSize, workspace.batchSelection.count > 1 {
+            LuttyRowNote("P, X and U mark the file on screen, not the \(workspace.batchSelection.count) selected. "
+                + "To mark those, use Pick or Reject in the tray.")
+        }
         header
         filterPills
         quickActions
         footer
         LuttyDisclosure("Cull Options", id: "media.cull.options", level: .group) {
-            LuttyFormRow("Burst Grouping") {
-                LuttySegments(
-                    title: "Burst grouping sensitivity",
-                    selection: $cull.sensitivity,
-                    choices: CullSensitivity.allCases.map { .init($0, $0.rawValue.capitalized) },
-                    showsTitle: true,
-                    detail: { _ in "Adjust how tightly near-duplicate shots are grouped." }
-                )
-            }
+            LuttyPicker("Burst Grouping", selection: $cull.sensitivity,
+                        choices: CullSensitivity.allCases.map { .init($0, $0.rawValue.capitalized) })
+                .optionTooltip("Burst Grouping", detail: "How alike shots must be to count as one burst.")
             Toggle("Group Bursts", isOn: $cull.stacksEnabled)
                 .accessibilityLabel("Group burst stacks")
                 .optionTooltip("Group Bursts", detail: "Stack near-duplicate shots and surface the best frame.",
@@ -138,7 +136,6 @@ struct CullInspectorControls: View {
                     .font(LuttyTheme.captionFont.weight(selected ? .semibold : .medium))
                     .foregroundStyle(selected ? LuttyTheme.primary : LuttyTheme.secondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
             }
             .padding(.horizontal, 6)
             .frame(maxWidth: .infinity, minHeight: LuttyTheme.segmentMinHeight)
@@ -280,7 +277,7 @@ struct CullInspectorControls: View {
         let exposureCount = cull.rejectFlaggedCount(issues: [.overexposed, .underexposed])
         let anyRejectable = primaryCount > 0 || blurryCount > 0 || utilityCount > 0
             || eyesClosedCount > 0 || exposureCount > 0
-        let buttonTitle = "Reject Blurry & Utility (\(primaryCount))"
+        let buttonTitle = "Reject Blurry & Screenshots (\(primaryCount))"
         let disabledReason: String? = if !marksLoaded {
             "Loading marks…"
         } else if primaryCount > 0 {
@@ -288,22 +285,22 @@ struct CullInspectorControls: View {
         } else if cull.progress.running {
             "Analysis still running…"
         } else if !CullScoring.isAestheticsAvailable && !anyRejectable {
-            "No blurry or utility shots found (using technical quality fallback on macOS 14)."
+            "No blurry shots or screenshots found. macOS 15 or later finds more."
         } else {
-            "No blurry or utility shots found"
+            "No blurry shots or screenshots found"
         }
 
         return Menu {
-            Button("Blurry & Utility (\(primaryCount))") {
-                workspace.cullRejectFlagged(primary, label: "Reject Blurry & Utility")
+            Button("Blurry & Screenshots (\(primaryCount))") {
+                workspace.cullRejectFlagged(primary, label: "Reject Blurry & Screenshots")
             }
             .disabled(!marksLoaded || primaryCount == 0)
             Button("Blurry Only (\(blurryCount))") {
                 workspace.cullRejectFlagged([.blurry], label: "Reject Blurry")
             }
             .disabled(!marksLoaded || blurryCount == 0)
-            Button("Utility Only (\(utilityCount))") {
-                workspace.cullRejectFlagged([.utility], label: "Reject Utility")
+            Button("Screenshots & Documents Only (\(utilityCount))") {
+                workspace.cullRejectFlagged([.utility], label: "Reject Screenshots & Documents")
             }
             .disabled(!marksLoaded || utilityCount == 0)
             Button("Eyes Closed (\(eyesClosedCount))") {
@@ -333,7 +330,7 @@ struct CullInspectorControls: View {
             .contentShape(Rectangle())
         } primaryAction: {
             if marksLoaded && primaryCount > 0 {
-                workspace.cullRejectFlagged(primary, label: "Reject Blurry & Utility")
+                workspace.cullRejectFlagged(primary, label: "Reject Blurry & Screenshots")
             }
         }
         .menuIndicator(.hidden)
@@ -343,9 +340,9 @@ struct CullInspectorControls: View {
         .disabled(!marksLoaded || !anyRejectable)
         .opacity((!marksLoaded || !anyRejectable) ? LuttyTheme.disabledOpacity : 1)
         .accessibilityLabel("Reject flagged media")
-        .optionTooltip("Reject Blurry & Utility",
+        .optionTooltip("Reject Blurry & Screenshots",
                        detail: disabledReason
-                           ?? "Marks unmarked shots with detected technical issues as Reject. Eyes Closed and exposure are in the menu. Undoable with ⌘Z.")
+                           ?? "Marks blurry shots, screenshots, receipts and documents Reject. Files you already marked keep their mark. The menu has eyes closed and exposure. ⌘Z undoes it.")
     }
 
     // MARK: Footer
@@ -368,7 +365,7 @@ struct CullInspectorControls: View {
                 .accessibilityLabel("Select picks for batch")
                 .accessibilityValue(countValue)
             LuttyIconButton(title: "Export \(picks) Pick\(picks == 1 ? "" : "s")…", systemImage: "square.and.arrow.up",
-                            detail: "Open Export scoped to Picks.", showsTitle: true,
+                            detail: "Open Export with your picks. The Files choice there goes back afterwards.", showsTitle: true,
                             action: workspace.exportPicks)
                 .disabled(picks == 0)
                 .accessibilityLabel("Export picks")

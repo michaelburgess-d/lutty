@@ -108,10 +108,10 @@ struct LayoutPreferencesTests {
                 }
             }
         }
-        // The values the existing tests rely on, unchanged.
+        // A clip's strip is one slim row, and the canvas has the room it gave up.
         let clip = PreviewLayout(in: CGSize(width: 840, height: 700), transport: .clip, mode: .editor, hasFilmstrip: true)
-        #expect(clip.filmstripHeight == 112 && clip.videoControlsHeight == 132 && clip.canvasHeight == 456)
-        #expect(clip.showsLanes && clip.selector == .strip && clip.lanesTop == 456 + 34)
+        #expect(clip.filmstripHeight == 48 && clip.videoControlsHeight == 132 && clip.canvasHeight == 520)
+        #expect(clip.showsLanes && clip.selector == .strip && clip.lanesTop == 520 + 34)
     }
 
     /// Every selector size, lanes setting, transport and mode in a few sizes: the parts fill the column, the tray
@@ -184,8 +184,12 @@ struct LayoutPreferencesTests {
             // Hidden takes no room: the canvas gets it, and the status line offers Show Media.
             #expect(layout.filmstripHeight == 0 && !layout.showsSelector, "\(label)")
             #expect(layout.trayHeight == slot, "\(label)")
-        case .strip, .rows:
-            #expect(layout.filmstripHeight == PreviewLayout.mediaSelectorHeight, "\(label)")
+        case .strip:
+            #expect(layout.usesMediaRow == (transport == .clip), "\(label)")
+            #expect(layout.filmstripHeight == (transport == .clip ? PreviewLayout.mediaRowHeight
+                                                : PreviewLayout.mediaSelectorHeight), "\(label)")
+        case .rows:
+            #expect(!layout.usesMediaRow && layout.filmstripHeight == PreviewLayout.mediaSelectorHeight, "\(label)")
         case .grid:
             #expect(layout.filmstripHeight >= PreviewLayout.mediaSelectorHeight, "\(label)")
             let carousel = styles && transport == .none ? PreviewLayout.videoShelfHeight : 0
@@ -212,12 +216,13 @@ struct LayoutPreferencesTests {
             let clip = try layout(page, video: true)
             // A clip: the controls join the transport row, so nothing moves.
             #expect(clip.showsPreviewControls && clip.controlsRowHeight == 0, "\(page)")
-            #expect(clip.previewControlsTop == clip.transportTop && clip.canvasHeight == 700 - 132 - 112, "\(page)")
+            #expect(clip.previewControlsTop == clip.transportTop && clip.canvasHeight == 700 - 132 - 48, "\(page)")
             // A still: one row below the canvas, above Media's style carousel and the selector.
             let still = try layout(page, video: false)
             #expect(still.showsPreviewControls && still.controlsRowHeight == PreviewLayout.transportHeight, "\(page)")
             #expect(still.previewControlsTop == still.canvasHeight, "\(page)")
-            #expect(still.mediaSelectorTop == clip.mediaSelectorTop && still.trayHeight == 112, "\(page)")
+            #expect(clip.mediaSelectorTop == 700 - 48 && still.mediaSelectorTop == 700 - 112
+                    && still.trayHeight == 112, "\(page)")
             let carousel: CGFloat = page == "media" ? PreviewLayout.videoShelfHeight : 0
             #expect(still.styleCarouselHeight == carousel, "\(page)")
             #expect(still.canvasHeight == 700 - 34 - carousel - 112, "\(page)")
@@ -319,7 +324,7 @@ struct LayoutPreferencesTests {
     }
 
     /// The selector size is global: for one preference, every tab and media type puts the selector in the same
-    /// place, the grid included.
+    /// place, the grid included, for someone who keeps the full strip for video.
     @Test func selectorKeepsItsPlaceOnEveryTab() throws {
         let size = CGSize(width: 840, height: 700)
         for selector in SelectorSize.allCases {
@@ -330,7 +335,8 @@ struct LayoutPreferencesTests {
                     for page in WorkspaceSurface.allPages {
                         let surface = try #require(WorkspaceSurface(page: page))
                         let layout = PreviewLayout(in: size,
-                                                   preferences: LayoutPreferences(selector: selector, lanes: lanes),
+                                                   preferences: LayoutPreferences(selector: selector, lanes: lanes,
+                                                                                  fullStripForVideo: true),
                                                    transport: surface.transport(video: video), mode: .editor,
                                                    hasFilmstrip: true, hasPhotoStyles: page == "media" && !video)
                         selectorTops.insert(layout.mediaSelectorTop)
@@ -810,7 +816,9 @@ struct LayoutPreferencesTests {
         #expect(unify.momentsLaneTop == nil && unify.timelineTop == nil && unify.audioLaneTop == nil)
         #expect(unify.showsLanes && unify.lanesHeight == PreviewLayout.unifyLanesHeight
                 && unify.videoControlsHeight == PreviewLayout.transportHeight + PreviewLayout.unifyLanesHeight)
-        #expect(unify.mediaSelectorTop == readyClip.mediaSelectorTop)
+        // Reel keeps the full strip; a clip has the slim row.
+        #expect(unify.mediaSelectorTop == 700 - PreviewLayout.mediaSelectorHeight)
+        #expect(readyClip.mediaSelectorTop == 700 - PreviewLayout.mediaRowHeight)
     }
 
     @Test func columnWidthSubtractsInspectorOnlyWhenShown() {
@@ -868,16 +876,16 @@ struct LayoutPreferencesTests {
         ))
         #expect(mediaVideoMoments.surface == .stage && mediaVideoMoments.transport == .clip)
         #expect(mediaVideoMoments.controlsPlacement == .clipTransport && mediaVideoMoments.controlsRowHeight == 0)
-        #expect(mediaVideoMoments.canvasHeight == 432 && mediaVideoMoments.shelfTop == 432)
+        #expect(mediaVideoMoments.canvasHeight == 496 && mediaVideoMoments.shelfTop == 496)
         #expect(mediaVideoMoments.styleCarouselHeight == 0 && !mediaVideoMoments.showsStyleCarousel)
-        #expect(mediaVideoMoments.trayTop == 432 && mediaVideoMoments.transportTop == 432
-                && mediaVideoMoments.previewControlsTop == 432)
+        #expect(mediaVideoMoments.trayTop == 496 && mediaVideoMoments.transportTop == 496
+                && mediaVideoMoments.previewControlsTop == 496)
         #expect(mediaVideoMoments.momentsLaneHeight == 24 && mediaVideoMoments.lanesHeight == 122
                 && mediaVideoMoments.videoControlsHeight == 156)
-        #expect(mediaVideoMoments.lanesTop == 466 && mediaVideoMoments.momentsLaneTop == 466)
-        #expect(mediaVideoMoments.timelineTop == 490 && mediaVideoMoments.audioLaneTop == 530)
-        #expect(mediaVideoMoments.mediaSelectorTop == 588 && mediaVideoMoments.filmstripHeight == 112)
-        #expect(mediaVideoMoments.trayHeight == 268 && mediaVideoMoments.showsTray && mediaVideoMoments.columnHeight == 700)
+        #expect(mediaVideoMoments.lanesTop == 530 && mediaVideoMoments.momentsLaneTop == 530)
+        #expect(mediaVideoMoments.timelineTop == 554 && mediaVideoMoments.audioLaneTop == 594)
+        #expect(mediaVideoMoments.mediaSelectorTop == 652 && mediaVideoMoments.filmstripHeight == 48)
+        #expect(mediaVideoMoments.trayHeight == 204 && mediaVideoMoments.showsTray && mediaVideoMoments.columnHeight == 700)
         #expect(mediaVideoMoments.pictureAnchor == .center)
 
         // (c) Media + video + lanes off + selector hidden
@@ -1151,17 +1159,19 @@ struct LayoutPreferencesTests {
         #expect(LayoutPreferences.snappedInspectorWidth(366, tolerance: 0) == 366)
         #expect(LayoutPreferences.snappedInspectorWidth(.nan) == nil)
 
-        // Automatic sizing matches 368...396 scaled from windowWidth - 480.
+        // Automatic sizing leaves the room to the picture up to 1600 pt, then grows to 396.
         #expect(LayoutPreferences.automaticInspectorWidth(windowWidth: 820) == 368)
-        #expect(LayoutPreferences.automaticInspectorWidth(windowWidth: 860) == 380)
-        #expect(LayoutPreferences.automaticInspectorWidth(windowWidth: 1200) == 396)
+        #expect(LayoutPreferences.automaticInspectorWidth(windowWidth: 1440) == 368)
+        #expect(LayoutPreferences.automaticInspectorWidth(windowWidth: 1600) == 368)
+        #expect(LayoutPreferences.automaticInspectorWidth(windowWidth: 1614) == 382)
+        #expect(LayoutPreferences.automaticInspectorWidth(windowWidth: 2560) == 396)
         #expect(LayoutPreferences.automaticInspectorWidth(windowWidth: .nan) == 368)
 
         // Small-window fallback preserves stored custom width without mutating it.
         let widePrefs = LayoutPreferences(inspectorWidth: 500)
         #expect(widePrefs.effectiveInspectorWidth(in: 1200) == 500)
         #expect(widePrefs.effectiveInspectorWidth(in: 980) == 500) // exact boundary: 980 - 500 == 480
-        #expect(widePrefs.effectiveInspectorWidth(in: 979) == 396) // below boundary -> automatic fallback
+        #expect(widePrefs.effectiveInspectorWidth(in: 979) == 368) // below boundary -> automatic fallback
         #expect(widePrefs.effectiveInspectorWidth(in: 820) == 368) // narrow window -> narrow automatic width
         #expect(widePrefs.inspectorWidth == 500) // stored preference untouched
 
@@ -1175,6 +1185,71 @@ struct LayoutPreferencesTests {
         #expect(regions.inspectorWidth == 500 && measured.inspectorWidth == 500)
         #expect(regions.effectiveInspectorWidth(in: 1200) == 500 && measured.effectiveInspectorWidth(in: 1200) == 500)
         #expect(regions.effectiveInspectorWidth(in: 820) == 368 && measured.effectiveInspectorWidth(in: 820) == 368)
+    }
+
+    // MARK: - The slim row for video (A9, C10)
+
+    /// The picture is the largest thing in the window. At 1440 × 900 with the default layout the stage takes at least
+    /// 45% of the window and a 16:9 picture at least 40%. The margin is thin: adding height to the tray, the top strip
+    /// or the status line, or width to the Inspector, breaks this on purpose.
+    @Test func theDefaultLayoutGivesAVideoMostOfTheWindow() throws {
+        let window = CGSize(width: 1440, height: 900)
+        // Measured from the app: the title bar, the preview's top strip and the status line, then the navigation rail.
+        let chromeHeight: CGFloat = 32 + 34 + 39
+        let railWidth: CGFloat = 57
+        // The app's own clip timeline: ruler, video and audio lanes (`WorkspaceTray.timelineMetrics`).
+        let timeline: CGFloat = 26 + 58 + 48
+        let regions = PreviewLayout.resolve(PreviewLayout.Inputs(page: "looks", media: .video, hasLibraryMedia: true))
+        let width = regions.columnWidth(in: window.width - railWidth,
+                                        inspectorWidth: regions.effectiveInspectorWidth(in: window.width))
+        let layout = regions.measured(in: CGSize(width: width, height: window.height - chromeHeight),
+                                      timelineLanesHeight: timeline)
+        let stage = CGSize(width: width, height: layout.canvasHeight)
+        let whole = window.width * window.height
+        #expect(stage.width * stage.height / whole >= 0.45)
+        let picture = try #require(PictureFit(extent: CGRect(x: 0, y: 0, width: 1920, height: 1080), in: stage,
+                                              zoom: 1, pan: .zero, anchor: .center)).frame
+        #expect(picture.width * picture.height / whole >= 0.40)
+    }
+
+    @Test func theSlimRowIsOnlyForAVideoAndOnlyUntilTheFullStripIsChosen() {
+        let size = CGSize(width: 1014, height: 795)
+        func layout(page: String = "media", media: PreviewMediaKind = .video,
+                    preferences: LayoutPreferences = .defaults, cull: Bool = false,
+                    needsFullStrip: Bool = false) -> PreviewLayout {
+            PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+                page: page, preferences: preferences, media: media, hasLibraryMedia: true,
+                cullActive: cull, needsFullStrip: needsFullStrip
+            ))
+        }
+        #expect(layout().usesMediaRow && layout().filmstripHeight == PreviewLayout.mediaRowHeight)
+        // Hiding the timeline doesn't make the row jump.
+        #expect(layout(preferences: LayoutPreferences(lanes: false)).mediaSelectorTop == layout().mediaSelectorTop)
+        for full in [
+            layout(media: .still), layout(media: .none), layout(page: "unify"), layout(cull: true),
+            layout(needsFullStrip: true), layout(preferences: LayoutPreferences(fullStripForVideo: true)),
+            layout(preferences: LayoutPreferences(selector: .rows)),
+        ] {
+            #expect(!full.usesMediaRow && full.filmstripHeight == PreviewLayout.mediaSelectorHeight)
+        }
+        #expect(!layout(preferences: LayoutPreferences(selector: .hidden)).usesMediaRow)
+        #expect(layout(preferences: LayoutPreferences(selector: .grid)).filmstripHeight > PreviewLayout.mediaSelectorHeight)
+    }
+
+    @Test func fullStripForVideoIsRememberedAndOldPreferencesOpen() throws {
+        #expect(try !decode(#"{"selector":"strip"}"#).fullStripForVideo)
+        #expect(try !decode(#"{"fullStripForVideo":"yes"}"#).fullStripForVideo)
+        #expect(try decode(#"{"selector":"grid"}"#).selector == .grid)
+        var layout = LayoutPreferences(selector: .grid)
+        layout.setVideoStrip(full: true)
+        #expect(layout.selector == .strip && layout.fullStripForVideo)
+        let saved = try JSONDecoder().decode(LayoutPreferences.self, from: JSONEncoder().encode(layout))
+        #expect(saved == layout)
+        layout.setVideoStrip(full: false)
+        #expect(!layout.fullStripForVideo)
+        layout.setFullStripForVideo(true)
+        layout.reset()
+        #expect(!layout.fullStripForVideo)
     }
 
     // MARK: - UX-037: App selector migration (rows -> strip)

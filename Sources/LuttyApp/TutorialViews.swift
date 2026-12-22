@@ -803,7 +803,7 @@ struct TutorialCoach: View {
                     return (
                         message: reason,
                         actionTitle: "Open Selection",
-                        action: { workspace.openInspectorSection("batch.selection") }
+                        action: { workspace.openInspectorSection("media.selection") }
                     )
                 }
                 if stillStepsEmpty && videoStepsEmpty {
@@ -873,18 +873,10 @@ struct TutorialCoach: View {
                     .accessibilityLabel("Skip Step")
                     .optionTooltip("Skip Step", detail: "Skip this step and move on.")
                 }
-                Button {
+                LuttyCloseButton(label: "Cancel Tutorial", detail: "Stop this tutorial and return to Help.") {
                     Task { await workspace.cancelIsolatedTutorial() }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(LuttyTheme.secondaryFont.weight(.semibold))
-                        .frame(width: 23, height: 23)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
                 .keyboardShortcut(.cancelAction)
-                .accessibilityLabel("Cancel Tutorial")
-                .optionTooltip("Cancel Tutorial", detail: "Stop this tutorial and return to Help.")
             }
 
             Text(run.isWaiting ? waitingTitle(run) : run.step.title)
@@ -935,12 +927,12 @@ struct TutorialCoach: View {
                     HStack(alignment: .top, spacing: 6) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(LuttyTheme.captionFont.weight(.semibold))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(LuttyTheme.warning)
                             .padding(.top, 1)
                             .accessibilityHidden(true)
                         Text("Recording paused — press Record Steps to continue")
                             .font(LuttyTheme.secondaryFont.weight(.medium))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(LuttyTheme.warning)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Button("Open Workflows") {
@@ -956,7 +948,7 @@ struct TutorialCoach: View {
                 }
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
+                .background(LuttyTheme.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("lutty.tutorial.recordingDetour")
             }
@@ -965,7 +957,7 @@ struct TutorialCoach: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(disabled.message)
                         .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(LuttyTheme.warning)
                         .fixedSize(horizontal: false, vertical: true)
                     if let actionTitle = disabled.actionTitle, let action = disabled.action {
                         Button(actionTitle, action: action)
@@ -978,7 +970,7 @@ struct TutorialCoach: View {
                 }
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
+                .background(LuttyTheme.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
             }
 
             if let modelID = requiredModelID(for: run) {
@@ -992,7 +984,7 @@ struct TutorialCoach: View {
             if let error = run.exportError {
                 Text(error)
                     .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(LuttyTheme.warning)
                     .lineLimit(3)
             }
 
@@ -1029,17 +1021,9 @@ struct TutorialCoach: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 4)
-                Button {
+                LuttyCloseButton(label: "Dismiss Completion Card", detail: "Close this card.") {
                     tutorials.dismissInPlaceCompletion()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(LuttyTheme.captionFont.weight(.semibold))
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Dismiss completion card")
-                .optionTooltip("Dismiss", detail: "Close this completion card.")
             }
 
             Text(completion.guide.recap)
@@ -1167,7 +1151,7 @@ private struct TutorialModelDisabledBanner: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text("Download the on-device model in Settings › On-Device Models, or click Skip Step if offline.")
                     .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(LuttyTheme.warning)
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Open On-Device Models", action: onOpenModels)
                     .buttonStyle(.plain)
@@ -1178,7 +1162,7 @@ private struct TutorialModelDisabledBanner: View {
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
+            .background(LuttyTheme.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
             .task { await models.refreshIfNeeded() }
         }
     }

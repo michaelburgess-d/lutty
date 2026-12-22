@@ -15,6 +15,8 @@ struct RecordLayoutStudioToolbar: View {
     var previewPaused: Bool? = nil
     var onTogglePreviewPaused: (() -> Void)? = nil
     var onDoneStudio: (() -> Void)? = nil
+    /// Off where the inspector's Scene section already shows every layout, so there is one place to choose.
+    var showsLayoutMenu = true
 
     @StateObject private var widthBox = ValueBox<CGFloat>(720)
 
@@ -27,55 +29,10 @@ struct RecordLayoutStudioToolbar: View {
         let compactActionTitles = width < (hasTrailingStudioControls ? 680 : 580)
 
         PreviewTopStripBar(compactProjectPill: compactProjectPill) {
-            Menu {
-                Section("Built-in Layouts") {
-                    ForEach(RecordWorkspace.layoutOptions) { option in
-                        Button {
-                            studio.onSwitchPresetLayout(option.id)
-                        } label: {
-                            let label = "\(option.number)  \(option.name)"
-                            if studio.layout.id == option.id {
-                                Label(label, systemImage: "checkmark")
-                            } else {
-                                Text(label)
-                            }
-                        }
-                    }
-                }
-                if !studio.userLayouts.isEmpty {
-                    Section("Saved Layouts") {
-                        ForEach(studio.userLayouts, id: \.id) { saved in
-                            Button {
-                                studio.onSelectNamedLayout(saved)
-                            } label: {
-                                if studio.layout.id == saved.id {
-                                    Label(saved.name, systemImage: "checkmark")
-                                } else {
-                                    Text(saved.name)
-                                }
-                            }
-                        }
-                    }
-                }
-                if let revealLayout = studio.onRevealLayoutSection {
-                    Divider()
-                    Button("Show Layout Section in Inspector", action: revealLayout)
-                }
-            } label: {
-                RecordLayoutMenuLabel(
-                    title: studio.layout.name,
-                    maxTitleWidth: compactTools ? 125 : 165
-                )
+            if showsLayoutMenu {
+                layoutMenu(maxTitleWidth: compactTools ? 125 : 165)
+                PreviewTopStripDivider()
             }
-            .menuIndicator(.hidden)
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .disabled(!studio.isEditable)
-            .accessibilityLabel("Layout")
-            .accessibilityValue(studio.layout.name)
-            .help("Choose a layout template.")
-
-            PreviewTopStripDivider()
 
             PreviewTopStripButton(
                 compactActionTitles ? nil : "Text",
@@ -85,7 +42,7 @@ struct RecordLayoutStudioToolbar: View {
             )
             .fixedSize()
             .disabled(!studio.isEditable)
-            .help("Add a styled text overlay layer to the canvas.")
+            .optionTooltip("Add Text", detail: "Add words over the picture.")
 
             PreviewTopStripButton(
                 compactActionTitles ? nil : "Image",
@@ -95,7 +52,7 @@ struct RecordLayoutStudioToolbar: View {
             )
             .fixedSize()
             .disabled(!studio.isEditable)
-            .help("Import a PNG/WebP/SVG image overlay onto the canvas.")
+            .optionTooltip("Add Image", detail: "Add a picture or logo over the picture. PNG, WebP and SVG keep their clear areas.")
 
             PreviewTopStripDivider()
 
@@ -143,7 +100,7 @@ struct RecordLayoutStudioToolbar: View {
                     studio.onSetSnapEnabled(!studio.snapEnabled)
                 }
                 .fixedSize()
-                .help("Toggle magnetic alignment snap guides (hold ⌘ while dragging to bypass).")
+                .optionTooltip("Snap", detail: "Line parts up with each other as you drag. Hold ⌘ to place one freely.")
 
                 PreviewTopStripButton(
                     "Safe",
@@ -154,7 +111,7 @@ struct RecordLayoutStudioToolbar: View {
                     studio.onSetShowSafeMargins(!studio.showSafeMargins)
                 }
                 .fixedSize()
-                .help("Show 16 px / 32 px safe-margin guides.")
+                .optionTooltip("Safe Margins", detail: "Show how close to the edge a part can sit.")
             }
 
             if let selectedID = studio.selectedPartID {
@@ -175,7 +132,8 @@ struct RecordLayoutStudioToolbar: View {
                 }
                 .fixedSize()
                 .disabled(!studio.isEditable)
-                .help(studio.isLocked(selectedID) ? "Unlock selected part" : "Lock selected part")
+                .optionTooltip(studio.isLocked(selectedID) ? "Unlock" : "Lock",
+                               detail: studio.isLocked(selectedID) ? "Let the selected part move again." : "Keep the selected part where it is.")
             }
         } trailing: {
             if let paused = previewPaused, let toggle = onTogglePreviewPaused {
@@ -186,8 +144,9 @@ struct RecordLayoutStudioToolbar: View {
                     action: toggle
                 )
                 .fixedSize()
-                .help(paused ? "Resume live camera, microphone, and screen preview."
-                             : "Pause live preview monitors without changing your sources.")
+                .optionTooltip(paused ? "Resume Preview" : "Pause Preview",
+                               detail: paused ? "Show the camera, microphone and screen again."
+                                   : "Stop showing the camera, microphone and screen. Your choices stay.")
             }
 
             if let onDoneStudio {
@@ -196,7 +155,7 @@ struct RecordLayoutStudioToolbar: View {
                 }
                 PreviewTopStripButton("Done", systemImage: "checkmark", isSelected: true, action: onDoneStudio)
                     .fixedSize()
-                    .help("Leave Layout Studio and keep this layout active.")
+                    .optionTooltip("Done", detail: "Leave Layout Studio and keep this layout.")
             }
         }
         .background {
@@ -214,6 +173,56 @@ struct RecordLayoutStudioToolbar: View {
                     }
             }
         }
+    }
+
+    private func layoutMenu(maxTitleWidth: CGFloat) -> some View {
+        Menu {
+            Section("Built-in Layouts") {
+                ForEach(RecordWorkspace.layoutOptions) { option in
+                    Button {
+                        studio.onSwitchPresetLayout(option.id)
+                    } label: {
+                        let label = "\(option.number)  \(option.name)"
+                        if studio.layout.id == option.id {
+                            Label(label, systemImage: "checkmark")
+                        } else {
+                            Text(label)
+                        }
+                    }
+                }
+            }
+            if !studio.userLayouts.isEmpty {
+                Section("Saved Layouts") {
+                    ForEach(studio.userLayouts, id: \.id) { saved in
+                        Button {
+                            studio.onSelectNamedLayout(saved)
+                        } label: {
+                            if studio.layout.id == saved.id {
+                                Label(saved.name, systemImage: "checkmark")
+                            } else {
+                                Text(saved.name)
+                            }
+                        }
+                    }
+                }
+            }
+            if let revealLayout = studio.onRevealLayoutSection {
+                Divider()
+                Button("Show Layout Section in Inspector", action: revealLayout)
+            }
+        } label: {
+            RecordLayoutMenuLabel(
+                title: studio.layout.name,
+                maxTitleWidth: maxTitleWidth
+            )
+        }
+        .menuIndicator(.hidden)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .disabled(!studio.isEditable)
+        .accessibilityLabel("Layout")
+        .accessibilityValue(studio.layout.name)
+        .optionTooltip("Layout", detail: "Start from another arrangement of the sources.")
     }
 }
 

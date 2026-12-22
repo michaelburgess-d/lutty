@@ -57,7 +57,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .interface: "Theme, startup, tooltips and workspace layout."
         case .editing: "Enhance, style previews, brush defaults, Shot Match, Remembered Tweaks, export and advanced tools."
         case .models: "On-device models: downloads, storage, performance and licences."
-        case .ai: "Cloud AI toggle, OpenRouter credentials, spending limits, defaults and model shelves."
+        case .ai: "Turn Cloud AI on, add your OpenRouter key, set a spending limit and choose models."
         case .privacy: "Network services, Cloud AI toggle, place names and macOS system permissions."
         case .shortcuts: "Filter, record, import, export and print keyboard shortcuts."
         }
@@ -115,9 +115,10 @@ struct LuttySettingsPinnedHeader: View {
                         .accessibilityIdentifier("lutty.settings.changedOnly")
                         Divider()
                     }
-                    Button("Export Settings… (All settings — shortcuts are exported separately)") {
+                    Button("Export Settings…") {
                         focusBus.includeSettingsExporter = true
                     }
+                    .help("Saves every setting to a file. Shortcuts have their own file, in Shortcut Profile.")
                     Button("Import Settings…") {
                         focusBus.includeSettingsImporter = true
                     }
@@ -305,7 +306,7 @@ private struct SettingsSectionSegmentButton: View {
                     .font(LuttyTheme.captionFont.weight(isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? LuttyTheme.primary : (hover.isHovered ? LuttyTheme.primary : LuttyTheme.secondary))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .allowsTightening(true)
             }
             .padding(.horizontal, 4)
             .frame(maxWidth: .infinity, minHeight: 26)
@@ -442,6 +443,7 @@ struct LuttySettingsPanel: View {
         "appearance.layout.showInspector",
         "appearance.layout.showLanes",
         "appearance.layout.selector",
+        "appearance.layout.fullStripForVideo",
         "appearance.layout.gridFraction",
         "appearance.layout.side",
         "appearance.layout.previewArrangement",
@@ -1176,7 +1178,7 @@ struct LuttySettingsPanel: View {
                             .font(LuttyTheme.secondaryFont.monospaced())
                             .foregroundStyle(isCustom ? LuttyTheme.accent : LuttyTheme.primary)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                            .minimumScaleFactor(0.88)
                             .frame(minWidth: 22, maxWidth: 110)
                             .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 6)
@@ -1198,7 +1200,7 @@ struct LuttySettingsPanel: View {
                     } label: {
                         Image(systemName: "ellipsis.circle")
                             .foregroundStyle(LuttyTheme.secondary)
-                            .frame(width: 17, height: 22)
+                            .frame(width: 24, height: 24)
                             .contentShape(Rectangle())
                     }
                     .menuIndicator(.hidden)
@@ -1354,7 +1356,7 @@ struct LuttySettingsPanel: View {
             if let cueMessage = model.cueMessage {
                 Label(cueMessage, systemImage: "info.circle")
                     .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.yellow)
+                    .foregroundStyle(LuttyTheme.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .leading, spacing: 2) {
@@ -1405,7 +1407,7 @@ struct LuttySettingsPanel: View {
                     Text(badge)
                         .font(LuttyTheme.secondaryFont.monospaced())
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .minimumScaleFactor(0.88)
                         .frame(minWidth: 28, maxWidth: 110)
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 6)
@@ -1416,7 +1418,7 @@ struct LuttySettingsPanel: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Record global cue shortcut for \(action.title)")
                 .accessibilityValue(badge)
-                .help("Current binding: \(badge). Click to record a new one.")
+                .optionTooltip(action.title, detail: "Now \(badge). Click, then press the new keys.")
                 Menu {
                     Button("Record Cue Key…") { beginRecordingGlobalCue(action) }
                     Button("Disable") {
@@ -1437,7 +1439,7 @@ struct LuttySettingsPanel: View {
                 } label: {
                     Image(systemName: "ellipsis.circle")
                         .foregroundStyle(LuttyTheme.secondary)
-                        .frame(width: 17, height: 22)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .menuIndicator(.hidden)
@@ -1486,14 +1488,12 @@ struct LuttySettingsPanel: View {
     private func write(_ chord: ShortcutChord?, for action: ShortcutAction) {
         cancelRecording()
         guard let chord else { return }
-        guard chord.isValid && !chord.isReserved(for: action) else {
-            model.message = "That key combination is reserved."
-            return
-        }
-        let conflicts = settings.shortcuts.conflicts(for: chord, assigning: action)
-        if conflicts.isEmpty {
-            settings.shortcuts.set(chord, for: action)
-        } else {
+        var profile = settings.shortcuts
+        let result = profile.assign(chord, to: action)
+        switch result {
+        case .assigned: settings.shortcuts = profile
+        case .reserved: model.message = result.message(for: chord)
+        case .overlaps(let conflicts):
             model.pendingConflict = Assignment(action: action, chord: chord, display: chord.display, conflicts: conflicts)
         }
     }

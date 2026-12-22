@@ -48,11 +48,17 @@ enum EnhanceFrontDoorStore {
 final class EnhanceFrontDoorNotifier: ObservableObject {
     static let shared = EnhanceFrontDoorNotifier()
     @Published private(set) var openToken: Int = 0
+    /// Counts requests to show the last run's results. Unlike `openToken` it never runs Enhance.
+    @Published private(set) var detailsToken: Int = 0
     private var pendingOpen = false
 
     func requestOpen() {
         pendingOpen = true
         openToken &+= 1
+    }
+
+    func showDetails() {
+        detailsToken &+= 1
     }
 
     func consumeOpen() -> Bool {
@@ -184,6 +190,13 @@ struct EnhancePresentation {
         }
     }
 
+    private static let noticePrefix = "Enhanced: "
+
+    /// `notice` when it is Enhance's own confirmation, which the status bar shows with a Details button.
+    static func confirmation(in notice: String?) -> String? {
+        notice.flatMap { $0.hasPrefix(noticePrefix) ? $0 : nil }
+    }
+
     /// Formats the post-run preview tray confirmation (`UX-028`, `OA-2`):
     /// `"Enhanced: Tone & Exposure · White Balance · Loudness — hold Compare to see the original, ⌘Z undoes all"`.
     static func formatPostRunNotice(chips: [EnhanceChip]) -> String? {
@@ -201,7 +214,7 @@ struct EnhancePresentation {
             case .stabilise: "Video stabilised"
             }
         }
-        return "Enhanced: \(parts.joined(separator: " · ")) — hold Compare to see the original, ⌘Z undoes all"
+        return "\(noticePrefix)\(parts.joined(separator: " · ")) — hold Compare to see the original, ⌘Z undoes all"
     }
 }
 
@@ -228,6 +241,12 @@ extension Workspace {
         let video = GradeEngine.isVideo(selection)
         if EnhanceFrontDoorStore.hasSeen(video: video) { return false }
         return !hasPriorEnhanceHistory(video: video)
+    }
+
+    /// Opens the last run's results under the Enhance button, without running it again. Nil where that button isn't shown.
+    var showEnhanceDetails: (() -> Void)? {
+        guard Self.enhanceTabs.contains(page), !previewFullscreen else { return nil }
+        return { EnhanceFrontDoorNotifier.shared.showDetails() }
     }
 
     /// Routes keyboard `E` and Media › Enhance through the O-5 front-door popover on first press per media kind,

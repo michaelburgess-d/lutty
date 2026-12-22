@@ -24,9 +24,22 @@ private struct GenerationDraftTasks: ViewModifier {
                     await model.loadDetails(for: draft)
                 }
             }
+            // Prices follow the chosen settings and the list of models. Waiting a moment keeps quick changes to one look-up.
+            .task(id: DraftPrices(catalog: draft.catalogRevision, settings: draft.priceSettings,
+                                  models: model.displayedModels(for: draft).map(\.id), enabled: settings.cloudAIEnabled)) {
+                guard settings.cloudAIEnabled, (try? await Task.sleep(for: .milliseconds(250))) != nil else { return }
+                await model.loadPrices(for: draft)
+            }
             .onChange(of: draft.request(outputDirectory: workspace.currentFolder)) {
                 model.invalidateQuote(for: draft)
             }
+    }
+
+    private struct DraftPrices: Equatable {
+        let catalog: Int
+        let settings: GenerationRequest
+        let models: [String]
+        let enabled: Bool
     }
 
     private struct DraftModel: Hashable {
@@ -96,10 +109,12 @@ struct GenerationModelOptions: View {
                 if !details.durations.isEmpty {
                     LuttyPicker("Duration", selection: $draft.duration,
                                 choices: [.init(0, "Automatic")] + details.durations.map { .init($0, "\($0) s") })
+                        .optionTooltip("Duration", detail: "How long the video is. Longer videos usually cost more.")
                 }
                 if details.supportsAudio {
                     LuttyPicker("Audio", selection: $draft.audio,
                                 choices: [.init(nil, "Automatic"), .init(true, "On"), .init(false, "Off")])
+                        .optionTooltip("Audio", detail: "Whether the model makes sound to go with the video.")
                 }
             }
         }
@@ -108,6 +123,7 @@ struct GenerationModelOptions: View {
 
     private func picker(_ title: String, selection: Binding<String>, values: [String]) -> some View {
         LuttyPicker(title, selection: selection, choices: [.init("", "Automatic")] + values.map { .init($0, $0) })
+            .optionTooltip(title, detail: "Automatic leaves this choice to the model.")
     }
 }
 
@@ -186,7 +202,7 @@ struct GenerationReferences: View {
             .fileImporter(isPresented: $draft.choosingReferences, allowedContentTypes: [.image], allowsMultipleSelection: true) {
                 switch $0 {
                 case let .success(files): model.addReferences(files, to: draft)
-                case .failure: model.message = "The selected reference files could not be opened."
+                case .failure: model.message = "Those files couldn’t be opened."
                 }
             }
     }
@@ -282,6 +298,7 @@ struct GenerationReferences: View {
                 LuttyPicker("Reference role", selection: role(for: file),
                             choices: details.referenceRoles.map { .init($0, $0.title) }, showsTitle: false)
                     .fixedSize()
+                    .optionTooltip("How to Use This Picture", detail: "Tells the model what the picture is for, such as the first frame or the style.")
             }
             LuttyIconButton(title: "Remove \(file.lastPathComponent)", systemImage: "xmark.circle",
                             detail: "Detach this reference file from the generation draft.") {
@@ -312,14 +329,26 @@ struct GenerationReviewButton: View {
 
     private var destinationSummary: String {
         if let folder = workspace.currentFolder {
-            return "Saves to: \(folder.lastPathComponent)/generated"
+            return "Saves to \(folder.lastPathComponent)/generated"
         }
-        return "Saves to: job folder on this Mac"
+        return "Saves to Lutty’s own folder on this Mac"
+    }
+
+    /// Opens the section that holds this output's models, as a choice made for the person.
+    static func openModels(for draft: GenerationDraft) {
+        if draft.cleanup {
+            LuttySectionRegistry.open("generation.models")
+        } else {
+            let section = draft.kind == .video ? "generation.video" : "generation.image"
+            LuttySectionRegistry.open(section)
+            LuttySectionRegistry.open(section + ".models")
+        }
     }
 
     var body: some View {
         let enabled = model.canReview(draft)
-        let reason = enabled ? nil : blocker.map(message)
+        let blocked = enabled ? nil : blocker
+        let reason = blocked.map(message)
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             LuttyDivider()
             VStack(alignment: .leading, spacing: 2) {
@@ -329,53 +358,76 @@ struct GenerationReviewButton: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .accessibilityIdentifier(draft.cleanup ? "lutty.generation.cleanupDestination" : "lutty.generation.destination")
-                if let reason {
-                    Text(reason)
+                if let blocked, let reason {
+                    if let fix = fix(for: blocked) {
+                        Button(reason, action: fix)
+                            .buttonStyle(LuttyLinkButtonStyle())
+                            .accessibilityIdentifier("lutty.generation.review.blocker")
+                            .optionTooltip(reason, detail: "Go to what is missing.")
+                    } else {
+                        Text(reason)
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    Text("Nothing is sent until you approve the cost.")
                         .font(LuttyTheme.captionFont)
                         .foregroundStyle(LuttyTheme.secondary)
-                        .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityHidden(true)
-                } else if let estimate = model.quote?.estimatedUSD {
-                    Text("Est. ~\(generationMoney(estimate)) · nothing sent until approved")
+                }
+            }
+            HStack(spacing: 8) {
+                Button {
+                    model.review(folder: workspace.currentFolder, draft: draft)
+                } label: {
+                    HStack(spacing: 6) {
+                        if model.working {
+                            ProgressView().controlSize(.small).accessibilityHidden(true)
+                        } else {
+                            Image(systemName: "cloud").accessibilityHidden(true)
+                        }
+                        Text("Review Cost…")
+                            .font(LuttyTheme.secondaryFont.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(LuttyButtonStyle(prominent: true))
+                .disabled(!enabled)
+                .accessibilityLabel("Review Cost")
+                .accessibilityHint(reason ?? "See the most this can cost before anything is sent.")
+                .accessibilityIdentifier(draft.cleanup ? "lutty.generation.cleanupReview" : "lutty.generation.review")
+                .optionTooltip(
+                    "Review Cost…",
+                    detail: reason ?? "See the exact price, your limit and the files that would be sent. Nothing is sent yet."
+                )
+                if draft.selectedModelID != nil {
+                    Text(draft.selectedPrice?.text() ?? GenerationPriceHint.unknownText)
                         .font(LuttyTheme.captionFont.monospacedDigit())
                         .foregroundStyle(LuttyTheme.secondary)
-                        .lineLimit(1)
-                } else {
-                    Text("Quotes cost before upload · nothing leaves this Mac until approved")
-                        .font(LuttyTheme.captionFont)
-                        .foregroundStyle(LuttyTheme.secondary)
                         .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 110, alignment: .leading)
+                        .accessibilityLabel("Expected cost")
+                        .accessibilityValue(draft.selectedPrice?.text() ?? GenerationPriceHint.unknownText)
+                        .accessibilityIdentifier("lutty.generation.estimate")
                 }
             }
-            Button {
-                model.review(folder: workspace.currentFolder, draft: draft)
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "cloud")
-                        .accessibilityHidden(true)
-                    Text("Review Cloud Cost…")
-                        .font(LuttyTheme.secondaryFont.weight(.semibold))
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(LuttyButtonStyle(prominent: true))
-            .disabled(!enabled)
-            .accessibilityLabel("Review Cloud Cost")
-            .accessibilityHint(reason ?? "Inspect the model, price limit, and attached files before sending a paid job.")
-            .accessibilityIdentifier(draft.cleanup ? "lutty.generation.cleanupReview" : "lutty.generation.review")
-            .optionTooltip(
-                "Review Cloud Cost…",
-                detail: reason ?? "Inspect the model, price limit, local period spend, and attached files before sending a paid job."
-            )
         }
     }
 
-    /// The page has no model rows now, so a missing composer model names the output's model grid instead.
+    private func fix(for blocker: GenerationReviewBlocker) -> (() -> Void)? {
+        switch blocker {
+        case .noModel: return { Self.openModels(for: draft) }
+        case .noPrompt: return { model.focusPrompt() }
+        case .disconnected, .busy, .tooManyReferences, .needsOneSource: return nil
+        }
+    }
+
     private func message(_ blocker: GenerationReviewBlocker) -> String {
-        if blocker == .noModel, !draft.cleanup { return "Choose a model above." }
+        if blocker == .noModel { return "Choose a model" }
+        if blocker == .busy { return "Waiting for the current request to finish." }
         return blocker.message(output: draft.kind.title, cleanup: draft.cleanup)
     }
 

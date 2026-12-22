@@ -268,7 +268,7 @@ struct CanvasModeBar: View {
                 .truncationMode(.tail)
             if model.isDirty {
                 Circle()
-                    .fill(Color.orange)
+                    .fill(LuttyTheme.warning)
                     .frame(width: 7, height: 7)
                     .accessibilityHidden(true)
             }
@@ -537,7 +537,7 @@ extension Workspace {
         }
         return CanvasModeBarModel(
             kind: .textEdit,
-            title: "Editing Text",
+            title: "Moving Text",
             target: displayTitle,
             state: timingState,
             systemImage: "textformat",
@@ -681,22 +681,9 @@ extension Workspace {
         )
     }
 
-    /// Depth Focus and Cinematic Focus subject picking on `Styles › TouchUp` (`Plan 106`).
+    /// Depth Focus picking on `Styles › TouchUp` (`Plan 106`).
     private var pickFocusModeBarModel: CanvasModeBarModel? {
         guard page == .touchUp else { return nil }
-        if cinematicFocusOverlayActive {
-            return CanvasModeBarModel(
-                kind: .pickFocus,
-                title: "Pick Cinematic Focus",
-                state: "click a subject from the playhead",
-                systemImage: "viewfinder.circle",
-                doneAction: .init("Done", systemImage: "checkmark",
-                                  hint: "Finish picking Cinematic Focus subjects.") {
-                    self.endChoosingCinematicFocus()
-                },
-                keyHint: "Esc"
-            )
-        }
         guard depthFocusOverlayActive else { return nil }
         let stateText: String = if let depth = depthSession.hoverSampledDepth {
             "\(Int((depth * 100).rounded()))% — click the subject"
@@ -730,7 +717,7 @@ extension Workspace {
             doneAction: .init(
                 "Back to Composite",
                 systemImage: "arrow.left",
-                hint: "Return to Compose › Composite with updated edits.",
+                hint: "Return to Composite with updated edits.",
                 isProminent: true
             ) {
                 self.completeReturnToCompositeFromEditor()

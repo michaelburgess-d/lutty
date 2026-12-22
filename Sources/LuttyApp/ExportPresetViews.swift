@@ -2,20 +2,18 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
-/// Categorized 2-column preset grid and saved user presets inside `Export › Export Presets`.
+/// Categorized 2-column preset grid and saved user presets inside `Export › Preset`.
 struct ExportPresetsGridView: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var tutorials: GuidedTutorials
     @ObservedObject private var recentStore = ExportRecentPresetsStore.shared
-    var onJumpToSavePreset: (() -> Void)? = nil
+    let onSavePreset: () -> Void
     @StateObject private var renamingPreset = ValueBox<UserExportPreset?>(nil)
 
     var body: some View {
         let mode = workspace.displayedExportMediaMode(tutorials: tutorials)
         let savedForMode = workspace.userExportPresets.filter { $0.mediaKind == mode }
         let recentIDs = recentStore.recentPresetIDs(for: mode)
-        let recentSet = Set(recentIDs)
-        let recentHasPrint = mode == .photo && recentIDs.contains { ExportTarget(rawValue: $0)?.isPrintPreset == true }
         VStack(alignment: .leading, spacing: 10) {
             if let loadError = UserExportPresetStore.shared.loadError {
                 LuttyBanner(severity: .warning, message: loadError)
@@ -40,10 +38,10 @@ struct ExportPresetsGridView: View {
                 }
             }
 
-            // Level 1 `Recent` row (`UX-099`): revealed above `Social & Messaging` only after first completed export.
+            // Recent repeats up to two tiles; the grid below never moves.
             if !recentIDs.isEmpty {
                 LargeIconMenu("Recent", columns: 2, spacing: 7) {
-                    ForEach(recentIDs, id: \.self) { presetID in
+                    ForEach(recentIDs.prefix(2), id: \.self) { presetID in
                         if let saved = savedForMode.first(where: { $0.id == presetID }) {
                             savedPresetTile(saved)
                         } else if let target = ExportTarget(rawValue: presetID) {
@@ -56,10 +54,8 @@ struct ExportPresetsGridView: View {
 
             ForEach(ExportPresetCategory.uiCategories(for: mode)) { category in
                 let builtIn = ExportTarget.presets(for: mode, category: category)
-                    .filter { !recentSet.contains($0.rawValue) }
-                let saved = (category == .custom ? savedForMode : [])
-                    .filter { !recentSet.contains($0.id) }
-                let showPrintTile = mode == .photo && category == .print && !recentHasPrint
+                let saved = category == .custom ? savedForMode : []
+                let showPrintTile = mode == .photo && category == .print
                 let hasTiles = showPrintTile || (!builtIn.isEmpty && !(mode == .photo && category == .print)) || !saved.isEmpty
                 if hasTiles || category == .custom {
                     VStack(alignment: .leading, spacing: 6) {
@@ -67,7 +63,7 @@ struct ExportPresetsGridView: View {
                             LargeIconMenu(category.sectionTitle(for: mode), columns: 2, spacing: 7) {
                                 if showPrintTile {
                                     // Compact single Print tile (`UX-099`): trims Photo grid from 18 tiles to 15;
-                                    // size (`4×6 | 5×7 | 8×10 | A4`) lives in Photo Output Settings.
+                                    // size (`4×6 | 5×7 | 8×10 | A4`) lives under Format.
                                     compactPrintTile()
                                 } else if !(mode == .photo && category == .print) {
                                     ForEach(builtIn) { target in
@@ -80,17 +76,11 @@ struct ExportPresetsGridView: View {
                             }
                         }
                         if category == .custom {
-                            Button("Save current settings as a preset ↓") {
-                                if let onJumpToSavePreset {
-                                    onJumpToSavePreset()
-                                } else {
-                                    LuttySectionRegistry.open("export.settings")
-                                }
-                            }
+                            Button("Save current settings as a preset…", action: onSavePreset)
                             .buttonStyle(LuttyLinkButtonStyle())
                             .optionTooltip(
                                 "Save Current Settings as a Preset",
-                                detail: "Jump to Output Settings to save your current \(mode.title.lowercased()) settings as a reusable preset."
+                                detail: "Names the current \(mode.title.lowercased()) settings, so you can use them again here, in Batch and in the CLI."
                             )
                         }
                     }
@@ -127,7 +117,7 @@ struct ExportPresetsGridView: View {
         .accessibilityValue(cropBadge.map { "\(baseValue), \($0)" } ?? baseValue)
         .optionTooltip(
             "Print (300 DPI)",
-            detail: "300 DPI photo print (\(activeSize.title) selected). Choose 4×6, 5×7, 8×10 or A4 in Output Settings."
+            detail: "300 DPI photo print (\(activeSize.title) selected). Choose 4×6, 5×7, 8×10 or A4 under Format."
         )
         .tutorialTarget(.preset(.print4x6))
     }
@@ -137,7 +127,8 @@ struct ExportPresetsGridView: View {
             && (workspace.exportTarget == target
                 || (workspace.exportTarget == .custom && ((mode == .photo && target == .customPhoto) || (mode == .video && target == .customVideo))))
         let matchesCrop = workspace.exportTargetMatchesCurrentCrop(target)
-        let cropBadge = matchesCrop ? workspace.currentCommittedCropLabel.map { "Matches \($0) crop" } : nil
+        let cropBadge = matchesCrop ? workspace.currentCommittedCropLabel.map { "Matches \($0) crop" }
+            : workspace.presetFramingNote(target)
         let subtitle = target.tileSubtitle(for: mode)
         let iconTint = selected ? LuttyTheme.accent : LuttyTheme.secondary
         return LargeIconButton(
@@ -199,13 +190,12 @@ struct ExportPresetsGridView: View {
                 Image(systemName: "ellipsis")
                     .font(LuttyTheme.captionFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.secondary)
-                    .frame(width: 22, height: 22)
+                    .frame(width: 28, height: 28)
                     .contentShape(Rectangle())
             }
             .menuIndicator(.hidden)
             .menuStyle(.button)
             .buttonStyle(.plain)
-            .padding(3)
             .accessibilityLabel("More actions for \(preset.name)")
             .optionTooltip("Preset Actions", detail: "Rename or delete this saved export preset.")
         }
@@ -226,7 +216,7 @@ struct ExportPresetsGridView: View {
     }
 }
 
-/// Adaptive Photo-mode controls mounted inside `Export › Output Settings`.
+/// Adaptive Photo-mode controls mounted inside `Export › Size, Format & Framing › Format`.
 struct PhotoOutputSettingsView: View {
     @ObservedObject var workspace: Workspace
 
@@ -244,6 +234,17 @@ struct PhotoOutputSettingsView: View {
         .init(300, "300 DPI"),
         .init(600, "600 DPI"),
     ]
+
+    /// Stored as text, because the CLI and saved presets accept what was typed.
+    private var hdrHEIFQuality: Binding<Double> {
+        Binding {
+            Double(workspace.hdrHEIFQuality.trimmingCharacters(in: .whitespaces)).map { min(1, max(0.1, $0)) } ?? 0.9
+        } set: { next in
+            let text = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), next)
+                .replacingOccurrences(of: #"0$"#, with: "", options: .regularExpression)
+            if text != workspace.hdrHEIFQuality { workspace.hdrHEIFQuality = text }
+        }
+    }
 
     var body: some View {
         let base = workspace.activeExportBaseTarget
@@ -265,13 +266,17 @@ struct PhotoOutputSettingsView: View {
             LuttyPicker("Colour space", selection: $workspace.archivalTIFFColorSpace,
                         choices: StillColorSpace.allCases.map { .init($0, $0.title) })
         } else if base == .hdrHEIF {
-            LuttyFormRow("Quality (0.1–1)", field: true) {
-                TextField("HEIF quality", text: $workspace.hdrHEIFQuality, prompt: Text("0.9"))
-                    .labelsHidden()
-                    .multilineTextAlignment(.trailing)
-                    .accessibilityLabel("HEIF quality")
-                    .frame(width: LuttyTheme.formFieldWidth)
-            }
+            LuttySlider(
+                title: "Quality",
+                value: hdrHEIFQuality,
+                range: 0.1...1,
+                step: 0.01,
+                readout: hdrHEIFQuality.wrappedValue.formatted(.percent.precision(.fractionLength(0))),
+                resetTo: 0.9,
+                accessibilityTitle: "HEIF quality",
+                defaultLabel: "90%"
+            )
+            .optionTooltip("Quality", detail: "Higher keeps more detail and makes a larger file.")
             LuttyPicker(
                 "Colour space",
                 selection: Binding(
@@ -357,7 +362,7 @@ struct PhotoOutputSettingsView: View {
     }
 }
 
-/// Adaptive Video-mode controls mounted inside `Export › Output Settings`.
+/// Adaptive Video-mode controls mounted inside `Export › Size, Format & Framing › Format`.
 struct VideoOutputSettingsView: View {
     @ObservedObject var workspace: Workspace
 
@@ -366,8 +371,8 @@ struct VideoOutputSettingsView: View {
         if base == .instagramReel {
             LuttyPicker("Dynamic range", selection: $workspace.instagramReelDynamicRange,
                         choices: [.init(.sdr, "SDR · H.264"), .init(.hlg, "HLG · HEVC 10-bit")])
-            Text("SDR H.264 is the default for compatibility. Opt in to HLG (HEVC 10-bit) to preserve HDR highlights on supported displays.")
-                .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+            Text("SDR plays everywhere. HLG keeps bright highlights on HDR screens.")
+                .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         } else if base == .verticalHD {
             LuttyPicker("Codec", selection: $workspace.verticalHDCodec,
@@ -389,7 +394,7 @@ struct VideoOutputSettingsView: View {
                         choices: DynamicRange.allCases.map { .init($0, $0.title) })
             if workspace.highDefDynamicRange == .hlg {
                 Text("HLG shows as HDR on HDR screens and as SDR elsewhere. HLG and PQ sources keep their highlights.")
-                    .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+                    .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         } else if base == .posterFrame {
@@ -536,16 +541,12 @@ struct BatchPreflightStripView: View {
                                     Button("Show File") {
                                         workspace.chooseMedia(finding.url, modifiers: [])
                                     }
-                                    .buttonStyle(.plain)
-                                    .font(LuttyTheme.captionFont.weight(.medium))
-                                    .foregroundStyle(LuttyTheme.accent)
+                                    .buttonStyle(LuttyLinkButtonStyle())
                                     if finding.canAutoFit8MB && !BatchApplySessionStore.shared.batchStillAutoFit8MB {
                                         Button("Fit under 8 MB") {
                                             BatchApplySessionStore.shared.batchStillAutoFit8MB = true
                                         }
-                                        .buttonStyle(.plain)
-                                        .font(LuttyTheme.captionFont.weight(.medium))
-                                        .foregroundStyle(LuttyTheme.accent)
+                                        .buttonStyle(LuttyLinkButtonStyle())
                                     }
                                 }
                             }

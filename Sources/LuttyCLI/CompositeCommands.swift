@@ -2106,6 +2106,39 @@ enum CompositeCommands {
 
     // MARK: - composite scene
 
+    /// The title-card background the options ask for: one colour, two colours, a picture or a blurred source. Nil when
+    /// none is given.
+    private static func titleCardBackground(_ command: Invocation, in project: CompositeProject) throws -> CompositeTitleCardBackground? {
+        let given = ["background-hex", "background-image", "background-source"].filter { command[$0] != nil }
+        guard given.count <= 1 else {
+            throw CLIError.usage("Use only one of --background-hex, --background-image and --background-source.")
+        }
+        if command["background-bottom-hex"] != nil, command["background-hex"] == nil {
+            throw CLIError.usage("Use --background-bottom-hex with --background-hex, which sets the top colour.")
+        }
+        if let raw = command["background-hex"] {
+            let top = try parseCLIHexColor(raw, option: "background-hex", command: command, withHash: true)
+            guard let bottom = command["background-bottom-hex"] else { return .solid(hex: top) }
+            return .gradient(topHex: top, bottomHex: try parseCLIHexColor(bottom, option: "background-bottom-hex", command: command,
+                                                                          withHash: true))
+        }
+        if let raw = command["background-image"] {
+            let url = URL(fileURLWithPath: raw).standardizedFileURL
+            guard MediaFormats.isStill(url), FileManager.default.fileExists(atPath: url.path) else {
+                throw CLIError.usage("--background-image needs a photo that exists: \(raw)")
+            }
+            return .image(path: url.path)
+        }
+        if let raw = command["background-source"] {
+            guard let id = try validatedOptionalSourceID(raw, in: project, label: "--background-source"),
+                  project.source(forID: id)?.role.isVisual == true else {
+                throw CLIError.usage("--background-source needs the ID of a video or photo in the project.")
+            }
+            return .blurredSource(sourceID: id)
+        }
+        return nil
+    }
+
     private static func mutateScene(_ command: Invocation) throws -> [String: Any] {
         guard let rawAction = command["action"] else {
             throw CLIError.usage("--action add|update|set|remove|cut|focus|title-card|cut-redo is required.")
@@ -2142,13 +2175,12 @@ enum CompositeCommands {
 
             var titleCard: CompositeTitleCard?
             if layoutID == "title-card" || command["title"] != nil {
-                let bgHex = try command["background-hex"].map { try parseCLIHexColor($0, option: "background-hex", command: command, withHash: true) } ?? "#111318"
                 titleCard = CompositeTitleCard(
                     title: command["title"] ?? command["name"] ?? project.name,
                     subtitle: command["subtitle"],
                     speaker: command["speaker"],
                     date: command["date"],
-                    background: .solid(hex: bgHex)
+                    background: try titleCardBackground(command, in: project) ?? .solid(hex: "#111318")
                 )
             }
             let scene = CompositeScene(
@@ -2173,7 +2205,7 @@ enum CompositeCommands {
             if let startSeconds = parsedTime {
                 project.scenes[idx].startSeconds = startSeconds
             }
-            if let duration = parsedDuration {
+            if let duration = parsedDuration, command["ripple"] == nil {
                 project.scenes[idx].durationSeconds = duration
             }
             if let layoutID = command["layout"] {
@@ -2207,17 +2239,22 @@ enum CompositeCommands {
             if let transition {
                 project.scenes[idx].transitionIn = transition
             }
+            let cardBackground = try titleCardBackground(command, in: project)
             if command["title"] != nil || command["subtitle"] != nil || command["speaker"] != nil
-                || command["date"] != nil || command["background-hex"] != nil {
+                || command["date"] != nil || cardBackground != nil {
                 var card = project.scenes[idx].titleCard ?? CompositeTitleCard(title: command["title"] ?? project.name)
                 if let title = command["title"] { card.title = title }
                 if let subtitle = command["subtitle"] { card.subtitle = subtitle }
                 if let speaker = command["speaker"] { card.speaker = speaker }
                 if let date = command["date"] { card.date = date }
-                if let hex = command["background-hex"] {
-                    card.background = .solid(hex: try parseCLIHexColor(hex, option: "background-hex", command: command, withHash: true))
-                }
+                if let cardBackground { card.background = cardBackground }
                 project.scenes[idx].titleCard = card
+            }
+            if command["ripple"] != nil {
+                guard let duration = parsedDuration, project.scenes[idx].titleCard != nil else {
+                    throw CLIError.usage("Use --ripple with --duration on a title card.")
+                }
+                project = project.settingTitleCardSeconds(duration, sceneID: id)
             }
             sortScenes(&project)
 
@@ -2300,13 +2337,12 @@ enum CompositeCommands {
             }
             let time = parsedTime ?? 0
             let duration = parsedDuration ?? 3.0
-            let bgHex = try command["background-hex"].map { try parseCLIHexColor($0, option: "background-hex", command: command, withHash: true) } ?? "#111318"
             let card = CompositeTitleCard(
                 title: title,
                 subtitle: command["subtitle"],
                 speaker: command["speaker"],
                 date: command["date"],
-                background: .solid(hex: bgHex)
+                background: try titleCardBackground(command, in: project) ?? .solid(hex: "#111318")
             )
             project = project.insertingTitleCard(
                 card,

@@ -388,6 +388,7 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                 isSelected: join.isSelected || state.selectedTransitionID == join.id,
                 isHighlighted: state.highlightedTransitionID == join.id,
                 showsAddTransition: touchesSelectedShot,
+                shotTitles: shotTitles(around: join),
                 onSelect: {
                     state.selectedTransitionID = join.id
                     interaction.selectTransition(id: join.id)
@@ -436,6 +437,20 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
             return max(6, chipWidth * 0.5)
         }
         return 0
+    }
+
+    /// How much of the shot's end a transition marker covers. A plain cut covers nothing.
+    private func transitionInset(forEdgeOf item: NLEVideoItem, isLeading: Bool) -> CGFloat {
+        guard let join = joins.first(where: { (isLeading ? $0.beforeItemID : $0.afterItemID) == item.id }),
+              join.duration > 0 else { return 0 }
+        return max(compact ? 22 : 28, CGFloat(join.duration * pixelsPerSecond)) * 0.5
+    }
+
+    /// The shots a join sits between, for its spoken name.
+    private func shotTitles(around join: NLETransitionItem) -> (before: String, after: String)? {
+        guard let before = items.first(where: { $0.id == join.afterItemID })?.title, !before.isEmpty,
+              let after = items.first(where: { $0.id == join.beforeItemID })?.title, !after.isEmpty else { return nil }
+        return (before, after)
     }
 
     @ViewBuilder
@@ -521,7 +536,10 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                     EditorClicks(
                         single: singleHandler,
                         double: doubleHandler,
-                        secondary: secondaryHandler
+                        secondary: secondaryHandler,
+                        drag: canScrub ? { point, phase in
+                            scrub(toLaneX: Double(itemStartX + point.x), phase: phase)
+                        } : nil
                     )
                 }
                 .nleContextMenu(
@@ -535,6 +553,30 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                 }
                 .help(accessibilityLabel)
         }
+    }
+
+    /// Whether dragging along a shot moves the playhead. Shots that can be reordered drag to a new place instead.
+    private var canScrub: Bool {
+        capabilities.canScrub && interaction.onScrub != nil && duration > 0 && pixelsPerSecond > 0
+    }
+
+    /// Follows the pointer as the ruler does, with the same snapping.
+    private func scrub(toLaneX x: Double, phase: EditorClicks.DragPhase) {
+        let time = NLETimelineGeometry.time(forX: x, pixelsPerSecond: pixelsPerSecond, duration: duration)
+        let snap = NLETimelineGeometry.snap(
+            time: time,
+            targets: snapTargets,
+            pixelsPerSecond: pixelsPerSecond,
+            enabled: snappingEnabled,
+            excludingKinds: [.playhead]
+        )
+        state.activeSnapGuide = phase == .ended ? nil : snap
+        let scrubPhase: NLEScrubPhase = switch phase {
+        case .began: .began
+        case .changed: .changed
+        case .ended: .ended
+        }
+        interaction.scrub(to: snap?.snappedTime ?? time, phase: scrubPhase)
     }
 
     private func reorderDragGesture(
@@ -662,7 +704,13 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
             }
 
             if drawWidth >= 28 {
-                videoItemHeaderRow(item: item, drawWidth: drawWidth, upperHeight: upperHeight)
+                videoItemHeaderRow(
+                    item: item,
+                    drawWidth: drawWidth,
+                    upperHeight: upperHeight,
+                    leadingInset: transitionInset(forEdgeOf: item, isLeading: true),
+                    trailingInset: transitionInset(forEdgeOf: item, isLeading: false)
+                )
             }
 
             videoItemStatusIndicators(item: item, drawWidth: drawWidth, upperHeight: upperHeight)
@@ -719,11 +767,15 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
     private func videoItemHeaderRow(
         item: NLEVideoItem,
         drawWidth: CGFloat,
-        upperHeight: CGFloat
+        upperHeight: CGFloat,
+        leadingInset: CGFloat,
+        trailingInset: CGFloat
     ) -> some View {
+        // Transition markers sit over the ends of the shot, so the words keep to the space between them.
+        let textWidth = drawWidth - leadingInset - trailingInset
         // Header row: title + speed/duration pill (UX-086: freeze shows its duration ONCE, no duplicate pill!)
-        HStack(spacing: 4) {
-            if drawWidth >= 44 {
+        return HStack(spacing: 4) {
+            if textWidth >= 40 {
                 Text(item.title)
                     .font(LuttyTheme.captionFont.weight(item.isSelected ? .bold : .semibold))
                     .foregroundStyle(item.isSelected ? LuttyTheme.primary : LuttyTheme.primary.opacity(0.92))
@@ -731,7 +783,7 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                     .truncationMode(.middle)
                     .shadow(color: LuttyTheme.canvas.opacity(0.8), radius: 1, y: 0.5)
             }
-            if item.kind != .freeze, let summary = item.speedSummary, drawWidth >= 30 {
+            if item.kind != .freeze, let summary = item.speedSummary, textWidth >= 30 {
                 Text(summary.label)
                     .font(LuttyTheme.captionFont.weight(.semibold).monospaced())
                     .foregroundStyle(LuttyTheme.primary)
@@ -741,7 +793,7 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                     .background(LuttyTheme.canvas.opacity(0.62), in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
             }
             Spacer(minLength: 2)
-            if item.kind != .freeze && item.kind != .gap, drawWidth >= 90 {
+            if item.kind != .freeze && item.kind != .gap, textWidth >= 90 {
                 Text(NLETimelineView.formatDurationShort(item.timeRange.duration))
                     .font(LuttyTheme.captionFont.monospacedDigit())
                     .foregroundStyle(LuttyTheme.primary.opacity(0.9))
@@ -751,7 +803,8 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                     .background(LuttyTheme.canvas.opacity(0.55), in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
             }
         }
-        .padding(.horizontal, 4)
+        .padding(.leading, 4 + leadingInset)
+        .padding(.trailing, 4 + trailingInset)
         .padding(.top, compact ? 2 : 3)
         .frame(width: drawWidth, height: upperHeight, alignment: .topLeading)
     }
@@ -784,7 +837,7 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                 if item.hasWarning {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(LuttyTheme.captionFont.weight(.bold))
-                        .foregroundStyle(Color.yellow)
+                        .foregroundStyle(LuttyTheme.warning)
                 }
             }
             .padding(3)
@@ -806,11 +859,11 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
                 .strokeBorder(LuttyTheme.accent, lineWidth: 2)
         }
 
-        // Persistent selection accent outline (`UX-082`)
+        // The selected shot keeps a bright outline: shade alone doesn't set it apart (`UX-082`, F21).
         RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
             .strokeBorder(
                 item.isSelected
-                    ? LuttyTheme.accent
+                    ? LuttyTheme.primary
                     : (emphasise ? LuttyTheme.primary.opacity(0.45) : LuttyTheme.primary.opacity(0.16)),
                 lineWidth: item.isSelected ? (emphasise ? 2.5 : 2) : 1
             )
@@ -957,14 +1010,14 @@ package struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: Vie
         case .gap:
             return Color.secondary.opacity(0.20)
         case .freeze:
-            return Color.cyan.opacity(item.isSelected ? 0.72 : 0.36)
+            return LuttyTheme.guide.opacity(item.isSelected ? 0.72 : 0.36)
         case .chapterCard:
-            return Color.indigo.opacity(item.isSelected ? 0.72 : 0.42)
+            return LuttyTheme.looksRailAccent.opacity(item.isSelected ? 0.72 : 0.42)
         case .still:
             return LuttyTheme.accent.opacity(item.isSelected ? 0.55 : 0.34)
         case .clip, .scene:
             let retimed = item.speedSummary != nil
-            return Color.accentColor.opacity(item.isSelected ? 0.76 : retimed ? 0.52 : 0.36)
+            return LuttyTheme.accent.opacity(item.isSelected ? 0.76 : retimed ? 0.52 : 0.36)
         }
     }
 
@@ -1115,8 +1168,9 @@ private struct NLEFileWideEffectHeadStrip: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Show all \(badges.count) effects")
-            .help("File-wide effects applied across the whole clip. Click to inspect or bypass.")
+            .accessibilityLabel(NLEEffectBadgeStrip.showEffectsTitle(count: badges.count))
+            .optionTooltip(NLEEffectBadgeStrip.showEffectsTitle(count: badges.count),
+                           detail: "These change the whole file. Open one, or turn it off and on.")
             .popover(isPresented: $popoverPresented.value, arrowEdge: .bottom) {
                 NLEEffectOverflowPopover(
                     title: "File Effects (\(badges.count))",

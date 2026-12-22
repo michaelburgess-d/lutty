@@ -17,6 +17,8 @@ struct RecordDevicePicker: View {
     @ObservedObject var record: RecordWorkspace
     let device: Device
     var title: String?
+    /// False where the page already has the button that allows this device. The row then only states the fact.
+    var asksForAccess = true
 
     private var stream: RecordStreamKind { device == .camera ? .camera : .microphone }
 
@@ -33,7 +35,7 @@ struct RecordDevicePicker: View {
                 choices: [LuttyChoice(RecordPreferences.none, "None")] + devices.map { LuttyChoice($0.id, $0.name) },
                 disabledReason: record.setupLockedReason)
             if chosen != nil, !allowed {
-                RecordPermissionRow(record: record, stream: stream)
+                RecordPermissionRow(record: record, stream: stream, showsButton: asksForAccess)
             }
         }
     }
@@ -43,6 +45,7 @@ struct RecordDevicePicker: View {
 struct RecordPermissionRow: View {
     @ObservedObject var record: RecordWorkspace
     let stream: RecordStreamKind
+    var showsButton = true
 
     var body: some View {
         let asked = record.permission(stream) != .notDetermined
@@ -56,14 +59,16 @@ struct RecordPermissionRow: View {
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
             Spacer(minLength: 0)
-            Button(asked ? "Open System Settings" : "Allow \(name)…") { record.requestPermission(stream) }
-                .font(LuttyTheme.captionFont.weight(.medium))
-                .buttonStyle(LuttyButtonStyle(compact: true))
-                .optionTooltip(
-                    asked ? "Open System Settings" : "Allow \(name)",
-                    detail: asked
-                        ? "Turn on Lutty in Privacy & Security, then come back."
-                        : "macOS asks whether Lutty may use the \(name.lowercased()).")
+            if showsButton {
+                Button(asked ? "Open System Settings" : "Allow \(name)…") { record.requestPermission(stream) }
+                    .font(LuttyTheme.captionFont.weight(.medium))
+                    .buttonStyle(LuttyButtonStyle(compact: true))
+                    .optionTooltip(
+                        asked ? "Open System Settings" : "Allow \(name)",
+                        detail: asked
+                            ? "Turn on Lutty in Privacy & Security, then come back."
+                            : "macOS asks whether Lutty may use the \(name.lowercased()).")
+            }
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .contain)
@@ -111,7 +116,7 @@ private struct RecordScreenControls: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .buttonStyle(LuttyButtonStyle(prominent: record.screen == .none))
+            .buttonStyle(LuttyButtonStyle())
             .accessibilityLabel("Screen")
             .accessibilityValue(screenTitle)
             .optionTooltip(

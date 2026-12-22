@@ -119,6 +119,7 @@ final class UnifyWorkspace: ObservableObject {
                 if oldValue.isEmpty, !selection.isEmpty, !didAutoRevealAfterFirstAdd {
                     didAutoRevealAfterFirstAdd = true
                 }
+                if offersCanvasChoice, !selection.isEmpty { offersCanvasChoice = false }
                 recordCommit(UnifyCommit(files: oldValue, options: options))
             }
         }
@@ -126,6 +127,8 @@ final class UnifyWorkspace: ObservableObject {
     @Published var options = UnifyOptions() {
         didSet {
             guard options != oldValue else { return }
+            // A shape someone chose is theirs: the first media no longer changes it.
+            if !applyingCommit, options.canvas != oldValue.canvas { canvasFollowsMedia = false }
             clearHoverPreview()
             recordCommit(UnifyCommit(files: selection, options: oldValue))
             scheduleRefresh()
@@ -165,7 +168,20 @@ final class UnifyWorkspace: ObservableObject {
     private(set) var didAutoRevealAfterFirstAdd = false
     /// Signature of an orientation-mismatch suggestion the user dismissed in the storyboard header.
     @Published private var dismissedOrientationMismatchKey: String?
+    /// A new Reel project still has no shape of its own, so its first media sets one.
+    private var canvasFollowsMedia = false
+    /// The empty reel offers its shape. True for a new project until something is in it.
+    @Published private(set) var offersCanvasChoice = false
     @Published private(set) var draft = Draft.none
+    /// The preview being rendered was not asked for: Lutty started it while nothing else was happening.
+    @Published private(set) var draftIsIdle = false
+    /// The Reel or its export preview is on screen.
+    private(set) var isOnScreen = false {
+        didSet {
+            guard isOnScreen != oldValue else { return }
+            if isOnScreen { scheduleIdlePreview() } else { stopIdlePreview() }
+        }
+    }
     /// Showing the frame instead of the draft also stops the draft's sound. Switching between them keeps the time.
     @Published var showsDraft = false {
         didSet {
@@ -222,6 +238,9 @@ final class UnifyWorkspace: ObservableObject {
     /// recipes), so the active project can debounce-save `unify.json`. Never fired while loading or
     /// resetting project state (`loadFromProject(_:)`, `resetForProjectSwitch()`).
     var onStateChanged: (() -> Void)?
+    private var screens = 0
+    /// Whether the person allows previews to be prepared while idle, and whether anything else is exporting.
+    var idlePreviewConditions: (() -> (isOn: Bool, isExporting: Bool))?
     /// Notifies guided tutorials when draft playback or rendering begins from the unified transport.
     var onDraftPlay: (() -> Void)?
 
@@ -267,12 +286,24 @@ final class UnifyWorkspace: ObservableObject {
     private var reverseShuttleTask: Task<Void, Never>? {
         didSet { teardownBag.track("reverseShuttle", task: reverseShuttleTask) }
     }
+    private var idlePreviewTask: Task<Void, Never>? {
+        didSet { teardownBag.track("idlePreview", task: idlePreviewTask) }
+    }
+    /// A reel whose idle preview failed or was cancelled. It waits for Play instead of being tried again.
+    private var idlePreviewSkip: Signature?
     private var draftJob: UUID?
+    /// The preview's row in Activity. An idle preview has none until somebody waits for it.
+    private var draftRow: DraftRow?
+    /// Where playback starts once the preview being rendered is ready.
+    private var draftStart = 0.0
+
+    @MainActor private final class DraftRow { var id: UUID? }
     /// The draft job that plays when it finishes. Pausing or leaving Unify withdraws it.
     private var autoplay = PendingAutoplay()
     /// The draft on screen, confirmed by identity; only that exact file is ever deleted.
     private var currentDraft: UnifyDraftStore.Draft?
     private var draftSignature: Signature?
+    private var exportTimes: [UUID: ExportTimeEstimate] = [:]
     private var exportTasks: [UUID: Task<Void, Never>] = [:] {
         didSet {
             let handles = Array(exportTasks.values)
@@ -600,6 +631,13 @@ final class UnifyWorkspace: ObservableObject {
         return nil
     }
 
+    /// What the reel is waiting for, for the row where Export is. Nil when nothing is being worked out.
+    var updateProgress: (title: String, fraction: Double?, detail: String?)? {
+        guard isUpdating else { return nil }
+        guard case let .analyzing(done, total) = status, total > 0 else { return ("Updating the reel", nil, nil) }
+        return ("Reading your files", Double(done) / Double(total), "\(min(done + 1, total)) of \(total)")
+    }
+
     // MARK: Orientation mismatch helper (UX-045)
 
     struct OrientationMismatch: Equatable {
@@ -649,10 +687,10 @@ final class UnifyWorkspace: ObservableObject {
     var canUndo: Bool { history.canUndo }
     var canRedo: Bool { history.canRedo }
     /// "Undo Choose Night Vibe", for the Edit menu and shortcut tooltips.
-    var undoTitle: String? { history.undoTitle }
-    var redoTitle: String? { history.redoTitle }
+    var undoTitle: String? { history.undoTitle.map(UnifyFormat.reelWording) }
+    var redoTitle: String? { history.redoTitle.map(UnifyFormat.reelWording) }
     /// Labels of the steps that can be undone, most recent first.
-    var undoLabels: [String] { history.undoLabels }
+    var undoLabels: [String] { history.undoLabels.map(UnifyFormat.reelWording) }
 
     /// Record the state before a change to the selection or options. Slider drags and typing in a card coalesce
     /// into one step while changes keep arriving within `UnifyHistory.coalescingWindow`.
@@ -679,7 +717,7 @@ final class UnifyWorkspace: ObservableObject {
 
     /// Replace the selection and options with `recorded`, such as a reel recipe read with `UnifyCommit.read(from:)`
     /// or the result of a workflow's Unify steps. It is one undoable step named `label`, and is recorded as one.
-    func replay(_ recorded: UnifyCommit, label: String = "Apply Unify Recipe") {
+    func replay(_ recorded: UnifyCommit, label: String = "Open Reel Settings") {
         let previous = commit
         guard history.record(from: previous, to: recorded, label: label) else { return }
         restore(recorded)
@@ -824,6 +862,7 @@ final class UnifyWorkspace: ObservableObject {
             pendingRefresh = false
             isStale = false
             if status != .ready { status = .ready }
+            scheduleIdlePreview()
             return
         }
         // A different order, selection or grade makes the storyboard stale; options only re-plan. The last frame
@@ -838,6 +877,8 @@ final class UnifyWorkspace: ObservableObject {
             publish(next)
             status = .ready
             pruneCaches(keeping: next)
+            followMediaShape(next)
+            scheduleIdlePreview()
         } catch is CancellationError {
         } catch {
             guard !Task.isCancelled else { return }
@@ -851,6 +892,18 @@ final class UnifyWorkspace: ObservableObject {
             }
             status = .failed(error.localizedDescription)
         }
+    }
+
+    /// A new project's first media sets its shape, once. Lutty chose the shape it replaces, so this is not an edit to
+    /// undo; the storyboard plans again with it.
+    private func followMediaShape(_ prepared: Prepared) {
+        guard canvasFollowsMedia else { return }
+        canvasFollowsMedia = false
+        guard let canvas = UnifyPlan.canvasFollowing(prepared.items), canvas != options.canvas else { return }
+        applyingCommit = true
+        options.canvas = canvas
+        applyingCommit = false
+        onStateChanged?()
     }
 
     /// Analyze the sources not yet measured with their current grade and file, then plan off the main actor.
@@ -1203,8 +1256,15 @@ final class UnifyWorkspace: ObservableObject {
 
     var canTogglePlayback: Bool {
         guard canRender else { return false }
-        if case .rendering = draft { return false }
+        // Pressing Play while Lutty is preparing a preview unasked waits for that one.
+        if case .rendering = draft { return draftIsIdle }
         return true
+    }
+
+    /// Someone is waiting for the preview now being rendered.
+    var isRenderingRequestedDraft: Bool {
+        if case .rendering = draft { return !draftIsIdle }
+        return false
     }
 
     /// Play or pause, as Space and the preview's play button do. Paused, playback resumes where the draft stopped;
@@ -1370,13 +1430,45 @@ final class UnifyWorkspace: ObservableObject {
             playing = true
             return
         }
+        if draftIsIdle, case .rendering = draft, let draftJob, let draftSignature,
+           draftSignature == prepared?.signature {
+            // Lutty is already rendering this preview. Show its progress and play it when it is ready.
+            draftIsIdle = false
+            draftStart = start
+            let row = startDraftRow()
+            jobs.run(row, detail: "Rendering preview")
+            autoplay.request(draftJob)
+            draftTasks[draftJob] = draftTask
+            return
+        }
+        renderDraft(from: start, idle: false)
+    }
+
+    /// The Activity row for a preview somebody is waiting for.
+    private func startDraftRow() -> UUID {
+        let row = jobs.start("Reel preview · \(options.style.title)", kind: .unify, detail: "Preparing") { [weak self] in
+            self?.draftTask?.cancel()
+        }
+        draftRow?.id = row
+        return row
+    }
+
+    /// Renders the half-size preview. An idle one stays quiet: no Activity row, no error, and the picture on screen
+    /// doesn't change when it is ready.
+    private func renderDraft(from start: Double, idle: Bool) {
         discardDraft()
         let full = snapshot()
         let snapshot = snapshot(draft: true)
-        let title = "Unify Draft · \(options.style.title)"
-        let job = jobs.start(title, kind: .unify, detail: "Preparing") { [weak self] in self?.draftTask?.cancel() }
+        let job = UUID()
+        let row = DraftRow()
         draftJob = job
-        autoplay.request(job)
+        draftRow = row
+        draftStart = start
+        draftIsIdle = idle
+        if !idle {
+            _ = startDraftRow()
+            autoplay.request(job)
+        }
         draftSignature = full.signature
         playbackClock.draftRenderFraction = 0
         draft = .rendering(0)
@@ -1393,13 +1485,13 @@ final class UnifyWorkspace: ObservableObject {
                 store = drafts
                 let output = drafts.newDraftURL()
                 let prepared = try await self.prepare(snapshot, reporting: false)
-                self.jobs.run(job, detail: "Rendering draft")
+                if let row = row.id { self.jobs.run(row, detail: "Rendering preview") }
                 let rendered = try await Unify.renderVerified(sources: prepared.sources, plan: prepared.plan,
                                                               options: prepared.options, to: output) { [weak self] fraction in
                     await self?.reportDraft(fraction, job: job)
                 }
                 guard let draft = try drafts.adopt(rendered.result.url, identity: rendered.identity) else {
-                    throw LuttyError.message("The draft changed before it could be played. Render it again.")
+                    throw LuttyError.message("The preview changed before it could be played. Render it again.")
                 }
                 produced = draft
                 try Task.checkCancellation()
@@ -1407,10 +1499,13 @@ final class UnifyWorkspace: ObservableObject {
                 self.currentDraft = draft
                 self.playbackClock.draftRenderFraction = nil
                 self.draft = .ready
-                self.jobs.finish(job, detail: "Ready to play")
+                if let row = row.id { self.jobs.finish(row, detail: "Ready to play") }
                 self.player.replaceCurrentItem(with: AVPlayerItem(url: draft.url))
+                let quiet = self.draftIsIdle
+                self.draftIsIdle = false
+                if quiet { return }
                 self.showsDraft = true
-                self.seekDraft(to: start)
+                self.seekDraft(to: self.draftStart)
                 // Play only if the user is still waiting for it; after a pause or leaving Unify the draft stays
                 // ready and paused until Play.
                 if self.autoplay.consume(job) {
@@ -1433,18 +1528,68 @@ final class UnifyWorkspace: ObservableObject {
                     case let .failed(reason):
                         message = UnifyDraftStore.userMessage(for: LuttyError.message(reason))
                     case .needsAttention:
-                        message = "The draft could not be saved completely. Render it again."
+                        message = "The preview could not be saved completely. Render it again."
                     }
                 }
-                self.jobs.finish(job, state: message == nil ? .cancelled : .failed, detail: message)
+                if let row = row.id {
+                    self.jobs.finish(row, state: message == nil ? .cancelled : .failed, detail: message)
+                }
                 if self.draftJob == job {
+                    // Nobody asked for an idle preview, so nobody needs to hear that it failed. Play tries again.
+                    let quiet = self.draftIsIdle
+                    self.draftIsIdle = false
+                    self.idlePreviewSkip = self.draftSignature
                     self.draftSignature = nil
                     self.playbackClock.draftRenderFraction = nil
-                    if let message { self.draft = .failed(message) } else { self.draft = .none }
+                    if let message, !quiet { self.draft = .failed(message) } else { self.draft = .none }
                 }
             }
         }
-        draftTasks[job] = draftTask
+        // An idle preview never holds up quitting: only previews somebody waits for count as work.
+        if !idle { draftTasks[job] = draftTask }
+    }
+
+    // MARK: Idle previews
+
+    private var idlePreviewIsAllowed: Bool {
+        guard let conditions = idlePreviewConditions?() else { return false }
+        let process = ProcessInfo.processInfo
+        return UnifyIdlePreview(isOn: conditions.isOn, reelIsVisible: isOnScreen,
+                                lowPowerMode: process.isLowPowerModeEnabled, thermalState: process.thermalState,
+                                isExporting: conditions.isExporting || hasActiveExportWork).isAllowed
+    }
+
+    /// Counts the places showing the reel, since a new one appears before the old one goes.
+    func previewAppeared(_ appeared: Bool) {
+        screens = max(0, screens + (appeared ? 1 : -1))
+        isOnScreen = screens > 0
+    }
+
+    /// Renders the preview once the reel has been left alone for a moment. While something rules it out, such as Low
+    /// Power Mode, it looks again now and then for as long as the reel is on screen.
+    func scheduleIdlePreview() {
+        idlePreviewTask?.cancel()
+        guard isOnScreen else { return }
+        idlePreviewTask = Task { [weak self] in
+            var wait = UnifyIdlePreview.delay
+            while !Task.isCancelled {
+                try? await Task.sleep(for: wait)
+                guard !Task.isCancelled, let self, self.isOnScreen, self.canRender, self.draft == .none,
+                      let signature = self.prepared?.signature, signature != self.idlePreviewSkip else { return }
+                if self.idlePreviewIsAllowed {
+                    self.renderDraft(from: 0, idle: true)
+                    return
+                }
+                wait = .seconds(10)
+            }
+        }
+    }
+
+    /// Stops a preview nobody asked for. One somebody is waiting for carries on.
+    private func stopIdlePreview() {
+        idlePreviewTask?.cancel()
+        idlePreviewTask = nil
+        if draftIsIdle { discardDraft() }
     }
 
     /// This instance's draft folder, created and locked on first use.
@@ -1467,12 +1612,18 @@ final class UnifyWorkspace: ObservableObject {
     }
 
     func cancelDraft() {
-        if let draftJob { jobs.cancel(draftJob) }
+        if let row = draftRow?.id { jobs.cancel(row) }
         draftTask?.cancel()
     }
 
     private func reportDraft(_ fraction: Double, job: UUID) {
         guard draftJob == job else { return }
+        if draftIsIdle, !idlePreviewIsAllowed {
+            // An export started, or the Mac got hot or low on power.
+            discardDraft()
+            scheduleIdlePreview()
+            return
+        }
         let clamped = min(max(0, fraction), 1)
         if let existing = playbackClock.draftRenderFraction {
             if abs(clamped - existing) >= 0.005 || clamped >= 1 {
@@ -1481,16 +1632,16 @@ final class UnifyWorkspace: ObservableObject {
         } else {
             playbackClock.draftRenderFraction = clamped
         }
-        jobs.updateFraction(job, fraction: clamped, detail: "Rendering draft")
+        if let row = draftRow?.id { jobs.updateFraction(row, fraction: clamped, detail: "Rendering preview") }
     }
 
     /// Stop and delete the draft; it no longer matches the storyboard.
     private func discardDraft() {
         stopReverseShuttle()
-        if let draftJob {
-            jobs.cancel(draftJob)
-            self.draftJob = nil
-        }
+        if let row = draftRow?.id { jobs.cancel(row) }
+        draftJob = nil
+        draftRow = nil
+        draftIsIdle = false
         draftTask?.cancel()
         draftTask = nil
         player.pause()
@@ -1567,6 +1718,11 @@ final class UnifyWorkspace: ObservableObject {
 
     var hasActiveExport: Bool { exports.contains { $0.state.isActive } }
 
+    /// How long a running export has left, once that is clear.
+    func timeLeft(for export: UUID) -> TimeInterval? {
+        exportTimes[export]?.remaining(at: ProcessInfo.processInfo.systemUptime)
+    }
+
     /// Told about one export: once when it is queued (`preparing`) or refused (`failed`), and once when it ends
     /// (`completed`, `cancelled` or `failed`). The guided tutorial uses it to wait for the reel.
     typealias ExportObserver = @MainActor (Export) -> Void
@@ -1579,7 +1735,7 @@ final class UnifyWorkspace: ObservableObject {
         panel.prompt = "Export"
         panel.allowedContentTypes = [.mpeg4Movie]
         panel.canCreateDirectories = true
-        panel.nameFieldStringValue = "\(options.style.title.replacingOccurrences(of: " / ", with: "-")) Unify.mp4"
+        panel.nameFieldStringValue = "\(options.style.title.replacingOccurrences(of: " / ", with: "-")) Reel.mp4"
         panel.directoryURL = defaultFolder ?? URL.moviesDirectory
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let destination = (url.pathExtension.lowercased() == "mp4" ? url : url.appendingPathExtension("mp4"))
@@ -1654,10 +1810,10 @@ final class UnifyWorkspace: ObservableObject {
         case let .replacing(identity): authorized = identity
         }
         if exports.contains(where: { $0.state.isActive && $0.destination == target }) {
-            return refuse("Another Unify export is already writing this file.")
+            return refuse("Another reel export is already writing this file.")
         }
         guard !isStale else {
-            return refuse("The storyboard is out of date. Fix the problem shown above, then export again.")
+            return refuse("The reel is out of date. Fix the problem shown under the preview, then export again.")
         }
         let snapshot = snapshot()
         guard !snapshot.sources.isEmpty else { return }
@@ -1667,8 +1823,9 @@ final class UnifyWorkspace: ObservableObject {
         }) {
             return refuse("\(target.lastPathComponent) is used by this video and cannot be replaced.")
         }
+        stopIdlePreview()
         let id = UUID()
-        let job = jobs.start("Unify · \(target.lastPathComponent)", kind: .unify, detail: "Preparing") { [weak self] in
+        let job = jobs.start("Reel · \(target.lastPathComponent)", kind: .unify, detail: "Preparing") { [weak self] in
             self?.exportTasks[id]?.cancel()
         }
         let queued = Export(id: id, job: job, destination: target)
@@ -1680,7 +1837,10 @@ final class UnifyWorkspace: ObservableObject {
         }
         exportTasks[id] = Task { [weak self] in
             guard let self else { return }
-            defer { self.exportTasks[id] = nil }
+            defer {
+                self.exportTasks[id] = nil
+                self.scheduleIdlePreview()
+            }
             let outcome: UnifyExportOutcome
             do {
                 let prepared: Prepared
@@ -1807,7 +1967,7 @@ final class UnifyWorkspace: ObservableObject {
     /// Cancel every export and draft and await the final job notifications before releasing the drafts.
     func cancelAllWork() async {
         for export in exports where export.state.isActive { cancelExport(export.id) }
-        if let draftJob { jobs.cancel(draftJob) }
+        if let row = draftRow?.id { jobs.cancel(row) }
         let running = Array(exportTasks.values) + Array(draftTasks.values)
         for task in running { task.cancel() }
         for task in running { await task.value }
@@ -1827,6 +1987,7 @@ final class UnifyWorkspace: ObservableObject {
     private func reportExport(_ id: UUID, job: UUID, fraction: Double) {
         if let index = exports.firstIndex(where: { $0.id == id }),
            abs(fraction - exports[index].fraction) >= 0.005 || fraction >= 1.0 {
+            exportTimes[id, default: ExportTimeEstimate()].record(fraction, at: ProcessInfo.processInfo.systemUptime)
             updateExport(id) { $0.fraction = fraction }
         }
         jobs.updateFraction(job, fraction: fraction, detail: "Rendering")
@@ -1836,7 +1997,9 @@ final class UnifyWorkspace: ObservableObject {
         guard let index = exports.firstIndex(where: { $0.id == id }) else { return }
         change(&exports[index])
         let export = exports[index]
-        if !export.state.isActive, let observer = exportObservers.removeValue(forKey: id) { observer(export) }
+        guard !export.state.isActive else { return }
+        exportTimes[id] = nil
+        if let observer = exportObservers.removeValue(forKey: id) { observer(export) }
     }
 
     private static func summary(_ result: UnifyResult) -> String {
@@ -1853,6 +2016,8 @@ extension UnifyWorkspace {
     /// sidecar-save notification. Planning refreshes immediately against the new selection and options.
     func loadFromProject(_ state: ProjectUnifyState) {
         pausePlayback()
+        canvasFollowsMedia = false
+        offersCanvasChoice = false
         clearHoverPreview()
         applyingCommit = true
         defer { applyingCommit = false }
@@ -1864,6 +2029,23 @@ extension UnifyWorkspace {
         inspectedSegment = nil
         inspectTime = 0
         scheduleRefresh(after: .zero)
+    }
+
+    /// Starts a new Reel project upright. Its first media sets the shape unless someone picks one before that.
+    /// Projects that already exist keep theirs.
+    func beginNewReel() {
+        guard selection.isEmpty else { return }
+        applyingCommit = true
+        options.canvas = .newProject
+        applyingCommit = false
+        canvasFollowsMedia = true
+        offersCanvasChoice = true
+    }
+
+    /// The shape picked while the reel was still empty.
+    func chooseCanvas(_ canvas: UnifyOptions.Canvas) {
+        canvasFollowsMedia = false
+        options.canvas = canvas
     }
 
     /// Deterministic project-switch teardown: pauses the draft player, cancels planning, thumbnail, still,
@@ -1885,7 +2067,12 @@ extension UnifyWorkspace {
         draftTask?.cancel()
         draftTask = nil
         stopReverseShuttle()
+        idlePreviewTask?.cancel()
+        idlePreviewTask = nil
+        idlePreviewSkip = nil
         discardDraft()
+        canvasFollowsMedia = false
+        offersCanvasChoice = false
         applyingCommit = true
         selection = []
         options = UnifyOptions()
@@ -1930,6 +2117,9 @@ enum UnifyFormat {
     /// "1 photo", "3 photos".
     static func count(_ value: Int, _ noun: String) -> String { "\(value) \(noun)\(value == 1 ? "" : "s")" }
 
+    /// Undo labels are stored in recorded workflows with their old "Unify" name. People see "Reel".
+    static func reelWording(_ label: String) -> String { label.replacingOccurrences(of: "Unify", with: "Reel") }
+
     /// Count of photo/video shots in a plan (Title and End cards are never numbered as shots, per O-2).
     static func shotCount(in plan: UnifyPlan) -> Int {
         plan.segments.count(where: { $0.kind == .photo || $0.kind == .clip })
@@ -1956,6 +2146,34 @@ extension UnifyOptions.Canvas {
         case .portrait1080: "Instagram Reel 9:16"
         case .square1080: "Square 1:1 · Social"
         case .portrait4x5: "Portrait 4:5 · Feed"
+        }
+    }
+
+    /// The shape in one word, for the choice in an empty reel.
+    var shapeName: String {
+        switch self {
+        case .landscape1080, .landscape4K: "Wide"
+        case .portrait1080: "Vertical"
+        case .square1080: "Square"
+        case .portrait4x5: "Portrait"
+        }
+    }
+
+    var shapeRatio: String {
+        switch self {
+        case .landscape1080, .landscape4K: "16:9"
+        case .portrait1080: "9:16"
+        case .square1080: "1:1"
+        case .portrait4x5: "4:5"
+        }
+    }
+
+    var shapeUse: String {
+        switch self {
+        case .landscape1080, .landscape4K: "Fills a TV, a computer screen or a YouTube player."
+        case .portrait1080: "Fills a phone held upright, as Reels, Shorts and TikTok do."
+        case .square1080: "Takes the same room in a feed whichever way the phone is held."
+        case .portrait4x5: "The tallest shape an Instagram feed shows in full."
         }
     }
 

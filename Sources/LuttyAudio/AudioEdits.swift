@@ -157,6 +157,19 @@ public struct AudioEdits: Codable, Equatable, Sendable {
         noiseReduction != 0 || voiceMode != .off || highPassHz != nil
     }
 
+    /// Clearer Speech, for a clip of someone talking: an even level, the voice kept and the background taken away,
+    /// and a tone that lifts words. Everything else stays: the gain, target, mutes, fades, Denoise and rumble filter.
+    public mutating func applyClearerSpeech() {
+        normalizeLoudness = true
+        voiceMode = .isolate
+        AudioEQPreset.podcast.apply(to: &self, channel: .both)
+    }
+
+    /// Whether everything Clearer Speech sets is still set.
+    public var hasClearerSpeech: Bool {
+        normalizeLoudness && voiceMode == .isolate && AudioEQPreset.podcast.matches(self, channel: .both)
+    }
+
     public mutating func resetCleanup() {
         noiseReduction = 0
         voiceMode = .off

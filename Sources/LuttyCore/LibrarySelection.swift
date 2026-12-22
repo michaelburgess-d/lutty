@@ -27,8 +27,18 @@ public struct LibraryFilter: Equatable, Sendable {
     }
 }
 
+extension LibraryFilter {
+    /// What a filter leaves, for a closed section's header: "Photos · Pick · 12 of 240".
+    public static func summary(kind: String?, mark: String?, searching: Bool, others: Int,
+                               shown: Int, total: Int) -> String {
+        let parts = [kind, mark, searching ? "Search" : nil, others > 0 ? "\(others) more" : nil]
+        return (parts.compactMap { $0 } + ["\(shown) of \(total)"]).joined(separator: " · ")
+    }
+}
+
 /// The rules of the one multi-selection, shared by the tray's media selector and Media's catalogue. A plain click
-/// never changes the selection; these are the command-click, shift-click and check-badge changes.
+/// never changes the selection; these are the command-click, shift-click and check-badge changes. Every command that
+/// can act on several files asks `targets` what it acts on, and `targetLabel` or `title` what to call it.
 public enum LibrarySelection {
     /// Command-click or a check badge toggles `item`. With `extends` (shift-click) every shown item from `anchor`
     /// to `item` is added; with no anchor among the shown items, `item` alone is added. Shift never removes.
@@ -49,10 +59,70 @@ public enum LibrarySelection {
         return result
     }
 
-    /// What a "Selected" command acts on: the selection when the current item is in it, otherwise the current item.
+    /// A command-click on `item`. The first one starts a selection with the file on screen in it, as Finder and
+    /// Photos do; later ones toggle `item` alone.
+    public static func commandClicking<Item: Hashable>(_ item: Item, in selection: Set<Item>,
+                                                       current: Item?) -> Set<Item> {
+        if selection.isEmpty, let current, current != item { return [current, item] }
+        return toggling(item, in: selection, shown: [], anchor: nil, extends: false)
+    }
+
+    /// What a command acts on: the selection when there is one, otherwise the item on screen. It never widens to
+    /// anything else. When the item on screen isn't selected, the command's label has to say what it will change.
     public static func targets<Item: Hashable>(current: Item?, selection: Set<Item>) -> Set<Item> {
-        guard let current else { return [] }
-        return selection.contains(current) ? selection : [current]
+        guard selection.isEmpty else { return selection }
+        return current.map { [$0] } ?? []
+    }
+
+    /// What Pick, Reject and Clear Mark act on. The full-size Cull view shows one file at a time and decides on that
+    /// one, so a selection left over from earlier is never marked out of sight.
+    public static func markTargets<Item: Hashable>(current: Item?, selection: Set<Item>,
+                                                   cullingFullSize: Bool) -> Set<Item> {
+        cullingFullSize ? (current.map { [$0] } ?? []) : targets(current: current, selection: selection)
+    }
+
+    /// What a tile's context menu acts on: the selection the tile belongs to, or the tile alone.
+    public static func targets<Item: Hashable>(clicked: Item, selection: Set<Item>) -> Set<Item> {
+        selection.contains(clicked) ? selection : [clicked]
+    }
+
+    /// Names a command and what it changes: "Reject" for the file on screen alone, "Reject 20 Files", or
+    /// "Reject 1 Selected File" when the one file isn't the one on screen.
+    public static func title(_ verb: String, count: Int, includesCurrent: Bool = true) -> String {
+        if count > 1 { return "\(verb) \(count) Files" }
+        return count == 1 && !includesCurrent ? "\(verb) 1 Selected File" : verb
+    }
+
+    /// "Paste Edits from Lavender onto 3 Files". `source` is nil when the copy came from another process.
+    public static func pasteTitle(_ verb: String = "Paste Edits", source: String?, count: Int,
+                                  includesCurrent: Bool = true) -> String {
+        let from = source.map { " from \(shortened($0))" } ?? ""
+        if count > 1 { return "\(verb)\(from) onto \(count) Files" }
+        return verb + from + (count == 1 && !includesCurrent ? " onto 1 Selected File" : "")
+    }
+
+    /// What a mark command reports. One file on screen needs no more than its mark; more than one can change files
+    /// out of sight, so the message gives the count and the way back.
+    public static func markStatus(_ mark: MediaMark, changed: Int) -> String {
+        guard changed > 1 else {
+            return switch mark {
+            case .pick: "Marked Pick"
+            case .reject: "Marked Reject"
+            case .unmarked: "Cleared mark"
+            }
+        }
+        return switch mark {
+        case .pick: "Marked \(changed) files Pick. Press ⌘Z to undo."
+        case .reject: "Marked \(changed) files Reject. Press ⌘Z to undo."
+        case .unmarked: "Cleared the marks on \(changed) files. Press ⌘Z to undo."
+        }
+    }
+
+    /// A file name cut in the middle, so its number and its start both survive in a menu.
+    public static func shortened(_ name: String, limit: Int = 28) -> String {
+        guard name.count > limit, limit > 4 else { return name }
+        let tail = (limit - 1) / 2
+        return name.prefix(limit - 1 - tail) + "…" + name.suffix(tail)
     }
 
     /// The selected items in library order: the shown ones in the order shown, then those the filter hides in

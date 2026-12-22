@@ -355,7 +355,7 @@ private func frame(_ scene: [SIMD3<Float>], width: Int = 64, height: Int = 36) -
         var adjusted = Grade()
         adjusted.picture.exposure = 0.35
         let change = EditHistoryChange(media: asset, before: Grade(), after: adjusted)
-        #expect(change.inferredScope == .styles && change.inferredLabel == "Adjust Style Controls")
+        #expect(change.inferredScope == .styles && change.inferredLabel == "Change Adjustments")
         var cropped = Grade()
         cropped.crop = .square
         #expect(EditHistoryChange(media: asset, before: Grade(), after: cropped).inferredScope == .picture)

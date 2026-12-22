@@ -73,7 +73,7 @@ struct ClipMotionControls: View {
             keyframeNavigationAndEasingBar
 
             Toggle(
-                "Keep Inside Frame (Edge Clamp)",
+                "Keep Inside Frame",
                 isOn: Binding(
                     get: { motion.autoEdgeClamp },
                     set: { nextClamp in
@@ -81,17 +81,16 @@ struct ClipMotionControls: View {
                         updated.autoEdgeClamp = nextClamp
                         workspace.setClipMotion(
                             updated,
-                            label: nextClamp ? "Enable Edge Clamp" : "Disable Edge Clamp"
+                            label: nextClamp ? "Keep Inside Frame" : "Stop Keeping Inside Frame"
                         )
                     }
                 )
             )
             .font(LuttyTheme.secondaryFont)
-            .accessibilityLabel("Keep Inside Frame (Edge Clamp)")
             .accessibilityIdentifier("lutty.video.motion.autoEdgeClamp")
             .optionTooltip(
-                "Keep Inside Frame (Edge Clamp)",
-                detail: "Automatically clamps scale and pan so corners never reveal black edges when zooming, panning, rotating, or shaking."
+                "Keep Inside Frame",
+                detail: "Limits zoom and pan so the picture’s black edges never show while it moves, turns or shakes."
             )
         }
         .accessibilityElement(children: .contain)
@@ -344,7 +343,7 @@ struct ClipMotionControls: View {
                 Text(hasKeyframeHere ? "◆" : "◇")
                     .font(LuttyTheme.secondaryFont.weight(.semibold))
                     .foregroundStyle(hasKeyframeHere ? LuttyTheme.accent : LuttyTheme.secondary)
-                    .frame(width: 26, height: 24)
+                    .frame(width: 28, height: 28)
                     .background {
                         LuttyTheme.optionSurface(selected: hasKeyframeHere, cornerRadius: LuttyTheme.fieldCornerRadius)
                     }

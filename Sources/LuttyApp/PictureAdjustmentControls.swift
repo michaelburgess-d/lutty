@@ -77,10 +77,6 @@ struct PictureAdjustmentControls: View {
                 }
             }
 
-            if mode == .adjustmentLayer && rendersScene {
-                LuttyRowNote("Applies after scene tone rendering.")
-            }
-
             LuttyDisclosure("Light", id: "styles.controls.light", detail: lightDetail, level: .group) {
                 twoColumnGrid {
                     // Adjustment layers render display-referred (Rec.709), so their Exposure reads in EV
@@ -144,12 +140,12 @@ struct PictureAdjustmentControls: View {
             .tutorialTarget(marksTutorialGroups ? .adjustColour : nil)
 
             if !isShotDelta {
-                LuttyDisclosure("RGB", id: "styles.controls.rgb", detail: rgbDetail, level: .group) {
+                LuttyDisclosure("Colour Balance", id: "styles.controls.rgb", detail: rgbDetail, level: .group) {
                     TonalRGBControls(rgb: $adjustments.rgb, onEditingChanged: onEditingChanged, onResetRGB: onResetRGB)
                         .paletteTarget(paletteAnchors ? .tonalRGB : nil)
                 }
-                .resetAction(title: "Reset All Ranges",
-                             detail: "Resets All, Shadows, Midtones and Highlights RGB to neutral. ⌘Z restores it.",
+                .resetAction(title: "Reset Colour Balance",
+                             detail: "Resets Shadows, Midtones, Highlights and All to neutral. ⌘Z restores them.",
                              disabled: adjustments.rgb.isIdentity) {
                     if let onResetRGB {
                         onResetRGB(nil, nil)
@@ -166,7 +162,7 @@ struct PictureAdjustmentControls: View {
                     slider("Definition", value: $adjustments.definition, control: .definition, scale: .amount,
                            palette: .definition,
                            detail: "Adds local contrast to midtones without clipping blacks or whites.")
-                    slider("Denoise", value: $adjustments.noiseReduction, control: .noiseReduction, scale: .amount,
+                    slider("Noise Reduction", value: $adjustments.noiseReduction, control: .noiseReduction, scale: .amount,
                            palette: .noiseReduction,
                            detail: "Smooths grain and colour noise.")
                     slider("Sharpness", value: $adjustments.sharpness, control: .sharpness, scale: .amount,

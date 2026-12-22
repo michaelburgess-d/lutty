@@ -255,11 +255,11 @@ struct AnalysisInspectorStatusRow: View {
         case .outdated:
             HStack(spacing: 4) {
                 Circle()
-                    .fill(Color.orange)
+                    .fill(LuttyTheme.warning)
                     .frame(width: 7, height: 7)
                 Image(systemName: "exclamationmark.circle.fill")
                     .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(Color.orange)
+                    .foregroundStyle(LuttyTheme.warning)
             }
             .accessibilityHidden(true)
         case .paused:
@@ -268,7 +268,7 @@ struct AnalysisInspectorStatusRow: View {
                 .accessibilityHidden(true)
         case .failed:
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(Color.orange)
+                .foregroundStyle(LuttyTheme.warning)
                 .accessibilityHidden(true)
         }
     }

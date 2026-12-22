@@ -38,23 +38,28 @@ private struct CullOverlayContent: View {
                     CompareBestView(cull: cull, current: current, best: group.bestURL)
                 }
                 VStack(alignment: .leading, spacing: 0) {
+                    // One solid bar, so nothing depends on the picture behind it or on where the picture ends.
                     HStack(alignment: .top, spacing: 8) {
                         if cull.showOverlay {
                             hud(current, analysis: analysis, group: group)
-                        } else {
-                            Spacer(minLength: 0)
                         }
                         LuttyChip(
                             "Done (Esc)",
                             icon: "checkmark",
                             detail: "Leaves Cull mode. Your marks stay.",
-                            overImage: true,
                             action: { workspace.setCullMode(false) }
                         )
                         .fixedSize()
                         .accessibilityLabel("Done culling")
                         .accessibilityIdentifier("lutty.stage.cullDone")
                     }
+                    .padding(5)
+                    .background(LuttyTheme.panel, in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                            .strokeBorder(LuttyTheme.divider, lineWidth: 1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                     Spacer(minLength: 0)
                     HStack {
                         Spacer(minLength: 0)
@@ -78,8 +83,9 @@ private struct CullOverlayContent: View {
                             active: mark == .reject, disabled: !marksLoaded) {
                     workspace.markCurrent(.reject)
                 }
-                hudMarkChip("Clear Mark (U)", systemImage: "circle", tint: LuttyTheme.secondary,
-                            active: mark == .unmarked, disabled: !marksLoaded) {
+                // Never drawn as chosen: with no mark, neither Reject nor Pick is lit.
+                hudMarkChip("Clear Mark (U)", systemImage: "circle", tint: LuttyTheme.accent,
+                            active: false, disabled: !marksLoaded) {
                     workspace.markCurrent(.unmarked)
                 }
                 hudMarkChip("Pick (P)", systemImage: "flag.fill", tint: LuttyTheme.success,
@@ -117,7 +123,7 @@ private struct CullOverlayContent: View {
                     ProgressView().controlSize(.mini)
                     Text("Analysing…").lineLimit(1)
                 }
-                .modifier(CullChipStyle())
+                .modifier(CullBarFact())
             }
             if cull.compareWithBest || workspace.canCompareWithBest {
                 LuttyChip(
@@ -125,7 +131,6 @@ private struct CullOverlayContent: View {
                     icon: "rectangle.split.2x1",
                     detail: "View this shot beside the top-ranked frame in its group.",
                     isSelected: cull.compareWithBest,
-                    overImage: true,
                     action: workspace.toggleCompareWithBest
                 )
                 .accessibilityLabel("Compare with best in group")
@@ -145,7 +150,6 @@ private struct CullOverlayContent: View {
             icon: systemImage,
             detail: disabled ? "Loading marks…" : "Mark the current shot. Undoable with ⌘Z.",
             isSelected: active,
-            overImage: true,
             tint: tint,
             action: action
         )
@@ -154,11 +158,22 @@ private struct CullOverlayContent: View {
 
     private func chip(_ text: String, systemImage: String?, tint: Color?) -> some View {
         HStack(spacing: 3) {
-            if let systemImage { Image(systemName: systemImage).foregroundStyle(tint ?? .white) }
+            if let systemImage { Image(systemName: systemImage).foregroundStyle(tint ?? LuttyTheme.secondary) }
             Text(text).lineLimit(1)
         }
-        .modifier(CullChipStyle())
+        .modifier(CullBarFact())
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// A fact on the Cull bar: as tall as the buttons beside it, so everything sits on one line.
+private struct CullBarFact: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .font(LuttyTheme.captionFont.weight(.semibold))
+            .foregroundStyle(LuttyTheme.primary)
+            .padding(.horizontal, 6)
+            .frame(minHeight: LuttyTheme.segmentMinHeight)
     }
 }
 

@@ -295,7 +295,15 @@ extension Workspace {
         tutorials.begin(guide)
         guard !samples.isEmpty else { return }
         let missing = samples.filter { !media.contains($0) }
-        if !missing.isEmpty { add(missing, preservingOrder: true) }
+        // The first command-click selects the file on screen too, so a tutorial that starts by selecting its samples
+        // starts with one of them on screen.
+        let kinds = Set(guide.steps.map(\.action.kind))
+        let first = kinds.contains(.select) && !kinds.contains(.example) ? samples.first : nil
+        if !missing.isEmpty {
+            add(missing, preservingOrder: true, completion: { [weak self] in if let first { self?.select(first) } })
+        } else if let first {
+            select(first)
+        }
         if libraryFiltersActive { clearLibraryFilters() }
     }
 
@@ -514,7 +522,7 @@ extension Workspace {
                         var updated = original
                         updated.look = imported
                         applyGradeChanges([EditHistoryChange(media: target, before: original, after: updated)],
-                                          grades: [target: updated], label: "Edit Style Layers", scope: .styles)
+                                          grades: [target: updated], label: "Edit Styles", scope: .styles)
                     }
                 }
             })
@@ -525,15 +533,15 @@ extension Workspace {
     }
 
     /// A click on a media tile in the tray's media selector or Media's catalogue, or a keyboard move. A plain click shows
-    /// the file in the preview and never changes the selection. Command toggles the file's place in the selection
-    /// and leaves the preview alone. Shift adds every shown file from the last toggled one (or the current file)
+    /// the file in the preview and never changes the selection. Command toggles the file's place in the selection,
+    /// taking the file on screen along when it starts one, and leaves the preview alone. Shift adds every shown file from the last toggled one (or the current file)
     /// and shows the clicked file, so Shift-arrow keys extend as they move.
     func chooseMedia(_ url: URL, modifiers: NSEvent.ModifierFlags) {
         if modifiers.contains(.shift) {
             toggleSelection(url, extends: true)
             select(url)
         } else if modifiers.contains(.command) {
-            toggleSelection(url, extends: false)
+            commandClickSelection(url)
         } else {
             select(url)
         }
@@ -541,14 +549,8 @@ extension Workspace {
 
     func isEdited(_ url: URL) -> Bool {
         guard let settings = url == selection ? grade : decisions[url] else { return false }
-        return settings.look != nil || settings.shotMatch != nil ||
-            settings.styleLayers.contains(where: { $0.enabled && $0.hasActiveContent }) ||
-            settings.crop != .original || settings.cropRectangle != nil || settings.customCropRatio != nil ||
-            !settings.cropVariants.isEmpty || !settings.geometry.isIdentity || settings.stabilisation.enabled ||
-            settings.picture != PictureAdjustments() || !settings.shotGrades.isEmpty ||
-            !settings.retouch.isEmpty ||
-            !settings.textOverlays.isEmpty || settings.timeline.hasEdits || !settings.audio.isNeutral ||
-            settings.reelCover != nil
+        // The file's input default is looked up only when nothing else marks it as edited.
+        return EditState.hasContentEdits(settings) || EditState.hasSourceEdits(settings, default: sourceDefault(for: url))
     }
 
     // Each tile runs this in a SwiftUI task, which cancels when the tile disappears.
@@ -803,7 +805,7 @@ extension Workspace {
                 unsupportedStyles.removeValue(forKey: url)
                 looks.append(cube)
                 styleFiles[cube.id] = url
-                // The neutral-ramp analysis suggests Input Style for log-to-display LUTs and flags ramp problems.
+                // The neutral-ramp analysis suggests Conversion for log-to-display LUTs and flags ramp problems.
                 if let notice = cube.importNotice { styleNotice = notice }
                 importedLooks.insert(url)
             case .failure(let error):

@@ -100,6 +100,9 @@ final class AutomationWorkspace: ObservableObject {
     @Published private(set) var loaded = false
     @Published private(set) var canWriteLibrary = true
     @Published private(set) var libraryLoadError: String?
+    /// The workflow removed last, so its row in the library can put it back.
+    @Published private(set) var lastRemovedWorkflow: AutomationWorkflow?
+    private var lastRemovedPlace: (index: Int, offeredInBatch: Bool)?
     /// Shared run & Preview Flow scope picker (`UX-108`, `UX-242`, `UXP-5`).
     @Published var runScope: WorkflowRunScope = .current
     /// Whether saving this draft should also offer/select it in Batch › Apply (`UX-108`).
@@ -933,13 +936,36 @@ final class AutomationWorkspace: ObservableObject {
     }
 
     func removeSaved(_ id: UUID) {
-        guard canEdit else { return }
+        guard canEdit, let index = saved.firstIndex(where: { $0.id == id }) else { return }
+        let removed = saved[index]
         write(saved.filter { $0.id != id }) { [self] in
+            lastRemovedWorkflow = removed
+            lastRemovedPlace = (index, batchWorkflowID == id)
             if batchWorkflowID == id { batchWorkflowID = nil }
             if draft.id == id {
                 unsaved = false
                 select(nil)
             }
+            // Undo is there.
+            LuttySectionRegistry.open("workflows.library")
+            luttyAnnounce("Removed \(removed.name). Undo is in Library.")
+        }
+    }
+
+    /// Puts the last removed workflow back where it was in the library.
+    func undoRemoveSaved() {
+        guard canEdit, let removed = lastRemovedWorkflow else { return }
+        guard !saved.contains(where: { $0.id == removed.id }) else {
+            lastRemovedWorkflow = nil
+            return
+        }
+        var next = saved
+        next.insert(removed, at: min(lastRemovedPlace?.index ?? next.count, next.count))
+        write(next) { [self] in
+            if lastRemovedPlace?.offeredInBatch == true, batchWorkflowID == nil { batchWorkflowID = removed.id }
+            lastRemovedWorkflow = nil
+            lastRemovedPlace = nil
+            luttyAnnounce("Restored \(removed.name).")
         }
     }
 

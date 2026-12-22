@@ -50,8 +50,8 @@ extension PaletteDestination {
     var sectionID: String? {
         switch self {
         case .styleLayers: "styles.layers"
-        case .tonalRGB, .shotMatch: "styles.controls"
-        case .sourceAuto, .personalAuto: "styles.source"
+        case .tonalRGB, .shotMatch, .personalAuto: "styles.controls"
+        case .sourceAuto: "styles.source"
         case .cropPresets, .autoFrame, .cropScale, .straighten, .safeZoneGuide: "picture.crop"
         case .perspective, .lensCorrection: "picture.perspective"
         case .stabilisation: "picture.stabilisation"
@@ -84,12 +84,26 @@ extension PaletteDestination {
         }
     }
 
+    /// The section to open while one mask is open on Styles. Its sliders have their own section there.
+    func sectionID(insideMask: Bool) -> String? {
+        insideMask && sectionID == "styles.controls" ? "styles.mask.controls" : sectionID
+    }
+
+    /// Whether the control belongs to the whole picture, so a jump to it leaves the open mask first.
+    var leavesMask: Bool {
+        switch self {
+        case .styleLayers, .shotMatch, .sourceAuto, .personalAuto, .vignette: true
+        default: false
+        }
+    }
+
     /// The `LuttySectionRegistry` nested group inside `sectionID`, if any. Opened alongside `sectionID` on a jump.
     var groupID: String? {
         switch self {
         case .exposure, .brilliance, .contrast, .highlights, .shadows, .blackPoint: "styles.controls.light"
         case .saturation, .vibrance, .warmth, .tint: "styles.controls.color"
         case .tonalRGB: "styles.controls.rgb"
+        case .sourceAuto: "styles.source.advanced"
         case .definition, .noiseReduction, .sharpness, .vignette: "styles.controls.detail"
         case .folderEnhance, .folderAnalyze: "media.library.settings"
         case .mediaFilter: "media.search.moreFilters"
@@ -317,7 +331,7 @@ final class PaletteJumpModel: ObservableObject {
     private var serial = 0
     private var expiry: Task<Void, Never>?
 
-    func begin(_ destination: PaletteDestination, page: Page, selection: URL?) {
+    func begin(_ destination: PaletteDestination, page: Page, selection: URL?, insideMask: Bool = false) {
         serial += 1
         reached = false
         settingRequest = nil
@@ -325,7 +339,7 @@ final class PaletteJumpModel: ObservableObject {
         settingReached = false
         request = Request(id: serial, destination: destination, page: page,
                           selection: destination.followsSelection ? selection : nil)
-        if let section = destination.sectionID { LuttySectionRegistry.open(section) }
+        if let section = destination.sectionID(insideMask: insideMask) { LuttySectionRegistry.open(section) }
         if let group = destination.groupID { LuttySectionRegistry.open(group) }
         expire(serial, after: Self.findTimeout, found: false)
     }
@@ -580,7 +594,8 @@ extension Workspace {
                 inspectorShown: layout.isShown(.inspector),
                 inspectorAutoRevealed: inspectorAutoRevealed
             )
-            if !batchSelection.isEmpty { exportScope = .selected }
+            // For this export only, as the selection bar's Export does.
+            if !batchSelection.isEmpty { useExportScopeOnce(.selected) }
             if plan.shouldSwitchPage { page = .export }
             if plan.shouldLeaveFullscreen { leavePreviewFullscreen() }
             if !layout.isShown(.inspector) { showLayoutRegion(.inspector) }

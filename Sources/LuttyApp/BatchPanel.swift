@@ -24,6 +24,9 @@ enum BatchApplyKind: String, CaseIterable {
         case .match: "Match — match colour (Shot Match) or audio levels across target files."
         }
     }
+
+    /// Short enough for four segments. The tooltip and the header keep the full name.
+    var segmentTitle: String { self == .copiedEdits ? "Copied" : rawValue }
 }
 
 /// Shared Apply availability and target-resolution logic used by both the pinned `BatchPrimaryActionHeader`
@@ -36,7 +39,7 @@ private enum BatchApplyHelper {
 
     static func emptyScopeReason(for scope: BatchTargetScope) -> String {
         switch scope {
-        case .selected: "Select files first."
+        case .selected: "Select files in the tray first."
         case .picked: "Mark files as Pick first."
         case .shown: "No shown files match your filters."
         }
@@ -125,9 +128,8 @@ private enum BatchApplyHelper {
         guard let reason = availability(workspace: workspace, targets: targets, clipboard: clipboard, session: session).disabledReason else {
             return nil
         }
-        if targets.isEmpty {
-            return (reason, reason, nil)
-        }
+        // The buttons that fix an empty target sit right above, so the header states the reason without a link.
+        if targets.isEmpty { return (reason, reason, nil) }
         return ("\(reason) — Apply", reason, "batch.apply")
     }
 
@@ -245,15 +247,8 @@ struct BatchPrimaryActionHeader: View {
 
         let applyBlockedReason: PrimaryActionHeader.BlockedReason? = {
             if let blocked = applyBlocked {
-                return .init(message: blocked.message, detail: blocked.detail) {
-                    if let sectionID = blocked.sectionID {
-                        workspace.openInspectorSection(sectionID)
-                    } else if workspace.columnRegions.selectorCollapsed {
-                        workspace.showLayoutRegion(.selector)
-                    } else if workspace.batchTargetScope == .shown && workspace.activeFiltersIncludeCull {
-                        workspace.clearAllMediaFilters()
-                    }
-                }
+                return .init(message: blocked.message, detail: blocked.detail,
+                             openFixingSection: blocked.sectionID.map { id in { workspace.openInspectorSection(id) } })
             }
             if applyModelReport.isFullyBlocked, let msg = applyModelReport.headerSummary {
                 return .init(
@@ -378,6 +373,10 @@ struct BatchPrimaryActionHeader: View {
                 .accessibilityIdentifier("lutty.batch.selectMenu")
             }
 
+            if !disabled, BatchApplyHelper.targets(in: workspace).isEmpty {
+                emptyTargetActions(counts: counts)
+            }
+
             if hidden > 0 {
                 HStack(spacing: 6) {
                     Label(
@@ -396,6 +395,43 @@ struct BatchPrimaryActionHeader: View {
                 .accessibilityIdentifier("lutty.batch.hiddenSelectionWarning")
             }
         }
+    }
+}
+
+private extension BatchPrimaryActionHeader {
+    /// Every way out of an empty target, each doing what it says.
+    @ViewBuilder func emptyTargetActions(counts: FileScopeCounts) -> some View {
+        LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
+            switch workspace.batchTargetScope {
+            case .selected:
+                if counts.shown > 0 {
+                    LuttyIconButton(title: "Select Shown (\(counts.shown))", systemImage: "checklist",
+                                    detail: "Select the \(counts.shown) files shown in the tray.", showsTitle: true,
+                                    action: workspace.selectShown)
+                    LuttyIconButton(title: "Use Shown Files", systemImage: "rectangle.grid.2x2",
+                                    detail: "Work on whatever the tray shows, without selecting.", showsTitle: true) {
+                        workspace.batchTargetScope = .shown
+                    }
+                }
+                if workspace.columnRegions.selectorCollapsed {
+                    LuttyIconButton(title: "Show Media Tray", systemImage: "rectangle.bottomthird.inset.filled",
+                                    detail: "Show the tray to choose files in it.", showsTitle: true) {
+                        workspace.showLayoutRegion(.selector)
+                    }
+                }
+            case .picked:
+                LuttyIconButton(title: "Open Cull", systemImage: "flag",
+                                detail: "Go through the files one by one and mark the good ones Pick.",
+                                showsTitle: true) { workspace.setCullMode(true) }
+            case .shown:
+                if workspace.activeFiltersIncludeCull {
+                    LuttyIconButton(title: "Clear Filters", systemImage: "line.3.horizontal.decrease.circle",
+                                    detail: "Show every file again.", showsTitle: true,
+                                    action: workspace.clearAllMediaFilters)
+                }
+            }
+        }
+        .accessibilityIdentifier("lutty.batch.emptyTargetActions")
     }
 }
 
@@ -540,7 +576,7 @@ struct BatchPanel: View {
                     tutorials.perform(.applyKind(kind))
                 }
             ),
-            choices: BatchApplyKind.visibleCases.map { .init($0, $0.rawValue) },
+            choices: BatchApplyKind.visibleCases.map { .init($0, $0.segmentTitle) },
             showsTitle: true,
             detail: { $0.tooltipDetail }
         )
@@ -558,18 +594,8 @@ struct BatchPanel: View {
             matchControls
         }
 
-        // Single Apply button lives in the pinned header; surface blocker text cleanly if blocked.
-        if !workspace.isAnyBatchApplyRunning,
-           let reason = BatchApplyHelper.availability(
-               workspace: workspace,
-               targets: targets,
-               clipboard: clipboard,
-               session: session
-           ).disabledReason {
-            LuttyRowNote(reason)
-        }
-
-        exportHandoffFooter
+        // The pinned header holds Apply and says why when it can't run.
+        if !targets.isEmpty { exportHandoffFooter }
     }
 
     // MARK: 1. Enhance
@@ -611,7 +637,7 @@ struct BatchPanel: View {
                         Image(systemName: localState.showEnhanceSteps ? "chevron.down" : "chevron.right")
                             .font(LuttyTheme.microFont.weight(.semibold))
                             .accessibilityHidden(true)
-                        Text("Steps…")
+                        Text("Choose Steps")
                             .font(LuttyTheme.captionFont.weight(.semibold))
                     }
                     .foregroundStyle(LuttyTheme.primary)
@@ -619,16 +645,11 @@ struct BatchPanel: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Inline Enhance Steps")
+                .optionTooltip("Choose Steps",
+                               detail: "Turn corrections on or off for photos and videos. Enhance uses the same steps everywhere.")
                 .accessibilityValue(localState.showEnhanceSteps ? "Expanded" : "Collapsed")
 
                 Spacer(minLength: 4)
-
-                Button("Change in Settings →") {
-                    workspace.openInspectorSection("settings.editing.enhance")
-                }
-                .buttonStyle(LuttyLinkButtonStyle())
-                .optionTooltip("Enhance Settings", detail: "Choose which corrections Enhance runs on photos and videos.")
             }
 
             if localState.showEnhanceSteps {
@@ -945,13 +966,12 @@ struct BatchPanel: View {
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
                 Button("→ \(scopeTitle)") {
-                    switch workspace.batchTargetScope {
-                    case .selected: workspace.exportScope = .selected
-                    case .picked: workspace.exportScope = .picked
-                    case .shown: workspace.exportScope = .filtered
+                    let scope: AppExportScope = switch workspace.batchTargetScope {
+                    case .selected: .selected
+                    case .picked: .picked
+                    case .shown: .filtered
                     }
-                    workspace.persistExportConfigurationChange()
-                    workspace.page = .export
+                    workspace.openExport(once: scope)
                 }
                 .buttonStyle(LuttyLinkButtonStyle())
                 .optionTooltip(

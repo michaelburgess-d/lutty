@@ -56,17 +56,6 @@ private struct UnifiedExportQueueContent: View {
 
 // MARK: - Media Exports Summary Strip
 
-private extension Workspace.ExportDeliveryEntry {
-    var isActive: Bool {
-        switch self {
-        case .single(let job):
-            return job.status == .waiting || job.status == .rendering
-        case let .carouselGroup(_, _, _, jobs), let .exportSetGroup(_, jobs):
-            return jobs.contains { $0.status == .waiting || $0.status == .rendering }
-        }
-    }
-}
-
 private struct MediaLatestExportStrip: View {
     @ObservedObject var workspace: Workspace
     let activityExportCount: Int
@@ -77,7 +66,7 @@ private struct MediaLatestExportStrip: View {
 
         if activeEntries.isEmpty, entries.isEmpty {
             VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-                LuttyRowNote("No recent deliveries yet.")
+                LuttyRowNote("Nothing exported yet.")
                     .accessibilityIdentifier("lutty.export.queue.empty")
                 if activityExportCount > 0 {
                     OpenActivityExportsButton(count: activityExportCount) {
@@ -113,10 +102,8 @@ private struct MediaExportSummaryCard: View {
         switch entry {
         case .single(let job):
             singleJobCard(job)
-        case let .carouselGroup(_, title, directory, jobs):
-            carouselGroupCard(title: title, directory: directory, jobs: jobs)
-        case let .exportSetGroup(id, jobs):
-            exportSetGroupCard(groupID: id, jobs: jobs)
+        case let .group(id, jobs):
+            groupCard(groupID: id, jobs: jobs)
         }
     }
 
@@ -184,7 +171,7 @@ private struct MediaExportSummaryCard: View {
                 }
                 HStack(spacing: 6) {
                     LuttyIconButton(
-                        title: "Reveal in Finder",
+                        title: "Show in Finder",
                         systemImage: "folder",
                         detail: "Reveal \(title) in Finder.",
                         showsTitle: true
@@ -210,7 +197,8 @@ private struct MediaExportSummaryCard: View {
                 Text(job.error ?? (job.status == .cancelled ? "Cancelled" : "Export failed"))
                     .font(LuttyTheme.captionFont)
                     .foregroundStyle(job.status == .failed ? LuttyTheme.error : LuttyTheme.secondary)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
                 HStack(spacing: 6) {
                     if job.grade != nil {
                         LuttyIconButton(
@@ -225,7 +213,7 @@ private struct MediaExportSummaryCard: View {
                     }
                     if let remaining = job.remaining, job.status == .failed {
                         LuttyIconButton(
-                            title: "Reveal in Finder",
+                            title: "Show in Finder",
                             systemImage: "folder",
                             detail: "Reveal the remaining file in Finder.",
                             showsTitle: true
@@ -239,107 +227,16 @@ private struct MediaExportSummaryCard: View {
         .padding(LuttyTheme.rowSpacing)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.controlCornerRadius) }
-        .help(job.remaining?.path ?? primaryURL.path)
+        .optionTooltip(title, detail: job.remaining?.path ?? primaryURL.path)
     }
 
-    private func carouselGroupCard(title: String, directory: URL?, jobs: [AppExportJob]) -> some View {
-        let activeJobs = jobs.filter { $0.status == .waiting || $0.status == .rendering }
-        let doneJobs = jobs.filter { $0.status == .done }
-        let failedJobs = jobs.filter { $0.status == .failed }
-        let retryableJobs = jobs.filter { ($0.status == .failed || $0.status == .cancelled) && $0.grade != nil }
-        let outputs = doneJobs.map(\.destination)
-        let shareable = ShareButton.shareableOutputs(finished: activeJobs.isEmpty && !outputs.isEmpty, outputs: outputs)
-        let hasOutput = !shareable.isEmpty
-
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text(title)
-                    .font(LuttyTheme.secondaryFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 4)
-                Text("\(doneJobs.count)/\(jobs.count)")
-                    .font(LuttyTheme.captionFont.monospacedDigit())
-                    .foregroundStyle(failedJobs.isEmpty ? LuttyTheme.secondary : LuttyTheme.warning)
-            }
-
-            if !activeJobs.isEmpty {
-                let fraction = jobs.isEmpty ? 0 : Double(doneJobs.count) / Double(jobs.count)
-                ProgressView(value: fraction)
-                    .accessibilityLabel("\(title) progress")
-                LuttyIconButton(
-                    title: "Cancel",
-                    systemImage: "xmark",
-                    detail: "Cancel remaining slides in this carousel export.",
-                    showsTitle: true
-                ) {
-                    for job in activeJobs {
-                        workspace.cancelExport(job.id)
-                    }
-                }
-            } else {
-                let totalBytes = doneJobs.compactMap(\.actualBytes).reduce(Int64(0), +)
-                let summaryText: String = if !failedJobs.isEmpty {
-                    failedJobs.compactMap(\.error).first ?? "\(failedJobs.count) slide\(failedJobs.count == 1 ? "" : "s") failed"
-                } else if totalBytes > 0 {
-                    "Done · \(doneJobs.count) slides · \(totalBytes.formatted(.byteCount(style: .file)))"
-                } else {
-                    "Done · \(doneJobs.count) slides"
-                }
-                Text(summaryText)
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(failedJobs.isEmpty ? LuttyTheme.secondary : LuttyTheme.error)
-                    .lineLimit(2)
-
-                HStack(spacing: 6) {
-                    if hasOutput {
-                        LuttyIconButton(
-                            title: "Reveal in Finder",
-                            systemImage: "folder",
-                            detail: "Reveal the exported carousel files in Finder.",
-                            showsTitle: true
-                        ) {
-                            NSWorkspace.shared.activateFileViewerSelecting(shareable)
-                        }
-                        ShareButton(urls: shareable)
-                    } else if let directory, FileManager.default.fileExists(atPath: directory.path) {
-                        LuttyIconButton(
-                            title: "Reveal in Finder",
-                            systemImage: "folder",
-                            detail: "Reveal the carousel folder in Finder.",
-                            showsTitle: true
-                        ) {
-                            NSWorkspace.shared.activateFileViewerSelecting([directory])
-                        }
-                    }
-                    if !retryableJobs.isEmpty {
-                        LuttyIconButton(
-                            title: "Retry",
-                            systemImage: "arrow.clockwise",
-                            detail: "Retry failed slides in this carousel.",
-                            prominent: !hasOutput,
-                            showsTitle: true
-                        ) {
-                            for job in retryableJobs {
-                                workspace.retryExport(job.id)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .padding(LuttyTheme.rowSpacing)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.controlCornerRadius) }
-    }
-
-    private func exportSetGroupCard(groupID: UUID, jobs: [AppExportJob]) -> some View {
+    private func groupCard(groupID: UUID, jobs: [AppExportJob]) -> some View {
         let summary = workspace.exportGroupSummary(for: groupID)
-        let title = summary?.name ?? jobs.first?.groupName ?? "Export Set"
+        let title = summary?.name ?? jobs.first?.groupName ?? "Export"
         let isFinished = summary?.isFinished ?? jobs.allSatisfy { $0.status != .waiting && $0.status != .rendering }
         let doneJobs = jobs.filter { $0.status == .done }
-        let outputs = doneJobs.flatMap { [$0.destination] + ($0.coverOutput.map { [$0] } ?? []) }
+        let failedJobs = jobs.filter { $0.status == .failed }
+        let outputs = doneJobs.flatMap(workspace.exportActivityShareableOutputs)
         let shareable = ShareButton.shareableOutputs(finished: isFinished && !outputs.isEmpty, outputs: outputs)
         let hasOutput = !shareable.isEmpty
         let hasRetryable = jobs.contains { ($0.status == .failed || $0.status == .cancelled) && $0.grade != nil }
@@ -363,9 +260,9 @@ private struct MediaExportSummaryCard: View {
                 ProgressView(value: summary?.fraction ?? 0)
                     .accessibilityLabel("\(title) progress")
                 LuttyIconButton(
-                    title: "Cancel",
+                    title: "Cancel All",
                     systemImage: "xmark",
-                    detail: "Cancel all remaining exports in this group.",
+                    detail: "Stops every file not finished yet. Finished files stay.",
                     showsTitle: true
                 ) {
                     workspace.cancelExportGroup(groupID)
@@ -377,12 +274,25 @@ private struct MediaExportSummaryCard: View {
                         .font(LuttyTheme.captionFont.monospacedDigit())
                         .foregroundStyle(LuttyTheme.secondary)
                 }
-                HStack(spacing: 6) {
+                // The first few say enough; the rest are in Activity.
+                ForEach(failedJobs.prefix(3)) { job in
+                    Text("\(job.destination.lastPathComponent): \(job.error ?? "The export failed.")")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.error)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                if failedJobs.count > 3 {
+                    Text("and \(failedJobs.count - 3) more")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                }
+                LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                     if hasOutput {
                         LuttyIconButton(
-                            title: "Reveal in Finder",
+                            title: "Show in Finder",
                             systemImage: "folder",
-                            detail: "Reveal exported files in Finder.",
+                            detail: "Selects the exported files.",
                             showsTitle: true
                         ) {
                             NSWorkspace.shared.activateFileViewerSelecting(shareable)
@@ -393,7 +303,7 @@ private struct MediaExportSummaryCard: View {
                         LuttyIconButton(
                             title: "Retry",
                             systemImage: "arrow.clockwise",
-                            detail: "Re-queue failed and cancelled exports in this group.",
+                            detail: "Exports only the files that failed or were cancelled.",
                             prominent: !hasOutput,
                             showsTitle: true
                         ) {
@@ -520,7 +430,7 @@ private struct ReelLatestExportStrip: View {
                 }
                 HStack(spacing: 6) {
                     LuttyIconButton(
-                        title: "Reveal in Finder",
+                        title: "Show in Finder",
                         systemImage: "folder",
                         detail: "Reveal \(outputURL.lastPathComponent) in Finder.",
                         showsTitle: true
@@ -545,7 +455,7 @@ private struct ReelLatestExportStrip: View {
                 LuttyBanner(
                     severity: .warning,
                     message: message,
-                    actionTitle: export.remaining != nil ? "Reveal in Finder" : nil,
+                    actionTitle: export.remaining != nil ? "Show in Finder" : nil,
                     action: export.remaining.map { remaining in
                         { NSWorkspace.shared.activateFileViewerSelecting([remaining]) }
                     }
@@ -555,7 +465,7 @@ private struct ReelLatestExportStrip: View {
         .padding(LuttyTheme.rowSpacing)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.controlCornerRadius) }
-        .help(outputURL.path)
+        .optionTooltip(outputURL.lastPathComponent, detail: outputURL.path)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.export.queue.reel")
     }
@@ -683,7 +593,7 @@ private struct CompositeLatestExportStrip: View {
 
                 HStack(spacing: 6) {
                     LuttyIconButton(
-                        title: "Reveal in Finder",
+                        title: "Show in Finder",
                         systemImage: "folder",
                         detail: "Reveal \(url.lastPathComponent) in Finder.",
                         showsTitle: true
@@ -703,7 +613,7 @@ private struct CompositeLatestExportStrip: View {
         .padding(LuttyTheme.rowSpacing)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.controlCornerRadius) }
-        .help(composite.lastExportURL?.path ?? composite.project.name)
+        .optionTooltip(composite.project.name, detail: composite.lastExportURL?.path ?? "")
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.export.queue.composite")
     }

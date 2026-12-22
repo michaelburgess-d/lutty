@@ -46,7 +46,6 @@ struct TimelineEditor: View {
                                         Text(badge)
                                             .font(LuttyTheme.captionFont.monospacedDigit().weight(.semibold))
                                             .lineLimit(1)
-                                            .minimumScaleFactor(0.7)
                                             .foregroundStyle(LuttyTheme.primary)
                                             .padding(.horizontal, 3)
                                             .accessibilityHidden(true)
@@ -119,9 +118,9 @@ struct TimelineEditor: View {
 
     private func fill(_ segment: TimelineSegment, selected: Bool) -> Color {
         if segment.isGap { return Color.secondary.opacity(0.20) }
-        if segment.isFreeze { return Color.cyan.opacity(selected ? 0.75 : 0.32) }
+        if segment.isFreeze { return LuttyTheme.guide.opacity(selected ? 0.75 : 0.32) }
         let retimed = segment.ramp != nil || (segment.rationalRate.map { !$0.isUnit } ?? false)
-        return Color.accentColor.opacity(selected ? 0.85 : retimed ? 0.52 : 0.36)
+        return LuttyTheme.accent.opacity(selected ? 0.85 : retimed ? 0.52 : 0.36)
     }
 
     private func badge(_ segment: TimelineSegment) -> String? {
@@ -936,7 +935,7 @@ struct SmartMaskTimelineCoverageBar: View {
                             let w = max(2, CGFloat(lost.end - lost.start) * scale)
                             guard x + w >= -2, x <= size.width + 2 else { continue }
                             let rect = CGRect(x: x, y: 0, width: w, height: Self.barHeight)
-                            barCtx.fill(Path(rect), with: .color(Color.orange.opacity(0.28)))
+                            barCtx.fill(Path(rect), with: .color(LuttyTheme.warning.opacity(0.28)))
                             barCtx.drawLayer { hatchCtx in
                                 hatchCtx.clip(to: Path(rect))
                                 let step: CGFloat = 4
@@ -947,7 +946,7 @@ struct SmartMaskTimelineCoverageBar: View {
                                     hatch.addLine(to: CGPoint(x: hx + Self.barHeight, y: 0))
                                     hx += step
                                 }
-                                hatchCtx.stroke(hatch, with: .color(Color.orange.opacity(0.9)), lineWidth: 1.2)
+                                hatchCtx.stroke(hatch, with: .color(LuttyTheme.warning.opacity(0.9)), lineWidth: 1.2)
                             }
                         }
                         for cut in coverage.cuts {
@@ -961,7 +960,7 @@ struct SmartMaskTimelineCoverageBar: View {
                             let cx = globalX - startX
                             guard cx >= -2, cx <= size.width + 2 else { continue }
                             let tick = CGRect(x: cx, y: 0, width: tickWidth, height: Self.barHeight)
-                            barCtx.fill(Path(tick), with: .color(.orange))
+                            barCtx.fill(Path(tick), with: .color(LuttyTheme.warning))
                         }
                     }
 
@@ -1059,7 +1058,7 @@ struct DepthTimelineCoverageBar: View {
                         guard x + w >= -2, x <= size.width + 2 else { continue }
                         let rect = CGRect(x: x, y: 0, width: w, height: size.height)
                         if span.analyzed {
-                            canvas.fill(Path(rect), with: .color(Color.cyan.opacity(0.85)))
+                            canvas.fill(Path(rect), with: .color(LuttyTheme.guide.opacity(0.85)))
                         } else {
                             canvas.fill(Path(rect), with: .color(Color.white.opacity(0.14)))
                             var dashLine = Path()
@@ -1122,7 +1121,7 @@ struct DepthFocusKeyframeMarkers: View {
                         diamond.addLine(to: CGPoint(x: cx, y: cy + r))
                         diamond.addLine(to: CGPoint(x: cx - r, y: cy))
                         diamond.closeSubpath()
-                        canvas.fill(diamond, with: .color(.cyan))
+                        canvas.fill(diamond, with: .color(LuttyTheme.guide))
                         canvas.stroke(diamond, with: .color(.black.opacity(0.8)), lineWidth: 1)
                     }
                 }

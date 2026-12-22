@@ -6,11 +6,11 @@ import SwiftUI
 enum PreviewTrayWidthTier: Equatable, Sendable {
     /// `>= 680 pt`: full labels on all controls, Undo/Redo titles, full Jobs note.
     case wide
-    /// `590–679 pt`: icon-only Undo/Redo and compact Jobs note; left toggles and Reset UI keep titles.
+    /// `590–679 pt`: icon-only Undo/Redo and compact Jobs note; left toggles keep titles.
     case medium
-    /// `460–589 pt`: icon-only toggles (with distinct symbols), icon-only Undo/Redo, icon-only Reset UI, tighter spacing.
+    /// `460–589 pt`: icon-only toggles (with distinct symbols), icon-only Undo/Redo, tighter spacing.
     case compact
-    /// `< 460 pt` (typical Inspector + Rail width): icon-only toggles/Undo/Redo/Reset UI with compact spacing and padding so Activity & History never clip.
+    /// `< 460 pt` (typical Inspector + Rail width): icon-only toggles/Undo/Redo with compact spacing and padding so Activity & History never clip.
     case narrow
 
     init(width: CGFloat) {
@@ -27,7 +27,6 @@ enum PreviewTrayWidthTier: Equatable, Sendable {
 
     var showsUndoRedoTitles: Bool { self == .wide }
     var showsToggleTitles: Bool { self == .wide || self == .medium }
-    var showsResetUITitle: Bool { self == .wide || self == .medium }
     var showsReadout: Bool { self == .wide || self == .medium }
     var compactJobsNote: Bool { self != .wide }
     var itemSpacing: CGFloat {
@@ -64,8 +63,8 @@ enum PreviewTrayWidthTier: Equatable, Sendable {
 ///   (`lutty.status.timeline`), and `Media` (`lutty.status.media`, no file-count note).
 /// - **Middle:** Compact `Undo` (`lutty.status.undo`) + `Redo` (`lutty.status.redo`), plus condensed folded
 ///   `Identity · Mode` / `Recovery` while the Inspector is hidden (`OA-2`, omitting `Version`).
-/// - **Right:** Fixed order `Reset UI · Activity · History` (`lutty.status.reset-ui`, `lutty.status.jobs`,
-///   `lutty.status.history`).
+/// - **Right:** Fixed order `Activity · History` (`lutty.status.jobs`, `lutty.status.history`). Reset UI is in the
+///   View menu, the command palette and Settings › Interface.
 /// CLT-safe state holder for `PreviewTray`'s width tier (no `@State` SwiftUI macro).
 @MainActor
 private final class PreviewTrayWidthTierBox: ObservableObject {
@@ -79,7 +78,7 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
     /// Exact width allocated by the parent shell, avoiding a first-frame overflow before `GeometryReader` fires.
     var availableWidth: CGFloat? = nil
     /// When true (on the opening Project Hub with no active project), hides Timeline, Media, Inspector,
-    /// Undo/Redo, Reset UI, and History, keeping only `Activity` when `hasActiveJobs` is true (Plan 102 §2.2).
+    /// Undo/Redo and History, keeping only `Activity` when `hasActiveJobs` is true (Plan 102 §2.2).
     var isProjectHub: Bool = false
     /// Whether background jobs or downloads are active/paused/failed, keeping `Activity` visible on the Project Hub.
     var hasActiveJobs: Bool = false
@@ -88,11 +87,14 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
     var onShowInspector: () -> Void = {}
     var onUndo: () -> Void = {}
     var onRedo: () -> Void = {}
-    var onResetUI: () -> Void = {}
     var onReturnToComposite: (() -> Void)? = nil
     var onDismissCompositeReturn: (() -> Void)? = nil
     var onTapRecording: (() -> Void)? = nil
     var onRecoveryAction: (() -> Void)? = nil
+    /// Enhance's confirmation, while the Inspector is hidden. It takes the file name's place, never that of a
+    /// recording, a tool or a problem.
+    var notice: String? = nil
+    var onNoticeDetails: (() -> Void)? = nil
     @ViewBuilder var jobsItem: (PreviewTrayWidthTier) -> JobsContent
     @ViewBuilder var historyItem: () -> HistoryContent
 
@@ -116,11 +118,12 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
         onShowInspector: @escaping () -> Void = {},
         onUndo: @escaping () -> Void = {},
         onRedo: @escaping () -> Void = {},
-        onResetUI: @escaping () -> Void = {},
         onReturnToComposite: (() -> Void)? = nil,
         onDismissCompositeReturn: (() -> Void)? = nil,
         onTapRecording: (() -> Void)? = nil,
         onRecoveryAction: (() -> Void)? = nil,
+        notice: String? = nil,
+        onNoticeDetails: (() -> Void)? = nil,
         @ViewBuilder jobsItem: @escaping (PreviewTrayWidthTier) -> JobsContent,
         @ViewBuilder historyItem: @escaping () -> HistoryContent
     ) {
@@ -134,11 +137,12 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
         self.onShowInspector = onShowInspector
         self.onUndo = onUndo
         self.onRedo = onRedo
-        self.onResetUI = onResetUI
         self.onReturnToComposite = onReturnToComposite
         self.onDismissCompositeReturn = onDismissCompositeReturn
         self.onTapRecording = onTapRecording
         self.onRecoveryAction = onRecoveryAction
+        self.notice = notice
+        self.onNoticeDetails = onNoticeDetails
         self.jobsItem = jobsItem
         self.historyItem = historyItem
     }
@@ -282,7 +286,6 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
                     showsTitle: widthTier.showsUndoRedoTitles,
                     active: model.middle.canUndo,
                     enabled: model.middle.canUndo,
-                    minimumSize: 28,
                     tooltip: undoTooltip,
                     detail: undoDetail,
                     shortcut: .undo,
@@ -295,7 +298,6 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
                     showsTitle: widthTier.showsUndoRedoTitles,
                     active: model.middle.canRedo,
                     enabled: model.middle.canRedo,
-                    minimumSize: 28,
                     tooltip: redoTooltip,
                     detail: redoDetail,
                     shortcut: .redo,
@@ -304,7 +306,10 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
             }
             .fixedSize(horizontal: true, vertical: false)
 
-            if showFolded, let folded = foldedInfo {
+            if let notice, !model.inspectorShown, foldedInfo?.leavesRoomForNotice ?? true {
+                LuttyMiddleDot(font: LuttyTheme.secondaryFont)
+                InfoNoticeRow(text: notice, onDetails: onNoticeDetails)
+            } else if showFolded, let folded = foldedInfo {
                 LuttyMiddleDot(font: LuttyTheme.secondaryFont)
                 foldedSummaryView(folded)
             } else if showReadout, let readout = readoutText {
@@ -314,7 +319,7 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
                     .foregroundStyle(LuttyTheme.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .help(readout)
+                    .optionTooltip("Last Command", detail: readout)
                     .accessibilityLabel("Last command: \(readout)")
                     .accessibilityIdentifier("lutty.status.last-command")
             }
@@ -434,17 +439,6 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
         HStack(alignment: .center, spacing: spacing) {
             ForEach(model.rightOrder, id: \.self) { action in
                 switch action {
-                case .resetUI:
-                    StatusItem(
-                        id: "reset-ui",
-                        symbol: "square.split.2x1",
-                        title: "Reset UI",
-                        showsTitle: widthTier.showsResetUITitle,
-                        tooltip: "Reset UI",
-                        detail: model.resetUIDetail,
-                        shortcut: .resetUI,
-                        action: onResetUI
-                    )
                 case .jobs:
                     jobsItem(widthTier)
                 case .history:
@@ -468,7 +462,6 @@ extension PreviewTray {
         onShowInspector: @escaping () -> Void = {},
         onUndo: @escaping () -> Void = {},
         onRedo: @escaping () -> Void = {},
-        onResetUI: @escaping () -> Void = {},
         onReturnToComposite: (() -> Void)? = nil,
         onDismissCompositeReturn: (() -> Void)? = nil,
         onTapRecording: (() -> Void)? = nil,
@@ -487,7 +480,6 @@ extension PreviewTray {
             onShowInspector: onShowInspector,
             onUndo: onUndo,
             onRedo: onRedo,
-            onResetUI: onResetUI,
             onReturnToComposite: onReturnToComposite,
             onDismissCompositeReturn: onDismissCompositeReturn,
             onTapRecording: onTapRecording,

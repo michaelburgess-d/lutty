@@ -26,17 +26,21 @@ public enum ProjectDisposal: Equatable, Sendable {
 /// Decides what closing or quitting does to the open project.
 public enum ProjectClosePolicy {
     /// - Parameters:
+    ///   - isPractice: a tutorial made the project and it holds only Lutty's samples. Nobody is asked about it, and it
+    ///     goes to the Trash rather than waiting on the Project Hub as unsaved work.
     ///   - choice: the person's answer, or nil when they were not asked.
     ///   - dontSave: what the person wants Don’t Save to do.
     public static func disposal(
         neverSaved: Bool,
         hasUserChanges: Bool,
         isCaptureSession: Bool = false,
+        isPractice: Bool = false,
         choice: UnsavedProjectChoice? = nil,
         dontSave: DontSaveChoice = .standard
     ) -> ProjectDisposal {
         guard neverSaved else { return .keep }
         if isCaptureSession || !hasUserChanges { return .removeUntouched }
+        if isPractice, choice == nil { return .moveToTrash }
         guard choice == .dontSave else { return .keep }
         switch dontSave {
         case .moveToTrash: return .moveToTrash

@@ -30,6 +30,23 @@ struct WorkflowGraphTests {
         #expect(try JSONDecoder().decode(WorkflowExportTarget.self, from: JSONEncoder().encode(old)) == old)
     }
 
+    /// What the node inspector shows is what gets saved: these presets have no "Default", and start at leaving
+    /// location out.
+    @Test func choosingAPresetThatOnceIncludedLocationWritesAnExplicitChoice() {
+        let start = WorkflowExportTarget(presetID: "youtube-4k", kind: .video)
+        #expect(!start.needsLocationChoice)
+        for preset in ExportPresetCatalog.includedLocationBeforeOptIn {
+            let chosen = start.choosing(presetID: preset)
+            #expect(chosen.needsLocationChoice)
+            #expect(chosen.includeLocation == false)
+            #expect(chosen.kind == .video)
+        }
+        #expect(start.choosing(presetID: "web-2048").includeLocation == nil)
+        // A choice already made stays.
+        let including = WorkflowExportTarget(presetID: "web-2048", includeLocation: true)
+        #expect(including.choosing(presetID: "high-def-image").includeLocation == true)
+    }
+
     // MARK: - Helpers
 
     private static func exposureStep(title: String = "Exposure", value: Double = 0.5) throws -> AutomationStep {

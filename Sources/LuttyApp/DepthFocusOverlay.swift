@@ -4,7 +4,7 @@ import LuttyCore
 import SwiftUI
 
 /// Interactive viewer focus-picker overlay mounted inside `WorkspaceStage.previewCanvas` when on `.touchUp`
-/// (`Pick Focus` / `Cinematic Focus`) or `.looks` (`Depth Mask`), and no compare/reference/crop/retouch/brush
+/// (`Pick Focus`) or `.looks` (`Depth Mask`), and no compare/reference/crop/retouch/brush
 /// session is active. The top-centre status pill is rendered by `CanvasModeBar`.
 ///
 /// Maps SwiftUI viewport pointer coordinates through `FrameTransformStack.viewportToNormalizedSource(_:topLeftOrigin: true)`
@@ -92,8 +92,7 @@ struct DepthFocusOverlay: View {
         let _ = clickCoordinator.redrawTick
         let isPickingFocus = workspace.depthFocusOverlayActive
         let isPickingMask = workspace.depthMaskPickOverlayActive
-        let isPickingCinematic = workspace.cinematicFocusOverlayActive
-        if isPickingFocus || isPickingMask || isPickingCinematic {
+        if isPickingFocus || isPickingMask {
             GeometryReader { proxy in
                 let mapping = workspace.smartMaskTransformStack(in: proxy.size, displayScale: displayScale)
                 let blur = workspace.grade.picture.effectiveDepth.blur
@@ -139,9 +138,7 @@ struct DepthFocusOverlay: View {
                                 if !isClick {
                                     clickCoordinator.cancel()
                                     guard let normalized else { return }
-                                    if isPickingCinematic {
-                                        workspace.pickCinematicFocusSubject(at: normalized)
-                                    } else if isPickingMask {
+                                    if isPickingMask {
                                         workspace.pickDepthMaskRange(at: normalized)
                                     } else {
                                         workspace.pickFocusPoint(at: normalized)
@@ -153,10 +150,7 @@ struct DepthFocusOverlay: View {
                                     clickCount: clickCount,
                                     onSingleClick: normalized.map { point in
                                         {
-                                            if isPickingCinematic {
-                                                guard workspace.cinematicFocusOverlayActive else { return }
-                                                workspace.pickCinematicFocusSubject(at: point)
-                                            } else if isPickingMask {
+                                            if isPickingMask {
                                                 guard workspace.depthMaskPickOverlayActive else { return }
                                                 workspace.pickDepthMaskRange(at: point)
                                             } else {
@@ -171,15 +165,12 @@ struct DepthFocusOverlay: View {
                                 )
                             }
                     )
-                    .help(isPickingCinematic
-                          ? "Click a subject to focus from the playhead forward. Double-click to open Depth settings. Press Esc to finish."
-                          : isPickingMask
-                              ? "Click anywhere on the image to centre this depth mask range on that depth. Double-click to open Mask settings. Press Esc to finish."
-                              : "Click anywhere on the image to lock Lens Blur focus to that depth. Double-click to open Depth settings. Press Esc to finish.")
-                    .accessibilityLabel(isPickingCinematic
-                                        ? "Cinematic focus picker overlay"
-                                        : (isPickingMask ? "Depth mask picker overlay" : "Depth focus picker overlay"))
-                    .accessibilityValue(accessibilitySummary(isPickingMask: isPickingMask, isPickingCinematic: isPickingCinematic))
+                    // Native, not the shared tooltip: it covers the whole picture, where a floating bubble would hide it.
+                    .help(isPickingMask
+                          ? "Click the picture to centre this depth mask on that distance. Double-click opens the mask’s settings. Esc finishes."
+                          : "Click what should be sharp. Double-click opens Depth Effects. Esc finishes.")
+                    .accessibilityLabel(isPickingMask ? "Depth mask picker overlay" : "Depth focus picker overlay")
+                    .accessibilityValue(accessibilitySummary(isPickingMask: isPickingMask))
                 }
             }
             .onReceive(workspace.viewerRedraw) { _ in
@@ -192,10 +183,7 @@ struct DepthFocusOverlay: View {
         }
     }
 
-    private func accessibilitySummary(isPickingMask: Bool, isPickingCinematic: Bool) -> String {
-        if isPickingCinematic {
-            return "Click a subject to focus from the playhead"
-        }
+    private func accessibilitySummary(isPickingMask: Bool) -> String {
         if let depth = session.hoverSampledDepth {
             return "Hovering depth \(Int((depth * 100).rounded())) percent"
         }

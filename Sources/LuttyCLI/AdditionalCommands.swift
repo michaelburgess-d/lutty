@@ -31,6 +31,8 @@ enum AdditionalCommands {
             return (mediaMissingList(state: state), nil)
         case "media missing relink":
             return try mediaMissingRelink(command, state: &state)
+        case "media missing relink-folder":
+            return try mediaMissingRelinkFolder(command, state: &state)
         case "media missing dismiss":
             return try mediaMissingDismiss(command, state: &state)
         default:
@@ -113,6 +115,37 @@ enum AdditionalCommands {
             throw CLIError.failed("E_MEDIA", "\(old) exists on disk. Use workspace relink instead.")
         }
         return try relinkAsset(from: old, to: command.arguments[1], in: &state)
+    }
+
+    /// Relinks every missing file found by name in one folder, as Locate Folder… does in the app.
+    private static func mediaMissingRelinkFolder(
+        _ command: Invocation, state: inout WorkspaceState
+    ) throws -> (Any, WorkspaceState?) {
+        let folder = URL(fileURLWithPath: WorkspaceState.path(command.arguments[0]))
+        guard (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
+            throw CLIError.failed("E_MEDIA", "Folder not found: \(folder.path)")
+        }
+        let missing = missingPaths(in: state)
+        let plan = try MissingMediaResolver.folderRelinkPlan(missing: missing.map { URL(fileURLWithPath: $0) }, in: folder)
+        let dryRun = command["dry-run"] != nil
+        var next = state
+        var relinked: [[String: String]] = []
+        var skipped: [[String: String]] = []
+        for match in plan.matches {
+            do {
+                _ = try relinkAsset(from: match.missing.path, to: match.replacement.path, in: &next)
+                relinked.append(["old": match.missing.path, "new": match.replacement.path])
+            } catch CLIError.failed(_, let reason) {
+                skipped.append(["old": match.missing.path, "new": match.replacement.path, "reason": reason])
+            }
+        }
+        let result: [String: Any] = [
+            "dryRun": dryRun, "relinked": relinked, "skipped": skipped,
+            "unclear": plan.unclear.map(\.path), "notFound": plan.notFound.map(\.path),
+        ]
+        guard !dryRun, !relinked.isEmpty else { return (result, nil) }
+        state = next
+        return (result, state)
     }
 
     private static func mediaMissingDismiss(_ command: Invocation, state: inout WorkspaceState) throws -> (Any, WorkspaceState?) {

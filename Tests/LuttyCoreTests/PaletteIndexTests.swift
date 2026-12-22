@@ -346,7 +346,7 @@ struct PaletteIndexTests {
             ("UI Settings", "setting:appearanceSettings", "Interface Settings"),
             ("Audio Equalizer", "control:audioEqualizer", "Audio Equaliser"),
             ("Normalize Loudness", "control:normalizeLoudness", "Normalise Loudness"),
-            ("Text Presets", "control:textPresets", "Add Text"),
+            ("Text Presets", "control:textPresets", "Text Presets"),
             ("Keyboard Shortcuts", "setting:keyboardSettings", "Shortcuts"),
             ("Models Settings", "setting:modelsSettings", "On-Device Models Settings"),
             ("Plugins", "setting:modelsSettings", "On-Device Models Settings"),
@@ -404,6 +404,14 @@ struct PaletteIndexTests {
         #expect(index.search("template").contains { $0.id == "unify:slideshow" && $0.kind == .unifyStyle })
         #expect(index.search("grab frame").contains { $0.shortcutAction == .grabFrame && $0.title == ShortcutAction.grabFrame.title })
         #expect(index.search("expand preview").first?.shortcutAction == .expandPreview)
+    }
+
+    /// The first list names real commands, so none of them can silently go missing.
+    @Test func startersAreRealEntries() {
+        let known = Set(PaletteIndex.shortcutEntries().map(\.id) + [PaletteIndex.tourEntry.id])
+        #expect(PaletteIndex.starterIDs.count == 5)
+        #expect(Set(PaletteIndex.starterIDs).isSubset(of: known))
+        #expect(PaletteIndex(entries: [PaletteIndex.tourEntry]).search("getting started").count == 1)
     }
 
     private func entry(_ id: String, _ title: String, keywords: [String] = []) -> PaletteEntry {

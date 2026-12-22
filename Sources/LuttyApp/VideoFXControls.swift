@@ -31,7 +31,7 @@ struct VideoFXControls: View {
             freezePopMacroButton
 
             if spans.isEmpty {
-                LuttyRowNote("Choose an effect above to add a time-ranged FX span at the playhead.")
+                LuttyRowNote("Choose an effect above to add it at the playhead. Its ends set when it plays.")
             } else {
                 LuttyDivider()
                 activeSpansList
@@ -149,7 +149,7 @@ struct VideoFXControls: View {
             .accessibilityLabel("Enable \(span.kind.displayName)")
             .optionTooltip(
                 span.enabled ? "Disable \(span.kind.displayName)" : "Enable \(span.kind.displayName)",
-                detail: "Toggle this effect span on or off without removing it."
+                detail: "Turn this effect on or off without removing it."
             )
 
             Image(systemName: Self.symbol(for: span.kind))
@@ -170,18 +170,9 @@ struct VideoFXControls: View {
 
             Spacer(minLength: 4)
 
-            Button {
+            LuttyCloseButton(label: "Remove \(span.kind.displayName)", detail: "Take this effect off the clip.") {
                 workspace.removeVideoFXSpan(id: span.id)
-            } label: {
-                Image(systemName: "xmark")
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Remove \(span.kind.displayName)")
-            .optionTooltip("Remove \(span.kind.displayName)", detail: "Remove this video FX span from the clip.")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -249,7 +240,7 @@ struct VideoFXControls: View {
                     Text(hasKeyframeHere ? "◆" : "◇")
                         .font(LuttyTheme.secondaryFont.weight(.semibold))
                         .foregroundStyle(hasKeyframeHere ? LuttyTheme.accent : LuttyTheme.secondary)
-                        .frame(width: 26, height: 24)
+                        .frame(width: 28, height: 28)
                         .background {
                             LuttyTheme.optionSurface(selected: hasKeyframeHere, cornerRadius: LuttyTheme.fieldCornerRadius)
                         }
@@ -398,7 +389,7 @@ struct VideoFXControls: View {
                         .buttonStyle(LuttyButtonStyle(compact: true))
                         .disabled(workspace.duration <= 0)
                         .accessibilityLabel("Set effect start to playhead")
-                        .optionTooltip("Start = Playhead", detail: "Move the start of this FX span to the current playhead.")
+                        .optionTooltip("Start = Playhead", detail: "Start this effect at the current playhead.")
                     }
 
                     HStack(spacing: 8) {
@@ -417,7 +408,7 @@ struct VideoFXControls: View {
                         .buttonStyle(LuttyButtonStyle(compact: true))
                         .disabled(workspace.duration <= 0)
                         .accessibilityLabel("Set effect end to playhead")
-                        .optionTooltip("End = Playhead", detail: "Move the end of this FX span to the current playhead.")
+                        .optionTooltip("End = Playhead", detail: "End this effect at the current playhead.")
                     }
 
                     LuttySlider(

@@ -47,10 +47,6 @@ package enum LuttyTheme {
     package static let iconMediumFont: Font = .system(size: 15, weight: .medium)
     package static let iconRailFont: Font = .system(size: 18, weight: .regular)
 
-    /// Typography for the bottom-RHS `TabWatermarkBadge`, balanced against `LuttyWatermarkWordmark` (34 pt height).
-    package static let watermarkTitleFont: Font = .system(size: 22, weight: .semibold, design: .rounded)
-    package static let watermarkIconFont: Font = .system(size: 20, weight: .semibold)
-
     /// Typography and geometry tokens for the Menu Bar Companion popover and its live controls (`Plan 131`).
     package static let popoverTitleFont: Font = .system(size: 14, weight: .semibold)
     package static let popoverSectionFont: Font = .system(size: 11.5, weight: .semibold)
@@ -180,6 +176,11 @@ package enum LuttyTheme {
     package static var success: Color { isNeon ? rgb(0x52EB8C) : surfaceColor(obsidian: 0x7EC48F, graphite: 0x8BD09B) }
     /// High-clarity live / recording indicator red: dots, icons and fills. Words beside it use `primary`.
     package static var live: Color { isNeon ? rgb(0xFF3B5C) : surfaceColor(obsidian: 0xE5484D, graphite: 0xEF5358) }
+
+    /// Lines drawn over a picture or timeline to show position, such as safe areas, held frames and keyframes.
+    package static var guide: Color { isNeon ? rgb(0x4DE8F0) : surfaceColor(obsidian: 0x5CC8D6, graphite: 0x6CD2DF) }
+    /// Marks a person sets or drags on a timeline, such as the volume line.
+    package static var marker: Color { isNeon ? rgb(0xFFE14D) : surfaceColor(obsidian: 0xE8CB5A, graphite: 0xF0D56C) }
 
     /// Look / Styles tab accent (used in both rail tinting and tonal grading controls).
     package static var looksRailAccent: Color { isNeon ? rgb(0xCC7AFF) : surfaceColor(obsidian: 0xB599DB, graphite: 0xB99EDE) }

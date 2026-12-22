@@ -567,7 +567,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
 
     private var crowdFallbackRow: some View {
         VStack(alignment: .leading, spacing: 6) {
-            LuttyRowNote("More than 4 people — masking everyone. Use Select Object to pick one person.")
+            LuttyRowNote("Everyone is selected. Choose Select One Person to pick someone.")
             Button {
                 context.choose(layer.id, .click)
             } label: {
@@ -575,7 +575,7 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
                     .font(LuttyTheme.secondaryFont.weight(.medium))
             }
             .buttonStyle(LuttyButtonStyle(compact: true))
-            .optionTooltip("Select One Person", detail: "Switches to interactive click selection so you can pick a single person.")
+            .optionTooltip("Select One Person", detail: "Click the person you want in the picture.")
         }
     }
 

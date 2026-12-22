@@ -6,7 +6,7 @@ public enum RecipeGroup: String, CaseIterable, Codable, Hashable, Sendable {
 
     public var title: String {
         switch self {
-        case .styles: "Style Layers"
+        case .styles: "Styles and Masks"
         case .picture: "Picture Adjustments"
         case .crop: "Crop"
         case .auto: "Normalise Source"
@@ -14,7 +14,7 @@ public enum RecipeGroup: String, CaseIterable, Codable, Hashable, Sendable {
         case .text: "Text and Watermarks"
         case .match: "Shot Match"
         case .retouch: "Retouch Spots & Strokes"
-        case .source: "Source Profile"
+        case .source: "Input Profile"
         }
     }
 

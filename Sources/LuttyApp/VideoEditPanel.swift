@@ -62,9 +62,13 @@ struct VideoEditPanel: View {
                     : "Video editing applies to video clips. Select a video to edit its timeline.",
                 title: "Video Edit",
                 systemImage: "film"
-            )
+            ) {
+                VideoNeededActions(workspace: workspace)
+            }
             .accessibilityIdentifier("lutty.video.edit.emptyState")
         } else {
+            // section-inventory: header
+            EditingScopeLine(workspace: workspace, part: editedPart)
             // section-inventory: header
             drillInBreadcrumbBar
 
@@ -121,6 +125,11 @@ struct VideoEditPanel: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("lutty.video.edit.drillInBar")
         }
+    }
+
+    /// The part named beside the file at the top. The clip itself needs no name.
+    private var editedPart: String? {
+        workspace.videoEditDrillTarget == .clip ? nil : drillInTargetLabel
     }
 
     private var drillInTargetLabel: String {
@@ -404,7 +413,7 @@ struct VideoEditPanel: View {
 
             HStack(spacing: 6) {
                 LuttyIconButton(
-                    title: workspace.isEditingTextOnCanvas ? "Done on Canvas" : "Edit on Canvas",
+                    title: workspace.isEditingTextOnCanvas ? "Done on Canvas" : "Move on Canvas",
                     systemImage: "hand.point.up.left",
                     detail: workspace.isEditingTextOnCanvas
                         ? "Finish direct on-canvas text positioning and resizing."
@@ -916,7 +925,7 @@ private struct InlineShotSpeedEditor: View {
     private var retimeOverlaysToggle: some View {
         let hasTimedText = workspace.hasTimedTextOverlays
         return HStack(spacing: 6) {
-            Toggle("Retime text overlays", isOn: $draft.retimeOverlays)
+            Toggle("Keep titles in step", isOn: $draft.retimeOverlays)
                 .font(LuttyTheme.secondaryFont)
                 .accessibilityIdentifier("lutty.video.shot.retimeOverlays")
                 .retimeOverlaysHelp(hasTimedText: hasTimedText)

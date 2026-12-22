@@ -750,12 +750,13 @@ private struct WorkflowPredicateRow: View {
             tint = LuttyTheme.warning
             voiceOverLabel = "Does not match current file"
         }
-        let helpText = predicate.needsAnalysis ? "\(voiceOverLabel) · Needs analysis" : voiceOverLabel
         return Image(systemName: symbol)
             .font(LuttyTheme.captionFont.weight(.semibold))
             .foregroundStyle(tint)
-            .accessibilityLabel("\(textMark) \(helpText)")
-            .help(helpText)
+            .accessibilityLabel("\(textMark) \(predicate.needsAnalysis ? "\(voiceOverLabel) · Needs analysis" : voiceOverLabel)")
+            .optionTooltip(voiceOverLabel, detail: predicate.needsAnalysis
+                           ? "Checked against the file on screen. This condition needs the file analysed first."
+                           : "Checked against the file on screen.")
     }
 
     private var fieldPickerMenu: some View {
@@ -794,7 +795,8 @@ private struct WorkflowPredicateRow: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .help(predicate.needsAnalysis ? "\(currentField.title) (needs media analysis)" : currentField.title)
+        .optionTooltip(currentField.title, detail: predicate.needsAnalysis
+                       ? "What this condition checks. The file is analysed first." : "What this condition checks.")
     }
 
     private enum PredicateEditorModel {
@@ -1228,7 +1230,8 @@ private struct StringComparisonEditor: View {
                 )
                 .toggleStyle(.checkbox)
                 .font(LuttyTheme.captionFont)
-                .help("Case-sensitive match")
+                .optionTooltip("Match Case", detail: "Capital and small letters must match too.")
+                .accessibilityLabel("Match case")
             }
             CommitTextField(
                 placeholder,
@@ -1479,7 +1482,8 @@ private struct LibraryFilterSpecEditor: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!editable)
-                .help("Copy the active library filter’s search, kind, and mark into a portable inline condition.")
+                .optionTooltip("Use Active Library Filter",
+                               detail: "Copies the search, kind and mark the library is filtered by now.")
             }
         }
     }

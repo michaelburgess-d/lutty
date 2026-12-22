@@ -628,14 +628,18 @@ struct PreviewControls: View {
                         }
                     }
                 }
-                Divider()
-                Button {
-                    workspace.setShowReelGridCrop(!workspace.layout.showReelGridCrop)
-                } label: {
-                    if workspace.layout.showReelGridCrop {
-                        Label("Show 3:4 Grid Crop on Reel", systemImage: "checkmark")
-                    } else {
-                        Text("Show 3:4 Grid Crop on Reel")
+                // Only the Reel guide draws the grid crop, so the choice appears with it.
+                if workspace.layout.safeZoneGuide
+                    .resolved(forExportPreset: workspace.activeExportBaseTarget.rawValue) == .instagramReel {
+                    Divider()
+                    Button {
+                        workspace.setShowReelGridCrop(!workspace.layout.showReelGridCrop)
+                    } label: {
+                        if workspace.layout.showReelGridCrop {
+                            Label("Show 3:4 Grid Crop on Reel", systemImage: "checkmark")
+                        } else {
+                            Text("Show 3:4 Grid Crop on Reel")
+                        }
                     }
                 }
                 Divider()
@@ -1198,22 +1202,13 @@ struct MultiEntryOfferBanner: View {
                 .buttonStyle(.plain)
                 .optionTooltip("View Together (Multi)", detail: "Show the \(selected.count) selected files side by side.")
 
-                Button {
+                LuttyCloseButton(label: "Dismiss Multi Preview Offer",
+                                 detail: "Hide this offer for the current selection.") {
                     dismissState.dismissedSelection = selected
                     workspace.objectWillChange.send()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(LuttyTheme.captionFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Dismiss Multi Preview suggestion")
-                .optionTooltip("Dismiss", detail: "Hide this offer for the current selection.")
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 2)
             .background { LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.badgeCornerRadius) }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("lutty.stage.multiOffer")
@@ -1232,7 +1227,7 @@ struct PreviewControlsRow: View {
     var body: some View {
         HStack(spacing: LuttyTheme.rowSpacing) {
             if !workspace.multiPreviewEffective {
-                if workspace.layout.arrangement == .multi {
+                if workspace.showsMultiReasonRow {
                     Text(workspace.multiPreviewSingleReason)
                         .font(LuttyTheme.secondaryFont)
                         .foregroundStyle(LuttyTheme.secondary)
@@ -1345,7 +1340,7 @@ struct MultiPreviewPaging: View {
                             .accessibilityHidden(true)
                     }
                     .padding(.horizontal, 5)
-                    .frame(height: 22)
+                    .frame(height: 24)
                     .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.badgeCornerRadius) }
                     .contentShape(Rectangle())
                 }
@@ -1368,16 +1363,18 @@ struct MultiPreviewPaging: View {
                 .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
                 .lineLimit(1)
                 .padding(.horizontal, compact ? 5 : 7)
-                .frame(height: 20)
+                .frame(minWidth: 24, minHeight: 24)
                 .background {
                     if selected {
                         RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                             .fill(LuttyTheme.accent.opacity(0.16))
                     }
                 }
+                .luttySelectedUnderline(selected, inset: 5)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .luttyPressFocus(cornerRadius: LuttyTheme.badgeCornerRadius)
         .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

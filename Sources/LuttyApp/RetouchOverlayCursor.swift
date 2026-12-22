@@ -293,7 +293,7 @@ enum RetouchOverlayCursor {
         mapping: RetouchViewMapping,
         candidates: [RetouchDustCandidate]
     ) {
-        let amber = Color.orange
+        let amber = LuttyTheme.warning
         for candidate in candidates {
             let outline = mapping.outline(center: candidate.center, radius: max(candidate.radius, 0.006))
             let r = max(10, outline.radius)

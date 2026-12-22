@@ -119,18 +119,6 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
                     inspectorScrollContainer
                         .tutorialViewport(.inspector)
                 }
-                HStack(spacing: 8) {
-                    LuttyWatermarkWordmark(accent: LuttyTheme.railAccent(for: page))
-                    Spacer(minLength: 0)
-                    TabWatermarkBadge(
-                        page: page,
-                        projectKind: workspace.activeProject?.kind,
-                        policy: workspace.hasActiveProject ? workspace.activeTabPolicy : nil
-                    )
-                }
-                .padding(.horizontal, LuttyTheme.paneInset)
-                .padding(.top, 2)
-                .padding(.bottom, 6)
                 }
             }
             .frame(width: width)
@@ -212,9 +200,13 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
 
     private var inspectorScroll: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: LuttyTheme.sectionSpacing, content: inspector)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(LuttyTheme.paneInset)
+            VStack(alignment: .leading, spacing: LuttyTheme.sectionSpacing) {
+                inspector()
+                // At the end of the content, so it never takes height from it or cuts it off.
+                LuttyWatermarkWordmark(accent: LuttyTheme.railAccent(for: page))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(LuttyTheme.paneInset)
         }
         .scrollBounceBehavior(.basedOnSize)
         .environment(\.luttySectionTracker, sectionTracker)
@@ -222,8 +214,8 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
     }
 }
 
-/// Draggable 1 pt divider between Preview and Inspector (`UX-288`, `IDEAS #6`) with an invisible 6 pt hit strip
-/// centred on the line, `300...520 pt` range, light detents at `368` and `396 pt`, mirrored drag direction in
+/// Draggable 1 pt divider between Preview and Inspector (`UX-288`, `IDEAS #6`) with an invisible 12 pt hit strip
+/// mostly on the preview's side of the line, clear of the Inspector's scroll bar, `300...520 pt` range, light detents at `368` and `396 pt`, mirrored drag direction in
 /// left-bias mode (`UX-134`), double-click reset to automatic width, and horizontal resize cursor on hover.
 @MainActor
 private struct InspectorResizeDivider: View {
@@ -290,8 +282,10 @@ private struct InspectorResizeDivider: View {
             .ignoresSafeArea(.container, edges: chromeBleed)
             .overlay {
                 Color.clear
-                    .frame(width: 6)
+                    .frame(width: 12)
                     .contentShape(Rectangle())
+                    // `side` is the Inspector's side of the window, so the preview is the other way.
+                    .offset(x: side == .left ? 4 : -4)
                     .onHover { interaction.setHovered($0) }
                     .onTapGesture(count: 2) {
                         workspace.setInspectorWidth(nil)

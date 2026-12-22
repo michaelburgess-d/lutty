@@ -146,7 +146,7 @@ struct StabilisationControls: View {
     // MARK: - Idle (Plan 100 calm CTA + concise feedforward)
 
     private var idleView: some View {
-        let defaultCropInPercent = Int((StabilisationSettings.defaultMaxZoom * 100).rounded())
+        let defaultZoomPercent = Int(((StabilisationSettings.defaultMaxZoom - 1) * 100).rounded())
         return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             Button {
                 workspace.enableStabilisation()
@@ -165,7 +165,7 @@ struct StabilisationControls: View {
                            action: .toggleStabilisation)
             .tutorialTarget(.stabilise, enabled: workspace.isVideo && workspace.selection != nil)
 
-            LuttyRowNote("Steadies handheld shake; crops in up to \(defaultCropInPercent)%. Analysis runs in the background.")
+            LuttyRowNote("Steadies handheld shake. Zooms in by up to \(defaultZoomPercent)% to hide the moving edges, and checks the clip in the background.")
 
             OnDeviceBadge(detail: badgeDetail)
         }

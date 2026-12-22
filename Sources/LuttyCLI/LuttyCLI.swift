@@ -229,10 +229,13 @@ struct LuttyCLI {
         case "text presets":
             return TextPreset.allCases.map { ["id": $0.rawValue, "name": $0.title, "kind": $0.kind.rawValue] }
         case "audio presets":
-            return AudioEQPreset.allCases.map { preset in
+            let curves = AudioEQPreset.allCases.map { preset in
                 ["id": preset.rawValue, "name": preset.title,
                  "gains": Dictionary(uniqueKeysWithValues: zip(AudioEdits.EQBand.allCases.map(\.settingsKey), preset.gains))] as [String: Any]
             }
+            // One name that sets more than the equaliser, as the Audio tab's Clearer Speech button does.
+            return curves + [["id": "clearer-speech", "name": "Clearer Speech",
+                              "sets": ["normalizeLoudness", "voiceMode", "podcast"]]]
         case "shortcuts list":
             let profile = try command["profile"].map(loadShortcutProfile) ?? ShortcutProfile()
             let problems = profile.validationProblems()

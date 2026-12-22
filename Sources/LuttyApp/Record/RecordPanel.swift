@@ -352,7 +352,7 @@ struct RecordPanel: View {
             if !sampleVideos.isEmpty {
                 workspace.openCompositeTab()
                 record.composite.addSourceFilesWithSmartRoles(Array(sampleVideos.prefix(2)), fitStarterLayout: true)
-                workspace.status = "Opened sample session in Compose › Composite."
+                workspace.status = "Opened the sample recording in Composite."
             } else {
                 workspace.page = .media
                 workspace.status = "Bundled sample media is not installed in this checkout."

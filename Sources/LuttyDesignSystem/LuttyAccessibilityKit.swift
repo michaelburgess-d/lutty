@@ -12,6 +12,33 @@ extension View {
     package func luttyFocusRing(_ focused: Bool, cornerRadius: CGFloat = LuttyTheme.controlCornerRadius) -> some View {
         modifier(LuttyFocusRing(focused: focused, cornerRadius: cornerRadius))
     }
+
+    /// For a large area that takes focus by itself, such as a stage: the ring shows only when Tab brought focus there,
+    /// not when a click or opening the page did.
+    package func luttyKeyboardFocusRing(_ focused: Bool, cornerRadius: CGFloat = LuttyTheme.controlCornerRadius) -> some View {
+        modifier(LuttyKeyboardFocusRing(focused: focused, cornerRadius: cornerRadius))
+    }
+}
+
+private struct LuttyKeyboardFocusRing: ViewModifier {
+    let focused: Bool
+    let cornerRadius: CGFloat
+    @StateObject private var arrival = Arrival()
+
+    @MainActor
+    private final class Arrival: ObservableObject {
+        @Published var byKeyboard = false
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .modifier(LuttyFocusRing(focused: focused && arrival.byKeyboard, cornerRadius: cornerRadius))
+            .onChange(of: focused) { _, isFocused in
+                let event = NSApp.currentEvent
+                let tabKey: UInt16 = 48
+                arrival.byKeyboard = isFocused && event?.type == .keyDown && event?.keyCode == tabKey
+            }
+    }
 }
 
 private struct LuttyFocusRing: ViewModifier {
@@ -234,7 +261,7 @@ extension View {
     }
 
     /// The same, with the control's name as the tooltip's title.
-    func luttyDisabled(reason: String?, title: String) -> some View {
+    package func luttyDisabled(reason: String?, title: String) -> some View {
         modifier(LuttyDisabled(reason: reason.flatMap { $0.isEmpty ? nil : $0 }, title: title))
     }
 

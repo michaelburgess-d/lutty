@@ -215,6 +215,7 @@ def settings(cli, root):
         ("appearance.viewer.openingZoom", "fit", ["actualSize"]),
         ("appearance.layout.expandPreviewHides", "everything", ["inspector"]),
         ("export.location", "omit", ["include"]),
+        ("timeline.reelPreviewsWhileIdle", True, [False]),
         ("export.newProject.photoPreset", "original", ["lastUsed", "print-4x6", "user:my-preset"]),
         ("export.newProject.videoPreset", "original", ["lastUsed", "youtube-4k", "user:my-preset"]),
         ("record.stopCue.onAir", "recording", ["recordingAndBroadcast"]),

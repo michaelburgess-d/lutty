@@ -25,39 +25,7 @@ struct ReelExportPinnedHeader: View {
 
     var body: some View {
         let plan = workspace.reelExportPlan()
-        let blocked: PrimaryActionHeader.BlockedReason? = {
-            if unify.isUpdating {
-                let message: String = if case let .analyzing(done, total) = unify.status {
-                    "Analysing \(min(done + 1, total)) of \(total)…"
-                } else {
-                    "Updating storyboard…"
-                }
-                return PrimaryActionHeader.BlockedReason(
-                    message: message,
-                    detail: "Wait for storyboard analysis to finish before exporting."
-                )
-            }
-            if let reason = plan.blockedReason {
-                return PrimaryActionHeader.BlockedReason(
-                    message: reason,
-                    detail: "Open Reel to add media or fix clip issues."
-                ) {
-                    workspace.openUnifyTab()
-                    workspace.openInspectorSection("unify.reel")
-                }
-            }
-            if !unify.canRender {
-                return PrimaryActionHeader.BlockedReason(
-                    message: "Add media in Reel to export",
-                    detail: "Open Reel to build the Reel before exporting."
-                ) {
-                    workspace.openUnifyTab()
-                    workspace.openInspectorSection("unify.reel")
-                }
-            }
-            return nil
-        }()
-
+        let blocked = blockedReason
         let buttonTitle = reelSettings.askDestinationEachTime ? "\(plan.actionTitle)…" : plan.actionTitle
         let shareable = lastCompletedOutput
         let hasSourceClip = workspace.selection != nil
@@ -70,10 +38,12 @@ struct ReelExportPinnedHeader: View {
             consequence: plan.consequenceLine,
             blockedReason: blocked,
             identifier: "lutty.export.primaryAction",
-            isBusy: unify.hasActiveExport || unify.isUpdating
+            isBusy: unify.isUpdating,
+            running: unify.headerRunning
         ) {
             workspace.exportCurrentProject()
         }
+        .banner { ReelExportResultBanner(workspace: workspace, unify: unify) }
         .trailingActions {
             HStack(spacing: 6) {
                 if !shareable.isEmpty {
@@ -89,9 +59,9 @@ struct ReelExportPinnedHeader: View {
                 LuttyIconMenu(
                     title: "More Export Actions",
                     systemImage: "ellipsis",
-                    detail: "Additional export actions for this Reel project."
+                    detail: "Export the selected photo or video by itself."
                 ) {
-                    Button("Export Current Source Clip Only", systemImage: "doc.badge.arrow.up") {
+                    Button("Export Only the Selected File", systemImage: "doc.badge.arrow.up") {
                         _ = workspace.export(scope: .current)
                     }
                     .disabled(!hasSourceClip)
@@ -103,7 +73,22 @@ struct ReelExportPinnedHeader: View {
     }
 }
 
-/// Dedicated Export inspector view for `.reel` (Unify) projects (Plan 103 §3.2).
+@MainActor
+private extension ReelExportPinnedHeader {
+    /// Problems are named under the preview, so this points there instead of repeating them.
+    var blockedReason: PrimaryActionHeader.BlockedReason? {
+        if unify.canRender { return nil }
+        if unify.isUpdating { return .init(message: "Updating the reel", detail: "Export is ready again in a moment.") }
+        if unify.statusError != nil || unify.isStale {
+            return .init(message: "Fix the problem under the preview to export")
+        }
+        return .init(message: "Add media in Reel to export", detail: "Opens Reel, where you choose photos and videos.") {
+            workspace.openUnifyTab()
+        }
+    }
+}
+
+/// The Export tab of a reel project (Plan 103 §3.2).
 ///
 /// Edits `unify.options` and `activeProject.exportConfiguration.reel` as one source of truth,
 /// synchronised with `UnifyPanel` and the unified `Export Queue`.
@@ -158,8 +143,7 @@ struct ReelExportView: View {
 
     private var isReelFormatDefault: Bool {
         let defaults = UnifyOptions()
-        return unify.options.canvas == defaults.canvas
-            && unify.options.framing == defaults.framing
+        return unify.options.framing == defaults.framing
             && unify.options.fps == defaults.fps
             && unify.options.codec == defaults.codec
     }
@@ -177,12 +161,11 @@ struct ReelExportView: View {
         }
         .resetAction(
             title: "Reset Reel Format",
-            detail: "Restore default canvas, framing, frame rate and codec.",
+            detail: "Puts framing, frame rate and codec back. The reel keeps its shape.",
             disabled: unify.hasActiveExport || isReelFormatDefault
         ) {
             let defaults = UnifyOptions()
             var next = unify.options
-            next.canvas = defaults.canvas
             next.framing = defaults.framing
             next.fps = defaults.fps
             next.codec = defaults.codec
@@ -203,7 +186,7 @@ struct ReelExportView: View {
         }
 
         LuttyDisclosure(
-            "Output & Destination",
+            "Name and Folder",
             id: "export.reel.destination",
             systemImage: "folder",
             detail: plan.destinationLabel
@@ -212,7 +195,7 @@ struct ReelExportView: View {
         }
 
         LuttyDisclosure(
-            "Preflight & Summary",
+            "Before You Export",
             id: "export.reel.preflight",
             systemImage: "checkmark.shield",
             detail: preflightDetail
@@ -241,7 +224,7 @@ struct ReelExportView: View {
 
         if workspace.hasUnifiedExportQueueItems || unify.hasActiveExport {
             LuttyDisclosure(
-                "Recent Deliveries",
+                "Recent Exports",
                 id: "export.reel.queue",
                 systemImage: "tray.full",
                 detail: queueDetail,
@@ -273,11 +256,11 @@ struct ReelExportView: View {
     @ViewBuilder
     private var reelFormatSection: some View {
         LuttyPicker(
-            "Canvas",
-            selection: $unify.options.canvas,
+            "Shape",
+            selection: Binding(get: { unify.options.canvas }, set: { unify.chooseCanvas($0) }),
             choices: UnifyOptions.Canvas.allCases.map { .init($0, $0.destinationTitle) }
         )
-        .optionTooltip("Canvas", detail: "Choose the output aspect ratio and resolution for the exported Reel.")
+        .optionTooltip("Shape", detail: "The shape and size of the finished reel. Your photos and videos are framed to fit it.")
         .accessibilityIdentifier("lutty.export.reel.canvas")
 
         LuttyPicker(
@@ -289,7 +272,7 @@ struct ReelExportView: View {
                 .init(.fit, "Black bars"),
             ]
         )
-        .optionTooltip("Framing", detail: "How photos and clips with another aspect ratio fit the Reel canvas.")
+        .optionTooltip("Framing", detail: "How photos and videos of another shape fit the reel.")
         .accessibilityIdentifier("lutty.export.reel.framing")
 
         LuttyPicker(
@@ -297,7 +280,7 @@ struct ReelExportView: View {
             selection: $unify.options.fps,
             choices: UnifyOptions.frameRates.map { .init($0, "\($0) fps") }
         )
-        .optionTooltip("Frame Rate", detail: "Output frame rate for motion, transitions, and encoding (24, 25, 30 or 60 fps).")
+        .optionTooltip("Frame Rate", detail: "How smooth movement looks. 24 looks like film, 30 suits most phones, and 60 is smoothest with a larger file.")
         .accessibilityIdentifier("lutty.export.reel.fps")
 
         LuttyPicker(
@@ -305,26 +288,28 @@ struct ReelExportView: View {
             selection: $unify.options.codec,
             choices: [.init(.h264, "H.264"), .init(.hevc, "HEVC")]
         )
-        .optionTooltip("Codec", detail: "H.264 plays everywhere; HEVC produces smaller files at similar quality.")
+        .optionTooltip("Codec", detail: "H.264 plays on nearly everything. HEVC makes a smaller file that looks as good, but some older devices can’t play it.")
         .accessibilityIdentifier("lutty.export.reel.codec")
 
         LuttyValueRow("Dynamic range", value: "SDR (Rec. 709)")
-            .optionTooltip("Dynamic Range", detail: "Unify Reels export in standard Rec. 709 SDR for broad device compatibility.")
+            .optionTooltip("Dynamic Range", detail: "Reels are saved in standard dynamic range, so they look the same on every screen.")
 
         if unify.options.recipe.letterbox {
             LuttyRowNote("Cinematic adds 2.39:1 widescreen bars on landscape canvases.")
         }
 
-        LuttyDivider()
-
-        ExportSafeZoneGuideControls(workspace: workspace)
+        // The guides mark Instagram’s buttons on an upright picture, so other shapes have no use for them.
+        if unify.options.canvas == .portrait1080 {
+            LuttyDivider()
+            ExportSafeZoneGuideControls(workspace: workspace)
+        }
     }
 
     private var reelCoverDetail: String {
         guard let seconds = reelSettings.coverTimeSeconds else {
-            return reelSettings.exportReelCover ? "Frame 0 · Export JPEG" : "Frame 0"
+            return reelSettings.exportReelCover ? "0:00.0 · Saves a JPEG" : "0:00.0"
         }
-        let timeStr = Self.formattedDuration(seconds)
+        let timeStr = LuttyTimeFormat.tenths(seconds, rounding: .down)
         let offset = reelSettings.coverGridOffset
         let gridText = abs(offset) < 0.005
             ? "Grid centred"
@@ -339,9 +324,9 @@ struct ReelExportView: View {
         let projectName = workspace.activeProject?.displayName ?? "Reel"
         let folderURL = workspace.projectExportDestinationURL()
 
-        LuttyFormRow("Filename", field: true) {
+        LuttyFormRow("File name", field: true) {
             TextField(
-                "Filename stem",
+                "File name",
                 text: Binding(
                     get: { reelSettings.filenameStem ?? "" },
                     set: { value in
@@ -354,9 +339,9 @@ struct ReelExportView: View {
                 prompt: Text(projectName)
             )
             .labelsHidden()
-            .accessibilityLabel("Reel filename")
+            .accessibilityLabel("Reel file name")
             .accessibilityIdentifier("lutty.export.reel.filenameStem")
-            .optionTooltip("Reel Filename", detail: "Base name for the exported MP4 file. Leave blank to use the project name.")
+            .optionTooltip("File Name", detail: "Lutty adds .mp4. Leave it empty to use the project’s name.")
         }
 
         LuttyPicker(
@@ -385,7 +370,7 @@ struct ReelExportView: View {
             .foregroundStyle(LuttyTheme.primary)
             .lineLimit(2)
             .fixedSize(horizontal: false, vertical: true)
-            .help(folderURL.path)
+            .optionTooltip("Folder", detail: folderURL.path)
             .accessibilityIdentifier("lutty.export.reel.destinationLabel")
 
         if let example = plan.exampleFilename {
@@ -438,10 +423,10 @@ struct ReelExportView: View {
         }
     }
 
-    // MARK: - Preflight & Summary
+    // MARK: - Before You Export
 
     /// Matches `ProjectExportPlan`'s whole-second `m:ss` (or `h:mm:ss`) formatting so the pinned header
-    /// consequence line and `Preflight & Summary` always display the exact same duration.
+    /// consequence line and Before You Export always display the exact same duration.
     private static func formattedDuration(_ seconds: Double) -> String {
         guard seconds.isFinite else { return "0:00" }
         let total = max(0, Int(seconds.rounded()))
@@ -463,7 +448,7 @@ struct ReelExportView: View {
             let shots = UnifyFormat.shotCount(in: plan)
             return "\(UnifyFormat.count(shots, "shot")) · \(Self.formattedDuration(plan.duration))"
         }
-        return unify.selection.isEmpty ? "Empty" : "\(unify.selection.count) items"
+        return unify.selection.isEmpty ? "Empty" : UnifyFormat.count(unify.selection.count, "file")
     }
 
     @ViewBuilder
@@ -472,17 +457,17 @@ struct ReelExportView: View {
         let duration = unify.plan?.duration ?? 0
         let size = unify.options.canvas.size
         let soundtrackLabel: String = {
-            if let issue = unify.soundtrackIssue { return "Issue: \(issue)" }
+            if unify.soundtrackIssue != nil { return "Can’t be read" }
             if let track = unify.options.audio.soundtrack {
-                return unify.options.audio.duck ? "\(track.lastPathComponent) (ducked)" : track.lastPathComponent
+                return unify.options.audio.duck ? "\(track.lastPathComponent) (quieter under speech)" : track.lastPathComponent
             }
             return "None"
         }()
 
         VStack(alignment: .leading, spacing: 4) {
             LuttyValueRow("Shots", value: UnifyFormat.count(shotCount, "shot")).monospacedDigit()
-            LuttyValueRow("Total duration", value: Self.formattedDuration(duration)).monospacedDigit()
-            LuttyValueRow("Canvas", value: "\(Int(size.width)) × \(Int(size.height)) · \(unify.options.fps) fps").monospacedDigit()
+            LuttyValueRow("Length", value: Self.formattedDuration(duration)).monospacedDigit()
+            LuttyValueRow("Size", value: "\(Int(size.width)) × \(Int(size.height)) · \(unify.options.fps) fps").monospacedDigit()
             LuttyValueRow("Soundtrack", value: soundtrackLabel)
         }
         .font(LuttyTheme.secondaryFont)
@@ -490,56 +475,13 @@ struct ReelExportView: View {
         if unify.options.canvas == .portrait1080 && duration > 90 {
             LuttyBanner(
                 severity: .info,
-                message: "This 9:16 Reel is over 90 seconds (\(Self.formattedDuration(duration))). Instagram Reels above 90 s may have reduced reach.",
+                message: "This reel is longer than 90 seconds (\(Self.formattedDuration(duration))). Instagram may show longer reels to fewer people.",
                 systemImage: "info.circle"
             )
             .accessibilityIdentifier("lutty.export.reel.preflight.durationHint")
         }
 
-        if let mismatch = unify.activeOrientationMismatch {
-            LuttyBanner(
-                severity: .warning,
-                message: "\(mismatch.mismatchedCount) of \(mismatch.totalCount) clips match \(mismatch.suggestedLabel) better than \(unify.options.canvas.shortDestinationTitle).",
-                systemImage: "rectangle.portrait.rotate",
-                actionTitle: "Switch Canvas",
-                action: { unify.acceptOrientationMismatch(mismatch.suggestedCanvas) }
-            )
-            .accessibilityIdentifier("lutty.export.reel.preflight.orientation")
-        }
-
-        if let error = unify.statusError {
-            LuttyBanner(
-                severity: .warning,
-                message: error,
-                actionTitle: "Retry",
-                action: { unify.retry() }
-            )
-            .accessibilityIdentifier("lutty.export.reel.preflight.statusError")
-        }
-
-        if !unify.issues.isEmpty {
-            let count = unify.issues.count
-            LuttyBanner(
-                severity: .warning,
-                message: "\(count) \(count == 1 ? "clip could" : "clips could") not be read. Retry or remove unreadable clips in Compose.",
-                actionTitle: "Open Compose",
-                action: {
-                    workspace.openUnifyTab()
-                    workspace.openInspectorSection("unify.reel")
-                }
-            )
-            .accessibilityIdentifier("lutty.export.reel.preflight.missingClips")
-        }
-
-        if let soundtrackIssue = unify.soundtrackIssue {
-            LuttyBanner(
-                severity: .warning,
-                message: soundtrackIssue,
-                actionTitle: "Retry Soundtrack",
-                action: unify.retrySoundtrack
-            )
-            .accessibilityIdentifier("lutty.export.reel.preflight.soundtrackIssue")
-        }
+        // Unreadable files, the soundtrack and a mismatched shape are named, with their fixes, under the preview.
     }
 
     // MARK: - Post Notes
@@ -575,12 +517,13 @@ struct ReelExportView: View {
                         .font(LuttyTheme.secondaryFont.weight(.medium))
                     Spacer(minLength: 4)
                     if instagramCanvas {
-                        Text("\(metrics.characterCount.formatted()) / 2,200 · \(metrics.hashtagCount) #")
+                        Text(ExportSummary.captionCount(characters: metrics.characterCount, limit: InstagramCaptionMetrics.captionLimit,
+                                                        hashtags: metrics.hashtagCount))
                             .font(LuttyTheme.captionFont.monospacedDigit())
                             .foregroundStyle(metrics.exceedsCaptionLimit || metrics.exceedsHashtagGuidance ? LuttyTheme.error : LuttyTheme.secondary)
-                            .optionTooltip("Caption Limits", detail: "Instagram limit: 2,200 characters · 3–5 hashtags recommended (30 max).")
+                            .optionTooltip("Caption Limits", detail: "Instagram allows 2,200 characters and 30 hashtags. Three to five hashtags work best.")
                     } else if metrics.characterCount > 0 {
-                        Text("\(metrics.characterCount.formatted()) chars")
+                        Text("\(metrics.characterCount.formatted()) characters")
                             .font(LuttyTheme.captionFont.monospacedDigit())
                             .foregroundStyle(LuttyTheme.secondary)
                     }
@@ -606,12 +549,12 @@ struct ReelExportView: View {
                         .font(LuttyTheme.secondaryFont.weight(.medium))
                     Spacer(minLength: 4)
                     if instagramCanvas {
-                        Text("\(metrics.altTextCount.formatted()) / 1,000")
+                        Text("\(metrics.altTextCount.formatted()) of 1,000 characters")
                             .font(LuttyTheme.captionFont.monospacedDigit())
                             .foregroundStyle(metrics.exceedsAltTextLimit ? LuttyTheme.error : LuttyTheme.secondary)
-                            .optionTooltip("Alt Text Limits", detail: "Keep alt text concise (~100 characters recommended; 1,000 max).")
+                            .optionTooltip("Alt Text Limits", detail: "Describe the reel for people who can’t see it. About 100 characters is enough; Instagram allows 1,000.")
                     } else if metrics.altTextCount > 0 {
-                        Text("\(metrics.altTextCount.formatted()) chars")
+                        Text("\(metrics.altTextCount.formatted()) characters")
                             .font(LuttyTheme.captionFont.monospacedDigit())
                             .foregroundStyle(LuttyTheme.secondary)
                     }
@@ -663,15 +606,15 @@ struct ReelExportView: View {
                 .accessibilityIdentifier("lutty.export.reel.copyAltText")
             }
 
-            Toggle("Write caption .txt sidecar", isOn: Binding(
+            Toggle("Save caption as a text file", isOn: Binding(
                 get: { reelSettings.writeCaptionSidecar },
                 set: { value in
                     workspace.updateActiveProjectExportConfiguration { $0.reel.writeCaptionSidecar = value }
                 }
             ))
             .optionTooltip(
-                "Write Caption Sidecar",
-                detail: "Writes a UTF-8 <stem>.txt sidecar file beside the exported Reel when caption or alt text is non-empty."
+                "Save Caption as a Text File",
+                detail: "Puts the caption and alt text beside the exported file, with the same name and .txt at the end."
             )
             .accessibilityIdentifier("lutty.export.reel.writeCaptionSidecar")
 
@@ -717,16 +660,16 @@ private struct UnifyReelCoverControls: View {
 
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             HStack(alignment: .top, spacing: 10) {
-                thumbnailBox(image: preview.fullImage, failed: preview.failed, title: "Reel Cover", width: 54, height: 96)
-                thumbnailBox(image: preview.gridImage, failed: preview.failed, title: "3:4 Grid", width: 72, height: 96)
+                thumbnailBox(image: preview.fullImage, failed: preview.failed, title: "Cover: \(LuttyTimeFormat.tenths(coverTime, rounding: .down))", width: 54, height: 96)
+                thumbnailBox(image: preview.gridImage, failed: preview.failed, title: "In Your Grid", width: 72, height: 96)
                 Spacer(minLength: 0)
             }
 
             HStack(spacing: 6) {
                 LuttyIconButton(
-                    title: "Set to Playhead",
+                    title: "Use This Frame",
                     systemImage: "pin",
-                    detail: "Use the current storyboard playhead frame as this Reel's cover image.",
+                    detail: "Makes the frame at the playhead the reel’s cover.",
                     showsTitle: true
                 ) {
                     let current = max(0, unify.playbackClock.inspectTime)
@@ -740,16 +683,16 @@ private struct UnifyReelCoverControls: View {
                 LuttyIconButton(
                     title: "Jump to Cover",
                     systemImage: "arrow.uturn.left",
-                    detail: "Seek the Reel preview playhead to the chosen cover frame."
+                    detail: "Moves the playhead to the cover."
                 ) {
                     unify.scrub(to: coverTime)
                 }
-                .luttyDisabled(reason: hasCoverTime ? nil : "This Reel has no chosen cover yet.")
+                .luttyDisabled(reason: hasCoverTime ? nil : "Choose a cover first.", title: "Jump to Cover")
 
                 LuttyIconButton(
-                    title: "Clear",
+                    title: "Clear Cover",
                     systemImage: "xmark",
-                    detail: "Reset the Reel Cover back to frame 0."
+                    detail: "Goes back to the first frame, at 0:00.0."
                 ) {
                     workspace.updateActiveProjectExportConfiguration { config in
                         config.reel.coverTimeSeconds = nil
@@ -757,11 +700,11 @@ private struct UnifyReelCoverControls: View {
                         config.reel.exportReelCover = false
                     }
                 }
-                .luttyDisabled(reason: hasCoverTime || reelSettings.exportReelCover ? nil : "This Reel has no chosen cover yet.")
+                .luttyDisabled(reason: hasCoverTime || reelSettings.exportReelCover ? nil : "The cover is already the first frame.", title: "Clear Cover")
             }
 
             LuttySlider(
-                title: "Cover grid offset",
+                title: "Position in grid",
                 value: offsetBinding,
                 range: -1...1,
                 step: 0.01,
@@ -770,24 +713,24 @@ private struct UnifyReelCoverControls: View {
                 defaultLabel: "centred"
             )
 
-            Toggle("Export Cover JPEG", isOn: Binding(
+            Toggle("Save a cover beside the reel", isOn: Binding(
                 get: { reelSettings.exportReelCover },
                 set: { value in
                     workspace.updateActiveProjectExportConfiguration { $0.reel.exportReelCover = value }
                 }
             ))
-            .optionTooltip("Export Cover JPEG", detail: "Writes a matching <stem>__cover.jpg beside the exported Reel MP4.")
+            .optionTooltip("Save a Cover Beside the Reel", detail: "Adds a photo of the cover, with the same name and __cover.jpg at the end.")
             .accessibilityIdentifier("lutty.export.reel.cover.exportJPEG")
 
             LuttyIconButton(
-                title: "Export Cover Only",
+                title: "Save Cover Only",
                 systemImage: "photo.badge.arrow.down",
-                detail: "Export just the graded Reel Cover JPEG without re-encoding the Reel video.",
+                detail: "Saves the cover as a JPEG now, without exporting the reel.",
                 showsTitle: true
             ) {
                 workspace.exportUnifyReelCoverOnly()
             }
-            .disabled(unify.prepared == nil)
+            .luttyDisabled(reason: unify.prepared == nil ? "Wait for Lutty to finish reading the reel." : nil, title: "Save Cover Only")
             .accessibilityIdentifier("lutty.export.reel.cover.exportOnly")
         }
         .task(id: renderKey) {

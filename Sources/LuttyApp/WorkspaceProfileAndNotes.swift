@@ -486,11 +486,9 @@ extension Workspace {
         guard let lastDone = exportJobs.last(where: { $0.status == .done }) else { return [] }
         if let groupID = lastDone.groupID {
             let groupJobs = exportJobs.filter { $0.groupID == groupID }
-            let allDone = !groupJobs.isEmpty && groupJobs.allSatisfy { $0.status == .done }
-            let outputs = groupJobs.flatMap { job in
-                job.carouselSplitOutputs.isEmpty ? [job.destination] : job.carouselSplitOutputs
-            }
-            return ShareButton.shareableOutputs(finished: allDone, outputs: outputs)
+            let settled = groupJobs.allSatisfy { $0.status != .waiting && $0.status != .rendering }
+            let outputs = groupJobs.filter { $0.status == .done }.flatMap(exportActivityShareableOutputs)
+            return ShareButton.shareableOutputs(finished: settled, outputs: outputs)
         }
         var outputs = lastDone.carouselSplitOutputs.isEmpty ? [lastDone.destination] : lastDone.carouselSplitOutputs
         if let cover = lastDone.coverOutput { outputs.append(cover) }

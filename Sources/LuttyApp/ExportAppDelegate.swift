@@ -146,7 +146,7 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
     private func continueTermination(
         _ sender: NSApplication, workspace: Workspace
     ) -> NSApplication.TerminateReply {
-        let hasUnsavedScratch = workspace.projectSession.hasUnsavedScratchProject
+        let hasUnsavedScratch = workspace.projectSession.hasUnsavedScratchProject && !workspace.isPracticeProject
         let hasPendingExports = workspace.hasPendingExports
             || RecordWorkspace.loaded?.composite.isExporting == true
         guard hasUnsavedScratch || hasPendingExports else {
@@ -165,7 +165,7 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
         deciding = true
         Task { @MainActor in
             var choice: UnsavedProjectChoice?
-            if workspace.projectSession.hasUnsavedScratchProject {
+            if workspace.projectSession.hasUnsavedScratchProject, !workspace.isPracticeProject {
                 choice = await askToSaveBeforeQuit(workspace: workspace)
                 if choice == .cancel {
                     deciding = false
@@ -184,13 +184,13 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
                     || compositeExporting
                 let alert = NSAlert()
                 if draft && !exporting {
-                    alert.messageText = "Stop the Unify draft and quit?"
-                    alert.informativeText = "A draft preview is still rendering. Lutty will stop it before quitting."
+                    alert.messageText = "Stop rendering the reel preview and quit?"
+                    alert.informativeText = "Lutty stops it before quitting. Your reel isn’t affected."
                     alert.addButton(withTitle: "Keep Rendering")
-                    alert.addButton(withTitle: "Stop Draft and Quit")
+                    alert.addButton(withTitle: "Stop and Quit")
                 } else {
                     alert.messageText = "Cancel exports and quit?"
-                    alert.informativeText = (draft ? "Lutty will also stop the Unify draft. " : "")
+                    alert.informativeText = (draft ? "Lutty also stops rendering the reel preview. " : "")
                         + "Lutty removes its own temporary files. A video already being copied may finish first. "
                         + "If anything is left at a destination, Lutty shows where before quitting."
                     alert.addButton(withTitle: "Keep Exporting")

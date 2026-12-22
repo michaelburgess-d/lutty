@@ -159,6 +159,7 @@ package struct UndoNoticeHost: ViewModifier {
             .overlay(alignment: alignment) {
                 if let notice = center.current {
                     UndoNoticeBanner(notice: notice, onUndo: center.undoCurrent, onDismiss: center.dismiss)
+                        .frame(maxWidth: 480)
                         .padding(10)
                         .transition(.opacity)
                 }

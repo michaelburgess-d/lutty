@@ -10,16 +10,31 @@ struct ShortcutTests {
         var profile = ShortcutProfile()
         profile.set(nil, for: .playPause)
         profile.set(ShortcutChord("r", .option), for: .disableStyle)
-        profile.set(ShortcutChord("r", .option), for: .addTitle)
+        profile.set(ShortcutChord("r", .option), for: .addText)
         #expect(profile.validationProblems().isEmpty)
         let encoded = try JSONEncoder().encode(profile)
         let saved = try JSONDecoder().decode(ShortcutProfile.self, from: encoded)
         #expect(saved == profile)
         #expect(saved.matching(.init("space"), in: [.video]) == nil)
         #expect(saved.matching(.init("r", .option), in: [.styles]) == .disableStyle)
-        #expect(saved.matching(.init("r", .option), in: [.text]) == .addTitle)
+        #expect(saved.matching(.init("r", .option), in: [.text]) == .addText)
         profile.reset(.playPause)
         #expect(profile.matching(.init("space"), in: [.video]) == .playPause)
+    }
+
+    @Test func addTitleTakesTWhereverAPhotoOrVideoIsOpen() throws {
+        #expect(ShortcutProfile().matching(.init("t"), in: [.global, .asset]) == .addTitle)
+        #expect(ShortcutProfile().bindings(for: .addText).isEmpty)
+        #expect(ShortcutProfile().validationProblems().isEmpty)
+
+        // A key chosen for the Text tab's Add Title can be another tab's too. That tab keeps it.
+        var older = ShortcutProfile()
+        older.set(ShortcutChord("r", .option), for: .disableStyle)
+        older.set(ShortcutChord("r", .option), for: .addTitle)
+        let opened = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(older))
+        #expect(opened.validationProblems().isEmpty)
+        #expect(opened.bindings(for: .disableStyle) == [ShortcutChord("r", .option)])
+        #expect(opened.bindings(for: .addTitle).isEmpty)
     }
 
     @Test func shortcutValidationChecksOverlappingScopesAndReservedKeys() {
@@ -35,6 +50,22 @@ struct ShortcutTests {
         #expect(profile.validationProblems().count == 3)
         #expect(ShortcutChord("w", .command).isReserved(for: .showHistory))
         #expect(!ShortcutChord("w", .command).isReserved(for: .closeProject))
+    }
+
+    /// Settings and the command palette set shortcuts with these rules.
+    @Test func choosingKeysAsksBeforeTakingThemFromAnotherCommand() {
+        var profile = ShortcutProfile()
+        let undo = ShortcutChord("z", .command)
+        let before = profile
+        #expect(profile.assign(undo, to: .showHistory) == .overlaps([.undo]))
+        #expect(profile.assign(.init("w", .command), to: .showHistory) == .reserved)
+        #expect(profile == before)
+        #expect(ShortcutProfile.Assignment.overlaps([.undo]).message(for: undo) == "⌘Z overlaps Undo.")
+
+        #expect(profile.assign(undo, to: .showHistory, replacing: true) == .assigned)
+        #expect(profile.bindings(for: .showHistory) == [undo])
+        #expect(profile.bindings(for: .undo).isEmpty)
+        #expect(profile.validationProblems().isEmpty)
     }
 
     /// One key, one command: Save As and Save Frame, and the Media menu's Open Folder, each keep their own.
@@ -154,7 +185,7 @@ struct ShortcutTests {
             .pickFocusPoint, .toggleDepthOverlay,
             .generationTab, .automationTab, .helpTab, .updatesTab,
             .resetEdits, .grabFrame, .copyFrame, .showHistory,
-            .selectVisible, .clearSelection, .openSegmentSpeed, .addText,
+            .selectVisible, .clearSelection, .openSegmentSpeed, .addTitle,
             .findSimilar, .quickCaptureLast,
             .newProject, .openProject, .saveProject, .saveProjectAs, .projectSettings, .videoTab,
             .goToStart, .goToEnd, .previousEdit, .nextEdit, .backTenFrames, .forwardTenFrames,
@@ -258,7 +289,7 @@ struct ShortcutTests {
         var remapped = ShortcutProfile()
         remapped.set(ShortcutChord("r", [.command, .shift]), for: .addTitle)
         #expect(remapped.validationProblems().isEmpty)
-        #expect(remapped.matching(ShortcutChord("r", [.command, .shift]), in: [.text]) == .addTitle)
+        #expect(remapped.matching(ShortcutChord("r", [.command, .shift]), in: [.asset]) == .addTitle)
 
         // Explicitly disabling a tab suppresses its hidden compatibility alias.
         var disabledRecord = ShortcutProfile()

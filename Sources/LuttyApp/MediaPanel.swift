@@ -102,7 +102,7 @@ struct MediaPanel: View {
     }
 
     private var browseHeader: some View {
-        HStack(spacing: 8) {
+        PhotosImportControl(workspace: workspace) {
             LuttyIconButton(
                 title: "Open Folder…",
                 systemImage: "folder",
@@ -121,7 +121,6 @@ struct MediaPanel: View {
                 action: workspace.importMedia
             )
             .accessibilityIdentifier("lutty.media.header.addFiles")
-            Spacer(minLength: 0)
         }
     }
 
@@ -171,7 +170,7 @@ struct MediaPanel: View {
     }
 
     private var cullSection: some View {
-        LuttyDisclosure("Cull", id: "media.cull", systemImage: "checkmark.rectangle.stack",
+        LuttyDisclosure("Review", id: "media.cull", systemImage: "checkmark.rectangle.stack",
                         detail: cull.progress.running ? "\(cull.progress.completed)/\(cull.progress.total)" : nil,
                         busy: cull.progress.running) {
             CullInspectorControls(workspace: workspace, cull: cull)
@@ -196,11 +195,21 @@ struct MediaPanel: View {
         if !workspace.missingFiles.isEmpty {
             LuttyDisclosure("Missing Media", id: "media.missing", systemImage: "exclamationmark.triangle.fill",
                             detail: "\(workspace.missingFiles.count)") {
-                if workspace.missingFiles.count > 1 {
-                    HStack(spacing: 8) {
-                        Spacer(minLength: 0)
+                HStack(spacing: 8) {
+                    LuttyIconButton(title: "Locate Folder…", systemImage: "folder",
+                                    detail: "Finds missing files by name in one folder and its subfolders. "
+                                        + "You see what it found before anything changes.",
+                                    showsTitle: true, action: workspace.locateMissingFolder)
+                        .disabled(!workspace.saveEnabled)
+                        .accessibilityIdentifier("lutty.media.missing.locateFolder")
+                    Spacer(minLength: 0)
+                    if workspace.missingFiles.count > 1 {
                         ClearMissingMediaButton(workspace: workspace)
                     }
+                }
+                if let search = workspace.missingFolderSearch,
+                   search.isCurrent(missing: workspace.missingFiles) {
+                    MissingFolderSearchSummary(workspace: workspace, search: search)
                 }
                 ForEach(workspace.missingFiles, id: \.self) { url in
                     MissingMediaRow(workspace: workspace, url: url)
@@ -217,26 +226,25 @@ struct MediaPanel: View {
                 LuttyRowNote("Practising on Lutty examples — use Open Folder above for yours.")
                     .accessibilityIdentifier("lutty.media.library.examplesNotice")
             }
-            PhotosImportControl(workspace: workspace) {
-                if !workspace.recentFolders.isEmpty {
-                    LuttyIconMenu(title: "Recent Folders", systemImage: "clock.arrow.circlepath",
-                                  detail: "Reopen a recently used folder.") {
-                        ForEach(workspace.recentFolders, id: \.self) { url in
-                            Button(url.lastPathComponent) { workspace.openFolder(url) }
-                        }
-                    }
-                }
-                Spacer(minLength: 0)
-            }
             if workspace.matroskaOpenFailed {
                 LuttyIconButton(
                     title: "Retry Opening MKV",
                     systemImage: "arrow.clockwise",
                     detail: "Retry reading the Matroska file with FFmpeg.",
+                    showsTitle: true,
                     action: workspace.retryMatroska
                 )
             }
             LuttyFlowLayout(spacing: LuttyTheme.rowSpacing, rowSpacing: LuttyTheme.rowSpacing) {
+                if !workspace.recentFolders.isEmpty {
+                    LuttyTitleMenu("Recent Folders", systemImage: "clock.arrow.circlepath",
+                                   detail: "Reopen a folder you used recently.") {
+                        ForEach(workspace.recentFolders, id: \.self) { url in
+                            Button(url.lastPathComponent) { workspace.openFolder(url) }
+                        }
+                    }
+                    .fixedSize()
+                }
                 LuttyIconButton(
                     title: workspace.checkingMissingFiles ? "Checking…" : "Check Missing Media",
                     systemImage: "magnifyingglass",
@@ -276,7 +284,7 @@ struct MediaPanel: View {
                 }
                 .accessibilityElement(children: .contain)
             }
-            LuttyDisclosure("Folder Automation", id: "media.library.settings",
+            LuttyDisclosure("When Opening a Folder", id: "media.library.settings",
                             detail: folderSettingsDetail,
                             level: .group) {
                 Toggle("Include Subfolders", isOn: $workspace.includeSubfolders)
@@ -292,7 +300,7 @@ struct MediaPanel: View {
     }
 
     private var searchFilterSection: some View {
-        LuttyDisclosure("Search & Filter", id: "media.filter",
+        LuttyDisclosure("Search & Filter", id: "media.filter", detail: filterDetail,
                         revealed: tutorials.expected == .findSimilar || tutorials.expected == .clearSimilar) {
             LuttySearchField("Search filenames or places", text: $workspace.mediaSearch, focusBinding: $searchFocused)
                 .onAppear {
@@ -348,20 +356,12 @@ struct MediaPanel: View {
                                 .controlSize(.small)
                                 .accessibilityLabel("Finding similar media")
                         }
-                        Button {
+                        LuttyCloseButton(label: "Clear Similar",
+                                         detail: "Show every file again, in the order you had.",
+                                         accessibilityIdentifier: "lutty.media.filter.clearSimilar") {
                             semantic.clearSimilar()
                             tutorials.perform(.clearSimilar)
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(LuttyTheme.captionFont)
-                                .foregroundStyle(LuttyTheme.secondary)
-                                .frame(width: 24, height: 24)
-                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Clear similarity filter")
-                        .optionTooltip("Clear Similar", detail: "Clear visual similarity ranking and restore the previous sort order.")
-                        .accessibilityIdentifier("lutty.media.filter.clearSimilar")
                         .tutorialTarget(.clearSimilar)
                     }
                     .padding(.horizontal, 8)
@@ -452,7 +452,7 @@ struct MediaPanel: View {
             let examplesDetail: String? = workspace.examples.isEmpty
                 ? nil
                 : "\(workspace.examples.count) bundled \(workspace.examples.count == 1 ? "example" : "examples")"
-            // Whether the section is open is a layout choice; whether Unify and the palette offer the examples is
+            // Whether the section is open is a layout choice; whether Reel and the palette offer the examples is
             // `showExamples`, the toggle inside, so Collapse All and Reset UI never change what they offer.
             LuttyDisclosure("Examples", id: "media.examples",
                             detail: examplesDetail,
@@ -473,12 +473,12 @@ struct MediaPanel: View {
                     }
                     .accessibilityIdentifier("lutty.media.load-examples")
                 } else {
-                    Toggle("Offer Examples in Unify and Search", isOn: $workspace.showExamples)
-                        .optionTooltip("Offer Examples in Unify and Search",
-                                       detail: "List these examples in Unify and in the command palette's results.")
-                    if examples.isEmpty {
-                        LuttyRowNote("No example files match the current filter.")
-                    } else {
+                    Toggle("Offer Examples in Reel and Search", isOn: $workspace.showExamples)
+                        .optionTooltip("Offer Examples in Reel and Search",
+                                       detail: "List these examples in Reel and in the command palette's results.")
+                    // The tray lists loaded examples already. The tiles are for examples the tray leaves out, and for
+                    // a tutorial step that points at one.
+                    if guidedExample != nil || !Set(workspace.media).isSuperset(of: workspace.examples) {
                         MediaExampleTileGrid(workspace: workspace, urls: examples, guidedExample: guidedExample)
                     }
                 }
@@ -504,6 +504,25 @@ struct MediaPanel: View {
             parts.append("\(workspace.missingFiles.count) missing")
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// "Photos · Picks · 12 of 240", so a filter is plain to see with the section closed and the tray hidden.
+    private var filterDetail: String {
+        guard workspace.activeFiltersIncludeCull else { return "Off" }
+        let search = workspace.mediaSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        let kind: String? = switch workspace.mediaKind {
+        case .all: nil
+        case .still: "Photos"
+        case .video: "Videos"
+        }
+        return LibraryFilter.summary(
+            kind: kind,
+            mark: cull.isCullMode ? (cull.filter == .all ? nil : cull.filter.title)
+                : workspace.workflow.mediaMarkFilter?.title,
+            searching: !search.isEmpty,
+            others: activeMoreFiltersCount - (!cull.isCullMode && workspace.workflow.mediaMarkFilter != nil ? 1 : 0),
+            shown: workspace.shownMedia.count, total: workspace.media.count
+        )
     }
 
     private var folderSettingsDetail: String? {
@@ -538,22 +557,11 @@ struct MediaPanel: View {
     @ViewBuilder private var selectionControls: some View {
         let _ = clipboard.pasteboardChangeCount
         let pasteTargets = workspace.editPasteTargets
-        let canPaste = workspace.canPasteEdits && !pasteTargets.isEmpty
-        let pasteDetail: String = if !workspace.canPasteEdits {
-            "Copy edits from a photo or video first."
-        } else if pasteTargets.isEmpty {
-            "Select a file to paste edits onto."
-        } else if !workspace.batchSelection.isEmpty,
-                  let current = workspace.selection,
-                  !workspace.batchSelection.contains(current) {
-            "Paste copied edits to current file only (not in selection)."
-        } else if pasteTargets.count == 1 {
-            "Paste copied edits to the current file."
-        } else {
-            "Paste copied edits to \(pasteTargets.count) selected files."
-        }
+        let pasteProblem = workspace.pasteEditsUnavailableReason()
+        let pasteTitle = workspace.pasteEditsTitle()
 
-        HStack(spacing: LuttyTheme.rowSpacing) {
+        // Wraps, because the paste button names its source and its files.
+        LuttyFlowLayout(spacing: LuttyTheme.rowSpacing, rowSpacing: LuttyTheme.rowSpacing) {
             LuttyIconButton(
                 title: "Copy Edits",
                 systemImage: "doc.on.doc",
@@ -570,26 +578,27 @@ struct MediaPanel: View {
             .tutorialTarget(.copyEdits)
 
             LuttyIconButton(
-                title: "Paste Edits",
+                title: pasteTitle,
                 systemImage: "doc.on.clipboard",
-                detail: pasteDetail,
+                detail: pasteProblem ?? (pasteTargets.count > 1
+                    ? "Changes the selected files, not only the one on screen. One Undo restores them."
+                    : "Puts the copied style, picture, Normalise Source and match edits onto this file."),
                 shortcut: .pasteEdits,
                 showsTitle: true
             ) {
                 workspace.pasteEdits()
             }
-            .disabled(!canPaste)
+            .disabled(pasteProblem != nil)
             .accessibilityIdentifier("lutty.media.selection.pasteEdits")
             .tutorialTarget(.pasteEdits)
 
-            Spacer(minLength: 0)
-
             LuttyIconButton(title: "Select Picks", systemImage: "flag.fill",
-                            detail: "Select every file marked Pick, and only those.", action: workspace.selectPicks)
+                            detail: "Select every file marked Pick, and only those.", showsTitle: true,
+                            action: workspace.selectPicks)
                 .disabled(cull.summary.picks == 0)
             LuttyIconButton(title: "Select Shown", systemImage: "checklist",
                             detail: "Add every file shown to the selection.",
-                            shortcut: .selectVisible, action: workspace.selectShown)
+                            shortcut: .selectVisible, showsTitle: true, action: workspace.selectShown)
                 .disabled(workspace.shownMedia.isEmpty)
         }
         .accessibilityIdentifier("lutty.media.selection")
@@ -823,6 +832,43 @@ private struct ClearMissingMediaButton: View {
             .padding(12)
             .frame(width: 280)
         }
+    }
+}
+
+/// What Locate Folder… found, with the choice to relink it or not.
+private struct MissingFolderSearchSummary: View {
+    @ObservedObject var workspace: Workspace
+    let search: MissingFolderSearch
+
+    var body: some View {
+        let count = search.matches(missing: workspace.missingFiles).count
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if search.plan == nil {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                }
+                Text(search.summary(missing: workspace.missingFiles))
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                if count > 0 {
+                    LuttyIconButton(title: "Relink \(count) \(count == 1 ? "File" : "Files")", systemImage: "link",
+                                    detail: "Moves the saved edits, moments and marks to the files found, "
+                                        + "and adds them to the tray.",
+                                    prominent: true, showsTitle: true, action: workspace.relinkFolderMatches)
+                        .accessibilityIdentifier("lutty.media.missing.relinkFound")
+                }
+                LuttyIconButton(title: count > 0 || search.plan == nil ? "Cancel" : "Dismiss", systemImage: "xmark",
+                                detail: "Leaves the missing files as they are.", showsTitle: true) {
+                    workspace.missingFolderSearch = nil
+                }
+            }
+        }
+        .padding(LuttyTheme.rowSpacing)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
     }
 }
 

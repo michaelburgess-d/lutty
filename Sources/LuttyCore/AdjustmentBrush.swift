@@ -189,7 +189,7 @@ public enum AdjustmentBrushTransfer {
             case .vibrance: "Vibrance"
             case .warmth: "Warmth"
             case .tint: "Tint"
-            case .rgb: "RGB"
+            case .rgb: "Colour Balance"
             case .definition: "Definition"
             case .noiseReduction: "Noise Reduction"
             case .sharpness: "Sharpness"
@@ -201,7 +201,7 @@ public enum AdjustmentBrushTransfer {
             switch self {
             case .exposure, .brilliance, .contrast, .highlights, .shadows, .blackPoint: "Light"
             case .saturation, .vibrance, .warmth, .tint: "Colour"
-            case .rgb: "RGB"
+            case .rgb: "Colour Balance"
             case .definition, .noiseReduction, .sharpness, .vignette: "Detail"
             }
         }
@@ -442,7 +442,7 @@ public enum AdjustmentBrushTransfer {
         let plan = self.plan(for: grade)
         let eligible = Set(plan.eligibleControls)
         for entry in plan.globalOnlyControls where selected.contains(entry.control) {
-            return entry.reason ?? "\(entry.control.title) must remain on Whole Image."
+            return entry.reason ?? "\(entry.control.title) has to stay on Whole Picture."
         }
         guard selected.isSubset(of: eligible) else {
             return "Only active eligible adjustments can be moved to a brush."

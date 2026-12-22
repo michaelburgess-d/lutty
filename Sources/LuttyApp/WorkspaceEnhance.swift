@@ -198,7 +198,7 @@ extension Workspace {
     /// means it can.
     var enhanceUnavailableReason: String? {
         guard Self.enhanceTabs.contains(page) else {
-            return "Enhance works on the Media, Styles, Audio, Text and Export tabs."
+            return "Enhance works on the Media, Styles, Video, Audio, Text and Export tabs."
         }
         guard let selection else { return "Select a photo or video to enhance." }
         if previewLoadFailed { return "This file couldn’t be opened, so there is nothing to enhance." }

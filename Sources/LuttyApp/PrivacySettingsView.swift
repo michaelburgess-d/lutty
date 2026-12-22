@@ -20,9 +20,9 @@ enum PrivacyPermissionStatus: Equatable {
         case .allowed: "Allowed"
         case .addOnly: "Add Only"
         case .limited: "Limited"
-        case .notDetermined: "Not Determined"
-        case .notGranted: "Not Granted"
-        case .denied: "Denied"
+        case .notDetermined: "Not asked yet"
+        case .notGranted: "Off"
+        case .denied: "Off"
         case .restricted: "Restricted"
         }
     }
@@ -109,12 +109,12 @@ struct PrivacyPermissionSnapshot: Equatable {
         let allowed = grantedCount
         let notSet = notSetCount
         if allowed == 4 { return "All allowed" }
-        if allowed == 0 && notSet == 4 { return "None granted yet" }
+        if allowed == 0 && notSet == 4 { return "None allowed yet" }
         var parts: [String] = []
         if allowed > 0 { parts.append("\(allowed) allowed") }
-        if notSet > 0 { parts.append("\(notSet) not set") }
+        if notSet > 0 { parts.append("\(notSet) not asked yet") }
         let blocked = 4 - allowed - notSet
-        if blocked > 0 { parts.append("\(blocked) denied") }
+        if blocked > 0 { parts.append("\(blocked) off") }
         return parts.joined(separator: " · ")
     }
 }
@@ -197,16 +197,8 @@ struct PrivacySettingsView: View {
         guard settings.cloudAIEnabled else {
             return ("Off", LuttyTheme.secondary)
         }
-        switch generation.credentialSource {
-        case .keychain:
-            return ("Connected · Keychain", LuttyTheme.success)
-        case .gopass:
-            return (generation.hasCredential ? "Connected · gopass" : "Enabled · gopass", generation.hasCredential ? LuttyTheme.success : LuttyTheme.accent)
-        case .disconnected:
-            return generation.hasCredential
-                ? ("Connected · Keychain", LuttyTheme.success)
-                : ("Enabled · Disconnected", LuttyTheme.accent)
-        }
+        let key = generation.keyStatus
+        return ("On · \(key.text)", key.works ? LuttyTheme.success : LuttyTheme.secondary)
     }
 
     private var networkServicesContent: some View {
@@ -272,8 +264,8 @@ struct PrivacySettingsView: View {
                 LuttySettingToggleRow(
                     key: "ai.cloud.enabled",
                     isOn: $settings.cloudAIEnabled,
-                    title: "Enable Cloud AI (OpenRouter)",
-                    detail: "Paid third-party API. Sends prompts and selected reference media to OpenRouter only when enabled and after you approve a cost quote."
+                    title: "Use Cloud AI (OpenRouter)",
+                    detail: "A paid service that isn’t part of Lutty. Your words and the files you add are sent only when you approve a cost."
                 )
                 .accessibilityIdentifier("lutty.settings.privacy.cloudAI")
 
@@ -290,7 +282,7 @@ struct PrivacySettingsView: View {
                     .accessibilityIdentifier("lutty.settings.privacy.showCloudAI")
                 }
 
-                LuttyRowNote("Sends prompts and selected reference media to OpenRouter only when Cloud AI is enabled and you approve a cost quote.")
+                LuttyRowNote("Off means Lutty never contacts OpenRouter. On, it sends your words and the files you add only after you approve the cost.")
             }
 
             LuttyDivider()
@@ -300,9 +292,9 @@ struct PrivacySettingsView: View {
                 title: "On-Device Model Downloads",
                 status: models.isOffline
                     ? "Offline · \(downloadedCount) downloaded"
-                    : (downloadedCount == 0 ? "Download on demand" : "\(downloadedCount) downloaded"),
+                    : (downloadedCount == 0 ? "None downloaded" : "\(downloadedCount) downloaded"),
                 statusTint: models.isOffline ? LuttyTheme.secondary : LuttyTheme.accent,
-                detail: "Downloads verified Core ML weights from pinned HTTPS URLs only when requested. All processing stays on this Mac."
+                detail: "Downloaded from Lutty’s fixed list, only when you ask. All the work happens on this Mac."
             ) {
                 onOpenSection(.models, "settings.models.storage")
             }
@@ -395,7 +387,7 @@ struct PrivacySettingsView: View {
             HStack {
                 Spacer(minLength: 0)
                 LuttyIconButton(title: "Refresh Status", systemImage: "arrow.clockwise",
-                                detail: "Re-read macOS permission status without prompting.",
+                                detail: "Read the permissions again. macOS won’t ask you anything.",
                                 showsTitle: true) {
                     permissions.refresh()
                 }

@@ -92,6 +92,32 @@ public final class CustomStyleStore: Sendable {
         }
     }
 
+    /// Puts back a style `remove(id:)` deleted, at the place it had. Something saved since then is never
+    /// overwritten: if its name was taken, the restored style gets a number, and restoring twice adds it once.
+    @discardableResult
+    public func restore(_ style: CustomAdjustmentStyle, at index: Int) throws -> [CustomAdjustmentStyle] {
+        let validName = try CustomAdjustmentStyle.validatedName(style.name)
+        return try withLock {
+            var styles = try readStylesIfPresent()
+            guard !styles.contains(where: { $0.id == style.id }) else { return styles }
+            let taken = Set(styles.map { $0.name.lowercased() })
+            var restored = style
+            restored.name = validName
+            var number = 2
+            while taken.contains(restored.name.lowercased()) {
+                let suffix = " \(number)"
+                // Shortens a name already at the length limit, so the number always fits.
+                restored.name = try CustomAdjustmentStyle.validatedName(
+                    String(validName.prefix(CustomAdjustmentStyle.maxNameLength - suffix.count)) + suffix
+                )
+                number += 1
+            }
+            styles.insert(restored, at: min(max(0, index), styles.count))
+            try writeStyles(styles)
+            return styles
+        }
+    }
+
     /// Idempotent union-by-`id` and case-insensitive name deduplication for legacy per-project
     /// `library_meta.customStyles`. Never mutates or deletes the caller's legacy rows.
     @discardableResult

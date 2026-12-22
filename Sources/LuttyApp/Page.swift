@@ -160,7 +160,7 @@ enum Page: String, CaseIterable {
         case .touchUp: "Retouch blemishes, clone and repair pixels, and add on-device lens blur or atmospheric depth effects."
         case .picture: "Crop, straighten, and correct perspective and lens distortion on the current file."
         case .video: "Cut, retime, add transitions and freeze frames, detect shots, and review moments on the current video."
-        case .videoEffects: "Animate clip motion, add creative video FX spans, stabilise camera motion, and configure frame processing."
+        case .videoEffects: "Animate clip motion, add video effects, steady the camera and reduce noise."
         case .audio: "Adjust stereo equaliser, levels, loudness normalisation, and voice clean-up on the current clip."
         case .text: "Add and style titles, captions, and watermarks on the current file."
         case .export: "Choose an output preset, framing, and destination to export the current file."

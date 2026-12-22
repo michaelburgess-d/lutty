@@ -283,14 +283,15 @@ struct ProjectHubView: View {
             allowsMultipleSelection: true,
             canChooseDirectories: true,
             title: kind.startTitle.replacingOccurrences(of: "…", with: ""),
-            message: "Choose photos, videos or a folder. The originals are never changed.",
+            message: "Choose photos, videos or folders. The originals are never changed.",
             prompt: "Choose"
         ) else { return }
-        let folder = urls.first { $0.hasDirectoryPath }
-        let files = urls.filter { $0 != folder && MediaFiles.isMedia($0) }
-        guard folder != nil || !files.isEmpty else { return }
+        // The first folder is the project's linked folder. The media in any others is added too.
+        let folder = urls.first(where: NewProjectMedia.isFolder)
+        let others = urls.filter { $0 != folder && (NewProjectMedia.isFolder($0) || MediaFiles.isMedia($0)) }
+        guard folder != nil || !others.isEmpty else { return }
         Task {
-            await workspace.createProject(kind: kind, folder: folder, mediaURLs: files)
+            await workspace.createProject(kind: kind, folder: folder, mediaURLs: others)
         }
     }
 

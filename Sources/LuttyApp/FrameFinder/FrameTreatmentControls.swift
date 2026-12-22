@@ -27,9 +27,9 @@ struct FrameStillTreatment: Equatable, Sendable {
         let styles = [film, book].compactMap { $0 }.map { $0.lut == nil ? $0.style.capitalized : "LUT" }
         if !styles.isEmpty { return styles.joined(separator: " + ") }
         switch colour {
-        case "auto": return "Auto"
-        case "video": return "Video"
-        default: return "sRGB"
+        case "auto": return "Automatic match"
+        case "video": return "Same as video"
+        default: return "Older conversion"
         }
     }
 
@@ -41,7 +41,7 @@ struct FrameStillTreatment: Equatable, Sendable {
         var layers = [String]()
         if let film { layers.append("Film · " + name(film)) }
         if let book { layers.append("Book · " + name(book)) }
-        return layers.isEmpty ? "Original · No looks" : layers.joined(separator: "  +  ")
+        return layers.isEmpty ? "No looks" : layers.joined(separator: "  +  ")
     }
 
     /// Always show the untreated baseline and the chosen combination. Fill empty slots
@@ -75,22 +75,22 @@ struct FrameTreatmentControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             LuttyPicker(
-                "Still colour",
+                "Colour",
                 selection: Binding(
                     get: { controller.treatment.colour ?? "srgb" },
                     set: { controller.treatment.colour = $0 }
                 ),
                 choices: [
-                    LuttyChoice("auto", "Auto"),
-                    LuttyChoice("video", "Match SDR video"),
-                    LuttyChoice("srgb", "sRGB (legacy)")
+                    LuttyChoice("auto", "Automatic Match"),
+                    LuttyChoice("video", "Same as Video"),
+                    LuttyChoice("srgb", "Older Conversion")
                 ]
             )
             .accessibilityIdentifier("lutty.frameFinder.stillColour")
-            .optionTooltip("Still Colour", detail: "Auto matches standard SDR source video and keeps the colour-managed conversion for edited or HDR frames. Choose sRGB to recreate older stills.")
+            .optionTooltip("Colour", detail: "Automatic Match keeps ordinary video looking as it plays, and converts HDR and edited frames for you. Same as Video never converts. Older Conversion matches frames you exported from older versions of Lutty.")
             layer("Film", look: $controller.treatment.film)
             layer("Book", look: $controller.treatment.book)
-            Text("The book look follows the film look. Credits and subtitles are added last. Video edits stay unchanged.")
+            Text("The film look goes on first, then the book look, then credits and subtitles. Your video isn’t changed.")
                 .font(LuttyTheme.captionFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -99,12 +99,13 @@ struct FrameTreatmentControls: View {
                     .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
                     .disabled(controller.inspectedItem == nil || controller.planning)
                     .accessibilityIdentifier("lutty.frameFinder.compareLooks")
-                    .optionTooltip("Compare Looks", detail: "Compare four treatments of the selected frame. Choosing one applies it to all stills in this plan.")
+                    .optionTooltip("Compare Looks", detail: "Shows the frame you’re viewing with four looks side by side. The one you choose goes on every frame.")
                 Spacer(minLength: 4)
                 Button("Reset") { controller.treatment = FrameStillTreatment() }
                     .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
                     .disabled(controller.treatment == FrameStillTreatment())
-                    .accessibilityLabel("Reset still colour and both looks")
+                    .accessibilityLabel("Reset colour and both looks")
+                    .optionTooltip("Reset", detail: "Turns off both looks and puts the colour choice back to how it started.")
             }
         }
         .sheet(item: $comparison.value) { request in
@@ -126,7 +127,7 @@ struct FrameTreatmentControls: View {
                     look.wrappedValue = nil
                 } else if style == "lut" {
                     let panel = NSOpenPanel()
-                    panel.message = "Choose a .cube LUT for the \(title.lowercased()) look."
+                    panel.message = "Choose a LUT (a .cube file) for the \(title.lowercased()) look."
                     panel.allowedContentTypes = [UTType(filenameExtension: "cube") ?? .data]
                     panel.canChooseDirectories = false
                     panel.allowsMultipleSelection = false
@@ -141,12 +142,15 @@ struct FrameTreatmentControls: View {
             title + " look",
             selection: selection,
             choices: [
-                LuttyChoice("off", title == "Film" ? "Original" : "Off"), LuttyChoice("restored", "Restored"),
+                LuttyChoice("off", "Off"), LuttyChoice("restored", "Restored"),
                 LuttyChoice("print", "Print"), LuttyChoice("rich", "Rich"),
                 LuttyChoice("editorial", "Editorial"), LuttyChoice("lut", "Choose LUT…")
             ]
         )
         .accessibilityIdentifier("lutty.frameFinder.\(title.lowercased())Look")
+        .optionTooltip(title + " Look", detail: title == "Film"
+            ? "Gives every frame the colour of a film stock, or of a LUT you choose."
+            : "Goes on after the film look, for the feel of a printed page.")
         if let layer = look.wrappedValue {
             if let file = layer.lut {
                 Text(file.lastPathComponent)
@@ -154,7 +158,7 @@ struct FrameTreatmentControls: View {
                     .foregroundStyle(LuttyTheme.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .help(file.path)
+                    .optionTooltip("LUT File", detail: file.path)
             }
             LuttySlider(
                 title: title + " strength",
@@ -201,6 +205,7 @@ private struct FrameTreatmentSheet: View {
                 Button("Close") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
+                    .optionTooltip("Close", detail: "Keeps the look you have now.")
             }
             Grid(horizontalSpacing: 12, verticalSpacing: 12) {
                 ForEach(0..<2, id: \.self) { row in
@@ -212,7 +217,7 @@ private struct FrameTreatmentSheet: View {
                     }
                 }
             }
-            Text("Choose a treatment for all stills in this plan. Your selected frames and pins stay in place.")
+            Text("The look you use goes on every frame. The frames you chose and pinned stay as they are.")
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
         }
@@ -261,7 +266,7 @@ private struct FrameTreatmentSheet: View {
                     .foregroundStyle(LuttyTheme.primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .help(treatment.description)
+                    .optionTooltip("Look", detail: treatment.description)
                 Spacer(minLength: 4)
                 if treatment == current {
                     Label("Current", systemImage: "checkmark")
@@ -273,7 +278,8 @@ private struct FrameTreatmentSheet: View {
                         dismiss()
                     }
                     .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                    .accessibilityLabel("Use \(treatment.description) for all stills")
+                    .accessibilityLabel("Use \(treatment.description) for every frame")
+                    .optionTooltip("Use This Look", detail: "Puts this look on every frame you export.")
                     .disabled(previews.value[index] == nil)
                 }
             }

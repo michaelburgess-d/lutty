@@ -439,6 +439,12 @@ extension Workspace {
             case .none: false
             }
         }
+        if action == .goToStart || action == .goToEnd, columnRegions.transport == .storyboard {
+            return unify.plan != nil && !unify.isStale
+        }
+        if action == .goToStart || action == .goToEnd, columnRegions.transport == .composite {
+            return loadedRecord?.composite.canTogglePlayback ?? false
+        }
         let context = shortcutContext
         if let allowed = context.canPerformAppShortcut(action) { return allowed }
         return switch action {
@@ -741,6 +747,14 @@ extension Workspace {
         case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster,
              .shuttleReverse, .shuttleForward, .fastReverse, .fastForward:
             performTransportShortcut(action)
+        case .goToStart where columnRegions.transport == .storyboard, .goToEnd where columnRegions.transport == .storyboard:
+            unify.pausePlayback()
+            unify.scrub(to: action == .goToStart ? 0 : unify.plan?.duration ?? 0)
+        case .goToStart where columnRegions.transport == .composite, .goToEnd where columnRegions.transport == .composite:
+            if let composite = loadedRecord?.composite {
+                composite.pause()
+                composite.seek(to: action == .goToStart ? 0 : composite.duration)
+            }
         case .goToStart, .goToEnd:
             stopTransport()
             scrub(to: action == .goToStart ? 0 : duration, precise: true)
@@ -906,7 +920,7 @@ extension Workspace {
             if let id = selectedStyleLayer { moveStyleLayer(id, by: 1) }
         case .moveStyleDown:
             if let id = selectedStyleLayer { moveStyleLayer(id, by: -1) }
-        case .addTitle: addTextOverlay(.openingTitle)
+        case .addTitle: addTitle()
         case .addText: addTextOverlay(.centeredCaption)
         case .addWatermark: addTextOverlay(.signature)
         case .deleteOverlay: if let selectedTextOverlay { deleteTextOverlay(selectedTextOverlay) }
@@ -997,6 +1011,12 @@ extension Workspace {
         }
         if ShortcutContext.timelineViewActions.contains(action) { return timelineViewUnavailableReason(action) }
         if ShortcutAction.projectActions.contains(action) { return projectCommandUnavailableReason(action) }
+        if action == .goToStart || action == .goToEnd, columnRegions.transport == .storyboard {
+            return unify.plan != nil && !unify.isStale ? nil : "Add media to the reel first"
+        }
+        if action == .goToStart || action == .goToEnd, columnRegions.transport == .composite {
+            return loadedRecord?.composite.canTogglePlayback == true ? nil : "Add a source first"
+        }
         // A row or menu item runs the command itself, so the pages that keep the arrow keys don't matter here.
         if ShortcutAction.clipTimelineActions.contains(action) {
             guard selection != nil, isVideo, duration > 0 else { return "Needs a video" }
@@ -1010,7 +1030,7 @@ extension Workspace {
             case .storyboard:
                 (action == .playPause ? unify.canTogglePlayback : (unify.plan != nil && !unify.isStale))
                     ? nil
-                    : "Needs a planned reel"
+                    : "Add media to the reel first"
             case .composite:
                 (loadedRecord?.composite.canTogglePlayback ?? false) ? nil : "Add a source in Composite first"
             case .recordReview:
@@ -1030,7 +1050,7 @@ extension Workspace {
         }
         let scopes = shortcutScopes
         guard action.scope == .global || scopes.contains(action.scope) else {
-            if page == .unify, !isCompositeActive, action.scope == .video { return "Needs a planned reel" }
+            if page == .unify, !isCompositeActive, action.scope == .video { return "Not used in a Reel" }
             return switch action.scope {
             case .video, .videoArrows:
                 cropEditing || retouchEditing ? "Finish editing the picture first" : "Needs a video"
@@ -1050,7 +1070,7 @@ extension Workspace {
             case .momentSelection: "Needs a selected moment"
             case .generation: "Only on Cloud AI"
             case .record: "Only on the Record tab"
-            case .composite: "Only on Compose › Composite"
+            case .composite: "Only in Composite"
             case .global: nil
             }
         }
@@ -1123,12 +1143,12 @@ extension Workspace {
             loadedRecord?.liveState.recordingMicrophone.disabledReason ?? "Start a recording with a microphone first"
         case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9:
-            "Only on Compose › Composite"
-        case .compositeNextFocus: isCompositeActive ? "Add a source in Composite first" : "Only on Compose › Composite"
-        case .compositeCutScene: isCompositeActive ? "Needs a Composite timeline with duration" : "Only on Compose › Composite"
+            "Only in Composite"
+        case .compositeNextFocus: isCompositeActive ? "Add a source in Composite first" : "Only in Composite"
+        case .compositeCutScene: isCompositeActive ? "Needs a Composite timeline with duration" : "Only in Composite"
         case .addSelectionToComposite: "Select media first"
         case .returnToComposite: "Open a Composite source in the editor first"
-        case .switchTrayToTakes: "Only on Compose › Composite"
+        case .switchTrayToTakes: "Only in Composite"
         case .toggleGroupStacks:
             cullActive ? nil
                 : (!versions.stacks.isEmpty

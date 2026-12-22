@@ -446,7 +446,7 @@ enum AutomationCommands {
                     throw CLIError.failed("E_AUTOMATION", "“\(workflow.name)” has only Composite steps. " +
                         "Replay it with lutty-cli composite plan|frame|run --workflow.")
                 }
-                throw CLIError.failed("E_AUTOMATION", "“\(workflow.name)” has only Unify steps. " +
+                throw CLIError.failed("E_AUTOMATION", "“\(workflow.name)” has only Reel steps. " +
                     "Replay it with lutty-cli unify plan|frame|run|recipe --workflow.")
             }
             self.workflow = workflow

@@ -260,7 +260,7 @@ struct WorkflowNodeCanvas: View {
                 .fixedSize()
                 .disabled(!isEditable)
                 .opacity(isEditable ? 1 : LuttyTheme.disabledOpacity)
-                .help("Disconnect the selected wire (⌫).")
+                .optionTooltip("Disconnect Wire", detail: "Removes the selected wire. The nodes stay. ⌫ does the same.")
             }
 
             if showScope {
@@ -292,7 +292,7 @@ struct WorkflowNodeCanvas: View {
             .foregroundStyle(LuttyTheme.secondary)
             .lineLimit(1)
             .truncationMode(.tail)
-            .help("Change Run Scope in the Workflows header.")
+            .optionTooltip("Run Scope", detail: "Which files this workflow runs on. Change it at the top of the Workflows tab.")
     }
 
     private func previewFlowButton(targetCount: Int, compact: Bool = false) -> some View {
@@ -326,9 +326,12 @@ struct WorkflowNodeCanvas: View {
         .fixedSize()
         .disabled(disabled)
         .opacity(disabled ? LuttyTheme.disabledOpacity : 1)
-        .help(isDryRunStale
-              ? "Flow counts are out of date — click to re-evaluate routing across \(targetCount) \(filesUnit)."
-              : "Evaluate routing across \(targetCount) \(filesUnit) without changing any files.")
+        .optionTooltip(
+            isDryRunStale ? "Preview Again" : "Preview Flow",
+            detail: isDryRunStale
+                ? "The counts are out of date. Works out again where \(targetCount) \(filesUnit) would go."
+                : "Shows where \(targetCount) \(filesUnit) would go. No file changes."
+        )
         .accessibilityIdentifier(isDryRunStale ? "lutty.workflows.previewAgain" : "lutty.workflows.previewFlow")
     }
 
@@ -344,7 +347,7 @@ struct WorkflowNodeCanvas: View {
             }
             .fixedSize()
             .accessibilityIdentifier("lutty.workflows.exitGraphMode")
-            .help("Return to List view (Esc)")
+            .optionTooltip("List", detail: "Shows the steps as a list in the inspector. Esc does the same.")
 
             PreviewTopStripButton(
                 "Graph",
@@ -355,7 +358,7 @@ struct WorkflowNodeCanvas: View {
             }
             .fixedSize()
             .accessibilityIdentifier("lutty.workflows.graphModeButton")
-            .help("Visual node graph view")
+            .optionTooltip("Graph", detail: "Shows the steps as connected nodes on the stage.")
         }
         .fixedSize()
         .layoutPriority(2)
@@ -753,10 +756,13 @@ struct WorkflowNodeCanvas: View {
                         .truncationMode(.middle)
                 }
                 .buttonStyle(.plain)
-                .help(count != nil
-                      ? (stale ? "Counts out of date — click to select \(count ?? 0) previously routed files, or click Preview again."
-                               : "Click to select the \(count ?? 0) files routed along this branch.")
-                      : "Click to select wire")
+                .optionTooltip(
+                    count != nil ? "Select These Files" : "Select Wire",
+                    detail: count != nil
+                        ? (stale ? "Selects the \(count ?? 0) files that went this way last time. Preview again for current counts."
+                                 : "Selects the \(count ?? 0) files that go this way.")
+                        : "Then disconnect it here or with ⌫."
+                )
             }
             if isSelected && isEditable {
                 Button {
@@ -774,7 +780,7 @@ struct WorkflowNodeCanvas: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Disconnect Wire")
-                .help("Disconnect wire (⌫)")
+                .optionTooltip("Disconnect Wire", detail: "Removes this wire. The nodes stay.")
             }
         }
         .padding(.horizontal, 7)
@@ -1344,7 +1350,7 @@ private struct WorkflowAddNodeMenu: View {
         .disabled(!isEditable)
         .opacity(isEditable ? 1 : 0.38)
         .accessibilityLabel("Add Node")
-        .help("Add a step, branch, switch, filter, merge, or export node.")
+        .optionTooltip("Add Node", detail: "Adds a step, branch, switch, filter, merge or export to the graph.")
     }
 }
 
@@ -1456,6 +1462,7 @@ private struct WorkflowNodeCardView: View {
     let onNodeDragEnded: (DragGesture.Value) -> Void
     let onWireDragChanged: (WorkflowPort, DragGesture.Value) -> Void
     let onWireDragEnded: (WorkflowPort, DragGesture.Value) -> Void
+    @FocusState private var focused: Bool
 
     var body: some View {
         let ports = node.allowedOutgoingPorts
@@ -1479,7 +1486,7 @@ private struct WorkflowNodeCardView: View {
                         .lineLimit(2)
                         .truncationMode(isConditionNode ? .middle : .tail)
                         .fixedSize(horizontal: false, vertical: true)
-                        .help(summaryText)
+                        .optionTooltip(node.displayTitle, detail: summaryText)
                     if let branchSummary {
                         Text(isDryRunRunning ? "\(branchSummary) · partial" : branchSummary)
                             .font(LuttyTheme.microFont.weight(.semibold).monospacedDigit())
@@ -1517,6 +1524,17 @@ private struct WorkflowNodeCardView: View {
             .contentShape(RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
             .onTapGesture(count: 2, perform: onInspect)
             .onTapGesture(count: 1, perform: onSelect)
+            // Tab reaches every node. Space selects it, so the canvas keys act on it; Return opens it.
+            .focusable()
+            .focused($focused)
+            .focusEffectDisabled()
+            .luttyKeyboardFocusRing(focused)
+            .luttyOwnsKeys([.space, .returnKey], focused: focused)
+            .onKeyPress(keys: [.space, .return]) { press in
+                guard press.modifiers.isEmpty else { return .ignored }
+                if press.key == .return { onInspect() } else { onSelect() }
+                return .handled
+            }
             .accessibilityLabel(node.displayTitle)
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
             .accessibilityAction {
@@ -1578,7 +1596,10 @@ private struct WorkflowNodeCardHeader: View {
                 Image(systemName: preflight.symbolName)
                     .font(LuttyTheme.captionFont)
                     .foregroundStyle(WorkflowNodeCanvas.preflightColor(preflight))
-                    .help(preflight.displayTitle)
+                    .optionTooltip(preflight == .requiresVideo ? preflight.displayTitle : "Check This Step",
+                                   detail: preflight == .requiresVideo
+                                       ? "This step changes videos only."
+                                       : preflight.displayTitle)
                     .accessibilityLabel(preflight.displayTitle)
             }
             if !node.isInput {
@@ -1595,12 +1616,18 @@ private struct WorkflowNodeCardHeader: View {
                                     Capsule().strokeBorder(pillStroke, lineWidth: 1)
                                 }
                         }
+                        // A 24 pt target that doesn't make the header taller.
+                        .frame(minHeight: 24)
+                        .contentShape(Rectangle())
+                        .padding(.vertical, -4)
                 }
                 .buttonStyle(.plain)
                 .disabled(!isEditable)
                 .accessibilityLabel(node.enabled ? "Skip \(node.displayTitle)" : "Include \(node.displayTitle)")
                 .accessibilityValue(node.enabled ? "Active" : "Skipped")
-                .help(node.enabled ? "Skip Step (S)" : "Include Step (S)")
+                .optionTooltip(node.enabled ? "Skip Step" : "Include Step",
+                               detail: node.enabled ? "Leaves this step out of runs without deleting it. S does the same."
+                                   : "Puts this step back into runs. S does the same.")
                 .accessibilityIdentifier("lutty.workflows.nodeSkip.\(node.id.uuidString)")
             }
         }
@@ -1670,7 +1697,8 @@ private struct WorkflowNodePortsOverlay: View {
                 if ports.count > 1 {
                     Text(label)
                         .font(LuttyTheme.microFont.weight(.semibold))
-                        .foregroundStyle(tint)
+                        // The dot carries the colour; the words stay readable.
+                        .foregroundStyle(LuttyTheme.primary)
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(width: 84, alignment: .trailing)
@@ -1730,21 +1758,14 @@ private struct WorkflowMiniPreviewCard: View {
                         Image(systemName: "arrow.clockwise")
                             .font(LuttyTheme.microFont.weight(.semibold))
                             .foregroundStyle(LuttyTheme.secondary)
-                            .frame(width: 22, height: 22)
+                            .frame(width: 24, height: 24)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Refresh node preview")
                     .optionTooltip("Refresh Node Preview", detail: "Re-render the mini preview for the selected workflow node.")
                 }
-                Button(action: onHide) {
-                    Image(systemName: "xmark")
-                        .font(LuttyTheme.microFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Hide mini preview")
-                .help("Hide mini preview")
+                LuttyCloseButton(label: "Hide mini preview", detail: "The View menu shows it again.", action: onHide)
             }
 
             ZStack {

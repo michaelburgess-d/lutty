@@ -292,7 +292,7 @@ private struct NLETimelineRulerTicksCanvas: View {
                     var beatLine = Path()
                     beatLine.move(to: CGPoint(x: bx, y: size.height - (compact ? 4 : 6)))
                     beatLine.addLine(to: CGPoint(x: bx, y: size.height))
-                    context.stroke(beatLine, with: .color(Color.mint.opacity(0.7)), lineWidth: 1.25)
+                    context.stroke(beatLine, with: .color(LuttyTheme.success.opacity(0.7)), lineWidth: 1.25)
                 }
             }
         }

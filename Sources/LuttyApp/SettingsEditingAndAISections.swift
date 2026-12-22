@@ -1,5 +1,6 @@
 import LuttyCore
 import SwiftUI
+import LuttyGeneration
 
 /// Settings › Editing tab (`UX-121`, `UX-122`, `UX-125`, `UX-217`, `UX-255`):
 /// Enhance, Styles, Brushes, Shot Match, Remembered Tweaks, Export & Photos, and Advanced (with folded Media Tools).
@@ -523,6 +524,18 @@ struct SettingsEditingSection: View {
 
 // MARK: - Cloud AI (`UX-120`, `UX-121`, Plan 117)
 
+extension GenerationWorkspace {
+    /// What is known about the OpenRouter key, for Settings and Privacy. It never claims a connection that wasn't tried.
+    var keyStatus: (text: String, works: Bool) {
+        if keyRejected { return ("Key not accepted", false) }
+        if hasCredential {
+            return (credentialSource == .gopass ? "Key read from gopass" : "Key saved in your keychain", true)
+        }
+        // Cloud AI reads the key when it opens, so until then only the choice of where it's kept is known.
+        return (credentialSource == .disconnected ? "No key saved" : "Key not checked yet", false)
+    }
+}
+
 /// Settings › Cloud AI tab: single source of truth for Cloud AI opt-in, OpenRouter credentials,
 /// local spending limits & remote usage, defaults, and remote model shelves.
 struct SettingsAISection: View {
@@ -552,16 +565,7 @@ struct SettingsAISection: View {
     ]
 
     private var openRouterStatus: (connected: Bool, badgeText: String) {
-        switch generation.credentialSource {
-        case .keychain:
-            return (true, "Connected · Keychain")
-        case .gopass:
-            return (true, "Connected · gopass")
-        case .disconnected:
-            return generation.hasCredential
-                ? (true, "Connected · Keychain")
-                : (false, "Disconnected")
-        }
+        (generation.credentialSource != .disconnected || generation.hasCredential, generation.keyStatus.text)
     }
 
     private var accountSummaryDetail: String {
@@ -571,15 +575,15 @@ struct SettingsAISection: View {
 
     private var budgetSummaryDetail: String {
         if let periodCap = generation.budget.periodUSD {
-            return "\(generationMoney(generation.periodSpendUSD)) / \(generationMoney(periodCap))"
+            return "\(generationMoney(generation.periodSpendUSD)) of \(generationMoney(periodCap))"
         }
         if let perJob = generation.budget.perJobUSD {
-            return "Cap \(generationMoney(perJob))/job"
+            return "\(generationMoney(perJob)) for one request"
         }
         if generation.periodSpendUSD > 0 {
             return "\(generationMoney(generation.periodSpendUSD)) spent"
         }
-        return "No limits"
+        return "No limit"
     }
 
     var body: some View {
@@ -616,7 +620,7 @@ struct SettingsAISection: View {
             }
             .resetAction(
                 title: "Reset Cloud AI Defaults",
-                detail: "Restore Image as the default mode and turn on reference metadata stripping.",
+                detail: "Start with Image, and remove private details from files you add.",
                 disabled: defaultsOverrides == 0
             ) {
                 onRequestSectionReset("Cloud AI Defaults", defaultsOverrides) {
@@ -628,7 +632,7 @@ struct SettingsAISection: View {
                 GenerationModelSettingsGroups(generation: generation, search: modelSearch.value, loadsModels: loadsModels)
             } else {
                 // section-inventory: header. Calm zero-network note shown while Cloud AI is turned off.
-                LuttyRowNote("Enable Cloud AI above to browse OpenRouter models.")
+                LuttyRowNote("Turn on Cloud AI above to browse models.")
                     .accessibilityIdentifier("lutty.settings.ai.modelsDisabledNote")
             }
         }
@@ -640,7 +644,9 @@ struct SettingsAISection: View {
         .sheet(item: $uiState.activeSheet) { active in
             switch active {
             case .key: GenerationKeySheet(model: generation)
-            case .budget: GenerationBudgetSheet(model: generation)
+            case .budget:
+                GenerationBudgetSheet(model: generation,
+                                      suggestsLimit: generation.budget.perJobUSD == nil && generation.budget.periodUSD == nil)
             }
         }
     }
@@ -650,8 +656,8 @@ struct SettingsAISection: View {
             LuttySettingToggleRow(
                 key: "ai.cloud.enabled",
                 isOn: $settings.cloudAIEnabled,
-                title: "Enable Cloud AI (OpenRouter)",
-                caption: "Paid third-party API. While off, Lutty makes zero requests to openrouter.ai."
+                title: "Use Cloud AI (OpenRouter)",
+                caption: "A paid service that isn’t part of Lutty. While this is off, Lutty never contacts OpenRouter."
             )
             .accessibilityIdentifier("lutty.settings.ai.cloudEnabled")
 
@@ -659,18 +665,18 @@ struct SettingsAISection: View {
 
             VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                 HStack(alignment: .center, spacing: 6) {
-                    Text("OpenRouter credentials")
+                    Text("OpenRouter key")
                         .font(LuttyTheme.bodyFont)
                         .foregroundStyle(LuttyTheme.primary)
                     Spacer(minLength: 4)
                     LuttyStatusPill(
                         status.badgeText,
-                        tint: status.connected ? LuttyTheme.success : LuttyTheme.secondary,
+                        tint: generation.keyStatus.works ? LuttyTheme.success : LuttyTheme.secondary,
                         style: .badge
                     )
                 }
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel("OpenRouter credentials, \(status.badgeText)")
+                .accessibilityLabel("OpenRouter key, \(status.badgeText)")
                 .accessibilityIdentifier("lutty.settings.ai.openRouterStatus")
 
                 LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
@@ -678,8 +684,8 @@ struct SettingsAISection: View {
                         title: status.connected ? "Change Key…" : "Connect Key…",
                         systemImage: "key",
                         detail: status.connected
-                            ? "Replace your saved OpenRouter API key or switch between Keychain and gopass."
-                            : "Save an OpenRouter API key in macOS Keychain or connect through gopass.",
+                            ? "Use a different OpenRouter key."
+                            : "Add the key from your OpenRouter account. It’s stored in your Mac’s keychain.",
                         prominent: !status.connected,
                         showsTitle: true
                     ) {
@@ -692,8 +698,8 @@ struct SettingsAISection: View {
                             title: uiState.checkingBalance ? "Checking…" : "Check Balance",
                             systemImage: "gauge.medium",
                             detail: settings.cloudAIEnabled
-                                ? "Fetch the current remote spending cap and remaining credit for this OpenRouter API key."
-                                : "Enable Cloud AI above to check your OpenRouter balance.",
+                                ? "Ask OpenRouter for the limit and credit left on this key."
+                                : "Turn on Cloud AI above to check your balance.",
                             showsTitle: true
                         ) {
                             Task {
@@ -709,8 +715,8 @@ struct SettingsAISection: View {
                             title: uiState.disconnecting ? "Disconnecting…" : "Disconnect",
                             systemImage: "xmark.circle",
                             detail: generation.credentialSource == .gopass
-                                ? "Stop using gopass for OpenRouter requests."
-                                : "Remove the saved OpenRouter API key from macOS Keychain.",
+                                ? "Stop reading the key from gopass."
+                                : "Remove the key from your Mac’s keychain.",
                             role: .destructive,
                             showsTitle: true
                         ) {
@@ -727,26 +733,26 @@ struct SettingsAISection: View {
             }
             .paletteSettingTarget("ai.openRouter.credentialSource")
 
-            if let message = generation.message {
-                LuttyBanner(
-                    severity: .info,
-                    message: message,
-                    dismissAction: { generation.message = nil }
-                )
+            GenerationNoticeBanner(model: generation, perform: performNoticeAction)
                 .accessibilityIdentifier("lutty.settings.ai.message")
-            }
+        }
+    }
+
+    private func performNoticeAction(_ action: GenerationNotice.Action) {
+        switch action {
+        case .replaceKey: uiState.activeSheet = .key
+        case .changeLimit: uiState.activeSheet = .budget
+        case .turnOnCloudAI: settings.cloudAIEnabled = true
+        case .checkOnOpenRouter: OpenRouterPage.activity.open()
+        case .addCredit: OpenRouterPage.credits.open()
+        // The model list is further down this page, and a cost is reviewed on the Cloud AI page.
+        case .chooseModel, .reviewAgain, .tryAgain: break
         }
     }
 
     private var spendingLimitsAndUsageControls: some View {
-        let days = generation.budget.periodDays
-        let dayWord = days == 1 ? "day" : "days"
-        let periodCap = generation.budget.periodUSD
-        let spentText: String = if let periodCap {
-            "\(generationMoney(generation.periodSpendUSD)) spent of \(generationMoney(periodCap)) in last \(days) \(dayWord)"
-        } else {
-            "\(generationMoney(generation.periodSpendUSD)) spent in last \(days) \(dayWord)"
-        }
+        let budget = generation.budget
+        let periodCap = budget.periodUSD
         let spendFraction: Double? = periodCap.flatMap { cap in
             let capDouble = NSDecimalNumber(decimal: cap).doubleValue
             guard capDouble > 0 else { return nil }
@@ -756,7 +762,7 @@ struct SettingsAISection: View {
 
         return VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
             VStack(alignment: .leading, spacing: 5) {
-                Text(spentText)
+                Text("Spent from Lutty: " + budget.spentText(generation.periodSpendUSD))
                     .font(LuttyTheme.secondaryFont.weight(.medium).monospacedDigit())
                     .foregroundStyle(LuttyTheme.primary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -764,26 +770,26 @@ struct SettingsAISection: View {
                 if let spendFraction {
                     ProgressView(value: spendFraction)
                         .tint(spendFraction >= 0.9 ? LuttyTheme.warning : LuttyTheme.accent)
-                        .accessibilityLabel("Rolling-period Cloud AI spend")
+                        .accessibilityLabel("Cloud AI spending against your limit")
                         .accessibilityValue("\(Int((spendFraction * 100).rounded())) percent")
                 }
             }
 
             VStack(spacing: 0) {
-                LuttyValueRow("Per-job cap", value: generation.budget.perJobUSD.map(generationMoney) ?? "None set")
-                LuttyValueRow("Rolling period cap", value: periodCap.map { "\(generationMoney($0)) / \(days) \(dayWord)" } ?? "None set")
+                LuttyValueRow("For one request", value: budget.perJobUSD.map(generationMoney) ?? "No limit")
+                LuttyValueRow("In total", value: periodCap.map { "\(generationMoney($0)) \(budget.periodText)" } ?? "No limit")
                 if let usage = generation.keyUsage {
-                    LuttyValueRow("OpenRouter key cap", value: usage.limitUSD.map(generationMoney) ?? "None set")
+                    LuttyValueRow("Limit set on OpenRouter", value: usage.limitUSD.map(generationMoney) ?? "No limit")
                     if let remaining = usage.remainingUSD {
-                        LuttyValueRow("OpenRouter remaining", value: generationMoney(remaining))
+                        LuttyValueRow("Left on OpenRouter", value: generationMoney(remaining))
                     }
                 }
             }
 
             LuttyIconButton(
-                title: "Edit Limits…",
+                title: periodCap == nil && budget.perJobUSD == nil ? "Set Limit…" : "Change Limits…",
                 systemImage: "slider.horizontal.3",
-                detail: "Configure local per-job and rolling-period spending caps for Cloud AI on this Mac.",
+                detail: "Lutty stops before a request that could go over a limit.",
                 showsTitle: true
             ) {
                 uiState.activeSheet = .budget
@@ -804,7 +810,7 @@ struct SettingsAISection: View {
                 key: "ai.generation.stripReferenceMetadata",
                 isOn: $settings.stripGenerationReferenceMetadata,
                 title: "Strip metadata from uploaded references",
-                caption: "Removes EXIF, GPS, and camera metadata from reference images before uploading to OpenRouter."
+                caption: "Removes the location and camera details from pictures you add before they’re sent."
             )
             .accessibilityIdentifier("lutty.settings.ai.stripReferenceMetadata")
             LuttyDivider()

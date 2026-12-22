@@ -668,7 +668,7 @@ struct LuttyRegistrySettingRow: View {
             let caption: String = switch key {
             case "editing.crop.guide": "Change directly in Picture › Crop & Framing."
             case "appearance.viewer.sdrViewingTransform": "Change from View › SDR Viewing."
-            case "ai.openRouter.credentialSource": "Manage OpenRouter credentials in Settings › Cloud AI."
+            case "ai.openRouter.credentialSource": "Add or change your OpenRouter key in Settings › Cloud AI."
             default: descriptor.summary
             }
             LuttySettingLinkRow(

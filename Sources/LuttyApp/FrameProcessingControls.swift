@@ -186,15 +186,15 @@ extension Workspace {
         guard upscaling else { return nil }
         if !FrameFXSupport.capabilities.superResolution.available {
             return (
-                "Super Resolution unavailable — Output Settings",
-                "This Mac does not support VideoToolbox Super Resolution. Switch to Standard Scaling to export.",
+                "Super Resolution isn’t available on this Mac",
+                "In Export, switch to Standard Scaling to export this video.",
                 "export.settings.frameProcessing"
             )
         }
         if superResolutionAssetStatus != "ready" {
             return (
-                "Download Super Resolution model — Output Settings",
-                "Download Apple's Super Resolution asset or switch to Standard Scaling before exporting.",
+                "Super Resolution needs a download",
+                "In Export, download it or switch to Standard Scaling.",
                 "export.settings.frameProcessing"
             )
         }
@@ -214,7 +214,7 @@ enum FrameFXPreviewMode: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .off: "Off"
-        case .pausedFrame: "Paused frame"
+        case .pausedFrame: "When paused"
         case .liveLowLatency: "Live (Low-Latency)"
         }
     }
@@ -767,9 +767,9 @@ struct MotionFrameFXControls: View {
 
     private var liveModeMenu: some View {
         LuttyTitleMenu(
-            "Live FX: \(preview.mode.title)",
+            "Preview: \(preview.mode.title)",
             isActive: preview.mode != .off,
-            detail: "Controls when frame effects render in the viewer. Paused frame updates after you stop scrubbing.",
+            detail: "Controls when frame effects render in the viewer. “When paused” updates the picture after you stop scrubbing.",
             accessibilityLabel: "Frame effects preview mode"
         ) {
             ForEach(FrameFXPreviewMode.availableCases) { option in
@@ -915,16 +915,16 @@ struct FrameProcessingEstimateReadout: View {
                             LuttyIconButton(
                                 title: "Switch to Balanced",
                                 systemImage: "gauge.with.needle",
-                                detail: "Switch Frame Processing quality to Balanced for faster rendering.",
+                                detail: "Switch Motion & Noise quality to Balanced for faster rendering.",
                                 showsTitle: true,
                                 action: onSwitchToBalanced
                             )
                         }
                         if let onDisableFrameFX {
                             LuttyIconButton(
-                                title: "Disable Frame FX",
+                                title: "Turn Off Motion & Noise",
                                 systemImage: "xmark.circle",
-                                detail: "Turn off export-time Frame Processing for a standard-speed export.",
+                                detail: "Export without these effects, which is much faster.",
                                 showsTitle: true,
                                 action: onDisableFrameFX
                             )
@@ -983,7 +983,7 @@ struct FrameProcessingEstimateReadout: View {
 
 // MARK: - Export Panel Frame Processing Section
 
-/// Export › Output Settings › Frame Processing disclosure (`Plans/40-frame-processing-NEXT.md`).
+/// Export › Size, Format & Framing › Frame Processing disclosure (`Plans/40-frame-processing-NEXT.md`).
 struct ExportFrameProcessingControls: View {
     @ObservedObject var workspace: Workspace
 
@@ -1061,7 +1061,7 @@ struct ExportFrameProcessingControls: View {
 
     var body: some View {
         LuttyDisclosure(
-            "Frame Processing",
+            "Motion & Noise",
             id: "export.settings.frameProcessing",
             detail: disclosureDetail,
             level: .group,
@@ -1132,7 +1132,7 @@ struct ExportFrameProcessingControls: View {
             }
         }
         .resetAction(
-            title: "Reset Frame Processing",
+            title: "Reset Motion & Noise",
             detail: "Restore default frame rate conversion, resolution enhancement and quality settings.",
             disabled: isAtDefault
         ) {
@@ -1168,14 +1168,14 @@ struct ExportFrameProcessingControls: View {
                 title: "Export frame rate conversion mode",
                 selection: $workspace.exportFrameProcessing.frameRateMode,
                 choices: [
-                    .init(.cadence, "Cadence"),
+                    .init(.cadence, "Match Source"),
                     .init(.opticalFlow, smoothTitle),
                 ],
                 showsTitle: true,
                 detail: { mode in
                     switch mode {
                     case .cadence:
-                        "Preserves native cadence by dropping or repeating whole frames without synthesis. On-device."
+                        "Keeps the clip’s own frames. Repeats or leaves out whole frames to reach the new rate."
                     case .opticalFlow:
                         smoothDetail
                     }
@@ -1215,10 +1215,10 @@ struct ExportFrameProcessingControls: View {
                         onUseStandardScaling: { workspace.exportFrameProcessing.enhanceResolution = false }
                     )
                 } else {
-                    LuttyRowNote("VideoToolbox Super Resolution · On-device")
+                    LuttyRowNote("Super Resolution on this Mac")
                 }
             } else if caps.superResolution.available && isUpscaling {
-                LuttyRowNote("On-device VideoToolbox Super Resolution available for this upscale.")
+                LuttyRowNote("Super Resolution available for this larger size.")
             }
         }
     }

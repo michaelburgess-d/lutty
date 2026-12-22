@@ -76,6 +76,21 @@ extension Workspace {
         luttyAnnounce(isPreviewExpanded ? "Preview expanded" : "Preview restored")
     }
 
+    /// What Expand Preview hid when the app last ran.
+    nonisolated static var savedPreviewExpansion: PreviewExpansion? {
+        get {
+            UserDefaults.standard.data(forKey: "LuttyPreviewExpansion")
+                .flatMap { try? JSONDecoder().decode(PreviewExpansion.self, from: $0) }
+        }
+        set {
+            guard let data = newValue.flatMap({ try? JSONEncoder().encode($0) }) else {
+                UserDefaults.standard.removeObject(forKey: "LuttyPreviewExpansion")
+                return
+            }
+            UserDefaults.standard.set(data, forKey: "LuttyPreviewExpansion")
+        }
+    }
+
     func setLayoutSide(_ side: LayoutSide) {
         changeLayout { $0.setSide(side) }
     }
@@ -91,6 +106,12 @@ extension Workspace {
             mediaVisitManuallyHidTray = false
         }
         changeLayout { $0.setSelector(size) }
+    }
+
+    /// The slim row or the full strip while a video is open. The choice is remembered for every video.
+    func setVideoStrip(full: Bool) {
+        mediaVisitManuallyHidTray = false
+        changeLayout { $0.setVideoStrip(full: full) }
     }
 
     /// Cycle Media Selector Size: Strip, Rows and Grid in turn; a hidden selector comes back as the strip.

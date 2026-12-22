@@ -195,6 +195,16 @@ public enum SettingsRegistry {
             appliesToNote: "Applies to new freeze frames — existing freeze frames keep their duration."
         ),
         SettingDescriptor(
+            key: "timeline.reelPreviewsWhileIdle",
+            section: .editing,
+            order: 75,
+            title: "Prepare Reel previews while idle",
+            summary: "Renders a small preview about a second after you stop changing a Reel, so Play starts at once. Waits during exports, in Low Power Mode and when the Mac is hot. Off, Play renders it when you press it.",
+            searchTerms: ["reel", "preview", "idle", "background", "play", "render", "draft", "battery", "low power"],
+            kind: .bool,
+            defaultValue: .bool(true)
+        ),
+        SettingDescriptor(
             key: "text.title.defaultDurationSeconds",
             section: .editing,
             order: 80,
@@ -556,7 +566,7 @@ public enum SettingsRegistry {
             key: "ai.cloud.enabled",
             section: .ai,
             order: 5,
-            title: "Enable Cloud AI (OpenRouter)",
+            title: "Use Cloud AI (OpenRouter)",
             summary: "Allows Cloud AI to load OpenRouter model catalogues and submit paid generation or Cloud Edit requests after cost approval. While off, Lutty makes zero requests to openrouter.ai.",
             searchTerms: ["ai", "cloud", "cloud ai", "generation", "openrouter", "enable", "network", "privacy", "off"],
             kind: .bool,
@@ -727,8 +737,8 @@ public enum SettingsRegistry {
             key: "appearance.tips.enabled",
             section: .appearance,
             order: 55,
-            title: "Show timely tips",
-            summary: "Shows brief contextual tips in the info area when a helpful shortcut or next step applies.",
+            title: "Show tips in the status bar",
+            summary: "Shows short tips, and what the mouse and keys do where the pointer rests.",
             searchTerms: ["tips", "hints", "timely", "guidance", "help", "info", "suggestions"],
             kind: .bool,
             defaultValue: .bool(true)
@@ -748,6 +758,16 @@ public enum SettingsRegistry {
             ]),
             defaultValue: .string("strip"),
             legacyStorage: .preferencesV1("layout.selector")
+        ),
+        SettingDescriptor(
+            key: "appearance.layout.fullStripForVideo",
+            section: .appearance,
+            order: 65,
+            title: "Full strip for video",
+            summary: "Keeps the full media strip while a video is open. Off, a video gets one slim row of thumbnails and a larger picture.",
+            searchTerms: ["layout", "selector", "filmstrip", "strip", "row", "slim", "thumbnails", "video", "picture", "larger"],
+            kind: .bool,
+            defaultValue: .bool(false)
         ),
         SettingDescriptor(
             key: "appearance.layout.gridFraction",
@@ -912,7 +932,7 @@ public enum SettingsRegistry {
             key: "appearance.notifications.longJobs",
             section: .appearance,
             order: 150,
-            title: "Notify When Long Jobs Finish",
+            title: "Notify when long jobs finish",
             summary: "Posts a macOS notification when a background job running longer than 10 seconds finishes or fails while Lutty is inactive.",
             searchTerms: ["notifications", "notify", "alerts", "banner", "long", "jobs", "background", "export", "dock", "finish"],
             kind: .bool,

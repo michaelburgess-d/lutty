@@ -459,15 +459,15 @@ struct SmartMaskOverlay: View {
         hoveredPin: SmartMaskPrompt?
     ) -> String {
         if hoveredPin != nil {
-            return "Drag point to reposition, ⌥-click or right-click to switch Include/Exclude or remove."
+            return "Drag to move this point. Right-click to switch it or remove it."
         }
         if inputMode == .smartBrush {
-            return "Drag to scribble an area to include, or hold ⌥ and drag to exclude. Double-click to open Mask settings."
+            return "Paint over what to include, or hold ⌥ and paint to exclude. Double-click opens the mask’s settings."
         }
         if atPointLimit {
-            return "Prompt limit reached (\(SmartMaskPrompt.maximumTokens)/\(SmartMaskPrompt.maximumTokens)). Drag or right-click existing pins, or undo/clear points. Double-click to open Mask settings."
+            return "This mask has all \(SmartMaskPrompt.maximumTokens) points it can use. Move or remove one to add another. Double-click opens the mask’s settings."
         }
-        return "Click to add an object, ⌥-click to exclude, drag a box, drag a pin to move it, or double-click to open Mask settings."
+        return "Click what to include, ⌥-click what to leave out, or drag a box around it. Double-click opens the mask’s settings."
     }
 
     @ViewBuilder
@@ -510,12 +510,12 @@ struct SmartMaskOverlay: View {
                         }
                         let helpText: String = if isCorrecting {
                             hoveredObject.map {
-                                "Click to correct the track with \($0.label) on this frame."
-                            } ?? "Click the object on this frame to fix the track from here."
+                                "Click to follow \($0.label) from this frame."
+                            } ?? "Click the object to follow it correctly from here."
                         } else {
                             hoveredObject.map {
-                                "Click to apply this layer to \($0.label) only."
-                            } ?? "Click an object box to apply this layer to that object only, or double-click to open Mask settings."
+                                "Click to use this mask on \($0.label) only."
+                            } ?? "Click an object to use this mask on it only. Double-click opens the mask’s settings."
                         }
 
                         canvasView
@@ -826,8 +826,8 @@ struct SmartMaskOverlay: View {
             haloWidth = isHovered ? 4.5 : 3.5
             strokeWidth = isHovered ? 2.5 : 2.0
         } else if isHovered {
-            fillColor = Color.cyan.opacity(0.14)
-            strokeColor = Color.cyan
+            fillColor = LuttyTheme.guide.opacity(0.14)
+            strokeColor = LuttyTheme.guide
             haloWidth = 4.0
             strokeWidth = 2.5
         } else {
@@ -863,7 +863,7 @@ struct SmartMaskOverlay: View {
         let pillFill: Color = if isBound {
             LuttyTheme.accent.opacity(dimmed ? 0.5 : 0.95)
         } else if isHovered {
-            Color.cyan.opacity(0.95)
+            LuttyTheme.guide.opacity(0.95)
         } else {
             Color.black.opacity(dimmed ? 0.45 : 0.78)
         }
@@ -946,9 +946,9 @@ struct SmartMaskOverlay: View {
                 path.move(to: corners[0])
                 for corner in corners.dropFirst() { path.addLine(to: corner) }
                 path.closeSubpath()
-                promptCanvas.fill(path, with: .color(.cyan.opacity(0.06)))
+                promptCanvas.fill(path, with: .color(LuttyTheme.guide.opacity(0.06)))
                 promptCanvas.stroke(path, with: .color(.black.opacity(0.7)), lineWidth: 3)
-                promptCanvas.stroke(path, with: .color(.cyan), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                promptCanvas.stroke(path, with: .color(LuttyTheme.guide), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
 
             case let .point(x, y, positive):
                 let isDraggingThis = interactive && draggingPinID == prompt.id

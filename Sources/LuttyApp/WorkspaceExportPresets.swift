@@ -668,10 +668,6 @@ extension Workspace {
 
     @discardableResult
     func exportBatchFilesMixed(sources: [URL]) -> Bool {
-        if exportPreparation != nil {
-            status = "Already preparing an export."
-            return false
-        }
         guard !sources.isEmpty else {
             status = "Select files to export."
             return false
@@ -789,9 +785,7 @@ extension Workspace {
             status = skipped.first ?? "Select files to export."
             return false
         }
-        exportJobs += pending
-        trackQueuedExports(pending)
-        scheduleExports()
+        queueExportRun(pending, name: exportRunName(pending))
         if let first = skipped.first {
             status = "Queued \(pending.count) exports. Skipped \(skipped.count). \(first)"
         } else {

@@ -150,7 +150,7 @@ private struct RecordSetupStage: View {
             .fixedSize()
             .accessibilityLabel("Layout")
             .accessibilityValue(record.layoutName)
-            .help("Choose where each source goes in the picture.")
+            .optionTooltip("Layout", detail: "Choose where each source goes in the picture.")
             .luttyDisabled(reason: record.setupLockedReason)
 
             PreviewTopStripDivider()
@@ -159,7 +159,7 @@ private struct RecordSetupStage: View {
                 record.enterLayoutStudio()
             }
             .fixedSize()
-            .help("Open Layout Studio to add overlays, toggle snap and safe margins, and save custom layouts.")
+            .optionTooltip("Layout Studio", detail: "Move the sources, add words and pictures over them, and save your own layouts.")
             .luttyDisabled(reason: record.setupLockedReason)
 
             if record.phase == .idle, let selectedID = record.selectedStudioPartID {
@@ -180,7 +180,8 @@ private struct RecordSetupStage: View {
                     studio.toggleLock(selectedID)
                 }
                 .fixedSize()
-                .help(studio.isLocked(selectedID) ? "Unlock selected part" : "Lock selected part")
+                .optionTooltip(studio.isLocked(selectedID) ? "Unlock" : "Lock",
+                               detail: studio.isLocked(selectedID) ? "Let the selected part move again." : "Keep the selected part where it is.")
             }
         } trailing: {
             if record.phase == .idle && (record.canUndoLayout || record.canRedoLayout) {
@@ -191,7 +192,7 @@ private struct RecordSetupStage: View {
                 )
                 .fixedSize()
                 .disabled(!record.canUndoLayout)
-                .help(record.undoLayoutTitle ?? "Undo Layout Change")
+                .optionTooltip("Undo", detail: record.undoLayoutTitle ?? "Take back the last layout change.")
 
                 PreviewTopStripButton(
                     systemImage: "arrow.uturn.forward",
@@ -200,7 +201,7 @@ private struct RecordSetupStage: View {
                 )
                 .fixedSize()
                 .disabled(!record.canRedoLayout)
-                .help(record.redoLayoutTitle ?? "Redo Layout Change")
+                .optionTooltip("Redo", detail: record.redoLayoutTitle ?? "Put back the layout change you undid.")
 
                 PreviewTopStripDivider()
             }
@@ -213,9 +214,10 @@ private struct RecordSetupStage: View {
                     action: record.togglePreviewPaused
                 )
                 .fixedSize()
-                .help(record.previewPaused
-                      ? "Resume live camera, microphone, and screen preview."
-                      : "Pause live preview monitors without changing your sources.")
+                .optionTooltip(record.previewPaused ? "Resume Preview" : "Pause Preview",
+                               detail: record.previewPaused
+                                   ? "Show the camera, microphone and screen again."
+                                   : "Stop showing the camera, microphone and screen. Your choices stay.")
             }
         }
     }
@@ -1329,7 +1331,7 @@ struct RecordLevelMeter: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!isClipped || onClearClip == nil)
-                .help(clipTooltip)
+                .optionTooltip(isClipped ? "Clear Clip Indicator" : "Clip Indicator", detail: clipTooltip)
                 .accessibilityLabel(isClipped ? "Clear clip indicator" : "Clip indicator")
                 .accessibilityValue(isClipped ? clipTooltip : "Clean")
             }

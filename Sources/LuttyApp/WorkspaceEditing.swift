@@ -55,12 +55,7 @@ extension Workspace {
         let wasEditedTimeline = grade.timeline.hasEdits
         let wasCropping = cropEditing
         cancelCrop()
-        var reset = Grade()
-        reset.input = PreviewMedia.defaultInput(
-            for: source,
-            inherited: inheritedInput(for: source)
-        )
-        reset.autoMode = .off
+        var reset = EditState.resettingSource(Grade(), to: sourceDefault(for: source))
         reset.layerStyles = importedLayerStyles
         reset.timeline.rippleDelete = rippleDelete
         cancelStylePreview()
@@ -99,6 +94,22 @@ extension Workspace {
         selectedTextOverlay = overlay.id
         LuttySectionRegistry.open("text.layers")
         TextInlineEditFocusBus.shared.focus(overlay.id, selectAll: true)
+    }
+
+    /// Add Title, from its key, the timeline or a menu: an opening title at the playhead, ready to type over.
+    /// The words open in the Text inspector when it is showing, or beside the title on the picture.
+    func addTitle() {
+        guard selection != nil else { return }
+        if cropEditing || retouchEditing || brushEditing, let reason = activeCanvasModeLockReason {
+            reportWorkflowStatus(reason + ".")
+            return
+        }
+        if multiPreviewEffective, page != .text { page = .text }
+        addTextOverlay(.openingTitle)
+        guard let id = selectedTextOverlay, !multiPreviewEffective,
+              !(page == .text && columnRegions.showsInspector) else { return }
+        TextInlineEditFocusBus.shared.openOnCanvas(id)
+        requestViewerRedraw()
     }
 
     /// Commits one named edit. Give a slider's edits a `mergeKey`: those with the same key become one undo step and

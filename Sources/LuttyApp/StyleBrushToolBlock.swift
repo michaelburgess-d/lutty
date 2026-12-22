@@ -101,7 +101,7 @@ struct StyleBrushToolBlock: View {
         VStack(alignment: .leading, spacing: 8) {
             if mode == .brushMask, layer.isAdjustmentLayer,
                !layer.hasEffectiveAdjustments, layer.strokes.isEmpty {
-                LuttyRowNote("Paint your area (shown in Ruby), then adjust sliders below—or start with Fill to adjust first.")
+                LuttyRowNote("Paint the area. It shows in red.")
             }
 
             quickRefineActionRow
@@ -546,7 +546,8 @@ struct StyleMaskSection: View {
             "Selection & Motion",
             id: "styles.mask",
             systemImage: "circle.dashed",
-            detail: sectionDetail
+            detail: sectionDetail,
+            busy: session.pending[layer.id] != nil
         ) {
             insideOutsideControl
 
@@ -654,7 +655,7 @@ struct StyleMaskSection: View {
                     Image(systemName: "slider.horizontal.below.square.and.square.filled")
                         .font(LuttyTheme.captionFont.weight(.medium))
                         .accessibilityHidden(true)
-                    Text(hasEdgeAdjustments || currentOverlay != .off ? "Edges…" : "Edges…")
+                    Text("Edges…")
                         .font(LuttyTheme.secondaryFont.weight(.medium))
                         .lineLimit(1)
                 }
@@ -715,18 +716,9 @@ struct StyleMaskSection: View {
                     .font(LuttyTheme.secondaryFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.primary)
                 Spacer(minLength: 4)
-                Button {
+                LuttyCloseButton(label: "Close Mask Edges & Overlay", detail: "Your changes are kept.") {
                     popoverState.isPresented = false
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(LuttyTheme.captionFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .frame(width: 20, height: 20)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Close Edges popover")
-                .optionTooltip("Close", detail: "Closes Mask Edges & Overlay options.")
             }
 
             LuttyPicker(

@@ -238,8 +238,11 @@ struct FrameFinderTests {
             #expect(replay.options.stepFrames == nil)
             replay.picks.removeFirst()
             replay.picks[0].filename = "../unsafe.png"
-            let written = try await FrameFinder.export(source: file, grade: nil, plan: replay, directory: output)
+            let steps = ExportSteps()
+            let written = try await FrameFinder.export(source: file, grade: nil, plan: replay, directory: output,
+                                                       progress: { await steps.add($0, of: $1) })
             #expect(written.picks.count == 2)
+            #expect(await steps.seen == ["1/2", "2/2"])
             #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("unsafe.png").path))
             #expect(try FileManager.default.contentsOfDirectory(atPath: output.path).count == 3)
             await #expect(throws: (any Error).self) {
@@ -312,4 +315,10 @@ struct FrameFinderTests {
             #expect(pick.source >= 0.6 && pick.source < 0.8)
         }
     }
+}
+
+private actor ExportSteps {
+    private(set) var seen: [String] = []
+
+    func add(_ done: Int, of total: Int) { seen.append("\(done)/\(total)") }
 }

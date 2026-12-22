@@ -14,8 +14,9 @@ import LuttyProject
 // - **Saved state** is what a person, or an action taken for them, chose: a title click, Collapse All, Reset UI, a
 //   palette jump, a search-focus request or Choose Models. It lives in `LuttySettings` and defaults to collapsed.
 //   A scope with no saved choice at all has never been visited: its first visit and Reset UI open exactly its
-//   *starting section* instead (`startingSectionID(for:state:)`, plan 65 UX-014 / UXP-1). The starting section is
-//   seeded as a saved choice when it first appears, so closing or opening sections afterwards is remembered like
+//   *starting sections* instead (`startingSectionIDs(for:state:)`, plan 65 UX-014 / UXP-1): one, or two on Look,
+//   where Adjustments opens beside the Style Library. They are
+//   seeded as a saved choice when one first appears, so closing or opening sections afterwards is remembered like
 //   any other choice. A palette jump or Collapse All also writes a saved choice, so it counts as the visit and no
 //   starting section is seeded on top of it. Opening a section never enters a mode: no starting section is a tool.
 // - **Reveals** (`LuttyDisclosure(revealed:)`) act as a one-shot expand trigger when flipping true (`IDEAS #1`),
@@ -42,7 +43,7 @@ enum LuttySectionScope: Hashable, Sendable {
         case .exportReel: "on Export Reel"
         case .exportComposite: "on Export Composite"
         case .recordStream: "in Record › Stream"
-        case .composite: "in Compose › Composite"
+        case .composite: "in Composite"
         case .settings(let section): "in Settings › \(section.title)"
         }
     }
@@ -171,9 +172,14 @@ enum LuttySectionRegistry {
         .group("styles.library.display", .page(.looks)),
         .section("styles.controls", .page(.looks)),
         .section("styles.layers", .page(.looks)),
+        // Shot Match sits in Adjustments; its id keeps the saved open state from when it sat in Local Masks.
         .group("styles.layers.match", .page(.looks)),
+        // Inside one mask. Separate ids, so closing a section there never closes the Whole Picture one.
+        .section("styles.mask.controls", .page(.looks)),
         .section("styles.mask", .page(.looks)),
+        .section("styles.mask.style", .page(.looks)),
         .section("styles.source", .page(.looks)),
+        .group("styles.source.advanced", .page(.looks)),
         .section("styles.recipes", .page(.looks)),
         .group("styles.recipes.groups", .page(.looks)),
         .group("styles.layer.texture", .page(.looks)),
@@ -191,13 +197,14 @@ enum LuttySectionRegistry {
         .group("picture.retouch.brushDynamics", .page(.touchUp)),
         .group("picture.retouch.sourceTransform", .page(.touchUp)),
         .section("picture.depth", .page(.touchUp)),
-        .group("picture.depth.fineTune", .page(.touchUp)),
-        .group("picture.depth.bokeh", .page(.touchUp)),
+        .group("picture.depth.blur", .page(.touchUp)),
+        .group("picture.depth.haze", .page(.touchUp)),
         .section("picture.useAI", .page(.touchUp)),
     ]
 
     private static let picture: [LuttySectionEntry] = [
         .section("picture.crop", .page(.picture)),
+        .group("picture.crop.moreRatios", .page(.picture)),
         .group("picture.crop.savedCrops", .page(.picture)),
         .group("picture.crop.guides", .page(.picture)),
         .section("picture.perspective", .page(.picture)),
@@ -210,6 +217,12 @@ enum LuttySectionRegistry {
         .section("video.transitions", .page(.video)),
         .section("video.shots", .page(.video)),
         .section("media.moments", .page(.video)),
+        // Find Frames replaces the tab's inspector while it is open and always starts closed up, so its own
+        // disclosures are never saved and bulk actions leave them alone.
+        .group("video.frames.looks", .page(.video), .tool),
+        .group("video.frames.credits", .page(.video), .tool),
+        .group("video.frames.sheet", .page(.video), .tool),
+        .section("video.frames.advanced", .page(.video), .tool),
     ]
 
     private static let videoEffects: [LuttySectionEntry] = [
@@ -330,7 +343,6 @@ enum LuttySectionRegistry {
     private static let compositeRaw: [LuttySectionEntry] = [
         .section("record.composite.sources", .page(.record)),
         .section("record.composite.scene", .page(.record)),
-        .section("record.composite.layouts", .page(.record)),
         .section("record.composite.regions", .page(.record)),
         .group("record.composite.regions.presets", .page(.record)),
         .group("record.composite.regions.warnings", .page(.record)),
@@ -339,7 +351,6 @@ enum LuttySectionRegistry {
         .section("record.composite.audio", .page(.record)),
         .section("record.composite.output", .page(.record)),
         .section("record.composite.layoutParts", .page(.record)),
-        .section("record.composite.styles", .page(.record)),
     ]
 
     private static let composite: [LuttySectionEntry] = compositeRaw.map {
@@ -488,8 +499,8 @@ enum LuttySectionRegistry {
 
     // MARK: Starting sections (plan 65 UX-014, UXP-1 Level 0)
 
-    /// The single starting section open on a scope's first visit and after Reset UI (`O-1`, plan 65 UX-014,
-    /// Plan 100): every scope opens at most ONE simple, collapsible starting section (or zero).
+    /// The starting sections open on a scope's first visit and after Reset UI (`O-1`, plan 65 UX-014, Plan 100):
+    /// every scope opens at most one simple, collapsible section, except Look, which opens two.
     /// Media opens `media.cull` when Cull is active or `media.folder` when a user folder is open; AI Generation
     /// opens `generation.prompt`; Batch opens `batch.selection` when empty; Export opens `export.presets`;
     /// Workflows follows `automation.preferredStartingSectionID`; Record Capture opens `record.permissions` when
@@ -503,7 +514,8 @@ enum LuttySectionRegistry {
         case .page(.media):
             if state.mediaCullActive { return ["media.cull"] }
             return [state.mediaHasUserFolder ? "media.filter" : "media.library"]
-        case .page(.looks): return ["styles.library"]
+        // Adjustments opens too: Exposure is the most used control in a photo editor, so it can't start hidden.
+        case .page(.looks): return ["styles.library", "styles.controls"]
         case .page(.touchUp): return ["picture.retouch"]
         case .page(.picture): return ["picture.crop"]
         case .page(.video): return ["video.clip"]

@@ -124,6 +124,16 @@ struct TutorialGuideTests {
         }
     }
 
+    /// Steps name controls by their label, so a renamed or removed one must not linger in the text.
+    @Test func stepsDoNotNameControlsThatAreGone() {
+        let gone = ["Output Settings", "Frame Processing", "Export which files", "Quick Export", "Export Video…"]
+        for guide in TutorialGuide.allCases {
+            for text in guide.steps.map(\.detail) + [guide.recap] {
+                #expect(!gone.contains(where: text.contains), "\(guide): \(text)")
+            }
+        }
+    }
+
     @Test func checkIntegrityPassesForAllGuidesAndFlagsInvalidSteps() {
         #expect(TutorialGuide.checkIntegrity().isEmpty)
 

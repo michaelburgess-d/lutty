@@ -387,7 +387,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .moveStyleUp: "Move Style Up"
         case .moveStyleDown: "Move Style Down"
         case .addTitle: "Add Title"
-        case .addText: "Add Text"
+        case .addText: "Add Caption"
         case .addWatermark: "Add Watermark"
         case .deleteOverlay: "Delete Selected Text"
         case .quickExport: "Quick Export"
@@ -525,7 +525,9 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
             .crop
         case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown, .toggleMaskOverlay, .invertMask,
              .findObjects, .toggleStickyBrush, .correctObjectTrack: .styles
-        case .addTitle, .addText, .addWatermark: .text
+        // T works wherever a photo or video is open. The other two stay on the Text tab, beside their presets.
+        case .addTitle: .asset
+        case .addText, .addWatermark: .text
         case .deleteOverlay: .overlaySelection
         case .exportBatch: .batch
         case .focusGenerationPrompt, .addGenerationReference, .reviewGeneration: .generation
@@ -594,7 +596,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
             case .recordTab: return [.init("r", [.command, .shift])]
             case .helpTab, .updatesTab,
                  .resetEdits, .grabFrame, .copyFrame, .showHistory,
-                 .selectVisible, .clearSelection, .openSegmentSpeed, .addText:
+                 .selectVisible, .clearSelection, .openSegmentSpeed, .addTitle:
                 return []
             default:
                 break
@@ -681,7 +683,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .nudgeRight: [.init("right", .shift)]
         case .nudgeUp: [.init("up", .shift)]
         case .nudgeDown: [.init("down", .shift)]
-        case .addText: [.init("t")]
+        case .addTitle: [.init("t")]
         case .quickExport: [.init("e", .command)]
         case .grabFrame: [.init("s", [.command, .option])]
         case .copyFrame: [.init("c", [.command, .option, .shift])]
@@ -850,7 +852,7 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
                        .pickFocusPoint, .toggleDepthOverlay,
                        .generationTab, .automationTab, .helpTab, .updatesTab,
                        .resetEdits, .grabFrame, .copyFrame, .showHistory,
-                       .selectVisible, .clearSelection, .openSegmentSpeed, .addText,
+                       .selectVisible, .clearSelection, .openSegmentSpeed, .addTitle,
                        .findSimilar, .quickCaptureLast,
                        .newProject, .openProject, .saveProject, .saveProjectAs, .closeProject, .projectSettings,
                        .videoTab, .goToStart, .goToEnd, .previousEdit, .nextEdit, .backTenFrames, .forwardTenFrames,
@@ -879,6 +881,11 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
                conflicts(for: chord, assigning: action).contains(where: { $0.scope.newlyOverlapsBrowser }) {
                 set(nil, for: action)
             }
+        }
+        // Add Title once worked only on the Text tab, so its key could also be another tab's. That tab keeps it.
+        if let chord = overrides[ShortcutAction.addTitle.rawValue]?.chord,
+           !conflicts(for: chord, assigning: .addTitle).isEmpty {
+            set(nil, for: .addTitle)
         }
     }
 
@@ -938,6 +945,35 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
         ShortcutAction.allCases.filter {
             $0 != action && $0.scope(for: chord).canOverlap(action.scope(for: chord)) && bindings(for: $0).contains(chord)
         }
+    }
+
+    /// What happened when a person chose `chord` for an action.
+    public enum Assignment: Equatable, Sendable {
+        case assigned
+        /// macOS or Lutty keeps the keys for itself. Nothing changed.
+        case reserved
+        /// Other commands use the keys. Nothing changed; assign again with `replacing` to take the keys from them.
+        case overlaps([ShortcutAction])
+
+        /// What to tell the person, or nil when the shortcut was set.
+        public func message(for chord: ShortcutChord) -> String? {
+            switch self {
+            case .assigned: nil
+            case .reserved: "That key combination is reserved."
+            case .overlaps(let actions):
+                "\(chord.display) overlaps \(actions.map(\.title).joined(separator: ", "))."
+            }
+        }
+    }
+
+    /// Sets the keys a person chose. Settings and the command palette share these rules.
+    public mutating func assign(_ chord: ShortcutChord, to action: ShortcutAction, replacing: Bool = false) -> Assignment {
+        guard chord.isValid, !chord.isReserved(for: action) else { return .reserved }
+        let overlapping = conflicts(for: chord, assigning: action)
+        guard overlapping.isEmpty || replacing else { return .overlaps(overlapping) }
+        for other in overlapping { set(nil, for: other) }
+        set(chord, for: action)
+        return .assigned
     }
 
     public func validationProblems() -> [String] {
