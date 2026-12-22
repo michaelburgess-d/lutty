@@ -3,7 +3,7 @@ import Foundation
 import LuttyFoundation
 import os
 
-/// Copies one file from a camera or a card into a folder and checks it. Nothing is ever overwritten: a different file
+/// Copies one file from a camera or a card into a folder, which it makes if needed, and checks it. Nothing is ever overwritten: a different file
 /// with the same name makes this copy `name (2)`, and an identical one is left alone.
 ///
 /// Bytes go to a hidden file first. An interrupted copy resumes from it. A cancelled one removes it.
@@ -26,6 +26,9 @@ struct VerifiedCopy: Sendable {
         let start = ContinuousClock.now
         if let existing = try await identicalCopy(in: folder) {
             return PulledFile(url: existing, bytes: size, sha256: nil, seconds: Self.seconds(since: start), outcome: .alreadyThere)
+        }
+        do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) } catch {
+            throw CameraError.card("\(folder.lastPathComponent) cannot be made: \(error.localizedDescription)")
         }
         let partial = folder.appendingPathComponent(".\(name).\(key).lutty-part")
         // The bytes of an earlier attempt already have their space: they are kept, or freed for a new start.

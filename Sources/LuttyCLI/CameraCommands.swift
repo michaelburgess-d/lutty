@@ -656,7 +656,8 @@ enum CameraCommands {
 
     static let help = """
         Camera — control a Sony camera over USB, copy from its card and send it looks
-        Tested on the A7C II. No workspace, driver or permission is needed.
+        Tested on the A7C II. No workspace or driver is needed. macOS may ask once whether your
+        terminal app may use files on a removable volume. Allow it, or no camera is found.
 
         Before you start
           Connect the camera by USB, switch it on and set USB Connection Mode to

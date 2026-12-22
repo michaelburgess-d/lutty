@@ -144,10 +144,11 @@ struct CameraWatcherTests {
     func hardware() async throws {
         let links: [(String, CameraLink?)] = [("simulated", .remote), ("simulated-storage:/tmp/card", .storage(URL(filePath: "/tmp/card/"))),
                                               ("simulated-streaming", .streaming(deviceID: "simulated")), ("simulated-transfer", .transferOnly),
-                                              ("simulated-none", nil), ("simulatd", nil)]
+                                              ("simulated-blocked", nil), ("simulated-none", nil), ("simulatd", nil)]
         for (value, link) in links {
             let hardware = CameraHardware(environment: ["LUTTY_CAMERA": value])
             #expect(await hardware.watcher.found(within: .milliseconds(30), grace: .zero).first?.link == link, "\(value)")
+            #expect((hardware.cameraOnUSB() != nil) == (value == "simulated-blocked"))
             if link != .remote {
                 await #expect(throws: CameraError.notFound) { _ = try await hardware.connector.connect(timeout: .milliseconds(10)) }
             }

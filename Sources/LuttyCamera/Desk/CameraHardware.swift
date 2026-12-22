@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import IOKit
 import UniformTypeIdentifiers
 
 /// The one watcher and the one connector a process uses, real or simulated.
@@ -12,10 +13,16 @@ import UniformTypeIdentifiers
 ///     simulated-storage:/path   that folder as a mounted card
 ///     simulated-streaming       a webcam
 ///     simulated-transfer        a camera in MTP mode
+///     simulated-blocked         a camera on USB that macOS does not let Lutty use
 ///     simulated-none            nothing connected
 public struct CameraHardware: Sendable {
     public let watcher: any CameraWatching
     public let connector: any CameraConnector
+    /// The name of a Sony camera on the USB bus, whether or not macOS lets Lutty use it.
+    ///
+    /// Before macOS hands over a camera it asks once whether Lutty may use removable volumes. Until the person
+    /// answers, and after a refusal, it lists no camera and gives no reason. The bus still shows it.
+    public let cameraOnUSB: @Sendable () -> String?
 
     public static let current = CameraHardware(environment: ProcessInfo.processInfo.environment)
 
@@ -23,6 +30,7 @@ public struct CameraHardware: Sendable {
         guard let value = environment["LUTTY_CAMERA"], !value.isEmpty else {
             connector = ImageCaptureConnector.shared
             watcher = CameraWatcher(connector: .shared)
+            cameraOnUSB = Self.findOnUSB
             return
         }
         let parts = value.split(separator: ":", maxSplits: 1).map(String.init)
@@ -37,9 +45,24 @@ public struct CameraHardware: Sendable {
         if case .storage(let url) = link { watcher = SimulatedWatcher(link, name: url.lastPathComponent) } else {
             watcher = SimulatedWatcher(link)
         }
+        cameraOnUSB = { value == "simulated-blocked" ? "Sony A7C II" : nil }
         connector = SimulatedConnector(SimulatedCamera(isPlugged: link == .remote) {
             folder.map(SimulatedCamera.stock) ?? SimulatedCamera.demoStock()
         })
+    }
+
+    private static func findOnUSB() -> String? {
+        var devices: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"), &devices) == KERN_SUCCESS else { return nil }
+        defer { IOObjectRelease(devices) }
+        while case let device = IOIteratorNext(devices), device != 0 {
+            defer { IOObjectRelease(device) }
+            func property(_ name: String) -> Any? { IORegistryEntryCreateCFProperty(device, name as CFString, nil, 0)?.takeRetainedValue() }
+            if let name = CardVolumeSource.camera(vendor: property("idVendor") as? Int, product: property("USB Product Name") as? String) {
+                return name
+            }
+        }
+        return nil
     }
 }
 

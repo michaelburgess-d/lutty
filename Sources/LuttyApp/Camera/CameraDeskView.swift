@@ -52,19 +52,7 @@ private struct DeskContent: View {
                     PickView(desk: desk, receiver: receiver)
                 }
             }
-        case .connect where receiver.isSetUp:
-            DeskPanel(symbol: "wifi", title: "Receive photos over Wi-Fi", lines: [
-                "Put the camera and this Mac on the same Wi-Fi or hotspot, then start.",
-                "Each photo you take appears here by itself.",
-                "Or connect the camera with a USB cable.",
-            ], actionTitle: "Start Receiving", action: desk.startReceiving)
-        case .connect:
-            DeskPanel(symbol: "cable.connector", title: "Connect your camera", isWaiting: true, lines: [
-                "Switch the camera on and plug it in with a USB cable that carries data.",
-                "On the camera, choose Remote Shoot to shoot and pick, or Mass Storage to pick only.",
-                "You can also put its card in a reader.",
-                "To get photos over Wi-Fi without a cable, connect once in Remote Shoot and choose Receive over Wi-Fi.",
-            ], footnote: "Lutty is looking. This screen changes by itself.")
+        case .connect: ConnectPanel(desk: desk, isSetUpToReceive: receiver.isSetUp)
         case .needsRemote:
             DeskPanel(symbol: "camera.aperture", title: "Shooting needs Remote Shoot",
                       lines: ["The camera is sharing its card right now."] + DeskSteps.usbMode("Remote Shoot"),
@@ -77,6 +65,38 @@ private struct DeskContent: View {
             DeskPanel(symbol: "web.camera", title: "Your camera is a webcam now",
                       lines: ["It sends clean video to any app. For photos, choose Remote Shoot on the camera instead."],
                       actionTitle: "Open Record", action: { desk.openRecord(deviceID) })
+        }
+    }
+}
+
+/// What to do while no camera is there, or while macOS keeps one back.
+private struct ConnectPanel: View {
+    @ObservedObject var desk: CameraDesk
+    let isSetUpToReceive: Bool
+
+    var body: some View { panel.task { await desk.watchForBlockedCamera() } }
+
+    @ViewBuilder private var panel: some View {
+        if let blocked = desk.blockedCamera {
+            DeskPanel(symbol: "lock", title: "macOS is keeping the camera back", isWaiting: true, lines: [
+                "\(blocked) is plugged in, but Lutty cannot use it yet.",
+                "If macOS asks whether Lutty may use files on a removable volume, choose Allow.",
+                "If you refused before, turn on Removable Volumes for Lutty under Files & Folders, then open Lutty again.",
+                "If it is already on, unplug the camera and plug it in again.",
+            ], footnote: "Lutty is looking. This screen changes by itself.", actionTitle: "Open Privacy Settings", action: desk.openPrivacySettings)
+        } else if isSetUpToReceive {
+            DeskPanel(symbol: "wifi", title: "Receive photos over Wi-Fi", lines: [
+                "Put the camera and this Mac on the same Wi-Fi or hotspot, then start.",
+                "Each photo you take appears here by itself.",
+                "Or connect the camera with a USB cable.",
+            ], actionTitle: "Start Receiving", action: desk.startReceiving)
+        } else {
+            DeskPanel(symbol: "cable.connector", title: "Connect your camera", isWaiting: true, lines: [
+                "Switch the camera on and plug it in with a USB cable that carries data.",
+                "On the camera, choose Remote Shoot to shoot and pick, or Mass Storage to pick only.",
+                "You can also put its card in a reader.",
+                "To get photos over Wi-Fi without a cable, connect once in Remote Shoot and choose Receive over Wi-Fi.",
+            ], footnote: "Lutty is looking. This screen changes by itself.")
         }
     }
 }

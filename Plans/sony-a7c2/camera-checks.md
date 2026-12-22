@@ -1,5 +1,7 @@
 # Checks with the camera
 
+**Done on 22 December 2026**, on the merged code, by USB and without anyone at the camera: part 1 except the photos from the camera's own button, and the rows of part 4 marked Done. Results are in [`hardware-log.md`](research/hardware-log.md).
+
 Everything that still needs the real camera, to do once this work is on `main`. Allow about an hour, plus ten minutes of waiting. The parts are independent, so any one can be done alone. Record results in [`hardware-log.md`](research/hardware-log.md) and remove what passed from `Docs/OPEN_ISSUES.md`.
 
 Before starting:
@@ -46,13 +48,15 @@ Scripts/camera_check.py hotspot
 
 | Do | Expect |
 |---|---|
-| Start Lutty with the camera connected in Remote Shoot | The camera screen opens by itself |
+| Start Lutty from Finder for the first time with the camera connected | macOS asks about files on a removable volume. Wait 15 seconds first: Lutty says that macOS is keeping the camera back. Choose Allow, and the camera appears |
+| The same without a camera, on a Mac or account that was never asked | macOS asks nothing |
+| Done. Start Lutty with the camera connected in Remote Shoot | The camera screen opens by itself |
 | Connect the camera while Lutty is open with a project | A notice with a button. The project stays |
 | Press **Camera** on the start page | It finds the camera |
 | Pick a five-star photo, choose a look, press Return, paste into WhatsApp | The finished picture |
 | Shoot: click in the picture, take a photo, record a clip, change the look | Focus moves there. The photo appears with the look. The clip is saved |
-| Go back to the start page, open Camera, pick a photo and press ⌘O. Repeat with a Composite project open | A new project opens with the photo, its look and its crop |
-| Leave the camera screen | The camera's settings are back |
+| Done, without a crop. Go back to the start page, open Camera, pick a photo and press ⌘O. Repeat with a Composite project open | A new project opens with the photo, its look and its crop |
+| Done. Leave the camera screen, and quit Lutty from it | The camera's settings are back |
 | Change ISO in Lutty, pull the cable, connect again, then leave | The ISO from before Lutty is back |
 | Pull the cable while a clip is copied, then connect it again | A clear message, no broken file, and the copy works again |
 | Mass Storage: eject the card in Finder while Lutty lists it | A clear message, no hang |

@@ -175,6 +175,10 @@ struct CameraRollTests {
         #expect(try await roll.copy(item, .all, into: folder, progress: progress) == copied)
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 3)
 
+        // The first import of a day has no folder yet.
+        let day = out.root.appending(path: "Lutty/2026-12-22")
+        #expect(try await roll.copy(item, .quick, into: day, progress: progress) == [day.appending(path: "DSC00001.JPG")])
+
         // A protected picture is marked on the card, and its copy is an ordinary file.
         try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: raw.path)
         defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: raw.path) }
@@ -256,6 +260,8 @@ struct CameraRollTests {
             #expect(files[0] == files[1] && files[0].first?.path.hasPrefix(cache.root.path) == true)
             #expect(try Data(contentsOf: try #require(files[0].first)) == Data(contentsOf: photo))
             #expect(await camera.log.count { $0.operation == .readFile } == 1)
+            let day = out.root.appending(path: "Lutty/2026-12-22")
+            #expect(try await roll.copy(item, .best, into: day, progress: progress) == [day.appending(path: "DSC00001.ARW")])
             let mode = try FileManager.default.attributesOfItem(atPath: files[0][0].deletingLastPathComponent().path)[.posixPermissions] as? Int
             #expect(mode == 0o700)
 
