@@ -13,6 +13,8 @@ This file tracks the v0.3.0 backlog and its verification. The numbered sections 
 - **Deep blues at three extremes:** with Saturation and Black Point at their highest and Contrast at its lowest, neighbouring steps of a few deep blues swap brightness by up to 0.0008. The gamut limit in `StyleKernels.swift` clips a colour there on purpose, to keep its hue. Left as it is.
 - **Location in some MP4s:** macOS doesn't report the location in an MP4 written by ffmpeg, so `--location include` exports such a clip without it and says nothing (`VideoExport.swift`, `MediaMetadata.swift`). MOV files and MP4s written by macOS work.
 - **Posters and covers** never carry a location, even when it is asked for (`StillExport.swift`).
+- **Large shake may be measured wrongly:** on a drawn test picture 640 pixels wide, a move of 9 pixels between two frames is read correctly, 15 is read as 12, and 25 as 6 the other way, all with full confidence. On a 1920-pixel clip that is about 30 to 45 pixels a frame and up. `StabilisationAnalyzer.registerPair` accepts Vision's answer without comparing it with the pictures. Check real footage first; the likely fix is to test the answer against the pixels, as the fallback for plain shifts already does.
+- **No warning when a mask on a video finds nothing:** with automatic tracking on, `ProductionExport.swift` calls the mask empty only when its track has no frames, so an export can leave a layer out without saying so. A photo gives the "found no" warning.
 - **Old formats:** the v1 library migration, `mergeLegacyStyles` and `importLegacyRecipesIfNeeded` have no Swift tests. The owner has been asked whether to remove them.
 
 ## UX overhaul (branch `experiment/ux-overhaul`) · 22 December 2026
