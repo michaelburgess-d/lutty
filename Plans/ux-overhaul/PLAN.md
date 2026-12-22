@@ -102,5 +102,27 @@ Not settings, because they are fixes: contrast, text sizes, Compare keys, `,` an
 |---|---|
 | Criteria, audits | Done |
 | Wave 1 and settings (1A–1F) | Done: builds, fast tests, parity and CLI smoke tests pass; app opens |
-| Wave 2 (2A–2D) | Done, `c5b05b1`: builds; fast tests, parity and CLI smoke pass. The media tests' five failures are in FOLLOWUPS |
-| Wave 3 (3A–3D) | Written and compiles; last sound and frame-plan fixes, then tests and an independent review |
+| Wave 2 (2A–2D) | Done, `c5b05b1`: builds; fast tests, parity and CLI smoke pass. The media tests' failures are in [OPEN_ISSUES.md](../../Docs/OPEN_ISSUES.md) |
+| Wave 3 (3A–3D) | Done |
+| Independent review | Done: every finding fixed, the last two sets in `9930b15` and `52cec44` |
+
+## Measured result
+
+`Scripts/ui-capture/ux_audit.py`, on the 166 screens that both the first and last captures have, at 1440 × 900. The last capture shows the app at `01f1458`; the commits after it change behaviour and wording, not layout.
+
+| Measure | Before | After |
+|---|---|---|
+| Picture's share of the window at launch | 17.8 % | 44.5 % |
+| Picture's share, styling a video | 10.0 % | 40.0 % |
+| Picture's share, styling a photo | 50.2 % | 50.9 % |
+| Lowest contrast, secondary text | 4.24 | 5.57 |
+| Lowest contrast, muted text | 2.06 | 4.61 |
+| Targets under 24 pt | 68 | 4 |
+| Targets 24–27 pt | 165 | 189 |
+| Pickers VoiceOver reads twice | 55 | 0 |
+| Same name and identifier twice on one screen | 29 | 8 |
+| Controls with no spoken name | 8 | 2 |
+| Controls with no tooltip | 91 | 7 |
+| Disabled controls that don't say why | 1 | 0 |
+
+The last capture has 64 more screens, most with an edited clip on the timeline, which the first one never showed. They add 21 targets under 24 pt: title and moment bars 15–16 pt tall, effect chips 16 pt tall, and cut buttons 16 pt wide.
