@@ -101,5 +101,5 @@ Not settings, because they are fixes: contrast, text sizes, Compare keys, `,` an
 | Wave | State |
 |---|---|
 | Criteria, audits | Done |
-| Wave 1 and settings (1A–1F) | Written; app compiles; tests running |
-| Wave 2 | Not started |
+| Wave 1 and settings (1A–1F) | Done: builds, fast tests, parity and CLI smoke tests pass; app opens |
+| Wave 2 | Being written by 2A–2D since 2026-12-22 |

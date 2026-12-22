@@ -98,5 +98,5 @@ These are the current look, so use them instead of the old captures. A full set 
 | `project-stream`: the page, a section and the tab are all called "Stream", and "6 Camera" reads as six cameras. Name the scene clearly | 2D |
 | `project-edit-media`: Library has an icon-only button alone on the right, with large gaps. Label it and join it to the group | 2B |
 | `project-edit-export`: the Export button doesn't say what it will do; the card repeats only "Original Size". Covered by your step 3 | 2B |
-| `project-edit-media`, `-export`: a faint smudge beside the tab titles, before "Collapse All" | 2D |
+| `project-edit-media`, `-export`: the small header artwork beside the tab titles (`TabArtwork`) is so faint and cropped that it looks like a smudge. It was there before round one. Drop it where the header has tabs; keep the larger artwork at the foot of the panel | 2D |
 | `project-edit-media`: the timeline tools are ten unnamed icons in a tight block. Covered by A28 | 2D |
