@@ -28,6 +28,15 @@ enum BatchCarouselOrderMode: String, CaseIterable, Identifiable, Sendable {
     case custom = "Custom"
 
     var id: Self { self }
+
+    /// The order as the export card and plan say it.
+    var cardTitle: String {
+        switch self {
+        case .library: "Library order"
+        case .profileGrid: "Profile Grid order"
+        case .custom: "Your own order"
+        }
+    }
 }
 
 /// Carousel split-panorama and Batch Carousel export helpers on `Workspace`.
@@ -191,10 +200,6 @@ extension Workspace {
     /// `ProjectExportDestination` and `Include Location (GPS)`.
     @discardableResult
     func enqueueCarouselSplit(for source: URL, preset: ExportTarget, location: Bool, directory: URL?) -> Bool {
-        if exportPreparation != nil {
-            status = "Already preparing an export."
-            return false
-        }
         let splitPreset: ExportTarget = (preset == .instagramPortrait) ? .instagramPortrait : .instagramFeed
         let slideCount = CarouselSplitPlan.slideRange.contains(carouselSplitSlides)
             ? carouselSplitSlides
@@ -269,9 +274,7 @@ extension Workspace {
             carouselSplitOutputs: outputs,
             writeCaptionSidecar: exportWriteCaptionSidecar
         )
-        exportJobs.append(job)
-        trackQueuedExports([job])
-        scheduleExports()
+        queueExportRun([job], name: "")
         status = "Queued \(slideCount)-slide panorama split · \(folder.lastPathComponent)"
         return true
     }
@@ -280,10 +283,6 @@ extension Workspace {
     /// and `Include Location (GPS)` (Plan 117 §2.2).
     @discardableResult
     func enqueueBatchCarousel(_ sources: [URL]) -> Bool {
-        if exportPreparation != nil {
-            status = "Already preparing an export."
-            return false
-        }
         guard let firstSource = sources.first else {
             status = "Select files to export."
             return false
@@ -354,9 +353,7 @@ extension Workspace {
             ))
         }
 
-        exportJobs += pending
-        trackQueuedExports(pending)
-        scheduleExports()
+        queueExportRun(pending, name: groupTitle)
 
         var notes: [String] = ["Queued \(pending.count)-slide carousel · \(folder.lastPathComponent)"]
         if !plan.skipped.isEmpty {
@@ -367,21 +364,6 @@ extension Workspace {
         }
         status = notes.joined(separator: " ")
         return true
-    }
-
-    /// Retries all failed or cancelled jobs belonging to an export group.
-    func retryExportGroup(_ groupID: UUID) {
-        let ids = exportJobs
-            .filter { $0.groupID == groupID && [.failed, .cancelled].contains($0.status) && $0.grade != nil }
-            .map(\.id)
-        for id in ids {
-            retryExport(id)
-        }
-    }
-
-    /// Opens the exported carousel folder in Finder.
-    func revealExportFolder(_ url: URL) {
-        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     // MARK: - Inline Batch Carousel Ordering (`UX-251`)

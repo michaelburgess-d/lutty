@@ -47,6 +47,11 @@ extension Workspace {
         )
     }
 
+    /// Whether the controls row says why Multi shows Single. Not while the stage itself says it.
+    var showsMultiReasonRow: Bool {
+        layout.arrangement == .multi && !multiPreviewEffective && !showsMultiNeedsSelectionScreen
+    }
+
     /// Why Multi, chosen, shows Single: the note in the preview's controls row, and the Multi icon's tooltip.
     var multiPreviewSingleReason: String {
         if batchSelection.count < 2 { return "Select two or more files for Multi" }

@@ -135,9 +135,19 @@ struct NLETimelineTests {
 
     // MARK: - Adaptive Ruler Ticks
 
+    @Test func rulerLabelsWriteTimesAsTheTransportDoes() {
+        func label(_ time: Double, step: Double) -> String {
+            NLETimelineGeometry.formatRulerLabel(time: time, step: step, frameRate: 30, isFrameStep: false)
+        }
+        #expect(label(65, step: 5) == "1:05")
+        #expect(label(3.5, step: 0.5) == "0:03.5")
+        #expect(label(3.25, step: 0.25) == "0:03.25")
+        #expect(NLETimelineGeometry.formatRulerLabel(time: 61.5, step: 1 / 30.0, frameRate: 30) == "1:01:15")
+    }
+
     @Test func adaptiveRulerTicksAcrossFrameRatesAndZooms() {
         for fps in [24.0, 30.0, 60.0] {
-            // Frame-level zoom -> MM:SS:fr labels
+            // Frame-level zoom -> M:SS:FF labels
             let frameZoomPPS = fps * 80.0
             let frameTicks = NLETimelineGeometry.rulerTicks(
                 duration: 2.0,
@@ -149,7 +159,7 @@ struct NLETimelineTests {
             #expect(!majorFrameTicks.isEmpty)
             #expect(majorFrameTicks.allSatisfy { ($0.label ?? "").split(separator: ":").count == 3 })
 
-            // Sub-second zoom -> MM:SS.ff labels
+            // Sub-second zoom -> M:SS.t labels
             let subSecTicks = NLETimelineGeometry.rulerTicks(
                 duration: 10.0,
                 frameRate: fps,
@@ -161,7 +171,7 @@ struct NLETimelineTests {
             #expect(majorSubSec.allSatisfy { ($0.label ?? "").contains(".") })
             #expect(subSecTicks.contains { !$0.isMajor })
 
-            // Multi-second zoom -> MM:SS labels
+            // Multi-second zoom -> M:SS labels
             let coarseTicks = NLETimelineGeometry.rulerTicks(
                 duration: 120.0,
                 frameRate: fps,
@@ -1521,6 +1531,40 @@ struct NLETimelineTests {
         let closedSegs = closed.timeline.segments(sourceDuration: source)
         #expect(closedSegs.allSatisfy { !$0.isGap })
         #expect(abs((closedSegs.last?.end ?? 0) - 5.0) < 0.05)
+    }
+
+    @Test func trimmingAndRemovingCutsKeepTheOtherTransitions() throws {
+        let source = CMTime(value: 12, timescale: 1)
+        var timeline = TimelineEdits()
+        for cut in [3, 6, 9] {
+            _ = timeline.split(at: CMTime(value: CMTimeValue(cut), timescale: 1), sourceDuration: source)
+        }
+        let shots = timeline.segments(sourceDuration: source)
+        try #require(shots.count == 4)
+        let transitions = [1, 3].map {
+            TimelineTransition(incomingSectionID: shots[$0].sectionID, duration: 0.4, audioSplitOffset: -0.2)
+        }
+        timeline.transitions = transitions
+
+        // A head trim, two cut rolls and a tail trim leave every cut in place, so every transition stays.
+        let trims: [(shot: Int, edge: NLETrimEdge, delta: Double)] = [
+            (0, .leading, 0.5), (1, .trailing, 0.5), (2, .leading, -0.5), (3, .trailing, -0.5),
+        ]
+        for trim in trims {
+            let outcome = try #require(SingleClipTimelineOperations.trimEdge(
+                timeline: timeline, segments: shots, segmentID: shots[trim.shot].id, edge: trim.edge,
+                deltaSeconds: trim.delta, sourceDuration: 12))
+            #expect(outcome.timeline.transitions == transitions, "shot \(trim.shot) \(trim.edge)")
+        }
+
+        // Removing a cut takes only that cut's own transition.
+        func removing(_ left: Int) throws -> [TimelineTransition] {
+            let join = "join:\(shots[left].id.uuidString)->\(shots[left + 1].id.uuidString)"
+            return try #require(SingleClipTimelineOperations.removeCut(
+                timeline: timeline, segments: shots, joinID: join, sourceDuration: 12)).timeline.transitions
+        }
+        #expect(try removing(1) == transitions)
+        #expect(try removing(0) == [transitions[1]])
     }
 
     @Test func overlayLaneLayoutStacksOverlappingTitlesAndCountsOverflow() {

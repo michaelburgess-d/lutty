@@ -898,7 +898,7 @@ struct WorkflowNodeCanvasTests {
         #expect(WorkflowNode(kind: .filter(.predicate(.isRAW(true)))).parameterSummary() == "Keep if Is RAW")
         #expect(WorkflowNode(kind: .merge).parameterSummary() == "Combine branches")
         #expect(WorkflowNode(kind: .audioMatch).parameterSummary() == "Match audio loudness & tone")
-        #expect(WorkflowNode(kind: .unify).parameterSummary() == "Assemble Unify reel")
+        #expect(WorkflowNode(kind: .unify).parameterSummary() == "Assemble the reel")
         #expect(WorkflowNode(kind: .composite).parameterSummary() == "Apply Composite scenes")
     }
 

@@ -31,7 +31,7 @@ struct VideoFXControls: View {
             PlayheadScope { freezePopMacroButton }
 
             if spans.isEmpty {
-                LuttyRowNote("Choose an effect above to add a time-ranged FX span at the playhead.")
+                LuttyRowNote("Choose an effect above to add it at the playhead. Its ends set when it plays.")
             } else {
                 LuttyDivider()
                 activeSpansList
@@ -149,7 +149,7 @@ struct VideoFXControls: View {
             .accessibilityLabel("Enable \(span.kind.displayName)")
             .optionTooltip(
                 span.enabled ? "Disable \(span.kind.displayName)" : "Enable \(span.kind.displayName)",
-                detail: "Toggle this effect span on or off without removing it."
+                detail: "Turn this effect on or off without removing it."
             )
 
             Image(systemName: Self.symbol(for: span.kind))
@@ -170,18 +170,9 @@ struct VideoFXControls: View {
 
             Spacer(minLength: 4)
 
-            Button {
+            LuttyCloseButton(label: "Remove \(span.kind.displayName)", detail: "Take this effect off the clip.") {
                 workspace.removeVideoFXSpan(id: span.id)
-            } label: {
-                Image(systemName: "xmark")
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Remove \(span.kind.displayName)")
-            .optionTooltip("Remove \(span.kind.displayName)", detail: "Remove this video FX span from the clip.")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -239,7 +230,8 @@ struct VideoFXControls: View {
                     resetTo: 0.6,
                     accessibilityTitle: "\(span.kind.displayName) intensity",
                     isOverridden: !keyframeTimes.isEmpty,
-                    defaultLabel: "60%"
+                    defaultLabel: "60%",
+                    onEditingChanged: workspace.sliderEditing
                 )
 
                 Button {
@@ -248,7 +240,7 @@ struct VideoFXControls: View {
                     Text(hasKeyframeHere ? "◆" : "◇")
                         .font(LuttyTheme.secondaryFont.weight(.semibold))
                         .foregroundStyle(hasKeyframeHere ? LuttyTheme.accent : LuttyTheme.secondary)
-                        .frame(width: 26, height: 24)
+                        .frame(width: 28, height: 28)
                         .background {
                             LuttyTheme.optionSurface(selected: hasKeyframeHere, cornerRadius: LuttyTheme.fieldCornerRadius)
                         }
@@ -317,7 +309,7 @@ struct VideoFXControls: View {
                         set: { nextRate in
                             var updated = span
                             updated.rate = nextRate
-                            workspace.updateVideoFXSpan(updated)
+                            workspace.updateVideoFXSpan(updated, control: "rate")
                         }
                     ),
                     range: VideoFXSpan.rateRange,
@@ -325,7 +317,8 @@ struct VideoFXControls: View {
                     readout: String(format: "%.1f×", locale: Self.posix, span.clampedRate),
                     resetTo: 1.0,
                     accessibilityTitle: "\(span.kind.displayName) rate",
-                    defaultLabel: "1.0×"
+                    defaultLabel: "1.0×",
+                    onEditingChanged: workspace.sliderEditing
                 )
             }
 
@@ -396,7 +389,7 @@ struct VideoFXControls: View {
                         .buttonStyle(LuttyButtonStyle(compact: true))
                         .disabled(workspace.duration <= 0)
                         .accessibilityLabel("Set effect start to playhead")
-                        .optionTooltip("Start = Playhead", detail: "Move the start of this FX span to the current playhead.")
+                        .optionTooltip("Start = Playhead", detail: "Start this effect at the current playhead.")
                     }
 
                     HStack(spacing: 8) {
@@ -415,7 +408,7 @@ struct VideoFXControls: View {
                         .buttonStyle(LuttyButtonStyle(compact: true))
                         .disabled(workspace.duration <= 0)
                         .accessibilityLabel("Set effect end to playhead")
-                        .optionTooltip("End = Playhead", detail: "Move the end of this FX span to the current playhead.")
+                        .optionTooltip("End = Playhead", detail: "End this effect at the current playhead.")
                     }
 
                     LuttySlider(
@@ -425,7 +418,8 @@ struct VideoFXControls: View {
                             set: { nextFade in
                                 var updated = span
                                 updated.fadeIn = nextFade
-                                workspace.updateVideoFXSpan(updated, label: "Adjust \(span.kind.displayName) Fade In")
+                                workspace.updateVideoFXSpan(updated, label: "Adjust \(span.kind.displayName) Fade In",
+                                                            control: "fadeIn")
                             }
                         ),
                         range: Self.fadeRange,
@@ -433,7 +427,8 @@ struct VideoFXControls: View {
                         readout: LuttyTimeFormat.seconds(span.fadeIn, decimals: 2),
                         resetTo: 0.25,
                         accessibilityTitle: "\(span.kind.displayName) fade in",
-                        defaultLabel: "0.25s"
+                        defaultLabel: "0.25s",
+                        onEditingChanged: workspace.sliderEditing
                     )
 
                     LuttySlider(
@@ -443,7 +438,8 @@ struct VideoFXControls: View {
                             set: { nextFade in
                                 var updated = span
                                 updated.fadeOut = nextFade
-                                workspace.updateVideoFXSpan(updated, label: "Adjust \(span.kind.displayName) Fade Out")
+                                workspace.updateVideoFXSpan(updated, label: "Adjust \(span.kind.displayName) Fade Out",
+                                                            control: "fadeOut")
                             }
                         ),
                         range: Self.fadeRange,
@@ -451,7 +447,8 @@ struct VideoFXControls: View {
                         readout: LuttyTimeFormat.seconds(span.fadeOut, decimals: 2),
                         resetTo: 0.25,
                         accessibilityTitle: "\(span.kind.displayName) fade out",
-                        defaultLabel: "0.25s"
+                        defaultLabel: "0.25s",
+                        onEditingChanged: workspace.sliderEditing
                     )
                 }
             }
@@ -531,7 +528,7 @@ struct VideoFXControls: View {
                 tolerance: Self.keyframeTolerance
             )
         }
-        workspace.updateVideoFXSpan(updated)
+        workspace.updateVideoFXSpan(updated, control: "intensity")
     }
 
     private func toggleIntensityKeyframe(for span: VideoFXSpan) {

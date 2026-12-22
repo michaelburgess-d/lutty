@@ -35,7 +35,7 @@ struct StyleLayerMenu: View {
             Button("Edit Mask") {
                 if workspace.page != .looks { workspace.page = .looks }
                 workspace.drillIntoLocalMask(layer.id)
-                LuttySectionRegistry.open("styles.mask")
+                workspace.openMaskEditor()
             }
         }
         Button(layer.enabled ? "Hide Layer" : "Show Layer") {
@@ -242,7 +242,7 @@ struct StyleLayerMenu: View {
             LuttyNativeMenu.addItem(to: menu, title: "Edit Mask") {
                 if workspace.page != .looks { workspace.page = .looks }
                 workspace.drillIntoLocalMask(layerID)
-                LuttySectionRegistry.open("styles.mask")
+                workspace.openMaskEditor()
             }
         }
 
@@ -483,11 +483,9 @@ struct StyleTileMenu: View {
     let look: Cube?
 
     var body: some View {
-        let counts = workspace.fileScopeCounts
-        let hasOtherSelected = workspace.selectedTargets.contains { $0 != workspace.selection }
-        let applySelectedTitle = "Apply to \(FileScopeLabel.selectedFiles(counts.selected))"
+        let applySelectedTitle = workspace.applyStyleToSelectionTitle
         let applySelectedAvailability = ActionAvailability.when(
-            hasOtherSelected,
+            workspace.stylesReachOtherFiles,
             item: applySelectedTitle,
             requirement: "select another file; this one is the source"
         )
@@ -563,11 +561,9 @@ struct StyleTileMenu: View {
     @MainActor
     static func nsMenu(workspace: Workspace, look: Cube?) -> NSMenu {
         let menu = LuttyNativeMenu.menu(title: look?.title ?? "Original")
-        let counts = workspace.fileScopeCounts
-        let hasOtherSelected = workspace.selectedTargets.contains { $0 != workspace.selection }
-        let applySelectedTitle = "Apply to \(FileScopeLabel.selectedFiles(counts.selected))"
+        let applySelectedTitle = workspace.applyStyleToSelectionTitle
         let applySelectedAvailability = ActionAvailability.when(
-            hasOtherSelected,
+            workspace.stylesReachOtherFiles,
             item: applySelectedTitle,
             requirement: "select another file; this one is the source"
         )
@@ -656,6 +652,56 @@ struct StyleTileMenu: View {
             }
         }
         LuttyNativeMenu.trimTrailingSeparators(in: menu)
+        return menu
+    }
+
+    /// The same menu for a saved custom style, with Rename and Delete.
+    @MainActor
+    static func nsMenu(workspace: Workspace, custom style: CustomAdjustmentStyle,
+                       onRename: @escaping @MainActor () -> Void) -> NSMenu {
+        let menu = LuttyNativeMenu.menu(title: style.name)
+        if let drilled = workspace.drilledLocalMaskLayer {
+            LuttyNativeMenu.addItem(to: menu, title: "Apply \(style.name) to \(drilled.name)") {
+                workspace.applyCustomAdjustmentStyle(style, mode: .only)
+            }
+        } else {
+            LuttyNativeMenu.addItem(to: menu, title: "Use Only \(style.name)") {
+                workspace.endBrushing()
+                workspace.applyCustomAdjustmentStyle(style, mode: .only)
+            }
+            LuttyNativeMenu.addItem(to: menu, title: "Stack on Base Look") {
+                workspace.applyCustomAdjustmentStyle(style, mode: .stack)
+            }
+            LuttyNativeMenu.addItem(to: menu, title: "Brush In \(style.name)") {
+                workspace.applyCustomAdjustmentStyle(style, mode: .brush)
+            }
+            LuttyNativeMenu.addItem(to: menu, title: "Apply \(style.name), Then Brush Out") {
+                workspace.applyCustomAdjustmentStyle(style, mode: .brushOut)
+            }
+            LuttyNativeMenu.addSeparator(to: menu)
+            let title = workspace.applyStyleToSelectionTitle
+            let availability = ActionAvailability.when(
+                workspace.stylesReachOtherFiles,
+                item: title,
+                requirement: "select another file; this one is the source"
+            )
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: availability.inlineLabel(title),
+                enabled: !availability.isDisabled,
+                toolTip: availability.menuHelpTag
+                    ?? "Apply “\(style.name)” to this file and the selected files, keeping their Local Masks and Normalise Source settings."
+            ) {
+                workspace.endBrushing()
+                workspace.applyCustomAdjustmentStyle(style, mode: .only)
+                workspace.applyCustomStyle(style, to: workspace.selectedTargets)
+            }
+        }
+        LuttyNativeMenu.addSeparator(to: menu)
+        LuttyNativeMenu.addItem(to: menu, title: "Rename…", action: onRename)
+        LuttyNativeMenu.addItem(to: menu, title: "Delete") {
+            workspace.deleteCustomAdjustmentStyle(style.id)
+        }
         return menu
     }
 }

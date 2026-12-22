@@ -4,36 +4,6 @@ import SwiftUI
 import LuttyUnify
 import LuttyProject
 
-/// View-only NLE timeline commands surfaced in the Command Palette (`⌘K`).
-enum NLETimelineCommand: String, CaseIterable, Sendable {
-    case zoomIn
-    case zoomOut
-    case fit
-    case toggleSnapping
-
-    var entryID: String { "nle.timeline.\(rawValue)" }
-
-    var title: String {
-        switch self {
-        case .zoomIn: "Timeline: Zoom In"
-        case .zoomOut: "Timeline: Zoom Out"
-        case .fit: "Timeline: Fit Timeline"
-        case .toggleSnapping: "Timeline: Toggle Magnetic Snapping"
-        }
-    }
-
-    var keywords: [String] {
-        switch self {
-        case .zoomIn: ["timeline", "nle", "zoom", "magnify", "ruler"]
-        case .zoomOut: ["timeline", "nle", "zoom", "ruler"]
-        case .fit: ["timeline", "nle", "zoom", "fit", "reset"]
-        case .toggleSnapping: ["timeline", "nle", "snap", "magnetic", "cuts", "markers"]
-        }
-    }
-
-    var suggestedAction: String { "Run" }
-}
-
 /// View-only shell layout commands surfaced in the Command Palette (`⌘K`) (`UX-134`, `UX-022`).
 enum ShellLayoutCommand: String, CaseIterable, Sendable {
     case inspectorLeft
@@ -92,14 +62,16 @@ enum ProjectPaletteCommand: String, CaseIterable, Sendable {
         }
     }
 
-    var shortcutText: String? {
+    /// The shortcut action this row stands for. Its key comes from the person's shortcuts, and the action gets no
+    /// second row of its own.
+    var shortcutAction: ShortcutAction? {
         switch self {
-        case .newProject: "⇧⌘N"
-        case .openProject: "⇧⌘O"
-        case .saveProject: "⌘S"
-        case .saveProjectAs: "⇧⌘S"
-        case .projectSettings: "⌥⌘,"
-        case .closeProject: "⌘W"
+        case .newProject: .newProject
+        case .openProject: .openProject
+        case .saveProject: .saveProject
+        case .saveProjectAs: .saveProjectAs
+        case .projectSettings: .projectSettings
+        case .closeProject: .closeProject
         case .consolidateMedia, .createReelFromSelection, .createCompositeFromSelection: nil
         }
     }
@@ -162,8 +134,6 @@ enum PaletteCommand: Sendable {
     case helpTopic(String)
     /// Opens Updates (`What's New`), optionally expanding the matching release disclosure (`UX-126`). Changes no edits.
     case whatsNew(releaseID: String?)
-    /// Runs an NLE timeline view control (zoom, fit, magnetic snapping). Changes no edits.
-    case nleTimeline(NLETimelineCommand)
     /// Runs a shell layout preference command (Inspector side, Collapse/Expand All Sections). Changes no edits.
     case shellLayout(ShellLayoutCommand)
     /// Routes the clean external viewer to a secondary display (`nil` returns to Main Window Only, `UX-252`).
@@ -204,8 +174,17 @@ final class CommandPaletteModel: ObservableObject {
     @Published var selectedID: String?
     /// Why the last Return did nothing, or what it did when the palette stayed open.
     @Published private(set) var notice: String?
+    /// The command waiting for new keys. While it is set, every key goes to it instead of the search.
+    @Published private(set) var recording: ShortcutRecording?
     /// Incremented to move keyboard focus back into the search field.
     @Published private(set) var focusRequest = 0
+
+    struct ShortcutRecording {
+        let title: String
+        let action: ShortcutAction
+        /// Keys other commands already use, waiting for the person to replace them or not.
+        var overlap: (chord: ShortcutChord, message: String)?
+    }
 
     private(set) var commands: [String: PaletteCommand] = [:]
     private var entriesByID: [String: PaletteEntry] = [:]
@@ -253,6 +232,7 @@ final class CommandPaletteModel: ObservableObject {
     /// open panel the command shows is not covered by the palette.
     func close(then: (@MainActor @Sendable () -> Void)? = nil) {
         guard isPresented else { return }
+        endRecording()
         isPresented = false
         let window = restoreWindow
         let responder = restoreResponder
@@ -289,7 +269,33 @@ final class CommandPaletteModel: ObservableObject {
         guard entry.id != selectedID else { return }
         selectedID = entry.id
         let availability = entry.disabledReason.map { "Unavailable: \($0)" } ?? entry.suggestedAction
-        AccessibilityNotification.Announcement("\(CommandPaletteOverlay.kindTitle(entry)), \(entry.title). \(availability)").post()
+        let value = entry.valueText.map { ", \($0)" } ?? ""
+        AccessibilityNotification.Announcement(
+            "\(CommandPaletteOverlay.kindTitle(entry)), \(entry.title)\(value). \(availability)"
+        ).post()
+    }
+
+    func beginRecording(_ action: ShortcutAction, title: String) {
+        recording = ShortcutRecording(title: title, action: action)
+        LuttySettings.shared.isRecordingShortcut = true
+        notice = nil
+        AccessibilityNotification.Announcement("Press the new keys for \(title). Escape keeps the old ones.").post()
+    }
+
+    func noteOverlap(_ chord: ShortcutChord, message: String) {
+        recording?.overlap = (chord, message)
+        AccessibilityNotification.Announcement("\(message) Return replaces, Escape keeps the old keys.").post()
+    }
+
+    func endRecording() {
+        guard recording != nil else { return }
+        recording = nil
+        LuttySettings.shared.isRecordingShortcut = false
+    }
+
+    /// Shows new values and keys in the rows already listed, without changing their order under the person's hand.
+    func refreshRows() {
+        results = results.map { entriesByID[$0.id] ?? $0 }
     }
 
     func command(for entry: PaletteEntry) -> PaletteCommand? {
@@ -305,6 +311,11 @@ final class CommandPaletteModel: ObservableObject {
     }
 
     func requestFocus() { focusRequest += 1 }
+
+    /// Something was typed, and neither the commands nor the files have it.
+    var nothingMatches: Bool {
+        results.isEmpty && !searchingMedia && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     func refreshResults(keepSelection: Bool) {
         guard isPresented else { return }
@@ -350,7 +361,7 @@ final class CommandPaletteModel: ObservableObject {
                             disabledReason: availability.disabledReason)
     }
 
-    /// Recent entries, then the most used, then everything else in title order.
+    /// Recent entries, then the most used, then the everyday starters that work now, then the rest in title order.
     private func emptyQueryResults(_ used: [String: PaletteIndex.Usage]) -> [PaletteEntry] {
         let known = used.filter { entriesByID[$0.key] != nil }
         let recent = known.compactMap { id, use in use.lastUsed.map { (id, $0) } }
@@ -358,7 +369,9 @@ final class CommandPaletteModel: ObservableObject {
         let frequent = known.filter { !recent.contains($0.key) && $0.value.count > 1 }
             .sorted { $0.value.count != $1.value.count ? $0.value.count > $1.value.count : $0.key < $1.key }
             .prefix(5).map(\.key)
-        let leading = (recent + frequent).compactMap { entriesByID[$0] }
+        let own = Set(recent + frequent)
+        let starters = PaletteIndex.starterIDs.filter { !own.contains($0) && entriesByID[$0]?.isEnabled == true }
+        let leading = (recent + frequent + starters).compactMap { entriesByID[$0] }
         let ids = Set(leading.map(\.id))
         let rest = index.search("", usage: [:], limit: Self.resultLimit + ids.count).filter { !ids.contains($0.id) }
         return Array((leading + rest).prefix(Self.resultLimit))
@@ -454,7 +467,7 @@ extension Workspace {
 
     func runSelectedPaletteEntry(keepOpen: Bool) {
         guard let entry = commandPalette.selectedEntry else {
-            NSSound.beep()
+            if commandPalette.nothingMatches { searchHelpFromPalette() } else { NSSound.beep() }
             return
         }
         runPaletteEntry(entry, keepOpen: keepOpen)
@@ -463,6 +476,7 @@ extension Workspace {
     /// Checks availability again, because state can change while the palette is open, then runs the entry.
     func runPaletteEntry(_ entry: PaletteEntry, keepOpen: Bool) {
         let palette = commandPalette
+        palette.endRecording()
         palette.selectedID = entry.id
         guard let command = palette.command(for: entry) else { return }
         if let reason = paletteAvailability(command).disabledReason {
@@ -470,6 +484,8 @@ extension Workspace {
             NSSound.beep()
             return
         }
+        // Return changes a simple setting where it's listed; Command-Return opens it in Settings.
+        if !keepOpen, case .setting(let key) = command, changeSettingFromPalette(entry, key: key) { return }
         if keepOpen && !paletteCommandLeavesPalette(command) {
             let failure = performPaletteCommand(command)
             if failure == nil { palette.noteUsed(entry) }
@@ -494,13 +510,90 @@ extension Workspace {
         }
     }
 
+    /// Moves a setting to its next value and keeps the palette open. False for one that has to be opened instead.
+    private func changeSettingFromPalette(_ entry: PaletteEntry, key: String) -> Bool {
+        let settings = LuttySettings.shared
+        guard let descriptor = SettingsRegistry.descriptor(for: key),
+              let next = descriptor.nextValue(after: settings.value(for: key) ?? descriptor.defaultValue) else { return false }
+        let palette = commandPalette
+        do {
+            try settings.set(next, for: key)
+            palette.noteUsed(entry)
+            palette.replace(entries: paletteEntries(), media: paletteMediaSource(), selection: selection)
+            palette.refreshRows()
+            palette.show("\(descriptor.title): \(settings.formattedValue(for: descriptor))")
+        } catch {
+            palette.show(error.localizedDescription)
+            NSSound.beep()
+        }
+        palette.requestFocus()
+        return true
+    }
+
+    /// Closes the palette and looks for the typed words in Help.
+    func searchHelpFromPalette() {
+        let query = commandPalette.query
+        commandPalette.close { [weak self] in self?.openHelp(topicQuery: query) }
+    }
+
+    /// Set Shortcut… on a command's row: the next keys pressed become its shortcut.
+    func beginPaletteShortcut(_ entry: PaletteEntry) {
+        guard let action = entry.shortcutAction else {
+            NSSound.beep()
+            return
+        }
+        commandPalette.selectedID = entry.id
+        commandPalette.beginRecording(action, title: entry.title)
+        commandPalette.requestFocus()
+    }
+
+    func setPaletteShortcut(_ chord: ShortcutChord, replacing: Bool = false) {
+        let palette = commandPalette
+        guard let recording = palette.recording else { return }
+        var profile = LuttySettings.shared.shortcuts
+        let result = profile.assign(chord, to: recording.action, replacing: replacing)
+        switch result {
+        case .assigned:
+            LuttySettings.shared.shortcuts = profile
+            palette.endRecording()
+            palette.replace(entries: paletteEntries(), media: paletteMediaSource(), selection: selection)
+            palette.refreshRows()
+            palette.show("\(recording.title) is now \(chord.display).")
+        case .reserved:
+            palette.endRecording()
+            palette.show("\(result.message(for: chord) ?? "") The shortcut wasn’t changed.")
+            NSSound.beep()
+        case .overlaps:
+            palette.noteOverlap(chord, message: result.message(for: chord) ?? "")
+        }
+    }
+
+    func cancelPaletteShortcut() {
+        commandPalette.endRecording()
+        commandPalette.show("The shortcut wasn’t changed.")
+        commandPalette.requestFocus()
+    }
+
+    /// Every key while a shortcut is being set. Return replaces an overlap; Escape keeps the old keys.
+    private func recordPaletteShortcut(_ event: NSEvent) {
+        guard !event.isARepeat, let recording = commandPalette.recording else { return }
+        let logical = ShortcutRouter.chord(event, physical: false)
+        if logical == ShortcutChord("escape") {
+            cancelPaletteShortcut()
+        } else if logical == ShortcutChord("return"), let overlap = recording.overlap {
+            setPaletteShortcut(overlap.chord, replacing: true)
+        } else if let chord = ShortcutRecorder.chord(event, logical: logical, physical: false) {
+            setPaletteShortcut(chord)
+        }
+    }
+
     /// Commands that open a panel or sheet, or move keyboard focus, close the palette even with ⌘Return.
     private func paletteCommandLeavesPalette(_ command: PaletteCommand) -> Bool {
         switch command {
         case .project, .recentProject:
             return true
         case .action(let action):
-            return [.openFolder, .importMedia, .importStyles, .grabFrame, .pasteEditsSpecial, .showHistory, .focusSearch,
+            return [.openFolder, .importMedia, .importStyles, .fullScreenPreview, .openSegmentSpeed, .pasteEditsSpecial, .showHistory, .focusSearch,
                     .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch, .openModels].contains(action)
         case .recentFolder, .control, .inspectorSection, .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew,
              .findFrames, .goToTime:
@@ -508,7 +601,7 @@ extension Workspace {
             return true
         case .tab, .exportPreset, .userExportPreset, .textPreset, .unifyStyle, .media:
             return cropDraftNeedsConfirmation
-        case .style, .recipe, .nleTimeline, .shellLayout, .externalViewerDisplay, .recordSteps, .selectPicks:
+        case .style, .recipe, .shellLayout, .externalViewerDisplay, .recordSteps, .selectPicks:
             return false
         }
     }
@@ -678,13 +771,6 @@ extension Workspace {
                 LuttySectionRegistry.open("updates.history")
                 LuttySectionRegistry.open("updates.release.\(releaseID)")
             }
-        case .nleTimeline(let command):
-            switch command {
-            case .zoomIn: zoomInTimeline()
-            case .zoomOut: zoomOutTimeline()
-            case .fit: fitTimeline()
-            case .toggleSnapping: toggleTimelineSnapping()
-            }
         case .shellLayout(let command):
             switch command {
             case .inspectorLeft: setLayoutSide(.left)
@@ -732,7 +818,7 @@ extension Workspace {
             setPreviewArrangement(.single)
         }
         let readout = viewerZoomReadout
-        let notice = "Viewer Zoom (\(readout)) — in the Preview controls below (1 Fit, 2 Actual Size)"
+        let notice = "Viewer Zoom (\(readout)) — in the Preview controls below"
         lastCommandNotice = notice
         status = notice
         AccessibilityNotification.Announcement("Viewer Zoom, \(readout), in the Preview controls below the viewer.").post()
@@ -747,7 +833,7 @@ extension Workspace {
             return
         }
         OptionTooltips.dismissAll()
-        if (destination == .vignette || destination == .shotMatch) && isEditingAdjustmentLayer {
+        if destination.leavesMask, isEditingAdjustmentLayer || drilledLocalMaskLayer != nil {
             selectWholeImageTarget()
         }
         if destination == .tonalRGB && isEditingShotPicture {
@@ -775,7 +861,8 @@ extension Workspace {
         if plan.shouldLeaveFullscreen { leavePreviewFullscreen() }
         // Check after switching pages so leaving auto-revealed Settings never closes the Inspector on the destination.
         if !layout.isShown(.inspector) { showLayoutRegion(.inspector) }
-        paletteJump.begin(destination, page: resolvedTarget, selection: selection)
+        paletteJump.begin(destination, page: resolvedTarget, selection: selection,
+                          insideMask: drilledLocalMaskLayer != nil)
     }
 
     /// The shared availability rule, plus controls this window only draws for some media.
@@ -842,7 +929,8 @@ extension Workspace {
         switch action {
         case .settingsTab, .helpTab, .updatesTab, .openModels, .openFolder, .importMedia,
              .quickCaptureLast, .quickCaptureDesktop, .quickCaptureAllSources, .quickCaptureWindow,
-             .toggleRecordMicrophoneMute:
+             .toggleRecordMicrophoneMute,
+             .newProject, .openProject, .saveProject, .saveProjectAs, .projectSettings, .closeProject:
             return nil
         case .recordCaptureTab:
             return projectNavigationUnavailableReason(forTab: .recordCapture)
@@ -866,7 +954,7 @@ extension Workspace {
             return projectNavigationUnavailableReason(forTab: .export)
         case .exportBatch:
             return projectNavigationUnavailableReason(forTab: .batch)
-        case .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab,
+        case .mediaTab, .stylesTab, .pictureTab, .videoTab, .audioTab, .textTab, .exportTab,
              .unifyTab, .batchTab, .generationTab, .automationTab, .workflowsTab, .recordTab:
             guard let targetPage = ShortcutContext.shortcutPages[action],
                   let destination = Page.allCases.first(where: { $0.automationName == targetPage }) else {
@@ -1014,39 +1102,6 @@ extension Workspace {
             return nil
         case .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew:
             return nil
-        case .nleTimeline(let nleCommand):
-            guard canUseNLETimelineControls else {
-                return "Needs a video, Unify, or Composite timeline with visible lanes"
-            }
-            let activeState: NLETimelineViewState
-            let activeDuration: Double
-            let activeFPS: Double
-            if columnRegions.transport == .storyboard, let plan = unify.plan {
-                activeState = unifyNLETimelineState
-                activeDuration = plan.duration
-                activeFPS = Double(max(1, plan.fps))
-            } else if columnRegions.transport == .composite, let composite = loadedRecord?.composite {
-                activeState = compositeNLETimelineState
-                activeDuration = composite.duration
-                activeFPS = composite.project.output.frameRate.value
-            } else {
-                activeState = nleTimelineState
-                activeDuration = duration
-                activeFPS = effectiveTimelineFPS
-            }
-            switch nleCommand {
-            case .zoomIn:
-                let canZoomIn = activeState.canZoomIn(
-                    duration: activeDuration,
-                    viewportWidth: activeState.lastViewportWidth,
-                    frameRate: activeFPS
-                )
-                return canZoomIn ? nil : "Timeline is already at maximum zoom"
-            case .zoomOut, .fit:
-                return activeState.isFitted ? "Timeline is already fitted to view" : nil
-            case .toggleSnapping:
-                return nil
-            }
         case .shellLayout(let shellCommand):
             switch shellCommand {
             case .inspectorLeft:
@@ -1108,7 +1163,7 @@ extension Workspace {
         case .normalizeLoudness:
             ("Normalise Loudness", ["normalize loudness", "level", "loudness", "audio.level"])
         case .textPresets:
-            ("Add Text", ["text presets"])
+            (entry.title, ["add text", "presets"])
         case .mediaFilter:
             (entry.title, ["filtered media", "shown files"])
         case .batchApply, .exportSettings:
@@ -1145,11 +1200,11 @@ extension Workspace {
         case .grabFrame:
             (entry.title, ["grab frame"])
         case .openSegmentSpeed:
-            ("Shot Speed", ["segment speed", "shot speed", "section", "segment", "clip"])
+            (entry.title, ["shot speed", "section", "segment", "clip"])
         case .resetSegmentSpeed:
-            ("Reset Shot Speed", ["reset segment speed", "segment speed", "section", "segment", "clip"])
+            (entry.title, ["reset shot speed", "section", "segment", "clip"])
         case .deleteSection:
-            ("Delete Shot", ["delete section", "delete segment", "delete cut", "close gap", "section", "segment", "clip"])
+            (entry.title, ["delete segment", "delete cut", "delete title", "delete effect", "section", "segment", "clip"])
         case .rippleDelete:
             (entry.title, ["ripple", "ripple delete", "close gap", "section", "segment", "clip"])
         case .split:
@@ -1165,7 +1220,7 @@ extension Workspace {
         case .toggleMediaSelector:
             (entry.title, ["hide media selector", "show media selector"])
         case .toggleInspector:
-            (entry.title, ["expand preview", "hide inspector", "show inspector"])
+            (entry.title, ["hide inspector", "show inspector"])
         case .addSelectionToComposite:
             (entry.title, ["add selected media to composite", "add selected files to composite", "compose selected"])
         case .returnToComposite:
@@ -1192,6 +1247,25 @@ extension Workspace {
                             disabledReason: entry.disabledReason, shortcutAction: entry.shortcutAction)
     }
 
+    /// A setting's row with its value now, and what Return does to it.
+    private static func paletteSettingEntry(_ entry: PaletteEntry, key: String) -> PaletteEntry {
+        let settings = LuttySettings.shared
+        guard let descriptor = SettingsRegistry.descriptor(for: key) else { return entry }
+        let value: String? = switch descriptor.kind {
+        case .bool, .choice, .int, .double: settings.formattedValue(for: descriptor)
+        case .string, .optionalString, .stringList: nil
+        }
+        let next = descriptor.nextValue(after: settings.value(for: key) ?? descriptor.defaultValue)
+        let action: String = switch next {
+        case .bool(let on): on ? "Turn On" : "Turn Off"
+        case .some(let next): "Change to \(settings.formattedValue(for: descriptor, value: next))"
+        case nil: entry.suggestedAction
+        }
+        return PaletteEntry(id: entry.id, kind: entry.kind, title: entry.title, keywords: entry.keywords,
+                            suggestedAction: action, disabledReason: entry.disabledReason,
+                            settingKey: entry.settingKey, subtitle: entry.subtitle, valueText: value)
+    }
+
     /// Every entry except media, in provider priority order. Availability is recorded now and checked again on run.
     private func paletteEntries() -> [(PaletteEntry, PaletteCommand)] {
         var entries: [(PaletteEntry, PaletteCommand)] = []
@@ -1200,14 +1274,16 @@ extension Workspace {
 
         // Project lifecycle command group (Plan 102 §5.2).
         for projectCmd in ProjectPaletteCommand.allCases {
+            let keys = projectCmd.shortcutAction.map { profile.bindings(for: $0).map(\.display) } ?? []
             let entry = PaletteEntry(
                 id: projectCmd.entryID,
                 kind: .action,
                 title: projectCmd.title,
                 keywords: projectCmd.keywords,
-                shortcutText: projectCmd.shortcutText,
+                shortcutText: keys.isEmpty ? nil : keys.joined(separator: ", "),
                 suggestedAction: projectCmd.suggestedAction,
                 disabledReason: paletteUnavailableReason(.project(projectCmd)),
+                shortcutAction: projectCmd.shortcutAction,
                 subtitle: "Project"
             )
             entries.append((entry, .project(projectCmd)))
@@ -1237,21 +1313,10 @@ extension Workspace {
             profile: profile,
             disabledReason: { paletteUnavailableReason(.action($0)) }
         ) {
-            if let action = entry.shortcutAction {
+            // Project commands are listed above, with their recent projects.
+            if let action = entry.shortcutAction, !ShortcutAction.projectActions.contains(action) {
                 entries.append((Self.paletteGlossaryEntry(entry, action: action), .action(action)))
             }
-        }
-
-        for timelineCmd in NLETimelineCommand.allCases {
-            let entry = PaletteEntry(
-                id: timelineCmd.entryID,
-                kind: .action,
-                title: timelineCmd.title,
-                keywords: timelineCmd.keywords,
-                suggestedAction: timelineCmd.suggestedAction,
-                disabledReason: paletteUnavailableReason(.nleTimeline(timelineCmd))
-            )
-            entries.append((entry, .nleTimeline(timelineCmd)))
         }
 
         for shellCmd in ShellLayoutCommand.allCases {
@@ -1348,7 +1413,8 @@ extension Workspace {
                 title: displayTitle,
                 keywords: [target.rawValue, target.railLabel, target.sectionTitle, "tab", "page"] + target.paletteKeywords,
                 shortcutText: keys.isEmpty ? nil : keys.joined(separator: ", "),
-                disabledReason: paletteUnavailableReason(.tab(target))
+                disabledReason: paletteUnavailableReason(.tab(target)),
+                shortcutAction: target.shortcut
             )
         })
         entries.append(contentsOf: zip(tabEntries, tabPages.map(PaletteCommand.tab)))
@@ -1401,8 +1467,10 @@ extension Workspace {
             } else {
                 key = entry.id
             }
-            entries.append((entry, .setting(key)))
+            entries.append((Self.paletteSettingEntry(entry, key: key), .setting(key)))
         }
+
+        entries.append((PaletteIndex.tourEntry, .inspectorSection("help.startHere")))
 
         if tutorials.run == nil,
            let resumeID = LuttySettings.shared.resumeTutorialGuideID,
@@ -1536,12 +1604,17 @@ extension Workspace {
         return PaletteMediaSource(files: Array(files + extra), folder: currentFolder)
     }
 
-    /// Keys while the palette is open. Escape closes, arrows move, Return runs, ⌘Return runs and keeps it open.
+    /// Keys while the palette is open. Escape closes, arrows move, Return runs, ⌘Return runs and keeps it open,
+    /// ⌥Return sets the command's shortcut. On a simple setting, Return changes it and ⌘Return opens it.
     /// Typing goes to the search field; other command keys are held back from the menus and the workspace.
     func handlePaletteKey(_ event: NSEvent) -> Bool {
         // A sheet, alert or popover over the palette keeps its own keys.
         guard let window = event.window, window.isKeyWindow, !(window is NSPanel), !window.isSheet,
               window.attachedSheet == nil, NSApp.modalWindow == nil else { return false }
+        if commandPalette.recording != nil {
+            recordPaletteShortcut(event)
+            return true
+        }
         if let text = window.firstResponder as? NSTextView, text.hasMarkedText() { return false }
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         switch event.keyCode {
@@ -1553,7 +1626,12 @@ extension Workspace {
         case 121: commandPalette.moveSelection(by: 8); return true
         case 116: commandPalette.moveSelection(by: -8); return true
         case 36, 76:
-            if !event.isARepeat { runSelectedPaletteEntry(keepOpen: flags.contains(.command)) }
+            if event.isARepeat { return true }
+            if flags == .option {
+                if let entry = commandPalette.selectedEntry { beginPaletteShortcut(entry) } else { NSSound.beep() }
+            } else {
+                runSelectedPaletteEntry(keepOpen: flags.contains(.command))
+            }
             return true
         case 48: return true // Tab would move focus out of the search field.
         default: break
@@ -1618,8 +1696,9 @@ struct CommandPaletteOverlay: View {
                     .font(LuttyTheme.sectionFont)
                     .focused($searchFocused)
                     .accessibilityLabel("Search commands")
-                    .accessibilityHint("Up and down arrows choose a result. Return runs it; Command-Return runs it "
-                                       + "and keeps the palette open. Escape closes.")
+                    .accessibilityHint("Up and down arrows choose a result. Return runs it or changes the setting; "
+                                       + "Command-Return runs it and keeps the palette open, or opens the setting. "
+                                       + "Option-Return sets a command’s shortcut. Escape closes.")
                     .optionTooltip("Command Palette", detail: "Search actions, settings, tutorials, tabs, styles, and files.")
             }
             .padding(.horizontal, 14)
@@ -1631,8 +1710,22 @@ struct CommandPaletteOverlay: View {
                     .accessibilityLabel("Searching files")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)
+            } else if palette.nothingMatches {
+                HStack(spacing: 8) {
+                    Text("Nothing matches “\(palette.query)”.")
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Button("Search Help") { workspace.searchHelpFromPalette() }
+                        .buttonStyle(LuttyLinkButtonStyle())
+                        .fixedSize()
+                        .optionTooltip("Search Help", detail: "Looks for these words in Help.")
+                }
+                .font(LuttyTheme.secondaryFont)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
             } else if palette.results.isEmpty {
-                Text(palette.query.isEmpty ? "Nothing to show." : "No matches.")
+                Text("Nothing to show.")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1641,14 +1734,12 @@ struct CommandPaletteOverlay: View {
                 results
             }
             LuttyDivider()
-            Text(palette.notice ?? "↩ Run  ·  ⌘↩ Run and keep open  ·  ⎋ Close")
+            footer
                 .font(LuttyTheme.captionFont)
                 .foregroundStyle(LuttyTheme.secondary)
-                .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .accessibilityAddTraits(.updatesFrequently)
         }
         .frame(maxWidth: 600)
         .background(LuttyTheme.inspector, in: RoundedRectangle(cornerRadius: LuttyTheme.panelCornerRadius))
@@ -1661,6 +1752,54 @@ struct CommandPaletteOverlay: View {
         .onChange(of: palette.focusRequest) { _, _ in searchFocused = true }
     }
 
+    @ViewBuilder
+    private var footer: some View {
+        if let recording = palette.recording {
+            HStack(spacing: 10) {
+                Text(recording.overlap?.message ?? "Press the new keys for \(recording.title).")
+                    .foregroundStyle(LuttyTheme.primary)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+                if let overlap = recording.overlap {
+                    Button("Replace (↩)") { workspace.setPaletteShortcut(overlap.chord, replacing: true) }
+                        .buttonStyle(LuttyLinkButtonStyle())
+                        .fixedSize()
+                        .optionTooltip("Replace", detail: "Uses the keys here and takes them from the other command.")
+                }
+                Button("Cancel (⎋)") { workspace.cancelPaletteShortcut() }
+                    .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+                    .fixedSize()
+                    .optionTooltip("Cancel", detail: "Keeps the old keys.")
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 3) {
+                if let notice = palette.notice {
+                    Text(notice)
+                        .foregroundStyle(LuttyTheme.primary)
+                        .lineLimit(2)
+                        .accessibilityAddTraits(.updatesFrequently)
+                }
+                Text(keyHint)
+                    .lineLimit(1)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    /// What the keys do to the chosen row.
+    private var keyHint: String {
+        guard let entry = palette.selectedEntry else {
+            return palette.nothingMatches ? "↩ Search Help  ·  ⎋ Close" : "⎋ Close"
+        }
+        if let key = entry.settingKey {
+            return SettingsRegistry.descriptor(for: key)?.changesInPlace == true
+                ? "↩ \(entry.suggestedAction)  ·  ⌘↩ Open in Settings  ·  ⎋ Close"
+                : "↩ Open in Settings  ·  ⎋ Close"
+        }
+        let shortcut = entry.shortcutAction == nil ? "" : "⌥↩ Set shortcut  ·  "
+        return "↩ Run  ·  ⌘↩ Run and keep open  ·  \(shortcut)⎋ Close"
+    }
+
     private var results: some View {
         let selectedID = palette.selectedID ?? palette.results.first?.id
         return ScrollViewReader { proxy in
@@ -1670,11 +1809,14 @@ struct CommandPaletteOverlay: View {
                         CommandPaletteRow(
                             entry: entry,
                             kindTitle: Self.kindTitle(entry),
-                            selected: entry.id == selectedID
-                        ) {
-                            workspace.runPaletteEntry(entry, keepOpen: NSEvent.modifierFlags.contains(.command))
-                            if palette.isPresented { palette.requestFocus() }
-                        }
+                            symbol: Self.kindSymbol(entry),
+                            selected: entry.id == selectedID,
+                            action: {
+                                workspace.runPaletteEntry(entry, keepOpen: NSEvent.modifierFlags.contains(.command))
+                                if palette.isPresented { palette.requestFocus() }
+                            },
+                            setShortcut: entry.shortcutAction == nil ? nil : { workspace.beginPaletteShortcut(entry) }
+                        )
                         .id(entry.id)
                     }
                 }
@@ -1687,6 +1829,25 @@ struct CommandPaletteOverlay: View {
         }
     }
 
+    static func kindSymbol(_ entry: PaletteEntry) -> String {
+        switch entry.kind {
+        case .action: "command"
+        case .tab: "sidebar.right"
+        case .style: "paintpalette"
+        case .recipe: "doc.text"
+        case .exportPreset: "square.and.arrow.up"
+        case .textPreset: "textformat"
+        case .unifyStyle: "film.stack"
+        case .control: "slider.horizontal.3"
+        case .setting: "gearshape"
+        case .tutorial: "graduationcap"
+        case .helpTopic: "questionmark.circle"
+        case .whatsNew: "gift"
+        case .media: "photo"
+        case .recentFolder: "folder"
+        }
+    }
+
     static func kindTitle(_ entry: PaletteEntry) -> String {
         switch entry.kind {
         case .action: "Action"
@@ -1695,7 +1856,7 @@ struct CommandPaletteOverlay: View {
         case .recipe: "Recipe"
         case .exportPreset: "Export"
         case .textPreset: "Text"
-        case .unifyStyle: "Unify"
+        case .unifyStyle: "Reel"
         case .control: "Control"
         case .setting: "Setting"
         case .tutorial: "Tutorial"
@@ -1710,10 +1871,36 @@ struct CommandPaletteOverlay: View {
 private struct CommandPaletteRow: View {
     let entry: PaletteEntry
     let kindTitle: String
+    let symbol: String
     let selected: Bool
     let action: () -> Void
+    /// Sets the command's shortcut. Nil for rows that can't have one.
+    let setShortcut: (() -> Void)?
+
+    @StateObject private var hover = LuttyHoverBox()
 
     var body: some View {
+        HStack(spacing: 6) {
+            row
+            if let setShortcut, selected || hover.isHovered {
+                Button("Set Shortcut…", action: setShortcut)
+                    .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+                    .font(LuttyTheme.captionFont)
+                    .fixedSize()
+                    .focusable(false)
+                    .optionTooltip("Set Shortcut…", detail: "Press new keys for \(entry.title) here. ⌥↩ does the same.")
+                    .accessibilityLabel("Set Shortcut for \(entry.title)")
+                    .padding(.trailing, 10)
+            }
+        }
+        .background {
+            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                .fill(selected ? LuttyTheme.accent.opacity(0.16) : .clear)
+        }
+        .onHover { hover.isHovered = $0 }
+    }
+
+    private var row: some View {
         let secondaryLine: String = if let reason = entry.disabledReason {
             reason
         } else if let subtitle = entry.subtitle, !subtitle.isEmpty {
@@ -1721,13 +1908,18 @@ private struct CommandPaletteRow: View {
         } else {
             kindTitle
         }
-        let accessibilityValue = entry.disabledReason.map { "Unavailable: \($0)" } ?? entry.suggestedAction
+        let accessibilityValue = entry.disabledReason.map { "Unavailable: \($0)" }
+            ?? [entry.valueText, entry.suggestedAction].compactMap { $0 }.joined(separator: ". ")
         let accessibilityHint = entry.shortcutText.map { "Shortcut \($0)" } ?? ""
-        let fillColor: Color = selected ? LuttyTheme.accent.opacity(0.16) : .clear
         let titleColor = entry.isEnabled ? LuttyTheme.primary : LuttyTheme.secondary
 
-        Button(action: action) {
+        return Button(action: action) {
             HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(entry.isEnabled && selected ? LuttyTheme.accent : LuttyTheme.secondary)
+                    .frame(width: 20)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(entry.title)
                         .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .medium))
@@ -1739,6 +1931,13 @@ private struct CommandPaletteRow: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
+                if let value = entry.valueText {
+                    Text(value)
+                        .font(LuttyTheme.captionFont.monospacedDigit())
+                        .foregroundStyle(LuttyTheme.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
                 if let shortcut = entry.shortcutText {
                     Text(shortcut)
                         .font(LuttyTheme.captionFont.monospaced())
@@ -1748,15 +1947,12 @@ private struct CommandPaletteRow: View {
                     Text(entry.suggestedAction)
                         .font(LuttyTheme.captionFont.weight(.medium))
                         .foregroundStyle(LuttyTheme.accent)
+                        .lineLimit(1)
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
-                    .fill(fillColor)
-            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

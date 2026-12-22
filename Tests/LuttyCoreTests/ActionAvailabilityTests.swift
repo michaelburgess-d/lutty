@@ -108,11 +108,6 @@ struct ActionAvailabilityTests {
     }
 
     @Test func pointOfActionPluralisationAndShotScopeHelpers() {
-        #expect(FileScopeLabel.applyActionTitle(selectedCount: 3, currentIsInSelection: true) == "Apply to 3 selected files")
-        #expect(FileScopeLabel.applyActionTitle(selectedCount: 1, currentIsInSelection: true) == "Apply to 1 selected file")
-        #expect(FileScopeLabel.applyActionTitle(selectedCount: 3, currentIsInSelection: false).contains("not in selection"))
-        #expect(FileScopeLabel.applyActionTitle(selectedCount: 0, currentIsInSelection: false) == "Apply to current file")
-
         #expect(FileScopeLabel.actionTargetLabel(verb: "Find Moments in", count: 3, singular: "video", plural: "videos") == "Find Moments in 3 selected videos")
         #expect(FileScopeLabel.actionTargetLabel(verb: "Find Moments in", count: 1, singular: "video", plural: "videos") == "Find Moments in 1 selected video")
 

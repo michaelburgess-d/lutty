@@ -185,7 +185,7 @@ struct UpdatesPanel: View {
             case .setting(let key):
                 SettingsRegistry.descriptor(for: key).map { "Open setting: \($0.title)." } ?? "Open this setting."
             case .page(let page): "Open the \(page.rawValue) tab."
-            case .composite: "Open Compose › Composite."
+            case .composite: "Open Composite."
             case .commandPalette: "Open the Command Palette (⌘K)."
             }
         }

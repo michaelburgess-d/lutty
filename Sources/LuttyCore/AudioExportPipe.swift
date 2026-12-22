@@ -358,17 +358,22 @@ struct AudioCalibrationCache {
     }
 
     private(set) var boundaryPlans: [CMPersistentTrackID: AudioEditing.BoundaryPlan] = [:]
+    private var boundaryTransitions: [CMPersistentTrackID: [ResolvedTransitionSpan]] = [:]
     private var calibrated: [CMPersistentTrackID: (key: Key, result: Result)] = [:]
     /// The decoded and denoised audio its loudness passes, calibration encodes and final write share.
     let tapes = AudioStageTapes()
 
     mutating func boundaries(
         for track: AVAssetTrack,
-        transitions: [ResolvedTransitionSpan] = []
+        transitions: [ResolvedTransitionSpan]
     ) async throws -> AudioEditing.BoundaryPlan {
-        if let existing = boundaryPlans[track.trackID] { return existing }
+        // Transitions shape the fades, so a plan made without them can't stand in for one made with them.
+        if let existing = boundaryPlans[track.trackID], boundaryTransitions[track.trackID] == transitions {
+            return existing
+        }
         let plan = try await AudioEditing.boundaryPlan(for: track, transitions: transitions)
         boundaryPlans[track.trackID] = plan
+        boundaryTransitions[track.trackID] = transitions
         return plan
     }
 

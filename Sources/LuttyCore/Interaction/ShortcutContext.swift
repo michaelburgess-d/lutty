@@ -11,6 +11,8 @@ public struct ShortcutContext: Equatable, Sendable {
     public var cropEditing: Bool
     public var retouchEditing: Bool
     public var selectedTimelineSegment: Bool
+    /// A cut, transition, effect or keyframe is selected on the timeline, or a title away from the Text tab.
+    public var selectedTimelineItem: Bool
     public var selectedTextOverlay: Bool
     public var hasSelectedMoment: Bool
     public var hasSelectedSuggestedMoment: Bool
@@ -49,6 +51,7 @@ public struct ShortcutContext: Equatable, Sendable {
         cropEditing: Bool = false,
         retouchEditing: Bool = false,
         selectedTimelineSegment: Bool = false,
+        selectedTimelineItem: Bool = false,
         selectedTextOverlay: Bool = false,
         hasSelectedMoment: Bool = false,
         hasSelectedSuggestedMoment: Bool = false,
@@ -86,6 +89,7 @@ public struct ShortcutContext: Equatable, Sendable {
         self.cropEditing = cropEditing
         self.retouchEditing = retouchEditing
         self.selectedTimelineSegment = selectedTimelineSegment
+        self.selectedTimelineItem = selectedTimelineItem
         self.selectedTextOverlay = selectedTextOverlay
         self.hasSelectedMoment = hasSelectedMoment
         self.hasSelectedSuggestedMoment = hasSelectedSuggestedMoment
@@ -132,6 +136,7 @@ public struct ShortcutContext: Equatable, Sendable {
         .generationTab: "generation",
         .automationTab: "automation",
         .updatesTab: "updates",
+        .videoTab: "video",
         .workflowsTab: "automation",
     ]
 
@@ -141,6 +146,7 @@ public struct ShortcutContext: Equatable, Sendable {
         (.mediaTab, "media"),
         (.stylesTab, "looks"),
         (.pictureTab, "picture"),
+        (.videoTab, "video"),
         (.audioTab, "audio"),
         (.textTab, "text"),
         (.recordTab, "record"),
@@ -173,6 +179,11 @@ public struct ShortcutContext: Equatable, Sendable {
     /// Transport actions routed uniformly across `.clip`, `.storyboard`, `.composite`, `.recordReview`, and `.none`.
     public static let transportActions: Set<ShortcutAction> = Set(orderedTransportActions)
 
+    /// Timeline view controls, which also work on a planned reel's storyboard.
+    public static let timelineViewActions: Set<ShortcutAction> = [
+        .toggleSnapping, .timelineZoomIn, .timelineZoomOut, .timelineFit,
+    ]
+
     /// Non-transport `.video` editing actions disallowed during `Record › Capture › Review`.
     public static let recordReviewDisallowedVideoActions: Set<ShortcutAction> = [
         .split, .freezeFrame, .openSegmentSpeed, .resetSegmentSpeed,
@@ -181,6 +192,10 @@ public struct ShortcutContext: Equatable, Sendable {
         .keepMoment, .dismissMoment, .keepOnlyMoments,
         .toggleStabilisation, .setReelCover,
         .grabFrame, .copyFrame,
+        .goToStart, .goToEnd, .previousEdit, .nextEdit, .backTenFrames, .forwardTenFrames,
+        .trimStartToPlayhead, .trimEndToPlayhead,
+        .trimStartEarlier, .trimStartLater, .trimEndEarlier, .trimEndLater,
+        .toggleSnapping, .timelineZoomIn, .timelineZoomOut, .timelineFit,
     ]
 
     /// Resolved tray transport for the current page, media, Record subtab, and Capture phase.
@@ -206,12 +221,12 @@ public struct ShortcutContext: Equatable, Sendable {
                 scopes.insert(.composite)
             } else if unifyHasPlan {
                 // Transport shortcuts (Space, J/K/L, ,/., [/]) route to Unify; non-transport video actions are refused below.
-                scopes.insert(.video)
+                scopes.formUnion([.video, .videoArrows])
             }
             return scopes
         case "generation":
             scopes.insert(.generation)
-            if isVideo { scopes.insert(.video) }
+            if isVideo { scopes.formUnion([.video, .videoArrows]) }
             return scopes
         case "record":
             scopes.insert(.record)
@@ -219,13 +234,13 @@ public struct ShortcutContext: Equatable, Sendable {
             case .composite:
                 scopes.insert(.composite)
             case .recordReview:
-                if recordReviewHasMedia { scopes.insert(.video) }
+                if recordReviewHasMedia { scopes.formUnion([.video, .videoArrows]) }
             case .none, .clip, .storyboard:
                 break
             }
             return scopes
         case "automation", "settings", "help", "updates":
-            if isVideo { scopes.insert(.video) }
+            if isVideo { scopes.formUnion([.video, .videoArrows]) }
             return scopes
         case "media":
             scopes.insert(.media)
@@ -254,7 +269,11 @@ public struct ShortcutContext: Equatable, Sendable {
         if cropEditing { scopes.insert(.crop) }
         if isVideo {
             scopes.insert(.video)
-            if selectedTimelineSegment && page != "text" { scopes.insert(.timelineSelection) }
+            if page != "media", !cropEditing { scopes.insert(.videoArrows) }
+            // On the Text tab a selected title belongs to the overlay commands, so Delete has one target.
+            if selectedTextOverlay ? page != "text" : selectedTimelineSegment || selectedTimelineItem {
+                scopes.insert(.timelineSelection)
+            }
         }
         if page == "text" && selectedTextOverlay { scopes.insert(.overlaySelection) }
         if hasSelectedMoment { scopes.insert(.momentSelection) }
@@ -331,8 +350,11 @@ public struct ShortcutContext: Equatable, Sendable {
            Self.recordReviewDisallowedVideoActions.contains(action) {
             return false
         }
-        if page == "unify", action.scope == .video {
-            return Self.transportActions.contains(action) && unifyHasPlan
+        if page == "unify", action.scope == .video || action.scope == .videoArrows {
+            return (Self.transportActions.contains(action) || Self.timelineViewActions.contains(action)) && unifyHasPlan
+        }
+        if ShortcutAction.clipTimelineActions.contains(action) || Self.timelineViewActions.contains(action) {
+            return isVideo
         }
         if action == .addSelectionToComposite { return hasBatchSelection }
         if action == .returnToComposite { return hasCompositeReturnTarget && !recordCompositeActive }
@@ -366,7 +388,7 @@ public struct ShortcutContext: Equatable, Sendable {
                     ? "Not used while streaming."
                     : "Not used while setting up Capture."
             }
-            return "Needs a video clip, Unify reel, Review, or Composite"
+            return "Needs a video clip, Reel, Review, or Composite"
         }
         if Self.transportActions.contains(action) {
             switch activeTrayTransport {
@@ -398,6 +420,18 @@ public struct ShortcutContext: Equatable, Sendable {
            Self.recordReviewDisallowedVideoActions.contains(action) {
             return "Select a video in an editing tab"
         }
+        if action == .deleteSection, !scopes.contains(.timelineSelection) {
+            return "Needs a shot, cut, title or effect selected on the timeline"
+        }
+        if Self.timelineViewActions.contains(action) { return "Available in the app" }
+        if ShortcutAction.clipTimelineActions.contains(action) {
+            guard canPerformHeadlessShortcut(action) else { return "Select a video in an editing tab" }
+            switch action {
+            // These move an edge of the shot selected on the app's timeline. `timeline trim` names the shot instead.
+            case .trimStartEarlier, .trimStartLater, .trimEndEarlier, .trimEndLater: return "Available in the app"
+            default: return nil
+            }
+        }
         if !scopes.contains(action.scope) {
             if page == "unify", action.scope == .video {
                 return "Select a video in an editing tab"
@@ -428,7 +462,7 @@ public struct ShortcutContext: Equatable, Sendable {
         case .returnToComposite:
             return (hasCompositeReturnTarget && !recordCompositeActive) ? nil : "Open a Composite source in the editor first"
         case .switchTrayToTakes:
-            return recordCompositeActive ? nil : "Only on Compose › Composite"
+            return recordCompositeActive ? nil : "Only in Composite"
         case .enhance:
             return enhanceUnavailableReason
         case .freezeFrame:
@@ -436,7 +470,7 @@ public struct ShortcutContext: Equatable, Sendable {
         case .openSegmentSpeed:
             return "Available in the app"
         case .resetSegmentSpeed:
-            return selectedTimelineSegment ? nil : "Needs a selected section on the timeline"
+            return selectedTimelineSegment ? nil : "Needs a selected shot on the timeline"
         case .detectShots:
             return shotDetectionUnavailableReason
         case .markPick, .markReject, .clearMark:
@@ -449,8 +483,11 @@ public struct ShortcutContext: Equatable, Sendable {
         case .selectVisible, .clearSelection, .playPause, .stop, .split, .commitCrop, .cancelCrop,
              .undo, .redo, .showHistory, .addMoment, .dismissMoment, .toggleStabilisation,
              .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .resetUI,
-             .toggleProfileGrid, .openModels:
+             .toggleProfileGrid, .openModels, .expandPreview, .resetCuts,
+             .zoomFit, .zoomActual, .toggleZoom:
             return nil
+        case .fullScreenPreview:
+            return hasSelection ? nil : "Select media first"
         case .setReelCover:
             return (isVideo && hasSelection) ? nil : "Select a video first"
         case .copyCaption:
@@ -492,8 +529,9 @@ public struct ShortcutContext: Equatable, Sendable {
            Self.recordReviewDisallowedVideoActions.contains(action) {
             return false
         }
-        if page == "unify", action.scope == .video {
-            return Self.transportActions.contains(action) ? (unifyHasPlan ? nil : false) : false
+        if page == "unify", action.scope == .video || action.scope == .videoArrows {
+            return Self.transportActions.contains(action) || Self.timelineViewActions.contains(action)
+                ? (unifyHasPlan ? nil : false) : false
         }
         return switch action {
         case .toggleTimelineLanes:
@@ -510,6 +548,8 @@ public struct ShortcutContext: Equatable, Sendable {
             markUnavailableReason == nil
         case .findMoments:
             isVideo && !momentsRunning
+        case .goToStart, .goToEnd, .previousEdit, .nextEdit, .backTenFrames, .forwardTenFrames:
+            isVideo && hasSelection
         case .previousMoment, .nextMoment:
             hasMoments
         case .keepMoment:
@@ -555,7 +595,11 @@ public struct ShortcutContext: Equatable, Sendable {
              .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9,
              .compositeNextFocus, .compositeCutScene,
-             .toggleGroupStacks:
+             .toggleGroupStacks,
+             .trimStartToPlayhead, .trimEndToPlayhead,
+             .trimStartEarlier, .trimStartLater, .trimEndEarlier, .trimEndLater,
+             .toggleSnapping, .timelineZoomIn, .timelineZoomOut, .timelineFit,
+             .newProject, .openProject, .saveProject, .saveProjectAs, .closeProject, .projectSettings, .fullScreenPreview:
             nil
         case .openFolder, .importMedia, .importStyles,
              .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab, .batchTab,
@@ -573,7 +617,8 @@ public struct ShortcutContext: Equatable, Sendable {
              .quickExport, .exportBatch, .grabFrame, .copyFrame,
              .showHistory, .focusGenerationPrompt, .commandPalette,
              .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .resetUI,
-             .toggleSafeZoneGuide, .toggleProfileGrid:
+             .toggleSafeZoneGuide, .toggleProfileGrid,
+             .videoTab, .expandPreview:
             true
         }
     }

@@ -98,7 +98,7 @@ struct SliderBehaviorTests {
         #expect(fineValue == "42.5%")
     }
 
-    // MARK: - Rule 3: Unit inference, numeric parsing, and clamping cue
+    // MARK: - Rule 3: Unit inference (typed entry is in ValueInteractionTests)
 
     @Test func unitInferenceRecognisesCommonSliderUnits() {
         #expect(SliderValueUnit.infer(fromSampleReadout: "4.5%", range: 0.005...0.2) == .percent(displayScale: 100))
@@ -110,32 +110,6 @@ struct SliderBehaviorTests {
         #expect(SliderValueUnit.infer(fromSampleReadout: "12 px", range: 0...100) == .pixels)
         #expect(SliderValueUnit.infer(fromSampleReadout: "2.0×", range: 0.25...8) == .multiplier)
         #expect(SliderValueUnit.infer(fromSampleReadout: "Mixed", range: -12...12) == .plain)
-    }
-
-    @Test func numericParsingHandlesUnitsLocaleCommasAndClampingFeedback() {
-        let percentRange = 0.005...0.2
-        #expect(SliderBehavior.parse("4.5%", unit: .percent(), range: percentRange) == .exact(0.045))
-        #expect(SliderBehavior.parse("4.5", unit: .percent(), range: percentRange) == .exact(0.045))
-        #expect(SliderBehavior.parse("4,5%", unit: .percent(), range: percentRange) == .exact(0.045))
-        #expect(SliderBehavior.parse("50%", unit: .percent(), range: percentRange) == .clamped(value: 0.2, bound: .upper))
-        #expect(SliderBehavior.parse("-2%", unit: .percent(), range: percentRange) == .clamped(value: 0.005, bound: .lower))
-
-        // Unicode minus and Audio EQ 0.5 dB quantization.
-        let eqQuantize: (Double) -> Double = { ($0 * 2.0).rounded() / 2.0 }
-        #expect(SliderBehavior.parse("−3.5 dB", unit: .decibels, range: -12...12, quantize: eqQuantize) == .exact(-3.5))
-        #expect(SliderBehavior.parse("+20 dB", unit: .decibels, range: -12...12, quantize: eqQuantize) == .clamped(value: 12.0, bound: .upper))
-
-        // Seconds accepts both s and ms.
-        #expect(SliderBehavior.parse("500 ms", unit: .seconds, range: 0...10) == .exact(0.5))
-        #expect(SliderBehavior.parse("1.25 s", unit: .seconds, range: 0...10) == .exact(1.25))
-
-        // Rejects invalid / non-finite / hex literals.
-        for bad in ["", "   ", "abc", "%", "NaN", "inf", "1.2.3", "0x10"] {
-            #expect(SliderBehavior.parse(bad, unit: .percent(), range: 0...1) == .invalid)
-        }
-
-        #expect(SliderBehavior.clampCueMessage(bound: .lower, formattedLimit: "0.5%") == "Clamped to minimum 0.5%")
-        #expect(SliderBehavior.clampCueMessage(bound: .upper, formattedLimit: "20%") == "Clamped to maximum 20%")
     }
 
     // MARK: - Rule 2: Step resolution, keyboard nudging, and scroll accumulation
@@ -208,22 +182,5 @@ struct SliderBehaviorTests {
         // Normal drag without Option tracks pointer 1:1.
         mapper.begin(currentValue: 0.2)
         #expect(mapper.update(proposed: 0.8, currentValue: 0.2, optionHeld: false) == 0.8)
-    }
-
-    // MARK: - Rule 4: Knob double-click hit-testing
-
-    @Test func knobHitTestMatchesKnobPositionInLTRAndRTL() {
-        // Track width 100, inset 9 -> usable 82; midpoint at x = 50.
-        #expect(SliderBehavior.isPointOnKnob(x: 50, trackWidth: 100, value: 0.5, range: 0...1))
-        #expect(!SliderBehavior.isPointOnKnob(x: 10, trackWidth: 100, value: 0.5, range: 0...1))
-
-        // Lower bound sits at x = 9 in LTR, x = 91 in RTL.
-        #expect(SliderBehavior.isPointOnKnob(x: 9, trackWidth: 100, value: 0.0, range: 0...1, isRightToLeft: false))
-        #expect(!SliderBehavior.isPointOnKnob(x: 91, trackWidth: 100, value: 0.0, range: 0...1, isRightToLeft: false))
-        #expect(SliderBehavior.isPointOnKnob(x: 91, trackWidth: 100, value: 0.0, range: 0...1, isRightToLeft: true))
-
-        // Degenerate inputs never hit.
-        #expect(!SliderBehavior.isPointOnKnob(x: 0, trackWidth: 0, value: 0.5, range: 0...1))
-        #expect(!SliderBehavior.isPointOnKnob(x: 50, trackWidth: 100, value: 0.5, range: 1...1))
     }
 }

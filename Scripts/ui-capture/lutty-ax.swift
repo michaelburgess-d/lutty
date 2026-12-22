@@ -1,6 +1,6 @@
 // Accessibility driver for Scripts/ui-capture/lutty_ui.py. AX actions do not activate the target app.
 // usage: lutty-ax PID dump [maxDepth]
-//        lutty-ax PID list|actions REGEX            REGEX matches "role|title|description|identifier|h=help|v=value|@x,y wxh"
+//        lutty-ax PID list|actions REGEX            REGEX matches "role|title|description|identifier|h=help|v=value|@x,y wxh[|disabled]"
 //        lutty-ax PID press|menu REGEX [index]      AXPress / AXShowMenu on the index-th match
 //        lutty-ax PID perform REGEX ACTION [index]  any action whose name contains ACTION (custom actions too)
 //        lutty-ax PID set REGEX VALUE [index]       set AXValue (number for sliders, text + confirm for fields)
@@ -24,10 +24,13 @@ func children(_ e: AXUIElement) -> [AXUIElement] { (attr(e, kAXChildrenAttribute
 func label(_ e: AXUIElement) -> String {
   let r = str(e, kAXRoleAttribute), t = str(e, kAXTitleAttribute), d = str(e, kAXDescriptionAttribute), i = str(e, "AXIdentifier"), h = str(e, kAXHelpAttribute)
   var v = ""; if let vv = attr(e, kAXValueAttribute) { v = "\(vv)" }; if v.count > 40 { v = String(v.prefix(40)) }
+  // SwiftUI sliders keep the spoken value ("0.0 dB") apart from the number.
+  let spoken = str(e, "AXValueDescription"); if !spoken.isEmpty, spoken != v { v = v.isEmpty ? String(spoken.prefix(40)) : "\(v) (\(spoken.prefix(40)))" }
   let f = frame(e)
   let h1 = h.replacingOccurrences(of: "\n", with: " ⏎ ")
   v = v.replacingOccurrences(of: "\n", with: " ")
-  return "\(r)|\(t)|\(d)|\(i)|h=\(h1)|v=\(v)|@\(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height))"
+  let off = (attr(e, kAXEnabledAttribute) as? Bool) == false ? "|disabled" : ""  // last, so existing patterns still match
+  return "\(r)|\(t)|\(d)|\(i)|h=\(h1)|v=\(v)|@\(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height))\(off)"
 }
 var all: [(Int, AXUIElement, String)] = []
 func walk(_ e: AXUIElement, _ d: Int, _ maxD: Int) {

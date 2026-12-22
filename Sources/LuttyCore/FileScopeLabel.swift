@@ -139,28 +139,6 @@ public enum FileScopeLabel {
 
     // MARK: - Point-of-action labels & filter state (`UXP-5`, `UX-007`)
 
-    /// Formats a bulk-apply button label that makes Plan 55's target rule explicit at the point of action:
-    /// - When `selectedCount > 0` and the current file is in the selection: `"Apply to 3 selected files"`
-    /// - When `selectedCount > 0` and the current file is not in the selection:
-    ///   `"Apply to current file only (not in selection)"`
-    /// - When `selectedCount == 0`: `"Apply to current file"`
-    public static func applyActionTitle(
-        verb: String = "Apply to",
-        selectedCount: Int,
-        currentIsInSelection: Bool
-    ) -> String {
-        let prefix = verb.trimmingCharacters(in: .whitespacesAndNewlines)
-        let clamped = max(0, selectedCount)
-        if clamped == 0 {
-            return "\(prefix) current file"
-        }
-        if !currentIsInSelection {
-            return "\(prefix) current file only (not in selection)"
-        }
-        let noun = clamped == 1 ? "file" : "files"
-        return "\(prefix) \(clamped) selected \(noun)"
-    }
-
     /// Formats an action label naming target and count, e.g. `"Find Moments in 3 selected videos"`.
     public static func actionTargetLabel(
         verb: String,

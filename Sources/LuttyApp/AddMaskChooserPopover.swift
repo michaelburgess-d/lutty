@@ -1,49 +1,15 @@
 import LuttyCore
 import SwiftUI
 
-/// The 5 plain-English mask entry intents in the unified `+ Add Mask` chooser (`Plan 107`).
-enum AddMaskChooserTab: String, CaseIterable, Identifiable, Sendable {
-    case subject
-    case selectObject
+/// What the Add Mask chooser shows: the list, or the two kinds of mask that need a choice first.
+enum AddMaskChooserTab: String, Sendable {
+    case list
     case brush
     case depth
-    case peopleAndSky
-
-    var id: Self { self }
-
-    var title: String {
-        switch self {
-        case .subject: "Subject"
-        case .selectObject: "Select Object"
-        case .brush: "Brush"
-        case .depth: "Depth"
-        case .peopleAndSky: "People & Sky"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .subject: "person.crop.rectangle"
-        case .selectObject: "viewfinder"
-        case .brush: "paintbrush.pointed"
-        case .depth: "square.3.layers.3d"
-        case .peopleAndSky: "person.2"
-        }
-    }
-
-    var detail: String {
-        switch self {
-        case .subject: "Automatically isolates the main subject."
-        case .selectObject: "Click, box or scribble any object directly on the picture."
-        case .brush: "Paint a freehand mask or start from a tonal or detail brush preset."
-        case .depth: "Mask foreground, midground or background using depth."
-        case .peopleAndSky: "Isolate people or camera-captured hair, skin and sky mattes."
-        }
-    }
 }
 
-/// Unified 5-choice `+ Add Mask` chooser popover (`Plan 107`), consolidating Subject, Select Object,
-/// Brush + migrated Brush Presets, Depth, and People & Sky into one calm popover.
+/// The Add Mask chooser (`Plan 107`): one press makes the mask. Only brush presets and a chosen depth range open a
+/// second page.
 struct AddMaskChooserPopover: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var models: ModelStoreController
@@ -67,7 +33,7 @@ struct AddMaskChooserPopover: View {
 
     init(
         workspace: Workspace,
-        initialTab: AddMaskChooserTab = .subject,
+        initialTab: AddMaskChooserTab = .list,
         onDismiss: @escaping () -> Void
     ) {
         self.workspace = workspace
@@ -95,41 +61,19 @@ struct AddMaskChooserPopover: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                Text("Add Local Mask")
+                if state.selectedTab != .list {
+                    LuttyIconButton(title: "All Masks", systemImage: "chevron.left",
+                                    detail: "Goes back to the list of masks.") {
+                        state.selectedTab = .list
+                    }
+                }
+                Text(pageTitle)
                     .font(LuttyTheme.secondaryFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.primary)
                 Spacer(minLength: 4)
-                Button {
-                    onDismiss()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(LuttyTheme.captionFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .frame(width: 20, height: 20)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Close Add Mask chooser")
-                .optionTooltip("Close", detail: "Closes the Add Local Mask chooser.")
+                LuttyCloseButton(label: "Close Add Mask", detail: "Closes this list without adding a mask.",
+                                 action: onDismiss)
             }
-
-            LuttyFlowLayout(spacing: 5, rowSpacing: 5) {
-                ForEach(AddMaskChooserTab.allCases) { tab in
-                    LuttyChip(
-                        tab.title,
-                        icon: tab.systemImage,
-                        detail: tab.detail,
-                        isSelected: state.selectedTab == tab
-                    ) {
-                        state.selectedTab = tab
-                    }
-                    .accessibilityIdentifier("lutty.styles.addMask.tab.\(tab.rawValue)")
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Mask type")
-
-            LuttyDivider()
 
             tabContent
         }
@@ -141,127 +85,91 @@ struct AddMaskChooserPopover: View {
         .accessibilityIdentifier("lutty.styles.addMask.popover")
     }
 
+    private var pageTitle: String {
+        switch state.selectedTab {
+        case .list: "Add Local Mask"
+        case .brush: "Brush"
+        case .depth: "Depth"
+        }
+    }
+
     @ViewBuilder
     private var tabContent: some View {
         switch state.selectedTab {
-        case .subject:
-            subjectTab
-        case .selectObject:
-            selectObjectTab
-        case .brush:
-            brushTab
-        case .depth:
-            depthTab
-        case .peopleAndSky:
-            peopleAndSkyTab
+        case .list: maskList
+        case .brush: brushTab
+        case .depth: depthTab
         }
     }
 
-    // MARK: 1. Subject
+    // MARK: One-press masks
 
-    private var subjectTab: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            LuttyRowNote(
-                workspace.isVideo
-                    ? "Isolates the main subject automatically and enables Follow Motion across the clip."
-                    : "Isolates the main subject automatically on this Mac."
-            )
-
-            Button {
-                onDismiss()
+    private var maskList: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            row("Subject", icon: "person.crop.rectangle", id: "subjectAction",
+                detail: "Finds the main subject and masks it." + (workspace.isVideo ? " The mask follows it through the clip." : "")) {
                 workspace.addSubjectLocalMask()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "person.crop.rectangle")
-                        .accessibilityHidden(true)
-                    Text("Isolate Main Subject")
-                        .font(LuttyTheme.secondaryFont.weight(.semibold))
-                }
-                .frame(maxWidth: .infinity)
             }
-            .buttonStyle(LuttyButtonStyle(prominent: true))
-            .disabled(workspace.selection == nil)
-            .accessibilityLabel("Isolate Main Subject")
-            .accessibilityIdentifier("lutty.styles.addMask.subjectAction")
-            .optionTooltip(
-                "Isolate Main Subject",
-                detail: "Creates a Subject mask and opens its Style and Adjustments controls."
-            )
+            row("People", icon: "person.2", id: "peopleAction",
+                detail: "Masks everyone in the picture. You can then choose one person.") {
+                workspace.addPersonOrAuxiliaryLocalMask(kind: .person)
+            }
+            row("Brighten Face", icon: "face.smiling", id: "brightenFace",
+                detail: workspace.brightenFaceMaskKind == .cameraSkin
+                    ? "Masks the skin your camera found and raises its exposure. Change the amount in Adjustments."
+                    : "Masks the people in the picture, clothes included, and raises their exposure. Change the amount in Adjustments.") {
+                workspace.addBrightenFaceMask()
+            }
+            row("Object…", icon: "viewfinder", id: "objectAction", note: samReady ? nil : "Needs a download",
+                detail: "Click or drag around anything in the picture to mask it.") {
+                workspace.addSelectObjectLocalMask()
+            }
+            row("Background", icon: "person.and.background.dotted", id: "backgroundAction",
+                detail: "Masks everything except the main subject.") {
+                workspace.addSubjectLocalMask(inverted: true)
+            }
+            // Sky, hair and skin come from the camera, so they appear only for photos that carry them.
+            ForEach(cameraAuxMattes, id: \.rawValue) { kind in
+                row(kind.title, icon: kind == .cameraSky ? "cloud.sun" : "face.dashed", id: "camera.\(kind.rawValue)",
+                    note: "From camera",
+                    detail: "Uses the \(kind.title.lowercased()) mask your camera saved in this photo.") {
+                    workspace.addPersonOrAuxiliaryLocalMask(kind: kind)
+                }
+            }
+            row("Brush", icon: "paintbrush.pointed", id: "freehandBrush",
+                detail: "Paint the area yourself. Painting starts straight away.") {
+                workspace.addLocalMaskBrushPreset(nil, snapToEdges: state.snapToEdges)
+            }
+
+            LuttyDivider().padding(.vertical, 4)
+
+            AddMaskRow(title: "Brush Presets", systemImage: "circle.lefthalf.filled", note: nil, opensPage: true,
+                       detail: "Brushes that lighten, darken, sharpen or soften what you paint.") {
+                state.selectedTab = .brush
+            }
+            .accessibilityIdentifier("lutty.styles.addMask.tab.brush")
+            AddMaskRow(title: "Depth", systemImage: "square.3.layers.3d", note: depthReady ? nil : "Needs a download",
+                       opensPage: true, detail: "Masks what is near, far or in between.") {
+                state.selectedTab = .depth
+            }
+            .accessibilityIdentifier("lutty.styles.addMask.tab.depth")
         }
+        .disabled(workspace.selection == nil)
     }
 
-    // MARK: 2. Select Object
-
-    private var selectObjectTab: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            LuttyRowNote(
-                workspace.isVideo
-                    ? "Hover to preview, click, drag a box or scribble any object on the picture. Follow Motion tracks it automatically."
-                    : "Hover to preview, click, drag a box or scribble any object on the picture."
-            )
-
-            Button {
-                onDismiss()
-                workspace.addSelectObjectLocalMask()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "viewfinder")
-                        .accessibilityHidden(true)
-                    Text("Select Object on Picture")
-                        .font(LuttyTheme.secondaryFont.weight(.semibold))
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(LuttyButtonStyle(prominent: true))
-            .disabled(workspace.selection == nil)
-            .accessibilityLabel("Select Object on Picture")
-            .accessibilityIdentifier("lutty.styles.addMask.objectAction")
-            .optionTooltip(
-                "Select Object on Picture",
-                detail: "Creates an Object mask and enters interactive selection mode on the preview."
-            )
-
-            if !samReady {
-                InlineModelDownloadPrompt(
-                    modelID: CoreMLSAM2Backend.manifestModelID,
-                    controller: models,
-                    dismiss: {},
-                    onInstalled: {
-                        onDismiss()
-                        workspace.addSelectObjectLocalMask()
-                    }
-                )
-            }
+    private func row(_ title: String, icon: String, id: String, note: String? = nil, detail: String,
+                     add: @escaping () -> Void) -> some View {
+        AddMaskRow(title: title, systemImage: icon, note: note, opensPage: false, detail: detail) {
+            onDismiss()
+            add()
         }
+        .accessibilityIdentifier("lutty.styles.addMask.\(id)")
     }
 
     // MARK: 3. Brush + Presets
 
     private var brushTab: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Button {
-                    onDismiss()
-                    workspace.addLocalMaskBrushPreset(nil, snapToEdges: state.snapToEdges)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "paintbrush.pointed")
-                            .accessibilityHidden(true)
-                        Text("Freehand Brush")
-                            .font(LuttyTheme.secondaryFont.weight(.semibold))
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(LuttyButtonStyle(prominent: true))
-                .disabled(workspace.selection == nil)
-                .accessibilityLabel("Freehand Brush")
-                .accessibilityIdentifier("lutty.styles.addMask.freehandBrush")
-                .optionTooltip(
-                    "Freehand Brush",
-                    detail: "Creates an empty brush mask and starts painting immediately."
-                )
-            }
-
             Toggle("Snap to Edges", isOn: $state.snapToEdges)
                 .font(LuttyTheme.secondaryFont)
                 .accessibilityLabel("Snap brush strokes to object edges")
@@ -269,12 +177,6 @@ struct AddMaskChooserPopover: View {
                     "Snap to Edges",
                     detail: "Automatically snaps brush strokes to the edges of the object you scribble over."
                 )
-
-            LuttyDivider()
-
-            Text("Brush Presets")
-                .font(LuttyTheme.captionFont.weight(.semibold))
-                .foregroundStyle(LuttyTheme.secondary)
 
             LazyVGrid(
                 columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)],
@@ -350,7 +252,7 @@ struct AddMaskChooserPopover: View {
 
     private var depthTab: some View {
         VStack(alignment: .leading, spacing: 8) {
-            LuttyRowNote("Reuses the picture's depth map to isolate a distance band.")
+            LuttyRowNote("Masks what is a chosen distance from the camera.")
 
             LuttyFlowLayout(spacing: 5, rowSpacing: 5) {
                 Button("Foreground") {
@@ -459,60 +361,59 @@ struct AddMaskChooserPopover: View {
             }
         }
     }
+}
 
-    // MARK: 5. People & Sky
+/// One line of the chooser: the whole width is the button.
+private struct AddMaskRow: View {
+    let title: String
+    let systemImage: String
+    let note: String?
+    let opensPage: Bool
+    let detail: String
+    let action: () -> Void
+    @StateObject private var hover = LuttyHoverBox()
+    @Environment(\.isEnabled) private var isEnabled
 
-    private var peopleAndSkyTab: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            LuttyRowNote("Isolates people detected in the frame, or camera-captured Hair, Skin and Sky mattes when embedded in the photo.")
-
-            Button {
-                onDismiss()
-                workspace.addPersonOrAuxiliaryLocalMask(kind: .person)
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "person.2")
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: systemImage)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.accent)
+                    .frame(width: 20)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                    .foregroundStyle(LuttyTheme.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if let note {
+                    Text(note)
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
+                }
+                if opensPage {
+                    Image(systemName: "chevron.right")
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.secondary)
                         .accessibilityHidden(true)
-                    Text("Mask People")
-                        .font(LuttyTheme.secondaryFont.weight(.semibold))
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(LuttyButtonStyle(prominent: true))
-            .disabled(workspace.selection == nil)
-            .accessibilityLabel("Mask People")
-            .optionTooltip("Mask People", detail: "Isolates people in the frame. Choose individual people once created.")
-
-            if !cameraAuxMattes.isEmpty {
-                LuttyDivider()
-
-                Text("From Camera")
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-
-                LuttyFlowLayout(spacing: 5, rowSpacing: 5) {
-                    ForEach(cameraAuxMattes, id: \.rawValue) { kind in
-                        Button {
-                            onDismiss()
-                            workspace.addPersonOrAuxiliaryLocalMask(kind: kind)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: kind == .cameraSky ? "cloud.sun" : "face.smiling")
-                                    .font(LuttyTheme.captionFont)
-                                    .accessibilityHidden(true)
-                                Text(kind.title)
-                                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                            }
-                        }
-                        .buttonStyle(LuttyButtonStyle(compact: true))
-                        .disabled(workspace.selection == nil)
-                        .optionTooltip(
-                            "\(kind.title) (Camera)",
-                            detail: "Uses the \(kind.title.lowercased()) matte embedded by the camera in this photo."
-                        )
-                    }
                 }
             }
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+            .background {
+                if hover.isHovered && isEnabled {
+                    RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius).fill(LuttyTheme.elevated)
+                }
+            }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .luttyPressFocus(cornerRadius: LuttyTheme.fieldCornerRadius)
+        .opacity(isEnabled ? 1 : LuttyTheme.disabledOpacity)
+        .onHover { hover.isHovered = $0 }
+        .accessibilityLabel(note.map { "\(title), \($0)" } ?? title)
+        .optionTooltip(title, detail: detail)
     }
 }

@@ -184,6 +184,18 @@ public struct WorkflowExportTarget: Codable, Equatable, Sendable {
         self.settings = settings
     }
 
+    /// Presets that used to include location have no "Default": saving always writes a choice for them, so the
+    /// inspector shows one too.
+    public var needsLocationChoice: Bool { ExportPresetCatalog.includedLocationBeforeOptIn.contains(presetID) }
+
+    /// This target with another preset. A preset that needs a location choice starts at leaving it out.
+    public func choosing(presetID: String) -> WorkflowExportTarget {
+        var target = self
+        target.presetID = presetID
+        if target.needsLocationChoice, target.includeLocation == nil { target.includeLocation = false }
+        return target
+    }
+
     private enum CodingKeys: String, CodingKey {
         case presetID, kind, aspect, includeLocation, settings
     }
@@ -199,8 +211,22 @@ public struct WorkflowExportTarget: Codable, Equatable, Sendable {
         presetID = try container.decode(String.self, forKey: .presetID)
         kind = try container.decodeIfPresent(MediaScope.self, forKey: .kind) ?? .any
         aspect = try container.decodeIfPresent(String.self, forKey: .aspect)
+        // Saved before location became opt-in, a target with no choice of its own followed its preset, and
+        // these presets included location. `encode` always writes a choice for them, so none means from before.
         includeLocation = try container.decodeIfPresent(Bool.self, forKey: .includeLocation)
+            ?? (ExportPresetCatalog.includedLocationBeforeOptIn.contains(presetID) ? true : nil)
         settings = try container.decodeIfPresent([String: String].self, forKey: .settings)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(presetID, forKey: .presetID)
+        try container.encode(kind, forKey: .kind)
+        try container.encodeIfPresent(aspect, forKey: .aspect)
+        let savedLocation = includeLocation
+            ?? (ExportPresetCatalog.includedLocationBeforeOptIn.contains(presetID) ? false : nil)
+        try container.encodeIfPresent(savedLocation, forKey: .includeLocation)
+        try container.encodeIfPresent(settings, forKey: .settings)
     }
 
     public func validate() throws {
@@ -399,7 +425,7 @@ public struct WorkflowNode: Codable, Identifiable, Equatable, Sendable {
         case .filter: return "Filter"
         case .merge: return "Merge"
         case .exportPreset(let target): return "Export: \(target.presetID)"
-        case .unify: return "Unify"
+        case .unify: return "Reel"
         case .audioMatch: return "Match Audio"
         case .composite: return "Composite"
         }
@@ -424,7 +450,7 @@ public struct WorkflowNode: Codable, Identifiable, Equatable, Sendable {
         case .filter: "Filter"
         case .merge: "Merge"
         case .exportPreset: "Export"
-        case .unify: "Unify"
+        case .unify: "Reel"
         case .audioMatch: "Match Audio"
         case .composite: "Composite"
         }
@@ -1413,7 +1439,7 @@ public struct WorkflowGraph: Codable, Equatable, Sendable {
             )
             let developNode = WorkflowNode(kind: .step(rawStep))
             let archivalExport = WorkflowNode(
-                kind: .exportPreset(WorkflowExportTarget(presetID: "high-def-image", kind: .photo)),
+                kind: .exportPreset(WorkflowExportTarget(presetID: "high-def-image", kind: .photo, includeLocation: false)),
                 title: "Export Archival Master"
             )
             let mergeNode = WorkflowNode(kind: .merge, title: "Join for Web")

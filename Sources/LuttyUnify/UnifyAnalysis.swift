@@ -99,7 +99,7 @@ public extension Unify {
             if let first = itemIssues.first {
                 throw LuttyError.message("Could not read \(first.file). \(first.readError)")
             }
-            throw LuttyError.message("Add at least one photo or video to make a Unify video.")
+            throw LuttyError.message("Add at least one photo or video to make a reel.")
         }
 
         let soundtrack = try await pendingSoundtrack

@@ -35,13 +35,17 @@ struct LuttyApp: App {
                 .frame(minWidth: 820, minHeight: 570)
                 .preferredColorScheme(.dark)
         }
-        .defaultSize(width: 1120, height: 740)
+        // The size a new window opens at. macOS keeps a window's own size once someone has changed it.
+        .defaultSize(DefaultWindowSize.forMainScreen)
         .commands {
             CommandGroup(replacing: .appSettings) {
                 AppSettingsMenuCommands(workspace: workspace)
             }
             CommandGroup(replacing: .newItem) {
-                FileMenuCommands(workspace: workspace, refresh: workspace.menuRefresh, automation: workspace.automation)
+                FileMenuCommands(workspace: workspace, refresh: workspace.menuRefresh)
+            }
+            CommandGroup(replacing: .saveItem) {
+                FileSaveMenuCommands(workspace: workspace, refresh: workspace.menuRefresh, automation: workspace.automation)
             }
             CommandGroup(replacing: .undoRedo) {
                 // The Edit menu's one Undo/Redo pair (plan 65 UX-009, plan 57 UX-023): one label convention,
@@ -71,10 +75,21 @@ struct LuttyApp: App {
             CommandMenu("Media") {
                 MediaMenuCommands(workspace: workspace, refresh: workspace.menuRefresh, cull: workspace.cull)
             }
+            CommandMenu("Clip") {
+                ClipMenuCommands(workspace: workspace, refresh: workspace.menuRefresh)
+            }
             CommandGroup(replacing: .help) {
                 HelpMenuCommands(workspace: workspace, refresh: workspace.menuRefresh)
             }
         }
+    }
+}
+
+/// 1440 × 900, or the part of the screen that is free of the menu bar and the Dock when that is smaller.
+private enum DefaultWindowSize {
+    @MainActor static var forMainScreen: CGSize {
+        guard let visible = NSScreen.main?.visibleFrame.size else { return CGSize(width: 1440, height: 900) }
+        return CGSize(width: min(1440, visible.width), height: min(900, visible.height))
     }
 }
 
@@ -477,12 +492,11 @@ private struct AppSettingsMenuCommands: View {
     }
 }
 
-/// File menu (`UX-023`, `O-19`, Plan 101.3): project lifecycle commands, open/import media and styles,
-/// payload-named Quick Export, Record Start/Stop Recording (`⌘↩`), and Workflows Record Steps.
+/// The first part of the File menu (`UX-023`, `O-19`, Plan 101.3): new, open and recent projects, and opening or
+/// importing media and styles.
 private struct FileMenuCommands: View {
     let workspace: Workspace
     @ObservedObject var refresh: MenuRefresh
-    @ObservedObject var automation: AutomationWorkspace
     @ObservedObject private var settings = LuttySettings.shared
 
     var body: some View { workspace.ignoringSliderTicks { items } }
@@ -491,26 +505,20 @@ private struct FileMenuCommands: View {
         let _ = BodyCounts.note("FileMenuCommands")
         let session = workspace.projectSession
         let hasActiveProject = session.hasActiveProject
-        let isScratch = session.activeProject?.isScratch == true
         let recentProjects = session.recentProjects
 
         let loaded = ActionAvailability.when(workspace.loadedExamples, disabledReason: "Library is still loading.")
         let projectOpen = ActionAvailability.when(hasActiveProject, disabledReason: "Open or create a project first.")
         let projectReady = ActionAvailability.firstBlocker([loaded, projectOpen])
-        let savedProjectReady = ActionAvailability.firstBlocker([
-            loaded,
-            projectOpen,
-            .when(!isScratch, disabledReason: "Save this project first."),
-        ])
 
         Group {
             Button("New Project…") { workspace.presentNewProjectHub() }
-                .keyboardShortcut("n", modifiers: [.command, .shift])
+                .menuShortcut(.newProject, in: settings.shortcuts)
                 .disabled(loaded.isDisabled)
                 .help(loaded.tooltip(whenEnabled: "Create a new Lutty project or open the Project Hub."))
 
             Button("Open Project…") { workspace.openProjectPanel() }
-                .keyboardShortcut("o", modifiers: [.command, .shift])
+                .menuShortcut(.openProject, in: settings.shortcuts)
                 .disabled(loaded.isDisabled)
                 .help(loaded.tooltip(whenEnabled: "Open an existing .luttyproj project or legacy Composite file."))
 
@@ -542,10 +550,16 @@ private struct FileMenuCommands: View {
             }
             .disabled(loaded.isDisabled)
 
-            Button("Open Folder as Project…") { workspace.openFolderAsProject() }
+            Button("Open Folder…") { workspace.openFolder() }
                 .menuShortcut(.openFolder, in: settings.shortcuts)
                 .disabled(loaded.isDisabled)
-                .help(loaded.tooltip(whenEnabled: "Open a folder of photos and videos as a Lutty project."))
+                .help(loaded.tooltip(whenEnabled: hasActiveProject
+                    ? "Add a folder of photos and videos to this project."
+                    : "Start a project from a folder of photos and videos."))
+
+            Button("Open Folder as New Project…") { workspace.openFolderAsProject() }
+                .disabled(loaded.isDisabled)
+                .help(loaded.tooltip(whenEnabled: "Close this project and start another from a folder of photos and videos."))
 
             Button("Add Media Files…", action: workspace.importMedia)
                 .menuShortcut(.importMedia, in: settings.shortcuts)
@@ -558,22 +572,48 @@ private struct FileMenuCommands: View {
                 .help(projectReady.tooltip(whenEnabled: "Import .cube LUT style files into your style library."))
         }
 
-        Divider()
+    }
+}
+
+/// The rest of the File menu: saving and closing the project, Quick Export, and recording. It replaces the system's
+/// Save group, whose Close item would otherwise take ⌘W from Close Project.
+private struct FileSaveMenuCommands: View {
+    let workspace: Workspace
+    @ObservedObject var refresh: MenuRefresh
+    @ObservedObject var automation: AutomationWorkspace
+    @ObservedObject private var settings = LuttySettings.shared
+
+    var body: some View { workspace.ignoringSliderTicks { items } }
+
+    @ViewBuilder private var items: some View {
+        let _ = BodyCounts.note("FileSaveMenuCommands")
+        let session = workspace.projectSession
+        let hasActiveProject = session.hasActiveProject
+        let isScratch = session.activeProject?.isScratch == true
+
+        let loaded = ActionAvailability.when(workspace.loadedExamples, disabledReason: "Library is still loading.")
+        let projectOpen = ActionAvailability.when(hasActiveProject, disabledReason: "Open or create a project first.")
+        let projectReady = ActionAvailability.firstBlocker([loaded, projectOpen])
+        let savedProjectReady = ActionAvailability.firstBlocker([
+            loaded,
+            projectOpen,
+            .when(!isScratch, disabledReason: "Save this project first."),
+        ])
 
         Group {
             Button("Save Project") {
                 Task { await workspace.saveProject() }
             }
-            .keyboardShortcut("s", modifiers: .command)
+            .menuShortcut(.saveProject, in: settings.shortcuts)
             .disabled(projectReady.isDisabled)
             .help(projectReady.tooltip(
                 whenEnabled: isScratch
-                    ? "Save this unsaved project to a .luttyproj package."
-                    : "Flush pending edits and checkpoint the project database."
+                    ? "Choose a name and a folder for this project."
+                    : "Save this project now."
             ))
 
             Button("Save Project As…") { workspace.saveProjectAsPanel() }
-                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .menuShortcut(.saveProjectAs, in: settings.shortcuts)
                 .disabled(projectReady.isDisabled)
                 .help(projectReady.tooltip(whenEnabled: "Save a copy of the current project to a new .luttyproj location and switch to it."))
 
@@ -587,20 +627,28 @@ private struct FileMenuCommands: View {
             ])
             Button("Consolidate Media into Project…") { workspace.consolidateProjectMediaPanel() }
                 .disabled(consolidateAvailability.isDisabled)
-                .help(consolidateAvailability.tooltip(whenEnabled: "Copy external media into this .luttyproj package so it stays self-contained."))
+                .help(consolidateAvailability.tooltip(whenEnabled: "Copy this project's photos and clips into it, so you can move it to another Mac or disk."))
 
             Button("Project Settings…") { workspace.presentProjectSettings() }
-                .keyboardShortcut(",", modifiers: [.command, .option])
+                .menuShortcut(.projectSettings, in: settings.shortcuts)
                 .disabled(projectReady.isDisabled)
                 .help(projectReady.tooltip(whenEnabled: "Rename the project, change its type, configure optional tabs, and inspect storage."))
 
             if hasActiveProject {
                 Button("Close Project") {
-                    Task { _ = await workspace.closeCurrentProject(confirmUnsaved: true) }
+                    // ⌘W still closes a panel that is in front of the project.
+                    if let key = NSApp.keyWindow, key !== NSApp.mainWindow {
+                        key.performClose(nil)
+                    } else {
+                        Task { _ = await workspace.closeCurrentProject(confirmUnsaved: true) }
+                    }
                 }
-                .keyboardShortcut("w", modifiers: .command)
+                .menuShortcut(.closeProject, in: settings.shortcuts)
                 .disabled(projectReady.isDisabled)
                 .help(projectReady.tooltip(whenEnabled: "Save pending changes, close the current project, and return to the Project Hub."))
+
+                Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
+                    .help("Close the current Lutty window.")
             } else {
                 Button("Close Window") {
                     NSApp.keyWindow?.performClose(nil)
@@ -686,7 +734,7 @@ private struct FileMenuCommands: View {
             let recordStepsTitle: String = switch workspace.workflowRecordingCommand {
             case .pause: "Pause Recording Steps"
             case .recordCurrentFile: "Record Steps"
-            case .recordUnify: "Record Unify Steps"
+            case .recordUnify: "Record Reel Steps"
             case .recordComposite: "Record Composite Steps"
             }
             let recordStepsAvailability = ActionAvailability.firstBlocker([
@@ -780,6 +828,11 @@ private struct AppMediaSelectorCommands: View {
                 Text(MediaSelector.title(size)).tag(size)
             }
         }
+        Toggle("Full Strip for Video", isOn: Binding(
+            get: { workspace.layout.fullStripForVideo },
+            set: { workspace.setVideoStrip(full: $0) }
+        ))
+        .help("Off: a video gets one slim row of thumbnails and a larger picture. On: it keeps the full strip with names.")
     }
 }
 
@@ -822,7 +875,8 @@ private struct ViewSectionCommands: View {
     }
 }
 
-/// Go menu (`UX-023`, `UX-024`): Command Palette… (`⌘K`), then all 14 destinations generated from `Page`.
+/// Go menu (`UX-023`, `UX-024`): Command Palette… (`⌘K`), then every destination generated from `Page`, with each
+/// sub-page under its tab.
 private struct GoMenuCommands: View {
     let workspace: Workspace
     @ObservedObject var refresh: MenuRefresh
@@ -862,7 +916,7 @@ private struct GoMenuCommands: View {
                     Divider()
                 }
                 ForEach(visibleGroup, id: \.self) { destination in
-                    let title = destination.railLabel(for: policy)
+                    let title = destination.goMenuTitle(for: policy)
                     Button(title) {
                         if destination == .unify {
                             if policy.isVisible(.composite) && !policy.isVisible(.unify) {
@@ -882,10 +936,7 @@ private struct GoMenuCommands: View {
                             }
                         }
                     }
-                    .menuShortcut(
-                        (destination == .settings || destination == .help) ? nil : destination.shortcut,
-                        in: settings.shortcuts
-                    )
+                    .menuShortcut(destination.shortcut, in: settings.shortcuts)
                     .disabled(loaded.isDisabled)
                     .help(loaded.tooltip(whenEnabled: destination.railDetail(for: policy)))
                 }
@@ -971,27 +1022,7 @@ private struct MediaMenuCommands: View {
                     : "Open the interactive crop frame on the current file."
             ))
 
-            let zoomFitAvailability = ActionAvailability.firstBlocker([
-                loaded,
-                .from(disabledReason: workspace.paletteUnavailableReason(.zoomFit)),
-            ])
-            Button(MenuShortcutHelper.singleKeyTitle("Zoom to Fit", action: .zoomFit, in: settings.shortcuts)) {
-                workspace.fit()
-            }
-            .menuShortcut(.zoomFit, in: settings.shortcuts)
-            .disabled(zoomFitAvailability.isDisabled)
-            .help(zoomFitAvailability.tooltip(whenEnabled: "Fit the whole image inside the preview area."))
-
-            let zoomActualAvailability = ActionAvailability.firstBlocker([
-                loaded,
-                .from(disabledReason: workspace.paletteUnavailableReason(.zoomActual)),
-            ])
-            Button(MenuShortcutHelper.singleKeyTitle("Actual Size", action: .zoomActual, in: settings.shortcuts)) {
-                _ = workspace.performPaletteAction(.zoomActual)
-            }
-            .menuShortcut(.zoomActual, in: settings.shortcuts)
-            .disabled(zoomActualAvailability.isDisabled)
-            .help(zoomActualAvailability.tooltip(whenEnabled: "Zoom the preview to 100% pixel scale."))
+            ViewerZoomChoices(workspace: workspace)
         }
 
         Divider()
@@ -1030,7 +1061,7 @@ private struct MediaMenuCommands: View {
 
             Button("Find Frames…", action: workspace.openFrameFinder)
                 .disabled(saveFrameAvailability.isDisabled)
-                .help(saveFrameAvailability.tooltip(whenEnabled: "Search subtitles, timestamps, Moments, or smart picks to compare and export stills."))
+                .help(saveFrameAvailability.tooltip(whenEnabled: "Find still pictures in this video by what is said, by time or by moment, and export them."))
 
             let enhanceAvailability = ActionAvailability.firstBlocker([
                 loaded,
@@ -1046,6 +1077,116 @@ private struct MediaMenuCommands: View {
         Divider()
 
         RevertEditsMenuButton(workspace: workspace, settings: settings, includeShortcut: false)
+    }
+}
+
+/// Clip menu: the cutting commands for the clip on the timeline, with their keys. Keys without Command are shown in
+/// the title, as in the Media menu.
+///
+/// Nothing here may read the playhead: the menu would then be rebuilt on every frame of playback. Commands that need
+/// it at the right place say so in the status bar instead.
+private struct ClipMenuCommands: View {
+    let workspace: Workspace
+    @ObservedObject var refresh: MenuRefresh
+    @ObservedObject private var settings = LuttySettings.shared
+
+    private var clipReady: ActionAvailability {
+        .firstBlocker([
+            .when(workspace.loadedExamples, disabledReason: "Library is still loading."),
+            .when(workspace.selection != nil && workspace.isVideo && workspace.duration > 0,
+                  disabledReason: "Select a video first."),
+            .when(workspace.columnRegions.transport == .clip,
+                  disabledReason: "Open the video on an editing tab first."),
+        ])
+    }
+
+    var body: some View { workspace.ignoringSliderTicks { items } }
+
+    @ViewBuilder private var items: some View {
+        let _ = BodyCounts.note("ClipMenuCommands")
+        let ready = clipReady
+        Group {
+            item(.split, "Cut the shot in two at the playhead.", ready)
+            item(.trimStartToPlayhead, "Remove the part of the shot before the playhead.", ready)
+            item(.trimEndToPlayhead, "Remove the part of the shot after the playhead.", ready)
+            item(.deleteSection, title: workspace.timelineDeleteTitle,
+                 "Delete what is selected on the timeline. Undo restores it.",
+                 .firstBlocker([ready, .from(disabledReason: workspace.timelineDeleteUnavailableReason)]))
+        }
+
+        Divider()
+
+        Group {
+            item(.openSegmentSpeed, title: "Shot Speed…",
+                 "Change the speed of the selected shot, or of the shot at the playhead.", ready)
+            item(.freezeFrame, "Hold the frame at the playhead as a still.", ready)
+            let transitionReady = ActionAvailability.firstBlocker([
+                ready,
+                .when(!TimelineCutJoin.adjacentCutJoins(in: workspace.timelineSegments, transitions: []).isEmpty,
+                      disabledReason: "Split the clip first. A transition needs a cut between two shots."),
+            ])
+            Menu("Add Transition") {
+                ForEach(TimelineTransitionKind.allCases, id: \.self) { kind in
+                    Button(kind.displayName) { workspace.addTransitionAtCurrentCut(kind) }
+                }
+            }
+            .disabled(transitionReady.isDisabled)
+            .help(transitionReady.tooltip(whenEnabled: "Add a transition at the selected cut, or at the cut nearest the playhead."))
+        }
+
+        Divider()
+
+        Group {
+            item(.addTitle, "Add a title at the playhead and type its words on the picture.", ready)
+            item(.addMoment, "Mark the frame at the playhead as a moment.", ready)
+            item(.findMoments, "Look through the clip for its best moments.",
+                 .firstBlocker([ready, .when(!workspace.moments.running,
+                                             disabledReason: "Wait for the current analysis to finish.")]))
+            item(.detectShots, "Find the places where the picture changes, and suggest cuts there.",
+                 .firstBlocker([ready, .from(disabledReason: workspace.paletteUnavailableReason(.detectShots))]))
+        }
+
+        Divider()
+
+        Group {
+            let timelineReady = ActionAvailability.from(
+                disabledReason: workspace.timelineViewUnavailableReason(.toggleSnapping))
+            Toggle(title(.toggleSnapping, "Snapping"), isOn: Binding(
+                get: { workspace.timelineSnappingEnabled },
+                set: { _ in workspace.toggleTimelineSnapping() }
+            ))
+            .menuShortcut(.toggleSnapping, in: settings.shortcuts)
+            .disabled(timelineReady.isDisabled)
+            .help(timelineReady.tooltip(whenEnabled: "Pull a dragged edge to nearby cuts, moments and the playhead."))
+
+            Toggle(title(.rippleDelete, "Close Gap After Delete"), isOn: Binding(
+                get: { settings.rippleDelete },
+                set: { workspace.rippleDelete = $0 }
+            ))
+            .menuShortcut(.rippleDelete, in: settings.shortcuts)
+            .disabled(ready.isDisabled)
+            .help(ready.tooltip(whenEnabled: "Move later shots up when you delete one. Turn it off to leave a gap."))
+
+            item(.timelineZoomIn, "Show less time, with more detail.", timelineReady)
+            item(.timelineZoomOut, "Show more of the timeline.", timelineReady)
+            item(.timelineFit, "Show the whole timeline.", timelineReady)
+            item(.resetCuts, "Remove every cut, speed change and freeze from this clip. Undo restores them.",
+                 .firstBlocker([ready, .when(workspace.grade.timeline.hasEdits,
+                                             disabledReason: "This clip has no cuts to reset.")]))
+        }
+    }
+
+    private func title(_ action: ShortcutAction, _ name: String) -> String {
+        MenuShortcutHelper.singleKeyTitle(name, action: action, in: settings.shortcuts)
+    }
+
+    /// A menu item that runs `action`. `showsKey` is false where the action's key means something else.
+    private func item(_ action: ShortcutAction, title name: String? = nil, _ detail: String,
+                      _ availability: ActionAvailability, showsKey: Bool = true) -> some View {
+        Button(showsKey ? title(action, name ?? action.title) : name ?? action.title) { workspace.perform(action) }
+            .menuShortcut(showsKey ? action : nil, in: settings.shortcuts)
+            .disabled(availability.isDisabled)
+            .help(availability.tooltip(whenEnabled: detail))
     }
 }
 
@@ -1127,16 +1268,13 @@ private struct SafeZoneGuideCommands: View {
     var body: some View {
         let layout = workspace.layout
         Menu("Safe-Zone Guides") {
-            Picker("Safe-Zone Guide", selection: Binding(
-                get: { layout.safeZoneGuide },
-                set: { workspace.setSafeZoneGuide($0) }
-            )) {
-                ForEach(SafeZoneGuide.allCases) { guide in
-                    Text(guide.title).tag(guide)
-                }
+            // Toggles rather than an inline Picker, which draws its own separators above and below.
+            ForEach(SafeZoneGuide.allCases) { guide in
+                Toggle(guide.title, isOn: Binding(
+                    get: { layout.safeZoneGuide == guide },
+                    set: { if $0 { workspace.setSafeZoneGuide(guide) } }
+                ))
             }
-            .pickerStyle(.inline)
-            .labelsHidden()
             Divider()
             Toggle("Show 3:4 Grid Crop on Reel", isOn: Binding(
                 get: { layout.showReelGridCrop },

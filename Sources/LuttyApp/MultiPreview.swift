@@ -398,7 +398,7 @@ private struct MultiPreviewCellView: View {
                 Text(current)
                     .foregroundStyle(LuttyTheme.primary)
                 Text("/")
-                    .foregroundStyle(LuttyTheme.secondary.opacity(0.6))
+                    .foregroundStyle(LuttyTheme.muted)
                 Text(total)
                     .foregroundStyle(LuttyTheme.secondary)
             }

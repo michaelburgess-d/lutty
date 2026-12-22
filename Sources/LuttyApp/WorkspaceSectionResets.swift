@@ -204,76 +204,65 @@ extension Workspace {
         styleCollection = nil
     }
 
+    /// The input settings `file` has before anyone edits it: its camera tag or folder's input, and the folder's
+    /// Normalise Source choice. Resets restore this and edited marks compare against it.
+    func sourceDefault(for file: URL) -> EditState.SourceDefault {
+        EditState.SourceDefault(untouched: folderDefaultGrade(for: file), source: file)
+    }
+
     var canResetSourceSettings: Bool {
         guard let asset = selection else { return false }
-        let defaultInput = PreviewMedia.defaultInput(for: asset, inherited: inheritedInput(for: asset))
-        let defaultRendering = Grade().rendering
-        return grade.input != defaultInput
-            || grade.technicalLook != nil
-            || grade.rendering != defaultRendering
-            || grade.autoMode != .off
-            || grade.autoAdjustment != nil
+        return EditState.hasSourceEdits(grade, default: sourceDefault(for: asset))
     }
 
     func resetSourceSettings() {
         sliderEditing(false)
         guard let asset = selection, canResetSourceSettings else { return }
-        var next = grade
-        next.input = PreviewMedia.defaultInput(for: asset, inherited: inheritedInput(for: asset))
-        next.technicalLook = nil
-        next.rendering = Grade().rendering
-        next.autoMode = .off
-        next.autoAdjustment = nil
-        edit("Reset Source Settings", scope: .styles, grade: next)
+        edit("Reset Input Profile", scope: .styles,
+             grade: EditState.resettingSource(grade, to: sourceDefault(for: asset)))
     }
 
     // MARK: - Picture
 
     var canResetCrop: Bool {
-        guard selection != nil else { return false }
-        if layout.safeZoneGuide != .off { return true }
-        if cropEditing {
-            var fresh = currentDraftGrade()
-            fresh.crop = .original
-            fresh.customCropRatio = nil
-            fresh.cropRectangle = nil
-            let defaultRect = fresh.normalizedCrop(for: sourceSize)
-            return cropPreset != .original
-                || cropRegion.customRatio != nil
-                || cropRegion.rect != defaultRect
+        selection != nil && hasCropOrFramingEdits
+    }
+
+    /// True when the picture, or the open crop draft, is cropped, turned, mirrored or straightened. The Crop &
+    /// Framing summary, its Before/After and its reset all follow this, so they can't disagree.
+    var hasCropOrFramingEdits: Bool {
+        guard cropEditing else { return EditState.hasCropOrFramingEdits(grade) }
+        var draft = currentDraftGrade()
+        // An open draft always carries a rectangle. It counts only when it isn't the uncropped one.
+        var uncropped = draft
+        uncropped.crop = .original
+        uncropped.customCropRatio = nil
+        uncropped.cropRectangle = nil
+        if draft.crop == .original, draft.cropRectangle == uncropped.normalizedCrop(for: sourceSize) {
+            draft.cropRectangle = nil
         }
-        return grade.crop != .original
-            || grade.customCropRatio != nil
-            || grade.cropRectangle != nil
+        return EditState.hasCropOrFramingEdits(draft)
     }
 
     func resetCrop() {
         geometryDragging = false
         sliderEditing(false)
         guard selection != nil, canResetCrop else { return }
-        if layout.safeZoneGuide != .off {
-            setSafeZoneGuide(.off)
+        let label = "Reset Crop & Framing"
+        guard cropEditing else {
+            applyFramingMutation(EditState.resettingCropAndFraming(grade), label: label)
+            return
         }
-        var settings = currentDraftGrade()
-        settings.crop = .original
-        settings.customCropRatio = nil
-        settings.cropRectangle = nil
-        if cropEditing {
-            autoFrameUndo = nil
-            autoFrameResult = nil
-            cropDragStart = nil
-            cropRegion.endInteraction()
-            cropRegion.autoFrameReason = nil
-            cropRegion.autoFrameHasPendingSuggestion = false
-            applyFramingMutation(settings, label: "Reset Crop")
-        } else {
-            let needsGradeReset = grade.crop != .original
-                || grade.customCropRatio != nil
-                || grade.cropRectangle != nil
-            if needsGradeReset {
-                applyFramingMutation(settings, label: "Reset Crop")
-            }
+        let draft = EditState.resettingCropAndFraming(currentDraftGrade())
+        autoFrameUndo = nil
+        autoFrameResult = nil
+        // Turns, flips and straightening commit straight away even while a crop is open, so resetting them does
+        // too. The saved crop goes with them: it was drawn on the turned picture and wouldn't fit the original.
+        if draft.geometry.normalized != cropRegion.geometry.normalized {
+            edit(label, scope: .picture, grade: EditState.resettingCropAndFraming(grade))
+            cropRegion.geometry = draft.geometry.normalized
         }
+        applyFramingMutation(draft, label: label)
     }
 
     var canResetPerspectiveAndLens: Bool {
@@ -296,23 +285,6 @@ extension Workspace {
             }
         }
         applyFramingMutation(settings, label: "Reset Perspective & Lens")
-    }
-
-    var canResetBokehOptions: Bool {
-        selection != nil && grade.picture.effectiveDepth.hasBokehOptionAdjustments
-    }
-
-    func resetBokehOptions() {
-        depthSliderEditing(false)
-        guard selection != nil, canResetBokehOptions else { return }
-        var next = grade
-        var depth = next.picture.effectiveDepth
-        depth.resetBokehOptions()
-        next.picture.depth = (depth.blur == LensBlurSettings() && depth.haze == AtmosphericHazeSettings())
-            ? nil
-            : depth
-        edit("Reset Bokeh Options", scope: .picture, grade: next)
-        viewerRedraw.send()
     }
 
     var canResetStabilisation: Bool {
@@ -491,7 +463,8 @@ extension Workspace {
             && exportMatteColor == ProductionExport.defaultMatteColor
             && exportScope == .current
             && exportDirectory == nil
-            && exportLocation == activeExportBaseTarget.defaultIncludeLocation
+            // Leaving location out is never something to reset: Reset may turn location off, never on.
+            && (!exportLocation || activeExportBaseTarget.defaultIncludeLocation)
             && exportIncludeMetadata
             && exportAutoTrackMasks
             && exportDPI == nil
@@ -531,7 +504,8 @@ extension Workspace {
         exportMatteColor = ProductionExport.defaultMatteColor
         exportScope = .current
         exportDirectory = nil
-        exportLocation = defaultLocation
+        // Someone who left location out keeps it out, whatever the preset's default is.
+        exportLocation = exportLocation && defaultLocation
         exportIncludeMetadata = true
         exportAutoTrackMasks = true
         exportDPI = nil

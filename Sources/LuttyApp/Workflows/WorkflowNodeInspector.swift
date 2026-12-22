@@ -119,7 +119,7 @@ struct WorkflowNodeInspectorView: View {
                     .controlSize(.small)
                     .font(LuttyTheme.secondaryFont)
                     .disabled(!editable)
-                    .help("Skip this step non-destructively (S).")
+                    .optionTooltip("Skip", detail: "Leaves this step out of runs without deleting it. S does the same.")
                     .accessibilityLabel("Skip \(node.displayTitle)")
                     .accessibilityValue(node.enabled ? "Active" : "Skipped")
 
@@ -209,10 +209,10 @@ struct WorkflowNodeInspectorView: View {
 
         case .unify:
             setStepSummaryView(
-                title: "Unify Reel Steps",
+                title: "Reel Steps",
                 count: automation.draft.unify.count,
                 items: automation.draft.unify.map(\.title),
-                emptyText: "Applies recorded Unify reel steps."
+                emptyText: "Applies recorded Reel steps."
             )
 
         case .composite:
@@ -365,7 +365,7 @@ struct WorkflowNodeInspectorView: View {
                         } label: {
                             Image(systemName: "arrow.up")
                                 .font(LuttyTheme.microFont)
-                                .frame(width: 22, height: 22)
+                                .frame(width: 24, height: 24)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -378,7 +378,7 @@ struct WorkflowNodeInspectorView: View {
                         } label: {
                             Image(systemName: "arrow.down")
                                 .font(LuttyTheme.microFont)
-                                .frame(width: 22, height: 22)
+                                .frame(width: 24, height: 24)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -391,7 +391,7 @@ struct WorkflowNodeInspectorView: View {
                         } label: {
                             Image(systemName: "trash")
                                 .font(LuttyTheme.microFont)
-                                .frame(width: 22, height: 22)
+                                .frame(width: 24, height: 24)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -495,9 +495,7 @@ struct WorkflowNodeInspectorView: View {
                             customPresetFocused = true
                         } else {
                             sampleState.editingCustomPreset = false
-                            var updated = target
-                            updated.presetID = choice
-                            automation.updateGraphNodeExportTarget(node.id, target: updated)
+                            automation.updateGraphNodeExportTarget(node.id, target: target.choosing(presetID: choice))
                         }
                     }
                 ),
@@ -515,11 +513,9 @@ struct WorkflowNodeInspectorView: View {
                     ) { next in
                         let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !trimmed.isEmpty, trimmed != target.presetID else { return }
-                        var updated = target
-                        updated.presetID = trimmed
                         automation.updateGraphNodeExportTarget(
                             node.id,
-                            target: updated,
+                            target: target.choosing(presetID: trimmed),
                             coalesceKey: "exportPreset:\(node.id.uuidString)"
                         )
                     }
@@ -568,7 +564,7 @@ struct WorkflowNodeInspectorView: View {
                 selection: Binding<Int>(
                     get: {
                         switch target.includeLocation {
-                        case nil: 0
+                        case nil: target.needsLocationChoice ? 2 : 0
                         case true?: 1
                         case false?: 2
                         }
@@ -583,12 +579,10 @@ struct WorkflowNodeInspectorView: View {
                         automation.updateGraphNodeExportTarget(node.id, target: updated)
                     }
                 ),
-                choices: [
-                    .init(0, "Default"),
-                    .init(1, "Include GPS"),
-                    .init(2, "Strip GPS"),
-                ]
+                choices: (target.needsLocationChoice ? [] : [.init(0, "Default")])
+                    + [.init(1, "Include"), .init(2, "Leave Out")]
             )
+            .optionTooltip("Location", detail: "Whether files from this node keep the place they were taken.")
             .disabled(!editable)
         }
     }

@@ -191,7 +191,7 @@ public enum ProjectPackageStore: Sendable {
     ) async throws -> OpenedProjectPackage {
         let standardizedPackage = packageURL.standardizedFileURL
         let validatedManifest = try validateManifest(manifest, supportedCapabilities: ProjectCapability.supported)
-        let effectiveExport = exportConfiguration ?? ProjectExportConfiguration.defaultConfiguration(for: validatedManifest.kind)
+        let effectiveExport = exportConfiguration ?? ProjectExportConfiguration.newProject(validatedManifest.kind)
 
         try preparePackageDirectoryForCreate(at: standardizedPackage, overwrite: overwrite)
 
@@ -306,7 +306,7 @@ public enum ProjectPackageStore: Sendable {
             )
             exportConfiguration = loadedExport
         } else {
-            exportConfiguration = ProjectExportConfiguration.defaultConfiguration(for: manifest.kind)
+            exportConfiguration = ProjectExportConfiguration.savedProjectConfiguration(for: manifest.kind)
         }
 
         var unifyState: ProjectUnifyState? = try readOptionalJSON(
@@ -954,7 +954,7 @@ public enum ProjectPackageStore: Sendable {
         let opened = try await create(
             at: standardizedDestination,
             manifest: manifest,
-            exportConfiguration: ProjectExportConfiguration.defaultConfiguration(for: kind),
+            exportConfiguration: ProjectExportConfiguration.newProject(kind),
             unifyState: unifyState,
             compositeProject: compositeProject,
             overwrite: overwrite

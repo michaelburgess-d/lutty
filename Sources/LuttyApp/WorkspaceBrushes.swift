@@ -298,7 +298,7 @@ extension Workspace {
             }
             return "Shot Offsets"
         }
-        return "Whole Image"
+        return "Whole Picture"
     }
 
     /// Leading SF Symbol representing the current editing target in the Styles target bar.
@@ -398,7 +398,7 @@ extension Workspace {
         )
     }
 
-    /// Returns Adjustments to Whole Image and stops painting so edits never land on the wrong target.
+    /// Returns Adjustments to Whole Picture and stops painting so edits never land on the wrong target.
     func selectWholeImageTarget() {
         exitLocalMaskDrillIn()
         if isEditingShotPicture {
@@ -415,7 +415,7 @@ extension Workspace {
         }
     }
 
-    /// Resets Whole Image adjustments while preserving Depth Effects, as a single discrete undoable edit.
+    /// Resets Whole Picture adjustments while preserving Depth Effects, as a single discrete undoable edit.
     func resetWholeImageAdjustments() {
         sliderEditing(false)
         guard grade.picture.withoutDepth != PictureAdjustments() else { return }
@@ -426,14 +426,14 @@ extension Workspace {
         edit("Reset Adjustments", scope: .styles, grade: next)
     }
 
-    /// Resets one tonal RGB channel, one tonal range, or all tonal RGB ranges on Whole Image or an adjustment layer
+    /// Resets one tonal RGB channel, one tonal range, or all tonal RGB ranges on Whole Picture or an adjustment layer
     /// as a single discrete undoable edit, without coalescing into arrow-key edits or double-recording in Automation.
     func resetTonalRGB(range: TonalRGBRange?, channel: TonalRGBChannel?, forLayer layerID: UUID?) {
         sliderEditing(false)
         let label: String = switch (range, channel) {
         case let (range?, channel?): "Reset \(channel.title) (\(range.title))"
-        case let (range?, nil): "Reset \(range.title) RGB"
-        case (nil, _): "Reset All RGB"
+        case let (range?, nil): "Reset Colour Balance (\(range.title))"
+        case (nil, _): "Reset Colour Balance"
         }
         if let layerID {
             updateStyleLayer(layerID, label) { layer in
@@ -530,11 +530,7 @@ extension Workspace {
         }
         styleBrush.stickyObject = snapToEdges
         if page != .looks { page = .looks }
-        LuttySectionRegistry.open("styles.mask")
-        LuttySectionRegistry.open("styles.controls")
-        if preset == nil {
-            LuttySectionRegistry.open("styles.controls.light")
-        }
+        openMaskEditor(showingSelection: true)
     }
 
     /// Eligible and global-only controls for Move Adjustments to Brush on the current grade.
@@ -542,7 +538,7 @@ extension Workspace {
         AdjustmentBrushTransfer.plan(for: grade)
     }
 
-    /// Moves the chosen Whole Image controls into the first adjustment brush layer below the creative stack
+    /// Moves the chosen Whole Picture controls into the first adjustment brush layer below the creative stack
     /// in one atomic undoable edit. Returns nil on success or an error message on failure.
     @discardableResult
     func moveAdjustmentsToBrush(
@@ -572,7 +568,7 @@ extension Workspace {
             beginBrushing(fresh: true, erases: fillMask)
             if page != .looks { page = .looks }
             LuttySectionRegistry.open("styles.mask")
-            LuttySectionRegistry.open("styles.controls")
+            LuttySectionRegistry.open("styles.mask.controls")
             if controls.contains(where: { [.exposure, .brilliance, .contrast, .highlights, .shadows, .blackPoint].contains($0) }) {
                 LuttySectionRegistry.open("styles.controls.light")
             }
@@ -760,7 +756,7 @@ extension Workspace {
             sourceStyleKey = base.last?.styleKey
             sourceTexture = base.last?.texture?.isActive == true ? base.last?.texture : nil
             guard !base.isEmpty || sourceAdjustments != PictureAdjustments() else {
-                throw LuttyError.message("Apply a style or adjust at least one Light, Colour, RGB or Detail control before saving a custom style.")
+                throw LuttyError.message("Apply a style or adjust at least one Light, Colour, Colour Balance or Detail control before saving a custom style.")
             }
         }
 
@@ -794,21 +790,16 @@ extension Workspace {
         return layers
     }
 
-    /// Applies an independent copy of a saved Custom Style as Whole Picture edits, stacked base layer(s),
-    /// brush layer, or onto the currently drilled Local Mask (hybrid-preserving its mask).
-    func applyCustomAdjustmentStyle(_ style: CustomAdjustmentStyle, mode: CustomStyleApplyMode) {
-        guard selection != nil else { return }
-        StyleTileHoverController.shared.cancel(in: self)
-        if brushEditing, mode == .only {
-            notifyBrushTileBlocked()
-            return
-        }
-        // PICTURE tutorials (round 2): every apply path (tile click, double-click, menus, accessibility actions).
-        defer { performStylesTutorialStep(.applyCustomStyle) }
-        if mode == .only, let drilled = drilledLocalMaskLayer {
-            var settings = grade
+    /// What a click on a saved Custom Style changes: the drilled mask's style and sliders, or the whole picture's.
+    /// Shared by the click and the hover preview, so the preview shows exactly what the click gives.
+    /// - Parameter stableIDs: Reuses the saved layers' ids, so a preview drawn many times keeps its cached layers.
+    /// - Returns: False when `maskID` names a layer that no longer exists.
+    @discardableResult
+    func applyCustomStyleValues(_ style: CustomAdjustmentStyle, onto maskID: UUID?, in settings: inout Grade,
+                                stableIDs: Bool = false) -> Bool {
+        if let maskID {
             promoteLegacyStyle(in: &settings)
-            guard let index = settings.styleLayers.firstIndex(where: { $0.id == drilled.id }) else { return }
+            guard let index = settings.styleLayers.firstIndex(where: { $0.id == maskID }) else { return false }
             let resolvedKey = style.styleKey ?? style.baseLayers?.last?.styleKey
             let resolvedTexture = style.texture ?? style.baseLayers?.last?.texture
             if let resolvedKey, !resolvedKey.isEmpty {
@@ -825,6 +816,53 @@ extension Workspace {
                 settings.styleLayers[index].adjustments = stripped
             }
             settings.styleLayers[index].enabled = true
+            return true
+        }
+        if style.isAdjustmentsOnly {
+            // Plan 115 §2.1: avoid the uneditable whole-frame adjustment shell dead-end — write directly into
+            // Whole Picture Adjustments (preserving Vignette, Depth Effects, and Local Masks).
+            var nextPicture = style.adjustments.withoutVignette
+            nextPicture.vignette = settings.picture.vignette
+            nextPicture.depth = settings.picture.depth
+            settings.picture = nextPicture
+            return true
+        }
+        settings.look = nil
+        settings.unresolvedCreativeStyle = nil
+        var base = makeWholeFrameLayers(for: style)
+        if stableIDs {
+            let saved = style.baseLayers ?? []
+            for index in base.indices { base[index].id = index < saved.count ? saved[index].id : style.id }
+        }
+        for layer in base {
+            if let key = layer.styleKey, let cube = importedLayerStyles[key] {
+                settings.layerStyles[key] = cube
+            }
+        }
+        settings.styleLayers = base + settings.styleLayers.filter(\.isLocalMask)
+        return true
+    }
+
+    /// The whole-frame layers this custom style put on the current file, for its tile's in-use mark and strength.
+    func appliedLayers(of style: CustomAdjustmentStyle) -> [StyleLayerDecision] {
+        let template = style.isAdjustmentsOnly ? [style.makeLayer(mask: .whole)] : makeWholeFrameLayers(for: style)
+        return StyleStackEditing.applied(template, in: displayedStyleLayers.wrappedValue)
+    }
+
+    /// Applies an independent copy of a saved Custom Style as Whole Picture edits, stacked base layer(s),
+    /// brush layer, or onto the currently drilled Local Mask (hybrid-preserving its mask).
+    func applyCustomAdjustmentStyle(_ style: CustomAdjustmentStyle, mode: CustomStyleApplyMode) {
+        guard selection != nil else { return }
+        StyleTileHoverController.shared.cancel(in: self)
+        if brushEditing, mode == .only {
+            notifyBrushTileBlocked()
+            return
+        }
+        // PICTURE tutorials (round 2): every apply path (tile click, double-click, menus, accessibility actions).
+        defer { performStylesTutorialStep(.applyCustomStyle) }
+        if mode == .only, let drilled = drilledLocalMaskLayer {
+            var settings = grade
+            guard applyCustomStyleValues(style, onto: drilled.id, in: &settings) else { return }
             edit("Apply \(style.name) to \(drilled.name)", scope: .styles, grade: settings)
             return
         }
@@ -836,15 +874,8 @@ extension Workspace {
 
         switch mode {
         case .only:
+            applyCustomStyleValues(style, onto: nil, in: &settings)
             if style.isAdjustmentsOnly {
-                // Plan 115 §2.1: avoid the uneditable whole-frame adjustment shell dead-end — write directly into
-                // Whole Picture Adjustments (preserving Vignette, Depth Effects, and Local Masks).
-                let preservedVignette = settings.picture.vignette
-                let preservedDepth = settings.picture.depth
-                var nextPicture = style.adjustments.withoutVignette
-                nextPicture.vignette = preservedVignette
-                nextPicture.depth = preservedDepth
-                settings.picture = nextPicture
                 label = "Apply " + style.name
                 edit(label, scope: .styles, grade: settings)
                 if page != .looks { page = .looks }
@@ -852,17 +883,7 @@ extension Workspace {
                 endBrushing()
                 return
             }
-            settings.look = nil
-            settings.unresolvedCreativeStyle = nil
-            let localMasks = settings.styleLayers.filter(\.isLocalMask)
-            let base = makeWholeFrameLayers(for: style)
-            for layer in base {
-                if let key = layer.styleKey, let cube = importedLayerStyles[key] {
-                    settings.layerStyles[key] = cube
-                }
-            }
-            settings.styleLayers = base + localMasks
-            focusLayerID = base.last?.id
+            focusLayerID = settings.styleLayers.last(where: { !$0.isLocalMask })?.id
             label = "Use " + style.name
         case .stack:
             promoteLegacyStyle(in: &settings)
@@ -910,8 +931,7 @@ extension Workspace {
         if (mode == .brush || mode == .brushOut), let focusLayerID {
             drillIntoLocalMask(focusLayerID)
             beginBrushing(fresh: true, erases: mode == .brushOut)
-            LuttySectionRegistry.open("styles.mask")
-            LuttySectionRegistry.open("styles.controls")
+            openMaskEditor(showingSelection: true)
         } else {
             selectedStyleLayer = focusLayerID
             endBrushing()
@@ -969,11 +989,28 @@ extension Workspace {
     }
 
     /// Deletes a library custom style entry from `CustomStyleStore.shared` without mutating already-applied layers.
+    /// The library is shared by every project and has no edit history, so the notice carries the way back.
     func deleteCustomAdjustmentStyle(_ id: UUID) {
-        let removedName = customStyles.first(where: { $0.id == id })?.name ?? "Custom Style"
+        guard let index = customStyles.firstIndex(where: { $0.id == id }) else { return }
+        let removed = customStyles[index]
         do {
             customStyles = try CustomStyleStore.shared.remove(id: id)
-            status = "Deleted custom style “\(removedName)” from Style Library."
+            status = "Deleted custom style “\(removed.name)” from every project’s Style Library."
+            StylesUndoNotices.shared.show("Deleted “\(removed.name)”", systemImage: "trash") { [weak self] in
+                self?.restoreCustomAdjustmentStyle(removed, at: index)
+            }
+        } catch {
+            status = error.localizedDescription
+        }
+    }
+
+    private func restoreCustomAdjustmentStyle(_ style: CustomAdjustmentStyle, at index: Int) {
+        do {
+            customStyles = try CustomStyleStore.shared.restore(style, at: index)
+            let name = customStyles.first(where: { $0.id == style.id })?.name ?? style.name
+            status = name == style.name
+                ? "Restored “\(name)”."
+                : "Restored as “\(name)”, because another style now uses its old name."
         } catch {
             status = error.localizedDescription
         }
@@ -981,7 +1018,7 @@ extension Workspace {
 
     // MARK: Coalescing & Formatting Helpers
 
-    /// Returns a continuous edit key when exactly one scalar or tonal-RGB slider changed in `PictureAdjustments`.
+    /// Returns a continuous edit key when exactly one scalar or one tonal-RGB range changed in `PictureAdjustments`.
     func pictureContinuousEditKey(
         from old: PictureAdjustments,
         to next: PictureAdjustments,
@@ -999,10 +1036,10 @@ extension Workspace {
             changed.append(name)
         }
         if old.rgb != next.rgb {
-            for range in TonalRGBRange.allCases {
-                for channel in TonalRGBChannel.allCases where old.rgb[range, channel] != next.rgb[range, channel] {
-                    changed.append("rgb.\(range.rawValue).\(channel.rawValue)")
-                }
+            // One key for the range, not each channel: the colour wheel moves all three in one drag.
+            for range in TonalRGBRange.allCases
+            where TonalRGBChannel.allCases.contains(where: { old.rgb[range, $0] != next.rgb[range, $0] }) {
+                changed.append("rgb.\(range.rawValue)")
             }
         }
         if old.temporalNoiseReduction != next.temporalNoiseReduction {
@@ -1069,7 +1106,7 @@ enum AdjustmentSummaryFormatter {
                 return "\(channel.title.prefix(1)) \(pct)"
             }
             if !channels.isEmpty {
-                items.append("RGB \(range.title) (\(channels.joined(separator: ", ")))")
+                items.append("Colour Balance \(range.title) (\(channels.joined(separator: ", ")))")
             }
         }
         return items

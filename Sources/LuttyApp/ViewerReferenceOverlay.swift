@@ -210,7 +210,7 @@ struct ViewerReferenceOverlay: View {
             .layoutPriority(-1)
             .accessibilityLabel("Match Reference Grade Mode")
             .accessibilityValue("\(session.displayName), \(ShotMatchFormat.modeTitle(session.referenceMode))")
-            .help("Match to the reference's graded look or its ungraded camera image. Changing it recomputes the match.")
+            .optionTooltip("Match To", detail: "Match the reference as it’s styled, or as the camera recorded it. Changing this measures the match again.")
 
             Picker("Layout", selection: Binding(get: { isWipe(session) ? 1 : 0 }, set: { choice in
                 workspace.setMatchReferenceCompareMode(choice == 1 ? .wipe(wipePosition(session) ?? 0.5) : .sideBySide)
@@ -226,13 +226,11 @@ struct ViewerReferenceOverlay: View {
             .labelsHidden()
             .fixedSize()
             .accessibilityLabel("Comparison Layout")
-            .help("Side by side shows the reference left and the live picture right; Wipe overlays them with a "
-                + "draggable split.")
+            .optionTooltip("Comparison", detail: "Side by side shows the reference on the left and your picture on the right. Wipe puts one over the other, with a line you can drag.")
 
             Button("Done") { workspace.endMatchReferenceComparison() }
                 .fixedSize()
-                .help("Return to the single picture. The Match Layer stays. (⎋)")
-                .accessibilityHint("Ends the comparison. The Match Layer stays active.")
+                .optionTooltip("Done", detail: "Go back to one picture. The Match Layer stays. Esc does the same.")
         }
         .font(LuttyTheme.secondaryFont)
         .controlSize(.small)
@@ -321,7 +319,7 @@ struct ViewerReferenceOverlay: View {
             if let error = session.loadError {
                 VStack(spacing: 8) {
                     Label("Could not read reference frame", systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(LuttyTheme.warning)
                     Text(error).font(LuttyTheme.captionFont).foregroundStyle(.white.opacity(0.8))
                         .lineLimit(3).multilineTextAlignment(.center)
                     HStack {
@@ -378,11 +376,8 @@ struct ViewerReferenceOverlay: View {
         .focusable()
         .focused($handleKeyboardFocus)
         .focusEffectDisabled()
-        .onChange(of: handleKeyboardFocus) { _, focused in
-            workspace.matchWipeHandleFocused = focused
-        }
+        .luttyOwnsKeys(.arrows, focused: handleKeyboardFocus)
         .onDisappear {
-            if workspace.matchWipeHandleFocused { workspace.matchWipeHandleFocused = false }
             if hoverState.resizeCursorShown {
                 NSCursor.pop()
                 hoverState.resizeCursorShown = false

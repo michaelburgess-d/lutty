@@ -58,7 +58,7 @@ extension Workspace {
             return
         }
         if applyMarkChanges(changes, label: label) {
-            let noun = (issues == CullActions.defaultRejectIssues || issues == [.blurry]) ? "blurry" : "flagged"
+            let noun = issues == [.blurry] ? "blurry" : "flagged"
             let count = changes.count
             reportWorkflowStatus("Rejected \(count) \(noun) \(count == 1 ? "shot" : "shots") — ⌘Z restores \(count == 1 ? "it" : "them")")
         }
@@ -128,9 +128,9 @@ extension Workspace {
         tutorials.perform(.cullSelectPicks)
     }
 
-    /// Export N Picks…: Export with Picked Media as its scope.
+    /// Export N Picks…: Export with Picked files, for this export only.
     func exportPicks() {
-        exportScope = .picked
+        useExportScopeOnce(.picked)
         if selection == nil, let first = media.first(where: { workflow.mark(for: $0) == .pick }) {
             chooseMedia(first, modifiers: [])
         }

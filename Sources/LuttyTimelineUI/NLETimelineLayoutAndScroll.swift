@@ -206,7 +206,7 @@ package struct NLEPlayheadOverlay: View {
                     CGFloat(NLETimelineGeometry.x(forTime: snap.snappedTime, pixelsPerSecond: pixelsPerSecond, displayScale: scale))
                 )
                 Rectangle()
-                    .fill(Color.orange.opacity(0.9))
+                    .fill(LuttyTheme.warning.opacity(0.9))
                     .frame(width: 1.5, height: height)
                     .offset(x: sx)
             }

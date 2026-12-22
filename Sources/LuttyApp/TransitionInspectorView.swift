@@ -55,9 +55,30 @@ struct TimelineCutJoin: Identifiable, Equatable {
 }
 
 /// Cut-boundary visual transition, audio crossfade, and J/L cut split inspector (`Plan 110`).
+/// With no cut selected, it acts on the cut nearest the playhead.
 @MainActor
 struct TransitionInspectorView: View {
     @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        // Only this view follows the playhead, so playing doesn't rebuild the controls until the nearest cut changes.
+        TransitionInspectorControls(
+            workspace: workspace,
+            cutID: workspace.selectedTransitionSectionID ?? Self.nearestCutID(in: workspace)
+        )
+    }
+
+    static func nearestCutID(in workspace: Workspace) -> UUID? {
+        let joins = TimelineCutJoin.adjacentCutJoins(in: workspace.timelineSegments, transitions: [])
+        return TimelineEditNavigation.nearestCut(to: workspace.playhead,
+                                                 in: joins.map { ($0.incomingSectionID, $0.joinTime) })
+    }
+}
+
+@MainActor
+private struct TransitionInspectorControls: View {
+    @ObservedObject var workspace: Workspace
+    let cutID: UUID?
 
     private static let audioCrossfadeRange: ClosedRange<Double> = 0.0...2.5
 
@@ -66,7 +87,7 @@ struct TransitionInspectorView: View {
             in: workspace.timelineSegments,
             transitions: workspace.grade.timeline.transitions
         )
-        let activeJoin = resolvedSelectedJoin(in: joins)
+        let activeJoin = joins.first { $0.incomingSectionID == cutID } ?? joins.first
 
         VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
             if joins.isEmpty {
@@ -97,7 +118,6 @@ struct TransitionInspectorView: View {
                             get: { join.incomingSectionID },
                             set: { nextID in
                                 workspace.selectedTransitionSectionID = nextID
-                                workspace.videoEditDrillTarget = .transition(nextID)
                             }
                         ),
                         choices: joinChoices,
@@ -141,6 +161,12 @@ struct TransitionInspectorView: View {
                 )
             }
         }
+        .onChange(of: activeJoin?.incomingSectionID, initial: true) { _, sectionID in
+            workspace.nleTimelineState.highlightedTransitionID = sectionID.flatMap { id in
+                workspace.timelineJoinID(forIncomingSectionID: id)
+            }
+        }
+        .onDisappear { workspace.nleTimelineState.highlightedTransitionID = nil }
     }
 
     // MARK: - Style Grid
@@ -225,7 +251,7 @@ struct TransitionInspectorView: View {
                     set: { nextDuration in
                         var updated = current
                         updated.duration = nextDuration
-                        workspace.setTimelineTransition(updated)
+                        workspace.setTimelineTransition(updated, control: "duration")
                     }
                 ),
                 range: TimelineTransition.durationRange,
@@ -233,7 +259,8 @@ struct TransitionInspectorView: View {
                 readout: String(format: "%.2f s", locale: Locale(identifier: "en_US_POSIX"), current.duration),
                 resetTo: TimelineTransition.defaultDuration,
                 accessibilityTitle: "Transition duration",
-                defaultLabel: "0.40 s"
+                defaultLabel: "0.40 s",
+                onEditingChanged: workspace.sliderEditing
             )
             .accessibilityIdentifier("lutty.video.transitions.duration")
             .tutorialTarget(.transitionDuration)
@@ -282,7 +309,7 @@ struct TransitionInspectorView: View {
                         set: { nextFeather in
                             var updated = current
                             updated.feather = nextFeather
-                            workspace.setTimelineTransition(updated)
+                            workspace.setTimelineTransition(updated, control: "feather")
                         }
                     ),
                     range: TimelineTransition.featherRange,
@@ -290,7 +317,8 @@ struct TransitionInspectorView: View {
                     readout: current.feather.formatted(.percent.precision(.fractionLength(0))),
                     resetTo: TimelineTransition.defaultFeather,
                     accessibilityTitle: "Wipe edge feather",
-                    defaultLabel: "15%"
+                    defaultLabel: "15%",
+                    onEditingChanged: workspace.sliderEditing
                 )
                 .accessibilityIdentifier("lutty.video.transitions.feather")
                 .optionTooltip("Wipe Feather", detail: "Softens the moving boundary edge between the outgoing and incoming shots.")
@@ -304,7 +332,7 @@ struct TransitionInspectorView: View {
                     set: { nextCrossfade in
                         var updated = current
                         updated.audioCrossfadeDuration = nextCrossfade
-                        workspace.setTimelineTransition(updated)
+                        workspace.setTimelineTransition(updated, control: "audioCrossfade")
                     }
                 ),
                 range: Self.audioCrossfadeRange,
@@ -312,7 +340,8 @@ struct TransitionInspectorView: View {
                 readout: String(format: "%.2f s", locale: Locale(identifier: "en_US_POSIX"), effectiveAudioXfade),
                 resetTo: min(Self.audioCrossfadeRange.upperBound, current.duration),
                 accessibilityTitle: "Audio crossfade duration",
-                defaultLabel: String(format: "%.2f s", locale: Locale(identifier: "en_US_POSIX"), current.duration)
+                defaultLabel: String(format: "%.2f s", locale: Locale(identifier: "en_US_POSIX"), current.duration),
+                onEditingChanged: workspace.sliderEditing
             )
             .accessibilityIdentifier("lutty.video.transitions.audioCrossfade")
             .optionTooltip(
@@ -339,7 +368,9 @@ struct TransitionInspectorView: View {
                 value: Binding(
                     get: { splitOffset },
                     set: { nextOffset in
-                        workspace.setTimelineAudioSplitOffset(nextOffset, forIncomingSectionID: join.incomingSectionID)
+                        workspace.setTimelineAudioSplitOffset(
+                            nextOffset, forIncomingSectionID: join.incomingSectionID, continuous: true
+                        )
                     }
                 ),
                 range: TimelineTransition.audioSplitOffsetRange,
@@ -347,7 +378,8 @@ struct TransitionInspectorView: View {
                 readout: readout,
                 resetTo: 0,
                 accessibilityTitle: "Audio J or L cut split offset",
-                defaultLabel: "Synced (0.0 s)"
+                defaultLabel: "Synced (0.0 s)",
+                onEditingChanged: workspace.sliderEditing
             )
             .accessibilityIdentifier("lutty.video.transitions.audioSplit")
             .optionTooltip(
@@ -367,14 +399,6 @@ struct TransitionInspectorView: View {
     }
 
     // MARK: - Actions & Helpers
-
-    private func resolvedSelectedJoin(in joins: [TimelineCutJoin]) -> TimelineCutJoin? {
-        if let selected = workspace.selectedTransitionSectionID,
-           let match = joins.first(where: { $0.incomingSectionID == selected }) {
-            return match
-        }
-        return joins.first
-    }
 
     private func applyHardCut(for join: TimelineCutJoin, existing: TimelineTransition?) {
         guard let existing else { return }

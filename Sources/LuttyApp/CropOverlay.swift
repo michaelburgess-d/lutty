@@ -354,7 +354,7 @@ private struct CropOverlayCanvas: View {
 
     private func drawStabilisationSafeArea(_ safeArea: CGRect, context: inout GraphicsContext) {
         let safeScreen = CropOverlay.screenRect(for: safeArea, in: frame)
-        context.stroke(Path(safeScreen), with: .color(Color.cyan.opacity(0.65)),
+        context.stroke(Path(safeScreen), with: .color(LuttyTheme.guide.opacity(0.65)),
                        style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
         if safeScreen.width >= 160, safeScreen.height >= 44 {
             let label = context.resolve(
@@ -373,7 +373,7 @@ private struct CropOverlayCanvas: View {
             )
             let pill = Path(roundedRect: pillRect, cornerRadius: LuttyTheme.badgeCornerRadius)
             context.fill(pill, with: .color(.black.opacity(0.68)))
-            context.stroke(pill, with: .color(Color.cyan.opacity(0.65)), lineWidth: 0.75)
+            context.stroke(pill, with: .color(LuttyTheme.guide.opacity(0.65)), lineWidth: 0.75)
             context.draw(label, at: CGPoint(x: pillRect.midX, y: pillRect.midY), anchor: .center)
         }
     }

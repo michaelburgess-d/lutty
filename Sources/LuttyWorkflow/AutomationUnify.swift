@@ -216,7 +216,7 @@ public struct AutomationUnifyStep: Codable, Identifiable, Equatable, Sendable {
 
     func validate() throws {
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, title.utf8.count <= 512 else {
-            throw LuttyError.message("The workflow contains an invalid Unify step.")
+            throw LuttyError.message("The workflow contains an invalid Reel step.")
         }
         switch change {
         case .style, .styleDefaults:
@@ -224,16 +224,16 @@ public struct AutomationUnifyStep: Codable, Identifiable, Equatable, Sendable {
         case let .options(options, names):
             let known = Set(Self.fieldNames)
             guard !names.isEmpty, Set(names).count == names.count, Set(names).isSubset(of: known), !options.draft else {
-                throw LuttyError.message("The workflow contains invalid Unify options.")
+                throw LuttyError.message("The workflow contains invalid Reel options.")
             }
             try options.validate()
             if names.contains("audio.soundtrack"), let soundtrack = options.audio.soundtrack, !soundtrack.path.hasPrefix("/") {
-                throw LuttyError.message("A Unify soundtrack in a workflow must be an absolute path.")
+                throw LuttyError.message("A Reel soundtrack in a workflow must be an absolute path.")
             }
         case let .sources(urls):
             guard urls.count <= MediaFiles.limit, urls.allSatisfy({ $0.isFileURL && $0.path.hasPrefix("/") }),
                   Set(urls.map(\.path)).count == urls.count else {
-                throw LuttyError.message("Unify media in a workflow must be distinct absolute paths.")
+                throw LuttyError.message("Reel media in a workflow must be distinct absolute paths.")
             }
         }
     }
@@ -250,14 +250,14 @@ public struct AutomationUnifyStep: Codable, Identifiable, Equatable, Sendable {
         title = try container.decode(String.self, forKey: .title)
         let present = [CodingKeys.style, .styleDefaults, .options, .sources].filter { container.contains($0) }
         guard present.count == 1, container.contains(.fields) == (present == [.options]) else {
-            throw LuttyError.message("Each Unify step needs exactly one change.")
+            throw LuttyError.message("Each Reel step needs exactly one change.")
         }
         switch present[0] {
         case .style:
             change = .style(try container.decode(UnifyStyle.self, forKey: .style))
         case .styleDefaults:
             guard try container.decode(Bool.self, forKey: .styleDefaults) else {
-                throw LuttyError.message("A Unify style defaults step must be true.")
+                throw LuttyError.message("A Reel style defaults step must be true.")
             }
             change = .styleDefaults
         case .options:
@@ -266,7 +266,7 @@ public struct AutomationUnifyStep: Codable, Identifiable, Equatable, Sendable {
         default:
             let paths = try container.decode([String].self, forKey: .sources)
             guard paths.allSatisfy({ $0.hasPrefix("/") }) else {
-                throw LuttyError.message("Unify media in a workflow must be absolute paths.")
+                throw LuttyError.message("Reel media in a workflow must be absolute paths.")
             }
             change = .sources(paths.map { URL(fileURLWithPath: $0) })
         }
@@ -334,7 +334,7 @@ extension AutomationWorkflow {
             try Task.checkCancellation()
             do { result = try step.applying(to: result) }
             catch is CancellationError { throw CancellationError() }
-            catch { throw LuttyError.message("Unify step \(index + 1) (\(step.title)): \(error.localizedDescription)") }
+            catch { throw LuttyError.message("Reel step \(index + 1) (\(step.title)): \(error.localizedDescription)") }
         }
         return result
     }

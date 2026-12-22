@@ -376,6 +376,89 @@ public enum MissingMediaResolver {
         return results
     }
 
+    // MARK: Relinking a folder
+
+    /// What relinking every missing file from one folder would do. Nothing changes until it is applied.
+    public struct FolderRelinkPlan: Sendable, Equatable {
+        public struct Match: Sendable, Equatable {
+            public let missing: URL
+            public let replacement: URL
+
+            public init(missing: URL, replacement: URL) {
+                self.missing = missing
+                self.replacement = replacement
+            }
+        }
+
+        /// Files with one clear replacement.
+        public var matches: [Match] = []
+        /// Files whose name fits several files equally well. The person picks those one at a time.
+        public var unclear: [URL] = []
+        public var notFound: [URL] = []
+
+        public init(matches: [Match] = [], unclear: [URL] = [], notFound: [URL] = []) {
+            self.matches = matches
+            self.unclear = unclear
+            self.notFound = notFound
+        }
+    }
+
+    /// Looks through `folder` and its subfolders for files named like the missing ones. It reads names only, so a
+    /// large folder has no file limit.
+    public static func folderRelinkPlan(missing: [URL], in folder: URL) throws -> FolderRelinkPlan {
+        let root = folder.standardizedFileURL
+        guard try root.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+            throw LuttyError.message("Choose a folder.")
+        }
+        let names = Set(missing.map { $0.lastPathComponent.lowercased() })
+        var candidates: [URL] = []
+        let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey],
+                                                    options: [.skipsHiddenFiles, .skipsPackageDescendants])
+        while let file = walker?.nextObject() as? URL {
+            try Task.checkCancellation()
+            guard names.contains(file.lastPathComponent.lowercased()),
+                  (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+            candidates.append(file)
+        }
+        return folderRelinkPlan(missing: missing, candidates: candidates)
+    }
+
+    /// Matches by name, ignoring capitals. When several files share the name, the one whose folders match the old
+    /// path furthest wins, so `Day 2/IMG_0001.jpg` finds the copy in `Day 2`.
+    public static func folderRelinkPlan(missing: [URL], candidates: [URL]) -> FolderRelinkPlan {
+        let missingFiles = missing.map(\.standardizedFileURL)
+        let missingPaths = Set(missingFiles.map(\.path))
+        let byName = Dictionary(
+            grouping: candidates.map(\.standardizedFileURL).filter {
+                MediaFiles.isMedia($0) && !missingPaths.contains($0.path)
+            },
+            by: { $0.lastPathComponent.lowercased() }
+        )
+        var plan = FolderRelinkPlan()
+        for file in missingFiles {
+            let named = byName[file.lastPathComponent.lowercased()] ?? []
+            let furthest = named.map { sharedTrailingComponents(file, $0) }.max() ?? 0
+            let best = named.filter { sharedTrailingComponents(file, $0) == furthest }
+            if best.isEmpty {
+                plan.notFound.append(file)
+            } else if best.count == 1 {
+                plan.matches.append(.init(missing: file, replacement: best[0]))
+            } else {
+                plan.unclear.append(file)
+            }
+        }
+        // One file can't replace two.
+        let uses = Dictionary(grouping: plan.matches, by: \.replacement)
+        plan.unclear += plan.matches.filter { uses[$0.replacement, default: []].count > 1 }.map(\.missing)
+        plan.matches.removeAll { uses[$0.replacement, default: []].count > 1 }
+        return plan
+    }
+
+    private static func sharedTrailingComponents(_ a: URL, _ b: URL) -> Int {
+        zip(a.pathComponents.reversed(), b.pathComponents.reversed())
+            .prefix { $0.lowercased() == $1.lowercased() }.count
+    }
+
     private static func isSafeRelativeSubpath(_ subpath: String) -> Bool {
         guard !subpath.isEmpty else { return false }
         let components = subpath.split(separator: "/")

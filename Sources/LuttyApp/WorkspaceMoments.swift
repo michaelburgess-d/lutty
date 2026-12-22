@@ -70,10 +70,6 @@ extension Workspace {
 
     func selectMoment(_ id: UUID?) {
         selectedMomentID = id
-        if id != nil {
-            selectedTimelineSegment = nil
-            selectedTextOverlay = nil
-        }
     }
 
     func navigateMoment(forward: Bool) {
@@ -264,7 +260,7 @@ extension Workspace {
             merged.contains { $0.lowerBound <= clip.sourceStartTime && clip.sourceEndTime <= $0.upperBound }
         }
         if !alreadyMatches && timeline.hasRetimeEdits {
-            return "Could not cut to these moments without breaking exact retimed segments."
+            return "Could not cut to these moments without breaking exact retimed shots."
         }
         return "Timeline already matches these moments."
     }

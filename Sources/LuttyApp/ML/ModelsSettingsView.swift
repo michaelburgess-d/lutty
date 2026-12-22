@@ -443,7 +443,7 @@ private struct ModelSettingsRow: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 6) {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
+                    luttyWithAnimation(.easeInOut(duration: 0.16)) {
                         rowState.isExpanded.toggle()
                     }
                 } label: {
@@ -793,7 +793,7 @@ struct AcknowledgementsView: View {
         let open = sheet.expanded.contains(model.id)
         return VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
+                luttyWithAnimation(.easeInOut(duration: 0.16)) {
                     if open { sheet.expanded.remove(model.id) } else { sheet.expanded.insert(model.id) }
                 }
             } label: {

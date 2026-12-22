@@ -7,6 +7,14 @@ import SwiftUI
 struct StylesEditingTargetHeader: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var conflict = StylesBrushConflictNotice.shared
+    @StateObject private var name = NameDraft()
+    @FocusState private var nameFocused: Bool
+
+    /// The name as typed, kept apart from the edit until Return or a click elsewhere, so an empty name never lands.
+    private final class NameDraft: ObservableObject {
+        @Published var text = ""
+        var layerID: UUID?
+    }
 
     var body: some View {
         if let layer = workspace.drilledLocalMaskLayer {
@@ -30,23 +38,10 @@ struct StylesEditingTargetHeader: View {
                     .accessibilityIdentifier("lutty.styles.target.wholeImage")
                     .optionTooltip(
                         "Whole Picture",
-                        detail: "Returns to the Whole Picture inspector and exits mask editing."
+                        detail: "Leaves \(layer.name) and goes back to the whole picture. Esc does the same."
                     )
 
                     Spacer(minLength: 4)
-
-                    Button("Done") {
-                        workspace.exitLocalMaskDrillIn()
-                    }
-                    .font(LuttyTheme.secondaryFont.weight(.semibold))
-                    .buttonStyle(LuttyButtonStyle(prominent: true, compact: true))
-                    .fixedSize(horizontal: true, vertical: false)
-                    .accessibilityLabel("Done editing \(layer.name)")
-                    .accessibilityIdentifier("lutty.styles.target.done")
-                    .optionTooltip(
-                        "Done Editing Mask",
-                        detail: "Finishes editing \(layer.name) and returns to Whole Picture."
-                    )
                 }
 
                 HStack(spacing: 6) {
@@ -60,7 +55,7 @@ struct StylesEditingTargetHeader: View {
                         .foregroundStyle(LuttyTheme.secondary)
                         .fixedSize(horizontal: true, vertical: false)
 
-                    TextField("Mask name", text: nameBinding(for: layer))
+                    TextField("Mask name", text: $name.text)
                         .textFieldStyle(.plain)
                         .font(LuttyTheme.secondaryFont.weight(.semibold))
                         .foregroundStyle(LuttyTheme.primary)
@@ -70,8 +65,24 @@ struct StylesEditingTargetHeader: View {
                         .background {
                             LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.badgeCornerRadius)
                         }
+                        .focused($nameFocused)
+                        .onSubmit(commitName)
+                        .onExitCommand {
+                            name.text = layer.name
+                            nameFocused = false
+                        }
+                        .onChange(of: nameFocused) { _, focused in
+                            if !focused { commitName() }
+                        }
+                        .onChange(of: layer.id, initial: true) { _, _ in
+                            commitName()
+                            name.layerID = layer.id
+                            name.text = layer.name
+                        }
+                        .onChange(of: layer.name) { _, newName in name.text = newName }
+                        .onDisappear(perform: commitName)
                         .accessibilityLabel("Mask name")
-                        .optionTooltip("Mask Name", detail: "Rename this local mask.")
+                        .optionTooltip("Mask Name", detail: "Type a name and press Return.")
 
                     Button {
                         _ = workspace.updateStyleLayer(
@@ -82,8 +93,7 @@ struct StylesEditingTargetHeader: View {
                         Image(systemName: layer.enabled ? "eye" : "eye.slash")
                             .font(LuttyTheme.secondaryFont.weight(.medium))
                             .foregroundStyle(layer.enabled ? LuttyTheme.primary : LuttyTheme.secondary)
-                            .opacity(layer.enabled ? 1 : LuttyTheme.disabledOpacity)
-                            .frame(width: 24, height: 24)
+                            .frame(width: 28, height: 28)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -138,19 +148,13 @@ struct StylesEditingTargetHeader: View {
         }
     }
 
-    private func nameBinding(for layer: StyleLayerDecision) -> Binding<String> {
-        Binding(
-            get: {
-                workspace.drilledLocalMaskLayer?.name ?? layer.name
-            },
-            set: { newValue in
-                guard let index = workspace.grade.styleLayers.firstIndex(where: { $0.id == layer.id }) else { return }
-                guard workspace.grade.styleLayers[index].name != newValue else { return }
-                var layers = workspace.grade.styleLayers
-                layers[index].name = newValue
-                workspace.grade.styleLayers = layers
-            }
-        )
+    /// Renames the mask the draft belongs to. An empty name goes back to the one it had.
+    private func commitName() {
+        guard let id = name.layerID else { return }
+        workspace.renameStyleLayer(id, to: name.text)
+        if let current = workspace.grade.styleLayers.first(where: { $0.id == id })?.name, name.text != current {
+            name.text = current
+        }
     }
 
     private func strengthBinding(for layer: StyleLayerDecision) -> Binding<Double> {

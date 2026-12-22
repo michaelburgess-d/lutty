@@ -28,7 +28,7 @@ struct SourceInputProblem: Equatable, Sendable {
     let shortName: String
 
     var bannerMessage: String {
-        "This clip looks like \(shortName). Set Input Profile in Source."
+        "This clip looks like \(shortName), so its colours may look flat. Choose the matching Input Profile."
     }
 }
 
@@ -82,18 +82,39 @@ final class StyleTileHoverController {
     private let scheduler = HoverPreviewScheduler<Target>()
     private weak var boundWorkspace: Workspace?
     private var pendingLook: Cube?
+    private var pendingCustom: CustomAdjustmentStyle?
 
     func schedule(_ look: Cube?, in workspace: Workspace) {
+        let id = look?.id ?? workspace.originalStyleID
+        start(Target(id: id, lookID: look?.id, lookFingerprint: look?.contentFingerprint),
+              look: look, custom: nil, in: workspace)
+    }
+
+    /// Previews a saved custom style, exactly as a click would apply it.
+    func schedule(_ custom: CustomAdjustmentStyle, in workspace: Workspace) {
+        start(Self.target(custom), look: nil, custom: custom, in: workspace)
+    }
+
+    func end(_ custom: CustomAdjustmentStyle, in workspace: Workspace) {
+        scheduler.end(Self.target(custom))
+        if workspace.styleHoverPreview?.id == custom.id { workspace.styleHoverPreview = nil }
+    }
+
+    private static func target(_ custom: CustomAdjustmentStyle) -> Target {
+        Target(id: custom.id, lookID: nil, lookFingerprint: "\(custom.updatedAt.timeIntervalSinceReferenceDate)")
+    }
+
+    private func start(_ target: Target, look: Cube?, custom: CustomAdjustmentStyle?, in workspace: Workspace) {
         guard workspace.page == .looks || workspace.hasPhotoStyles, let source = workspace.selection else { return }
         boundWorkspace = workspace
         pendingLook = look
-        let id = look?.id ?? workspace.originalStyleID
-        let target = Target(id: id, lookID: look?.id, lookFingerprint: look?.contentFingerprint)
+        pendingCustom = custom
         scheduler.onActiveChanged = { [weak self, weak workspace] active in
             guard let self, let workspace else { return }
             if let active {
                 let previewLook = active.lookID == nil ? nil : self.pendingLook
-                workspace.styleHoverPreview = StyleHoverPreview(id: active.id, look: previewLook)
+                let previewCustom = self.pendingCustom?.id == active.id ? self.pendingCustom : nil
+                workspace.styleHoverPreview = StyleHoverPreview(id: active.id, look: previewLook, custom: previewCustom)
             } else if workspace.styleHoverPreview != nil {
                 workspace.styleHoverPreview = nil
             }
@@ -114,6 +135,7 @@ final class StyleTileHoverController {
     func cancel(in workspace: Workspace? = nil) {
         scheduler.cancel()
         pendingLook = nil
+        pendingCustom = nil
         (workspace ?? boundWorkspace)?.cancelStylePreview()
     }
 }
@@ -369,7 +391,7 @@ extension Workspace {
         settings.styleLayers.insert(copy, at: index + 1)
         edit("Duplicate \(current.name)", scope: .styles, grade: settings)
         drillIntoLocalMask(copy.id)
-        LuttySectionRegistry.open("styles.mask")
+        openMaskEditor()
     }
 
     /// Renames a style or local mask layer as one undoable edit.
@@ -381,6 +403,35 @@ extension Workspace {
         _ = updateStyleLayer(id, "Rename \(current.name)") { layer in
             layer.name = trimmed
         }
+    }
+
+    /// The file on screen and the rest of the selection: what "apply to the selected files" changes.
+    private var styleApplyTargets: Set<URL> {
+        selection.map { selectedTargets.union([$0]) } ?? selectedTargets
+    }
+
+    /// Whether applying a style to the selection would reach a file other than the one on screen.
+    var stylesReachOtherFiles: Bool { selectedTargets.contains { $0 != selection } }
+
+    /// "Apply to 3 Files": what the menus of a style tile call applying it to the selection.
+    var applyStyleToSelectionTitle: String {
+        guard stylesReachOtherFiles else { return "Apply to Selected Files" }
+        return LibrarySelection.title("Apply to", count: styleApplyTargets.count)
+    }
+
+    /// The last line of a style tile's tooltip. Empty when Option-click would change nothing more.
+    var styleOptionClickHint: String {
+        stylesReachOtherFiles ? " ⌥-click applies it to all \(styleApplyTargets.count) selected files." : ""
+    }
+
+    /// Changes the strength of one whole-frame layer from a scroll on its tile.
+    func scrollStyleStrength(layerID: UUID, by amount: Double) {
+        guard let index = grade.styleLayers.firstIndex(where: { $0.id == layerID }) else { return }
+        let strength = min(1, max(0, grade.styleLayers[index].strength + amount))
+        if strength != grade.styleLayers[index].strength {
+            grade.styleLayers[index].strength = strength
+        }
+        if selectedStyleLayer != layerID { selectedStyleLayer = layerID }
     }
 
     /// Brush layers painted with this style, top layer first as in Style Layers.
@@ -497,7 +548,7 @@ extension Workspace {
         if selectedStyleLayer != id { styleBrush.enabled = false }
         selectedStyleLayer = id
         if isEditingAdjustmentLayer {
-            LuttySectionRegistry.open("styles.controls")
+            LuttySectionRegistry.open(drilledLocalMaskLayer == nil ? "styles.controls" : "styles.mask.controls")
         }
     }
 

@@ -26,7 +26,8 @@ extension Workspace {
             moments: clipMoments(for: file),
             sourceSize: size,
             sourceDuration: duration,
-            selectedEQPreset: Self.equaliserOriginPreset(for: fileGrade.audio)
+            selectedEQPreset: Self.equaliserOriginPreset(for: fileGrade.audio),
+            sourceDefault: sourceDefault(for: file)
         )
     }
 

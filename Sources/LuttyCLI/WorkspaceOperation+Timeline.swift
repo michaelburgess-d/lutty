@@ -13,7 +13,16 @@ extension WorkspaceOperation {
                 throw CLIError.usage("Audio settings require video assets.")
             }
             let update: (AudioEdits) throws -> AudioEdits
-            if id == "audio preset" {
+            if id == "audio preset", ["clearer-speech", "clearerspeech"].contains(args[0].lowercased()) {
+                guard command["channel"] == nil else {
+                    throw CLIError.usage("clearer-speech sets the whole clip, so it takes no --channel.")
+                }
+                update = { audio in
+                    var edited = audio
+                    edited.applyClearerSpeech()
+                    return edited
+                }
+            } else if id == "audio preset" {
                 guard let preset = AudioEQPreset.parse(args[0]) else {
                     throw CLIError.usage("Choose an EQ preset from audio presets.")
                 }
@@ -170,7 +179,7 @@ extension WorkspaceOperation {
         case "timeline split":
             let time = try command.number(args[0], in: 0...previousDuration, label: "time")
             guard let split = try await timeline.split(at: time, using: frames) else {
-                throw CLIError.usage("Split inside a playable section.")
+                throw CLIError.usage("Split inside a playable shot.")
             }
             newSection = split.id
         case "timeline speed":
@@ -226,7 +235,7 @@ extension WorkspaceOperation {
                 slowMotionMethod: slowMotion,
                 sourceDuration: sourceTime
             ) else {
-                throw CLIError.usage("Could not apply speed ramp to this clip section.")
+                throw CLIError.usage("Could not apply a speed ramp to this shot.")
             }
         case "timeline conform":
             guard let rawFPS = command["fps"] else {
@@ -296,7 +305,7 @@ extension WorkspaceOperation {
                 frameRate: sourceFPS,
                 rippleDelete: rippleDelete
             ) else {
-                throw CLIError.usage("Could not trim this timeline section with the requested edge and delta.")
+                throw CLIError.usage("Could not trim this shot with the requested edge and delta.")
             }
             timeline = outcome.timeline
             trimOutcome = outcome
@@ -317,7 +326,7 @@ extension WorkspaceOperation {
                         leftIndex = nil
                     }
                     guard let leftIndex, before.indices.contains(leftIndex + 1) else {
-                        throw CLIError.usage("Provide a join ID (join:<left>:<right>) or a segment ID/index followed by a cut.")
+                        throw CLIError.usage("Provide a join ID (join:<left>:<right>) or a shot ID or index followed by a cut.")
                     }
                     afterID = before[leftIndex].id
                     beforeID = before[leftIndex + 1].id
@@ -328,7 +337,7 @@ extension WorkspaceOperation {
                 let right = UUID(uuidString: args[1])
                     ?? Int(args[1]).flatMap { before.indices.contains($0) ? before[$0].id : nil }
                 guard let left, let right else {
-                    throw CLIError.usage("Choose valid left and right segment IDs or indices from timeline list.")
+                    throw CLIError.usage("Choose valid left and right shot IDs or indices from timeline list.")
                 }
                 afterID = left
                 beforeID = right
@@ -352,16 +361,16 @@ extension WorkspaceOperation {
                     segmentID: section,
                     sourceDuration: sourceDuration
                   ) else {
-                throw CLIError.usage("Choose a gap section ID or index from timeline list.")
+                throw CLIError.usage("Choose a gap ID or index from timeline list.")
             }
             timeline = closed
             closedGapID = section
         case "timeline delete":
-            guard let segment = UUID(uuidString: args[0]) else { throw CLIError.usage("Use the section ID from timeline list.") }
+            guard let segment = UUID(uuidString: args[0]) else { throw CLIError.usage("Use the shot ID from timeline list.") }
             if !timeline.removeFreezeFrame(segmentID: segment) {
                 timeline.rippleDelete = command["keep-gap"] == nil
                 guard timeline.delete(segmentID: segment, sourceDuration: sourceDuration) else {
-                    throw CLIError.usage("The section cannot be deleted. Keep at least one playable section.")
+                    throw CLIError.usage("The shot cannot be deleted. Keep at least one playable shot.")
                 }
             }
         case "timeline transition set":
@@ -370,7 +379,7 @@ extension WorkspaceOperation {
                 timeline: timeline,
                 segments: before
             ) else {
-                throw CLIError.usage("Choose a valid cut join ID, incoming section ID, or 0-based cut index from timeline list.")
+                throw CLIError.usage("Choose a valid cut join ID, incoming shot ID, or 0-based cut index from timeline list.")
             }
             guard let rawKind = command["kind"] else {
                 throw CLIError.usage("Specify --kind dissolve|dip-black|dip-white|slide|wipe|whip-blur|zoom-cut|flash|film-burn.")
@@ -432,7 +441,7 @@ extension WorkspaceOperation {
                 segments: before,
                 allowExistingOnly: true
             ) else {
-                throw CLIError.usage("Choose a valid cut join ID, incoming section ID, or 0-based cut index from timeline list.")
+                throw CLIError.usage("Choose a valid cut join ID, incoming shot ID, or 0-based cut index from timeline list.")
             }
             timeline.clearTransition(forIncomingSectionID: incomingID)
             transitionSectionID = incomingID
@@ -442,7 +451,7 @@ extension WorkspaceOperation {
                 timeline: timeline,
                 segments: before
             ) else {
-                throw CLIError.usage("Choose a valid cut join ID, incoming section ID, or 0-based cut index from timeline list.")
+                throw CLIError.usage("Choose a valid cut join ID, incoming shot ID, or 0-based cut index from timeline list.")
             }
             let offset = try command.number(args[1], in: TimelineTransition.audioSplitOffsetRange, label: "audio split offset")
             timeline.setAudioSplitOffset(offset, forIncomingSectionID: incomingID)

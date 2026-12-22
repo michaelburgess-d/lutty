@@ -17,7 +17,59 @@ import SwiftUI
 /// consequence line is replaced by the one blocking reason as a tappable link. The link's callback opens and
 /// highlights the fixing section — callers pass the palette jump, for example
 /// `blockedReason: .init(message: "Camera not allowed — Allow in Permissions") { workspace.openInspectorSection("record.permissions") }`.
+///
+/// **Running state.** When `running` is non-nil the button gives way to what is happening, how far it has got and one
+/// Cancel button, so the same place starts the work, reports it and stops it. Trailing actions and the banner stay.
+/// Don't turn the primary button into "Cancel", and don't show "Analysing…" as a blocked reason.
 package struct PrimaryActionHeader: View {
+    /// Work this tab started that is still going.
+    package struct Running {
+        /// What is happening, in plain words and without a trailing "…": `"Exporting My Talk"`, `"Analysing clips"`.
+        package let title: String
+        /// 0–1. Nil when Lutty can't tell how far along it is; the bar then only shows that work continues.
+        package var fraction: Double?
+        /// One short line under the title, such as `"3 of 12"`. Leave out the percentage; it is shown already.
+        package var detail: String?
+        /// Names what stops, for VoiceOver and the tooltip: `"Cancel Export"`. The button itself says "Cancel".
+        package let cancelTitle: String
+        /// What stopping does to work already done: `"Stops now. Finished files stay."`
+        package var cancelDetail: String
+        /// Nil when the work can't be stopped; no Cancel button is shown.
+        package let cancel: (() -> Void)?
+
+        package init(
+            title: String,
+            fraction: Double? = nil,
+            detail: String? = nil,
+            cancelTitle: String = "Cancel",
+            cancelDetail: String = "",
+            cancel: (() -> Void)?
+        ) {
+            self.title = title
+            self.fraction = fraction
+            self.detail = detail
+            self.cancelTitle = cancelTitle
+            self.cancelDetail = cancelDetail
+            self.cancel = cancel
+        }
+
+        /// The fraction kept within 0–1. An unusable number counts as unknown.
+        package var clampedFraction: Double? {
+            guard let fraction, fraction.isFinite else { return nil }
+            return min(1, max(0, fraction))
+        }
+
+        /// Whole percent, rounded down so it never reads 100% while work is still going.
+        package var percentText: String? {
+            clampedFraction.map { "\(min(99, Int(($0 * 100).rounded(.down))))%" }
+        }
+
+        /// What VoiceOver reads as the progress.
+        package var spokenProgress: String {
+            [percentText, detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+        }
+    }
+
     /// Why the primary action cannot run, and where its fix lives.
     package struct BlockedReason {
         /// The blocker text, naming the one blocker and its fix: `"Add media to export"`.
@@ -51,6 +103,8 @@ package struct PrimaryActionHeader: View {
     package var prominentTint: Color? = nil
     /// Shows a compact spinner in place of `systemImage` while work is in flight.
     package var isBusy: Bool = false
+    /// Non-nil replaces the button with progress and Cancel.
+    package var running: Running? = nil
     package let action: () -> Void
 
     package init(
@@ -62,6 +116,7 @@ package struct PrimaryActionHeader: View {
         identifier: String = "lutty.primaryAction",
         prominentTint: Color? = nil,
         isBusy: Bool = false,
+        running: Running? = nil,
         action: @escaping () -> Void
     ) {
         self.title = title
@@ -72,6 +127,7 @@ package struct PrimaryActionHeader: View {
         self.identifier = identifier
         self.prominentTint = prominentTint
         self.isBusy = isBusy
+        self.running = running
         self.action = action
     }
 
@@ -85,6 +141,7 @@ package struct PrimaryActionHeader: View {
             identifier: identifier,
             prominentTint: prominentTint,
             isBusy: isBusy,
+            running: running,
             action: action
         )
     }
@@ -120,6 +177,7 @@ private struct PrimaryActionHeaderConfig {
     let identifier: String
     let prominentTint: Color?
     let isBusy: Bool
+    let running: PrimaryActionHeader.Running?
     let action: () -> Void
 }
 
@@ -176,44 +234,50 @@ package struct PrimaryActionHeaderView<TopAccessory: View, TrailingActions: View
             }
 
             HStack(spacing: 6) {
-                Button(action: config.action) {
-                    HStack(spacing: 6) {
-                        if config.isBusy {
-                            ProgressView()
-                                .controlSize(.small)
-                                .accessibilityHidden(true)
-                        } else if let systemImage = config.systemImage {
-                            Image(systemName: systemImage)
-                                .accessibilityHidden(true)
+                if let running = config.running {
+                    PrimaryActionRunningRow(running: running, identifier: config.identifier)
+                } else {
+                    Button(action: config.action) {
+                        HStack(spacing: 6) {
+                            if config.isBusy {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .accessibilityHidden(true)
+                            } else if let systemImage = config.systemImage {
+                                Image(systemName: systemImage)
+                                    .accessibilityHidden(true)
+                            }
+                            Text(config.title)
+                                .font(LuttyTheme.secondaryFont.weight(.semibold))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 4)
+                            if let shortcutHint = config.shortcutHint {
+                                Text(shortcutHint)
+                                    .font(LuttyTheme.captionFont.monospacedDigit())
+                                    .accessibilityHidden(true)
+                            }
                         }
-                        Text(config.title)
-                            .font(LuttyTheme.secondaryFont.weight(.semibold))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Spacer(minLength: 4)
-                        if let shortcutHint = config.shortcutHint {
-                            Text(shortcutHint)
-                                .font(LuttyTheme.captionFont.monospacedDigit())
-                                .foregroundStyle((config.prominentTint == nil ? LuttyTheme.accentInk : Color.white).opacity(0.72))
-                                .accessibilityHidden(true)
-                        }
+                        .frame(maxWidth: .infinity)
                     }
-                    .frame(maxWidth: .infinity)
+                    .buttonStyle(LuttyButtonStyle(prominent: true, tint: config.prominentTint))
+                    .disabled(config.blockedReason != nil)
+                    .accessibilityLabel(config.title)
+                    .accessibilityValue(config.blockedReason?.message ?? "")
+                    .accessibilityIdentifier(config.identifier + ".button")
+                    .optionTooltip(config.title,
+                                   detail: config.blockedReason.map { $0.detail ?? $0.message } ?? config.consequence,
+                                   spokenShortcut: config.blockedReason == nil ? config.shortcutHint : nil)
                 }
-                .buttonStyle(LuttyButtonStyle(prominent: true, tint: config.prominentTint))
-                .disabled(config.blockedReason != nil)
-                .accessibilityLabel(config.title)
-                .accessibilityValue(config.blockedReason?.message ?? "")
-                .accessibilityHint(config.blockedReason.map { $0.detail ?? $0.message } ?? config.consequence)
-                .accessibilityIdentifier(config.identifier + ".button")
-                .optionTooltip(config.title, detail: config.blockedReason.map { $0.detail ?? $0.message } ?? config.consequence)
 
                 if let trailingActions {
                     trailingActions
                 }
             }
 
-            if let blockedReason = config.blockedReason {
+            if config.running != nil {
+                EmptyView()
+            } else if let blockedReason = config.blockedReason {
                 if let openFixingSection = blockedReason.openFixingSection {
                     Button(action: openFixingSection) {
                         Text(blockedReason.message)
@@ -225,9 +289,9 @@ package struct PrimaryActionHeaderView<TopAccessory: View, TrailingActions: View
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .luttyPressFocus(cornerRadius: LuttyTheme.microCornerRadius)
                     .foregroundStyle(LuttyTheme.accent)
                     .accessibilityLabel(blockedReason.message)
-                    .accessibilityHint(blockedReason.detail ?? "Open the section that fixes this.")
                     .accessibilityIdentifier(config.identifier + ".blockedReason")
                     .optionTooltip(blockedReason.message,
                                    detail: blockedReason.detail ?? "Open the section that fixes this.")
@@ -253,6 +317,68 @@ package struct PrimaryActionHeaderView<TopAccessory: View, TrailingActions: View
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(config.identifier)
+    }
+}
+
+/// Progress and Cancel, where the primary button was. Cancel is a plain button: stopping is never the page's
+/// highlighted choice.
+private struct PrimaryActionRunningRow: View {
+    let running: PrimaryActionHeader.Running
+    let identifier: String
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(running.title)
+                        .font(LuttyTheme.secondaryFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    if let percent = running.percentText {
+                        Text(percent)
+                            .font(LuttyTheme.secondaryFont.monospacedDigit())
+                            .foregroundStyle(LuttyTheme.secondary)
+                    }
+                }
+                Group {
+                    if let fraction = running.clampedFraction {
+                        ProgressView(value: fraction)
+                    } else {
+                        ProgressView()
+                    }
+                }
+                .progressViewStyle(.linear)
+                .tint(LuttyTheme.accent)
+                if let detail = running.detail, !detail.isEmpty {
+                    Text(detail)
+                        .font(LuttyTheme.captionFont.monospacedDigit())
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(running.title)
+            .accessibilityValue(running.spokenProgress)
+            .accessibilityAddTraits(.updatesFrequently)
+            .accessibilityIdentifier(identifier + ".progress")
+
+            if let cancel = running.cancel {
+                Button("Cancel", action: cancel)
+                    .buttonStyle(LuttyButtonStyle())
+                    .fixedSize()
+                    .accessibilityLabel(running.cancelTitle)
+                    .accessibilityIdentifier(identifier + ".cancel")
+                    .optionTooltip(running.cancelTitle, detail: running.cancelDetail)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(LuttyTheme.surface, in: RoundedRectangle(cornerRadius: LuttyTheme.cardCornerRadius))
+        .onAppear { luttyAnnounce(running.title) }
     }
 }
 

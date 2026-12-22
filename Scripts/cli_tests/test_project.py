@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import shutil
 
@@ -210,7 +211,7 @@ def project_lifecycle(cli, root):
     assert plan_comp["isBlocked"] is True, plan_comp  # empty composite has no sources yet
 
     plan_stream = _pcall(cli, stream_proj, "project", "export", "--plan")
-    assert plan_stream["kind"] == "stream" and plan_stream["actionTitle"] == "On Air", plan_stream
+    assert plan_stream["kind"] == "stream" and plan_stream["actionTitle"] == "Go On Air", plan_stream
 
     # Real export for .mediaEdit produces an actual output JPEG
     export_dir = root / "exports"
@@ -270,3 +271,34 @@ def project_lifecycle(cli, root):
     assert (migrated_comp_proj / "composite.json").is_file()
     comp_plan_after = _pcall(cli, migrated_comp_proj, "project", "export", "--plan")
     assert comp_plan_after["kind"] == "composite" and comp_plan_after["isBlocked"] is False, comp_plan_after
+
+    # 10. Settings for new projects: location and the first presets. Projects made before keep their own.
+    def delivery(project):
+        return json.loads((project / "export.json").read_text())["mediaEdit"]
+
+    def run_location(*args, project=second_proj):
+        ran = _pcall(cli, project, "export", "run", root / "location", "--preset", "web-2048", *args)
+        assert ran["failures"] == 0 and len(ran["jobs"]) == 1, ran
+        return ran["jobs"][0]["recipe"]["location"]
+
+    assert delivery(second_proj)["stripGPS"] is True and delivery(second_proj)["photoPresetID"] == "original"
+    assert run_location() == "omit"
+    cli.call("settings", "set", "export.location", "include", without_workspace=True)
+    cli.call("settings", "set", "export.newProject.photoPreset", "lastUsed", without_workspace=True)
+    cli.call("settings", "set", "export.newProject.videoPreset", "youtube-4k", without_workspace=True)
+    assert run_location() == "omit", "The setting must not add location to a project that leaves it out"
+    assert run_location("--location", "include") == "include"
+
+    new_proj = root / "FollowsSettings.luttyproj"
+    cli.call("project", "init", new_proj, "--kind", "edit", without_workspace=True)
+    started = delivery(new_proj)
+    assert started["stripGPS"] is False and started["photoPresetID"] == "web-2048", started
+    assert started["activePresetID"] == "web-2048" and started["videoPresetID"] == "youtube-4k", started
+    _pcall(cli, new_proj, "project", "media", "add", photo_a)
+    _pcall(cli, new_proj, "media", "select", photo_a)
+    assert run_location(project=new_proj) == "include"
+    # What the command says always wins.
+    assert run_location("--location", "omit", project=new_proj) == "omit"
+    assert run_location("--strip-gps", project=new_proj) == "omit"
+    assert delivery(second_proj)["stripGPS"] is True
+    cli.call("settings", "reset", "--all", without_workspace=True)

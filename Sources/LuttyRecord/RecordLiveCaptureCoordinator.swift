@@ -12,10 +12,13 @@ import LuttyFoundation
 public enum RecordAudioMeterSource: String, Codable, CaseIterable, Hashable, Sendable {
     case microphone
     case systemAudio = "system-audio"
+    /// The microphone's own level while the recording leaves it out, so Lutty can say "you're muted". Only the
+    /// level is passed on; the sound itself is replaced with silence before anything is written.
+    case mutedMicrophone = "muted-microphone"
 }
 
 /// Sendable box carrying an accepted live video frame from `RecordLiveCaptureCoordinator`
-/// to external frame taps (such as Stream's `LiveCompositor` during simultaneous "Record too").
+/// to external frame taps (such as Stream's `LiveCompositor` during "Record while on air").
 public struct RecordVideoFrameTapBox: @unchecked Sendable {
     public let pixelBuffer: CVPixelBuffer
     public let hostNanoseconds: Int64
@@ -1310,6 +1313,9 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                 if let meterContinuation {
                     let reading = RecordAudioLevelMeter.measure(effectiveRawBuffer, at: hostNS)
                     meterContinuation.yield((.microphone, reading))
+                    if microphoneMuteFlag.isMuted {
+                        meterContinuation.yield((.mutedMicrophone, RecordAudioLevelMeter.measure(rawBuffer, at: hostNS)))
+                    }
                 }
 
                 guard effectiveRawBuffer.frameLength > 0 else { continue }

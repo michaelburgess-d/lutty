@@ -27,7 +27,11 @@ package enum LuttyTheme {
     package static let bodyFont: Font = .system(size: 14)
     package static let secondaryFont: Font = .system(size: 12.5)
     package static let captionFont: Font = .system(size: 11)
-    package static let microFont: Font = .system(size: 10)
+    /// The smallest font for words. 11 pt is the floor for anything a person has to read.
+    package static let microFont: Font = .system(size: 11)
+    /// Uppercase group labels only ("ON AIR", "SHOTS"), never sentences or values.
+    package static let eyebrowFont: Font = .system(size: 10, weight: .semibold)
+    /// Symbols only, never words.
     package static let miniGlyphFont: Font = .system(size: 8.5, weight: .semibold)
     package static let sectionFont: Font = .system(size: 15.5, weight: .semibold)
     package static let titleFont: Font = .system(size: 21, weight: .semibold)
@@ -43,16 +47,12 @@ package enum LuttyTheme {
     package static let iconMediumFont: Font = .system(size: 15, weight: .medium)
     package static let iconRailFont: Font = .system(size: 18, weight: .regular)
 
-    /// Typography for the bottom-RHS `TabWatermarkBadge`, balanced against `LuttyWatermarkWordmark` (34 pt height).
-    package static let watermarkTitleFont: Font = .system(size: 22, weight: .semibold, design: .rounded)
-    package static let watermarkIconFont: Font = .system(size: 20, weight: .semibold)
-
-    /// Typography and geometry tokens for the Menu Bar Companion popover & Stream Deck (`Plan 131`).
+    /// Typography and geometry tokens for the Menu Bar Companion popover and its live controls (`Plan 131`).
     package static let popoverTitleFont: Font = .system(size: 14, weight: .semibold)
     package static let popoverSectionFont: Font = .system(size: 11.5, weight: .semibold)
-    package static let statusPillFont: Font = .system(size: 10.5, weight: .semibold).monospacedDigit()
+    package static let statusPillFont: Font = .system(size: 11, weight: .semibold).monospacedDigit()
     package static let deckIconFont: Font = .system(size: 15, weight: .semibold)
-    package static let deckLabelFont: Font = .system(size: 10.5, weight: .medium)
+    package static let deckLabelFont: Font = .system(size: 11, weight: .medium)
     package nonisolated static let menuBarPopoverWidth: CGFloat = 368
     package nonisolated static let menuBarPopoverMaxContentHeight: CGFloat = 620
     package nonisolated static let schematicCornerRadius: CGFloat = 2
@@ -99,7 +99,7 @@ package enum LuttyTheme {
     package nonisolated static let segmentMinHeight: CGFloat = 28
     package nonisolated static let trayControlSize = CGSize(width: 28, height: 26)
     package nonisolated static let trayGlyphSize: CGFloat = 13
-    package nonisolated static let playButtonSize = CGSize(width: 26, height: 26)
+    package nonisolated static let playButtonSize = CGSize(width: 28, height: 28)
     package nonisolated static let heroCornerRadius: CGFloat = 16
     package nonisolated static let panelCornerRadius: CGFloat = 12
     package nonisolated static let cardCornerRadius: CGFloat = 10
@@ -153,13 +153,16 @@ package enum LuttyTheme {
             : surfaceColor(obsidian: 0x22252D, graphite: 0x373B46)
     }
 
+    /// Text colours. `ThemeContrastTests` holds every one to 4.5:1 on every surface above, in every theme.
     package static let primary = rgb(0xF0F1F3)
-    package static let secondary = rgb(0x9CA2B0)
-    package static let muted = rgb(0x666C7A)
+    /// `primary` for AppKit text.
+    package static var primaryNSColor: NSColor { NSColor(primary) }
+    package static var secondary: Color { surfaceColor(obsidian: 0xA9AFBC, graphite: 0xB4BAC6) }
+    package static var muted: Color { surfaceColor(obsidian: 0x8E94A3, graphite: 0xA2A9BA) }
 
     /// Primary CTA accent (Electric Sky in Neon mode; calm studio blue in Near Black / Graphite).
     package static var accent: Color {
-        isNeon ? rgb(0x38C7FF) : rgb(0x72A6FF)
+        isNeon ? rgb(0x38C7FF) : surfaceColor(obsidian: 0x72A6FF, graphite: 0x82B0FF)
     }
 
     /// High-contrast dark ink foreground placed atop solid `accent` primary CTAs.
@@ -169,13 +172,18 @@ package enum LuttyTheme {
 
     /// Semantic status colours tuned for Near Black/Graphite and luminous Neon modes.
     package static var warning: Color { isNeon ? rgb(0xFFA142) : surfaceColor(obsidian: 0xE0A85B, graphite: 0xE8B468) }
-    package static var error: Color { isNeon ? rgb(0xFF5C72) : surfaceColor(obsidian: 0xE07373, graphite: 0xEA8080) }
+    package static var error: Color { isNeon ? rgb(0xFF5C72) : surfaceColor(obsidian: 0xE07373, graphite: 0xF08C8C) }
     package static var success: Color { isNeon ? rgb(0x52EB8C) : surfaceColor(obsidian: 0x7EC48F, graphite: 0x8BD09B) }
-    /// High-clarity live / recording indicator red.
+    /// High-clarity live / recording indicator red: dots, icons and fills. Words beside it use `primary`.
     package static var live: Color { isNeon ? rgb(0xFF3B5C) : surfaceColor(obsidian: 0xE5484D, graphite: 0xEF5358) }
 
+    /// Lines drawn over a picture or timeline to show position, such as safe areas, held frames and keyframes.
+    package static var guide: Color { isNeon ? rgb(0x4DE8F0) : surfaceColor(obsidian: 0x5CC8D6, graphite: 0x6CD2DF) }
+    /// Marks a person sets or drags on a timeline, such as the volume line.
+    package static var marker: Color { isNeon ? rgb(0xFFE14D) : surfaceColor(obsidian: 0xE8CB5A, graphite: 0xF0D56C) }
+
     /// Look / Styles tab accent (used in both rail tinting and tonal grading controls).
-    package static var looksRailAccent: Color { isNeon ? rgb(0xCC7AFF) : rgb(0xB599DB) }
+    package static var looksRailAccent: Color { isNeon ? rgb(0xCC7AFF) : surfaceColor(obsidian: 0xB599DB, graphite: 0xB99EDE) }
 
     /// Desaturated dark-room chromatic sweep for the 2D RGB Colour Balance wheel (0 deg Red -> 360 deg Red).
     package static let colourWheelSpectrum: [Color] = [

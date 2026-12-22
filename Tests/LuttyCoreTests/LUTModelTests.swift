@@ -63,7 +63,7 @@ private func sCurve(_ x: Float) -> Float {
         #expect(technical.suggestedRole == "input")
         #expect(technical.metadata?.inputEncoding == .log)
         #expect(technical.metadata?.outputEncoding == .displayRec709)
-        #expect(technical.importNotice?.contains("Input Style") == true)
+        #expect(technical.importNotice?.contains("under Conversion") == true)
         #expect(analysis.warnings.isEmpty)
 
         let creative = try Cube(text: cubeText(size: 17) { SIMD3(sCurve($0.x), sCurve($0.y), sCurve($0.z)) },
@@ -123,8 +123,8 @@ private func sCurve(_ x: Float) -> Float {
         var display = Grade()
         display.look = technical
         let warning = try #require(display.lutWarnings.first)
-        #expect(warning.contains("set Input to the camera log profile"))
-        #expect(warning.contains("choose this LUT as the Input Style"))
+        #expect(warning.contains("set Input Profile to the camera’s log format"))
+        #expect(warning.contains("choose this LUT under Conversion"))
     }
 
     // MARK: - Technical .3dl and Hald, metadata

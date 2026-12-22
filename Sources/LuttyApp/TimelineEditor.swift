@@ -46,7 +46,6 @@ struct TimelineEditor: View {
                                         Text(badge)
                                             .font(LuttyTheme.captionFont.monospacedDigit().weight(.semibold))
                                             .lineLimit(1)
-                                            .minimumScaleFactor(0.7)
                                             .foregroundStyle(LuttyTheme.primary)
                                             .padding(.horizontal, 3)
                                             .accessibilityHidden(true)
@@ -119,9 +118,9 @@ struct TimelineEditor: View {
 
     private func fill(_ segment: TimelineSegment, selected: Bool) -> Color {
         if segment.isGap { return Color.secondary.opacity(0.20) }
-        if segment.isFreeze { return Color.cyan.opacity(selected ? 0.75 : 0.32) }
+        if segment.isFreeze { return LuttyTheme.guide.opacity(selected ? 0.75 : 0.32) }
         let retimed = segment.ramp != nil || (segment.rationalRate.map { !$0.isUnit } ?? false)
-        return Color.accentColor.opacity(selected ? 0.85 : retimed ? 0.52 : 0.36)
+        return LuttyTheme.accent.opacity(selected ? 0.85 : retimed ? 0.52 : 0.36)
     }
 
     private func badge(_ segment: TimelineSegment) -> String? {
@@ -183,39 +182,13 @@ struct TimelineEditorLeadingControls: View {
 
     var body: some View {
         let _ = BodyCounts.note("TimelineEditorLeadingControls")
-        let segments = workspace.timelineSegments
-        let selected = segments.first { $0.id == workspace.selectedTimelineSegment }
         let canSplit = workspace.playheadInsideClip
-        let canDelete = workspace.canDeleteTimelineSegment || (selected?.isGap == true)
+        let (deleteTarget, deleteTitle, deleteUnavailableReason) = workspace.ignoringSliderTicks {
+            (workspace.timelineDeleteTarget, workspace.timelineDeleteTitle, workspace.timelineDeleteUnavailableReason)
+        }
         let freeze = workspace.selectedFreezeFrame
         let speedTarget = workspace.speedTarget
         let canOpenSpeed = speedTarget != nil || freeze != nil
-
-        let deleteTitle: String = if let selected {
-            if selected.isFreeze {
-                "Remove Freeze"
-            } else if selected.isGap {
-                "Close Gap"
-            } else {
-                "Delete \(SingleClipShotNaming.shotTitle(for: selected, in: segments))"
-            }
-        } else {
-            "Delete Shot"
-        }
-
-        let deleteDetail: String = if let selected {
-            if selected.isFreeze {
-                "Remove the selected freeze frame from the timeline."
-            } else if selected.isGap {
-                "Close the selected gap and pull following shots earlier."
-            } else if canDelete {
-                "Delete \(SingleClipShotNaming.shotTitle(for: selected, in: segments)) from the timeline."
-            } else {
-                "Split the clip before deleting a shot."
-            }
-        } else {
-            "Select a shot to delete it from the timeline."
-        }
 
         let speedTitle = freeze != nil ? "Freeze Length…" : "Shot Speed…"
         let speedDetail = freeze != nil
@@ -244,18 +217,16 @@ struct TimelineEditorLeadingControls: View {
 
                 LuttyRailCell(
                     title: deleteTitle,
-                    detail: deleteDetail,
+                    detail: deleteUnavailableReason ?? Self.deleteDetail(for: deleteTarget),
                     shortcut: .deleteSection,
-                    isDestructive: selected?.isGap != true
+                    isDestructive: true
                 ) {
-                    if let selected {
-                        workspace.deleteTimelineShotWithConfirmation(selected.id)
-                    }
+                    workspace.deleteSelectedTimelineItem()
                 } label: {
                     Image(systemName: "trash")
                         .font(LuttyTheme.iconSmallFont)
                 }
-                .disabled(!canDelete)
+                .disabled(deleteTarget == nil)
                 .accessibilityIdentifier("lutty.timeline.delete")
             }
 
@@ -339,10 +310,25 @@ struct TimelineEditorLeadingControls: View {
         }
         .frame(width: 54)
     }
+
+    private static func deleteDetail(for target: TimelineDeleteTarget?) -> String {
+        switch target {
+        case .shot: LuttySettings.shared.rippleDelete
+            ? "Later shots move earlier to close the gap." : "Leaves a black, silent gap in its place."
+        case .freeze: "The shot plays on without holding this frame."
+        case .gap: "Later shots move earlier to close it."
+        case .title: "Takes the selected title off this clip."
+        case .keyframe: "Takes away only the selected keyframe."
+        case .effect: "Takes the selected effect and its keyframes off this clip."
+        case .transition: "The cut stays, with no transition or audio split."
+        case .cut: "Joins the two shots back together."
+        case nil: ""
+        }
+    }
 }
 
 /// Trailing timeline configuration menu popup (`gearshape`): **Fit Timeline to View**, **Magnetic Snapping**,
-/// **Close Gap (Ripple)**, **High-FPS Conform**, and **Reset Cuts**. (`Detect Shots` and `Find Moments` live
+/// **Close Gap After Delete**, **High-FPS Conform**, and **Reset Cuts**. (`Detect Shots` and `Find Moments` live
 /// directly in `StagePreviewTopStrip`.)
 struct TimelineEditorTrailingControls: View {
     @ObservedObject var workspace: Workspace
@@ -371,7 +357,7 @@ struct TimelineEditorTrailingControls: View {
             LuttyIconMenu(
                 title: "Timeline Settings",
                 systemImage: "gearshape",
-                detail: "Fit timeline to view, magnetic snapping, ripple close gap, frame rate conform, and reset cuts."
+                detail: "Fit the timeline, choose how snapping and deleting work, conform the frame rate, and reset cuts."
             ) {
                 Button("Fit Timeline to View", systemImage: "arrow.up.left.and.arrow.down.right") {
                     nleState.fitToView()
@@ -396,9 +382,9 @@ struct TimelineEditorTrailingControls: View {
                         workspace.rippleDelete.toggle()
                     } label: {
                         if workspace.rippleDelete {
-                            Label("Close Gap (Ripple)", systemImage: "checkmark")
+                            Label("Close Gap After Delete", systemImage: "checkmark")
                         } else {
-                            Text("Close Gap (Ripple)")
+                            Text("Close Gap After Delete")
                         }
                     }
                 }
@@ -451,7 +437,8 @@ struct ShotContextMenuItems: View {
     let segment: TimelineSegment
 
     @MainActor
-    static func nsMenu(workspace: Workspace, segment: TimelineSegment) -> NSMenu {
+    /// `time` is where on the timeline the menu was opened, when it was opened with the pointer.
+    static func nsMenu(workspace: Workspace, segment: TimelineSegment, at time: Double? = nil) -> NSMenu {
         let segments = workspace.timelineSegments
         let header = SingleClipShotNaming.contextMenuHeader(for: segment, in: segments)
         let menu = LuttyNativeMenu.menu(title: header)
@@ -477,6 +464,19 @@ struct ShotContextMenuItems: View {
             let canSplit = workspace.playheadInsideClip
             let canDelete = segments.filter { !$0.isGap && !$0.isFreeze }.count > 1
             let splitKey = LuttySettings.shared.shortcuts.bindings(for: .split).first.map { " (\($0.display))" } ?? ""
+            if let time {
+                let canSplitHere = time > segment.start && time < segment.end
+                LuttyNativeMenu.addItem(
+                    to: menu,
+                    title: "Split Here",
+                    symbol: "scissors",
+                    enabled: canSplitHere,
+                    toolTip: canSplitHere ? "Add a cut where you clicked, at \(MomentsLaneFormat.timecode(time))."
+                        : "Click inside the shot to cut there."
+                ) {
+                    workspace.splitTimeline(at: time)
+                }
+            }
             LuttyNativeMenu.addItem(
                 to: menu,
                 title: "Split at Playhead\(splitKey)",
@@ -586,8 +586,18 @@ struct EmptyTimelineLaneContextMenuItems: View {
     let nleState: NLETimelineViewState
 
     @MainActor
-    static func nsMenu(workspace: Workspace, nleState: NLETimelineViewState) -> NSMenu {
+    static func nsMenu(workspace: Workspace, nleState: NLETimelineViewState, at time: Double? = nil) -> NSMenu {
         let menu = LuttyNativeMenu.menu(title: "Timeline")
+        if let time, TimelineSegment.containing(time, in: workspace.timelineSegments)?.kind == .clip {
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Split Here",
+                symbol: "scissors",
+                toolTip: "Add a cut where you clicked, at \(MomentsLaneFormat.timecode(time))."
+            ) {
+                workspace.splitTimeline(at: time)
+            }
+        }
         let canSplit = workspace.playheadInsideClip
         LuttyNativeMenu.addItem(
             to: menu,
@@ -933,7 +943,7 @@ struct SmartMaskTimelineCoverageBar: View {
                             let w = max(2, CGFloat(lost.end - lost.start) * scale)
                             guard x + w >= -2, x <= size.width + 2 else { continue }
                             let rect = CGRect(x: x, y: 0, width: w, height: Self.barHeight)
-                            barCtx.fill(Path(rect), with: .color(Color.orange.opacity(0.28)))
+                            barCtx.fill(Path(rect), with: .color(LuttyTheme.warning.opacity(0.28)))
                             barCtx.drawLayer { hatchCtx in
                                 hatchCtx.clip(to: Path(rect))
                                 let step: CGFloat = 4
@@ -944,7 +954,7 @@ struct SmartMaskTimelineCoverageBar: View {
                                     hatch.addLine(to: CGPoint(x: hx + Self.barHeight, y: 0))
                                     hx += step
                                 }
-                                hatchCtx.stroke(hatch, with: .color(Color.orange.opacity(0.9)), lineWidth: 1.2)
+                                hatchCtx.stroke(hatch, with: .color(LuttyTheme.warning.opacity(0.9)), lineWidth: 1.2)
                             }
                         }
                         for cut in coverage.cuts {
@@ -958,7 +968,7 @@ struct SmartMaskTimelineCoverageBar: View {
                             let cx = globalX - startX
                             guard cx >= -2, cx <= size.width + 2 else { continue }
                             let tick = CGRect(x: cx, y: 0, width: tickWidth, height: Self.barHeight)
-                            barCtx.fill(Path(tick), with: .color(.orange))
+                            barCtx.fill(Path(tick), with: .color(LuttyTheme.warning))
                         }
                     }
 
@@ -1056,7 +1066,7 @@ struct DepthTimelineCoverageBar: View {
                         guard x + w >= -2, x <= size.width + 2 else { continue }
                         let rect = CGRect(x: x, y: 0, width: w, height: size.height)
                         if span.analyzed {
-                            canvas.fill(Path(rect), with: .color(Color.cyan.opacity(0.85)))
+                            canvas.fill(Path(rect), with: .color(LuttyTheme.guide.opacity(0.85)))
                         } else {
                             canvas.fill(Path(rect), with: .color(Color.white.opacity(0.14)))
                             var dashLine = Path()
@@ -1119,7 +1129,7 @@ struct DepthFocusKeyframeMarkers: View {
                         diamond.addLine(to: CGPoint(x: cx, y: cy + r))
                         diamond.addLine(to: CGPoint(x: cx - r, y: cy))
                         diamond.closeSubpath()
-                        canvas.fill(diamond, with: .color(.cyan))
+                        canvas.fill(diamond, with: .color(LuttyTheme.guide))
                         canvas.stroke(diamond, with: .color(.black.opacity(0.8)), lineWidth: 1)
                     }
                 }

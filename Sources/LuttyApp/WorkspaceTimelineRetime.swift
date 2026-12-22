@@ -80,26 +80,34 @@ extension Workspace {
         grade.textOverlays.contains { $0.start != nil || $0.end != nil }
     }
 
-    /// The shot a speed change applies to: requires an explicit shot selection (`UX-082`)
-    /// so Shot Speed never silently edits a shot under the playhead when nothing is selected.
+    /// The shot a speed change applies to: the selected one, or the clip's only shot when nothing is selected.
+    /// With several shots it never picks one under the playhead (`UX-082`).
     var speedTarget: TimelineSegment? {
-        guard retimeUnavailableReason == nil,
-              let selectedTimelineSegment,
-              let selected = timelineSegments.first(where: { $0.id == selectedTimelineSegment }) else {
-            return nil
+        guard retimeUnavailableReason == nil, let shot = speedCandidate else { return nil }
+        return shot.isGap || shot.isFreeze ? nil : shot
+    }
+
+    /// The named shot, so an inspector's control changes the shot it shows, or else `speedTarget`.
+    func speedTarget(_ segmentID: UUID?) -> TimelineSegment? {
+        guard let segmentID else { return speedTarget }
+        guard retimeUnavailableReason == nil else { return nil }
+        return timelineSegments.first { $0.id == segmentID && $0.kind == .clip }
+    }
+
+    private var speedCandidate: TimelineSegment? {
+        if let selectedTimelineSegment {
+            return timelineSegments.first { $0.id == selectedTimelineSegment }
         }
-        return selected.isGap || selected.isFreeze ? nil : selected
+        let shots = timelineSegments.filter { $0.kind == .clip }
+        return shots.count == 1 ? shots[0] : nil
     }
 
     /// Explains why Shot Speed cannot be set, for the button tooltip, menu and status line (`UX-082`).
     var speedUnavailableReason: String? {
         if let reason = retimeUnavailableReason { return reason }
-        guard let selectedTimelineSegment,
-              let selected = timelineSegments.first(where: { $0.id == selectedTimelineSegment }) else {
-            return "Select a shot first."
-        }
-        if selected.isFreeze { return "A freeze holds one frame. Select a shot to change its speed." }
-        if selected.isGap { return "A gap has no picture. Select a shot to change its speed." }
+        guard let shot = speedCandidate else { return "Select a shot first." }
+        if shot.isFreeze { return "A freeze holds one frame. Select a shot to change its speed." }
+        if shot.isGap { return "A gap has no picture. Select a shot to change its speed." }
         return nil
     }
 
@@ -132,25 +140,25 @@ extension Workspace {
         next.textOverlays = map.remap(next.textOverlays)
     }
 
-    /// Set a constant speed preset on the selected section, or the section under the playhead.
-    func setTimelineSpeed(_ preset: SpeedPreset, retimeOverlays: Bool = true) {
+    /// Set a constant speed preset on `segmentID`, or on `speedTarget` without one.
+    func setTimelineSpeed(_ preset: SpeedPreset, retimeOverlays: Bool = true, segmentID: UUID? = nil) {
         guard let rate = preset.rate else { return }
-        setTimelineSpeed(rate: rate, retimeOverlays: retimeOverlays)
+        setTimelineSpeed(rate: rate, retimeOverlays: retimeOverlays, segmentID: segmentID)
     }
 
-    /// Set constant speed, audio pitch mode, and/or slow-motion frame synthesis on the target section.
+    /// Set constant speed, audio pitch mode, and/or slow-motion frame synthesis on the target shot.
     func setTimelineSpeed(
         rate: RationalRate,
         audioMode: SegmentAudioSpeedMode? = nil,
         slowMotionMethod: SlowMotionMethod? = nil,
-        retimeOverlays: Bool = true
+        retimeOverlays: Bool = true,
+        segmentID: UUID? = nil
     ) {
         guard let url = selection else { return }
-        if let reason = speedUnavailableReason {
-            status = "Speed not changed. " + reason
+        guard let target = speedTarget(segmentID) else {
+            status = "Speed not changed. " + (speedUnavailableReason ?? "Select a shot first.")
             return
         }
-        guard let target = speedTarget else { return }
         let maxAllowed = maxAllowedSpeedRate(for: target)
         let effectiveRate: RationalRate
         if rate.value > maxAllowed + 1e-6 {
@@ -202,14 +210,14 @@ extension Workspace {
         _ ramp: SpeedRamp?,
         audioMode: SegmentAudioSpeedMode? = nil,
         slowMotionMethod: SlowMotionMethod? = nil,
-        retimeOverlays: Bool = true
+        retimeOverlays: Bool = true,
+        segmentID: UUID? = nil
     ) {
         guard let url = selection else { return }
-        if let reason = speedUnavailableReason {
-            status = "Speed ramp not changed. " + reason
+        guard let target = speedTarget(segmentID) else {
+            status = "Speed ramp not changed. " + (speedUnavailableReason ?? "Select a shot first.")
             return
         }
-        guard let target = speedTarget else { return }
         stopTransport()
         let oldTimeline = grade.timeline
         let sourceTime = oldTimeline.sourceTime(at: playhead, sourceDuration: sourceDuration)
@@ -307,9 +315,9 @@ extension Workspace {
         }
     }
 
-    /// Reset speed, ramp, pitch mode, and slow-motion method on the selected shot to 1× defaults (`UX-083`).
-    func resetSelectedSegmentSpeed(retimeOverlays: Bool = true) {
-        guard let url = selection, let target = speedTarget else { return }
+    /// Reset speed, ramp, pitch mode, and slow-motion method on `segmentID`, or on `speedTarget`, to 1× defaults (`UX-083`).
+    func resetSelectedSegmentSpeed(retimeOverlays: Bool = true, segmentID: UUID? = nil) {
+        guard let url = selection, let target = speedTarget(segmentID) else { return }
         let shotName = SingleClipShotNaming.shotTitle(for: target, in: timelineSegments)
         stopTransport()
         let oldTimeline = grade.timeline
@@ -375,7 +383,7 @@ extension Workspace {
                 return
             }
             guard let id else {
-                status = "Could not freeze this frame. It may already be held, or sit on a section boundary that has one."
+                status = "Could not freeze this frame. It may already be held, or sit on a cut that has one."
                 return
             }
             var next = grade
@@ -426,21 +434,52 @@ extension Workspace {
     // MARK: - Cut-Boundary Transitions, Audio J/L Cuts, Clip Motion & Video FX (Plans 110 & 111)
 
     /// Sets or updates a cut-boundary transition on `transition.incomingSectionID` via EditHistory & Automation.
-    func setTimelineTransition(_ transition: TimelineTransition) {
+    /// A slider passes its own name as `control`, so one drag is one undo step and playback is prepared once.
+    func setTimelineTransition(_ transition: TimelineTransition, control: String? = nil) {
         guard let url = selection, isVideo, sourceDuration > 0 else { return }
-        stopTransport()
         var next = grade
         next.timeline.setTransition(transition)
         guard next.timeline != grade.timeline else { return }
+        stopTransport()
         let label = "Set \(transition.kind.displayName) Transition"
-        edit(label, scope: .timeline, grade: next)
-        selectedTransitionSectionID = transition.incomingSectionID
-        videoEditDrillTarget = .transition(transition.incomingSectionID)
-        transitionMailbox.clear()
-        reloadTimeline(url, at: playhead)
+        let sectionID = transition.incomingSectionID
+        edit(label, scope: .timeline, grade: next,
+             mergeKey: control.map { "transition.\($0).\(sectionID.uuidString)" })
+        if selectedTransitionSectionID != sectionID { selectedTransitionSectionID = sectionID }
+        reloadTransitionPlayback(url, continuous: control != nil)
         let notice = "\(transition.kind.displayName) applied — ⌘Z restores it."
         lastCommandNotice = notice
         status = notice
+    }
+
+    /// Puts a transition of `kind` on the selected cut, or on the cut nearest the playhead, keeping its other settings.
+    func addTransitionAtCurrentCut(_ kind: TimelineTransitionKind) {
+        let cuts = TimelineCutJoin.adjacentCutJoins(in: timelineSegments, transitions: []).map(\.incomingSectionID)
+        guard let cut = selectedTransitionSectionID.flatMap({ cuts.contains($0) ? $0 : nil })
+            ?? TransitionInspectorView.nearestCutID(in: self) else {
+            status = "No transition added. Split the clip first."
+            return
+        }
+        var transition = grade.timeline.transition(forIncomingSectionID: cut)
+            ?? TimelineTransition(incomingSectionID: cut, kind: kind)
+        transition.kind = kind
+        setTimelineTransition(transition)
+    }
+
+    /// Prepares playback again after a transition changes. While a slider keeps sending values, waits until they
+    /// pause for 120 ms, so the player isn't rebuilt at every step of the drag.
+    private func reloadTransitionPlayback(_ url: URL, continuous: Bool) {
+        transitionReloadTask?.cancel()
+        transitionReloadTask = nil
+        guard continuous else {
+            reloadTimeline(url, at: playhead)
+            return
+        }
+        transitionReloadTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            guard let self, self.selection == url, self.isVideo else { return }
+            self.reloadTimeline(url, at: self.playhead)
+        }
     }
 
     /// Removes any cut-boundary transition on `incomingSectionID` via EditHistory & Automation.
@@ -451,44 +490,48 @@ extension Workspace {
         var next = grade
         next.timeline.clearTransition(forIncomingSectionID: sectionID)
         edit("Remove Transition", scope: .timeline, grade: next)
-        transitionMailbox.clear()
-        reloadTimeline(url, at: playhead)
+        reloadTransitionPlayback(url, continuous: false)
         let notice = "Removed transition — ⌘Z restores it."
         lastCommandNotice = notice
         status = notice
     }
 
     /// Updates the audio J-Cut (negative) / L-Cut (positive) split offset at `incomingSectionID`.
-    func setTimelineAudioSplitOffset(_ offset: Double, forIncomingSectionID sectionID: UUID) {
+    /// Its slider passes `continuous`, so one drag is one undo step.
+    func setTimelineAudioSplitOffset(_ offset: Double, forIncomingSectionID sectionID: UUID, continuous: Bool = false) {
         guard let url = selection, isVideo, sourceDuration > 0 else { return }
         let hadTransitions = grade.timeline.hasTransitions
         var next = grade
         next.timeline.setAudioSplitOffset(offset, forIncomingSectionID: sectionID)
         guard next.timeline != grade.timeline else { return }
-        let label: String = if abs(offset) <= TimelineTransition.activeSplitThreshold {
+        // One drag can cross from a J-cut to an L-cut, so its single step has a name that is true either way.
+        let label: String = if sliderGesture != nil {
+            "Set Audio Split Offset"
+        } else if abs(offset) <= TimelineTransition.activeSplitThreshold {
             "Reset Audio Split Offset"
         } else if offset < 0 {
             "Set J-Cut Audio Offset"
         } else {
             "Set L-Cut Audio Offset"
         }
-        edit(label, scope: .timeline, grade: next)
+        edit(label, scope: .timeline, grade: next,
+             mergeKey: continuous ? "transition.audioSplit.\(sectionID.uuidString)" : nil)
         if next.timeline.hasTransitions != hadTransitions {
             stopTransport()
-            transitionMailbox.clear()
-            reloadTimeline(url, at: playhead)
+            reloadTransitionPlayback(url, continuous: continuous)
         } else {
             refreshAudioMix()
         }
     }
 
     /// Commits a `ClipMotion` update through EditHistory & Automation and redraws the viewer.
-    func setClipMotion(_ motion: ClipMotion, label: String = "Adjust Clip Motion") {
+    /// A slider passes a `mergeKey`, so one drag is one undo step.
+    func setClipMotion(_ motion: ClipMotion, label: String = "Adjust Clip Motion", mergeKey: String? = nil) {
         guard selection != nil, isVideo else { return }
         guard grade.clipMotion != motion else { return }
         var next = grade
         next.clipMotion = motion
-        edit(label, scope: .timeline, grade: next)
+        edit(label, scope: .timeline, grade: next, mergeKey: mergeKey)
         requestViewerRedraw()
     }
 
@@ -511,13 +554,15 @@ extension Workspace {
     }
 
     /// Updates an existing `VideoFXSpan` by ID via EditHistory & Automation.
-    func updateVideoFXSpan(_ span: VideoFXSpan, label: String? = nil) {
+    /// A slider passes its own name as `control`, so one drag is one undo step.
+    func updateVideoFXSpan(_ span: VideoFXSpan, label: String? = nil, control: String? = nil) {
         guard selection != nil, isVideo,
               let index = grade.videoFX.firstIndex(where: { $0.id == span.id }) else { return }
         guard grade.videoFX[index] != span else { return }
         var next = grade
         next.videoFX[index] = span
-        edit(label ?? "Adjust \(span.kind.displayName)", scope: .timeline, grade: next)
+        edit(label ?? "Adjust \(span.kind.displayName)", scope: .timeline, grade: next,
+             mergeKey: control.map { "videoFX.\($0).\(span.id.uuidString)" })
         requestViewerRedraw()
     }
 
@@ -527,9 +572,8 @@ extension Workspace {
               let existing = grade.videoFX.first(where: { $0.id == id }) else { return }
         var next = grade
         next.videoFX.removeAll { $0.id == id }
-        if selectedVideoFXID == id {
-            selectedVideoFXID = next.videoFX.first?.id
-        }
+        // Nothing takes its place, so pressing Delete again can't remove an effect nobody chose.
+        if selectedVideoFXID == id { selectedVideoFXID = nil }
         edit("Remove \(existing.kind.displayName)", scope: .timeline, grade: next)
         requestViewerRedraw()
     }

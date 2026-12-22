@@ -63,22 +63,19 @@ struct ShortcutRecorder: View {
 
     var body: some View {
         KeyChordRecorder(
-            decode: { event, logical in
-                if logical?.isReserved == true {
-                    return logical
-                }
-                let shiftedSymbol: ShortcutChord? = if !physical,
-                    let shifted = ShortcutRouter.shiftedSymbolChord(event),
-                    shifted.modifiers.contains(.command),
-                    shifted.key == "?" {
-                    shifted
-                } else {
-                    nil
-                }
-                return shiftedSymbol ?? ShortcutRouter.chord(event, physical: physical)
-            },
+            decode: { event, logical in Self.chord(event, logical: logical, physical: physical) },
             receive: receive
         )
+    }
+
+    /// The keys `event` stands for as a shortcut. The command palette records with the same rule.
+    static func chord(_ event: NSEvent, logical: ShortcutChord?, physical: Bool) -> ShortcutChord? {
+        if logical?.isReserved == true { return logical }
+        if !physical, let shifted = ShortcutRouter.shiftedSymbolChord(event),
+           shifted.modifiers.contains(.command), shifted.key == "?" {
+            return shifted
+        }
+        return ShortcutRouter.chord(event, physical: physical)
     }
 }
 

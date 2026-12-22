@@ -56,6 +56,16 @@ final class EditClipboard: ObservableObject {
         return board.availableType(from: [Self.pasteboardType]) != nil
     }
 
+    /// The copied file's name while this process's copy is still on the pasteboard.
+    var sourceTitle: String? { currentCopy?.sourceTitle }
+
+    /// The copied file, which a paste leaves alone.
+    fileprivate var sourceURL: URL? { currentCopy?.sourceURL }
+
+    private var currentCopy: Copied? {
+        copied.flatMap { $0.changeCount == NSPasteboard.general.changeCount ? $0 : nil }
+    }
+
     func store(_ recipe: PortableEditRecipe, sourceTitle: String, sourceURL: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -142,13 +152,13 @@ final class EditClipboard: ObservableObject {
         case .text: "Text"
         case .match: "Shot Match"
         case .retouch: "Retouch"
-        case .source: "Source Profile"
+        case .source: "Input Profile"
         }
     }
 
     static func detail(_ group: RecipeGroup, request: SpecialRequest) -> String {
         let count = request.targets.count
-        let items = count == 1 ? "the item" : "\(count) items"
+        let items = count == 1 ? "the file" : "\(count) files"
         switch group {
         case .styles: return "Replaces the style layers and creative style on \(items). Brush masks are left out."
         case .picture: return "Replaces the picture adjustments on \(items)."
@@ -170,16 +180,40 @@ final class EditClipboard: ObservableObject {
 extension Workspace {
     private var clipboard: EditClipboard { .shared }
 
-    /// What the keyboard and Edit menu act on: the selection on Batch, whose stage is the selection; elsewhere the
-    /// selection when the current item is part of it, or just the current item. Items no longer in the library are
-    /// dropped when pasting.
+    /// What the keyboard and Edit menu act on: the selection, or the file on screen when nothing is selected. Batch's
+    /// stage is the selection, so there it never falls back. Items no longer in the library are dropped when pasting.
     var editPasteTargets: Set<URL> {
         page == .batch ? batchSelection : selectedTargets
     }
 
     /// What a tile's context menu acts on: the selection it belongs to, or the clicked item alone.
     func editPasteTargets(clicked url: URL) -> Set<URL> {
-        batchSelection.contains(url) ? batchSelection : [url]
+        LibrarySelection.targets(clicked: url, selection: batchSelection)
+    }
+
+    /// The files a paste onto `targets` changes: a copy never pastes onto its own source.
+    func pasteRecipients(_ targets: Set<URL>? = nil) -> Set<URL> {
+        let targets = targets ?? editPasteTargets
+        return clipboard.sourceURL.map { targets.subtracting([$0]) } ?? targets
+    }
+
+    /// "Paste Edits from Lavender onto 3 Files", naming what a paste onto `targets` changes. `onScreen` is the file
+    /// the command appears on: the clicked tile, or the one in the preview.
+    func pasteEditsTitle(_ verb: String = "Paste Edits", targets: Set<URL>? = nil, onScreen: URL? = nil) -> String {
+        let recipients = pasteRecipients(targets)
+        let shown = onScreen ?? selection
+        return LibrarySelection.pasteTitle(verb, source: canPasteEdits ? clipboard.sourceTitle : nil,
+                                           count: recipients.count,
+                                           includesCurrent: shown.map(recipients.contains) ?? false)
+    }
+
+    /// Why Paste Edits can't run, or nil when it can.
+    func pasteEditsUnavailableReason(targets: Set<URL>? = nil) -> String? {
+        if clipboard.applying { return "Wait for the current paste to finish." }
+        if !clipboard.hasEdits { return "Copy edits from another file first." }
+        if (targets ?? editPasteTargets).isEmpty { return "Select the files to paste onto." }
+        return pasteRecipients(targets).isEmpty
+            ? "These edits came from this file. Select other files to paste onto." : nil
     }
 
     var canPasteEdits: Bool { !clipboard.applying && clipboard.hasEdits }
@@ -221,8 +255,7 @@ extension Workspace {
             reportWorkflowStatus(error.localizedDescription)
         case .success(let copy):
             let groups = PortableEditRecipe.defaultCopyGroups.intersection(copy.recipe.groups)
-            var targets = explicitTargets ?? editPasteTargets
-            if let source = copy.sourceURL { targets.remove(source) }
+            let targets = pasteRecipients(explicitTargets)
             Task { await applyCopiedEdits(copy.recipe, groups: groups, to: targets, label: "Paste Edits") }
         }
     }
@@ -232,10 +265,10 @@ extension Workspace {
         case .failure(let error):
             reportWorkflowStatus(error.localizedDescription)
         case .success(let copy):
-            var targets = explicitTargets ?? editPasteTargets
-            if let source = copy.sourceURL { targets.remove(source) }
+            let targets = pasteRecipients(explicitTargets)
             guard !targets.isEmpty else {
-                reportWorkflowStatus("Select the items to paste onto.")
+                reportWorkflowStatus(pasteEditsUnavailableReason(targets: explicitTargets)
+                    ?? "Select the files to paste onto.")
                 return
             }
             guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
@@ -254,12 +287,17 @@ extension Workspace {
 
     func applyPreviousEdits(to explicitTargets: Set<URL>? = nil, relativeTo current: URL? = nil) {
         guard let source = previousEditedMedia(excluding: current ?? selection) else {
-            reportWorkflowStatus("Edit another item first.")
+            reportWorkflowStatus("Edit another file first.")
             return
         }
-        let targets = (explicitTargets ?? editPasteTargets).subtracting([source])
+        applyEdits(from: source, to: (explicitTargets ?? editPasteTargets).subtracting([source]),
+                   label: "Same as " + mediaTitle(source))
+    }
+
+    /// Puts the usual edit groups of `source` onto `targets` without touching the clipboard.
+    func applyEdits(from source: URL, to targets: Set<URL>, label: String) {
         guard !targets.isEmpty else {
-            reportWorkflowStatus("Select another item to paste onto.")
+            reportWorkflowStatus("Select another file to paste onto.")
             return
         }
         let decision = resolvedGrade(for: source)
@@ -271,7 +309,7 @@ extension Workspace {
                     try EditClipboard.recipe(copying: decision, isVideo: video)
                 }.value
                 let groups = PortableEditRecipe.defaultCopyGroups.intersection(recipe.groups)
-                await applyCopiedEdits(recipe, groups: groups, to: targets, label: "Same as " + title, previous: title)
+                await applyCopiedEdits(recipe, groups: groups, to: targets, label: label, previous: title)
             } catch {
                 reportWorkflowStatus(error.localizedDescription)
             }
@@ -288,7 +326,8 @@ extension Workspace {
             return
         }
         guard !targets.isEmpty else {
-            reportWorkflowStatus("Select the items to paste onto.")
+            reportWorkflowStatus(pasteEditsUnavailableReason(targets: requestedTargets)
+                ?? "Select the files to paste onto.")
             return
         }
         guard clipboard.begin() else { return }
@@ -326,13 +365,13 @@ extension Workspace {
                 guard library.contains(change.media),
                       EditHistoryChange(media: change.media, before: change.before,
                                         after: resolvedGrade(for: change.media)).inferredScope == nil else {
-                    throw LuttyError.message("An item changed while the edits were pasting. Try again.")
+                    throw LuttyError.message("A file changed while the edits were pasting. Try again.")
                 }
             }
             let skippedAudio = stills == 0 ? "" : stills == originals.count ? " Audio skipped: stills have none." :
                 " Audio skipped on \(stills) still\(stills == 1 ? "" : "s")."
             guard !changes.isEmpty else {
-                reportWorkflowStatus("The selected items already have these edits." + skippedAudio)
+                reportWorkflowStatus((originals.count == 1 ? "This file already has these edits." : "The selected files already have these edits.") + skippedAudio)
                 return
             }
             applyGradeChanges(changes, grades: grades, label: label, scope: .batch)
@@ -345,13 +384,13 @@ extension Workspace {
             }
             let count = changes.count
             var message = if let previous {
-                "Applied \(EditClipboard.names(applied)) from \(previous) to \(count) item\(count == 1 ? "" : "s")."
+                "Applied \(EditClipboard.names(applied)) from \(previous) to \(count) file\(count == 1 ? "" : "s")."
             } else {
-                "Pasted \(EditClipboard.names(applied)) onto \(count) item\(count == 1 ? "" : "s")."
+                "Pasted \(EditClipboard.names(applied)) onto \(count) file\(count == 1 ? "" : "s")."
             }
             message += skippedAudio
             if unchanged > 0 { message += " \(unchanged) already matched." }
-            if applied.contains(.auto) { message += " Normalise Source analyses each item itself." }
+            if applied.contains(.auto) { message += " Normalise Source analyses each file itself." }
             reportWorkflowStatus(message)
         } catch is CancellationError {
             reportWorkflowStatus("Paste cancelled.")
@@ -375,10 +414,10 @@ struct EditClipboardMenuItems: View {
     var body: some View {
         let pasteTargets = targets ?? workspace.editPasteTargets
         let copySource = source ?? workspace.selection
-        let canPaste = !pasteTargets.isEmpty && workspace.canPasteEdits
+        let canPaste = workspace.pasteEditsUnavailableReason(targets: pasteTargets) == nil
         Button("Copy Edits", systemImage: "doc.on.doc") { workspace.copyEdits(from: copySource) }
             .disabled(copySource == nil)
-        Button("Paste Edits", systemImage: "doc.on.clipboard") { workspace.pasteEdits(to: pasteTargets) }
+        Button(workspace.pasteEditsTitle(targets: pasteTargets, onScreen: source), systemImage: "doc.on.clipboard") { workspace.pasteEdits(to: pasteTargets) }
             .disabled(!canPaste)
         Button("Paste Edits Special…", systemImage: "list.bullet.clipboard") {
             workspace.pasteEditsSpecial(to: pasteTargets)
@@ -393,8 +432,8 @@ struct EditClipboardMenuItems: View {
     }
 }
 
-/// The Edit menu's copy and paste commands. They paste onto the selection on Batch, and elsewhere onto the selection
-/// when the current item is in it.
+/// The Edit menu's copy and paste commands. They paste onto the selection, or onto the file on screen when nothing is
+/// selected.
 struct EditClipboardCommands: View {
     @ObservedObject var workspace: Workspace
 

@@ -65,7 +65,9 @@ struct TextPanel: View {
 
     var body: some View {
         let selected = workspace.grade.textOverlays.first { $0.id == workspace.selectedTextOverlay }
-        LuttyDisclosure("Add Text", id: "text.presets", systemImage: "textformat",
+        // section-inventory: header
+        EditingScopeLine(workspace: workspace)
+        LuttyDisclosure("Presets", id: "text.presets", systemImage: "textformat",
                         revealed: expectsAddTextTutorial) {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(TextOverlay.Kind.allCases, id: \.self) { kind in
@@ -91,7 +93,7 @@ struct TextPanel: View {
                         revealed: [.editText, .moveText, .textTiming].contains(tutorials.expected)) {
             if workspace.grade.textOverlays.isEmpty {
                 LuttyRowNote(
-                    "Add a title, caption or watermark above. Text can fill in each file's date, place or name: use Insert Token while editing.",
+                    "Choose a title, caption or watermark above. Text can fill in each file's date, place or name: use Insert Token while editing.",
                     font: LuttyTheme.secondaryFont
                 )
             } else {
@@ -206,7 +208,7 @@ struct TextPanel: View {
                 .fixedSize()
 
                 LuttyIconButton(
-                    title: workspace.isEditingTextOnCanvas ? "Done on Canvas" : "Edit on Canvas",
+                    title: workspace.isEditingTextOnCanvas ? "Done on Canvas" : "Move on Canvas",
                     systemImage: "hand.point.up.left",
                     detail: workspace.isEditingTextOnCanvas
                         ? "Finish direct on-canvas text dragging and resizing."

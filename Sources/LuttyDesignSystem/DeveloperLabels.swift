@@ -56,7 +56,7 @@ private struct DeveloperLabel: ViewModifier {
     private var label: some View {
         Text(name)
             .font(LuttyTheme.microFont.weight(.medium).smallCaps())
-            .foregroundStyle(LuttyTheme.primary.opacity(0.45))
+            .foregroundStyle(LuttyTheme.muted)
             .lineLimit(1)
             .fixedSize()
             .padding(.horizontal, 4)

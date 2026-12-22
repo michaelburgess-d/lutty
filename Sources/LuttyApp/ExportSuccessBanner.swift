@@ -3,12 +3,15 @@ import Foundation
 import LuttyCore
 import SwiftUI
 
-/// Describes a finished export shown in the floating `ExportSuccessBanner` HUD.
-struct ExportSuccessNotice: Identifiable, Equatable {
+/// Describes a settled export shown in the floating `ExportSuccessBanner` HUD.
+struct ExportSuccessNotice: Identifiable {
     let id = UUID()
     let title: String
     let detail: String
     let outputs: [URL]
+    var outcome = ExportRunReport.Outcome.done
+    /// Runs what didn't finish again. Nil when everything did.
+    var retry: (() -> Void)?
 }
 
 /// Holds and auto-expires the latest `ExportSuccessNotice` after an export completes.
@@ -22,6 +25,12 @@ final class ExportSuccessCenter: ObservableObject {
 
     private var expiry: Task<Void, Never>?
 
+    /// One press of Export, however many files it made.
+    func show(_ result: ExportRunResult, retry: (() -> Void)? = nil) {
+        present(ExportSuccessNotice(title: result.report.title, detail: result.report.detail, outputs: result.outputs,
+                                    outcome: result.report.outcome, retry: retry))
+    }
+
     func show(outputs: [URL], summary: String? = nil) {
         let title = "Export Complete"
         let detail: String
@@ -30,17 +39,37 @@ final class ExportSuccessCenter: ObservableObject {
         } else {
             detail = Self.formatDetail(for: outputs)
         }
-        let notice = ExportSuccessNotice(title: title, detail: detail, outputs: outputs)
+        present(ExportSuccessNotice(title: title, detail: detail, outputs: outputs))
+    }
+
+    private func present(_ notice: ExportSuccessNotice) {
         current = notice
+        expire(notice.id)
+        luttyAnnounce(notice.detail.isEmpty ? notice.title : "\(notice.title). \(notice.detail)",
+                      urgent: notice.outcome == .failed || notice.outcome == .partly)
+    }
+
+    private func expire(_ id: UUID) {
         expiry?.cancel()
         let wait = max(.zero, lifetime)
         expiry = Task { [weak self] in
             do { try await Task.sleep(for: wait) } catch { return }
-            guard let self, self.current?.id == notice.id else { return }
+            guard let self, self.current?.id == id else { return }
             self.current = nil
             self.expiry = nil
         }
-        AccessibilityNotification.Announcement("\(notice.title). \(notice.detail)").post()
+    }
+
+    /// Keeps the notice up while the pointer is over it, so its buttons don't vanish on the way to them. It gets its
+    /// full time again once the pointer leaves.
+    func hold(_ holding: Bool) {
+        guard let current else { return }
+        if holding {
+            expiry?.cancel()
+            expiry = nil
+        } else {
+            expire(current.id)
+        }
     }
 
     func dismiss() {
@@ -118,25 +147,50 @@ struct ExportSuccessBanner: View {
     private func bannerCard(for notice: ExportSuccessNotice) -> some View {
         let shape = RoundedRectangle(cornerRadius: LuttyTheme.panelCornerRadius)
         return HStack(spacing: 10) {
-            Image(systemName: "checkmark.circle.fill")
+            Image(systemName: ExportRunStyle.icon(notice.outcome))
                 .font(LuttyTheme.largeIconRegularFont)
-                .foregroundStyle(LuttyTheme.success)
+                .foregroundStyle(ExportRunStyle.tint(notice.outcome))
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(notice.title)
                     .font(LuttyTheme.bodyFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.primary)
-                    .lineLimit(1)
-                Text(notice.detail)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
                     .lineLimit(2)
                     .truncationMode(.middle)
                     .fixedSize(horizontal: false, vertical: true)
+                if !notice.detail.isEmpty {
+                    Text(notice.detail)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             Spacer(minLength: 8)
+
+            if let retry = notice.retry {
+                Button("Retry") {
+                    center.dismiss()
+                    retry()
+                }
+                .buttonStyle(LuttyButtonStyle(compact: true))
+                .accessibilityHint("Exports only the files that didn't finish.")
+                .accessibilityIdentifier("lutty.exportSuccess.retry")
+            }
+
+            if notice.outputs.count == 1, let only = notice.outputs.first {
+                Button("Open") { NSWorkspace.shared.open(only) }
+                    .buttonStyle(LuttyButtonStyle(compact: true))
+                    .accessibilityHint("Opens the exported file in its usual app.")
+                    .accessibilityIdentifier("lutty.exportSuccess.open")
+            }
+
+            let shareable = ShareButton.shareableOutputs(finished: true, outputs: notice.outputs)
+            if !shareable.isEmpty {
+                ShareButton(urls: shareable, showsTitle: false)
+                    .accessibilityIdentifier("lutty.exportSuccess.share")
+            }
 
             if !notice.outputs.isEmpty {
                 Button {
@@ -157,31 +211,23 @@ struct ExportSuccessBanner: View {
                 .accessibilityIdentifier("lutty.exportSuccess.showInFinder")
             }
 
-            Button {
+            LuttyCloseButton(label: "Dismiss", detail: "Hides this notice. The files stay where they are.",
+                             accessibilityIdentifier: "lutty.exportSuccess.dismiss") {
                 center.dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss")
-            .accessibilityHint("Hide this export completion notice.")
-            .accessibilityIdentifier("lutty.exportSuccess.dismiss")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .frame(maxWidth: 540, alignment: .leading)
+        .frame(maxWidth: 600, alignment: .leading)
         .background {
             shape
                 .fill(LuttyTheme.popoverSurface)
                 .overlay(
-                    shape.strokeBorder(LuttyTheme.success.opacity(0.45), lineWidth: 1)
+                    shape.strokeBorder(ExportRunStyle.tint(notice.outcome).opacity(0.45), lineWidth: 1)
                 )
         }
         .shadow(color: Color.black.opacity(0.35), radius: 14, y: 6)
+        .onHover { center.hold($0) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.exportSuccessBanner")
     }

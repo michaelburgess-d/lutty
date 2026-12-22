@@ -707,7 +707,7 @@ public extension WorkflowNode {
             }
             return parts.joined(separator: " · ")
         case .unify:
-            return "Assemble Unify reel"
+            return "Assemble the reel"
         case .audioMatch:
             return "Match audio loudness & tone"
         case .composite:

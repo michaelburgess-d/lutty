@@ -32,6 +32,8 @@ public struct ProjectExportPlan: Codable, Equatable, Sendable {
     public var targetCount: Int
     public var photoCount: Int
     public var videoCount: Int
+    /// Whether the exported files keep the place each photo or video was taken, when the source records one.
+    public var includesLocation: Bool
 
     public init(
         kind: ProjectKind,
@@ -43,7 +45,8 @@ public struct ProjectExportPlan: Codable, Equatable, Sendable {
         blockedFixSectionID: String? = nil,
         targetCount: Int = 0,
         photoCount: Int = 0,
-        videoCount: Int = 0
+        videoCount: Int = 0,
+        includesLocation: Bool = false
     ) {
         self.kind = kind
         self.actionTitle = actionTitle
@@ -55,6 +58,7 @@ public struct ProjectExportPlan: Codable, Equatable, Sendable {
         self.targetCount = targetCount
         self.photoCount = photoCount
         self.videoCount = videoCount
+        self.includesLocation = includesLocation
     }
 
     /// Whether the export can run right now.
@@ -220,6 +224,12 @@ public struct ProjectExportPlan: Codable, Equatable, Sendable {
         return "\(minutes):\(paddedSeconds)"
     }
 
+    /// Why a carousel of one file can't be exported. A split panorama makes its slides from one photo, so it can.
+    public static let carouselNeedsMoreFiles = "A carousel needs at least 2 files. Add at least one more."
+
+    /// How an export summary says that location is kept. Nothing is said when it is left out.
+    public static let includesLocationNote = "Includes location"
+
     /// Export plan for a Photo & Video project across presets, carousel and export-set modes, including
     /// the split Photo → / Video → summary for mixed scopes (Plan 103 §3.1).
     public static func resolveMediaEdit(
@@ -234,7 +244,9 @@ public struct ProjectExportPlan: Codable, Equatable, Sendable {
         photoPresetTitle: String,
         videoPresetTitle: String,
         activePresetTitle: String,
-        isBundledExample: Bool = false
+        isBundledExample: Bool = false,
+        exportSetIncludesLocation: Bool? = nil,
+        carouselOrderTitle: String? = nil
     ) -> ProjectExportPlan {
         let destination: String
         if config.mediaEdit.mode == .carousel {
@@ -264,18 +276,29 @@ public struct ProjectExportPlan: Codable, Equatable, Sendable {
         }
 
         let settings = config.mediaEdit
+        // Leaving out all metadata removes location from photos too; videos only have the location switch.
+        let projectIncludesLocation = !settings.stripGPS && (settings.includeMetadata || videoCount > 0)
+        let includesLocation = settings.mode == .exportSet
+            ? exportSetIncludesLocation ?? projectIncludesLocation
+            : projectIncludesLocation
+        let locationNote = includesLocation ? "\(includesLocationNote) · " : ""
         switch settings.mode {
         case .carousel:
-            let order = settings.carouselUseGridOrder ? "Profile Grid order" : "Selection order"
+            // The order the slides will really have. A caller that knows it says so: the saved flag can ask for the
+            // grid's order when no grid order has been made.
+            let order = carouselOrderTitle ?? (settings.carouselUseGridOrder ? "Profile Grid order" : "Library order")
             return ProjectExportPlan(
                 kind: .mediaEdit,
-                actionTitle: "Export Carousel (\(targetCount) Slides)",
-                consequenceLine: "\(settings.carouselFrame) · \(order) · → \(destination)",
+                actionTitle: "Export Carousel (\(targetCount) \(targetCount == 1 ? "Slide" : "Slides"))",
+                consequenceLine: "\(settings.carouselFrame) · \(order) · \(locationNote)→ \(destination)",
                 destinationLabel: destination,
                 exampleFilename: currentFileName ?? scopedFiles.first?.name,
+                blockedReason: targetCount < 2 ? carouselNeedsMoreFiles : nil,
+                blockedFixSectionID: targetCount < 2 ? "media" : nil,
                 targetCount: targetCount,
                 photoCount: photoCount,
-                videoCount: videoCount
+                videoCount: videoCount,
+                includesLocation: includesLocation
             )
         case .exportSet:
             let outputs = max(exportSetOutputCount, 0)
@@ -284,15 +307,16 @@ public struct ProjectExportPlan: Codable, Equatable, Sendable {
             let fileWord = targetCount == 1 ? "file" : "files"
             return ProjectExportPlan(
                 kind: .mediaEdit,
-                actionTitle: "Export Set (\(outputs) Outputs)",
-                consequenceLine: "\(label) · \(targetCount) \(fileWord) · → \(destination)",
+                actionTitle: "Export Set (\(outputs) \(outputs == 1 ? "Output" : "Outputs"))",
+                consequenceLine: "\(label) · \(targetCount) \(fileWord) · \(locationNote)→ \(destination)",
                 destinationLabel: destination,
                 exampleFilename: currentFileName ?? scopedFiles.first?.name,
                 blockedReason: outputs == 0 ? "Choose an export set with at least one output." : nil,
                 blockedFixSectionID: outputs == 0 ? "export" : nil,
                 targetCount: targetCount,
                 photoCount: photoCount,
-                videoCount: videoCount
+                videoCount: videoCount,
+                includesLocation: includesLocation
             )
         case .presets:
             if targetCount == 1 {
@@ -300,12 +324,13 @@ public struct ProjectExportPlan: Codable, Equatable, Sendable {
                 return ProjectExportPlan(
                     kind: .mediaEdit,
                     actionTitle: "Export",
-                    consequenceLine: "\(name) · \(activePresetTitle) · → \(destination)",
+                    consequenceLine: "\(name) · \(activePresetTitle) · \(locationNote)→ \(destination)",
                     destinationLabel: destination,
                     exampleFilename: name,
                     targetCount: 1,
                     photoCount: photoCount,
-                    videoCount: videoCount
+                    videoCount: videoCount,
+                    includesLocation: includesLocation
                 )
             }
             let summary: String
@@ -321,12 +346,13 @@ public struct ProjectExportPlan: Codable, Equatable, Sendable {
             return ProjectExportPlan(
                 kind: .mediaEdit,
                 actionTitle: "Export \(targetCount) Files",
-                consequenceLine: "\(summary) · → \(destination)",
+                consequenceLine: "\(summary) · \(locationNote)→ \(destination)",
                 destinationLabel: destination,
                 exampleFilename: currentFileName ?? scopedFiles.first?.name,
                 targetCount: targetCount,
                 photoCount: photoCount,
-                videoCount: videoCount
+                videoCount: videoCount,
+                includesLocation: includesLocation
             )
         }
     }
@@ -434,7 +460,7 @@ public struct ProjectExportPlan: Codable, Equatable, Sendable {
             : "\(projectName) · live programme feed — no file export"
         return ProjectExportPlan(
             kind: .stream,
-            actionTitle: "On Air",
+            actionTitle: "Go On Air",
             consequenceLine: consequence,
             destinationLabel: "Virtual display (On Air)",
             targetCount: takes

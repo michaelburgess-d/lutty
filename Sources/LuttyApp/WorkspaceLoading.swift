@@ -228,9 +228,6 @@ extension Workspace {
             if value("--capture-file") != nil { generation.clearJobPreview() }
         }
         let explicitURLs = Self.explicitLaunchURLs(from: arguments)
-        // HCI-A2: `routeStartupProject` already routed any active project's starting page
-        // (`configureWorkspaceForKind` / `applyProjectViewState`) and linked folder, so legacy
-        // `general.startPage` and `general.reopenLastFolder` overrides are skipped here.
         if !explicitURLs.isEmpty {
             _ = dropFiles(explicitURLs)
         }
@@ -243,8 +240,7 @@ extension Workspace {
         }
     }
 
-    /// Saves the active tab into `libraryGlobal.page` so `general.startPage = lastUsed` can restore it safely
-    /// on the next launch (`UX-256`). Ignored during captures or before startup finishes.
+    /// Saves the active tab into `libraryGlobal.page`. Ignored during captures or before startup finishes.
     func recordLastUsedPage(_ next: Page) {
         guard !isCaptureSession, saveEnabled, loadedExamples else { return }
         let pageName = next.automationName
@@ -254,46 +250,9 @@ extension Workspace {
         scheduleLibraryWrite()
     }
 
-    /// Resolves the startup landing tab from `general.startPage` and the saved `LibraryGlobalState.page` (`UX-256`).
-    /// Safely excludes `.record` and `.settings` even under `lastUsed`; when Record was last open, lands on `.media`
-    /// with a quiet non-blocking hint showing Record's shortcut.
-    static func resolveStartupPage(
-        configured: String,
-        lastSavedPage: String?
-    ) -> (page: Page, hint: String?) {
-        let normalized = configured.trimmingCharacters(in: .whitespacesAndNewlines)
-        if normalized == "lastUsed" || normalized == "last-used" || normalized == "last_used" {
-            let saved = lastSavedPage?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if saved == Page.record.automationName {
-                let recordKey = LuttySettings.shared.shortcuts.bindings(for: .recordTab).first?.display ?? "⌘6"
-                return (.media, "Record was open last time — press \(recordKey) or Go › Record to return.")
-            }
-            if saved == Page.settings.automationName || saved == nil || saved?.isEmpty == true {
-                return (.media, nil)
-            }
-            if let matched = Page.allCases.first(where: {
-                $0.automationName == saved || $0.rawValue.lowercased() == saved
-            }), matched != .record && matched != .settings {
-                return (matched, nil)
-            }
-            return (.media, nil)
-        }
-
-        let lowered = normalized.lowercased()
-        if lowered.isEmpty || lowered == Page.record.automationName || lowered == Page.settings.automationName {
-            return (.media, nil)
-        }
-        if let matched = Page.allCases.first(where: {
-            $0.automationName == lowered || $0.rawValue.lowercased() == lowered
-        }), matched != .record && matched != .settings {
-            return (matched, nil)
-        }
-        return (.media, nil)
-    }
-
     /// Extracts explicit file or folder paths passed on the command line (Finder/CLI launch), ignoring flags and
     /// macOS launch arguments (`-psn_*`, `-NS*`, `-Apple*`).
-    private static func explicitLaunchURLs(from arguments: [String]) -> [URL] {
+    static func explicitLaunchURLs(from arguments: [String]) -> [URL] {
         let valueFlags: Set<String> = [
             "--samples", "--capture-receipt", "--capture-content", "--capture-time", "--capture-page",
             "--capture-section", "--capture-file", "--capture-look", "--capture-text-preset",
@@ -342,7 +301,15 @@ extension Workspace {
         tutorials.begin(guide)
         guard !samples.isEmpty else { return }
         let missing = samples.filter { !media.contains($0) }
-        if !missing.isEmpty { add(missing, preservingOrder: true) }
+        // The first command-click selects the file on screen too, so a tutorial that starts by selecting its samples
+        // starts with one of them on screen.
+        let kinds = Set(guide.steps.map(\.action.kind))
+        let first = kinds.contains(.select) && !kinds.contains(.example) ? samples.first : nil
+        if !missing.isEmpty {
+            add(missing, preservingOrder: true, completion: { [weak self] in if let first { self?.select(first) } })
+        } else if let first {
+            select(first)
+        }
         if libraryFiltersActive { clearLibraryFilters() }
     }
 
@@ -561,7 +528,7 @@ extension Workspace {
                         var updated = original
                         updated.look = imported
                         applyGradeChanges([EditHistoryChange(media: target, before: original, after: updated)],
-                                          grades: [target: updated], label: "Edit Style Layers", scope: .styles)
+                                          grades: [target: updated], label: "Edit Styles", scope: .styles)
                     }
                 }
             })
@@ -572,15 +539,15 @@ extension Workspace {
     }
 
     /// A click on a media tile in the tray's media selector or Media's catalogue, or a keyboard move. A plain click shows
-    /// the file in the preview and never changes the selection. Command toggles the file's place in the selection
-    /// and leaves the preview alone. Shift adds every shown file from the last toggled one (or the current file)
+    /// the file in the preview and never changes the selection. Command toggles the file's place in the selection,
+    /// taking the file on screen along when it starts one, and leaves the preview alone. Shift adds every shown file from the last toggled one (or the current file)
     /// and shows the clicked file, so Shift-arrow keys extend as they move.
     func chooseMedia(_ url: URL, modifiers: NSEvent.ModifierFlags) {
         if modifiers.contains(.shift) {
             toggleSelection(url, extends: true)
             select(url)
         } else if modifiers.contains(.command) {
-            toggleSelection(url, extends: false)
+            commandClickSelection(url)
         } else {
             select(url)
         }
@@ -588,14 +555,8 @@ extension Workspace {
 
     func isEdited(_ url: URL) -> Bool {
         guard let settings = url == selection ? ignoringSliderTicks({ grade }) : decisions[url] else { return false }
-        return settings.look != nil || settings.shotMatch != nil ||
-            settings.styleLayers.contains(where: { $0.enabled && $0.hasActiveContent }) ||
-            settings.crop != .original || settings.cropRectangle != nil || settings.customCropRatio != nil ||
-            !settings.cropVariants.isEmpty || !settings.geometry.isIdentity || settings.stabilisation.enabled ||
-            settings.picture != PictureAdjustments() || !settings.shotGrades.isEmpty ||
-            !settings.retouch.isEmpty ||
-            !settings.textOverlays.isEmpty || settings.timeline.hasEdits || !settings.audio.isNeutral ||
-            settings.reelCover != nil
+        // The file's input default is looked up only when nothing else marks it as edited.
+        return EditState.hasContentEdits(settings) || EditState.hasSourceEdits(settings, default: sourceDefault(for: url))
     }
 
     // Each tile runs this in a SwiftUI task, which cancels when the tile disappears.
@@ -852,7 +813,7 @@ extension Workspace {
                 unsupported.removeValue(forKey: url)
                 newLooks.append(cube)
                 styleFiles[cube.id] = url
-                // The neutral-ramp analysis suggests Input Style for log-to-display LUTs and flags ramp problems.
+                // The neutral-ramp analysis suggests Conversion for log-to-display LUTs and flags ramp problems.
                 if let notice = cube.importNotice { styleNotice = notice }
                 importedLooks.insert(url)
             case .failure(let error):
@@ -1089,15 +1050,10 @@ extension Workspace {
         cancelCrop()
         cancelStylePreview()
         selectedStyleLayer = nil
-        selectedTextOverlay = nil
-        selectedTimelineSegment = nil
-        selectedTransitionSectionID = nil
-        selectedVideoFXID = nil
+        keepOnlyTimelineSelection(nil)
         videoEditDrillTarget = .clip
         isEditingTextOnCanvas = false
         transitionMailbox.clear()
-        selectedMomentID = nil
-        momentMarkerFocused = false
         endBrushing()
         frameRevision += 1
         loadedAutoKey = nil
@@ -1152,7 +1108,7 @@ extension Workspace {
         showingSegmentSpeedPopover = false
         gapFrame = false
         playhead = 0
-        fitToActualSize()
+        fit()
         selection = url
         grade = Grade()
         matroskaOpenFailed = false
@@ -1202,7 +1158,7 @@ extension Workspace {
                 stillInput = input
                 frameRevision += 1
                 sourceSize = image.extent.size
-                syncDefaultZoomIfNeeded()
+                syncViewerZoomIfNeeded()
                 requestViewerRedraw()
                 outcome = "ready"
             } catch where !Task.isCancelled {
@@ -1373,7 +1329,7 @@ extension Workspace {
                 hasAudioTrack = clipHasAudio
                 videoFrameRate = timeline.conformedFrameRate?.value ?? nativeFPS
                 sourceSize = geometry.bounds.size
-                syncDefaultZoomIfNeeded()
+                syncViewerZoomIfNeeded()
                 sourceDurationTime = sourceLength
                 retimedCarrier = carrier
                 sourceDuration = length.isFinite ? max(0, length) : 0

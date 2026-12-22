@@ -532,6 +532,21 @@ def media_missing(cli, root):
     assert relinked_to_dismissed["new"] == str(b.resolve())
     assert cli.call("media", "missing", "list")["count"] == 1
 
+    # One folder relinks what it finds. A dry run reports the same and changes nothing.
+    moved = root / "moved" / "day-1"
+    moved.mkdir(parents=True)
+    write_jpeg_with_camera(moved / "SHOT-C.jpg", make="Sony", model="ILCE-7M4")
+    expected_match = [{"old": str(c.resolve()), "new": str((moved / "SHOT-C.jpg").resolve())}]
+    planned = cli.call("media", "missing", "relink-folder", root / "moved", "--dry-run")
+    assert planned["dryRun"] is True and planned["relinked"] == expected_match, planned
+    assert cli.call("media", "missing", "list")["count"] == 1
+    applied = cli.call("media", "missing", "relink-folder", root / "moved")
+    assert applied["relinked"] == expected_match and applied["skipped"] == [], applied
+    assert cli.call("media", "missing", "list")["count"] == 0
+    cli.call("media", "missing", "relink-folder", root / "no-such-folder", expected=("E_MEDIA", 1))
+    c = moved / "SHOT-C.jpg"
+    c.unlink()
+
     # Dismiss all remaining missing items (`c`).
     dismissed_all = cli.call("media", "missing", "dismiss", "--all")
     assert dismissed_all["dismissed"] == [str(c.resolve())]
@@ -962,7 +977,7 @@ def media_preview_layout(cli, root):
     video = cli.call("view", "layout", "--width", 840, "--height", 700)
     assert video["timelineHeightClass"] == "compact", video
     assert cli.call("view", "layout", "--width", 840, "--height", 860)["timelineHeightClass"] == "standard"
-    assert video["filmstripHeight"] >= 88 and not video["showsStyleCarousel"]
+    assert video["filmstripHeight"] == 48 and video["usesMediaRow"] and not video["showsStyleCarousel"]
     assert video["timelineTop"] - video["transportTop"] == 34 and video["audioLaneTop"] - video["timelineTop"] == 40
     assert video["showsPreviewControls"] and video["previewControlsHeight"] == 0
     assert video["previewControlsTop"] == video["transportTop"] == video["canvasHeight"] and video["pictureAnchor"] == "center"
@@ -989,7 +1004,9 @@ def media_preview_layout(cli, root):
     cli.call("media", "select", photo)
     layout = cli.call("view", "layout", "--width", 840, "--height", 700)
     assert layout["showsStyleCarousel"] and layout["styleCarouselHeight"] == 132
-    assert layout["styleCarouselTop"] == video["transportTop"] and layout["filmstripHeight"] == video["filmstripHeight"]
+    # A photo keeps the full strip; the clip had the slim row.
+    assert layout["filmstripHeight"] == 112 and not layout["usesMediaRow"]
+    assert layout["styleCarouselTop"] == video["transportTop"] - (112 - 48)
     assert layout["showsPreviewControls"] and layout["previewControlsHeight"] == 34
     assert layout["previewControlsTop"] == layout["canvasHeight"] == layout["styleCarouselTop"] - 34
     assert abs(layout["canvasHeight"] + layout["previewControlsHeight"] + layout["styleCarouselHeight"]
@@ -1063,7 +1080,7 @@ def custom_layout(cli, root):
     default = layout()
     assert default["selector"] == "strip" and default["lanes"] and default["previewArrangement"] == "single"
     assert default["multiPerPage"] == 4 and default["overlays"] == default_overlays
-    assert default["showsInspector"] and default["filmstripHeight"] == 112 and default["side"] == "left"
+    assert default["showsInspector"] and default["filmstripHeight"] == 48 and default["side"] == "left"
     assert default["statusTrays"] == "split" and default["inspectorWidth"] is None
     assert set(default["infoArea"].keys()) == {"identity", "scope", "applied", "mode", "progress", "recovery", "version"}
     assert default["infoArea"]["identity"]["fileName"] == clips[0].name and default["infoArea"]["identity"]["muted"] is False
@@ -1089,12 +1106,16 @@ def custom_layout(cli, root):
     assert layout()["canvasHeight"] == 120
     cli.call("view", "selector", "grid", "--fraction", 0.9, expected=("E_USAGE", 2))
     cli.call("view", "selector", "huge", expected=("E_USAGE", 2))
-    cli.call("view", "selector", "strip")
+    assert cli.call("view", "selector", "strip", "--video", "full")["layout"]["fullStripForVideo"]
+    assert layout()["filmstripHeight"] == 112 and layout()["fullStripForVideo"]
+    cli.call("view", "selector", "strip", "--video", "tall", expected=("E_USAGE", 2))
+    cli.call("view", "selector", "grid", "--video", "full", expected=("E_USAGE", 2))
+    assert not cli.call("view", "selector", "strip", "--video", "row")["layout"]["fullStripForVideo"]
 
     # Lanes, moments lane stacking, pictureAnchor render parity, and inspector toggle.
     moment_id = cli.call("media", "moments", "add", "0.75", "--start", "0.25", "--end", "1.25")["moment"]["id"]
     with_moments = layout()
-    assert with_moments["momentsLaneHeight"] == 24 and with_moments["trayHeight"] == 156 + 112
+    assert with_moments["momentsLaneHeight"] == 24 and with_moments["trayHeight"] == 156 + 48
     cli.call("media", "moments", "remove", moment_id)
 
     on_tray, centred = root / "on-tray.png", root / "centred.png"

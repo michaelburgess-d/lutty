@@ -63,6 +63,64 @@ public actor GenerationService {
         try await quote(request, force: false)
     }
 
+    /// Roughly what one model would cost with these settings, from the published prices alone. Settings the model
+    /// doesn't offer are left out. Nil when it publishes no usable price. The review still shows the exact quote.
+    public func priceHint(for model: GenerationModel, like settings: GenerationRequest? = nil) async throws -> GenerationPriceHint? {
+        guard let match = try await catalog(model.kind).first(where: { $0.id == model.id }) else { return nil }
+        // The length of a clip to edit decides its price, so there is nothing to show before one is chosen.
+        guard !match.isVideoEditor else { return nil }
+        func offered<Value: Equatable>(_ value: Value?, _ choices: [Value]) -> Value? {
+            value.flatMap { choices.contains($0) ? $0 : nil }
+        }
+        let references = settings?.references?.filter { $0.role != .sourceVideo } ?? []
+        var request = GenerationRequest(modelID: model.id, kind: model.kind, prompt: settings?.prompt ?? "")
+        if model.kind == .video {
+            let shown = match.display(kind: .video)
+            request.duration = offered(settings?.duration, shown.durations)
+            request.resolution = offered(settings?.resolution, shown.resolutions)
+            request.aspectRatio = offered(settings?.aspectRatio, shown.aspectRatios)
+            request.generateAudio = shown.supportsAudio ? settings?.generateAudio : nil
+            let usable = references.filter { shown.referenceRoles.contains($0.role ?? .reference) }
+            request.references = Array(usable.prefix(shown.maximumReferences))
+            guard (try? normalizeVideo(&request, match)) != nil, let seconds = request.duration else { return nil }
+            let price = match.videoPrice(request)
+            if let estimate = price.estimate { return .init(amountUSD: estimate, basis: .about, unit: .clip(seconds: seconds)) }
+            return price.cap.map { .init(amountUSD: $0, basis: .upTo, unit: .clip(seconds: seconds)) }
+        }
+        if model.kind == .svg { request.outputFormat = "svg" }
+        let endpoints = try await imageEndpoints(match, force: false)
+        let chosen = endpoints.filter { settings?.provider == $0.providerTag }
+        var prices: [Decimal] = []
+        for endpoint in chosen.isEmpty ? endpoints : chosen {
+            func values(_ field: String) -> [String] { endpoint.parameters[field]?.strings ?? [] }
+            var candidate = request
+            candidate.references = Array(references.prefix(endpoint.maximumReferences))
+            candidate.aspectRatio = offered(settings?.aspectRatio, values("aspect_ratio"))
+            let qualities: [String?] = offered(settings?.quality, values("quality")).map { [$0] } ?? values("quality").map(Optional.some)
+            let resolutions: [String?] = offered(settings?.resolution, values("resolution")).map { [$0] } ?? values("resolution").map(Optional.some)
+            for quality in qualities.isEmpty ? [nil] : qualities {
+                for resolution in resolutions.isEmpty ? [nil] : resolutions {
+                    candidate.quality = quality
+                    candidate.resolution = resolution
+                    if let cap = endpoint.quote(candidate).cap { prices.append(cap) }
+                }
+            }
+        }
+        guard let lowest = prices.min(), let highest = prices.max() else { return nil }
+        guard lowest > 0 || highest == 0 else { return nil }
+        return .init(amountUSD: lowest, basis: lowest == highest ? .about : .from, unit: .image)
+    }
+
+    /// Whether Lutty's record of jobs holds any that OpenRouter hadn't finished. Reads the record only: no key, no
+    /// Keychain and no network, and it never creates the record.
+    public static func unfinishedJobs(directory: URL? = nil) throws -> [UUID] {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let root = directory ?? support.appending(path: "Lutty/Generation", directoryHint: .isDirectory)
+        let record = root.appending(path: "jobs.sqlite")
+        guard FileManager.default.fileExists(atPath: record.path) else { return [] }
+        return try GenerationLedger(url: record).jobs().map(\.job).filter(\.needsStatusCheck).map(\.id)
+    }
+
     public func jobs() throws -> [GenerationJob] { try ledger.jobs().map { display($0.job) } }
 
     public func job(_ id: UUID) throws -> GenerationJob { try display(ledger.read(id).job) }
@@ -131,7 +189,7 @@ public actor GenerationService {
                     $0.job.message = (error as? GenerationError)?.errorDescription
                 } else {
                     $0.job.state = .unresolved
-                    $0.job.message = "Submission outcome is unknown. Check OpenRouter activity before submitting again."
+                    $0.job.message = "We couldn’t confirm whether OpenRouter charged for this. Check your activity on OpenRouter before you try again."
                 }
             }
             return completed.job
@@ -224,7 +282,7 @@ public actor GenerationService {
         if request.kind == .video {
             let candidate = try await videoProvider(model, force: force)
             guard request.provider == nil || request.provider == candidate else {
-                throw GenerationError.invalidRequest("The requested provider has no verifiable price for this model.")
+                throw GenerationError.invalidRequest("This provider doesn’t publish a price for this model. Set Provider back to Automatic.")
             }
             provider = candidate
             if model.isVideoEditor {
@@ -239,7 +297,7 @@ public actor GenerationService {
             let compatible = endpoints.filter {
                 (request.provider == nil || request.provider == $0.providerTag) && $0.accepts(request)
             }
-            guard !compatible.isEmpty else { throw GenerationError.invalidRequest("No provider supports this combination.") }
+            guard !compatible.isEmpty else { throw GenerationError.invalidRequest("This model can’t use these settings together. Set some back to Automatic, or choose another model.") }
             // Routing pins a tag, not an individual endpoint. A shared tag cannot
             // authorize one endpoint's price while another may serve the request.
             let byProvider = Dictionary(grouping: endpoints, by: \.providerTag)
@@ -258,10 +316,10 @@ public actor GenerationService {
         }
         let cap = provider == nil ? nil : prices.cap
         var warnings: [String] = []
-        if provider == nil { warnings.append("There is no verified provider to pin for this model.") }
-        if prices.cap == nil { warnings.append("The catalog does not give a verifiable upper price for these options.") }
+        if provider == nil { warnings.append("Lutty couldn’t confirm which company would run this model, so it won’t send it.") }
+        if prices.cap == nil { warnings.append("This model doesn’t publish a maximum price for these settings, so Lutty won’t send it.") }
         if let cap, prices.estimate == nil || prices.estimate != cap {
-            warnings.append("The reservation uses the upper price across applicable catalog rates.")
+            warnings.append("The maximum is the highest published price for these settings. You’ll usually pay less.")
         }
         if model.isVideoEditor {
             warnings.append("FLUX returns a separate clip at up to 720p and 24 fps.")
@@ -273,7 +331,7 @@ public actor GenerationService {
     private func validate(_ request: GenerationRequest) throws {
         let trimmed = request.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, request.prompt.utf8.count <= 16_000 else {
-            throw GenerationError.invalidRequest("Enter a prompt up to 16,000 UTF-8 bytes.")
+            throw GenerationError.invalidRequest("Describe what you want in up to 16,000 characters.")
         }
         guard validModelID(request.modelID) else { throw unavailableModel }
         guard request.outputDirectory?.isFileURL != false else {
@@ -311,7 +369,7 @@ public actor GenerationService {
               request.resolution == nil, request.aspectRatio == nil, request.quality == nil,
               request.generateAudio == nil, request.outputFormat == nil || request.outputFormat == "mp4",
               request.prompt.count <= 4096 else {
-            throw GenerationError.invalidRequest("FLUX Video Edit needs one source clip and an edit prompt up to 4,096 characters.")
+            throw GenerationError.invalidRequest("Choose one clip, and describe the edit in up to 4,096 characters.")
         }
         let seconds = try await GenerationMedia.videoEditDuration(source.file)
         request.duration = seconds
@@ -330,7 +388,7 @@ public actor GenerationService {
               request.resolution.map({ display.resolutions.contains($0) }) ?? true,
               request.aspectRatio.map({ display.aspectRatios.contains($0) }) ?? true,
               request.generateAudio == nil || display.supportsAudio else {
-            throw GenerationError.invalidRequest("The video model does not advertise support for these options.")
+            throw GenerationError.invalidRequest("This model can’t use these settings together. Set some back to Automatic, or choose another model.")
         }
         request.duration = request.duration ?? display.durations.first(where: { $0 > 0 })
         request.resolution = request.resolution ?? display.resolutions.first
@@ -338,7 +396,7 @@ public actor GenerationService {
         request.generateAudio = request.generateAudio ?? display.defaultAudio
     }
 
-    private var unavailableModel: GenerationError { .invalidRequest("Choose an available generation model.") }
+    private var unavailableModel: GenerationError { .invalidRequest("This model isn’t available any more. Choose another.") }
 
     private func validModelID(_ value: String) -> Bool {
         let parts = value.split(separator: "/", omittingEmptySubsequences: false)
@@ -441,7 +499,7 @@ public actor GenerationService {
               validRemoteID(remote.id), GenerationURL.isJob(poll, origin: origin, id: remote.id) else {
             return try ledger.update(id) {
                 $0.job.state = .unresolved
-                $0.job.message = "The submission returned no usable video job ID. Verify it in OpenRouter activity."
+                $0.job.message = "OpenRouter accepted this but didn’t say which job it is. Check your activity on OpenRouter before you try again."
             }.job
         }
         let record = try ledger.update(id) {
@@ -455,7 +513,7 @@ public actor GenerationService {
         guard let result: RemoteImage = try? decode(data) else {
             return try ledger.update(id) {
                 $0.job.state = .unresolved
-                $0.job.message = "OpenRouter returned no usable image response. Verify the generation in OpenRouter activity."
+                $0.job.message = "OpenRouter answered without an image. Check your activity on OpenRouter before you try again."
             }.job
         }
         let record = try ledger.update(id) {
@@ -493,13 +551,13 @@ public actor GenerationService {
                 guard $0.job.state != .completed else { return }
                 if $0.stagedExtension == nil {
                     $0.job.state = .failed
-                    $0.job.message = "OpenRouter returned an image, but Lutty could not securely retrieve or validate it."
+                    $0.job.message = "OpenRouter made an image, but Lutty couldn’t download it safely."
                 } else {
                     $0.job.state = .ready
                     if let generationError = error as? GenerationError, case .publicationConflict = generationError {
                         $0.job.message = generationError.localizedDescription
                     } else {
-                        $0.job.message = "The validated image is staged. Retry Download to save it locally."
+                        $0.job.message = "The image is ready. Download it to save it on this Mac."
                     }
                 }
             }.job
@@ -558,7 +616,7 @@ public actor GenerationService {
             case "failed", "cancelled", "expired":
                 guard !$0.job.state.isTerminal || ($0.job.state == .ready && $0.stagedExtension == nil) else { return }
                 $0.job.state = GenerationJobState(rawValue: remote.status) ?? .failed
-                $0.job.message = "OpenRouter reports that the video job \(remote.status)."
+                $0.job.message = Self.finishedText(remote.status)
             default:
                 if !$0.job.state.isTerminal { $0.job.state = .running }
             }
@@ -577,6 +635,14 @@ public actor GenerationService {
         return stored
     }
 
+    private static func finishedText(_ status: String) -> String {
+        switch status {
+        case "cancelled": "OpenRouter cancelled this video."
+        case "expired": "OpenRouter no longer has this video."
+        default: "OpenRouter couldn’t make this video."
+        }
+    }
+
     private func settle(_ record: inout StoredGenerationJob, at amount: Decimal) {
         record.job.actualUSD = amount
         record.job.reservedUSD = 0
@@ -593,7 +659,7 @@ public actor GenerationService {
         if visible.state == .submitting,
            Date().timeIntervalSince(visible.createdAt) > 360 {
             visible.state = .unresolved
-            visible.message = "Submission outcome is unknown. Check OpenRouter activity before submitting again."
+            visible.message = "We couldn’t confirm whether OpenRouter charged for this. Check your activity on OpenRouter before you try again."
         }
         return visible
     }

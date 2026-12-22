@@ -1264,18 +1264,18 @@ struct WorkspaceHistory: Codable {
         let standard = LogRendering.standard.rawValue
         if before.input == after.input, before.inputLut == after.inputLut,
            (before.rendering ?? standard) != (after.rendering ?? standard) {
-            return after.input == raw ? "Change RAW Rendering" : "Change Log Rendering"
+            return after.input == raw ? "Change RAW Rendering" : "Change Input Profile"
         }
         return "Change Input Profile"
     }
 
     private static func styleAutoLabel(_ rawControls: String?) -> String {
         let controls = (try? rawControls.map(StyleAutoControl.parse)) ?? StyleAutoControl.all
-        if controls == StyleAutoControl.all { return "Auto Style Controls" }
+        if controls == StyleAutoControl.all { return "Auto Adjustments" }
         if controls == StyleAutoControl.temperature { return "Auto Temperature" }
         if controls == StyleAutoControl.tone { return "Auto Tone" }
         if controls.count == 1, let control = controls.first { return "Auto \(control.title)" }
-        return "Auto Style Controls"
+        return "Auto Adjustments"
     }
 
     private static func automationApplyLabel(output: Any) -> String {
@@ -1350,7 +1350,8 @@ struct WorkspaceHistory: Codable {
     static func recording(command: Invocation, output: Any, before: WorkspaceState, after: inout WorkspaceState) throws {
         let id = command.command.id
         // Relink and dismiss already migrated or pruned references while the workspace was locked.
-        if id == "workspace relink" || id == "media missing relink" || id == "media missing dismiss" || command["dry-run"] != nil { return }
+        if id == "workspace relink" || id == "media missing relink" || id == "media missing relink-folder"
+            || id == "media missing dismiss" || command["dry-run"] != nil { return }
         before.seedCameraLogTags()
 
         let resolvedField: Field? = if id == "media versions" {

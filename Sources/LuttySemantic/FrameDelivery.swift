@@ -65,7 +65,8 @@ extension FrameFinder {
     }
 
     public static func export(source: URL, grade: Grade?, plan input: FramePlan, directory: URL?,
-                              sheet: URL? = nil, savePlan: URL? = nil, dryRun: Bool = false) async throws -> FramePlan {
+                              sheet: URL? = nil, savePlan: URL? = nil, dryRun: Bool = false,
+                              progress: (@Sendable (_ done: Int, _ total: Int) async -> Void)? = nil) async throws -> FramePlan {
         var plan = try named(input, source: source)
         let decision = try await resolveGrade(source, grade, edited: plan.options.edited)
         guard try identity(source, grade: decision) == plan.identity else {
@@ -135,6 +136,7 @@ extension FrameFinder {
                     layout.draw(thumbnail, for: encoded.index, pick: picks[encoded.index])
                 }
                 if let file = encoded.file { pending.append(file) }
+                await progress?(encoded.index + 1, picks.count)
                 return true
             })
             if let sheet, let layout {

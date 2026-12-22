@@ -106,6 +106,8 @@ final class EnhanceStore {
 struct StyleHoverPreview {
     let id: UUID
     let look: Cube?
+    /// A saved custom style, previewed as a click would apply it. `look` is nil then.
+    var custom: CustomAdjustmentStyle?
 }
 
 @MainActor @Observable
@@ -124,19 +126,6 @@ final class StylePreviewStore {
     @ObservationIgnored var onHoverChanged: (() -> Void)?
 }
 
-/// Viewer zoom behaviour mode (`Plan 131`):
-/// - `.fitToActual` (default): crisp 100% actual pixels when media fits inside the Retina viewport without upscaling,
-///   or full-viewport Fit (`1.0`) when larger. Stays dynamically synced as source/viewport size settles.
-/// - `.fit`: explicit fill-viewport Fit (`1.0`), upscaling smaller media if requested.
-/// - `.actualPixels`: explicit 100% actual pixels (`actualPixelsZoomFactor`).
-/// - `.custom`: user-driven magnification via pinch, ⌘-scroll, or preset factor (`200%`, `400%`).
-enum ViewerZoomMode: String, Equatable, Sendable {
-    case fitToActual
-    case fit
-    case actualPixels
-    case custom
-}
-
 /// High-frequency viewer zoom, pan, scrubbing, and geometry-drag flags isolated from `Workspace.objectWillChange`.
 ///
 /// Pinch/scroll zoom and interactive timeline/geometry dragging mutate at up to 60 fps. Keeping them on an
@@ -144,7 +133,9 @@ enum ViewerZoomMode: String, Equatable, Sendable {
 /// unrelated inspector panels while still notifying the Metal viewer via `onRedrawNeeded`.
 @MainActor @Observable
 final class ViewportZoomStore {
-    var zoomMode: ViewerZoomMode = .fitToActual
+    var zoomMode: ViewerZoomMode = .fit
+    /// Screen pixels per point in the viewer, set with `Workspace.viewportSize`.
+    var backingScale: Double = 2
     var zoom: Double = 1.0 {
         didSet {
             if zoom != oldValue {
@@ -170,6 +161,8 @@ final class ViewportZoomStore {
 @MainActor @Observable
 final class ExportProgressStore {
     var jobProgress: [UUID: Double] = [:]
+    /// The pace of everything exporting now. Views redraw with `jobProgress`, so this needn't be observed.
+    @ObservationIgnored var timeEstimate = ExportTimeEstimate()
 }
 
 /// Interactive search queries and background metadata revision isolated from `Workspace.objectWillChange`

@@ -1024,7 +1024,7 @@ struct MediaSectionHeader: View {
                 Spacer(minLength: 4)
                 Text(details)
                     .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(LuttyTheme.secondary)
                     .monospacedDigit()
                     .lineLimit(1)
                     .fixedSize()

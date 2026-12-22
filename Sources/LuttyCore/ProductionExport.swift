@@ -1144,7 +1144,10 @@ public enum ProductionExport {
                     // lowers the ceiling, which changes the normalisation gain.
                     let deliveries = try await video.audioDeliveries(for: plan, edits: exportGrade.audio)
                     if loudness.map({ !$0.matches(video.asset, edits: exportGrade.audio, deliveries: deliveries) }) ?? true {
-                        for track in video.audio { _ = try await audioCalibration.boundaries(for: track) }
+                        let transitions = video.resolvedTransitions(for: exportGrade.timeline)
+                        for track in video.audio {
+                            _ = try await audioCalibration.boundaries(for: track, transitions: transitions)
+                        }
                         loudness = try await AudioEditing.measureLoudness(
                             for: video.asset, edits: exportGrade.audio, deliveries: deliveries,
                             boundaryPlans: audioCalibration.boundaryPlans, tracks: video.audio,
@@ -1846,6 +1849,11 @@ extension ProductionExport {
                 extensions = isVideo ? ["mp4"] : ["jpg"]
                 if isVideo { videoCodec = "h264"; videoBitrate = 8_000_000 }
                 else { jpegQuality = 0.9 }
+            case ExportPresetCatalog.originalID:
+                try Self.checkKeys(settings, allowed: ["quality", "jpegQuality"])
+                extensions = isVideo ? ["mp4"] : ["jpg"]
+                videoCodec = "h264"
+                jpegQuality = try Self.parseStillQuality(settings, default: 0.92, range: 0.1...1.0, label: "JPEG quality")
             case "instagram-feed":
                 try Self.checkKeys(settings, allowed: ["autoFit8MB", "carouselSlides", "carouselAlign"])
                 carouselSlides = try Self.parseCarouselSlides(settings["carouselSlides"])
@@ -2580,6 +2588,14 @@ extension ProductionExport {
                 }
                 bitrate = Int(bitsPerSecond)
             }
+            var outputCodec = videoCodec
+            if isVideo, id == ExportPresetCatalog.originalID {
+                // H.264 encoders stop at 4096 pixels a side, so larger originals need HEVC.
+                if max(width, height) > 4096, outputCodec == "h264" { outputCodec = MediaFormats.VideoCodec.hevc.rawValue }
+                if delivery.targetBytes == nil {
+                    bitrate = Self.originalVideoBitrate(width: width, height: height, framesPerSecond: outputFPS ?? 30)
+                }
+            }
             if delivery.targetBytes == nil, ["whatsapp", "whatsapp-480p"].contains(id), let outputDuration, let average = bitrate {
                 let limit: Double = 16_000_000
                 let audioBitsPerSecond = Double(aac ?? 0) * Double(hasAudio ? audioTrackCount : 0)
@@ -2719,7 +2735,7 @@ extension ProductionExport {
                 resolvedFrameProcessingEstimate = nil
             }
             return Plan(width: width, height: height, crop: crop, normalizedCrop: normalizedCrop,
-                        codec: isVideo ? (videoCodec ?? "h264") : stillFormat.rawValue,
+                        codec: isVideo ? (outputCodec ?? "h264") : stillFormat.rawValue,
                         container: isVideo ? ext : stillFormat.rawValue,
                         backend: isVideo ? (ext == "mkv" ? "ffmpeg" : "avfoundation") : "imageio",
                         preservesAlpha: !isVideo && stillFormat.preservesAlpha,
@@ -2751,6 +2767,14 @@ extension ProductionExport {
                         carouselSplit: carouselSplit,
                         frameProcessing: resolvedFrameProcessing,
                         frameProcessingEstimate: resolvedFrameProcessingEstimate)
+        }
+
+        /// Bits per second for the Original preset, which has no fixed frame size to choose one rate for:
+        /// about 9 Mbps at 1080p30 and 37 Mbps at 2160p30, between 2 and 100 Mbps.
+        static func originalVideoBitrate(width: Int, height: Int, framesPerSecond: Double) -> Int {
+            let rate = framesPerSecond.isFinite && framesPerSecond > 0 ? framesPerSecond : 30
+            let bits = Double(width) * Double(height) * rate * 0.15
+            return Int(min(100_000_000, max(2_000_000, bits)).rounded())
         }
 
         private static func evenDimensions(for size: CGSize, maxWidth: Int?, maxHeight: Int?) -> (width: Int, height: Int) {

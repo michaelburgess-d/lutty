@@ -604,8 +604,64 @@ struct UIActionEdits {
         let previous = try grade(for: file, in: state)
         var next = previous
         guard let cut = try await next.timeline.split(at: time, using: frames) else { return nil }
-        record(file, previous: previous, next: next, label: "Split Section", scope: .timeline)
+        record(file, previous: previous, next: next, label: "Split Shot", scope: .timeline)
         return cut.time.seconds
+    }
+
+    /// Trim Start or End to Playhead: cuts the shot at `time` and drops the part before or after it, as one edit.
+    mutating func trimShot(_ side: TimelineEdits.TrimSide, toPlayhead time: Double,
+                           in state: WorkspaceState) async throws -> Double? {
+        let file = try state.video()
+        let frames = try await VideoFrameTimeline.load(from: file)
+        let length = await frames.duration
+        lengths[file] = length
+        let previous = try grade(for: file, in: state)
+        var next = previous
+        guard let cut = try await next.timeline.split(at: time, using: frames) else { return nil }
+        let split = next.timeline
+        TimelineEdits.syncShotGrades(&next.shotGrades, from: previous.timeline, to: split)
+        next.timeline.rippleDelete = SettingsStore.shared.bool(for: "editing.timeline.rippleDelete")
+        guard let kept = next.timeline.dropShotPart(side, atCut: cut.id, sourceDuration: length) else { return nil }
+        TimelineEdits.syncShotGrades(&next.shotGrades, from: split, to: next.timeline)
+        applyOverlayRetiming(from: previous.timeline, to: &next, sourceDuration: await frames.durationTime, enabled: true)
+        guard record(file, previous: previous, next: next,
+                     label: side == .start ? "Trim Start to Playhead" : "Trim End to Playhead", scope: .timeline)
+        else { return nil }
+        let shot = next.timeline.segments(sourceDuration: length).first { $0.id == kept }
+        return side == .start ? shot?.start : shot?.end
+    }
+
+    /// Reset Cuts: puts the whole clip back, holding the playhead on the same source frame.
+    mutating func resetCuts(at time: Double, in state: WorkspaceState) async throws -> Double? {
+        let file = try state.video()
+        let previous = try grade(for: file, in: state)
+        guard previous.timeline.hasEdits else { return nil }
+        let length = try await GradeEngine.videoInfo(file).duration
+        lengths[file] = length
+        var next = previous
+        next.timeline.reset()
+        next.shotGrades.resetAll()
+        record(file, previous: previous, next: next, label: "Reset All Cuts", scope: .timeline)
+        return previous.timeline.sourceTime(at: time, sourceDuration: length) ?? time
+    }
+
+    /// Where a playhead command goes on the edited clip, or nil when there is nowhere to go.
+    func navigationTime(_ action: ShortcutAction, from time: Double, in state: WorkspaceState) async throws -> Double? {
+        let file = try state.video()
+        let timeline = try grade(for: file, in: state).timeline
+        let segments = try await momentSegments(for: file, timeline: timeline)
+        guard let end = segments.last?.end else { return nil }
+        let fps = try await GradeEngine.videoInfo(file).fps
+        switch action {
+        case .goToStart: return 0
+        case .goToEnd: return end
+        case .previousEdit, .nextEdit:
+            return TimelineEditNavigation.target(from: time, forward: action == .nextEdit, segments: segments, frameRate: fps)
+        case .backTenFrames, .forwardTenFrames:
+            let step = 10 / max(1, fps)
+            return min(end, max(0, time + (action == .forwardTenFrames ? step : -step)))
+        default: return nil
+        }
     }
 
     mutating func freeze(at time: Double, duration holdSeconds: Double? = nil,
@@ -637,7 +693,7 @@ struct UIActionEdits {
             ? try await frames.retimedSegments(for: previous.timeline)
             : previous.timeline.segments(sourceDuration: duration)
         guard let target = resolveSegment(edit.segment, playhead: playhead, in: segments) else {
-            throw CLIError.usage("Choose an existing playable clip section.")
+            throw CLIError.usage("Choose an existing playable shot.")
         }
         var next = previous
         let sourceTime = previous.timeline.sourceTime(at: playhead, sourceDuration: duration.seconds)
@@ -648,7 +704,7 @@ struct UIActionEdits {
             slowMotionMethod: edit.slowMotionMethod,
             sourceDuration: duration
         ) else {
-            throw CLIError.usage("Could not set speed on this clip section.")
+            throw CLIError.usage("Could not set speed on this shot.")
         }
         applyOverlayRetiming(from: previous.timeline, to: &next, sourceDuration: duration, enabled: edit.retimeOverlays)
         guard record(file, previous: previous, next: next, label: "Set Speed", scope: .timeline) else { return nil }
@@ -667,7 +723,7 @@ struct UIActionEdits {
             ? try await frames.retimedSegments(for: previous.timeline)
             : previous.timeline.segments(sourceDuration: duration)
         guard let target = resolveSegment(edit.segment, playhead: playhead, in: segments) else {
-            throw CLIError.usage("Choose an existing playable clip section.")
+            throw CLIError.usage("Choose an existing playable shot.")
         }
         var next = previous
         let sourceTime = previous.timeline.sourceTime(at: playhead, sourceDuration: duration.seconds)
@@ -678,7 +734,7 @@ struct UIActionEdits {
             slowMotionMethod: edit.slowMotionMethod,
             sourceDuration: duration
         ) else {
-            throw CLIError.usage("Could not apply speed ramp to this clip section.")
+            throw CLIError.usage("Could not apply a speed ramp to this shot.")
         }
         applyOverlayRetiming(from: previous.timeline, to: &next, sourceDuration: duration, enabled: edit.retimeOverlays)
         let label = edit.ramp == nil ? "Clear Speed Ramp" : "Set Speed Ramp"
@@ -725,7 +781,7 @@ struct UIActionEdits {
         let sourceTime = previous.timeline.sourceTime(at: playhead, sourceDuration: duration.seconds)
         guard next.timeline.resetSpeed(segmentID: target.id, sourceDuration: duration) else { return nil }
         applyOverlayRetiming(from: previous.timeline, to: &next, sourceDuration: duration, enabled: true)
-        guard record(file, previous: previous, next: next, label: "Reset Segment Speed", scope: .timeline) else { return nil }
+        guard record(file, previous: previous, next: next, label: "Reset Shot Speed", scope: .timeline) else { return nil }
         return sourceTime.flatMap { next.timeline.editedTime(forSourceTime: $0, sourceDuration: duration.seconds) }
             ?? next.timeline.segments(sourceDuration: duration).first(where: { $0.id == target.id })?.start
     }
@@ -806,7 +862,7 @@ struct UIActionEdits {
         next.timeline.rippleDelete = ripple
         guard let section = next.timeline.segments(sourceDuration: length).first(where: { $0.start <= time && time < $0.end }),
               next.timeline.delete(segmentID: section.id, sourceDuration: length) else { return nil }
-        record(file, previous: previous, next: next, label: section.isGap ? "Close Gap" : "Delete Section", scope: .timeline)
+        record(file, previous: previous, next: next, label: section.isGap ? "Close Gap" : "Delete Shot", scope: .timeline)
         return ripple ? min(section.start, next.timeline.duration(sourceDuration: length)) : nil
     }
 

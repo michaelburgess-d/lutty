@@ -53,7 +53,14 @@ struct CinematicFocusDecision: Equatable, Identifiable, Sendable {
     }
 }
 
-/// Session state for Cinematic-mode video focus editing (UX-253; hidden on non-Cinematic media).
+/// Cinematic Focus is hidden: its subject and aperture controls change neither the preview nor the export, so the
+/// owner decided not to show them until they do (`DECISIONS.md` §5). Nothing outside this file offers it. While this
+/// is false, no clip is recognised as Cinematic, so the picking mode can't start.
+enum CinematicFocusFeature {
+    static let isAvailable = false
+}
+
+/// Session state for Cinematic-mode video focus editing (UX-253). Hidden: see `CinematicFocusFeature`.
 struct CinematicFocusState: Equatable, Sendable {
     var isCinematicClip = false
     var recordedAperture: Double = 4.5
@@ -322,7 +329,8 @@ extension Workspace {
 
     /// True when `DepthFocusOverlay` should mount for Cinematic Focus subject picking (UX-253).
     var cinematicFocusOverlayActive: Bool {
-        guard page == .touchUp,
+        guard CinematicFocusFeature.isAvailable,
+              page == .touchUp,
               selection != nil,
               isVideo,
               sourceSize.width > 0, sourceSize.height > 0,
@@ -342,7 +350,7 @@ extension Workspace {
     /// Probes whether the selected video is an iPhone Cinematic-mode clip (`CNAssetInfo`, UX-253).
     /// Always sets `isCinematicClip = false` on stills and non-Cinematic videos.
     func refreshCinematicFocusAvailability() async {
-        guard let asset = selection, GradeEngine.isVideo(asset) else {
+        guard CinematicFocusFeature.isAvailable, let asset = selection, GradeEngine.isVideo(asset) else {
             if depthSession.cinematicFocus.isCinematicClip {
                 depthSession.cinematicFocus = CinematicFocusState()
             }
@@ -375,7 +383,7 @@ extension Workspace {
 
     /// Enters explicit Cinematic Focus subject-picking mode, honouring O-4 on a dirty crop draft (UX-253).
     func beginChoosingCinematicFocus() {
-        guard selection != nil, isVideo, depthSession.cinematicFocus.isCinematicClip else { return }
+        guard CinematicFocusFeature.isAvailable, selection != nil, isVideo, depthSession.cinematicFocus.isCinematicClip else { return }
         if page != .touchUp { page = .touchUp }
         leaveCropOrConfirm { [weak self] in
             guard let self else { return }

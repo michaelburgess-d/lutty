@@ -43,7 +43,7 @@ public struct ReelCover: Equatable, Codable, Sendable {
     }
 
     private static let deletedSegmentWarning =
-        "Reel cover frame fell in a deleted section; clamped to nearest surviving frame."
+        "Reel cover frame fell in a deleted shot; clamped to nearest surviving frame."
 
     /// Maps the cover frame through `timeline` into a valid edited timestamp.
     public func resolvedTime(in timeline: TimelineEdits, sourceDuration: Double) -> ResolvedTime {

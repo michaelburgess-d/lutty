@@ -76,19 +76,6 @@ public enum SliderValueUnit: Equatable, Sendable {
     }
 }
 
-/// Which bound clamped an out-of-range typed slider entry.
-public enum SliderClampBound: Equatable, Sendable {
-    case lower
-    case upper
-}
-
-/// Outcome of parsing a direct numeric entry on a slider (`UX-203` rule 3).
-public enum SliderParseResult: Equatable, Sendable {
-    case exact(Double)
-    case clamped(value: Double, bound: SliderClampBound)
-    case invalid
-}
-
 /// Pure Option-drag fine-precision state machine (`UX-203` rule 6).
 ///
 /// Tracks unquantized drag progress so holding `⌥` scales pointer travel by `fineFactor` (default `0.1`, i.e. 10×
@@ -197,7 +184,8 @@ public struct SliderScrollAccumulator: Equatable, Sendable {
 }
 
 /// Pure UX-203 slider rules shared across `LuttyInlineSliderRow` and unit tests:
-/// step resolution, grid nudging, honest readout precision, numeric entry with units and clamping, and knob hit-testing.
+/// step resolution, grid nudging, and honest readout precision. Typed entry is
+/// in `ValueEntryFormat`.
 public enum SliderBehavior: Sendable {
     private static let candidateQuantizeSteps: [Double] = [
         0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.025, 0.05, 0.1, 0.2, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0,
@@ -378,74 +366,10 @@ public enum SliderBehavior: Sendable {
         )
     }
 
-    /// Parses a user-typed numeric entry (with optional unit suffix), clamping to `range` and reporting when clamped.
-    public static func parse(
-        _ input: String,
-        unit: SliderValueUnit,
-        range: ClosedRange<Double>,
-        quantize: ((Double) -> Double)? = nil
-    ) -> SliderParseResult {
-        guard let raw = parseRawValue(input, unit: unit, range: range) else {
-            return .invalid
-        }
-
-        let epsilon = 1e-12
-        let clampBound: SliderClampBound?
-        if raw < range.lowerBound - epsilon {
-            clampBound = .lower
-        } else if raw > range.upperBound + epsilon {
-            clampBound = .upper
-        } else {
-            clampBound = nil
-        }
-
-        let bounded = min(range.upperBound, max(range.lowerBound, raw))
-        let quantized = quantize?(bounded) ?? bounded
-        let finalValue = min(range.upperBound, max(range.lowerBound, quantized))
-        let normalized = finalValue == 0 ? 0 : finalValue
-
-        if let clampBound {
-            return .clamped(value: normalized, bound: clampBound)
-        }
-        return .exact(normalized)
-    }
-
-    /// Plain-language inline cue shown when a typed numeric entry is clamped to the slider's bounds (`UX-203` rule 3).
-    public static func clampCueMessage(bound: SliderClampBound, formattedLimit: String) -> String {
-        switch bound {
-        case .lower: "Clamped to minimum \(formattedLimit)"
-        case .upper: "Clamped to maximum \(formattedLimit)"
-        }
-    }
-
-    /// Returns whether a track-local horizontal coordinate `x` falls on the slider's knob (`UX-203` rule 4).
-    public static func isPointOnKnob(
-        x: Double,
-        trackWidth: Double,
-        value: Double,
-        range: ClosedRange<Double>,
-        isRightToLeft: Bool = false,
-        knobInset: Double = 9,
-        hitRadius: Double = 14
-    ) -> Bool {
-        guard trackWidth > 0,
-              range.upperBound > range.lowerBound,
-              x.isFinite,
-              value.isFinite else {
-            return false
-        }
-        let clamped = min(range.upperBound, max(range.lowerBound, value))
-        let rawFraction = (clamped - range.lowerBound) / (range.upperBound - range.lowerBound)
-        let fraction = isRightToLeft ? (1 - rawFraction) : rawFraction
-        let inset = min(knobInset, trackWidth / 2)
-        let usable = max(0, trackWidth - 2 * inset)
-        let knobCenterX = inset + fraction * usable
-        return abs(x - knobCenterX) <= hitRadius
-    }
-
     // MARK: - Private helpers
 
-    private static func parseRawValue(_ text: String, unit: SliderValueUnit, range: ClosedRange<Double>) -> Double? {
+    /// The model value a readout or typed number stands for, or nil when it isn't a number.
+    static func parseRawValue(_ text: String, unit: SliderValueUnit, range: ClosedRange<Double>) -> Double? {
         var working = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !working.isEmpty else { return nil }
 

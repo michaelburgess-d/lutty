@@ -222,30 +222,30 @@ public enum GenerationError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .missingCredential: "Add an OpenRouter API key before submitting or resuming a job."
+        case .missingCredential: "Add an OpenRouter key before sending or checking a job."
         case let .invalidRequest(reason): reason
-        case .invalidResponse: "OpenRouter returned an unexpected response."
-        case .connection: "Could not complete the connection to OpenRouter."
+        case .invalidResponse: "OpenRouter didn’t answer as expected."
+        case .connection: "Couldn’t reach OpenRouter. Check your internet connection."
         case let .http(code, _):
             switch code {
-            case 401: "OpenRouter rejected the API key."
-            case 402: "The OpenRouter account or key has insufficient available credit."
-            case 403: "The OpenRouter account or key cannot perform this request."
-            case 429: "OpenRouter is rate limiting this request."
-            default: "The OpenRouter service returned HTTP \(code)."
+            case 401: "OpenRouter didn’t accept your key."
+            case 402: "Your OpenRouter account or key is out of credit."
+            case 403: "Your OpenRouter account or key can’t use this model."
+            case 429: "OpenRouter is busy. Wait a minute, then try again."
+            default: "OpenRouter had a problem (HTTP \(code))."
             }
-        case .quoteExpired: "The quote has expired. Review a fresh quote."
-        case .quoteChanged: "The provider, request options, or price changed. Review a fresh quote."
-        case .uncertainCost: "A defensible upper price is unavailable for these options."
-        case .budgetExceeded: "This job would exceed the approved limit or local budget."
-        case .missingJob: "The generation job could not be found."
-        case .downloadUnavailable: "The result is unavailable for download."
-        case .invalidMedia: "The generated file or reference was invalid or exceeded its size limit."
-        case .unsupportedSVG: "The SVG could not be rendered safely."
+        case .quoteExpired: "This price is out of date. Review the cost again."
+        case .quoteChanged: "The price, provider or options changed since you reviewed them. Review the cost again."
+        case .uncertainCost: "This model doesn’t publish a maximum price for these settings, so Lutty won’t send it."
+        case .budgetExceeded: "This could cost more than your approved amount or spending limit."
+        case .missingJob: "Lutty has no record of this Cloud AI job."
+        case .downloadUnavailable: "This result can’t be downloaded. OpenRouter no longer offers it."
+        case .invalidMedia: "The file was damaged or too large to use."
+        case .unsupportedSVG: "Lutty can’t open this SVG safely."
         case let .publicationConflict(folder):
-            "The result folder is already occupied at \(folder). Move it aside and retry Download."
-        case .storage: "Could not read or update local generation storage."
-        case let .keychain(code): "Could not access the OpenRouter key in Keychain (\(code))."
+            "There’s already something in the folder for this result: \(folder). Move it somewhere else, then download again."
+        case .storage: "Couldn’t read or save Lutty’s record of Cloud AI jobs."
+        case let .keychain(code): "Couldn’t open your OpenRouter key in the keychain (\(code))."
         }
     }
 }

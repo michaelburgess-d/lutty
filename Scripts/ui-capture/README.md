@@ -3,7 +3,7 @@
 Screenshots of every Lutty tab, mode, section, popover and menu, taken in the background. The capture doesn't take focus from the person using the Mac and doesn't need Screen Recording permission. Use it for UX reviews, docs and before/after comparisons.
 
 ```sh
-Scripts/ui-capture/lutty_ui.py tour                       # full tour of /Volumes/Shared/lutty/Lutty.app
+Scripts/ui-capture/lutty_ui.py tour --examples            # full tour of /Volumes/Shared/lutty/Lutty.app
 Scripts/ui-capture/lutty_ui.py tour --app dist/Lutty.app --out /path/to/out
 Scripts/ui-capture/lutty_ui.py project-tour --app dist/Lutty.app --out /path/to/out
 ```
@@ -36,9 +36,15 @@ The tour covers:
 
   Each edit step logs `ok` or `MISS`, so a UI change that breaks a step shows up straight away.
 
+Captures use a 1440 × 900 window, the size [UX-CRITERIA.md](../../Docs/UX-CRITERIA.md) measures. Pass `--window 1120x740` for another size, or `--window default` to keep the size Lutty opens at.
+
 Run part of the tour with `--passes`, for example `--passes complex`. `--append` adds to an existing `--out`, and `--photo-tabs media,looks` limits the photo pass.
 
 Use `project-tour` to capture the **Project Hub** in right- and left-bias layouts (`hub-right`, `hub-left`) plus all four project kinds and their Export tabs (`project-edit-media`, `project-edit-export`, `project-reel-compose`, `project-reel-export`, `project-composite-compose`, `project-composite-export`, `project-stream`). `launch` and `tour` also accept `--project PATH.luttyproj`, `--project-kind edit|reel|composite|stream`, `--capture-hub`, and `--examples`, and always pass `-ApplePersistenceIgnoreState YES` so repeated hidden launches never inherit stale window restoration state across ASLR addresses.
+
+## Measuring a capture
+
+`Scripts/ui-capture/ux_audit.py CAPTURE_DIR` counts click targets, spoken names, tooltips and contrast against [UX-CRITERIA.md](../../Docs/UX-CRITERIA.md). Save a result with `--json before.json`, then pass `--compare before.json` for a later capture of the same tour. `--list A3` prints every hit for a rule.
 
 ## Driving it by hand
 
@@ -60,7 +66,7 @@ An AX label reads `role|title|description|identifier|h=help|v=value|@x,y wxh`. M
 
 ## How it works
 
-`lutty_ui.py` launches a second Lutty with `open -n -g -j`. `LuttyUICapture.m` is injected into it through `DYLD_INSERT_LIBRARIES`. The instance uses `CFFIXED_USER_HOME=.build/ui-capture/home`, so it never touches your library, settings or defaults, and it opens with the bundled examples.
+`lutty_ui.py` launches a second Lutty with `open -n -g -j`. `LuttyUICapture.m` is injected into it through `DYLD_INSERT_LIBRARIES`. The instance uses `CFFIXED_USER_HOME=.build/ui-capture/home`, and runs a copy of the app with its own bundle identifier (`com.michaelburgess-d.lutty.uicapture`) and preferences emptied on each run. Together these keep it away from your library, settings, preferences and Cloud AI key. `--examples` loads the bundled examples; without it the app opens on the Project Hub.
 
 The injected library:
 - **Captures:** the app screenshots its own windows. Doing so needs no TCC permission.
@@ -75,6 +81,8 @@ The injected library:
 
 ## Requirements and limits
 
+- **Unlocked screen:** windows render blank while the Mac is locked, so the tool stops with a message. `tour --append --passes …` continues an earlier capture.
+- **Pillow:** screenshots need the `pillow` Python package.
 - **Permissions:** the app that runs the script, such as Terminal or T3 Code, needs Accessibility permission. It doesn't need Screen Recording.
 - **Hardened runtime:** a Lutty.app signed with the hardened runtime ignores `DYLD_INSERT_LIBRARIES`. Ad-hoc release builds and dev builds aren't hardened.
 - **Unsafe controls:** the tour presses only controls that are safe to press. It never presses anything that opens an Open/Save panel, starts a recording, export or generation, or asks for a permission. Those would surface on the user's screen or change files. If you extend the tour, keep to that rule.

@@ -25,20 +25,7 @@ struct UnifyPrimaryActionHeader: View {
         let plan = workspace.reelExportPlan()
         let askEachTime = workspace.activeProject?.exportConfiguration.reel.askDestinationEachTime ?? false
         let buttonTitle = askEachTime ? "\(plan.actionTitle)…" : plan.actionTitle
-        let blocked: PrimaryActionHeader.BlockedReason? = unify.canRender ? nil : PrimaryActionHeader.BlockedReason(
-            message: exportBlockedReason,
-            detail: failed
-                ? "Open Reel status to review or retry the error."
-                : "Open Media to add photos and videos to the reel."
-        ) {
-            if failed {
-                workspace.openInspectorSection("unify.reel")
-            } else if workspace.media.isEmpty && workspace.examples.isEmpty {
-                workspace.page = .media
-            } else {
-                workspace.showLayoutRegion(.selector)
-            }
-        }
+        let blocked = blockedReason
 
         PrimaryActionHeader(
             title: buttonTitle,
@@ -46,7 +33,8 @@ struct UnifyPrimaryActionHeader: View {
             consequence: plan.consequenceLine,
             blockedReason: blocked,
             identifier: "lutty.unify.primaryAction",
-            isBusy: unify.hasActiveExport || unify.isUpdating
+            isBusy: unify.isUpdating,
+            running: unify.headerRunning
         ) {
             if tutorials.expected == .reelExport {
                 unify.chooseExportDestination(defaultFolder: workspace.projectExportDestinationURL()) { [weak tutorials = workspace.tutorials] export in
@@ -58,23 +46,13 @@ struct UnifyPrimaryActionHeader: View {
         }
         .trailingActions {
             HStack(spacing: 4) {
-                LuttyIconButton(
-                    title: "Configure…",
-                    systemImage: "slider.horizontal.3",
-                    detail: "Open Export to configure Reel codec, frame rate, destination, and post notes.",
-                    showsTitle: true
-                ) {
-                    workspace.page = .export
-                    LuttySectionRegistry.open("export.reel.format")
-                }
-                .accessibilityIdentifier("lutty.unify.configureExport")
-
                 UnifyWorkflowControls(workspace: workspace, unify: unify, automation: automation, status: workflowNotice)
             }
         }
         .banner {
-            if automation.recordingUnify || workflowNotice.text != nil {
+            if automation.recordingUnify || workflowNotice.text != nil || unify.headerResult != nil {
                 VStack(alignment: .leading, spacing: 6) {
+                    ReelExportResultBanner(workspace: workspace, unify: unify)
                     if automation.recordingUnify {
                         LuttyBanner(
                             severity: .error,
@@ -97,25 +75,21 @@ struct UnifyPrimaryActionHeader: View {
         .tutorialTarget(.reelExport)
     }
 
-    private var exportBlockedReason: String {
-        if unify.isUpdating {
-            if case let .analyzing(done, total) = unify.status {
-                return "Analysing \(min(done + 1, total)) of \(total)…"
+    /// Why the reel can't be exported. The problem itself is under the preview, so this only points there.
+    private var blockedReason: PrimaryActionHeader.BlockedReason? {
+        if unify.canRender { return nil }
+        // Working out a small change takes a moment. The button shows a spinner rather than a reason that flashes past.
+        if unify.isUpdating { return .init(message: "Updating the reel", detail: "Export is ready again in a moment.") }
+        if unify.statusError != nil || unify.isStale {
+            return .init(message: "Fix the problem under the preview to export")
+        }
+        return .init(message: "Add media to export", detail: "Opens the photos and videos you can add to the reel.") {
+            if workspace.media.isEmpty && workspace.examples.isEmpty {
+                workspace.page = .media
+            } else {
+                workspace.showLayoutRegion(.selector)
             }
-            return "Updating storyboard…"
         }
-        switch unify.status {
-        case .empty: return "Add media to export"
-        case let .analyzing(done, total): return "Analysing \(min(done + 1, total)) of \(total)…"
-        case .planning: return "Updating storyboard…"
-        case .failed: return "Fix the error below to export"
-        case .ready: return unify.isStale ? "Waiting for storyboard update" : "Add media to export"
-        }
-    }
-
-    private var failed: Bool {
-        if case .failed = unify.status { return true }
-        return false
     }
 
     /// Reports an export started from Export Reel… to the guided tutorial. Only the export the tutorial waits for
@@ -143,6 +117,81 @@ struct UnifyPrimaryActionHeader: View {
     }
 }
 
+extension UnifyWorkspace {
+    /// What the row with Export shows while a reel is being written or its files are being read. Compose and Export
+    /// both use it, so progress looks the same and stops the same way in each.
+    var headerRunning: PrimaryActionHeader.Running? {
+        // The newest export is first; the one running longest is what the person is waiting for.
+        let active = exports.filter { $0.state.isActive }
+        if let export = active.last {
+            var details: [String] = []
+            if export.state == .preparing { details.append("Getting ready") }
+            if let left = timeLeft(for: export.id) { details.append(ExportTimeEstimate.text(left)) }
+            if active.count > 1 { details.append("\(active.count - 1) more after this") }
+            return .init(
+                title: "Exporting \(export.output.lastPathComponent)",
+                fraction: export.state == .preparing ? nil : export.fraction,
+                detail: details.isEmpty ? nil : details.joined(separator: " · "),
+                cancelTitle: "Cancel Export",
+                cancelDetail: "Stops this export. Your reel stays as it is.",
+                cancel: { [weak self] in self?.cancelExport(export.id) }
+            )
+        }
+        // Planning alone takes a moment, so only reading files, which can take minutes, replaces the button.
+        guard let progress = updateProgress, let fraction = progress.fraction else { return nil }
+        return .init(title: progress.title, fraction: fraction, detail: progress.detail, cancel: nil)
+    }
+
+    /// The last export, while it still needs reporting beside Export. Cancelled exports need no report.
+    var headerResult: Export? {
+        guard !hasActiveExport, let latest = exports.first else { return nil }
+        return latest.state == .cancelled ? nil : latest
+    }
+}
+
+/// How the last export of the reel went, under the button that started it.
+@MainActor
+struct ReelExportResultBanner: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var unify: UnifyWorkspace
+
+    var body: some View {
+        if let export = unify.headerResult {
+            switch export.state {
+            case let .failed(message):
+                LuttyBanner(
+                    severity: .error,
+                    title: "The reel wasn’t exported",
+                    message: message,
+                    actionTitle: export.remaining == nil ? "Try Again" : "Show in Finder",
+                    action: {
+                        if let remaining = export.remaining {
+                            NSWorkspace.shared.activateFileViewerSelecting([remaining])
+                        } else {
+                            workspace.exportCurrentProject()
+                        }
+                    },
+                    dismissAction: { unify.dismissExport(export.id) }
+                )
+                .accessibilityIdentifier("lutty.unify.export.failed")
+            case .completed:
+                LuttyBanner(
+                    severity: export.notice == nil ? .info : .warning,
+                    title: "Exported \(export.output.lastPathComponent)",
+                    message: export.notice ?? "In “\(export.output.deletingLastPathComponent().lastPathComponent)”.",
+                    systemImage: export.notice == nil ? "checkmark.circle" : nil,
+                    actionTitle: "Show in Finder",
+                    action: { NSWorkspace.shared.activateFileViewerSelecting([export.output]) },
+                    dismissAction: { unify.dismissExport(export.id) }
+                )
+                .accessibilityIdentifier("lutty.unify.export.done")
+            case .preparing, .rendering, .cancelled:
+                EmptyView()
+            }
+        }
+    }
+}
+
 struct UnifyPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var unify: UnifyWorkspace
@@ -160,9 +209,8 @@ struct UnifyPanel: View {
     private var recipe: UnifyRecipe { unify.options.recipe }
 
     var body: some View {
-        // Active/recent exports and status details.
-        LuttyDisclosure("Reel", id: "unify.reel", systemImage: "film.stack", detail: reelDetail, revealed: revealsReel) {
-            actions
+        LuttyDisclosure("Summary", id: "unify.reel", systemImage: "film.stack", detail: reelDetail) {
+            summary
         }
         templateSection
         LuttyDisclosure("Pacing", id: "unify.pacing", detail: pacingDetail) { pacing }
@@ -174,10 +222,6 @@ struct UnifyPanel: View {
             .paletteSettingTarget("unify.format")
     }
 
-    private var revealsReel: Bool {
-        tutorials.expected == .reelExport || unify.hasActiveExport
-    }
-
     private var revealsTemplate: Bool {
         if case .reelStyle = tutorials.expected { return true }
         return false
@@ -185,28 +229,10 @@ struct UnifyPanel: View {
 
     // MARK: Live section summaries (UX-046)
 
+    /// Progress is where Export is and problems are under the preview, so neither is repeated here.
     private var reelDetail: String {
-        if unify.hasActiveExport { return "Exporting…" }
-        if unify.isUpdating {
-            if case let .analyzing(done, total) = unify.status {
-                return "Analysing \(min(done + 1, total))/\(total)…"
-            }
-            return "Updating…"
-        }
-        switch unify.status {
-        case .empty:
-            return "Empty · Add media"
-        case let .analyzing(done, total):
-            return "Analysing \(min(done + 1, total))/\(total)…"
-        case .planning:
-            return "Updating…"
-        case .failed:
-            return "Needs attention"
-        case .ready:
-            guard let plan = unify.plan else { return "Ready" }
-            let shots = UnifyFormat.count(UnifyFormat.shotCount(in: plan), "shot")
-            return "\(shots) · \(UnifyFormat.duration(plan.duration)) · Ready"
-        }
+        guard let plan = unify.plan else { return unify.selection.isEmpty ? "Empty" : "" }
+        return "\(UnifyFormat.count(UnifyFormat.shotCount(in: plan), "shot")) · \(UnifyFormat.duration(plan.duration))"
     }
 
     private var templateDetail: String {
@@ -220,7 +246,7 @@ struct UnifyPanel: View {
             return "Fit to \(UnifyFormat.duration(target))"
         }
         let photo = "\(UnifyFormat.seconds(recipe.photoSeconds)) photos"
-        let clip = unify.options.fullClips ? "Full files" : "≤\(UnifyFormat.seconds(recipe.maxClipSeconds)) files"
+        let clip = unify.options.fullClips ? "whole videos" : "videos up to \(UnifyFormat.seconds(recipe.maxClipSeconds))"
         return "\(photo) · \(clip)"
     }
 
@@ -276,128 +302,34 @@ struct UnifyPanel: View {
 
     private var formatDetail: String {
         let codec = unify.options.codec == .hevc ? "HEVC" : "H.264"
-        return "\(unify.options.canvas.shortDestinationTitle) · \(codec)"
+        return "\(unify.options.canvas.shapeRatio) · \(codec)"
     }
 
-    // MARK: Reel Status (Plan 100 / UX-045)
+    // MARK: Summary
 
     @ViewBuilder
-    private var actions: some View {
-        if failed, let message = unify.statusError {
-            LuttyBanner(
-                severity: .warning,
-                message: message,
-                actionTitle: "Retry",
-                action: { unify.retry() }
-            )
-        }
-
-        if case let .failed(message) = unify.draft {
-            LuttyBanner(severity: .warning, message: message)
-        }
-
-        // Active exports stay visible with live progress and Cancel.
-        ForEach(unify.exports.filter { $0.state.isActive }) { export in
-            activeExportRow(export)
-        }
-
-        // Compact single-line summary for the most recent finished export; earlier runs live in Jobs (UX-045).
-        if let latest = unify.exports.first(where: { !$0.state.isActive }) {
-            lastExportSummary(latest)
-        } else if !unify.hasActiveExport && !failed {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text("No exports yet —")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                Button("Format") {
-                    workspace.page = .export
-                    LuttySectionRegistry.open("export.reel.format")
-                }
-                .buttonStyle(LuttyLinkButtonStyle())
-                .optionTooltip("Format", detail: "Open Export › Reel Format to change resolution, aspect ratio, framing, frame rate or codec.")
+    private var summary: some View {
+        if let plan = unify.plan {
+            VStack(alignment: .leading, spacing: 4) {
+                LuttyValueRow("Shots", value: "\(UnifyFormat.shotCount(in: plan))")
+                LuttyValueRow("Length", value: UnifyFormat.duration(plan.duration))
+                LuttyValueRow("Shape", value: "\(unify.options.canvas.shapeName) \(unify.options.canvas.shapeRatio)")
             }
+            .monospacedDigit()
+        } else {
+            LuttyRowNote(unify.selection.isEmpty
+                ? "Add photos and videos, then choose a template."
+                : "Shots and length appear here once Lutty has read your files.")
         }
+        Button("Choose format") { openExportFormat() }
+            .buttonStyle(LuttyLinkButtonStyle())
+            .optionTooltip("Choose Format", detail: "Opens Export, where you set framing, frame rate, codec and the folder.")
+            .accessibilityIdentifier("lutty.unify.chooseFormat")
     }
 
-    private var failed: Bool {
-        if case .failed = unify.status { return true }
-        return false
-    }
-
-    private func activeExportRow(_ export: UnifyWorkspace.Export) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 8) {
-                Image(systemName: "film.stack").foregroundStyle(LuttyTheme.secondary).accessibilityHidden(true)
-                Text(export.output.lastPathComponent).lineLimit(1).truncationMode(.middle)
-                    .help(export.output.path)
-                Spacer(minLength: 0)
-                LuttyIconButton(title: "Cancel Export", systemImage: "xmark", detail: export.destination.lastPathComponent) {
-                    unify.cancelExport(export.id)
-                }
-            }
-            if export.state == .preparing {
-                ProgressView().controlSize(.small).accessibilityLabel("Preparing")
-            } else {
-                ProgressView(value: export.fraction).accessibilityLabel("Export progress")
-            }
-        }
-        .padding(8)
-        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 7) }
-    }
-
-    @ViewBuilder
-    private func lastExportSummary(_ export: UnifyWorkspace.Export) -> some View {
-        switch export.state {
-        case .completed:
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(LuttyTheme.captionFont)
-                        .foregroundStyle(export.notice == nil ? LuttyTheme.success : LuttyTheme.warning)
-                        .accessibilityHidden(true)
-                    Text("Last: \(export.output.lastPathComponent) —")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(export.output.path)
-                    Button("Reveal") {
-                        NSWorkspace.shared.activateFileViewerSelecting([export.output])
-                    }
-                    .buttonStyle(LuttyLinkButtonStyle())
-                    .fixedSize()
-                    .optionTooltip("Reveal in Finder", detail: "Show \(export.output.lastPathComponent) in Finder.")
-                    Spacer(minLength: 0)
-                }
-                if let notice = export.notice {
-                    LuttyBanner(severity: .warning, message: notice, systemImage: "arrow.turn.down.right")
-                }
-            }
-        case .cancelled:
-            HStack(spacing: 6) {
-                Text("Last export was cancelled.")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                Spacer(minLength: 0)
-                Button("Dismiss") { unify.dismissExport(export.id) }
-                    .buttonStyle(LuttyLinkButtonStyle(quiet: true))
-                    .optionTooltip("Dismiss", detail: "Hide this status line.")
-            }
-        case let .failed(message):
-            VStack(alignment: .leading, spacing: 6) {
-                LuttyBanner(
-                    severity: .warning,
-                    message: message,
-                    actionTitle: export.remaining != nil ? "Show in Finder" : nil,
-                    action: export.remaining.map { remaining in
-                        { NSWorkspace.shared.activateFileViewerSelecting([remaining]) }
-                    },
-                    dismissAction: { unify.dismissExport(export.id) }
-                )
-            }
-        case .preparing, .rendering:
-            EmptyView()
-        }
+    private func openExportFormat() {
+        workspace.page = .export
+        LuttySectionRegistry.open("export.reel.format")
     }
 
     // MARK: Templates (UX-042)
@@ -550,20 +482,20 @@ struct UnifyPanel: View {
             )
             .optionTooltip("Photo Duration", detail: "How long each photo stays on screen (0.5–20 s). Scaled automatically when Fit to a target length is on.")
 
-            LuttyPicker("Files", selection: $unify.options.fullClips,
-                        choices: [.init(false, "Capped length"), .init(true, "Full length")])
-                .optionTooltip("Files", detail: "Cap long video files to keep the reel brisk, or play each video file from start to finish.")
+            LuttyPicker("Videos", selection: $unify.options.fullClips,
+                        choices: [.init(false, "Shorten long ones"), .init(true, "Play in full")])
+                .optionTooltip("Videos", detail: "Shorten long videos to keep the reel brisk, or play each one from start to finish.")
 
             if !unify.options.fullClips {
                 LuttySlider(
-                    title: "Longest file",
+                    title: "Longest video shot",
                     value: $unify.options.maxClipSeconds,
                     fallback: unify.options.style.recipe.maxClipSeconds,
                     in: 1...60,
                     step: 0.1,
                     readout: UnifyFormat.seconds(recipe.maxClipSeconds)
                 )
-                .optionTooltip("Longest File", detail: "Maximum duration kept from each video file (1–60 s). Picks the most active audio window when available.")
+                .optionTooltip("Longest Video Shot", detail: "The most Lutty keeps from each video, from 1 to 60 seconds. It picks the part with the most going on in the sound.")
             }
 
             let styleTarget = unify.options.style.recipe.targetSeconds
@@ -629,7 +561,7 @@ struct UnifyPanel: View {
             LuttyPicker("Order", selection: $unify.options.order, choices: [
                 .init(.given, "As selected"), .init(.date, "Capture date"), .init(.shuffle, "Shuffle"),
             ])
-                .optionTooltip("Order", detail: "Choose the play order of shots in the reel. Dragging storyboard tiles is enabled when set to As selected.")
+                .optionTooltip("Order", detail: "Choose the play order of shots in the reel. To move shots yourself, choose As selected.")
             if unify.options.order == .shuffle {
                 LuttyIconButton(title: "Shuffle Again", systemImage: "shuffle",
                                 detail: "Pick a new random play order for the shots in the reel.", showsTitle: true) {
@@ -750,12 +682,12 @@ struct UnifyPanel: View {
     private var audio: some View {
         let style = unify.options.style
 
-        LuttyGroupLabel("Voice & Clip Audio")
-        LuttyPicker("Clip audio", selection: $unify.options.audio.clipAudio, choices: [
+        LuttyGroupLabel("Sound in Your Videos")
+        LuttyPicker("Original sound", selection: $unify.options.audio.clipAudio, choices: [
             .init(.style, "Template default (\(style.recipe.keepsClipAudio ? "keep" : "mute"))"),
             .init(.keep, "Keep"), .init(.mute, "Mute"),
         ])
-            .optionTooltip("Clip Audio", detail: "Keep or mute original audio from video files, or follow the active template’s default.")
+            .optionTooltip("Original Sound", detail: "Keep or mute the sound recorded in your videos, or do what the template does.")
         Toggle("Normalise loudness", isOn: $unify.options.audio.normalize)
             .optionTooltip("Normalise Loudness", detail: "Even out volume differences between video files so quiet and loud shots play at a consistent level.")
         LuttySlider(
@@ -768,22 +700,21 @@ struct UnifyPanel: View {
         .optionTooltip("Noise Reduction", detail: "Reduce steady background noise in video file audio from 0% (off) to 100% (strong).")
 
         if workspace.selection.map(GradeEngine.isVideo) == true {
-            Button("Clean Up Current Clip in Video › Audio →") {
+            Button("Clean up this video’s sound") {
                 workspace.page = .audio
                 LuttySectionRegistry.open("audio.cleanup")
             }
             .buttonStyle(LuttyLinkButtonStyle())
-            .accessibilityLabel("Clean up current clip in Video Audio")
             .accessibilityIdentifier("lutty.unify.audio.cleanUpCurrentClip")
             .optionTooltip(
-                "Clean Up Current Clip in Video › Audio",
-                detail: "Open the currently selected video clip in Video › Audio for denoise, voice isolation, equaliser, and per-clip loudness."
+                "Clean Up This Video’s Sound",
+                detail: "Opens the selected video in Video › Audio, where you can remove noise, bring out the voice and set its loudness."
             )
         }
 
         LuttyDivider()
 
-        LuttyGroupLabel("Music & Ducking")
+        LuttyGroupLabel("Music")
         soundtrackRow(showsIssue: true)
 
         overridable(
@@ -815,7 +746,7 @@ struct UnifyPanel: View {
                 title: nil,
                 ducking: .toggle(
                     isOn: $unify.options.audio.duck,
-                    tooltipDetail: "Automatically duck the soundtrack while video clips with audible sound are playing."
+                    tooltipDetail: "Turns the music down while a video with sound is playing."
                 ),
                 fadeOut: .init(
                     value: $unify.options.audio.fadeOutSeconds,
@@ -827,9 +758,9 @@ struct UnifyPanel: View {
         }
     }
 
+    /// Compose only sets the shape, because it changes the edit. Everything else about the file is in Export.
     @ViewBuilder
     private var format: some View {
-        let plan = workspace.reelExportPlan()
         let codec = unify.options.codec == .hevc ? "HEVC" : "H.264"
         let framing: String = switch unify.options.framing {
         case .blurFill: "Blurred backdrop"
@@ -837,31 +768,24 @@ struct UnifyPanel: View {
         case .fit: "Black bars"
         }
 
-        LuttyPicker("Canvas", selection: $unify.options.canvas,
+        LuttyPicker("Shape", selection: Binding(get: { unify.options.canvas }, set: { unify.chooseCanvas($0) }),
                     choices: UnifyOptions.Canvas.allCases.map { .init($0, $0.destinationTitle) })
-            .optionTooltip("Canvas", detail: "Switch the output aspect ratio and resolution while composing the Reel.")
+            .optionTooltip("Shape", detail: "The shape and size of the finished reel. Your photos and videos are framed to fit it.")
             .accessibilityIdentifier("lutty.unify.format.canvas")
 
-        VStack(alignment: .leading, spacing: 4) {
-            LuttyValueRow("Output", value: "\(unify.options.fps) fps · \(codec) · \(framing)")
-            LuttyValueRow("Destination", value: plan.destinationLabel)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("\(unify.options.fps) fps · \(codec) · \(framing)")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("lutty.unify.format.summary")
+            Spacer(minLength: 0)
+            Button("Change in Export") { openExportFormat() }
+                .buttonStyle(LuttyLinkButtonStyle())
+                .fixedSize()
+                .optionTooltip("Change in Export", detail: "Opens Export, where you set framing, frame rate, codec and the folder.")
+                .accessibilityIdentifier("lutty.unify.format.fullExportSettings")
         }
-        .padding(LuttyTheme.rowSpacing)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("lutty.unify.format.summary")
-
-        LuttyIconButton(
-            title: "Full Export Settings →",
-            systemImage: "square.and.arrow.up",
-            detail: "Open the Export tab to configure Reel framing, frame rate, codec, destination, and preflight.",
-            showsTitle: true
-        ) {
-            workspace.page = .export
-            LuttySectionRegistry.open("export.reel.format")
-        }
-        .accessibilityIdentifier("lutty.unify.format.fullExportSettings")
 
         if recipe.letterbox { LuttyRowNote("Cinematic adds 2.39:1 widescreen bars on landscape canvases.") }
     }
@@ -876,7 +800,7 @@ struct UnifyPanel: View {
             HStack(spacing: 6) {
                 Text(soundtrack?.lastPathComponent ?? "None").lineLimit(1).truncationMode(.middle)
                     .foregroundStyle(unify.soundtrackIssue == nil ? LuttyTheme.secondary : LuttyTheme.warning)
-                    .help(soundtrack?.path ?? "No soundtrack selected.")
+                    .optionTooltip("Soundtrack", detail: soundtrack?.path ?? "The reel has no music yet.")
                 LuttyIconButton(title: soundtrack == nil ? "Choose Soundtrack" : "Change Soundtrack", systemImage: "music.note",
                                 detail: "Choose an audio or movie file to play beneath the reel.", action: chooseSoundtrack)
                 if soundtrack != nil {

@@ -64,7 +64,7 @@ struct PreviewTrayModel: Equatable, Sendable {
     /// The right zone's actions. Their order is the contract (`OA-1`), and internal Left / Middle / Right order
     /// never mirrors (`OA-4`). Reset Edits lives in the preview top icon bar (`StagePreviewTopStrip`).
     enum RightAction: CaseIterable, Equatable, Hashable, Sendable {
-        case resetUI, jobs, history
+        case jobs, history
     }
 
     /// Left: `Inspector` (or `Show Inspector` while hidden), then `Timeline`, then `Media` (no file-count note).
@@ -78,8 +78,6 @@ struct PreviewTrayModel: Equatable, Sendable {
     /// Whether the Inspector column is currently visible. When false (`OA-2`), `Show Inspector` stays first in
     /// the left zone and `InfoAreaModel.foldedSummary` folds into the middle zone.
     var inspectorShown = true
-    /// Dynamic `Reset UI` tooltip naming any currently hidden regions (`UX-021`, `O-1`).
-    var resetUIDetail: String = Workspace.resetUIDetail
     /// Optional Back to Composite return pill label when editing a Composite source on another tab.
     var compositeReturnLabel: String? = nil
 }
@@ -90,23 +88,24 @@ struct PreviewTrayModel: Equatable, Sendable {
 /// and the lowest-precedence running version (`UX-209`). Each slot is omitted when empty. When space is short
 /// they win in this order, for VoiceOver traversal too:
 ///
-///     Mode > Recovery > Progress > Applied > Identity > Scope > Tip > Version
+///     Mode > Recovery > Progress > Notice > Applied > Identity > Scope > Tip > Version
 ///
 /// The filename is middle-truncated before any count is dropped; `Version` drops first.
 enum InfoSlotKind: CaseIterable, Equatable, Hashable, Sendable {
-    case mode, recovery, progress, applied, identity, scope, tip, version
+    case mode, recovery, progress, notice, applied, identity, scope, tip, version
 
     /// Higher precedence first.
     static let precedenceOrder: [InfoSlotKind] = [
-        .mode, .recovery, .progress, .applied, .identity, .scope, .tip, .version,
+        .mode, .recovery, .progress, .notice, .applied, .identity, .scope, .tip, .version,
     ]
 
     /// VoiceOver sort priority: higher values are read first (`Mode > Recovery > Progress > Applied > Identity > Scope > Tip > Version`).
     var accessibilitySortPriority: Double {
         switch self {
-        case .mode: 8
-        case .recovery: 7
-        case .progress: 6
+        case .mode: 9
+        case .recovery: 8
+        case .progress: 7
+        case .notice: 6
         case .applied: 5
         case .identity: 4
         case .scope: 3
@@ -225,6 +224,11 @@ struct InfoAreaModel: Equatable, Sendable {
 
         var isRecording: Bool { recordingLabel?.isEmpty == false }
 
+        /// Only the file name is showing, so a notice may take its place for a moment.
+        var leavesRoomForNotice: Bool {
+            modeLabel == nil && (recoveryMessage?.isEmpty ?? true)
+        }
+
         var modeLabel: String? {
             let parts = [recordingLabel, toolModeLabel].compactMap { value -> String? in
                 guard let value, !value.isEmpty else { return nil }
@@ -260,6 +264,8 @@ struct InfoAreaModel: Equatable, Sendable {
     /// canvas tool mode without losing either, and can stay visible on Settings/Help (`UX-132`).
     var recordingMode: InfoMode? = nil
     var progress: InfoProgress?
+    /// What Enhance just changed, shown with a Details button until the next command.
+    var notice: String?
     /// Recovery and error lines, which outrank everything except an active mode and temporarily replace `Applied`.
     var recoveryMessages: [String] = []
     /// The dismissible first-run / post-update / timely tip text (`UX-129`, `UX-130`); lower precedence than state slots.
@@ -299,6 +305,7 @@ struct InfoAreaModel: Equatable, Sendable {
         case .mode: return effectiveToolMode != nil || effectiveRecordingMode != nil
         case .recovery: return !recoveryMessages.isEmpty
         case .progress: return progress != nil
+        case .notice: return notice != nil
         case .applied: return recoveryMessages.isEmpty && !applied.isEmpty
         case .identity: return identity != nil
         case .scope: return scope.map { !$0.isEmpty } ?? false
@@ -361,6 +368,7 @@ struct InfoAreaModel: Equatable, Sendable {
                 lines.append("Progress: \(progress.summary)")
             }
         }
+        if let notice { lines.append(notice) }
         if !applied.isEmpty {
             lines.append("Edits: \(appliedText)")
         }
@@ -445,7 +453,6 @@ extension Workspace {
     func previewTrayModel(regions: LuttyCore.PreviewLayout.Regions) -> PreviewTrayModel {
         var preview = PreviewTrayModel()
         preview.inspectorShown = regions.showsInspector
-        preview.resetUIDetail = Self.resetUIDetail(for: regions)
         let hasCompositeReturn = compositeReturn.isActive || loadedRecord?.composite.activeEditorReturnContext != nil
         preview.compositeReturnLabel = (!isCompositeActive && hasCompositeReturn)
             ? (compositeReturn.returnLabel ?? loadedRecord?.composite.activeEditorReturnContext?.sourceURL.lastPathComponent ?? "Composite") : nil
@@ -605,7 +612,6 @@ extension Workspace {
         info.scope = scope.isEmpty ? nil : scope
 
         info.mode = currentCanvasToolMode
-        info.progress = currentInfoProgress
 
         let tipContext = TimelyTipEngine.context(for: self, settings: .shared, appVersion: appVersion)
         if let infoTip = TimelyTipEngine.activeInfoTip(for: tipContext) {
@@ -806,43 +812,6 @@ extension Workspace {
                 kind: .recording,
                 recordedStepCount: nil,
                 tooltipDetail: detail
-            )
-        }
-        return nil
-    }
-
-    private var currentInfoProgress: InfoProgress? {
-        let activeEntries = jobs.entries.filter { $0.state.isActive }
-        let fractions = activeEntries.compactMap(\.fraction)
-        let combinedFraction: Double? = fractions.isEmpty
-            ? nil
-            : fractions.reduce(0, +) / Double(fractions.count)
-        let activeCount = activeEntries.count
-        if activeCount > 0 {
-            return InfoProgress(
-                summary: "\(activeCount) active",
-                fraction: combinedFraction,
-                isPaused: false
-            )
-        }
-        if exporting {
-            return InfoProgress(summary: "1 active", fraction: nil, isPaused: false)
-        }
-        let readyCount = jobs.readyDownloadCount
-        if readyCount > 0 {
-            return InfoProgress(
-                summary: "\(readyCount) ready",
-                fraction: nil,
-                isPaused: false,
-                isReady: true
-            )
-        }
-        let pausedCount = jobs.entries.count(where: { $0.state == .paused && $0.attachment?.isReadyDownload != true })
-        if pausedCount > 0 {
-            return InfoProgress(
-                summary: "\(pausedCount) paused",
-                fraction: nil,
-                isPaused: true
             )
         }
         return nil

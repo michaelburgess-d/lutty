@@ -15,7 +15,7 @@ public enum AutoMode: String, CaseIterable, Codable, Identifiable, Sendable {
         switch self {
         case .folderDefault: "Folder Default"
         case .auto: "Auto"
-        case .color: "Auto Color"
+        case .color: "Auto Colour"
         case .tone: "Auto Tone"
         case .off: "Off"
         }

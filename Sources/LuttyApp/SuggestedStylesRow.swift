@@ -47,9 +47,9 @@ struct SuggestedStylesRow: View {
                     revealed: true
                 ) {
                     LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: StyleTile.libraryWidth, maximum: StyleTile.libraryWidth), spacing: 7)],
+                        columns: StyleTile.libraryColumns,
                         alignment: .leading,
-                        spacing: 7
+                        spacing: 8
                     ) {
                         ForEach(items, id: \.suggestion.styleToken) { item in
                             StyleTile(

@@ -56,6 +56,9 @@ final class TextCanvasInteraction {
         decoration.outline = nil
     }
 
+    /// Where an overlay was last drawn, in view coordinates. Nil until the canvas has drawn it.
+    func bounds(of id: UUID) -> CGRect? { items.first { $0.overlay.id == id }?.bounds }
+
     func preview(in workspace: Workspace) -> TextOverlay? {
         let allowsDirectTextEdit = workspace.page == .text || workspace.isEditingTextOnCanvas
         guard let drag, allowsDirectTextEdit, workspace.selection == drag.asset,

@@ -31,7 +31,10 @@ final class GenerationWorkspace: ObservableObject {
     @Published private(set) var periodSpendUSD: Decimal = 0
     @Published private(set) var waiting: Set<UUID> = []
     @Published private(set) var working = false
-    @Published var message: String?
+    /// What went wrong, or what to know, with the one thing to do next.
+    @Published var notice: GenerationNotice?
+    /// OpenRouter refused the key the last time Lutty used it, so "Connected" would be wrong.
+    @Published private(set) var keyRejected = false
     @Published var quote: GenerationQuote?
     /// The models chosen in Settings ▸ AI for each group.
     @Published private(set) var shelves: GenerationShelfChoices
@@ -45,6 +48,13 @@ final class GenerationWorkspace: ObservableObject {
     }
     /// The file index within `selectedJob.resultFiles` shown on the stage and in the Jobs summary.
     @Published var selectedJobFileIndex = 0
+    /// `notice` as one line of text, for places that only show a message. Setting it posts a plain notice.
+    var message: String? {
+        get { notice?.text }
+        set { notice = newValue.map { GenerationNotice(severity: .info, title: $0) } }
+    }
+    /// Repeats the free step the current notice is about. A paid request is never repeated from here.
+    private var retry: (() -> Void)?
     /// Notifies `Workspace` whenever `activePreviewJob` changes so `WorkspaceStage` updates without observing all of
     /// `GenerationWorkspace`.
     var onPreviewJobChanged: ((GenerationJob?) -> Void)?
@@ -123,6 +133,7 @@ final class GenerationWorkspace: ObservableObject {
     private weak var reviewingDraft: GenerationDraft?
     private var focusedRequest = 0
     private var openedCleanupRequest = 0
+    private var seededCleanupPrompts: Set<GenerationKind> = []
     private var settingsObservers: [AnyCancellable] = []
 
     init(jobMonitor: BackgroundJobs, defaults: UserDefaults = .standard) {
@@ -258,10 +269,41 @@ final class GenerationWorkspace: ObservableObject {
         LuttySettings.shared.cloudAIEnabled && hasCredential && !working && draft.request(outputDirectory: nil) != nil
     }
 
-    private func enableCloudAIIfNeeded() {
-        if defaults === UserDefaults.standard && !LuttySettings.shared.cloudAIEnabled {
-            LuttySettings.shared.cloudAIEnabled = true
+    /// What the person chose in the key sheet, saved together with the key.
+    struct ConnectionChoices {
+        /// Nil leaves the spending limits as they are.
+        var limit: GenerationLimitChoice?
+        /// The sheet's own switch. A key never turns Cloud AI on by itself.
+        var cloudAIOn: Bool?
+    }
+
+    /// The limit goes in before Cloud AI can come on, so nothing can be sent in between without it.
+    private func apply(_ choices: ConnectionChoices, on service: GenerationService) async -> Bool {
+        if let limit = choices.limit {
+            do {
+                let current = try await service.budget()
+                let next = limit.applied(to: current)
+                if next != current { try await service.setBudget(next) }
+            } catch {
+                report(error, during: .savingLimit)
+                return false
+            }
+            await refreshBudget()
         }
+        if let on = choices.cloudAIOn, defaults === UserDefaults.standard, LuttySettings.shared.cloudAIEnabled != on {
+            LuttySettings.shared.cloudAIEnabled = on
+            if on {
+                notice = .init(severity: .info, title: "Cloud AI is on.", message: "Turn it off in Settings › Cloud AI.")
+            }
+        }
+        return true
+    }
+
+    /// Saves the key sheet's limit and switch when the key itself stays the same.
+    func updateConnection(_ choices: ConnectionChoices) async -> Bool {
+        if service == nil { await open() }
+        guard let service else { return false }
+        return await apply(choices, on: service)
     }
 
     private func handleCloudAIEnabledChanged(_ enabled: Bool) {
@@ -400,8 +442,28 @@ final class GenerationWorkspace: ObservableObject {
         case .clip:
             if source.isMP4 { cleanupVideo.references = [.init(file: source.file, role: .sourceVideo)] }
         }
-        cleanupDraft.prompt = GenerationCleanupMode.denoise.prompt(for: cleanupDraft.kind)
+        // The starting instruction is filled in once. After that the person's own words stay, whichever file follows.
+        if !seededCleanupPrompts.contains(cleanupDraft.kind) {
+            seededCleanupPrompts.insert(cleanupDraft.kind)
+            if cleanupDraft.prompt.isEmpty {
+                cleanupDraft.prompt = GenerationCleanupMode.denoise.prompt(for: cleanupDraft.kind)
+            }
+        }
         activate(cleanupDraft)
+    }
+
+    /// True once the instructions say something of the person's own. From then on Edit stays on its file and offers
+    /// Switch to This File, instead of following the selection.
+    var cleanupPromptEdited: Bool {
+        let prompt = cleanupDraft.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty else { return false }
+        return ![GenerationCleanupMode.denoise, .color].contains { $0.prompt(for: cleanupDraft.kind) == prompt }
+    }
+
+    /// Whether Edit should load `selection` by itself: it shows another file, or none, and nothing would be lost.
+    func shouldFollowSelection(_ selection: URL?) -> Bool {
+        guard section == .edit, let selection, !working, quote == nil else { return false }
+        return cleanupSource?.file != selection && !cleanupPromptEdited
     }
 
     func open() async {
@@ -446,15 +508,22 @@ final class GenerationWorkspace: ObservableObject {
                service == nil, credentialSource == source {
                 installService(anonymous, hasKey: false, loadedCredentials: false)
             }
-            if credentialSource == source { report(error) }
+            if credentialSource == source {
+                report(error, during: .connectingKey) { [weak self] in
+                    guard let self else { return }
+                    self.installService(nil, hasKey: false)
+                    Task { await self.open() }
+                }
+            }
         }
     }
 
-    func connectFromGopass() async -> Bool {
+    func connectFromGopass(_ choices: ConnectionChoices = .init()) async -> Bool {
         guard !preparingGopass else { return false }
         selectCredentialSource(.gopass)
         if service != nil { installService(nil, hasKey: false) }
-        return await openGopass()
+        guard await openGopass(), let service else { return false }
+        return await apply(choices, on: service)
     }
 
     private func openGopass() async -> Bool {
@@ -469,7 +538,7 @@ final class GenerationWorkspace: ObservableObject {
             installService(newService, hasKey: false, loadedCredentials: true)
             return await checkGopass(for: newService)
         } catch {
-            if credentialSource == .gopass { report(error) }
+            if credentialSource == .gopass { report(error, during: .connectingKey) }
             return false
         }
     }
@@ -484,19 +553,18 @@ final class GenerationWorkspace: ObservableObject {
             _ = try await GopassCredential.read()
             guard !Task.isCancelled, service === generation else { return false }
             hasCredential = true
-            message = nil
-            enableCloudAIIfNeeded()
+            notice = nil
             if LuttySettings.shared.cloudAIEnabled {
                 teardownBag.replace("keyUsage", task: Task { [weak self] in await self?.refreshKeyUsage() })
             }
             return true
         } catch {
-            if service === generation { report(error) }
+            if service === generation { report(error, during: .connectingKey) }
             return false
         }
     }
 
-    func connectFromKeychain() async -> Bool {
+    func connectFromKeychain(_ choices: ConnectionChoices = .init()) async -> Bool {
         do {
             let newService = try await Task.detached {
                 guard let key = try GenerationCredential.load() else { throw GenerationError.missingCredential }
@@ -504,18 +572,20 @@ final class GenerationWorkspace: ObservableObject {
             }.value
             selectCredentialSource(.keychain)
             installService(newService, hasKey: true, loadedCredentials: true)
-            enableCloudAIIfNeeded()
+            guard await apply(choices, on: newService) else { return false }
             if LuttySettings.shared.cloudAIEnabled {
                 teardownBag.replace("keyUsage", task: Task { [weak self] in await self?.refreshKeyUsage() })
             }
             return true
         } catch {
-            report(error)
+            report(error, during: .connectingKey)
             return false
         }
     }
 
-    func updateKey(_ key: String?) async -> Bool {
+    /// Saves or, with nil, forgets the key. `choices` carries the spending limit and the Cloud AI switch from the same
+    /// sheet; without them neither changes.
+    func updateKey(_ key: String?, _ choices: ConnectionChoices = .init()) async -> Bool {
         let removeFromKeychain = credentialSource == .keychain
         do {
             let newService = try await Task.detached {
@@ -526,15 +596,13 @@ final class GenerationWorkspace: ObservableObject {
             }.value
             selectCredentialSource(key == nil ? .disconnected : .keychain)
             installService(newService, hasKey: key != nil, loadedCredentials: true)
-            if key != nil {
-                enableCloudAIIfNeeded()
-                if LuttySettings.shared.cloudAIEnabled {
-                    teardownBag.replace("keyUsage", task: Task { [weak self] in await self?.refreshKeyUsage() })
-                }
+            guard await apply(choices, on: newService) else { return false }
+            if key != nil, LuttySettings.shared.cloudAIEnabled {
+                teardownBag.replace("keyUsage", task: Task { [weak self] in await self?.refreshKeyUsage() })
             }
             return true
         } catch {
-            report(error)
+            report(error, during: .connectingKey)
             return false
         }
     }
@@ -564,7 +632,8 @@ final class GenerationWorkspace: ObservableObject {
         serviceLoadedCredentials = newService != nil && loadedCredentials
         hasCredential = hasKey
         keyUsage = nil
-        message = nil
+        keyRejected = false
+        clearNotice()
         guard newService != nil else { return }
         for draft in Array(drafts.values) + [cleanupImage, cleanupVideo] { draft.resetCatalog() }
         catalogRevision += 1
@@ -583,7 +652,20 @@ final class GenerationWorkspace: ObservableObject {
                 displayedModels(for: draft, catalog: catalog)
             }
         }
-        catch { if self.service === service, !Task.isCancelled { report(error) } }
+        catch {
+            guard self.service === service, !Task.isCancelled else { return }
+            report(error, during: .loadingModels) { [weak self, weak draft] in
+                guard let self, let draft else { return }
+                Task { await self.loadModels(for: draft, refresh: refresh) }
+            }
+        }
+    }
+
+    /// Reads roughly what each shown model costs with the current settings, from published prices. Models without a
+    /// price keep "Price shown before you send"; a failure changes nothing else.
+    func loadPrices(for draft: GenerationDraft) async {
+        guard LuttySettings.shared.cloudAIEnabled, let service, !draft.catalog.isEmpty else { return }
+        await draft.loadPrices(using: service, models: displayedModels(for: draft))
     }
 
     /// Lists every group's catalog for Settings ▸ Cloud AI, one after another.
@@ -655,7 +737,13 @@ final class GenerationWorkspace: ObservableObject {
     func loadDetails(for draft: GenerationDraft) async {
         guard LuttySettings.shared.cloudAIEnabled, let service else { return }
         do { try await draft.loadDetails(using: service) }
-        catch { if self.service === service, !Task.isCancelled { report(error) } }
+        catch {
+            guard self.service === service, !Task.isCancelled else { return }
+            report(error, during: .loadingModels) { [weak self, weak draft] in
+                guard let self, let draft else { return }
+                Task { await self.loadDetails(for: draft) }
+            }
+        }
     }
 
     /// Adds references to the composer. Cloud Edit takes its one source from Media, so references added while it is
@@ -678,9 +766,9 @@ final class GenerationWorkspace: ObservableObject {
         guard let service, canReview(draft), let candidate = draft.request(outputDirectory: output) else { return }
         activate(draft)
         working = true
-        message = nil
+        clearNotice()
         reviewingDraft = draft
-        let background = jobMonitor.start("Get generation estimate", kind: .generation, sourceDestination: .generation)
+        let background = jobMonitor.start("Get Cloud AI price", kind: .generation, sourceDestination: .generation)
         let monitor = jobMonitor
         let task = Task { [weak self] in
             defer {
@@ -699,9 +787,14 @@ final class GenerationWorkspace: ObservableObject {
                 monitor.finish(background)
             } catch {
                 let cancelled = Task.isCancelled || error is CancellationError
-                monitor.finish(background, state: cancelled ? .cancelled : .failed,
-                               detail: cancelled ? nil : error.localizedDescription)
-                if !cancelled { self?.report(error) }
+                let problem = cancelled ? nil : GenerationNotice.describing(error, during: .checkingPrice)
+                monitor.finish(background, state: cancelled ? .cancelled : .failed, detail: problem?.text)
+                if !cancelled {
+                    self?.report(error, during: .checkingPrice) { [weak self, weak draft] in
+                        guard let self, let draft else { return }
+                        self.review(folder: folder, draft: draft)
+                    }
+                }
             }
         }
         reviewTask = task
@@ -712,10 +805,10 @@ final class GenerationWorkspace: ObservableObject {
         guard LuttySettings.shared.cloudAIEnabled, let service, let approved = reviewed.upperBoundUSD, !working else { return }
         working = true
         quote = nil
-        message = nil
+        clearNotice()
         let title = "Generate \(reviewed.request.kind.rawValue)"
         let shortModel = reviewed.request.modelID.split(separator: "/").last.map(String.init) ?? reviewed.request.modelID
-        let background = jobMonitor.start(title, kind: .generation, detail: "Submitting to OpenRouter",
+        let background = jobMonitor.start(title, kind: .generation, detail: "Sending to OpenRouter",
                                           scope: shortModel, sourceDestination: .generation)
         let monitor = jobMonitor
         let task = Task { [weak self] in
@@ -752,7 +845,7 @@ final class GenerationWorkspace: ObservableObject {
                             background,
                             title: title,
                             scope: shortModel,
-                            detail: "Check Cloud AI for any submitted job.",
+                            detail: "Look in Cloud AI to see whether this was sent.",
                             resumable: false,
                             attachment: nil,
                             actions: nil,
@@ -760,17 +853,18 @@ final class GenerationWorkspace: ObservableObject {
                         )
                     } else {
                         monitor.markPaused(background, reason: .userPaused,
-                                           detail: "Check Cloud AI for any submitted job.", resumable: false)
+                                           detail: "Look in Cloud AI to see whether this was sent.", resumable: false)
                     }
                 } else {
-                    monitor.finish(background, state: .failed, detail: error.localizedDescription)
-                    self?.report(error)
+                    monitor.finish(background, state: .failed,
+                                   detail: GenerationNotice.describing(error, during: .submitting)?.text)
+                    self?.report(error, during: .submitting)
                 }
                 await self?.refreshJobs()
             }
         }
         submission = task
-        jobMonitor.setCancellation(background, label: "Stop Local Task") { task.cancel() }
+        jobMonitor.setCancellation(background, label: "Stop") { task.cancel() }
     }
 
     func refreshJobs() async {
@@ -828,7 +922,36 @@ final class GenerationWorkspace: ObservableObject {
                 }
                 await refreshBudget()
             }
-        } catch { report(error) }
+        } catch {
+            report(error, during: .readingJobs) { [weak self] in
+                guard let self else { return }
+                Task { await self.refreshJobs() }
+            }
+        }
+    }
+
+    /// Looks up jobs that were still being made when Lutty last quit. These are free status checks: nothing is sent to
+    /// be made, nothing is downloaded, and a finished one waits as "Ready to download".
+    func checkUnfinishedJobs() async {
+        guard LuttySettings.shared.cloudAIEnabled else { return }
+        await open()
+        guard LuttySettings.shared.cloudAIEnabled, hasCredential else { return }
+        await refreshJobs()
+        for job in jobs where job.needsStatusCheck && !waiting.contains(job.id) {
+            performJobAction(job.id, detail: "Checking with OpenRouter", stopLabel: "Stop Checking") { service in
+                try await service.wait(job.id)
+            }
+        }
+    }
+
+    /// The current limits, for a sheet that may open before Cloud AI does. Reads only this Mac's record: no key.
+    func readBudget() async {
+        guard service == nil else { return await refreshBudget() }
+        guard let snapshot = try? await Task.detached(operation: {
+            try await GenerationService(apiKey: nil).budgetSnapshot()
+        }).value, service == nil else { return }
+        budget = snapshot.budget
+        periodSpendUSD = snapshot.periodSpendUSD
     }
 
     func refreshBudget() async {
@@ -840,7 +963,7 @@ final class GenerationWorkspace: ObservableObject {
                 periodSpendUSD = snapshot.periodSpendUSD
             }
         } catch {
-            if self.service === service { report(error) }
+            if self.service === service { report(error, during: .readingJobs) }
         }
     }
 
@@ -851,7 +974,7 @@ final class GenerationWorkspace: ObservableObject {
             await refreshBudget()
             return true
         } catch {
-            report(error)
+            report(error, during: .savingLimit)
             return false
         }
     }
@@ -860,17 +983,28 @@ final class GenerationWorkspace: ObservableObject {
         guard LuttySettings.shared.cloudAIEnabled, let service, hasCredential else { return }
         do {
             let usage = try await service.keyUsage()
-            if self.service === service { keyUsage = usage }
-        } catch { report(error) }
+            if self.service === service {
+                keyUsage = usage
+                keyRejected = false
+            }
+        } catch {
+            guard self.service === service else { return }
+            if case GenerationError.http(401, _) = error { keyRejected = true }
+            report(error, during: .connectingKey) { [weak self] in
+                guard let self else { return }
+                Task { await self.refreshKeyUsage() }
+            }
+        }
     }
 
     func startWaiting(_ id: UUID) {
         guard LuttySettings.shared.cloudAIEnabled else {
-            message = "Enable Cloud AI in Settings › Cloud AI to check remote jobs."
+            notice = .init(severity: .info, title: "Cloud AI is off.", message: "Turn it on to check this job.",
+                           action: .turnOnCloudAI)
             return
         }
         let monitor = jobMonitor
-        performJobAction(id, detail: "Waiting for OpenRouter", stopLabel: "Stop Monitoring") { [weak self] service in
+        performJobAction(id, detail: "Waiting for OpenRouter", stopLabel: "Stop Checking") { [weak self] service in
             let job = try await service.wait(id)
             if job.state == .ready {
                 monitor.run(id, detail: "Downloading result")
@@ -892,7 +1026,8 @@ final class GenerationWorkspace: ObservableObject {
 
     func download(_ id: UUID) {
         guard LuttySettings.shared.cloudAIEnabled else {
-            message = "Enable Cloud AI in Settings › Cloud AI to download results."
+            notice = .init(severity: .info, title: "Cloud AI is off.", message: "Turn it on to download this result.",
+                           action: .turnOnCloudAI)
             return
         }
         performJobAction(id, detail: "Downloading result", stopLabel: "Stop Download") { service in
@@ -905,6 +1040,7 @@ final class GenerationWorkspace: ObservableObject {
         guard LuttySettings.shared.cloudAIEnabled, let service, pending[id] == nil else { return }
         dismissedActivityJobIDs.remove(id)
         let knownJob = jobs.first(where: { $0.id == id })
+        let stage: GenerationNotice.Stage = knownJob?.state == .ready ? .downloading : .checkingJob
         let title = knownJob.map { "Generate \($0.kind.rawValue)" } ?? "Generated media"
         let scope = knownJob?.shortModel
         let initialAttachment = knownJob.map(activityAttachment(for:))
@@ -948,7 +1084,7 @@ final class GenerationWorkspace: ObservableObject {
                                 id,
                                 title: title,
                                 scope: currentJob?.shortModel ?? scope,
-                                detail: isReady ? "Result ready to download." : "Resume monitoring in Cloud AI.",
+                                detail: isReady ? "Result ready to download." : Self.stoppedCheckingText,
                                 resumable: true,
                                 attachment: attachment,
                                 actions: actions,
@@ -957,16 +1093,20 @@ final class GenerationWorkspace: ObservableObject {
                                 }
                             )
                         } else {
-                            monitor.finish(id, state: .failed, detail: error.localizedDescription,
+                            monitor.finish(id, state: .failed, detail: GenerationNotice.describing(error, during: stage)?.text,
                                            attachment: attachment, actions: actions)
                         }
                     }
-                    if !cancelled, self.service === service { self.report(error) }
+                    if !cancelled, self.service === service {
+                        self.report(error, during: stage) { [weak self] in
+                            if stage == .downloading { self?.download(id) } else { self?.startWaiting(id) }
+                        }
+                    }
                 } else if cancelled {
-                    monitor.markPaused(id, reason: .userPaused, detail: "Resume monitoring in Cloud AI.",
+                    monitor.markPaused(id, reason: .userPaused, detail: Self.stoppedCheckingText,
                                        resumable: true, attachment: initialAttachment)
                 } else {
-                    monitor.finish(id, state: .failed, detail: error.localizedDescription,
+                    monitor.finish(id, state: .failed, detail: GenerationNotice.describing(error, during: stage)?.text,
                                    attachment: initialAttachment, actions: initialActions)
                 }
             }
@@ -1042,7 +1182,7 @@ final class GenerationWorkspace: ObservableObject {
             jobMonitor.finish(
                 job.id,
                 state: .failed,
-                detail: job.message,
+                detail: job.problem()?.text ?? job.message,
                 attachment: attachment,
                 actions: actions
             )
@@ -1052,7 +1192,7 @@ final class GenerationWorkspace: ObservableObject {
                 job.id,
                 title: "Generate \(job.kind.rawValue)",
                 scope: job.shortModel,
-                detail: "Resume monitoring in Cloud AI.",
+                detail: Self.stoppedCheckingText,
                 resumable: true,
                 attachment: attachment,
                 actions: actions,
@@ -1135,15 +1275,32 @@ final class GenerationWorkspace: ObservableObject {
         switch job.state {
         case .completed: (.completed, job.message)
         case .cancelled: (.cancelled, job.message)
-        case .failed, .expired, .unresolved: (.failed, job.message)
-        case .submitting, .pending, .running: (.paused, "Resume monitoring in Cloud AI.")
+        case .failed, .expired, .unresolved: (.failed, job.problem()?.text ?? job.message)
+        case .submitting, .pending, .running: (.paused, Self.stoppedCheckingText)
         case .ready: (.paused, "Result ready to download.")
         }
     }
 
-    private func report(_ error: Error) {
-        if error is CancellationError { return }
-        message = (error as? GopassCredential.Failure)?.localizedDescription ??
-            (error as? GenerationError)?.localizedDescription ?? "The generation operation could not complete."
+    static let stoppedCheckingText = "Not finished when Lutty last checked. Resume to check again."
+
+    /// Shows a failure in plain words. `retry` must be free: loading, checking or downloading, never sending.
+    private func report(_ error: any Error, during stage: GenerationNotice.Stage, retry: (() -> Void)? = nil) {
+        guard let next = GenerationNotice.describing(error, during: stage) else { return }
+        notice = next
+        self.retry = next.action == .tryAgain ? retry : nil
+    }
+
+    func clearNotice() {
+        notice = nil
+        retry = nil
+    }
+
+    /// Nil when there is nothing to repeat, so the banner leaves out Try Again.
+    var canRetry: Bool { retry != nil }
+
+    func retryNotice() {
+        let again = retry
+        clearNotice()
+        again?()
     }
 }

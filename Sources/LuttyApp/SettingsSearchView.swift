@@ -61,7 +61,7 @@ struct SettingsSearchView: View {
             id: "group.aiAccount",
             title: "Cloud AI Access & Spending Limits",
             breadcrumb: "Cloud AI › Cloud Access & Account",
-            summary: "Enable Cloud AI, manage your OpenRouter API key, check remote credit balance, and set local spending limits.",
+            summary: "Turn Cloud AI on, add your OpenRouter key, check your credit and set a spending limit.",
             keywords: ["ai", "cloud ai", "ai generation", "generation", "openrouter", "account", "api key", "keychain", "gopass", "budget", "spending", "limits", "balance"],
             targetSection: .ai,
             disclosureID: "settings.ai.account"
@@ -132,7 +132,7 @@ struct SettingsSearchView: View {
             if matchedDescriptors.isEmpty && matchedGroups.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(query.isEmpty
-                         ? "No settings are currently overridden."
+                         ? "You haven’t changed any settings."
                          : "No setting matches ‘\(query)’.")
                         .font(LuttyTheme.bodyFont)
                         .foregroundStyle(LuttyTheme.secondary)
@@ -295,6 +295,7 @@ struct SettingsSearchView: View {
         case "settings.privacy.network": "Network & Cloud Services"
         case "settings.privacy.permissions": "macOS Permissions"
         case "settings.keys.search": "Filter & Profile"
+        case "settings.keys.recordCues": "Global Recording Cues"
         default: nil
         }
     }

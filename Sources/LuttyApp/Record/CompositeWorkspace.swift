@@ -223,6 +223,16 @@ final class CompositeWorkspace: ObservableObject {
     @Published private(set) var sourceWaveforms: [String: [Float]] = [:]
     @Published private(set) var suggestedScenes: [CompositeSuggestedScene] = []
 
+    /// Zoom and snapping for the transport row, set by the workspace that owns them.
+    var timelineControls: CompositeTimelineControls?
+    /// True while the lanes show, so the transport row offers zoom and snapping only with a timeline to act on.
+    @Published var showsTimelineTools = false
+
+    /// Something to watch: a recording, or a title card. An empty project's placeholder scene doesn't count.
+    var hasContent: Bool {
+        !project.sources.isEmpty || project.scenes.contains { $0.titleCard != nil }
+    }
+
     // UX-249: Direct Focus Region drawing mode
     @Published private(set) var isEditingFocusRegion = false
     @Published var focusRegionDraft = CompositeRect(x: 0.15, y: 0.15, width: 0.70, height: 0.70)
@@ -239,6 +249,8 @@ final class CompositeWorkspace: ObservableObject {
     private var history = BoundedSnapshotHistory<HistorySnapshot>(maxDepth: 100)
     private var undoLabelStack: [String] = []
     private var redoLabelStack: [String] = []
+    /// The edit that just went into history, while more of the same can still join it.
+    private var lastJoinedEdit: (key: String, at: TimeInterval)?
     private var studioDragBaselineProject: CompositeProject?
 
     private var playbackCancellables: Set<AnyCancellable> = []
@@ -251,6 +263,11 @@ final class CompositeWorkspace: ObservableObject {
     }
     private var exportJobID: UUID?
     private var exportGeneration: UInt64 = 0
+    private var exportTime = ExportTimeEstimate()
+    /// The name of the file being written.
+    private var exportFileName = ""
+    /// Runs the failed export again with everything it was first given.
+    private(set) var retryLastExport: (() -> Void)?
     private lazy var photosSaver = PhotosWorkspace()
     private var regionDetectionTask: Task<Void, Never>? {
         didSet { teardownBag.track("regionDetection", task: regionDetectionTask) }
@@ -265,6 +282,9 @@ final class CompositeWorkspace: ObservableObject {
     var sourceEditsProvider: (([CompositeSource]) -> [String: CompositeSourceEditOverrides])?
     /// Notifies `Workspace` to persist `CompositeProject` into `LibrarySnapshot.compositeProjects`.
     var onProjectChanged: ((CompositeProject) -> Void)?
+    /// Saves lengths and sound details read from the files themselves. Nobody changed anything, so opening a project
+    /// must not make it ask to be saved.
+    var onSourceFactsRead: ((CompositeProject) -> Void)?
     /// Synchronizes layout selection back to `RecordWorkspace` (Capture/Composite share one project).
     var onLayoutSynced: ((String) -> Void)?
     /// Reports committed Composite mutations as Automation steps when workflow recording is active.
@@ -424,7 +444,7 @@ final class CompositeWorkspace: ObservableObject {
 
     func undo(steps: Int) {
         guard steps > 0 else { return }
-        var lastEntry: BoundedSnapshotHistory<HistorySnapshot>.Entry?
+        lastJoinedEdit = nil
         var applied = 0
         for _ in 0..<steps {
             guard let entry = history.undo(current: currentHistorySnapshot) else { break }
@@ -436,13 +456,12 @@ final class CompositeWorkspace: ObservableObject {
             project = entry.snapshot.project
             selectedSceneID = entry.snapshot.selectedSceneID
             selectedSourceID = entry.snapshot.selectedSourceID
-            lastEntry = entry
             applied += 1
         }
-        guard let lastEntry else { return }
+        guard applied > 0 else { return }
         syncHistoryFlags()
         replan(notifyPersistence: true)
-        notice = applied == 1 ? "Undid \(lastEntry.title)." : "Undid \(applied) Composite changes."
+        notice = nil
     }
 
     func redo() {
@@ -451,7 +470,7 @@ final class CompositeWorkspace: ObservableObject {
 
     func redo(steps: Int) {
         guard steps > 0 else { return }
-        var lastEntry: BoundedSnapshotHistory<HistorySnapshot>.Entry?
+        lastJoinedEdit = nil
         var applied = 0
         for _ in 0..<steps {
             guard let entry = history.redo(current: currentHistorySnapshot) else { break }
@@ -463,13 +482,12 @@ final class CompositeWorkspace: ObservableObject {
             project = entry.snapshot.project
             selectedSceneID = entry.snapshot.selectedSceneID
             selectedSourceID = entry.snapshot.selectedSourceID
-            lastEntry = entry
             applied += 1
         }
-        guard let lastEntry else { return }
+        guard applied > 0 else { return }
         syncHistoryFlags()
         replan(notifyPersistence: true)
-        notice = applied == 1 ? "Redid \(lastEntry.title)." : "Redid \(applied) Composite changes."
+        notice = nil
     }
 
     private func recordHistorySnapshot(_ snapshot: HistorySnapshot, title: String) {
@@ -481,12 +499,17 @@ final class CompositeWorkspace: ObservableObject {
         redoLabelStack.removeAll()
     }
 
-    private func commit(_ label: String, _ mutate: (inout CompositeProject) -> Void) {
+    /// Edits that share a `joining` key within a second of each other become one undo step, so typing a word or
+    /// dragging a slider doesn't fill the history.
+    private func commit(_ label: String, joining key: String? = nil, _ mutate: (inout CompositeProject) -> Void) {
         var next = project
         mutate(&next)
         guard next != project else { return }
 
-        recordHistorySnapshot(currentHistorySnapshot, title: label)
+        let now = ProcessInfo.processInfo.systemUptime
+        let joins = key != nil && lastJoinedEdit?.key == key && now - (lastJoinedEdit?.at ?? 0) < 1 && history.canUndo
+        if !joins { recordHistorySnapshot(currentHistorySnapshot, title: label) }
+        lastJoinedEdit = key.map { ($0, now) }
         project = next
         repairSelection()
         syncHistoryFlags()
@@ -514,6 +537,7 @@ final class CompositeWorkspace: ObservableObject {
         pause()
         lastExportURL = nil
         exportError = nil
+        retryLastExport = nil
         notice = nil
         exportProgress = 0
         planError = nil
@@ -525,6 +549,7 @@ final class CompositeWorkspace: ObservableObject {
         history.clear()
         undoLabelStack.removeAll()
         redoLabelStack.removeAll()
+        lastJoinedEdit = nil
         syncHistoryFlags()
     }
 
@@ -532,6 +557,25 @@ final class CompositeWorkspace: ObservableObject {
     func dismissLastExportStatus() {
         lastExportURL = nil
         exportError = nil
+        retryLastExport = nil
+    }
+
+    func dismissNotice() {
+        notice = nil
+    }
+
+    /// The export under way, for the header on both Compose and Export.
+    var headerRunning: PrimaryActionHeader.Running? {
+        guard isExporting else { return nil }
+        let left = exportTime.remaining(at: ProcessInfo.processInfo.systemUptime)
+        return .init(
+            title: "Exporting \(exportFileName)",
+            fraction: exportProgress > 0 ? exportProgress : nil,
+            detail: exportProgress > 0 ? left.map(ExportTimeEstimate.text) : "Getting ready",
+            cancelTitle: "Cancel Export",
+            cancelDetail: "Stops this export. Your project stays as it is.",
+            cancel: { [weak self] in self?.cancelExport() }
+        )
     }
 
     private func repairSelection() {
@@ -1087,10 +1131,10 @@ final class CompositeWorkspace: ObservableObject {
         }
     }
 
-    func updateSelectedScene(_ label: String, _ mutate: (inout CompositeScene) -> Void) {
+    func updateSelectedScene(_ label: String, joining key: String? = nil, _ mutate: (inout CompositeScene) -> Void) {
         guard let targetID = selectedScene?.id,
               let idx = project.scenes.firstIndex(where: { $0.id == targetID }) else { return }
-        commit(label) { proj in
+        commit(label, joining: key.map { "\($0).\(targetID)" }) { proj in
             guard proj.scenes.indices.contains(idx) else { return }
             mutate(&proj.scenes[idx])
         }
@@ -1144,13 +1188,26 @@ final class CompositeWorkspace: ObservableObject {
 
     func updateSelectedTitleCard(_ mutate: (inout CompositeTitleCard) -> Void) {
         guard let scene = selectedScene, scene.layoutID == "title-card" || scene.titleCard != nil else { return }
-        updateSelectedScene("Edit Title Card") { scene in
+        updateSelectedScene("Edit Title Card", joining: "titleCard") { scene in
             var card = scene.titleCard ?? CompositeTitleCard(title: self.project.name)
             mutate(&card)
             scene.titleCard = card
             if scene.name == nil || scene.name == "Title Card" || scene.name != card.title {
                 scene.name = card.title.isEmpty ? "Title Card" : card.title
             }
+        }
+    }
+
+    /// How long the selected title card shows, or nil when the selected scene isn't one.
+    var selectedTitleCardSeconds: Double? {
+        guard let scene = selectedScene, scene.titleCard != nil else { return nil }
+        return project.shownSeconds(ofScene: scene.id) ?? max(0.5, duration - scene.startSeconds)
+    }
+
+    func setSelectedTitleCardSeconds(_ seconds: Double) {
+        guard let scene = selectedScene, scene.titleCard != nil else { return }
+        commit("Change Title Card Length", joining: "titleCardLength.\(scene.id)") { proj in
+            proj = proj.settingTitleCardSeconds(seconds, sceneID: scene.id)
         }
     }
 
@@ -2280,6 +2337,9 @@ final class CompositeWorkspace: ObservableObject {
         isExporting = true
         exportProgress = 0
         exportError = nil
+        retryLastExport = nil
+        exportTime = ExportTimeEstimate()
+        exportFileName = destination.lastPathComponent
 
         let jobID = jobs.start(jobTitle, kind: .composite, detail: "Preparing…")
         exportJobID = jobID
@@ -2301,6 +2361,7 @@ final class CompositeWorkspace: ObservableObject {
                             )
                             if let self, self.exportGeneration == generation,
                                abs(fraction - self.exportProgress) >= 0.005 || fraction >= 1.0 {
+                                self.exportTime.record(fraction, at: ProcessInfo.processInfo.systemUptime)
                                 self.exportProgress = fraction
                             }
                         }
@@ -2370,7 +2431,7 @@ final class CompositeWorkspace: ObservableObject {
                 )
                 self.exportProgress = 1.0
                 self.lastExportURL = outputURL
-                self.notice = "Exported \(outputURL.lastPathComponent)."
+                self.notice = nil
                 self.jobs.finish(
                     jobID,
                     state: .completed,
@@ -2381,7 +2442,7 @@ final class CompositeWorkspace: ObservableObject {
                 )
             case .failure(let error):
                 if error is CancellationError {
-                    self.notice = "Composite export cancelled."
+                    self.notice = nil
                     self.jobs.finish(
                         jobID,
                         state: .cancelled,
@@ -2395,20 +2456,22 @@ final class CompositeWorkspace: ObservableObject {
                     let retryPlan = planOverride
                     let retryTitle = titleOverride
                     let retryBase = baseDirectoryOverride
+                    let retry: () -> Void = { [weak self] in
+                        self?.exportVideo(
+                            to: retryDestination,
+                            planOverride: retryPlan,
+                            titleOverride: retryTitle,
+                            baseDirectoryOverride: retryBase
+                        )
+                    }
+                    self.retryLastExport = retry
                     self.jobs.finish(
                         jobID,
                         state: .failed,
                         detail: error.localizedDescription,
                         attachment: ActivityAttachment(canRetry: true),
                         actions: ActivityRowActions(
-                            onRetry: { [weak self] in
-                                self?.exportVideo(
-                                    to: retryDestination,
-                                    planOverride: retryPlan,
-                                    titleOverride: retryTitle,
-                                    baseDirectoryOverride: retryBase
-                                )
-                            },
+                            onRetry: retry,
                             onDismiss: { [weak self] in self?.dismissLastExportStatus() }
                         )
                     )
@@ -2525,7 +2588,8 @@ final class CompositeWorkspace: ObservableObject {
             if projectChanged {
                 self.project = updated
             }
-            self.replan(notifyPersistence: projectChanged)
+            self.replan(notifyPersistence: false)
+            if projectChanged { self.onSourceFactsRead?(self.project) }
             self.loadSourceWaveformsIfNeeded()
         }
     }

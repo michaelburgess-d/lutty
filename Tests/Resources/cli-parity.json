@@ -1957,7 +1957,7 @@
       ],
       "status": "partial",
       "history": "n/a",
-      "missing": "Returns from an editing tab to Record \u203a Composite via the transient round-trip return pill.",
+      "missing": "Returns from an editing tab to Record › Composite via the transient round-trip return pill.",
       "decision": "exempt",
       "reason": "Transient GUI round-trip breadcrumb pill; CLI navigates directly via view page record --section composite."
     },
@@ -2205,6 +2205,325 @@
       "cli": [
         "depth status",
         "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "newProject",
+      "where": "Sources/LuttyCore/Shortcuts.swift:198",
+      "cli": [
+        "project init"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "openProject",
+      "where": "Sources/LuttyCore/Shortcuts.swift:198",
+      "cli": [
+        "project info"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "saveProject",
+      "where": "Sources/LuttyCore/Shortcuts.swift:198",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Saves the open project now.",
+      "decision": "exempt",
+      "reason": "The CLI has no open project: each project command saves the package it changes."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "saveProjectAs",
+      "where": "Sources/LuttyCore/Shortcuts.swift:198",
+      "cli": [
+        "project save-as"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "closeProject",
+      "where": "Sources/LuttyCore/Shortcuts.swift:198",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Closes the open project and shows the Hub.",
+      "decision": "exempt",
+      "reason": "The CLI has no open project to close."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "projectSettings",
+      "where": "Sources/LuttyCore/Shortcuts.swift:198",
+      "cli": [
+        "project rename",
+        "project kind set",
+        "project tabs set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "videoTab",
+      "where": "Sources/LuttyCore/Shortcuts.swift:200",
+      "cli": [
+        "view page"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "goToStart",
+      "where": "Sources/LuttyCore/Shortcuts.swift:202",
+      "cli": [
+        "transport seek"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "goToEnd",
+      "where": "Sources/LuttyCore/Shortcuts.swift:202",
+      "cli": [
+        "transport seek"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "previousEdit",
+      "where": "Sources/LuttyCore/Shortcuts.swift:202",
+      "cli": [
+        "timeline list",
+        "transport seek"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "nextEdit",
+      "where": "Sources/LuttyCore/Shortcuts.swift:202",
+      "cli": [
+        "timeline list",
+        "transport seek"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "backTenFrames",
+      "where": "Sources/LuttyCore/Shortcuts.swift:202",
+      "cli": [
+        "transport step"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "forwardTenFrames",
+      "where": "Sources/LuttyCore/Shortcuts.swift:202",
+      "cli": [
+        "transport step"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "trimStartToPlayhead",
+      "where": "Sources/LuttyCore/Shortcuts.swift:204",
+      "cli": [
+        "timeline trim"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "trimEndToPlayhead",
+      "where": "Sources/LuttyCore/Shortcuts.swift:204",
+      "cli": [
+        "timeline trim"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "trimStartEarlier",
+      "where": "Sources/LuttyCore/Shortcuts.swift:205",
+      "cli": [
+        "timeline trim"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "trimStartLater",
+      "where": "Sources/LuttyCore/Shortcuts.swift:205",
+      "cli": [
+        "timeline trim"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "trimEndEarlier",
+      "where": "Sources/LuttyCore/Shortcuts.swift:205",
+      "cli": [
+        "timeline trim"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "trimEndLater",
+      "where": "Sources/LuttyCore/Shortcuts.swift:205",
+      "cli": [
+        "timeline trim"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "toggleSnapping",
+      "where": "Sources/LuttyCore/Shortcuts.swift:206",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Pulls a dragged edge to nearby cuts.",
+      "decision": "exempt",
+      "reason": "Snapping only affects dragging; CLI commands take exact times."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "timelineZoomIn",
+      "where": "Sources/LuttyCore/Shortcuts.swift:206",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Zooms the timeline in.",
+      "decision": "exempt",
+      "reason": "The timeline zoom is view state of the app window; it changes no media or edit."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "timelineZoomOut",
+      "where": "Sources/LuttyCore/Shortcuts.swift:206",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Zooms the timeline out.",
+      "decision": "exempt",
+      "reason": "The timeline zoom is view state of the app window; it changes no media or edit."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "timelineFit",
+      "where": "Sources/LuttyCore/Shortcuts.swift:206",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Fits the timeline to its view.",
+      "decision": "exempt",
+      "reason": "The timeline zoom is view state of the app window; it changes no media or edit."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "expandPreview",
+      "where": "Sources/LuttyCore/Shortcuts.swift:208",
+      "cli": [
+        "view inspector",
+        "view lanes",
+        "view selector"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "fullScreenPreview",
+      "where": "Sources/LuttyCore/Shortcuts.swift:208",
+      "cli": [
+        "view fullscreen"
       ],
       "status": "covered",
       "history": "n/a",
@@ -6825,6 +7144,137 @@
       "reason": ""
     },
     {
+      "kind": "setting",
+      "id": "interface.reopenLastProject",
+      "where": "Sources/LuttySettings/SettingsRegistry.swift:19",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "general.dontSave",
+      "where": "Sources/LuttySettings/SettingsRegistry.swift:30",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "general.scrollOverControls",
+      "where": "Sources/LuttySettings/SettingsRegistry.swift:40",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "export.location",
+      "where": "Sources/LuttySettings/SettingsRegistry.swift:391",
+      "cli": [
+        "settings get",
+        "settings set",
+        "project init",
+        "export run"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "export.newProject.photoPreset",
+      "where": "Sources/LuttySettings/SettingsRegistry.swift:402",
+      "cli": [
+        "settings get",
+        "settings set",
+        "project init"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "export.newProject.videoPreset",
+      "where": "Sources/LuttySettings/SettingsRegistry.swift:414",
+      "cli": [
+        "settings get",
+        "settings set",
+        "project init"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "record.stopCue.onAir",
+      "where": "Sources/LuttySettings/SettingsRegistry.swift:496",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "appearance.layout.expandPreviewHides",
+      "where": "Sources/LuttySettings/SettingsRegistry.swift:878",
+      "cli": [
+        "settings get",
+        "settings set",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "appearance.viewer.openingZoom",
+      "where": "Sources/LuttySettings/SettingsRegistry.swift:888",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
       "kind": "workspaceMethod",
       "id": "MediaGrouping.sortScoreAndBurst",
       "where": "Sources/LuttyCore/MediaGrouping.swift:5",
@@ -6931,6 +7381,48 @@
       "cli": [
         "record quick",
         "record quick status"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "applyClearerSpeech",
+      "where": "Sources/LuttyApp/VideoNeededActions.swift:1",
+      "cli": [
+        "audio preset"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "timeline.reelPreviewsWhileIdle",
+      "where": "Sources/LuttySettings/SettingsRegistry.swift:1",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "appearance.layout.fullStripForVideo",
+      "where": "Sources/LuttySettings/SettingsRegistry.swift:1",
+      "cli": [
+        "settings get",
+        "settings set",
+        "view selector"
       ],
       "status": "covered",
       "history": "n/a",
@@ -7117,6 +7609,11 @@
     },
     {
       "id": "media missing relink",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media missing relink-folder",
       "inCapabilities": true,
       "inCLIdoc": true
     },

@@ -19,9 +19,9 @@ struct GoToTimePopover: View {
                     .font(LuttyTheme.secondaryFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.primary)
                 Spacer(minLength: 4)
-                Text(workspace.grade.timeline.hasEdits ? "Edited clock" : "Clip clock")
+                Text(workspace.grade.timeline.hasEdits ? "In your edited video" : "In the clip")
                     .font(LuttyTheme.microFont)
-                    .foregroundStyle(LuttyTheme.muted)
+                    .foregroundStyle(LuttyTheme.secondary)
             }
 
             HStack(spacing: 6) {
@@ -37,14 +37,14 @@ struct GoToTimePopover: View {
                             .fill(LuttyTheme.canvas)
                     }
                     .onSubmit { performSeek(openFinder: false) }
-                    .accessibilityLabel("Target timecode or seconds")
+                    .accessibilityLabel("Time to go to")
                     .accessibilityIdentifier("lutty.transport.goToTime.input")
 
                 Button("Go") {
                     performSeek(openFinder: false)
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: true, compact: true))
-                .optionTooltip("Go to Time", detail: "Seek the playhead to the entered time.")
+                .optionTooltip("Go to Time", detail: "Shows this time in the preview.")
             }
 
             if let error = errorMessage.value {
@@ -53,9 +53,9 @@ struct GoToTimePopover: View {
                     .foregroundStyle(LuttyTheme.error)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("Accepts seconds, MM:SS.mmm, or HH:MM:SS.mmm.")
+                Text("Type seconds, or minutes and seconds such as 5:40.")
                     .font(LuttyTheme.microFont)
-                    .foregroundStyle(LuttyTheme.muted)
+                    .foregroundStyle(LuttyTheme.secondary)
             }
 
             HStack(spacing: 6) {
@@ -63,7 +63,7 @@ struct GoToTimePopover: View {
                     performSeek(openFinder: true)
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                .optionTooltip("Find Frames Here", detail: "Seek to this time and open Find Frames in Time mode.")
+                .optionTooltip("Find Frames Here", detail: "Goes to this time and looks for still pictures around it.")
 
                 Spacer(minLength: 4)
 
@@ -71,7 +71,7 @@ struct GoToTimePopover: View {
                     workspace.goToTimePresented = false
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                .optionTooltip("Cancel", detail: "Close Go to Time without seeking.")
+                .optionTooltip("Cancel", detail: "Closes this and leaves the playhead where it is.")
             }
         }
         .padding(12)

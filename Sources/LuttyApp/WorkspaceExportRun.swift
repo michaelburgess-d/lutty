@@ -1,0 +1,317 @@
+import AppKit
+import LuttyCore
+import LuttyProject
+import SwiftUI
+
+/// The last press of Export once it has settled, shown where the button was pressed until the next one starts.
+struct ExportRunResult: Identifiable {
+    let id = UUID()
+    let report: ExportRunReport
+    let outputs: [URL]
+    /// The jobs of that press, so Retry runs only what failed.
+    let jobIDs: [UUID]
+    let canRetry: Bool
+    let projectID: UUID?
+}
+
+/// One press of Export is one thing: one progress, one Cancel, one notice, one reveal and one caption, however many
+/// files it makes.
+@MainActor
+extension Workspace {
+    // MARK: Starting
+
+    /// Queues what one press of Export made. More than one file becomes a group, so it is reported once.
+    func queueExportRun(_ pending: [AppExportJob], name: @autoclosure () -> String) {
+        var run = pending
+        if run.count > 1, run.allSatisfy({ $0.groupID == nil }) {
+            let id = UUID()
+            let groupName = name()
+            let folders = Set(run.map { $0.destination.deletingLastPathComponent().standardizedFileURL })
+            for index in run.indices {
+                run[index].groupID = id
+                run[index].groupKind = .files
+                run[index].groupName = groupName
+                run[index].groupDirectory = folders.count == 1 ? folders.first : nil
+            }
+        }
+        exportJobs += run
+        trackQueuedExports(run)
+        exportRunStarted()
+        scheduleExports()
+    }
+
+    /// The old result no longer describes what is happening, and a one-time choice of files has been used.
+    func exportRunStarted() {
+        lastExportRun = nil
+        endOneTimeExportScope()
+    }
+
+    /// "20 files · Instagram Feed", for the queue and Activity.
+    func exportRunName(_ jobs: [AppExportJob]) -> String {
+        let presets = Set(jobs.map(\.effectivePresetTitle))
+        let count = "\(jobs.count) \(jobs.count == 1 ? "file" : "files")"
+        return presets.count == 1 ? "\(count) · \(presets.first ?? "")" : count
+    }
+
+    // MARK: Running
+
+    /// Every media export job in a press that is still going, finished ones included.
+    private var runningExportJobs: [AppExportJob] {
+        recentExportDeliveries.filter(\.isActive).flatMap(\.jobs)
+    }
+
+    /// What the Export header shows while files are being made. Nil when nothing is.
+    var exportRunning: PrimaryActionHeader.Running? {
+        let jobs = runningExportJobs
+        guard !jobs.isEmpty else {
+            guard let preparation = exportPreparation else { return nil }
+            return .init(title: "Preparing to export", detail: "Reading the details your text uses",
+                         cancelTitle: "Cancel Export", cancelDetail: "Nothing has been written yet.",
+                         cancel: { [weak self] in
+                             self?.exportsAwaitingPreparation = []
+                             preparation.task.cancel()
+                         })
+        }
+        let finished = jobs.count { $0.status != .waiting && $0.status != .rendering }
+        let failed = jobs.count { $0.status == .failed }
+        var details: [String] = []
+        if !pausedExportVolumes.isEmpty, !jobs.contains(where: { $0.status == .rendering }) {
+            details.append("Waiting for space on the disk")
+        } else if let left = exportProgressStore.timeEstimate.remaining(at: ProcessInfo.processInfo.systemUptime) {
+            details.append(ExportTimeEstimate.text(left))
+        }
+        if failed > 0 { details.append("\(failed) failed") }
+        let isOne = jobs.count == 1
+        return .init(
+            title: ExportRunReport.runningTitle(finished: finished, total: jobs.count,
+                                                onlyFile: jobs.first?.destination.lastPathComponent),
+            fraction: exportRunFraction(jobs),
+            detail: details.isEmpty ? nil : details.joined(separator: " · "),
+            cancelTitle: isOne ? "Cancel Export" : "Cancel All",
+            cancelDetail: isOne ? "Stops this export. Your edits stay as they are."
+                : "Stops every file not finished yet. Finished files stay.",
+            cancel: { [weak self] in self?.cancelRunningExports() }
+        )
+    }
+
+    private func exportRunFraction(_ jobs: [AppExportJob]) -> Double {
+        guard !jobs.isEmpty else { return 0 }
+        let sum = jobs.reduce(0.0) { total, job in
+            switch job.status {
+            case .waiting: total
+            case .rendering: total + min(1, max(0, exportJobProgress[job.id] ?? 0))
+            case .done, .failed, .cancelled: total + 1
+            }
+        }
+        return sum / Double(jobs.count)
+    }
+
+    /// Feeds the time left. Called with each progress report and each finished file.
+    func noteExportRunProgress() {
+        let jobs = runningExportJobs
+        guard !jobs.isEmpty else {
+            exportProgressStore.timeEstimate = ExportTimeEstimate()
+            return
+        }
+        exportProgressStore.timeEstimate.record(exportRunFraction(jobs), at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    /// Cancels every media export that hasn't finished.
+    func cancelRunningExports() {
+        exportsAwaitingPreparation = []
+        exportPreparation?.task.cancel()
+        // Waiting files first, so none of them starts when a running one stops.
+        let waiting = exportJobs.filter { $0.status == .waiting }.map(\.id)
+        let rendering = exportJobs.filter { $0.status == .rendering }.map(\.id)
+        for id in waiting + rendering { cancelExport(id) }
+    }
+
+    /// The last result, while the project it belongs to is open.
+    var currentExportResult: ExportRunResult? {
+        lastExportRun.flatMap { $0.projectID == activeProject?.id ? $0 : nil }
+    }
+
+    // MARK: Finishing
+
+    /// Reports the press `id` belongs to, once none of its files is waiting or being made. Called for every way a job
+    /// can end, so a failed or cancelled last file doesn't leave the others unreported.
+    func reportExportRunIfSettled(_ id: UUID) {
+        guard let job = exportJobs.first(where: { $0.id == id }) else { return }
+        let jobs = job.isCombinedGroup ? exportJobs.filter { $0.groupID == job.groupID } : [job]
+        guard jobs.allSatisfy({ $0.status != .waiting && $0.status != .rendering }) else { return }
+        let done = jobs.filter { $0.status == .done }
+        let outputs = done.flatMap { exportActivityShareableOutputs(for: $0) }
+        let report = ExportRunReport(
+            outputs: outputs,
+            done: job.carouselSplitOutputs.isEmpty ? done.count : outputs.count,
+            failures: jobs.filter { $0.status == .failed }.map {
+                .init(file: $0.destination.lastPathComponent, reason: $0.error ?? "")
+            },
+            cancelled: jobs.count { $0.status == .cancelled }
+        )
+        let result = ExportRunResult(
+            report: report,
+            outputs: outputs,
+            jobIDs: jobs.map(\.id),
+            canRetry: jobs.contains { [.failed, .cancelled].contains($0.status) && $0.grade != nil },
+            projectID: activeProject?.id
+        )
+        lastExportRun = report.outcome == .cancelled ? nil : result
+
+        writeCarouselCaption(for: job, in: jobs)
+        // A carousel is one post, so it has one caption: its first slide's.
+        let captions = job.groupKind == .carousel
+            ? jobs.prefix(1).map { postNotes(for: $0.source).caption }
+            : jobs.map { postNotes(for: $0.source).caption }
+        _ = didCompleteExportHandoff(
+            outputs: outputs,
+            captionText: done.isEmpty ? nil : ExportRunReport.sharedCaption(Array(captions)),
+            announceCompletion: false
+        )
+        announceExportRun(result)
+    }
+
+    private func announceExportRun(_ result: ExportRunResult) {
+        guard result.report.outcome != .cancelled else { return }
+        lastCommandNotice = result.report.sentence
+        ExportSuccessCenter.shared.show(result, retry: result.canRetry ? { [weak self] in
+            self?.retryExportRun(result)
+        } : nil)
+        // Finder comes forward only when everything worked; otherwise it would cover what went wrong.
+        guard result.report.outcome == .done else { return }
+        revealAfterExport(result.outputs)
+    }
+
+    /// Runs the files of `result` that failed or were cancelled again.
+    func retryExportRun(_ result: ExportRunResult) {
+        guard let first = exportJobs.first(where: { result.jobIDs.contains($0.id) }) else { return }
+        if first.isCombinedGroup, let groupID = first.groupID {
+            retryFailedInExportGroup(groupID)
+        } else {
+            retryExport(first.id)
+        }
+    }
+
+    /// Writes the caption file of a finished job, where the person asked for one. Carousels write theirs once, when
+    /// the last slide settles.
+    func writeCaptionFile(at index: Int) {
+        let job = exportJobs[index]
+        guard job.writeCaptionSidecar, !(job.isCombinedGroup && job.groupKind == .carousel) else { return }
+        let notes = postNotes(for: job.source)
+        if !job.carouselSplitOutputs.isEmpty {
+            let folder = job.groupDirectory ?? job.destination.deletingLastPathComponent()
+            guard let text = notes.sidecarText() else { return }
+            exportJobs[index].captionSidecarOutput = try? PostNotes.writeSidecar(
+                text: text, beside: folder.appending(path: "caption.txt"))
+            return
+        }
+        // One file per picture: two formats, or two presets in a set, don't need the same words twice.
+        let source = job.source.standardizedFileURL
+        let folder = job.destination.deletingLastPathComponent().standardizedFileURL
+        let stem = job.destination.deletingPathExtension().lastPathComponent
+        let written = exportJobs.contains { other in
+            other.id != job.id && other.status == .done && other.captionSidecarOutput != nil
+                && other.source.standardizedFileURL == source
+                && other.destination.deletingLastPathComponent().standardizedFileURL == folder
+                && (job.groupID != nil && other.groupID == job.groupID
+                    || other.destination.deletingPathExtension().lastPathComponent == stem)
+        }
+        guard !written else { return }
+        exportJobs[index].captionSidecarOutput = try? PostNotes.writeSidecar(notes, beside: job.destination)
+    }
+
+    private func writeCarouselCaption(for job: AppExportJob, in slides: [AppExportJob]) {
+        guard job.isCombinedGroup, job.groupKind == .carousel,
+              slides.contains(where: { $0.writeCaptionSidecar }), slides.contains(where: { $0.status == .done }),
+              !slides.contains(where: { $0.captionSidecarOutput != nil }), let first = slides.first else { return }
+        // Every slide keeps its number, so a slide exported again later still matches the file.
+        let altTexts = slides.enumerated().map { (index: $0.offset + 1, altText: postNotes(for: $0.element.source).altText) }
+        guard let text = PostNotes.carouselSidecarText(caption: postNotes(for: first.source).caption,
+                                                       slideAltTexts: altTexts) else { return }
+        let folder = job.groupDirectory ?? job.destination.deletingLastPathComponent()
+        guard let written = try? PostNotes.writeSidecar(text: text, beside: folder.appending(path: "caption.txt")),
+              let index = exportJobs.firstIndex(where: { $0.id == first.id }) else { return }
+        exportJobs[index].captionSidecarOutput = written
+    }
+}
+
+/// What the last export came to, under the Export button: what was made, and Show in Finder, Share or Retry.
+struct ExportRunResultRow: View {
+    @ObservedObject var workspace: Workspace
+    let result: ExportRunResult
+
+    var body: some View {
+        let report = result.report
+        let shareable = ShareButton.shareableOutputs(finished: true, outputs: result.outputs)
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: ExportRunStyle.icon(report.outcome))
+                    .foregroundStyle(ExportRunStyle.tint(report.outcome))
+                    .accessibilityHidden(true)
+                Text(report.title)
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                LuttyCloseButton(label: "Dismiss", detail: "Hides this result. The files stay in Exports.",
+                                 accessibilityIdentifier: "lutty.export.result.dismiss") {
+                    workspace.lastExportRun = nil
+                }
+            }
+            if !report.detail.isEmpty {
+                Text(report.detail)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
+                if !result.outputs.isEmpty {
+                    LuttyIconButton(title: "Show in Finder", systemImage: "folder",
+                                    detail: result.outputs.count == 1 ? "Selects the exported file."
+                                        : "Selects all \(result.outputs.count) exported files.",
+                                    showsTitle: true) {
+                        ExportSuccessCenter.shared.revealOutputs(result.outputs)
+                    }
+                    .accessibilityIdentifier("lutty.export.result.showInFinder")
+                }
+                if !shareable.isEmpty { ShareButton(urls: shareable) }
+                if result.canRetry {
+                    LuttyIconButton(title: "Retry", systemImage: "arrow.clockwise",
+                                    detail: "Exports only the files that didn't finish, with the same edits and settings.",
+                                    showsTitle: true) {
+                        workspace.retryExportRun(result)
+                    }
+                    .accessibilityIdentifier("lutty.export.result.retry")
+                }
+            }
+        }
+        .padding(LuttyTheme.rowSpacing)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.controlCornerRadius) }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.export.result")
+    }
+}
+
+/// How each outcome looks. The symbol changes as well as the colour.
+enum ExportRunStyle {
+    static func icon(_ outcome: ExportRunReport.Outcome) -> String {
+        switch outcome {
+        case .done: "checkmark.circle.fill"
+        case .partly: "exclamationmark.triangle.fill"
+        case .failed: "xmark.octagon.fill"
+        case .cancelled: "minus.circle"
+        }
+    }
+
+    @MainActor
+    static func tint(_ outcome: ExportRunReport.Outcome) -> Color {
+        switch outcome {
+        case .done: LuttyTheme.success
+        case .partly: LuttyTheme.warning
+        case .failed: LuttyTheme.error
+        case .cancelled: LuttyTheme.secondary
+        }
+    }
+}

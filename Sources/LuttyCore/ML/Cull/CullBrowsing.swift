@@ -24,7 +24,7 @@ extension CullIssue {
         case .eyesClosed: "Eyes closed"
         case .overexposed: "Overexposed"
         case .underexposed: "Underexposed"
-        case .utility: "Utility"
+        case .utility: "Screenshot or document"
         }
     }
 }

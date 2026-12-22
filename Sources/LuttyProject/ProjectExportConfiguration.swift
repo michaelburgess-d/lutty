@@ -58,14 +58,14 @@ public struct MediaEditExportSettings: Codable, Equatable, Sendable {
     public init(
         scope: MediaEditExportScope = .current,
         mode: MediaEditExportMode = .presets,
-        photoPresetID: String = "instagram-feed",
-        videoPresetID: String = "instagram-reel",
-        activePresetID: String = "instagram-feed",
+        photoPresetID: String = ExportPresetCatalog.originalID,
+        videoPresetID: String = ExportPresetCatalog.originalID,
+        activePresetID: String = ExportPresetCatalog.originalID,
         selectedExportSetID: UUID? = nil,
         aspect: String = "Original",
         fillMode: String = "Fit (pad)",
         includeMetadata: Bool = true,
-        stripGPS: Bool = false,
+        stripGPS: Bool = true,
         dpi: Int? = nil,
         carouselFrame: String = "Feed 4:5",
         carouselUseGridOrder: Bool = true,
@@ -93,6 +93,15 @@ public struct MediaEditExportSettings: Codable, Equatable, Sendable {
         self.unknownFields = unknownFields
     }
 
+    /// What a value missing from a saved project means. Projects saved before new ones started with the
+    /// original size and no location keep the defaults they were saved under, so these must never change.
+    static let savedProjectDefaults = MediaEditExportSettings(
+        photoPresetID: "instagram-feed",
+        videoPresetID: "instagram-reel",
+        activePresetID: "instagram-feed",
+        stripGPS: false
+    )
+
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case scope
         case mode
@@ -116,7 +125,7 @@ public struct MediaEditExportSettings: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let defaults = MediaEditExportSettings()
+        let defaults = Self.savedProjectDefaults
         scope = try container.decodeIfPresent(MediaEditExportScope.self, forKey: .scope) ?? defaults.scope
         mode = try container.decodeIfPresent(MediaEditExportMode.self, forKey: .mode) ?? defaults.mode
         photoPresetID = try container.decodeIfPresent(String.self, forKey: .photoPresetID) ?? defaults.photoPresetID
@@ -350,8 +359,8 @@ public struct ProjectExportConfiguration: Codable, Equatable, Sendable {
         self.unknownFields = unknownFields
     }
 
-    /// Starting configuration for a new project of `kind`: project Exports folder destination with the
-    /// kind's conventional preset defaults. `.stream` keeps the same stored defaults (its Export tab is
+    /// Starting configuration for a new project of `kind`: project Exports folder destination, the original
+    /// shape and size, and no location. `.stream` keeps the same stored defaults (its Export tab is
     /// hidden, but a later project type change then starts from sane values).
     public static func defaultConfiguration(for kind: ProjectKind) -> ProjectExportConfiguration {
         var configuration = ProjectExportConfiguration()
@@ -362,6 +371,15 @@ public struct ProjectExportConfiguration: Codable, Equatable, Sendable {
             configuration.mediaEdit.activePresetID = configuration.mediaEdit.videoPresetID
         case .composite, .stream:
             break
+        }
+        return configuration
+    }
+
+    /// Configuration of a saved project of `kind` that has no `export.json`: the defaults it was made with.
+    static func savedProjectConfiguration(for kind: ProjectKind) -> ProjectExportConfiguration {
+        var configuration = ProjectExportConfiguration(mediaEdit: .savedProjectDefaults)
+        if kind == .reel {
+            configuration.mediaEdit.activePresetID = configuration.mediaEdit.videoPresetID
         }
         return configuration
     }
@@ -380,7 +398,8 @@ public struct ProjectExportConfiguration: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? Self.currentSchemaVersion
         destination = try container.decodeIfPresent(ProjectExportDestination.self, forKey: .destination) ?? .projectExportsFolder
-        mediaEdit = try container.decodeIfPresent(MediaEditExportSettings.self, forKey: .mediaEdit) ?? .init()
+        mediaEdit = try container.decodeIfPresent(MediaEditExportSettings.self, forKey: .mediaEdit)
+            ?? .savedProjectDefaults
         reel = try container.decodeIfPresent(ReelExportSettings.self, forKey: .reel) ?? .init()
         composite = try container.decodeIfPresent(CompositeExportSettings.self, forKey: .composite) ?? .init()
         unknownFields = try projectDecodeUnknownFields(from: decoder, knownKeys: Self.knownKeys)

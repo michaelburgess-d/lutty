@@ -18,8 +18,8 @@ struct MenuBarLiveSessionHook {
 
 /// Persistent macOS Menu Bar Companion (Plan 118 / Plan 131): single `NSStatusItem` with the authentic
 /// calligraphic `"L"` icon, presenting a Lutty-themed `NSPopover` (`sharingType = .none`) with a
-/// drop-in media zone, collapsible 16:9 live mini-preview + Quick Export & Share, Stream Deck live
-/// controls & schematic layout templates, and compact Activity & Projects footer.
+/// drop-in media zone, collapsible 16:9 live mini-preview + Quick Export & Share, Live
+/// Controls & schematic layout templates, and compact Activity & Projects footer.
 ///
 /// Strictly guarded by `SystemFeedbackEnvironment.isInteractiveApp` so headless tests, CLI, and
 /// UI capture sessions never touch `NSStatusBar.system`. Never force-instantiates lazy `Workspace.record`.
@@ -69,6 +69,8 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
     @Published private(set) var lastCueNotice: String? = nil
     @Published private(set) var screenPermissionStatus: RecordCaptureAuthorizationStatus = .authorized
     @Published private(set) var frontmostWindowSummary: String? = nil
+    /// The popover opened to go on air, so its Go On Air key takes the keyboard.
+    @Published private(set) var focusesGoOnAir = false
 
     private weak var workspace: Workspace?
     private weak var observedRecord: RecordWorkspace?
@@ -90,6 +92,8 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
     private var shareStatusClearTask: Task<Void, Never>?
     private var cueNoticeClearTask: Task<Void, Never>?
     private var batchJobIDs: Set<UUID> = []
+    /// A capture was started here and hasn't begun recording, so a failure is said here too.
+    private var startedFromMenuBar = false
 
     private let permissionAuthorizer = SystemRecordCapturePermissionAuthorizer()
 
@@ -107,24 +111,17 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
         statusItem?.button
     }
 
+    /// What is live now. Reading it never creates the Record workspace.
+    var liveState: LiveState {
+        activeRecord?.liveState ?? LiveState()
+    }
+
     var isRecording: Bool {
         activeRecord?.isRecording == true
     }
 
-    var isCountingDown: Bool {
-        activeRecord?.phase.kind == .countdown
-    }
-
-    var isFinalising: Bool {
-        activeRecord?.phase == .finalising
-    }
-
     var isOnAir: Bool {
         activeRecord?.stream.isOnAir == true
-    }
-
-    var isMicrophoneMuted: Bool {
-        activeRecord?.microphoneMuted == true
     }
 
     var isPointerGuardEnabled: Bool {
@@ -144,28 +141,6 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
             return savedID
         }
         return "presenter"
-    }
-
-    var recordingElapsedText: String? {
-        guard let record = activeRecord else { return nil }
-        if record.isRecording {
-            return record.elapsedText
-        }
-        if case .countdown(let count) = record.phase {
-            return "\(count)…"
-        }
-        if record.phase == .preparing || record.phase == .starting {
-            return "Starting…"
-        }
-        if record.phase == .finalising {
-            return "Saving…"
-        }
-        return nil
-    }
-
-    var hasRecordingProblem: Bool {
-        guard let record = activeRecord, record.isRecording else { return false }
-        return !record.faults.isEmpty || record.diskStatus != .ok
     }
 
     /// Most recent finished export URLs still present on disk (for direct Share).
@@ -259,6 +234,11 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
             }
             .store(in: &appCancellables)
 
+        workspace.jobs.longJobNotifier.onOpenLiveNotice = {
+            MenuBarCompanion.shared.openPopover()
+        }
+        InterruptedTakes.shared.scanAtLaunch()
+
         if let existingRecord = workspace.loadedRecord {
             attach(record: existingRecord)
         }
@@ -278,35 +258,10 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
             }
 
             if SystemFeedbackEnvironment.isInteractiveApp {
+                // Published values are sent before they change, so read them on the next pass.
                 record.$phase
                     .removeDuplicates()
-                    .sink { [weak self] _ in
-                        self?.refreshFromRecord()
-                    }
-                    .store(in: &recordCancellables)
-
-                record.$microphoneMuted
-                    .removeDuplicates()
-                    .sink { [weak self] _ in
-                        self?.refreshFromRecord()
-                    }
-                    .store(in: &recordCancellables)
-
-                record.$faults
-                    .sink { [weak self] _ in
-                        self?.refreshFromRecord()
-                    }
-                    .store(in: &recordCancellables)
-
-                record.$layoutID
-                    .removeDuplicates()
-                    .sink { [weak self] _ in
-                        self?.bumpPopoverRevisionIfOpen()
-                    }
-                    .store(in: &recordCancellables)
-
-                record.stream.$isOnAir
-                    .removeDuplicates()
+                    .receive(on: DispatchQueue.main)
                     .sink { [weak self] _ in
                         self?.refreshFromRecord()
                     }
@@ -314,29 +269,17 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
 
                 record.stream.$onAirElapsedSeconds
                     .removeDuplicates()
+                    .receive(on: DispatchQueue.main)
                     .sink { [weak self] _ in
-                        if record.stream.isOnAir {
-                            self?.refreshStatusItem()
-                        }
+                        guard let self, self.isOnAir else { return }
+                        self.refreshStatusItem()
                     }
                     .store(in: &recordCancellables)
 
-                record.stream.$pointerGuardEnabled
-                    .removeDuplicates()
-                    .sink { [weak self] _ in
-                        self?.bumpPopoverRevisionIfOpen()
-                    }
-                    .store(in: &recordCancellables)
-
-                record.stream.$recordToo
-                    .removeDuplicates()
-                    .sink { [weak self] _ in
-                        self?.bumpPopoverRevisionIfOpen()
-                    }
-                    .store(in: &recordCancellables)
-
-                record.stream.$focusedRole
-                    .removeDuplicates()
+                // Faults, mute, failures, layout and Stream options. Levels and elapsed time are published elsewhere.
+                record.objectWillChange
+                    .merge(with: record.stream.objectWillChange)
+                    .receive(on: DispatchQueue.main)
                     .sink { [weak self] _ in
                         self?.bumpPopoverRevisionIfOpen()
                     }
@@ -374,6 +317,7 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
 
     /// Synchronises visibility and icon/label state after any Record or Stream state change.
     func refreshFromRecord() {
+        if isRecording { startedFromMenuBar = false }
         guard SystemFeedbackEnvironment.isInteractiveApp else { return }
         syncStatusItemVisibility()
         refreshStatusItem()
@@ -386,18 +330,8 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
     }
 
     private var shouldShowStatusItem: Bool {
-        if LuttySettings.shared.menuBarEnabled {
-            return true
-        }
-        if let record = activeRecord {
-            if record.isRecording || record.phase.kind == .countdown || record.phase == .finalising {
-                return true
-            }
-            if record.stream.isOnAir {
-                return true
-            }
-        }
-        return false
+        // Anything live, and anything that went wrong with it, shows even when the menu bar item is turned off.
+        LuttySettings.shared.menuBarEnabled || liveState.menuBarStatus != nil
     }
 
     private var activeRecord: RecordWorkspace? {
@@ -480,69 +414,14 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
             refreshRevision &+= 1
         }
 
-        if let record = activeRecord {
-            if record.isRecording {
-                let hasProblem = !record.faults.isEmpty || record.diskStatus != .ok
-                let muteSuffix = record.microphoneMuted ? " · Muted" : ""
-                button.title = " \(record.elapsedText)\(muteSuffix)"
-                if hasProblem {
-                    button.image = MenuBarLogoIcon.statusBarImage(
-                        badge: .warning,
-                        accessibilityDescription: "Recording, with a problem"
-                    )
-                    button.setAccessibilityLabel("Lutty recording, \(record.elapsedText), with a problem")
-                } else {
-                    button.image = MenuBarLogoIcon.statusBarImage(
-                        badge: .recording,
-                        accessibilityDescription: "Recording"
-                    )
-                    let mutedText = record.microphoneMuted ? ", microphone muted" : ""
-                    button.setAccessibilityLabel("Lutty recording, \(record.elapsedText)\(mutedText)")
-                }
-                return
-            }
-
-            if case .countdown(let count) = record.phase {
-                button.title = " \(count)…"
-                button.image = MenuBarLogoIcon.statusBarImage(
-                    badge: .recording,
-                    accessibilityDescription: "Starting recording"
-                )
-                button.setAccessibilityLabel("Lutty recording starting in \(count)")
-                return
-            }
-
-            if record.phase == .preparing || record.phase == .starting {
-                button.title = " Starting…"
-                button.image = MenuBarLogoIcon.statusBarImage(
-                    badge: .recording,
-                    accessibilityDescription: "Starting recording"
-                )
-                button.setAccessibilityLabel("Lutty starting recording")
-                return
-            }
-
-            if record.phase == .finalising {
-                button.title = " Saving…"
-                button.image = MenuBarLogoIcon.statusBarImage(
-                    badge: nil,
-                    accessibilityDescription: "Finishing recording"
-                )
-                button.setAccessibilityLabel("Lutty finishing recording")
-                return
-            }
-
-            if record.stream.isOnAir {
-                let muteSuffix = record.microphoneMuted ? " · Muted" : ""
-                button.title = " On Air\(muteSuffix)"
-                button.image = MenuBarLogoIcon.statusBarImage(
-                    badge: .onAir,
-                    accessibilityDescription: "On Air"
-                )
-                let mutedText = record.microphoneMuted ? ", microphone muted" : ""
-                button.setAccessibilityLabel("Lutty Stream On Air, \(record.stream.onAirElapsedText)\(mutedText)")
-                return
-            }
+        if let status = liveState.menuBarStatus {
+            button.title = status.title
+            button.image = MenuBarLogoIcon.statusBarImage(
+                badge: status.badge.map(MenuBarLogoIcon.Badge.init),
+                accessibilityDescription: status.spoken
+            )
+            button.setAccessibilityLabel(status.spoken)
+            return
         }
 
         if let workspace {
@@ -589,10 +468,13 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
         }
     }
 
-    func openPopover() {
+    /// Returns `false` when there is no menu bar item to open it from.
+    @discardableResult
+    func openPopover() -> Bool {
         guard SystemFeedbackEnvironment.isInteractiveApp,
               let workspace,
-              let button = statusItem?.button else { return }
+              let button = statusItem?.button else { return false }
+        if let popover, popover.isShown { return true }
 
         // Capture the external frontmost window before showing our popover so "Window" capture targets it.
         let frontmost = Self.frontmostExternalWindow()
@@ -629,6 +511,7 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
 
         isPopoverOpen = true
         refreshRevision &+= 1
+        return true
     }
 
     func closePopover() {
@@ -637,6 +520,50 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
             self.popover = nil
         }
         isPopoverOpen = false
+        focusesGoOnAir = false
+    }
+
+    // MARK: - Saying what went wrong
+
+    /// Nothing is being recorded. Someone who started it here, or who is in another app, has to find out now.
+    func captureDidFailToStart(_ failure: CaptureStartFailure) {
+        let wasStartedHere = startedFromMenuBar
+        startedFromMenuBar = false
+        refreshFromRecord()
+        guard SystemFeedbackEnvironment.isInteractiveApp else { return }
+        if wasStartedHere || !NSApp.isActive { NSSound.beep() }
+        reportLiveProblem(title: CaptureStartFailure.title, message: failure.notificationMessage,
+                          inPopover: wasStartedHere)
+    }
+
+    /// The recording is running, but not with the sources that were chosen.
+    func captureStartedWithOtherSources(_ message: String) {
+        refreshFromRecord()
+        reportLiveProblem(title: ChangedSourcesText.title, message: message)
+    }
+
+    func streamDidNotGoOnAir(_ message: String) {
+        refreshFromRecord()
+        reportLiveProblem(title: StreamWorkspace.notOnAirTitle, message: message)
+    }
+
+    func streamWentOffAirUnexpectedly(_ reason: UnexpectedOffAir) {
+        refreshFromRecord()
+        reportLiveProblem(title: UnexpectedOffAir.title, message: reason.message)
+    }
+
+    /// An open popover and the Record tab already show the problem. Otherwise it goes where the person is: the popover
+    /// while they are in Lutty, a notification while they aren't. When notifications are off, the popover opens instead.
+    private func reportLiveProblem(title: String, message: String, inPopover: Bool = false) {
+        guard SystemFeedbackEnvironment.isInteractiveApp, !isPopoverOpen, let workspace else { return }
+        let isActive = NSApp.isActive
+        if !inPopover, isActive, workspace.hasActiveProject, workspace.page == .record { return }
+        if inPopover || isActive, openPopover() { return }
+        let notifier = workspace.jobs.longJobNotifier
+        Task { @MainActor [weak self] in
+            if await notifier.postLiveNotice(title: title, body: message) { return }
+            self?.openPopover()
+        }
     }
 
     private func syncPopoverAppearance() {
@@ -652,6 +579,7 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
 
     func popoverDidClose(_ notification: Notification) {
         isPopoverOpen = false
+        focusesGoOnAir = false
         popover = nil
         statusItem?.button?.highlight(false)
     }
@@ -737,19 +665,33 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
         return item
     }
 
-    // MARK: - Stream Deck & Live Controls (Keep Popover Open for Live Switching)
+    // MARK: - Live Controls (Keep Popover Open for Live Switching)
 
+    /// Stops or cancels what is under way, or starts with the last setup. Does nothing while a take is starting or
+    /// being saved.
     func toggleRecordPrimary() {
         guard workspace != nil else { return }
-        if let record = activeRecord, record.isRecording {
+        switch liveState.recording {
+        case .recording:
+            guard let record = activeRecord else { return }
             Task { @MainActor in
                 await record.stopRecording()
             }
-        } else if let record = activeRecord, record.phase.kind == .countdown {
-            record.cancelCountdown()
-        } else {
-            closePopover()
-            triggerQuickCapture(mode: .last, frontmostWindowID: nil)
+        case .countdown:
+            startedFromMenuBar = false
+            activeRecord?.cancelCountdown()
+        case .starting, .saving:
+            break
+        case .idle:
+            if isOnAir, let record = activeRecord {
+                // Records what is on air. Quick Capture could change the sources people are watching.
+                if record.phase == .review { record.recordAnotherTake() }
+                startedFromMenuBar = true
+                record.startRecordingForStream()
+            } else {
+                closePopover()
+                triggerQuickCapture(mode: .last, frontmostWindowID: nil)
+            }
         }
     }
 
@@ -764,6 +706,7 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
     func toggleOnAir() {
         guard let rec = ensureRecordWorkspace() else { return }
         rec.stream.toggleOnAir()
+        focusesGoOnAir = false
         refreshRevision &+= 1
     }
 
@@ -788,7 +731,7 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
     func triggerCycleFocus() {
         guard let rec = ensureRecordWorkspace() else { return }
         rec.stream.cycleFocus()
-        showCueNotice(rec.stream.lastCueFeedback ?? "Focus Cycled")
+        showCueNotice(rec.stream.lastCueFeedback ?? "Focus changed")
         refreshRevision &+= 1
     }
 
@@ -801,8 +744,9 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
 
     func toggleRecordToo() {
         guard let rec = ensureRecordWorkspace() else { return }
+        guard RecordWhileOnAirRule.disabledReason(isOnAir: rec.stream.isOnAir) == nil else { return }
         rec.stream.recordToo.toggle()
-        showCueNotice(rec.stream.recordToo ? "Record Too On" : "Record Too Off")
+        showCueNotice(rec.stream.recordToo ? "Will record while on air" : "Won’t record while on air")
         refreshRevision &+= 1
     }
 
@@ -1051,6 +995,7 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
         guard let workspace else { return }
         let record = workspace.record
         attach(record: record)
+        startedFromMenuBar = true
         Task { @MainActor in
             await record.startQuickCapture(mode: mode, frontmostWindowID: frontmostWindowID)
         }
@@ -1084,13 +1029,20 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
         }
     }
 
+    /// Only a Talk & Composite project can show a take. Another open project asks to be saved first, as New does.
+    private func openCompositeProject(in workspace: Workspace) async -> Bool {
+        if workspace.activeProject?.kind != .composite {
+            openLuttyWindow()
+            await workspace.createProject(kind: .composite)
+        }
+        return workspace.activeProject?.kind == .composite
+    }
+
     private func openLastSessionInComposite() {
         guard let workspace else { return }
         Task { @MainActor [weak self, weak workspace] in
             guard let self, let workspace else { return }
-            if !workspace.hasActiveProject {
-                await workspace.createProject(kind: .composite)
-            }
+            guard await self.openCompositeProject(in: workspace) else { return }
             workspace.record.openLastSessionInComposite()
             workspace.openCompositeTab()
             self.openLuttyWindow()
@@ -1101,12 +1053,36 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
         guard let workspace else { return }
         Task { @MainActor [weak self, weak workspace] in
             guard let self, let workspace else { return }
-            if !workspace.hasActiveProject {
-                await workspace.createProject(kind: .composite)
-            }
+            guard await self.openCompositeProject(in: workspace) else { return }
             workspace.record.openLastSessionInReview()
             workspace.page = .record
             self.openLuttyWindow()
+        }
+    }
+
+    /// Brings Capture on screen, or Stream when the open project has that instead, and then does `action`.
+    func showRecordInLutty(preferringStream: Bool = false, then action: @escaping @MainActor () -> Void) {
+        guard let workspace else { return }
+        closePopover()
+        Task { @MainActor [weak self, weak workspace] in
+            guard let self, let workspace else { return }
+            if !workspace.hasActiveProject {
+                await workspace.createProject(kind: preferringStream ? .stream : .composite)
+            }
+            let policy = workspace.activeTabPolicy
+            if policy.isVisible(.recordCapture) {
+                workspace.record.section = .capture
+            } else if policy.isVisible(.recordStream) {
+                workspace.record.section = .stream
+            } else {
+                self.openLuttyWindow()
+                workspace.status = "This project has no Record tab. Open or start a Talk & Composite project first."
+                return
+            }
+            if workspace.page != .record { workspace.page = .record }
+            workspace.showLayoutRegion(.inspector)
+            self.openLuttyWindow()
+            action()
         }
     }
 
@@ -1135,21 +1111,15 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
         let action = MenuBarOptionClickAction(rawValue: LuttySettings.shared.menuBarOptionClickAction) ?? .recordLast
         switch action {
         case .recordLast:
-            guard workspace != nil else { return }
-            if let record = activeRecord, record.isRecording {
-                Task { @MainActor in
-                    await record.stopRecording()
-                }
-            } else if let record = activeRecord, record.phase.kind == .countdown {
-                record.cancelCountdown()
-            } else {
-                triggerQuickCapture(mode: .last, frontmostWindowID: nil)
-            }
+            toggleRecordPrimary()
         case .toggleOnAir:
-            guard let workspace else { return }
-            let record = workspace.record
-            attach(record: record)
-            record.stream.toggleOnAir()
+            switch OptionClickOnAirOutcome.resolve(isOnAir: isOnAir) {
+            case .goOffAir:
+                activeRecord?.stream.goOffAir()
+            case .showGoOnAir:
+                focusesGoOnAir = true
+                if openPopover() { popover?.contentViewController?.view.window?.makeKey() }
+            }
         case .openLutty:
             openLuttyWindow()
         }

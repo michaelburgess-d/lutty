@@ -4,12 +4,26 @@
 //   - the app captures its own windows (no TCC needed), placed far off-screen;
 //   - activation calls are no-ops, so the instance never comes to the front;
 //   - menus are never shown: pop-up and context menus are recorded as text and dismissed before display;
-//   - camera and microphone report "not determined", so Record never starts a device or prompts.
+//   - camera and microphone report "not determined", so Record never starts a device or prompts;
+//   - the Keychain looks empty and can't be written, so no saved key is used and macOS never asks for one.
 // Commands arrive one per line in $LUTTY_SNAP_DIR/cmd; results and a log go to $LUTTY_SNAP_DIR.
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
 #import <AVFoundation/AVFoundation.h>
+#import <Security/Security.h>
+
+// Keychain items are stored under a fixed service name, not the bundle ID, so changing the ID doesn't hide them.
+static OSStatus emptyCopy(CFDictionaryRef q, CFTypeRef *r) { if (r) *r = NULL; return errSecItemNotFound; }
+static OSStatus refuseAdd(CFDictionaryRef q, CFTypeRef *r) { if (r) *r = NULL; return errSecNotAvailable; }
+static OSStatus refuseUpdate(CFDictionaryRef q, CFDictionaryRef a) { return errSecNotAvailable; }
+static OSStatus refuseDelete(CFDictionaryRef q) { return errSecNotAvailable; }
+__attribute__((used, section("__DATA,__interpose"))) static struct { const void *with, *what; } gKeychain[] = {
+  { (const void *)emptyCopy, (const void *)SecItemCopyMatching },
+  { (const void *)refuseAdd, (const void *)SecItemAdd },
+  { (const void *)refuseUpdate, (const void *)SecItemUpdate },
+  { (const void *)refuseDelete, (const void *)SecItemDelete },
+};
 
 static NSString *gDir;
 static NSMenu *gLastMenu;  // the most recently intercepted menu, for `pick`
@@ -168,7 +182,7 @@ static void handle(NSString *line) {
     for (NSWindow *x in NSApp.windows) [s appendFormat:@"%ld %@ vis=%d %@ %@\n",(long)x.windowNumber,NSStringFromClass(x.class),x.isVisible,NSStringFromRect(x.frame),x.title];
     logmsg(s);
   } else if ([cmd isEqualToString:@"scroll"]) {
-    // scroll PAGE: pages the inspector's scroll view (the tallest one in the right part of the main window).
+    // scroll PAGE: pages the inspector's scroll view (the tallest inspector-width one, on either side of the window).
     NSInteger page = parts.count > 1 ? [parts[1] integerValue] : 0;
     NSWindow *w = nil; for (NSWindow *x in NSApp.windows) if (x.isVisible && (!w || x.frame.size.width * x.frame.size.height > w.frame.size.width * w.frame.size.height)) w = x;
     NSMutableArray *stack = [NSMutableArray arrayWithObject:w.contentView]; NSScrollView *best = nil;
@@ -177,7 +191,7 @@ static void handle(NSString *line) {
       if (v.isHiddenOrHasHiddenAncestor) continue;
       if ([v isKindOfClass:[NSScrollView class]]) {
         NSRect r = [v convertRect:v.bounds toView:nil];
-        if (NSMidX(r) > w.frame.size.width * 0.6 && r.size.width > 200 && r.size.height > 300 && (!best || r.size.height > best.frame.size.height)) best = (NSScrollView *)v;
+        if (r.size.width > 200 && r.size.width < 560 && r.size.height > 300 && (!best || r.size.height > best.frame.size.height)) best = (NSScrollView *)v;
       }
       [stack addObjectsFromArray:v.subviews];
     }

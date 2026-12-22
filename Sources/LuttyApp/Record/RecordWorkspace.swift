@@ -428,6 +428,10 @@ struct RecordUnfinishedTake: Identifiable, Equatable, Sendable {
     let name: String
     let takeNumber: Int
     let sessionFolderName: String
+    var startedAt: Date?
+
+    /// For example "Talk, take 3".
+    var title: String { "\(name), take \(takeNumber)" }
 }
 
 /// Blocking reason shown as a tappable link in the Capture readiness header (UX-109).
@@ -455,6 +459,19 @@ enum RecordDevicePreferenceStore {
     private static let cameraHDRKey = "LuttyRecordCameraHDRByDevice.v1"
     private static let recentScreensKey = "LuttyRecordRecentScreens.v1"
     private static let completedTakeKey = "LuttyRecordHasCompletedTake.v1"
+    private static let deviceNamesKey = "LuttyRecordDeviceNames.v1"
+
+    /// Names of the devices seen before, so a missing one can be named.
+    static var deviceNames: [String: String] {
+        (UserDefaults.standard.dictionary(forKey: deviceNamesKey) as? [String: String]) ?? [:]
+    }
+
+    static func rememberDeviceNames(_ devices: [RecordCaptureDeviceDescriptor]) {
+        let known = deviceNames
+        var names = known
+        for device in devices { names[device.id] = device.name }
+        if names != known { UserDefaults.standard.set(names, forKey: deviceNamesKey) }
+    }
 
     static func microphoneChannelMode(for deviceID: String?) -> RecordMicrophoneChannelMode {
         guard let deviceID,
@@ -614,6 +631,28 @@ struct RecordFault: Identifiable, Equatable {
     let stream: RecordStreamKind?
     var message: String
     let elapsed: TimeInterval
+    /// Why a lost source stopped. Nil for other problems, such as a mark that couldn't be saved.
+    var reason: RecordInterruptionReason?
+}
+
+/// The last thing asked to start, so Try Again repeats it.
+private enum RecordStartRequest {
+    case setup
+    case quickCapture(QuickCaptureMode, CGWindowID?)
+}
+
+/// Lets views that outlive the Record tab, such as the top strip, notice when recording is first used.
+@MainActor
+final class LiveRecordLink: ObservableObject {
+    static let shared = LiveRecordLink()
+    private(set) weak var record: RecordWorkspace?
+    private init() {}
+
+    fileprivate func attach(_ record: RecordWorkspace) {
+        self.record = record
+        // A view can be what creates the workspace, so tell the others after that update has finished.
+        Task { @MainActor in self.objectWillChange.send() }
+    }
 }
 
 /// A Mark in a take, in seconds from its start. Saved in the manifest as a `.mark` cue; this is only for display.
@@ -817,6 +856,7 @@ final class RecordWorkspace: ObservableObject {
                 let savedHDR = RecordDevicePreferenceStore.cameraHDR(for: cameraID)
                 if cameraHDR != savedHDR { cameraHDR = savedHDR }
                 if !loadingSetup { autoMatchLayoutIfNeeded() }
+                forgetSubstitutionIfChosen(.camera)
             }
             setupChanged(cameraID != oldValue)
         }
@@ -827,10 +867,15 @@ final class RecordWorkspace: ObservableObject {
                 let savedMode = RecordDevicePreferenceStore.microphoneChannelMode(for: microphoneID)
                 if microphoneChannelMode != savedMode { microphoneChannelMode = savedMode }
                 micMeterBallistics.reset()
+                forgetSubstitutionIfChosen(.microphone)
             }
             setupChanged(microphoneID != oldValue)
         }
     }
+    /// Chosen devices that aren't connected, and what is used instead. The choice itself is kept in Settings, so
+    /// the device is used again when it returns.
+    @Published private(set) var deviceSubstitutions: [RecordStreamKind: DeviceSubstitution] = [:]
+    private var resolvingDevices = false
     @Published var microphoneChannelMode: RecordMicrophoneChannelMode = .monoMix {
         didSet {
             guard microphoneChannelMode != oldValue else { return }
@@ -931,7 +976,9 @@ final class RecordWorkspace: ObservableObject {
 
     @Published private(set) var unfinishedTakes: [RecordUnfinishedTake] = []
     @Published private(set) var recoveringTakePath: String?
-    @Published private(set) var recoveryNotice: String?
+    @Published private(set) var recoveryNotice: TakeRecoveryNotice?
+    /// "Not Now" for this launch. The takes stay listed in Record.
+    @Published private(set) var postponedUnfinishedTakes = false
 
     // MARK: Live meter and preview
 
@@ -1054,12 +1101,25 @@ final class RecordWorkspace: ObservableObject {
         }
     }
     @Published private(set) var faults: [RecordFault] = []
+    /// Faults answered with Keep Recording.
+    @Published private(set) var acknowledgedFaultIDs: Set<UUID> = []
+    /// What the take under way records without, or instead of, what was chosen.
+    @Published private(set) var changedSourcesNotice: String?
+    /// Five seconds of speech were heard while the recording leaves the voice out.
+    @Published private(set) var isSpeakingWhileMuted = false
+    private var mutedSpeech = MutedSpeechDetector()
     @Published private(set) var marks: [RecordMark] = []
     @Published private(set) var microphoneMuted = false
     @Published private(set) var cueCount = 0
     @Published private(set) var lastCueFeedback: String?
     @Published private(set) var globalHotKeyWarning: String?
-    @Published private(set) var startError: String?
+    /// Why the last start failed, until it is dismissed or something records.
+    @Published private(set) var startFailure: CaptureStartFailure?
+    /// Lutty couldn't relaunch itself after a permission change.
+    @Published private(set) var relaunchError: String?
+    private var lastStartRequest = RecordStartRequest.setup
+    /// Notices the person closed, by `RecordNotice.id`.
+    @Published private(set) var dismissedNoticeIDs: Set<String> = []
     @Published private(set) var diskWarning: String?
     @Published private(set) var review: RecordTakeSummary?
     @Published private(set) var reviewFile: RecordTakeFile?
@@ -1255,6 +1315,7 @@ final class RecordWorkspace: ObservableObject {
         copyAttachments = saved.copyAttachments ?? false
         screen = RecordScreenSelection(saved: saved.screen)
         Self.loaded = self
+        LiveRecordLink.shared.attach(self)
         stream.record = self
         stream.$isOnAir.removeDuplicates().dropFirst()
             .sink { [weak self] _ in
@@ -1289,6 +1350,7 @@ final class RecordWorkspace: ObservableObject {
         refreshPlan()
         observeSystem()
         MenuBarCompanion.shared.attach(record: self)
+        if SystemFeedbackEnvironment.isInteractiveApp, LuttySettings.shared.hasUsedRecord { scanUnfinishedTakes() }
     }
 
     deinit {
@@ -1305,6 +1367,33 @@ final class RecordWorkspace: ObservableObject {
     // MARK: Derived state
 
     var isRecording: Bool { phase == .recording }
+
+    /// Everything Lutty says about being live, in one value. See `LiveState`.
+    var liveState: LiveState {
+        let recording: LiveState.Recording = switch phase {
+        case .idle, .review: .idle
+        case .preparing, .starting: .starting
+        case .countdown(let count): .countdown(count)
+        case .recording: .recording
+        case .finalising: .saving
+        }
+        return LiveState(
+            recording: recording,
+            recordingElapsed: elapsedText,
+            isOnAir: stream.isOnAir,
+            onAirElapsed: stream.onAirElapsedText,
+            recordsMicrophone: microphoneID != nil,
+            recordingMicrophoneMuted: microphoneMuted,
+            hasRecordingProblem: phase == .recording && (!faults.isEmpty || diskStatus != .ok),
+            hasStartFailure: startFailure != nil,
+            hasOnAirProblem: stream.offAirNotice != nil || stream.goOnAirError != nil)
+    }
+
+    /// The newest problem with the take that hasn't been answered with Keep Recording.
+    var openFault: RecordFault? {
+        guard phase == .recording else { return nil }
+        return faults.last { !acknowledgedFaultIDs.contains($0.id) }
+    }
 
     /// A recording is starting, running or being finished, so quitting must ask first.
     var blocksQuit: Bool { [.starting, .recording, .finalising].contains(phase) }
@@ -1350,7 +1439,7 @@ final class RecordWorkspace: ObservableObject {
     /// Assigns `url` (or clears when `nil`) to a Capture/Stream attachment slot as one undoable step
     /// in `HistoryDocument.recordCapture`.
     func setAttachment(_ url: URL?, for slot: RecordAttachmentSlot, flashSlot: CompositeSlotRole? = nil) {
-        guard phase == .idle else { return }
+        guard canChangeSetup else { return }
         let standardized = url?.standardizedFileURL
         switch slot {
         case .background:
@@ -1377,7 +1466,7 @@ final class RecordWorkspace: ObservableObject {
 
     /// Assigns `url` to Content 1 (or Content 2 if Content 1 is already filled and Content 2 is empty).
     func setContentAttachment(_ url: URL) {
-        guard phase == .idle else { return }
+        guard canChangeSetup else { return }
         let standardized = url.standardizedFileURL
         if content1 == nil || content1?.standardizedFileURL == standardized {
             setAttachment(standardized, for: .content1)
@@ -1517,7 +1606,7 @@ final class RecordWorkspace: ObservableObject {
         NSWorkspace.shared.openApplication(at: appURL, configuration: config) { [weak self] _, error in
             Task { @MainActor in
                 if let error {
-                    self?.startError = "Could not relaunch Lutty: \(error.localizedDescription)"
+                    self?.relaunchError = "Lutty couldn’t reopen itself. Quit and open it again. \(error.localizedDescription)"
                 } else {
                     NSApp.terminate(nil)
                 }
@@ -1536,7 +1625,7 @@ final class RecordWorkspace: ObservableObject {
     /// Plain Simple-mode layout choices mapped onto built-in presets (UX-111).
     static let simpleLayoutOptions: [(id: String, title: String)] = [
         ("camera", "Camera only"),
-        ("presenter", "Me + screen"),
+        ("presenter", "Presenter"),
         ("screen", "Screen only"),
     ]
 
@@ -1654,7 +1743,12 @@ final class RecordWorkspace: ObservableObject {
     /// Top-precedence status line while recording under UXP-6 (Batch 2 hook for `StatusTrayModel`).
     var statusTrayActiveRecordingStatus: String? {
         guard phase == .recording else { return nil }
-        return "Recording · \(activeTakeTitle) · \(elapsedText) — ⌘↩ or \(stopCueKeyDisplay) stops"
+        let onAir = stream.isOnAir ? " · On Air" : ""
+        let recording = "Recording · \(activeTakeTitle) · \(elapsedText)\(onAir) — "
+        if stream.isOnAir, LuttySettings.shared.choice(StopCueChoice.self) == .recordingAndBroadcast {
+            return recording + "⌘↩ stops the recording, \(stopCueKeyDisplay) also goes off air"
+        }
+        return recording + "⌘↩ or \(stopCueKeyDisplay) stops the recording"
     }
 
     /// Name of the most recent committed Capture layout action (UXP-7).
@@ -2564,7 +2658,7 @@ final class RecordWorkspace: ObservableObject {
                 }
             },
             onRevealLayoutSection: { [weak self] in
-                self?.revealAndHighlightSection("record.composite.layouts")
+                self?.revealAndHighlightSection("record.composite.scene")
             },
             onEnterFocusRegionMode: { [weak comp] in
                 comp?.enterFocusRegionEditing()
@@ -2734,8 +2828,9 @@ final class RecordWorkspace: ObservableObject {
 
     private func persistSettings() {
         var prefs = LuttySettings.shared.record
-        prefs.camera = cameraID ?? RecordPreferences.none
-        prefs.microphone = microphoneID ?? RecordPreferences.none
+        // A missing device's stand-in is never saved over the person's choice.
+        prefs.camera = deviceSubstitutions[.camera]?.wantedID ?? cameraID ?? RecordPreferences.none
+        prefs.microphone = deviceSubstitutions[.microphone]?.wantedID ?? microphoneID ?? RecordPreferences.none
         prefs.screen = screen.saved
         prefs.systemAudio = systemAudio
         prefs.separateVoiceFile = separateVoiceFile
@@ -2941,11 +3036,11 @@ final class RecordWorkspace: ObservableObject {
 
     /// Presents macOS's `SCContentSharingPicker` for per-session screen consent without persistent TCC permission.
     func presentScreenPicker() {
-        guard phase == .idle else { return }
+        guard canChangeSetup else { return }
         pickerScreenError = nil
         screenSharingPicker.present(
             onSelect: { [weak self] filter in
-                guard let self, self.phase == .idle else { return }
+                guard let self, self.canChangeSetup else { return }
                 self.pickerScreenFilter = filter
                 self.pickerScreenError = nil
                 if self.screen == .picker {
@@ -3052,22 +3147,51 @@ final class RecordWorkspace: ObservableObject {
             switch outcome {
             case .success(let inspection):
                 self.unfinishedTakes.removeAll { $0.id == take.id }
-                if inspection.session.status == .partiallyRecovered {
-                    self.recoveryNotice = "Recovered \(take.name) (Take \(take.takeNumber))."
-                } else {
-                    self.recoveryNotice = "Finished \(take.name) (Take \(take.takeNumber)), but no playable media survived."
-                }
+                self.showRecovery(
+                    take, outcome: inspection.session.status == .partiallyRecovered ? .recovered : .nothingToPlay)
                 if self.phase == .idle {
                     self.refreshPlan()
                     self.scanUnfinishedTakes()
                 }
             case .failure(let error):
-                self.recoveryNotice = "Couldn’t recover \(take.name) (Take \(take.takeNumber)): \(Self.describe(error))"
+                self.showRecovery(take, outcome: .failed(Self.describe(error)))
                 if self.phase == .idle {
                     self.scanUnfinishedTakes()
                 }
             }
         }
+    }
+
+    private func showRecovery(_ take: RecordUnfinishedTake, outcome: TakeRecoveryNotice.Outcome) {
+        let notice = TakeRecoveryNotice(takeTitle: take.title, outcome: outcome, takeDirectory: take.takeDirectory)
+        recoveryNotice = notice
+        luttyAnnounce(RecordNotice.spoken(notice.severity, title: notice.title, message: notice.message),
+                      urgent: notice.severity == .error)
+        MenuBarCompanion.shared.refreshFromRecord()
+    }
+
+    func dismissRecoveryNotice() { recoveryNotice = nil }
+
+    /// Opens the take that was just recovered in Review.
+    func openRecoveredTake() {
+        guard let notice = recoveryNotice, notice.canOpen else { return }
+        recoveryNotice = nil
+        openTakeInReview(takeDirectory: notice.takeDirectory)
+    }
+
+    func postponeUnfinishedTakes() { postponedUnfinishedTakes = true }
+
+    /// Takes interrupted in the saved Save To folder, for showing at launch. It needs no Record workspace, touches
+    /// no camera or microphone, and returns nothing until Record has been used.
+    static func unfinishedTakesInSavedFolder() async -> [RecordUnfinishedTake] {
+        guard LuttySettings.shared.hasUsedRecord else { return [] }
+        let folder = loaded?.sessionsFolder
+            ?? LuttySettings.shared.record.sessionsFolder.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? defaultSessionsFolder
+        let active = loaded?.takeDirectory?.standardizedFileURL.path
+        return await Task.detached(priority: .utility) {
+            findUnfinishedTakes(in: folder, skippingTakePath: active)
+        }.value
     }
 
     private nonisolated static func findUnfinishedTakes(
@@ -3120,7 +3244,8 @@ final class RecordWorkspace: ObservableObject {
                     takeDirectory: takeDir,
                     name: session.name,
                     takeNumber: session.takeNumber,
-                    sessionFolderName: sessionDir.lastPathComponent
+                    sessionFolderName: sessionDir.lastPathComponent,
+                    startedAt: session.createdAt
                 ))
             }
         }
@@ -3159,24 +3284,67 @@ final class RecordWorkspace: ObservableObject {
     }
 
     /// Lists cameras and microphones again, keeping each choice while its device is connected. A chosen device that
-    /// has gone falls back to the system default; a recording in progress keeps its devices (its fault shows instead).
+    /// has gone is replaced by the system default, and `deviceSubstitutions` says so until it returns. A recording in
+    /// progress keeps its devices (its fault shows instead).
     func refreshDevices(saved: RecordPreferences? = nil) {
         devicesLoaded = true
         cameras = discovery.devices(for: .camera).filter(\.isConnected)
         microphones = discovery.devices(for: .microphone).filter(\.isConnected)
+        RecordDevicePreferenceStore.rememberDeviceNames(cameras + microphones)
         guard phase == .idle || phase == .review || saved != nil else { return }
-        cameraID = Self.resolve(saved?.camera, current: saved == nil ? cameraID : nil, in: cameras,
-                                keepNone: saved == nil && cameraID == nil)
-        microphoneID = Self.resolve(saved?.microphone, current: saved == nil ? microphoneID : nil, in: microphones,
-                                    keepNone: saved == nil && microphoneID == nil)
+        let names = RecordDevicePreferenceStore.deviceNames
+        let camera = resolveDevice(.camera, saved: saved.map(\.camera), current: cameraID, in: cameras, names: names)
+        let microphone = resolveDevice(.microphone, saved: saved.map(\.microphone), current: microphoneID,
+                                       in: microphones, names: names)
+        let before = deviceSubstitutions
+        var substitutions: [RecordStreamKind: DeviceSubstitution] = [:]
+        substitutions[.camera] = camera.substitution
+        substitutions[.microphone] = microphone.substitution
+        if substitutions != before { deviceSubstitutions = substitutions }
+        resolvingDevices = true
+        if cameraID != camera.deviceID { cameraID = camera.deviceID }
+        if microphoneID != microphone.deviceID { microphoneID = microphone.deviceID }
+        resolvingDevices = false
+        // At launch the notice in Record is enough. A device that goes while Lutty is open is said at once.
+        guard saved == nil else { return }
+        for stream in [RecordStreamKind.camera, .microphone] {
+            guard let substitution = substitutions[stream], substitution != before[stream] else { continue }
+            dismissedNoticeIDs.remove(RecordNotice.substitutionID(stream))
+            onStatusNotice?(substitution.message)
+            luttyAnnounce(RecordNotice.spoken(.warning, message: substitution.message))
+        }
     }
 
-    private static func resolve(_ saved: String?, current: String?, in devices: [RecordCaptureDeviceDescriptor],
-                                keepNone: Bool) -> String? {
-        if keepNone || saved == RecordPreferences.none { return nil }
-        let wanted = current ?? saved
-        if let wanted, devices.contains(where: { $0.id == wanted }) { return wanted }
-        return (devices.first(where: \.isDefault) ?? devices.first)?.id
+    /// `saved` is the choice in Settings when loading it: `.some(nil)` means none was ever made.
+    private func resolveDevice(_ stream: RecordStreamKind, saved: String??, current: String?,
+                               in devices: [RecordCaptureDeviceDescriptor],
+                               names: [String: String]) -> CaptureDeviceResolver.Resolution {
+        if let saved {
+            let wantsNone = saved == RecordPreferences.none
+            return CaptureDeviceResolver.resolve(stream, wantedID: wantsNone ? nil : saved, wantsNone: wantsNone,
+                                                 connected: devices, knownNames: names)
+        }
+        let wanted = deviceSubstitutions[stream]?.wantedID ?? current
+        return CaptureDeviceResolver.resolve(stream, wantedID: wanted, wantsNone: wanted == nil,
+                                             connected: devices, knownNames: names)
+    }
+
+    /// Picking a device replaces the missing one as the person's choice.
+    private func forgetSubstitutionIfChosen(_ stream: RecordStreamKind) {
+        guard !resolvingDevices, deviceSubstitutions[stream] != nil else { return }
+        deviceSubstitutions[stream] = nil
+    }
+
+    /// A choice made in a picker. Picking the stand-in that is already in use makes it the choice.
+    func chooseDevice(_ id: String?, for stream: RecordStreamKind) {
+        let hadSubstitution = deviceSubstitutions[stream] != nil
+        deviceSubstitutions[stream] = nil
+        switch stream {
+        case .camera: cameraID = id
+        case .microphone: microphoneID = id
+        case .screen: return
+        }
+        if hadSubstitution { persistSettings() }
     }
 
     /// Lists displays, windows and apps to record. Needs screen recording permission. Lutty's own windows are left out.
@@ -3686,17 +3854,28 @@ final class RecordWorkspace: ObservableObject {
 
     /// Asks for any missing permission, counts down from 3 and starts every chosen stream together.
     func startRecording() {
+        lastStartRequest = .setup
+        changedSourcesNotice = nil
         startRecordingFlow(skipCountdown: false)
     }
 
-    /// Starts simultaneous recording immediately for Stream's `"Record too"` without a 3-second countdown.
+    /// Starts "Record while on air" immediately, without a 3-second countdown.
     func startRecordingForStream() {
+        lastStartRequest = .setup
+        changedSourcesNotice = nil
         startRecordingFlow(skipCountdown: true)
     }
 
     // MARK: Microphone Mute & Quick Capture (Plan 118)
 
+    /// Mutes Lutty's own recording. On air without a recording there is nothing to mute, so it says where to do it.
     func toggleMicrophoneMute() {
+        let control = liveState.recordingMicrophone
+        if let reason = control.disabledReason {
+            onStatusNotice?(reason)
+            luttyAnnounce(reason)
+            return
+        }
         setMicrophoneMuted(!microphoneMuted)
     }
 
@@ -3704,9 +3883,100 @@ final class RecordWorkspace: ObservableObject {
         guard microphoneMuted != muted else { return }
         microphoneMuted = muted
         coordinator?.setMicrophoneMuted(muted)
+        resetMutedSpeech()
         controls.refresh()
         MenuBarCompanion.shared.refreshFromRecord()
+        let notice = muted ? (liveState.mutedRecordingNotice ?? "Recording mic muted.") : "Recording mic on."
+        onStatusNotice?(notice)
+        luttyAnnounce(muted ? RecordNotice.spoken(.warning, message: notice) : notice)
     }
+
+    private func resetMutedSpeech() {
+        mutedSpeech = MutedSpeechDetector()
+        if isSpeakingWhileMuted { isSpeakingWhileMuted = false }
+    }
+
+    private func receiveMutedLevel(_ reading: RecordAudioMeterReading) {
+        guard microphoneMuted, phase == .recording else { return }
+        guard mutedSpeech.hear(levelDBFS: reading.rmsDBFS, at: reading.hostNanoseconds) else { return }
+        isSpeakingWhileMuted = true
+        controls.refresh()
+        luttyAnnounce("You’re muted in the recording.", urgent: true)
+    }
+
+    // MARK: A start that failed
+
+    /// Says that nothing is being recorded, in the window, in the menu bar and out loud.
+    private func reportStartFailure(_ failure: CaptureStartFailure) {
+        startFailure = failure
+        lastCaptureWasQuickCapture = false
+        onStatusNotice?("\(CaptureStartFailure.title). \(failure.fullMessage)")
+        luttyAnnounce(RecordNotice.spoken(.error, title: CaptureStartFailure.title, message: failure.fullMessage),
+                      urgent: true)
+        MenuBarCompanion.shared.captureDidFailToStart(failure)
+    }
+
+    func dismissStartFailure() {
+        guard startFailure != nil else { return }
+        startFailure = nil
+        MenuBarCompanion.shared.refreshFromRecord()
+    }
+
+    func retryStart() {
+        startFailure = nil
+        switch lastStartRequest {
+        case .setup: startRecording()
+        case .quickCapture(let mode, let window):
+            Task { await startQuickCapture(mode: mode, frontmostWindowID: window) }
+        }
+    }
+
+    /// Does the one thing the failure asks for. The caller brings Record into view first when it isn't.
+    func perform(_ step: CaptureStartFailure.NextStep) {
+        switch step {
+        case .openSystemSettings(let stream): openPrivacySettings(stream)
+        case .chooseSources: revealSources()
+        case .chooseSaveFolder:
+            if section == .stream {
+                revealAndHighlightSection("record.stream")
+            } else {
+                section = .capture
+                revealAndHighlightSection("record.save")
+            }
+        case .tryAgain: retryStart()
+        }
+    }
+
+    /// Opens the pickers for the camera, microphone and screen in whichever section is showing.
+    func revealSources() {
+        if section == .stream {
+            revealAndHighlightSection("record.stream.sources")
+        } else {
+            section = .capture
+            revealAndHighlightSection("record.sources")
+        }
+    }
+
+    /// Why a start isn't possible now, with where to fix it.
+    private func unavailableFailure(_ reason: String) -> CaptureStartFailure {
+        if let blocked = requiredStreams.first(where: { [.denied, .restricted].contains(permission($0)) }) {
+            return .permission(blocked)
+        }
+        if recoveringTakePath != nil {
+            return CaptureStartFailure(message: "Lutty is still recovering a take.", nextStep: .tryAgain)
+        }
+        return CaptureStartFailure(
+            message: reason,
+            nextStep: saveVolumeMissing || diskStatus == .stop ? .chooseSaveFolder : .chooseSources)
+    }
+
+    func dismissNotice(_ id: String) { dismissedNoticeIDs.insert(id) }
+
+    func dismissRelaunchError() { relaunchError = nil }
+
+    func dismissPickerScreenError() { pickerScreenError = nil }
+
+    func dismissChangedSources() { changedSourcesNotice = nil }
 
     /// Snapshot of current Capture settings for Quick Capture resolution and availability checks.
     func currentPlanSettingsSnapshot() -> RecordPlanSettings {
@@ -3763,11 +4033,11 @@ final class RecordWorkspace: ObservableObject {
             recordAnotherTake()
         }
         guard phase == .idle else {
-            let msg = "A recording is already in progress."
-            startError = msg
-            onStatusNotice?(msg)
+            onStatusNotice?("Lutty is already recording.")
             return
         }
+        lastStartRequest = .quickCapture(mode, frontmostWindowID)
+        changedSourcesNotice = nil
         await ensureQuickCaptureEnvironmentLoaded()
         let result = QuickCaptureResolver.resolve(
             mode: mode,
@@ -3776,15 +4046,11 @@ final class RecordWorkspace: ObservableObject {
         )
         switch result {
         case .failure(let failure):
-            let message: String = switch failure {
-            case .noSourcesAvailable(let msg),
-                 .permissionRequired(let msg),
-                 .invalidPlan(let msg):
-                msg
-            }
-            startError = message
-            onStatusNotice?(message)
-            MenuBarCompanion.shared.refreshFromRecord()
+            reportStartFailure(.quickCapture(
+                failure, mode: mode,
+                permissions: QuickCapturePermissions(camera: permission(.camera),
+                                                     microphone: permission(.microphone),
+                                                     screen: permission(.screen))))
         case .success(let resolution):
             let resolved = resolution.settings
             let prevLoading = loadingSetup
@@ -3813,10 +4079,17 @@ final class RecordWorkspace: ObservableObject {
             loadingSetup = prevLoading
             persistSettings()
             stream.syncFromRecordState()
+            // The person isn't looking at Lutty, so other sources than usual are said out loud and in the menu bar.
+            changedSourcesNotice = ChangedSourcesText.message(
+                substitutions: [RecordStreamKind.camera, .microphone].compactMap { deviceSubstitutions[$0] },
+                skipped: resolution.gaps.map(\.stream))
             plan = resolution.plan
             planError = nil
             lastCaptureWasQuickCapture = true
             startRecordingFlow(skipCountdown: !LuttySettings.shared.menuBarCountdown)
+            if let changedSourcesNotice, phase != .idle {
+                MenuBarCompanion.shared.captureStartedWithOtherSources(changedSourcesNotice)
+            }
             if phase == .idle {
                 refreshPlan()
             }
@@ -3825,14 +4098,21 @@ final class RecordWorkspace: ObservableObject {
 
     private func startRecordingFlow(skipCountdown: Bool) {
         flushPendingNameEdit()
-        guard canRecord else { return }
+        if let reason = recordUnavailableReason {
+            // Pressing Record twice isn't a failure; anything else must not pass in silence.
+            if phase == .idle { reportStartFailure(unavailableFailure(reason)) }
+            return
+        }
         reviewLoadGeneration &+= 1
         reviewLoadTask?.cancel()
         reviewLoadTask = nil
         cleanupStorage.setTask(nil, forKey: "reviewLoad")
         LuttySettings.shared.markRecordUsed()
-        startError = nil
+        startFailure = nil
+        relaunchError = nil
         diskWarning = nil
+        // What was closed during the last take may matter again in this one.
+        dismissedNoticeIDs.subtract(["disk", "hotKey"])
         phase = .preparing
         let task = Task { [weak self] in
             guard let self else { return }
@@ -3846,14 +4126,17 @@ final class RecordWorkspace: ObservableObject {
             guard !Task.isCancelled else { return }
             guard allowed else {
                 phase = .idle
+                if let missing = requiredStreams.first(where: { permission($0) != .authorized }) {
+                    reportStartFailure(.permission(missing))
+                }
                 return
             }
             // Size the screen from the window or display as it is now, and fail clearly if it has gone.
             if let problem = await rediscoverChosenScreenTarget() {
                 guard !Task.isCancelled else { return }
-                startError = problem
                 phase = .idle
                 refreshPlan()
+                reportStartFailure(CaptureStartFailure(message: problem, nextStep: .chooseSources))
                 return
             }
             guard !Task.isCancelled else { return }
@@ -3888,7 +4171,7 @@ final class RecordWorkspace: ObservableObject {
         cleanupStorage.setTask(task, forKey: "flow")
     }
 
-    /// Stops or cancels a simultaneous Stream `"Record too"` recording cleanly across `.preparing`,
+    /// Stops or cancels a "Record while on air" recording cleanly across `.preparing`,
     /// `.countdown`, `.starting`, and `.recording` phases.
     func stopOrCancelRecordingForStream() async {
         switch phase {
@@ -3932,11 +4215,7 @@ final class RecordWorkspace: ObservableObject {
             if stream == .screen { screenPermissionRequested = true }
             refreshPermissions()
         }
-        if let missing = requiredStreams.first(where: { permission($0) != .authorized }) {
-            startError = Self.permissionMessage(missing)
-            return false
-        }
-        return true
+        return !needsPermission
     }
 
     private static func isScreenStartFailure(_ error: Error) -> Bool {
@@ -3960,6 +4239,8 @@ final class RecordWorkspace: ObservableObject {
     private func beginCapture() async {
         phase = .starting
         faults = []
+        acknowledgedFaultIDs = []
+        resetMutedSpeech()
         marks = []
         cueCount = 0
         lastCueFeedback = nil
@@ -4040,6 +4321,7 @@ final class RecordWorkspace: ObservableObject {
             systemAudioLevel = nil
             let micMeterThrottle = RecordAudioMeterThrottle()
             let systemMeterThrottle = RecordAudioMeterThrottle()
+            let mutedMeterThrottle = RecordAudioMeterThrottle()
             let streamRef = self.stream
             try await coordinator.start(
                 configuration: configuration,
@@ -4051,6 +4333,9 @@ final class RecordWorkspace: ObservableObject {
                     case .systemAudio:
                         guard let delivered = systemMeterThrottle.filter(reading) else { return }
                         Task { @MainActor [weak self] in self?.receiveSystemAudioLevel(delivered) }
+                    case .mutedMicrophone:
+                        guard let delivered = mutedMeterThrottle.filter(reading) else { return }
+                        Task { @MainActor [weak self] in self?.receiveMutedLevel(delivered) }
                     }
                 },
                 onStreamFault: { [weak self] stream, interruption in
@@ -4112,18 +4397,22 @@ final class RecordWorkspace: ObservableObject {
             frozenCameraFrame = nil
             frozenScreenFrame = nil
             lastCaptureWasQuickCapture = false
-            if !stream.isOnAir { microphoneMuted = false }
+            changedSourcesNotice = nil
+            // A mute stays on after a failed start: turning it off unasked would record someone who chose silence.
             phase = .idle
-            MenuBarCompanion.shared.refreshFromRecord()
             if usedPickerScreen && Self.isScreenStartFailure(error) {
                 let message = "The chosen screen is no longer available or its sharing session expired. Choose a screen again in Sources."
                 pickerScreenFilter = nil
                 screen = .none
                 pickerScreenError = message
-                startError = message
+                reportStartFailure(CaptureStartFailure(message: message, nextStep: .chooseSources))
             } else {
-                startError = Self.describe(error)
                 refreshPlan()
+                if case let RecordCaptureAdapterError.permissionDenied(stream, _) = error {
+                    reportStartFailure(.permission(stream))
+                } else {
+                    reportStartFailure(CaptureStartFailure(message: Self.describe(error), nextStep: .tryAgain))
+                }
             }
         }
     }
@@ -4195,9 +4484,10 @@ final class RecordWorkspace: ObservableObject {
             self.lastFaultInterruption = nil
             self.systemAudioLevel = nil
             self.systemAudioMeterBallistics.reset()
-            if !self.stream.isOnAir {
-                self.microphoneMuted = false
-            }
+            // The mute belongs to the take. It never touched a meeting, so being on air doesn't keep it.
+            self.microphoneMuted = false
+            self.resetMutedSpeech()
+            self.changedSourcesNotice = nil
             if !summary.files.isEmpty && !self.hasCompletedTake {
                 self.hasCompletedTake = true
                 RecordDevicePreferenceStore.hasCompletedTake = true
@@ -4210,6 +4500,8 @@ final class RecordWorkspace: ObservableObject {
             let wasQuickCapture = self.lastCaptureWasQuickCapture
             self.lastCaptureWasQuickCapture = false
             self.phase = .review
+            // A device that came or went during the take was left alone until now.
+            self.refreshDevices()
             self.refreshSessionTakes()
             if wasQuickCapture {
                 let afterAction = MenuBarAfterCaptureAction(rawValue: LuttySettings.shared.menuBarAfterCapture) ?? .review
@@ -4327,12 +4619,8 @@ final class RecordWorkspace: ObservableObject {
             return
         }
         if action == .stop {
-            if stream.isOnAir {
-                stream.goOffAir()
-            }
-            Task { @MainActor [weak self] in
-                await self?.stopRecording()
-            }
+            // One rule decides whether this also goes off air.
+            stream.applyCue(.stop)
             return
         }
         if stream.isOnAir {
@@ -4371,9 +4659,11 @@ final class RecordWorkspace: ObservableObject {
 
     private func receiveFault(_ stream: RecordStreamKind, _ interruption: RecordInterruption) {
         guard [.starting, .recording, .finalising].contains(phase) else { return }
+        let elapsed = currentElapsedSeconds()
         // Which streams remain is added once the coordinator says (checkLiveStreams).
-        let message = "\(Self.streamName(stream)) stopped: \(Self.interruptionText(interruption))."
-        faults.append(RecordFault(stream: stream, message: message, elapsed: currentElapsedSeconds()))
+        let message = LostSourceText.message(lost: stream, reason: interruption.reason,
+                                             elapsed: Self.timeText(elapsed), stillRecording: nil)
+        faults.append(RecordFault(stream: stream, message: message, elapsed: elapsed, reason: interruption.reason))
         lastFaultInterruption = interruption
         controls.refresh()
         // While starting, beginCapture checks once the take is recording; while finishing, nothing is left to stop.
@@ -4387,21 +4677,33 @@ final class RecordWorkspace: ObservableObject {
         let remaining = await coordinator.liveStreams()
         guard phase == .recording, self.coordinator === coordinator else { return }
         let live = RecordStreamKind.allCases.filter { remaining.contains($0) }
-        let suffix = live.isEmpty
-            ? " Nothing else was recording, so Lutty ended the take."
-            : " \(Self.listText(live.map(Self.streamName))) \(live.count == 1 ? "keeps" : "keep") recording."
-        if let index = faults.firstIndex(where: { $0.id == faultID }), !faults[index].message.hasSuffix(suffix) {
-            faults[index].message += suffix
+        // Every fault that says what still records is brought up to date, not only the newest.
+        for index in faults.indices {
+            guard let lost = faults[index].stream else { continue }
+            faults[index].message = LostSourceText.message(
+                lost: lost, reason: faults[index].reason, elapsed: Self.timeText(faults[index].elapsed),
+                stillRecording: live)
         }
+        if let fault = faults.first(where: { $0.id == faultID }) {
+            luttyAnnounce(RecordNotice.spoken(.error, message: fault.message), urgent: true)
+            // The sound would end up in a recording of the Mac's own audio.
+            if !(systemAudio && hasSelectedScreen), SystemFeedbackEnvironment.isInteractiveApp { NSSound.beep() }
+        }
+        MenuBarCompanion.shared.refreshFromRecord()
         controls.refresh()
         guard live.isEmpty else { return }
-        AccessibilityNotification.Announcement("Every source stopped. Lutty ended the take.").post()
         let cause = lastFaultInterruption
         await stopRecording(
             interruption: RecordInterruption(reason: cause?.reason ?? .unknown,
                                              detail: "Every source stopped."),
             message: "Every source stopped recording, so Lutty ended the take"
                 + (cause.map { ": \(Self.interruptionText($0))." } ?? "."))
+    }
+
+    /// Keep Recording: the person has seen the problem. The take still counts as having one.
+    func keepRecordingDespiteFaults() {
+        acknowledgedFaultIDs.formUnion(faults.map(\.id))
+        controls.refresh()
     }
 
     private func runTicker() {

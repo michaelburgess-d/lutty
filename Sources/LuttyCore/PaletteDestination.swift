@@ -76,7 +76,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .noiseReduction: "Noise Reduction"
         case .sharpness: "Sharpness"
         case .vignette: "Vignette"
-        case .styleLayers: "Style Layers"
+        case .styleLayers: "Local Masks"
         case .tonalRGB: "Tonal RGB"
         case .shotMatch: "Shot Match"
         case .sourceAuto: "Normalise Source"
@@ -97,7 +97,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .audioDenoise: "Audio Denoise"
         case .voiceIsolation: "Voice Isolation"
         case .audioMatch: "Match Audio"
-        case .textPresets: "Add Text"
+        case .textPresets: "Text Presets"
         case .textLayers: "Text Layers"
         case .folderEnhance: "Enhance on Open"
         case .folderAnalyze: "Analyse on Open"
@@ -107,7 +107,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .mediaMoments: "Moments"
         case .exportPresets: "Export Presets"
         case .exportSets: "Export Sets"
-        case .exportSettings: "Output Settings"
+        case .exportSettings: "Size, Format & Framing"
         case .exportQueue: "Export Queue"
         case .compositeRegions: "Composite Regions"
         case .recordStream: "Stream"
@@ -164,7 +164,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .noiseReduction: ["denoise picture", "grain smoothing", "chroma noise"]
         case .sharpness: ["sharpen", "edge detail", "crispness"]
         case .vignette: ["edge darken", "corner falloff", "lens shading"]
-        case .styleLayers: ["layer stack", "mask", "brush layer"]
+        case .styleLayers: ["style layers", "layer stack", "mask", "brush layer"]
         case .tonalRGB: ["color balance", "shadows midtones highlights", "rgb channels", "adjustments"]
         case .shotMatch: ["match color", "reference frame", "color match"]
         case .sourceAuto: ["source auto", "normalize source", "auto normalize", "input auto", "auto white balance", "input profile"]
@@ -195,7 +195,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .mediaMoments: ["find moments", "highlights", "clips", "interest"]
         case .exportPresets: ["photo", "video", "print", "300 dpi", "heif", "tiff", "png", "instagram", "youtube", "whatsapp", "prores"]
         case .exportSets: ["multi preset", "export bundle", "poster frame"]
-        case .exportSettings: ["framing", "fill", "destination", "target size", "dpi", "exif", "gps"]
+        case .exportSettings: ["output settings", "framing", "fill", "destination", "target size", "dpi", "exif", "gps"]
         case .exportQueue: ["active exports", "export progress", "jobs", "activity"]
         case .compositeRegions: ["regions", "single recording", "zoom", "teams", "meet", "hide others", "presenter", "clean-up presets", "quick layouts"]
         case .recordStream: ["stream", "virtual display", "on air", "zoom", "teams", "meet", "slack", "video call", "present", "broadcast", "output display"]

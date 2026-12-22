@@ -890,7 +890,7 @@ struct AutomationPanel: View {
                                     Text(item.id.lastPathComponent)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
-                                        .help(item.id.path)
+                                        .optionTooltip(item.id.lastPathComponent, detail: item.id.deletingLastPathComponent().path)
                                 }
                                 if let routeSummary = item.routeSummary, !routeSummary.isEmpty {
                                     Text(routeSummary)
@@ -959,6 +959,21 @@ struct AutomationPanel: View {
             if !automation.canWriteLibrary {
                 LuttyRowNote(automation.libraryLoadError ?? automation.message
                              ?? "Could not read the workflow library. Changes cannot be saved.")
+            }
+            if let removed = automation.lastRemovedWorkflow {
+                HStack(spacing: LuttyTheme.rowSpacing) {
+                    Text("Removed “\(removed.name)”.")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    LuttyIconButton(title: "Undo", systemImage: "arrow.uturn.backward",
+                                    detail: "Puts “\(removed.name)” back in the library.", showsTitle: true,
+                                    action: automation.undoRemoveSaved)
+                        .disabled(!automation.canEdit)
+                        .accessibilityIdentifier("lutty.workflows.undoRemove")
+                }
             }
             if automation.saved.isEmpty {
                 LuttyRowNote("No saved workflows yet. Record edits on one file, save them, then run them on other files.")
@@ -1083,7 +1098,8 @@ struct AutomationPanel: View {
                 LuttyIconButton(title: "Record Steps", systemImage: "record.circle",
                                 detail: reason ?? "Record your edits to the current file as steps, on any tab. New "
                                     + "steps go after the existing ones.",
-                                prominent: true, showsTitle: true) { beginRecording() }
+                                // One filled button at a time: this one until there is something to apply.
+                                prominent: automation.draft.actionableCount == 0, showsTitle: true) { beginRecording() }
                     .disabled(!canRecordFile)
                     .tutorialTarget(.record)
                 if !automation.draft.steps.isEmpty {
@@ -1133,7 +1149,7 @@ struct AutomationPanel: View {
 
         HStack(spacing: 8) {
             LuttyIconButton(title: "Save", systemImage: "checkmark", detail: "Save this workflow to the library.",
-                            prominent: true, showsTitle: true, action: workspace.saveWorkflow)
+                            showsTitle: true, action: workspace.saveWorkflow)
                 .disabled(!automation.canEdit || !automation.unsaved || automation.draft.actionableCount == 0)
                 .tutorialTarget(.saveWorkflow)
             if automation.processingSteps || automation.saving { ProgressView().controlSize(.small) }

@@ -206,6 +206,32 @@ def settings(cli, root):
     assert "neon" in theme_choices, (theme_choices, theme)
     alt_theme = next((c for c in theme_choices if c != default_theme), "graphite")
 
+    # Choices that change how Lutty behaves: each starts at the approved default, takes its other values, and
+    # refuses anything else.
+    for key, default, others in [
+        ("interface.reopenLastProject", True, [False]),
+        ("general.dontSave", "trash", ["keepCopy"]),
+        ("general.scrollOverControls", "panel", ["value"]),
+        ("appearance.viewer.openingZoom", "fit", ["actualSize"]),
+        ("appearance.layout.expandPreviewHides", "everything", ["inspector"]),
+        ("export.location", "omit", ["include"]),
+        ("timeline.reelPreviewsWhileIdle", True, [False]),
+        ("export.newProject.photoPreset", "original", ["lastUsed", "print-4x6", "user:my-preset"]),
+        ("export.newProject.videoPreset", "original", ["lastUsed", "youtube-4k", "user:my-preset"]),
+        ("record.stopCue.onAir", "recording", ["recordingAndBroadcast"]),
+    ]:
+        shown = cli.call("settings", "get", key, without_workspace=True)
+        assert shown["value"] == default and shown["default"] == default, shown
+        for value in others:
+            text = str(value).lower() if isinstance(value, bool) else value
+            cli.call("settings", "set", key, text, without_workspace=True)
+            assert cli.call("settings", "get", key, without_workspace=True)["value"] == value, key
+        cli.call("settings", "set", key, "__invalid__", expected=("E_USAGE", 2), without_workspace=True)
+        assert cli.call("settings", "get", key, without_workspace=True)["value"] == others[-1], key
+        cli.call("settings", "reset", key, without_workspace=True)
+    shown = cli.call("settings", "get", "export.newProject.photoPreset", without_workspace=True)
+    assert shown["alsoAccepts"] == "user:<name>", shown
+
     # Valid sets across types: choice, float range, int choices, string list, optional string
     set_theme = cli.call("settings", "set", "appearance.theme", alt_theme, without_workspace=True)
     assert set_theme["oldValue"] == default_theme and set_theme["newValue"] == alt_theme
@@ -291,7 +317,7 @@ def settings(cli, root):
              env_overrides={"LUTTY_SETTINGS_DIR": str(fault_dir)})
     assert fault_file.read_text() == "{truncated"
 
-    # End-to-end CLI render-parity check: import all 35 settings in a single call and verify identical pixels
+    # End-to-end CLI render-parity check: import many settings in a single call and verify identical pixels
     parity_dir = root / "settings-render-parity"
     parity_dir.mkdir()
     sample_png = parity_dir / "synthetic.png"
@@ -310,6 +336,13 @@ def settings(cli, root):
 
     parity_overrides = {
         "general.recentFolders.limit": 25,
+        "general.dontSave": "keepCopy",
+        "general.scrollOverControls": "value",
+        "appearance.viewer.openingZoom": "actualSize",
+        "appearance.layout.expandPreviewHides": "inspector",
+        "export.location": "include",
+        "export.newProject.photoPreset": "print-4x6",
+        "record.stopCue.onAir": "recordingAndBroadcast",
         "media.placeNames.enabled": True,
         "editing.enhance.stillSteps": ["tone", "level"],
         "editing.enhance.videoSteps": ["tone", "whiteBalance", "vibrance", "level", "audio"],
@@ -568,7 +601,7 @@ def models_store(cli, root):
 @scenario(name="command_palette", tier="full", needs_samples=True, needs_extra_samples=True, needs_ffmpeg=False, tags=("palette",), legacy_suite="prototype")
 def command_palette(cli, root):
     actions = cli.call("palette", "search", "Go to Picture", "--limit", "1", without_workspace=True)
-    assert actions == [{"id": "action:pictureTab", "kind": "action", "title": "Go to Styles › Frame",
+    assert actions == [{"id": "action:pictureTab", "kind": "action", "title": "Go to Frame",
                         "action": "Run", "enabled": True, "shortcut": "⌘3"}]
     assert cli.call("palette", "search", "", "--limit", "0", without_workspace=True) == []
     controls = cli.call("palette", "search", "warmth", "--limit", "1", without_workspace=True)

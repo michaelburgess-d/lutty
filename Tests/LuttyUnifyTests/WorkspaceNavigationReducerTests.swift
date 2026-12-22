@@ -138,7 +138,7 @@ struct WorkspaceNavigationReducerTests {
             recordSection: .capture, recordPhase: .review, recordReviewHasMedia: true
         )
         #expect(reviewReady.activeTrayTransport == .recordReview)
-        #expect(reviewReady.activeScopes() == [.global, .browser, .record, .video])
+        #expect(reviewReady.activeScopes() == [.global, .browser, .record, .video, .videoArrows])
         for action in ShortcutContext.transportActions {
             #expect(reviewReady.canPerformAppShortcut(action) == nil, "review app \(action)")
             #expect(reviewReady.canPerformHeadlessShortcut(action) == true, "review headless \(action)")
@@ -179,7 +179,7 @@ struct WorkspaceNavigationReducerTests {
         let stillMediaCtx = ShortcutContext(page: "media", hasSelection: true, isVideo: false, isStill: true)
         #expect(stillMediaCtx.canPerformAppShortcut(.toggleTimelineLanes) == false)
         #expect(stillMediaCtx.canPerformHeadlessShortcut(.toggleTimelineLanes) == false)
-        #expect(stillMediaCtx.headlessPaletteUnavailableReason(for: .toggleTimelineLanes) == "Needs a video clip, Unify reel, Review, or Composite")
+        #expect(stillMediaCtx.headlessPaletteUnavailableReason(for: .toggleTimelineLanes) == "Needs a video clip, Reel, Review, or Composite")
 
         let reviewEmpty = ShortcutContext(
             page: "record", recordSection: .capture, recordPhase: .review, recordReviewHasMedia: false
@@ -239,7 +239,7 @@ struct WorkspaceNavigationReducerTests {
         #expect(noSelectionMedia.headlessPaletteUnavailableReason(for: .returnToComposite) == "Open a Composite source in the editor first")
         #expect(noSelectionMedia.canPerformAppShortcut(.switchTrayToTakes) == false)
         #expect(noSelectionMedia.canPerformHeadlessShortcut(.switchTrayToTakes) == false)
-        #expect(noSelectionMedia.headlessPaletteUnavailableReason(for: .switchTrayToTakes) == "Only on Compose › Composite")
+        #expect(noSelectionMedia.headlessPaletteUnavailableReason(for: .switchTrayToTakes) == "Only in Composite")
 
         let readyEditor = ShortcutContext(page: "looks", hasBatchSelection: true, hasCompositeReturnTarget: true)
         #expect(readyEditor.canPerformAppShortcut(.addSelectionToComposite) == true)

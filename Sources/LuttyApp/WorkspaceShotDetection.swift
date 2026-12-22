@@ -147,9 +147,8 @@ extension Workspace {
 
     func selectShotSuggestion(_ suggestion: VisibleShotSuggestion) {
         NSApp.keyWindow?.makeFirstResponder(nil)
-        // Delete stays with sections: a selected suggestion never leaves a section selected underneath it.
-        selectedTimelineSegment = nil
-        selectedMomentID = nil
+        // A selected suggestion never leaves a shot selected underneath it for Delete to act on.
+        keepOnlyTimelineSelection(.suggestedCut)
         shots.selected = suggestion.id
         scrub(to: suggestion.editedTime, precise: true)
     }
@@ -248,7 +247,7 @@ extension Workspace {
         } else if visible == 0 {
             "Found \(Self.cutCount(cuts.count)), all already cut or outside the kept footage."
         } else {
-            "Found \(Self.cutCount(visible)). Review them from Timeline Sections."
+            "Found \(Self.cutCount(visible)). Review them on the timeline."
         }
         job?.finish(detail: visible == 0 ? "No new cuts" : Self.cutCount(visible))
         reportShots(message)

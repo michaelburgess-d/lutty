@@ -101,7 +101,8 @@ package struct LargeIconButton<Icon: View>: View {
                         .font(titleFont)
                         .foregroundStyle(isSelected ? LuttyTheme.accent : LuttyTheme.primary)
                         .lineLimit(nil)
-                        .minimumScaleFactor(0.88)
+                        // Never below 11 pt: the compact title already is 11.
+                        .minimumScaleFactor(size == .compact ? 1 : 0.88)
                         .fixedSize(horizontal: false, vertical: true)
 
                     if let subtitle, !subtitle.isEmpty {
@@ -109,7 +110,6 @@ package struct LargeIconButton<Icon: View>: View {
                             .font(subtitleFont)
                             .foregroundStyle(LuttyTheme.secondary)
                             .lineLimit(nil)
-                            .minimumScaleFactor(0.9)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -120,7 +120,6 @@ package struct LargeIconButton<Icon: View>: View {
                         .font(LuttyTheme.microFont.weight(.semibold))
                         .foregroundStyle(LuttyTheme.accent)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1.5)
                         .background(Capsule().fill(LuttyTheme.accent.opacity(0.14)))
@@ -141,8 +140,9 @@ package struct LargeIconButton<Icon: View>: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .luttyPressFocus(cornerRadius: LuttyTheme.fieldCornerRadius)
         .onHover { hover.isHovered = $0 }
-        .opacity(isEnabled ? 1 : LuttyTheme.disabledOpacity)
+        .luttyDisabledLook(enabled: isEnabled)
         .accessibilityLabel(title)
         .accessibilityValue(accessibilityValueText)
         .accessibilityAddTraits(isSelected ? .isSelected : [])

@@ -44,6 +44,13 @@ struct LibrarySelectionTests {
         #expect(!all.matches(name: "a.mov", isVideo: true, mark: .pick))
     }
 
+    @Test func filterSummaryNamesWhatIsOn() {
+        #expect(LibraryFilter.summary(kind: "Photos", mark: "Pick", searching: false, others: 0, shown: 12, total: 240)
+                == "Photos · Pick · 12 of 240")
+        #expect(LibraryFilter.summary(kind: nil, mark: nil, searching: true, others: 2, shown: 3, total: 9)
+                == "Search · 2 more · 3 of 9")
+    }
+
     @Test func commandTogglesAndShiftAddsTheShownRange() {
         let shown = ["a", "b", "c", "d", "e"]
         #expect(LibrarySelection.toggling("b", in: [], shown: shown, anchor: nil, extends: false) == ["b"])
@@ -58,11 +65,54 @@ struct LibrarySelectionTests {
         #expect(LibrarySelection.toggling("c", in: ["c"], shown: shown, anchor: nil, extends: true) == ["c"])
     }
 
-    @Test func selectedCommandsTargetTheSelectionOnlyWhenTheCurrentItemIsInIt() {
-        #expect(LibrarySelection.targets(current: nil as String?, selection: ["a"]).isEmpty)
+    @Test func theFirstCommandClickBringsTheFileOnScreen() {
+        #expect(LibrarySelection.commandClicking("b", in: [], current: "a") == ["a", "b"])
+        #expect(LibrarySelection.commandClicking("c", in: ["a", "b"], current: "a") == ["a", "b", "c"])
+        #expect(LibrarySelection.commandClicking("b", in: ["a", "b"], current: "a") == ["a"])
+        // Clicking the file on screen, or having none, selects the clicked file alone.
+        #expect(LibrarySelection.commandClicking("a", in: [], current: "a") == ["a"])
+        #expect(LibrarySelection.commandClicking("b", in: [], current: nil) == ["b"])
+        // A later click never adds the file on screen by itself.
+        #expect(LibrarySelection.commandClicking("c", in: ["b"], current: "a") == ["b", "c"])
+    }
+
+    @Test func commandsActOnTheSelectionOrTheFileOnScreen() {
+        #expect(LibrarySelection.targets(current: nil as String?, selection: []).isEmpty)
+        #expect(LibrarySelection.targets(current: nil, selection: ["a"]) == ["a"])
         #expect(LibrarySelection.targets(current: "a", selection: ["a", "b"]) == ["a", "b"])
-        #expect(LibrarySelection.targets(current: "c", selection: ["a", "b"]) == ["c"])
+        #expect(LibrarySelection.targets(current: "c", selection: ["a", "b"]) == ["a", "b"])
         #expect(LibrarySelection.targets(current: "c", selection: []) == ["c"])
+        #expect(LibrarySelection.targets(clicked: "a", selection: ["a", "b"]) == ["a", "b"])
+        #expect(LibrarySelection.targets(clicked: "c", selection: ["a", "b"]) == ["c"])
+    }
+
+    @Test func marksWithTwentySelectedAndAnotherFileOnScreen() {
+        let selection = Set((1...20).map { "file\($0)" })
+        #expect(LibrarySelection.markTargets(current: "other", selection: selection, cullingFullSize: false)
+                == selection)
+        #expect(LibrarySelection.markTargets(current: "other", selection: selection, cullingFullSize: true)
+                == ["other"])
+        #expect(LibrarySelection.markTargets(current: "file1", selection: selection, cullingFullSize: true)
+                == ["file1"])
+        #expect(LibrarySelection.markTargets(current: nil, selection: selection, cullingFullSize: true).isEmpty)
+        #expect(LibrarySelection.markStatus(.reject, changed: 20) == "Marked 20 files Reject. Press ⌘Z to undo.")
+        #expect(LibrarySelection.markStatus(.unmarked, changed: 2)
+                == "Cleared the marks on 2 files. Press ⌘Z to undo.")
+        #expect(LibrarySelection.markStatus(.pick, changed: 1) == "Marked Pick")
+    }
+
+    @Test func titlesNameTheSourceAndTheCount() {
+        #expect(LibrarySelection.title("Reject", count: 1) == "Reject")
+        #expect(LibrarySelection.title("Reject", count: 20) == "Reject 20 Files")
+        #expect(LibrarySelection.title("Reject", count: 1, includesCurrent: false) == "Reject 1 Selected File")
+        #expect(LibrarySelection.pasteTitle(source: "Lavender", count: 3)
+                == "Paste Edits from Lavender onto 3 Files")
+        #expect(LibrarySelection.pasteTitle(source: "Lavender", count: 1) == "Paste Edits from Lavender")
+        #expect(LibrarySelection.pasteTitle(source: nil, count: 3) == "Paste Edits onto 3 Files")
+        #expect(LibrarySelection.pasteTitle(source: nil, count: 1, includesCurrent: false)
+                == "Paste Edits onto 1 Selected File")
+        let long = LibrarySelection.shortened("Lavender fields at sunrise near Valensole 0412")
+        #expect(long.count == 28 && long.hasPrefix("Lavender") && long.hasSuffix("0412"))
     }
 
     @Test func orderAndCountsIncludeItemsTheFilterHides() {

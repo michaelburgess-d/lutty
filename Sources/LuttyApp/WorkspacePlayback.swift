@@ -269,10 +269,12 @@ extension Workspace {
         return result
     }
 
+    /// Whether the selected shot, freeze or gap can be deleted.
     var canDeleteTimelineSegment: Bool {
-        let segments = timelineSegments
-        guard let selected = segments.first(where: { $0.id == selectedTimelineSegment }) else { return false }
-        return selected.isFreeze || selected.isGap || segments.filter { !$0.isGap && !$0.isFreeze }.count > 1
+        switch timelineDeleteTarget {
+        case .shot, .freeze, .gap: true
+        default: false
+        }
     }
 
     var rippleDelete: Bool {
@@ -295,7 +297,8 @@ extension Workspace {
 
     func splitTimeline() { splitTimeline(at: playhead) }
 
-    func splitTimeline(at seconds: Double) {
+    /// Cuts the shot at `seconds`. With `trimming`, also drops the part before or after that cut, as one edit.
+    func splitTimeline(at seconds: Double, trimming side: TimelineEdits.TrimSide? = nil) {
         guard let selected = selection, isVideo, seconds > 0, seconds < duration else { return }
         let cuts = grade.timeline
         let revision = navigationRevision
@@ -315,8 +318,14 @@ extension Workspace {
             var next = grade
             next.timeline = updatedCuts
             TimelineEdits.syncShotGrades(&next.shotGrades, from: cuts, to: next.timeline)
+            if let side {
+                next.timeline.rippleDelete = rippleDelete
+                guard let kept = next.timeline.dropShotPart(side, atCut: split.id, sourceDuration: sourceDuration) else { return }
+                finishTrimToPlayhead(next, side: side, kept: kept, from: cuts, through: updatedCuts, in: selected)
+                return
+            }
             if let snapped { cacheSnappedShotSegments(snapped, for: selected, timeline: next.timeline) }
-            edit("Split Section", scope: .timeline, grade: next)
+            edit("Split Shot", scope: .timeline, grade: next)
             if tutorials.run?.source == selected { tutorials.perform(.split) }
             selectedTimelineSegment = split.id
             if cuts.hasRetimeEdits {
@@ -328,8 +337,21 @@ extension Workspace {
         }
     }
 
-    func deleteTimelineSegment() {
-        if let selectedTimelineSegment { deleteTimelineSegment(selectedTimelineSegment) }
+    private func finishTrimToPlayhead(_ trimmed: Grade, side: TimelineEdits.TrimSide, kept: UUID,
+                                      from original: TimelineEdits, through split: TimelineEdits, in url: URL) {
+        var next = trimmed
+        TimelineEdits.syncShotGrades(&next.shotGrades, from: split, to: next.timeline)
+        if hasTimedTextOverlays, sourceDurationTime.isNumeric, sourceDurationTime > .zero {
+            let map = TimelineRetimingMap(from: original, to: next.timeline, sourceDuration: sourceDurationTime)
+            next.textOverlays = map.remap(next.textOverlays)
+        }
+        edit(side == .start ? "Trim Start to Playhead" : "Trim End to Playhead", scope: .timeline, grade: next)
+        selectedTimelineSegment = kept
+        let shot = next.timeline.segments(sourceDuration: sourceDuration).first { $0.id == kept }
+        reloadTimeline(url, at: (side == .start ? shot?.start : shot?.end) ?? playhead)
+        let notice = "Trimmed the shot's \(side == .start ? "start" : "end") to the playhead — ⌘Z restores it."
+        lastCommandNotice = notice
+        status = notice
     }
 
     func deleteTimelineSegment(_ id: UUID) {
@@ -339,7 +361,7 @@ extension Workspace {
         next.timeline.rippleDelete = rippleDelete
         guard next.timeline.delete(segmentID: id, sourceDuration: sourceDuration) else { return }
         TimelineEdits.syncShotGrades(&next.shotGrades, from: previousTimeline, to: next.timeline)
-        let label = segment.isFreeze ? "Remove Freeze Frame" : segment.isGap ? "Close Gap" : "Delete Section"
+        let label = segment.isFreeze ? "Remove Freeze Frame" : segment.isGap ? "Close Gap" : "Delete Shot"
         edit(label, scope: .timeline, grade: next)
         selectedTimelineSegment = nil
         let currentTime = queuedSeek?.time ?? activeSeek ?? player.currentTime()

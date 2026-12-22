@@ -49,7 +49,7 @@ enum TutorialTarget: Hashable {
     case reelStyle(UnifyStyle)
     /// Play Draft or Render and Play Draft started.
     case reelDraft
-    /// Export Video… on Unify. Report the export with `reelExportStarted(destination:)` and
+    /// Export Reel on Reel. Report the export with `reelExportStarted(destination:)` and
     /// `reelExportFinished(success:message:)`.
     case reelExport
     /// Workflow recording started on the tutorial's source.
@@ -604,6 +604,8 @@ final class GuidedTutorials: ObservableObject {
     @Published var previousProjectNameBeforeTutorial: String?
     /// True while the currently mounted active project is a disposable scratch project owned by a tutorial run.
     @Published private(set) var isUsingTutorialScratchProject = false
+    /// The project the tutorial made. A project the person starts during a tutorial has another id and is theirs.
+    private(set) var practiceProjectID: UUID?
     /// The bundled examples that step samples resolve against. `Workspace.examples` keeps it current.
     var examples: [URL] = []
     /// Supplied by `Workspace` so recording-dependent steps only advance while workflow recording is active (`UX-287`).
@@ -724,8 +726,9 @@ final class GuidedTutorials: ObservableObject {
     }
 
     /// Marks whether the currently mounted workspace project is a disposable tutorial scratch project.
-    func markTutorialScratchProjectActive(_ active: Bool) {
+    func markTutorialScratchProjectActive(_ active: Bool, projectID: UUID? = nil) {
         isUsingTutorialScratchProject = active
+        practiceProjectID = active ? projectID : nil
     }
 
     /// Advances when `target` is the step the tutorial expects. Pass `source` for an `example` step: the file opened.
@@ -822,10 +825,14 @@ final class GuidedTutorials: ObservableObject {
         run?.exportError = nil
     }
 
+    /// The Export step of a tutorial that selected files instead of opening one. It exports the selection.
+    var exportsSelectedSamples: Bool { run?.step.target == .export && run?.source == nil }
+
     /// Batch's Export N queued these jobs. The tutorial completes when every one is done, and reveals the first
     /// job's folder. `Workspace.exportBatch()` calls it.
     func exportsQueued(_ jobs: [AppExportJob]) {
-        guard run?.step.target == .batchExport, run?.isWaiting == false, let first = jobs.first else { return }
+        guard run?.step.target == .batchExport || exportsSelectedSamples, run?.isWaiting == false,
+              let first = jobs.first else { return }
         run?.pendingExports = jobs.map(\.id)
         run?.exportFolder = first.destination.deletingLastPathComponent()
         run?.exportError = nil
@@ -872,7 +879,7 @@ final class GuidedTutorials: ObservableObject {
         }
     }
 
-    /// Export Video… started a reel export to `destination`. Call it when the Unify export is queued.
+    /// Export Reel started a reel export to `destination`. Call it when the Unify export is queued.
     func reelExportStarted(destination: URL) {
         guard run?.step.target == .reelExport, run?.isWaiting == false else { return }
         run?.pendingReel = destination
@@ -886,7 +893,7 @@ final class GuidedTutorials: ObservableObject {
         if success {
             complete(output: savedTo ?? destination)
         } else {
-            exportFailed(message ?? "The reel export did not finish. Click Export Video… to try again.")
+            exportFailed(message ?? "The reel export did not finish. Click Export Reel to try again.")
         }
     }
 
@@ -946,6 +953,7 @@ extension Workspace {
         if tutorials.isUsingTutorialScratchProject,
            let current = projectSession.activeProject,
            current.isScratch,
+           current.manifest.id == tutorials.practiceProjectID,
            current.kind == targetKind {
             return true
         }
@@ -957,20 +965,35 @@ extension Workspace {
         }
         guard await closeCurrentProject(confirmUnsaved: true) else { return false }
         await createProject(kind: targetKind, name: "Tutorial · \(guide.title)")
-        guard projectSession.activeProject?.isScratch == true else { return false }
-        tutorials.markTutorialScratchProjectActive(true)
+        guard let practice = projectSession.activeProject, practice.isScratch else { return false }
+        tutorials.markTutorialScratchProjectActive(true, projectID: practice.manifest.id)
         return true
     }
 
-    /// Tears down the disposable tutorial scratch project (without a save prompt) and optionally reopens the
-    /// saved project that was open before the tutorial started.
+    /// The open project is one a tutorial made, and it still holds only Lutty's samples. Closing it doesn't ask, and it
+    /// goes to the Trash instead of the Project Hub's unsaved projects. Once the person adds a file of their own, or
+    /// records something, it is their project like any other.
+    var isPracticeProject: Bool {
+        guard let project = projectSession.activeProject, project.isScratch,
+              project.manifest.id == tutorials.practiceProjectID,
+              project.kind == .mediaEdit || project.kind == .reel,
+              project.manifest.linkedFolder == nil, missingFiles.allSatisfy(sampleMissingFiles.contains) else { return false }
+        let samples = Set(examples)
+        guard media.allSatisfy(samples.contains) else { return false }
+        // A reel can hold clips and music that aren't in the project's media.
+        guard let reel = UnifyWorkspace.loaded else { return true }
+        return reel.selection.allSatisfy(samples.contains) && reel.options.audio.soundtrack.map(samples.contains) ?? true
+    }
+
+    /// Tears down the disposable tutorial scratch project and optionally reopens the saved project that was open
+    /// before the tutorial started. It asks about saving only when the project holds the person's own files.
     func teardownTutorialScratchProjectIfNeeded(reopenPrevious: Bool = false) async {
         let previousURL = tutorials.previousProjectURLBeforeTutorial
         if tutorials.isUsingTutorialScratchProject {
-            tutorials.markTutorialScratchProjectActive(false)
             if projectSession.activeProject?.isScratch == true {
-                _ = await closeCurrentProject(confirmUnsaved: false)
+                guard await closeCurrentProject(confirmUnsaved: true) else { return }
             }
+            tutorials.markTutorialScratchProjectActive(false)
         }
         if reopenPrevious, let previousURL, FileManager.default.fileExists(atPath: previousURL.path) {
             tutorials.clearPreviousProjectBeforeTutorial()
@@ -989,7 +1012,7 @@ extension Workspace {
         beginTutorial(guide)
     }
 
-    /// Cancels the active tutorial and discards its disposable scratch project without prompting to save.
+    /// Cancels the active tutorial and closes its practice project.
     func cancelIsolatedTutorial() async {
         cancelTutorial()
         await teardownTutorialScratchProjectIfNeeded(reopenPrevious: false)

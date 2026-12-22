@@ -54,7 +54,7 @@ private struct UnifyPlanner {
 
     func plan() throws -> UnifyPlan {
         try options.validate()
-        guard !items.isEmpty else { throw LuttyError.message("Add at least one photo or video to make a Unify video.") }
+        guard !items.isEmpty else { throw LuttyError.message("Add at least one photo or video to make a reel.") }
         var warnings: [String] = []
         let order = orderedIndices()
         let ranges = try order.map { try trimmedRange(items[$0]) }
@@ -142,7 +142,7 @@ private struct UnifyPlanner {
 
         let segments = buildSegments(list, layout: layout, beats: beats, warnings: &warnings)
         guard let last = segments.last, last.end > 0 else {
-            throw LuttyError.message("The Unify video would have no duration.")
+            throw LuttyError.message("The reel would have no length.")
         }
         let frameCount = max(1, Int((last.end * Double(options.fps)).rounded()))
         let duration = Double(frameCount) / Double(options.fps)

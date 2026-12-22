@@ -25,14 +25,14 @@ extension Workspace {
         let items = "\(result.files.count) \(result.files.count == 1 ? "item" : "items")"
         let summary = "\(items) in \(result.options.style.title)"
         guard purpose == .apply else {
-            let message = "“\(workflow.name)” makes a Unify reel of \(summary)." +
+            let message = "“\(workflow.name)” makes a reel of \(summary)." +
                 (workflow.steps.isEmpty ? "" : " Its \(workflow.steps.count) grade steps apply to each item.")
             automation.note(message)
             reportWorkflowStatus(message)
             return
         }
         reel.replay(result, label: "Apply \(workflow.name)")
-        let message = "Applied “\(workflow.name)” to the Unify reel: \(summary)."
+        let message = "Applied “\(workflow.name)” to the reel: \(summary)."
         if !workflow.steps.isEmpty, !result.files.isEmpty {
             // Reports per file in the Automation results and the background jobs tray.
             runAutomation(workflow, on: result.files, purpose: .apply)
@@ -94,7 +94,7 @@ struct UnifyWorkflowControls: View {
         guard let command = status.lastCLICommand else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(command, forType: .string)
-        workspace.status = "Copied Unify CLI command to clipboard."
+        workspace.status = "Copied the reel’s CLI command."
     }
 
     /// Replace the reel with a settings folder's `files.json` and `options.json`, as one undoable step.
@@ -174,9 +174,9 @@ private struct UnifyHistoryMenuItems: View {
     @ObservedObject var unify: UnifyWorkspace
 
     var body: some View {
-        Button(unify.undoTitle ?? "Undo Unify Change", action: unify.undo)
+        Button(unify.undoTitle ?? "Undo Reel Change", action: unify.undo)
             .disabled(!unify.canUndo)
-        Button(unify.redoTitle ?? "Redo Unify Change", action: unify.redo)
+        Button(unify.redoTitle ?? "Redo Reel Change", action: unify.redo)
             .disabled(!unify.canRedo)
     }
 }

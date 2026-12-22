@@ -225,6 +225,43 @@ struct Plan114ReusableEditsFoundationTests {
         #expect(merged3.count == 1)
     }
 
+    @Test func restoringADeletedCustomStyleKeepsItsPlaceAndNeverOverwrites() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "lutty-style-restore-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = CustomStyleStore(directory: dir)
+        var warm = PictureAdjustments()
+        warm.warmth = 0.2
+        var crisp = PictureAdjustments()
+        crisp.contrast = 0.3
+        let first = CustomAdjustmentStyle(name: "First", adjustments: warm)
+        let second = CustomAdjustmentStyle(name: "Second", adjustments: warm)
+        let third = CustomAdjustmentStyle(name: "Third", adjustments: warm)
+        try store.save([first, second, third])
+
+        try store.remove(id: second.id)
+        #expect(try store.restore(second, at: 1).map(\.id) == [first.id, second.id, third.id])
+        // Pressing Undo twice adds nothing.
+        #expect(try store.restore(second, at: 1).count == 3)
+
+        // A style saved under the freed name since the delete keeps its name and its settings.
+        try store.remove(id: second.id)
+        let newer = CustomAdjustmentStyle(name: "second", adjustments: crisp)
+        try store.upsert(newer)
+        let styles = try store.restore(second, at: 1)
+        #expect(styles.map(\.name) == ["First", "Second 2", "Third", "second"])
+        #expect(styles.last?.adjustments.contrast == 0.3)
+
+        // A place past the end, or a name already at the limit, still restores.
+        try store.remove(id: third.id)
+        #expect(try store.restore(third, at: 99).last?.id == third.id)
+        let longName = String(repeating: "a", count: CustomAdjustmentStyle.maxNameLength)
+        let long = CustomAdjustmentStyle(name: longName, adjustments: warm)
+        try store.upsert(CustomAdjustmentStyle(name: longName, adjustments: crisp))
+        let restoredLong = try store.restore(long, at: 0)
+        #expect(restoredLong.first?.name.count == CustomAdjustmentStyle.maxNameLength)
+        #expect(restoredLong.first?.name.hasSuffix(" 2") == true)
+    }
+
     // MARK: - 3. App-Wide RecipeLibraryStore & SavedEditRecipe
 
     @Test func recipeLibraryStoreCRUDLookupAndLegacyImport() throws {

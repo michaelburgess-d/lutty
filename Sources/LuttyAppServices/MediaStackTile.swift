@@ -35,6 +35,16 @@ package enum MediaStackKind: Equatable {
     case version
 }
 
+/// Where the count sits: on the picture's lower left corner, above the file name, so it never covers either name.
+package enum MediaStackPillPlacement {
+    case strip
+    case grid
+
+    var leading: CGFloat { self == .strip ? 7 : 10 }
+    /// The tile's padding, one line of name and the gap above it.
+    var bottom: CGFloat { self == .strip ? 21 : 28 }
+}
+
 /// A stack of media shown as one tile: any tile view with stacked-card edges behind it while collapsed, and a pill
 /// with a distinct burst or version treatment, the member count and an expand or collapse chevron (`UX-039`).
 package struct MediaStackTile<Content: View>: View {
@@ -46,6 +56,7 @@ package struct MediaStackTile<Content: View>: View {
     package let summary: String
     /// Explicit stack kind, or inferred from `badge`/`summary` for callers that omit it.
     package var kind: MediaStackKind? = nil
+    package var pill = MediaStackPillPlacement.grid
     package let toggle: () -> Void
     @ViewBuilder package let content: () -> Content
 
@@ -65,7 +76,7 @@ package struct MediaStackTile<Content: View>: View {
             .background(alignment: .topLeading) {
                 if !expanded { MediaStackEdges() }
             }
-            .overlay(alignment: .bottomTrailing) {
+            .overlay(alignment: .bottomLeading) {
                 MediaStackPill(
                     count: count,
                     badge: badge,
@@ -73,7 +84,8 @@ package struct MediaStackTile<Content: View>: View {
                     isVersion: resolvedKind == .version,
                     toggle: toggle
                 )
-                .padding(4)
+                .padding(.leading, pill.leading)
+                .padding(.bottom, pill.bottom)
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(summary)
@@ -85,6 +97,7 @@ package struct MediaStackTile<Content: View>: View {
         expanded: Bool,
         summary: String,
         kind: MediaStackKind? = nil,
+        pill: MediaStackPillPlacement = .grid,
         toggle: @escaping () -> Void,
         @ViewBuilder content: @escaping () -> Content
     ) {
@@ -93,6 +106,7 @@ package struct MediaStackTile<Content: View>: View {
         self.expanded = expanded
         self.summary = summary
         self.kind = kind
+        self.pill = pill
         self.toggle = toggle
         self.content = content
     }
@@ -167,7 +181,8 @@ private struct MediaStackPill: View {
             .overlay {
                 Capsule().strokeBorder(strokeColor, lineWidth: 1)
             }
-            .contentShape(Capsule())
+            .frame(minHeight: 24)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel)

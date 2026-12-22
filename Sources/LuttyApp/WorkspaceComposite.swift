@@ -18,8 +18,20 @@ extension Workspace {
             guard let self else { return [:] }
             return self.compositeSourceEdits(for: sources, composite: composite)
         }
+        composite.timelineControls = CompositeTimelineControls(
+            state: compositeNLETimelineState,
+            toggleSnapping: { [weak self] in self?.toggleTimelineSnapping() }
+        )
         composite.onProjectChanged = { [weak self] project in
             self?.persistCompositeProject(project)
+        }
+        composite.onSourceFactsRead = { [weak self] project in
+            guard let self else { return }
+            if self.hasActiveProject {
+                self.scheduleProjectSidecarSave(marksChange: false)
+            } else {
+                self.persistCompositeProject(project)
+            }
         }
         composite.onAutomationStep = { [weak self] step in
             self?.automation.captureComposite(step)

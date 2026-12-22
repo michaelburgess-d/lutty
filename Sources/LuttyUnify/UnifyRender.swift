@@ -56,7 +56,7 @@ extension Unify {
         try Task.checkCancellation()
         try options.validate()
         guard destination.pathExtension.lowercased() == "mp4" else {
-            throw LuttyError.message("Unify videos are written as .mp4 files.")
+            throw LuttyError.message("Reels are written as .mp4 files.")
         }
         guard !FileManager.default.fileExists(atPath: destination.path) else {
             throw UnifyPublicationFailure("Output already exists at \(destination.path)", url: destination, code: EEXIST)
@@ -281,7 +281,7 @@ private struct UnifyWriter {
         if let failure, ExportFailure.isDiskFull(failure) { throw failure }
         try Task.checkCancellation()
         guard writer.status == .completed else {
-            throw writer.error ?? LuttyError.message("The Unify video did not finish.")
+            throw writer.error ?? LuttyError.message("The reel did not finish.")
         }
     }
 
@@ -362,7 +362,7 @@ struct UnifyWriterPump: Sendable {
                 deadline = now().advanced(by: timeout)
             } else {
                 guard now() < deadline else {
-                    throw LuttyError.message("The Unify encoder stalled. Neither input made progress for \(timeout).")
+                    throw LuttyError.message("The reel encoder stalled. Neither input made progress for \(timeout).")
                 }
                 try await Task.sleep(for: .milliseconds(2))
             }

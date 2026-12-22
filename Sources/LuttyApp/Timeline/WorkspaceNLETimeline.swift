@@ -76,6 +76,7 @@ extension Workspace {
             selectedSegmentID: selectedTimelineSegment,
             selectedTransitionSectionID: selectedTransitionSectionID,
             selectedVideoFXID: selectedVideoFXID,
+            selectedKeyframeID: selectedTimelineKeyframeID,
             moments: resolved,
             selectedMomentID: selectedMomentID,
             selectedTextOverlayID: selectedTextOverlay,
@@ -102,7 +103,6 @@ extension Workspace {
             onDeleteItem: { [weak self] id in
                 Self.runOnMain {
                     guard let self, let uuid = UUID(uuidString: id) else { return }
-                    self.nleTimelineState.selectedTransitionID = nil
                     self.deleteTimelineShotWithConfirmation(uuid)
                 }
             },
@@ -164,6 +164,12 @@ extension Workspace {
             onRemoveCut: { [weak self] joinID in
                 Self.runOnMain {
                     self?.removeTimelineCut(joinID: joinID)
+                }
+            },
+            onRemoveTransition: { [weak self] joinID in
+                Self.runOnMain {
+                    guard let self, let sectionID = self.incomingSectionID(forJoinID: joinID) else { return }
+                    self.clearTimelineTransition(forIncomingSectionID: sectionID)
                 }
             },
             onCloseGap: { [weak self] gapID in
@@ -271,6 +277,8 @@ extension Workspace {
 
     func toggleTimelineSnapping() {
         guard canUseNLETimelineControls else { return }
+        // The Clip menu's tick reads the setting through the workspace.
+        objectWillChange.send()
         if columnRegions.transport == .storyboard {
             unifyNLETimelineState.toggleSnapping()
             return
@@ -282,27 +290,45 @@ extension Workspace {
         nleTimelineState.toggleSnapping()
     }
 
+    /// Why a timeline view command (zoom, fit or snapping) can't run now, for its key, menu item and palette row.
+    func timelineViewUnavailableReason(_ action: ShortcutAction) -> String? {
+        guard canUseNLETimelineControls else { return "Needs a video, Reel or Composite with its timeline showing" }
+        if action == .toggleSnapping { return nil }
+        let state: NLETimelineViewState
+        let length: Double
+        let fps: Double
+        if columnRegions.transport == .storyboard, let plan = unify.plan {
+            (state, length, fps) = (unifyNLETimelineState, plan.duration, Double(max(1, plan.fps)))
+        } else if columnRegions.transport == .composite, let composite = loadedRecord?.composite {
+            (state, length, fps) = (compositeNLETimelineState, composite.duration, composite.project.output.frameRate.value)
+        } else {
+            (state, length, fps) = (nleTimelineState, duration, effectiveTimelineFPS)
+        }
+        if action == .timelineZoomIn {
+            return state.canZoomIn(duration: length, viewportWidth: state.lastViewportWidth, frameRate: fps)
+                ? nil : "The timeline is already at its closest zoom"
+        }
+        return state.isFitted ? "The timeline already fits its view" : nil
+    }
+
+    /// Whether snapping is on for the timeline showing now.
+    var timelineSnappingEnabled: Bool {
+        switch columnRegions.transport {
+        case .storyboard: unifyNLETimelineState.snappingEnabled
+        case .composite: compositeNLETimelineState.snappingEnabled
+        default: nleTimelineState.snappingEnabled
+        }
+    }
+
     // MARK: - Private Routing Helpers
 
     private func handleNLESelectTransition(joinID: String?) {
-        nleTimelineState.selectedTransitionID = joinID
-        guard let joinID else {
+        guard let joinID, let incomingSectionID = incomingSectionID(forJoinID: joinID) else {
             selectedTransitionSectionID = nil
-            if case .transition = videoEditDrillTarget {
-                videoEditDrillTarget = .clip
-            }
+            nleTimelineState.selectedTransitionID = nil
             return
         }
-        let incomingSectionID: UUID? = {
-            if let parsed = SingleClipTimelineOperations.parseJoinID(joinID),
-               let segment = timelineSegments.first(where: { $0.id == parsed.beforeID }) {
-                return segment.sectionID
-            }
-            return nleTimelineSnapshot.transitions.first(where: { $0.id == joinID })?.incomingSectionID
-        }()
-        guard let incomingSectionID else { return }
         selectedTransitionSectionID = incomingSectionID
-        videoEditDrillTarget = .transition(incomingSectionID)
         if page == .videoEffects || page == .audio {
             page = .video
         }
@@ -311,22 +337,25 @@ extension Workspace {
         }
     }
 
+    /// The section that starts at a timeline cut.
+    private func incomingSectionID(forJoinID joinID: String) -> UUID? {
+        if let parsed = SingleClipTimelineOperations.parseJoinID(joinID),
+           let segment = timelineSegments.first(where: { $0.id == parsed.beforeID }) {
+            return segment.sectionID
+        }
+        return nleTimelineSnapshot.transitions.first(where: { $0.id == joinID })?.incomingSectionID
+    }
+
     /// Routes a click on an Audio lane J-Cut / L-Cut split badge.
     /// Keeps `Video › Audio` active when already on Audio so `AudioShotAndJoinCard` shows the join immediately;
     /// otherwise switches to `Video › Edit` (`video.transitions`).
     func handleNLESelectAudioSplit(join: NLETransitionItem) {
-        nleTimelineState.selectedTransitionID = join.id
-        let incomingSectionID: UUID? = {
-            if let direct = join.incomingSectionID { return direct }
-            if let parsed = SingleClipTimelineOperations.parseJoinID(join.id),
-               let segment = timelineSegments.first(where: { $0.id == parsed.beforeID }) {
-                return segment.sectionID
-            }
-            return nil
-        }()
-        guard let incomingSectionID else { return }
+        guard let incomingSectionID = join.incomingSectionID ?? incomingSectionID(forJoinID: join.id) else {
+            selectedTransitionSectionID = nil
+            nleTimelineState.selectedTransitionID = nil
+            return
+        }
         selectedTransitionSectionID = incomingSectionID
-        videoEditDrillTarget = .transition(incomingSectionID)
         if page != .audio {
             page = .video
             LuttySectionRegistry.open("video.transitions")
@@ -334,14 +363,7 @@ extension Workspace {
     }
 
     private func handleNLEResizeTransition(joinID: String, duration: Double) {
-        let incomingSectionID: UUID? = {
-            if let parsed = SingleClipTimelineOperations.parseJoinID(joinID),
-               let segment = timelineSegments.first(where: { $0.id == parsed.beforeID }) {
-                return segment.sectionID
-            }
-            return nleTimelineSnapshot.transitions.first(where: { $0.id == joinID })?.incomingSectionID
-        }()
-        guard let incomingSectionID else { return }
+        guard let incomingSectionID = incomingSectionID(forJoinID: joinID) else { return }
         var transition = grade.timeline.transition(forIncomingSectionID: incomingSectionID)
             ?? TimelineTransition(incomingSectionID: incomingSectionID, kind: .dissolve)
         transition.duration = duration
@@ -349,19 +371,17 @@ extension Workspace {
     }
 
     private func handleNLESelectItem(id: String?) {
-        nleTimelineState.selectedTransitionID = nil
         selectedTransitionSectionID = nil
+        nleTimelineState.selectedTransitionID = nil
         guard let id else {
-            selectedTimelineSegment = nil
+            keepOnlyTimelineSelection(nil)
             videoEditDrillTarget = .clip
             return
         }
         if let uuid = UUID(uuidString: id),
            let segment = timelineSegments.first(where: { $0.id == uuid }) {
             selectTimelineSegment(segment)
-            if page == .video {
-                videoEditDrillTarget = .shot(segment.id)
-            }
+            openShotControls(segment.id)
             return
         }
         if id.hasPrefix("vfx:"),
@@ -380,6 +400,7 @@ extension Workspace {
                let uuid = UUID(uuidString: String(parts[1])),
                let ms = Double(parts[2]) {
                 selectedVideoFXID = uuid
+                selectedTimelineKeyframeID = id
                 scrub(to: ms / 1000.0, precise: true)
             }
             if page != .videoEffects {
@@ -391,6 +412,8 @@ extension Workspace {
         if id.hasPrefix("mkf:") {
             let parts = id.split(separator: ":")
             if parts.count >= 3, let ms = Double(parts[2]) {
+                selectedVideoFXID = nil
+                selectedTimelineKeyframeID = id
                 scrub(to: ms / 1000.0, precise: true)
             }
             if page != .videoEffects {
@@ -428,6 +451,115 @@ extension Workspace {
                 }
             }
         }
+    }
+
+    /// Selects a shot clicked on the timeline and, on Video › Edit, shows its speed, freeze or gap controls.
+    func openShotControls(_ id: UUID) {
+        selectedTimelineSegment = id
+        guard page == .video else { return }
+        videoEditDrillTarget = .shot(id)
+        LuttySectionRegistry.open("video.shot")
+    }
+
+    // MARK: - What Delete Acts On
+
+    var timelineSelection: TimelineSelection {
+        TimelineSelection(shot: selectedTimelineSegment, cut: selectedTransitionSectionID, title: selectedTextOverlay,
+                          effect: selectedVideoFXID, keyframe: selectedTimelineKeyframeID)
+    }
+
+    /// What Delete acts on: the thing last clicked on the timeline, or nil.
+    var timelineDeleteTarget: TimelineDeleteTarget? {
+        guard isVideo else { return nil }
+        if let keyframe = selectedTimelineKeyframeID, timelineKeyframe(id: keyframe) == nil { return nil }
+        return TimelineDeleteTarget.resolve(
+            timelineSelection, segments: timelineSegments, transitions: grade.timeline.transitions,
+            titles: grade.textOverlays.map(\.id), effects: grade.videoFX.map(\.id)
+        )
+    }
+
+    /// The Delete command's name for the current selection, naming the shot when one is selected.
+    var timelineDeleteTitle: String {
+        guard let target = timelineDeleteTarget else { return "Delete Shot" }
+        if case .shot(let id) = target, let shot = timelineSegments.first(where: { $0.id == id }) {
+            return "Delete \(SingleClipShotNaming.shotTitle(for: shot, in: timelineSegments))"
+        }
+        return target.commandTitle
+    }
+
+    var timelineDeleteUnavailableReason: String? {
+        guard isVideo else { return "Open a video to edit its timeline." }
+        guard timelineDeleteTarget == nil else { return nil }
+        return TimelineDeleteTarget.unavailableReason(for: timelineSelection, segments: timelineSegments)
+    }
+
+    /// Deletes the selected timeline item: the Delete key, the timeline's Delete button and the Clip menu all come here.
+    func deleteSelectedTimelineItem() {
+        guard let target = timelineDeleteTarget else {
+            if let reason = timelineDeleteUnavailableReason { status = "Nothing deleted. " + reason }
+            return
+        }
+        switch target {
+        case .title(let id): removeTextOverlayFromTimeline(id)
+        case .keyframe(let id): deleteTimelineKeyframe(id: id)
+        case .effect(let id): removeVideoFXSpan(id: id)
+        case .transition(let sectionID): clearTimelineTransition(forIncomingSectionID: sectionID)
+        case .cut(let sectionID):
+            if let joinID = timelineJoinID(forIncomingSectionID: sectionID) { removeTimelineCut(joinID: joinID) }
+        case .shot(let id), .freeze(let id), .gap(let id): deleteTimelineShotWithConfirmation(id)
+        }
+        // Nothing takes its place, so pressing Delete again can't remove something nobody chose.
+        keepOnlyTimelineSelection(nil)
+    }
+
+    // MARK: - Trims and Edits at the Playhead
+
+    /// The playing shot under the playhead, when the playhead is inside it rather than on its first frame.
+    var shotToTrimAtPlayhead: TimelineSegment? {
+        guard isVideo, duration > 0,
+              let shot = TimelineSegment.containing(playhead, in: timelineSegments), shot.kind == .clip else { return nil }
+        let halfFrame = 0.5 / max(1, effectiveTimelineFPS)
+        return playhead > shot.start + halfFrame && playhead < shot.end - halfFrame ? shot : nil
+    }
+
+    /// The shot or freeze whose edges the one-frame trims move: the selected one, or else the one under the playhead.
+    var shotToTrimByFrame: TimelineSegment? {
+        guard isVideo, duration > 0 else { return nil }
+        if let selectedTimelineSegment {
+            return timelineSegments.first { $0.id == selectedTimelineSegment && !$0.isGap }
+        }
+        return TimelineSegment.containing(playhead, in: timelineSegments).flatMap { $0.isGap ? nil : $0 }
+    }
+
+    func trimShotToPlayhead(_ side: TimelineEdits.TrimSide) {
+        guard shotToTrimAtPlayhead != nil else {
+            status = "Nothing trimmed. Move the playhead inside a shot first."
+            return
+        }
+        splitTimeline(at: playhead, trimming: side)
+    }
+
+    /// Moves one edge of a shot by `frames`: later when positive, earlier when negative.
+    func trimShotEdge(_ edge: NLETrimEdge, frames: Int) {
+        guard let shot = shotToTrimByFrame else {
+            status = "Nothing trimmed. Select a shot first."
+            return
+        }
+        let before = grade.timeline
+        trimSingleClipTimelineEdge(itemID: shot.id.uuidString, edge: edge,
+                                   delta: Double(frames) / max(1, effectiveTimelineFPS))
+        if grade.timeline == before {
+            status = "Nothing trimmed. This edge can't move any further."
+        }
+    }
+
+    /// Moves the playhead to the previous or next cut, or to the clip's start or end.
+    func goToTimelineEdit(forward: Bool) {
+        guard isVideo, duration > 0,
+              let time = TimelineEditNavigation.target(from: playhead, forward: forward, segments: timelineSegments,
+                                                       frameRate: effectiveTimelineFPS) else { return }
+        stopTransport()
+        scrub(to: time, precise: true)
     }
 
     // MARK: - Single-Clip Direct Manipulation (UX-080, UX-082, UX-087, UX-091, UX-283)
@@ -506,20 +638,6 @@ extension Workspace {
         status = result.confirmation
     }
 
-    /// Nudges the selected cut join or selected shot edge by `frames` (`,` / `.` keyboard trim, `UX-080`).
-    func nudgeSelectedTimelineEdge(frames: Int) {
-        guard frames != 0, isVideo, duration > 0 else { return }
-        let delta = Double(frames) / max(1, effectiveTimelineFPS)
-        if let joinID = nleTimelineState.selectedTransitionID,
-           let parsed = SingleClipTimelineOperations.parseJoinID(joinID) {
-            trimSingleClipTimelineEdge(itemID: parsed.afterID.uuidString, edge: .trailing, delta: delta)
-            return
-        }
-        if let selectedID = selectedTimelineSegment {
-            trimSingleClipTimelineEdge(itemID: selectedID.uuidString, edge: .trailing, delta: delta)
-        }
-    }
-
     /// Heals a contiguous cut join between two shots (`UX-080`, `UX-081`).
     func removeTimelineCut(joinID: String) {
         guard let url = selection, isVideo, sourceDuration > 0 else { return }
@@ -542,6 +660,7 @@ extension Workspace {
         next.timeline.rippleDelete = rippleDelete
         TimelineEdits.syncShotGrades(&next.shotGrades, from: oldTimeline, to: next.timeline)
         edit(result.actionName, scope: .timeline, grade: next)
+        selectedTransitionSectionID = nil
         nleTimelineState.selectedTransitionID = nil
         selectedTimelineSegment = nil
         reloadTimeline(url, at: min(max(0, result.editedPlayheadTime),
@@ -698,8 +817,9 @@ extension Workspace {
             let updatedTrack = Self.movingKeyframes(in: span.intensityTrack, near: oldTime, to: clampedNew, tolerance: Self.timelineKeyframeTolerance)
             guard updatedTrack != span.intensityTrack else { return }
             span.intensityTrack = updatedTrack
-            selectedVideoFXID = spanID
             updateVideoFXSpan(span, label: "Retime \(span.kind.displayName) Keyframe")
+            selectedVideoFXID = spanID
+            selectedTimelineKeyframeID = "vfxkf:\(spanID.uuidString):\(Int((clampedNew * 1000).rounded()))"
             scrub(to: clampedNew, precise: true)
             return
         }
@@ -713,23 +833,44 @@ extension Workspace {
             updated.opacity = Self.movingKeyframes(in: updated.opacity, near: oldTime, to: clampedNew, tolerance: Self.timelineKeyframeTolerance)
             guard updated != grade.clipMotion else { return }
             setClipMotion(updated, label: "Retime Motion Keyframe")
+            if let index = updated.allKeyframeTimes.firstIndex(where: { abs($0 - clampedNew) < 1e-3 }) {
+                selectedVideoFXID = nil
+                selectedTimelineKeyframeID = "mkf:\(index):\(Int((clampedNew * 1000).rounded()))"
+            }
             scrub(to: clampedNew, precise: true)
         }
     }
 
-    func deleteTimelineKeyframe(item: NLEOverlayItem) {
-        guard isVideo else { return }
-        let oldTime = item.anchorTime ?? item.timeRange.start
+    /// A keyframe's time, from its timeline item's identifier, or nil once it has gone.
+    func timelineKeyframe(id: String) -> Double? {
+        let parts = id.split(separator: ":")
+        guard parts.count == 3, let milliseconds = Double(parts[2]) else { return nil }
+        let times: [Double] = if id.hasPrefix("mkf:") {
+            grade.clipMotion.allKeyframeTimes
+        } else if let spanID = parseFXKeyframeSpanID(id) {
+            grade.videoFX.first { $0.id == spanID }?.intensityTrack.keyframes.map(\.time) ?? []
+        } else {
+            []
+        }
+        // The identifier holds the time as drawn, inside the clip.
+        let distance = { (time: Double) in abs(min(self.duration, max(0, time)) - milliseconds / 1000) }
+        guard let nearest = times.min(by: { distance($0) < distance($1) }),
+              distance(nearest) <= Self.timelineKeyframeTolerance else { return nil }
+        return nearest
+    }
 
-        if item.id.hasPrefix("vfxkf:"),
-           let spanID = parseFXKeyframeSpanID(item.id),
+    func deleteTimelineKeyframe(id: String) {
+        guard isVideo, let oldTime = timelineKeyframe(id: id) else { return }
+
+        if id.hasPrefix("vfxkf:"),
+           let spanID = parseFXKeyframeSpanID(id),
            var span = grade.videoFX.first(where: { $0.id == spanID }) {
             span.intensityTrack.removeKeyframe(near: oldTime, tolerance: Self.timelineKeyframeTolerance)
             updateVideoFXSpan(span, label: "Delete \(span.kind.displayName) Keyframe")
             return
         }
 
-        if item.id.hasPrefix("mkf:") {
+        if id.hasPrefix("mkf:") {
             var updated = grade.clipMotion
             updated.scale.removeKeyframe(near: oldTime, tolerance: Self.timelineKeyframeTolerance)
             updated.panX.removeKeyframe(near: oldTime, tolerance: Self.timelineKeyframeTolerance)

@@ -45,7 +45,6 @@ struct RecipeControls: View {
                             title: "Save Recipe…",
                             systemImage: "plus.rectangle",
                             detail: saveAvailability.tooltip(whenEnabled: "Saves this file's edits as a reusable recipe."),
-                            prominent: true,
                             showsTitle: true
                         ) {
                             beginSaveForm()
@@ -87,7 +86,7 @@ struct RecipeControls: View {
                             .help(currentAvailability.menuHelpTag ?? "Apply this recipe to the current file.")
 
                             Button(selectedAvailability.inlineLabel(FileScopeLabel.selectedFiles(counts.selected))) {
-                                apply(current, to: workspace.selectedTargets)
+                                apply(current, to: workspace.batchSelection)
                             }
                             .disabled(selectedAvailability.isDisabled)
                             .help(selectedAvailability.menuHelpTag ?? "Apply this recipe to the selected files.")

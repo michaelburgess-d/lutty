@@ -898,6 +898,7 @@ public struct NLETimelineActionHandler: NLETimelineInteraction, Sendable {
     public var onSplitAtTime: (@Sendable (Double) -> Void)?
     public var onSelectSuggestedCut: (@Sendable (Double) -> Void)?
     public var onRemoveCut: (@Sendable (String) -> Void)?
+    public var onRemoveTransition: (@Sendable (String) -> Void)?
     public var onCloseGap: (@Sendable (String) -> Void)?
     public var onMoveOverlay: (@Sendable (String, Double) -> Void)?
     public var onTrimOverlay: (@Sendable (String, NLETrimEdge, Double) -> Void)?
@@ -915,6 +916,7 @@ public struct NLETimelineActionHandler: NLETimelineInteraction, Sendable {
         onSplitAtTime: (@Sendable (Double) -> Void)? = nil,
         onSelectSuggestedCut: (@Sendable (Double) -> Void)? = nil,
         onRemoveCut: (@Sendable (String) -> Void)? = nil,
+        onRemoveTransition: (@Sendable (String) -> Void)? = nil,
         onCloseGap: (@Sendable (String) -> Void)? = nil,
         onMoveOverlay: (@Sendable (String, Double) -> Void)? = nil,
         onTrimOverlay: (@Sendable (String, NLETrimEdge, Double) -> Void)? = nil
@@ -931,6 +933,7 @@ public struct NLETimelineActionHandler: NLETimelineInteraction, Sendable {
         self.onSplitAtTime = onSplitAtTime
         self.onSelectSuggestedCut = onSelectSuggestedCut
         self.onRemoveCut = onRemoveCut
+        self.onRemoveTransition = onRemoveTransition
         self.onCloseGap = onCloseGap
         self.onMoveOverlay = onMoveOverlay
         self.onTrimOverlay = onTrimOverlay
@@ -950,6 +953,7 @@ public struct NLETimelineActionHandler: NLETimelineInteraction, Sendable {
     public func split(at time: Double) { onSplitAtTime?(time) }
     public func selectSuggestedCut(at time: Double) { onSelectSuggestedCut?(time) }
     public func removeCut(joinID: String) { onRemoveCut?(joinID) }
+    public func removeTransition(joinID: String) { onRemoveTransition?(joinID) }
     public func closeGap(id: String) { onCloseGap?(id) }
     public func moveOverlay(id: String, delta: Double) { onMoveOverlay?(id, delta) }
     public func trimOverlay(id: String, edge: NLETrimEdge, delta: Double) { onTrimOverlay?(id, edge, delta) }
@@ -1298,7 +1302,8 @@ public enum NLETimelineGeometry {
                 if spacing > 140.0, index > 0 {
                     let previous = candidates[index - 1]
                     let previousSpacing = previous.step * pixelsPerSecond
-                    if previousSpacing >= 45.0 {
+                    // An 11 pt "00:00:00" label is about 56 pt wide with its margin.
+                    if previousSpacing >= 60.0 {
                         chosen = previous
                         break
                     }
@@ -1342,6 +1347,8 @@ public enum NLETimelineGeometry {
         return ticks
     }
 
+    /// The transport shows `M:SS.t`, so the ruler writes minutes the same way: `M:SS`, `M:SS.t` for a step under a
+    /// second, `M:SS.cc` where a tenth would round, and `M:SS:FF` at frame level.
     public static func formatRulerLabel(
         time: Double,
         step: Double,
@@ -1361,7 +1368,7 @@ public enum NLETimelineGeometry {
             let totalSeconds = totalFrames / fpsInt
             let minutes = totalSeconds / 60
             let seconds = totalSeconds % 60
-            return String(format: "%02d:%02d:%02d", locale: posix, minutes, seconds, frame)
+            return String(format: "%d:%02d:%02d", locale: posix, minutes, seconds, frame)
         }
         if step.isFinite, step < 1.0 {
             let rawCentiseconds = (safeTime * 100.0).rounded()
@@ -1370,13 +1377,17 @@ public enum NLETimelineGeometry {
             let totalSeconds = totalCentiseconds / 100
             let minutes = totalSeconds / 60
             let seconds = totalSeconds % 60
-            return String(format: "%02d:%02d.%02d", locale: posix, minutes, seconds, centiseconds)
+            let tenthsAreExact = (step * 10 - (step * 10).rounded()).magnitude < 1e-6
+            if tenthsAreExact {
+                return String(format: "%d:%02d.%d", locale: posix, minutes, seconds, centiseconds / 10)
+            }
+            return String(format: "%d:%02d.%02d", locale: posix, minutes, seconds, centiseconds)
         }
         let rawSeconds = safeTime.rounded()
         let totalSeconds = rawSeconds.isFinite ? Int(min(Double(Int.max / 2), max(0, rawSeconds))) : 0
         let minutes = totalSeconds / 60
         let seconds = totalSeconds % 60
-        return String(format: "%02d:%02d", locale: posix, minutes, seconds)
+        return String(format: "%d:%02d", locale: posix, minutes, seconds)
     }
 
     // MARK: Magnetic Snapping

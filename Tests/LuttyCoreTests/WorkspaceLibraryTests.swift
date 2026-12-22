@@ -458,4 +458,46 @@ struct WorkspaceLibraryTests {
         enhance.setDeclined([.audio], to: true)
         #expect(check(.init(), enhance: enhance) == false)
     }
+
+    // MARK: Relinking a folder
+
+    @Test func folderRelinkMatchesByNameThenByFolder() {
+        func url(_ path: String) -> URL { URL(fileURLWithPath: path) }
+        let plan = MissingMediaResolver.folderRelinkPlan(
+            missing: [url("/old/Day 1/A.jpg"), url("/old/Day 2/A.jpg"), url("/old/B.jpg"), url("/old/C.mp4"), url("/old/D.jpg")],
+            candidates: [url("/new/Day 1/a.jpg"), url("/new/Day 2/A.jpg"), url("/new/x/B.jpg"), url("/new/y/B.jpg"),
+                         url("/new/C.mp4"), url("/new/D.txt")]
+        )
+        #expect(plan.matches == [
+            .init(missing: url("/old/Day 1/A.jpg"), replacement: url("/new/Day 1/a.jpg")),
+            .init(missing: url("/old/Day 2/A.jpg"), replacement: url("/new/Day 2/A.jpg")),
+            .init(missing: url("/old/C.mp4"), replacement: url("/new/C.mp4")),
+        ])
+        #expect(plan.unclear == [url("/old/B.jpg")])
+        #expect(plan.notFound == [url("/old/D.jpg")])
+    }
+
+    @Test func folderRelinkNeverGivesOneFileToTwo() {
+        let first = URL(fileURLWithPath: "/one/A.jpg"), second = URL(fileURLWithPath: "/two/A.jpg")
+        let plan = MissingMediaResolver.folderRelinkPlan(missing: [first, second],
+                                                         candidates: [URL(fileURLWithPath: "/new/A.jpg")])
+        #expect(plan.matches.isEmpty)
+        #expect(plan.unclear == [first, second])
+    }
+
+    @Test func folderRelinkSearchesSubfolders() throws {
+        let root = try Self.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let moved = root.appending(path: "Trip/Day 1/IMG_1.jpg")
+        try Self.touch(moved)
+        // A folder can have a photo's name.
+        try FileManager.default.createDirectory(at: root.appending(path: "IMG_2.jpg"), withIntermediateDirectories: true)
+        let gone = ["/gone/IMG_1.jpg", "/gone/IMG_2.jpg"].map { URL(fileURLWithPath: $0) }
+
+        let plan = try MissingMediaResolver.folderRelinkPlan(missing: gone, in: root)
+        #expect(plan.matches.map(\.missing) == [gone[0]])
+        #expect(plan.matches.first?.replacement.resolvingSymlinksInPath().path == moved.resolvingSymlinksInPath().path)
+        #expect(plan.notFound == [gone[1]])
+        #expect(throws: (any Error).self) { try MissingMediaResolver.folderRelinkPlan(missing: gone, in: moved) }
+    }
 }

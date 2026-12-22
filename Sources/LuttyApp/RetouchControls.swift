@@ -38,9 +38,9 @@ struct RetouchControls: View {
 
         var tooltip: String {
             switch self {
-            case .remove: "Auto-sample nearby texture with Spot Heal, draw a Patch loop, or run Find Dust."
-            case .cloneAndRepair: "Pick a clean source area to Blend Texture seamlessly or Exact Copy pixels."
-            case .skinAndEyes: "Smooth skin texture naturally or neutralise crimson red-eye pupils."
+            case .remove: "Paint over a spot, circle something with Patch, or let Find Dust look for marks."
+            case .cloneAndRepair: "Choose a clean area to copy from, then paint over the problem."
+            case .skinAndEyes: "Soften skin while keeping its texture, or fix red-eye."
             }
         }
 
@@ -154,7 +154,7 @@ struct RetouchControls: View {
     @ViewBuilder
     private var inactiveBody: some View {
         LuttyRowNote(workspace.retouchUnavailableReason
-            ?? "Remove dust, spots, and blemishes, clone clean texture, or smooth skin and red-eye.")
+            ?? "Remove dust, spots and blemishes, copy a clean area over a problem, soften skin or fix red-eye.")
 
         Button {
             workspace.beginRetouch()
@@ -165,11 +165,10 @@ struct RetouchControls: View {
                 Text("Start Retouching")
                     .font(LuttyTheme.secondaryFont.weight(.semibold))
                     .lineLimit(1)
-                Spacer(minLength: 4)
+                // The button's own label colour: accent on an accent fill can't be read.
                 if let key = settings.shortcuts.bindings(for: .retouch).first?.display {
                     Text(key)
                         .font(LuttyTheme.captionFont.monospacedDigit())
-                        .foregroundStyle(LuttyTheme.accent.opacity(0.75))
                         .accessibilityHidden(true)
                 }
             }
@@ -182,7 +181,7 @@ struct RetouchControls: View {
         .optionTooltip(
             "Start Retouching",
             detail: workspace.retouchUnavailableReason
-                ?? "Enter Retouch mode to remove spots, clone texture, patch distractions, or touch up skin and eyes.",
+                ?? "Opens the brushes for removing spots, copying clean areas, and touching up skin and eyes.",
             action: .retouch
         )
 
@@ -315,8 +314,8 @@ struct RetouchControls: View {
                 showsTitle: true,
                 detail: { tool in
                     tool == .redEye
-                        ? "Neutralise and darken crimson red-eye pupils while leaving skin untouched."
-                        : "Edge-preserving frequency smoothing for natural skin texture."
+                        ? "Darken red pupils and leave the skin alone."
+                        : "Soften skin and keep its natural texture and edges."
                 }
             )
         }
@@ -334,12 +333,12 @@ struct RetouchControls: View {
 
             if hasDonor {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Source area set")
+                    Text("Area to copy from is set")
                         .font(LuttyTheme.secondaryFont.weight(.medium))
                         .foregroundStyle(LuttyTheme.primary)
                     Text(workspace.retouchBrush.aligned
-                        ? "Aligned · Option-click or Right-click to pick a new area"
-                        : "Fixed origin · Option-click or Right-click to pick a new area")
+                        ? "Follows the brush · Option-click or right-click to pick a new area"
+                        : "Stays put · Option-click or right-click to pick a new area")
                         .font(LuttyTheme.captionFont)
                         .foregroundStyle(LuttyTheme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -350,9 +349,9 @@ struct RetouchControls: View {
                 }
                 .buttonStyle(LuttyLinkButtonStyle())
                 .accessibilityLabel("Clear picked source area")
-                .optionTooltip("Clear Source", detail: "Clear the picked donor source area so you can pick a new one.")
+                .optionTooltip("Clear Source", detail: "Forget the area to copy from, so you can pick a new one.")
             } else {
-                Text("Option-click or Right-click on the picture to pick a clean source area.")
+                Text("Option-click or right-click the picture to choose the area to copy from.")
                     .font(LuttyTheme.captionFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -454,7 +453,7 @@ struct RetouchControls: View {
                 readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
                 resetTo: 0.5,
                 label: "Change Red-Eye Darken Amount",
-                detail: "How deeply crimson pupils are neutralised and darkened."
+                detail: "How dark the red pupils become."
             )
             retouchSlider(
                 "Opacity",
@@ -566,7 +565,7 @@ struct RetouchControls: View {
                             selection: binding(\.blendMode),
                             choices: RetouchBlendMode.allCases.map { .init($0, $0.title) }
                         )
-                        .optionTooltip("Blend Mode", detail: "Normal blends smoothly across the edge; Replace holds crisp high-frequency texture near borders.")
+                        .optionTooltip("Blend Mode", detail: "Normal blends smoothly across the edge; Replace keeps detail crisp near the edge.")
                     }
                     if showsSmoothOpacity {
                         retouchSlider(
@@ -965,28 +964,19 @@ struct RetouchControls: View {
                     detail: "Toggle visibility of all edits in \(group.title) in one undoable step."
                 )
 
-                Button {
+                LuttyCloseButton(
+                    label: "Remove \(group.title)",
+                    detail: "Removes every edit in \(group.title). ⌘Z brings them back."
+                ) {
                     workspace.clearRetouchGroup(group)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(LuttyTheme.captionFont.weight(.medium))
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Remove \(group.title)")
-                .optionTooltip(
-                    "Remove \(group.title)",
-                    detail: "Remove all edits in \(group.title) in one undoable step. ⌘Z brings them back."
-                )
             }
 
             if expanded {
                 VStack(alignment: .leading, spacing: 4) {
                     if group == .legacyTonal {
                         LuttyRowNote(
-                            "Saved tonal brush strokes remain non-destructive and render identically. New tonal brushes live in Look › Brush Masks.",
+                            "These older strokes still work and look the same. To add more, use a brush mask in Look.",
                             font: LuttyTheme.captionFont
                         )
                     }
@@ -1072,7 +1062,7 @@ struct RetouchControls: View {
                     Image(systemName: operation.visible ? "eye" : "eye.slash")
                         .font(LuttyTheme.captionFont)
                         .foregroundStyle(operation.visible ? LuttyTheme.primary : LuttyTheme.secondary)
-                        .frame(width: 22, height: 22)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1285,7 +1275,7 @@ struct RetouchControls: View {
                     Image(systemName: visible ? "eye" : "eye.slash")
                         .font(LuttyTheme.captionFont)
                         .foregroundStyle(visible ? LuttyTheme.primary : LuttyTheme.secondary)
-                        .frame(width: 22, height: 22)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1370,7 +1360,7 @@ struct RetouchControls: View {
         VStack(alignment: .leading, spacing: 4) {
             LuttyDivider()
             LuttyRowNote(
-                "Dodge, Burn, Clarity & Sharpen live in Look › Brush Masks for live sliders & video tracking.",
+                "To lighten, darken or sharpen an area, use a brush mask in Look.",
                 font: LuttyTheme.captionFont
             )
             Button {
@@ -1383,13 +1373,13 @@ struct RetouchControls: View {
             .accessibilityLabel("Open Brush Presets in Look")
             .optionTooltip(
                 "Open Brush Presets",
-                detail: "Switch to Styles › Look and open editable local Brush Masks for Dodge, Burn, Clarity, Sharpen, Blur, and Saturation."
+                detail: "Opens Look with ready-made brushes: Dodge, Burn, Clarity, Sharpen, Blur and Saturation."
             )
         }
     }
 
     private var footerRow: some View {
-        let zoomText = workspace.zoom <= 1.001 ? "Fit" : workspace.zoom.formatted(.percent.precision(.fractionLength(0)))
+        let zoomText = workspace.viewerZoomReadout
         let sizeText = workspace.retouchBrush.displayedSize(for: workspace.sourceSize)
             .formatted(.percent.precision(.fractionLength(0...1)))
         return HStack(spacing: 6) {
@@ -1397,7 +1387,7 @@ struct RetouchControls: View {
                 .font(LuttyTheme.secondaryFont.monospacedDigit())
                 .foregroundStyle(LuttyTheme.secondary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .truncationMode(.middle)
             Spacer(minLength: 4)
             LuttyIconButton(title: "Done", systemImage: "checkmark",
                             detail: "Leave Retouch and keep all edits. Return or Esc also finishes.",

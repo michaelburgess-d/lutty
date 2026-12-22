@@ -49,6 +49,10 @@ struct WorkspaceStage: View {
                 // A content capture keeps the live Viewer: it paints the rendered frame inside the canvas, under
                 // the AppKit text selection, so the capture shows the same outline and handles as the window.
                 Viewer(workspace: workspace)
+                    .luttyHint("viewer") {
+                        HoverHints.line(LuttySettings.shared.shortcuts.bindings(for: .compareNormalized).first
+                            .map { "Hold \($0.display) to see the original" })
+                    }
                     .devLabel("Viewer", row: 1)
             } else {
                 LuttyTheme.canvas
@@ -100,10 +104,7 @@ struct WorkspaceStage: View {
                                      pendingStickyStrokes: { workspace.pendingStickyStrokesForActiveLayer },
                                      onStrokeBegan: { workspace.pausePendingStickyCommit() },
                                      onPanDelta: { delta in
-                                         guard workspace.zoom > 1 else { return }
-                                         workspace.pan.width += delta.width
-                                         workspace.pan.height -= delta.height
-                                         workspace.viewerRedraw.send()
+                                         workspace.panViewer(by: delta)
                                      },
                                      canSpacePan: { workspace.zoom > 1 || !workspace.isVideo },
                                      onStroke: workspace.addStroke)

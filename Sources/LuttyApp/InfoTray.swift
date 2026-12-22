@@ -90,6 +90,52 @@ private final class InfoTrayPopoverState: ObservableObject {
     @Published var isShowingDetails = false
 }
 
+/// The hint for the region under the pointer, at the end of the bar. It takes only spare room, and only this view
+/// watches the store.
+private struct InfoHintView: View {
+    @ObservedObject private var store = LuttyHintStore.shared
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(store.hint ?? "")
+                .font(LuttyTheme.captionFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .lineLimit(1)
+                .fixedSize()
+            Color.clear.frame(width: 0, height: 0)
+        }
+        // The controls' own names and hints already say this to VoiceOver.
+        .accessibilityHidden(true)
+    }
+}
+
+/// What a command just did, with a button for its results. The text shortens before the button does.
+struct InfoNoticeRow: View {
+    let text: String
+    var fixedWidth = false
+    var onDetails: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(text)
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .accessibilityIdentifier("lutty.status.notice")
+            if let onDetails {
+                Button("Details", action: onDetails)
+                    .buttonStyle(LuttyLinkButtonStyle())
+                    .fixedSize()
+                    .optionTooltip("Enhance Results", detail: "Shows what Enhance changed on this file, step by step.")
+                    .accessibilityIdentifier("lutty.status.notice.details")
+            }
+        }
+        .frame(minHeight: 24)
+        .fixedSize(horizontal: fixedWidth, vertical: false)
+    }
+}
+
 /// Project identity attached to `InfoTray` while editing a source clip inside a Reel or
 /// Talk & Composite project (Plan 102 §3.3).
 struct InfoTrayProjectContext: Equatable, Sendable {
@@ -113,9 +159,12 @@ struct InfoTray: View {
     var onTapRecording: (() -> Void)? = nil
     var onTapProgress: (() -> Void)? = nil
     var onRecoveryAction: (() -> Void)? = nil
+    var onNoticeDetails: (() -> Void)? = nil
     var onTapVersion: (() -> Void)? = nil
     var onTapTip: ((InfoTip) -> Void)? = nil
     var onDismissTip: (() -> Void)? = nil
+    /// Show short hints for whatever the pointer rests on. They stay away while something more important shows.
+    var showsHints = false
 
     @StateObject private var popoverState = InfoTrayPopoverState()
 
@@ -158,11 +207,20 @@ struct InfoTray: View {
         if active.effectiveRecordingMode != nil { return .mode }
         if !active.recoveryMessages.isEmpty { return .recovery }
         if active.progress != nil { return .progress }
+        if active.notice != nil { return .notice }
         if let scope = active.scope, !scope.isEmpty { return .scope }
         if !active.applied.isEmpty, !active.isRecoveryOverridingApplied { return .applied }
         if active.hasContent(.tip) { return .tip }
         if active.hasContent(.version) { return .version }
         return nil
+    }
+
+    /// Recording, problems, progress and results come first.
+    private var leavesRoomForHints: Bool {
+        switch primaryStatusSlot {
+        case .mode, .recovery, .progress, .notice, .tip: false
+        case .applied, .identity, .scope, .version, nil: true
+        }
     }
 
     private var hasExtraDetails: Bool {
@@ -182,10 +240,17 @@ struct InfoTray: View {
                 trayRow(
                     compactIdentity: primaryStatusSlot != nil && primaryStatusSlot != .version,
                     truncateIdentity: false,
+                    compactTip: false,
                     fixedWidth: true
                 )
 
-                // 2. Truncated Identity + single status slot.
+                // 2. Truncated Identity + single status slot, with the whole tip and then with a short one.
+                trayRow(
+                    compactIdentity: true,
+                    truncateIdentity: true,
+                    compactTip: false,
+                    fixedWidth: true
+                )
                 trayRow(
                     compactIdentity: true,
                     truncateIdentity: true,
@@ -198,6 +263,10 @@ struct InfoTray: View {
                     truncateIdentity: false,
                     fixedWidth: false
                 )
+            }
+
+            if showsHints, !isProjectHub, leavesRoomForHints {
+                InfoHintView()
             }
 
             if hasExtraDetails {
@@ -219,6 +288,7 @@ struct InfoTray: View {
     private func trayRow(
         compactIdentity: Bool,
         truncateIdentity: Bool,
+        compactTip: Bool = true,
         fixedWidth: Bool
     ) -> some View {
         let status = primaryStatusSlot
@@ -229,7 +299,7 @@ struct InfoTray: View {
                     for: .identity,
                     compactIdentity: compactIdentity,
                     truncateIdentity: truncateIdentity,
-                    compactTip: true,
+                    compactTip: compactTip,
                     fixedWidth: fixedWidth
                 )
             }
@@ -245,7 +315,7 @@ struct InfoTray: View {
                         for: status,
                         compactIdentity: compactIdentity,
                         truncateIdentity: truncateIdentity,
-                        compactTip: true,
+                        compactTip: compactTip,
                         fixedWidth: fixedWidth
                     )
                 }
@@ -328,6 +398,11 @@ struct InfoTray: View {
             if let progress = active.progress {
                 progressSlot(progress, fixedWidth: fixedWidth)
                     .accessibilitySortPriority(InfoSlotKind.progress.accessibilitySortPriority)
+            }
+        case .notice:
+            if let notice = active.notice {
+                InfoNoticeRow(text: notice, fixedWidth: fixedWidth, onDetails: onNoticeDetails)
+                    .accessibilitySortPriority(InfoSlotKind.notice.accessibilitySortPriority)
             }
         case .tip:
             if active.hasContent(.tip) {
@@ -653,18 +728,9 @@ struct InfoTray: View {
                     .frame(maxWidth: compact ? 132 : nil, alignment: .leading)
             }
             if let onDismissTip {
-                Button(action: onDismissTip) {
-                    Image(systemName: "xmark")
-                        .font(LuttyTheme.captionFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .optionTooltip("Dismiss Tip", detail: "Hide this tip.")
-                .accessibilityLabel("Dismiss Tip")
-                .accessibilityIdentifier("lutty.status.dismiss-tip")
+                LuttyCloseButton(label: "Dismiss Tip", detail: "Hide this tip.",
+                                 accessibilityIdentifier: "lutty.status.dismiss-tip", action: onDismissTip)
+                    .fixedSize()
             }
         }
         .frame(minHeight: 24)
@@ -680,7 +746,7 @@ struct InfoTray: View {
             let tooltipDetail = active.versionTooltip ?? "Click for What’s New & About."
             let text = Text(label)
                 .font(LuttyTheme.secondaryFont.monospacedDigit())
-                .foregroundStyle(LuttyTheme.secondary.opacity(0.85))
+                .foregroundStyle(LuttyTheme.secondary)
                 .lineLimit(1)
                 .frame(minHeight: 24)
                 .contentShape(Rectangle())

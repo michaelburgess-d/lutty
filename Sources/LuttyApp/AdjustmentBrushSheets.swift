@@ -1,7 +1,7 @@
 import LuttyCore
 import SwiftUI
 
-/// Transfers eligible Whole Image adjustments to the first adjustment brush layer below the creative stack
+/// Moves eligible Whole Picture adjustments to the first brush mask below the creative stack
 /// in a single undoable edit, while explaining any controls that must stay global (Plan 33).
 struct MoveAdjustmentsToBrushSheet: View {
     @ObservedObject var workspace: Workspace
@@ -36,13 +36,13 @@ struct MoveAdjustmentsToBrushSheet: View {
         let plan = workspace.adjustmentBrushTransferPlan
         let validationWarning = plan.canMoveAny
             ? AdjustmentBrushTransfer.validateSelection(form.selected, in: workspace.grade)
-            : "No active eligible Whole Image adjustments to move."
+            : "There are no Whole Picture adjustments to move."
 
         VStack(alignment: .leading, spacing: 12) {
             Text("Move Adjustments to Brush")
                 .font(LuttyTheme.sectionFont)
-            Text("Transfer Whole Image adjustments into an adjustment brush layer below any creative styles. "
-                 + "One Undo restores the previous global settings and style stack.")
+            Text("Moves Whole Picture adjustments into a brush mask, so you can paint where they apply. "
+                 + "One ⌘Z puts them back.")
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -86,7 +86,7 @@ struct MoveAdjustmentsToBrushSheet: View {
 
                     if !plan.globalOnlyControls.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Stays on Whole Image")
+                            Text("Stays on Whole Picture")
                                 .font(LuttyTheme.secondaryFont.weight(.semibold))
                                 .foregroundStyle(LuttyTheme.secondary)
                             ForEach(plan.globalOnlyControls, id: \.control) { entry in
@@ -122,14 +122,14 @@ struct MoveAdjustmentsToBrushSheet: View {
             if let warning = validationWarning {
                 Label(warning, systemImage: "exclamationmark.triangle")
                     .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(LuttyTheme.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if let errorMessage = form.errorMessage {
                 Label(errorMessage, systemImage: "xmark.octagon")
                     .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(LuttyTheme.error)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -137,7 +137,7 @@ struct MoveAdjustmentsToBrushSheet: View {
                 LuttyIconButton(
                     title: "Cancel",
                     systemImage: "xmark",
-                    detail: "Close without moving adjustments to a brush layer.",
+                    detail: "Close without moving anything.",
                     role: .cancel,
                     showsTitle: true
                 ) {
@@ -148,7 +148,7 @@ struct MoveAdjustmentsToBrushSheet: View {
                 LuttyIconButton(
                     title: "Move to Brush",
                     systemImage: "paintbrush.pointed.fill",
-                    detail: "Move the selected whole-image adjustments onto a new brush layer.",
+                    detail: "Move the ticked adjustments into a new brush mask.",
                     prominent: true,
                     showsTitle: true
                 ) {
@@ -187,7 +187,7 @@ struct MoveAdjustmentsToBrushSheet: View {
     }
 }
 
-/// Saves Whole Image or an adjustment layer's settings as a reusable Custom Style in Style Library.
+/// Saves Whole Picture or an adjustment layer's settings as a reusable Custom Style in Style Library.
 struct SaveCustomStyleSheet: View {
     @ObservedObject var workspace: Workspace
     let layerID: UUID?
@@ -381,7 +381,7 @@ struct RenameCustomStyleSheet: View {
             if let errorMessage = form.errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.triangle")
                     .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(LuttyTheme.error)
                     .fixedSize(horizontal: false, vertical: true)
             }
 

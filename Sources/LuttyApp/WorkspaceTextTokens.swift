@@ -21,6 +21,16 @@ final class TextInlineEditFocusBus: ObservableObject {
         request = Request(serial: serial, overlayID: overlayID, selectAll: selectAll)
     }
 
+    /// The new title whose words open beside it on the picture, until the viewer takes it.
+    private(set) var canvasRequest: UUID?
+
+    func openOnCanvas(_ overlayID: UUID) { canvasRequest = overlayID }
+
+    func takeCanvasRequest() -> UUID? {
+        defer { canvasRequest = nil }
+        return canvasRequest
+    }
+
     func consume(serial: Int) {
         if request?.serial == serial {
             request = nil
@@ -29,6 +39,7 @@ final class TextInlineEditFocusBus: ObservableObject {
 
     func clear() {
         request = nil
+        canvasRequest = nil
     }
 }
 
@@ -236,7 +247,9 @@ extension Workspace {
         }
         guard !pending.isEmpty else { return true }
         guard exportPreparation == nil else {
-            status = "Already preparing an export."
+            // Another export is reading its details. This one starts when that is done.
+            exportsAwaitingPreparation.append(work)
+            status = "This export starts when the one before it is ready."
             return false
         }
         let prepID = UUID()
@@ -267,6 +280,7 @@ extension Workspace {
             }
             if Task.isCancelled {
                 self.jobs.finish(prepID, state: .cancelled)
+                self.startExportsAwaitingPreparation()
                 return
             }
             var changed = false
@@ -281,6 +295,7 @@ extension Workspace {
             if changed { self.objectWillChange.send() }
             self.jobs.finish(prepID, state: .completed)
             work()
+            self.startExportsAwaitingPreparation()
         }
         exportPreparation = (id: prepID, task: task)
         jobs.queue([
@@ -295,5 +310,12 @@ extension Workspace {
             task.cancel()
         }
         return false
+    }
+
+    /// Starts what was asked for while an export was preparing. Any that needs details of its own prepares in turn.
+    private func startExportsAwaitingPreparation() {
+        let waiting = exportsAwaitingPreparation
+        exportsAwaitingPreparation = []
+        for start in waiting { start() }
     }
 }

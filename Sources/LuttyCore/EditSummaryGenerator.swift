@@ -14,19 +14,24 @@ public struct EditSummaryInput: Sendable {
     public var sourceSize: CGSize?
     public var sourceDuration: Double?
     public var selectedEQPreset: AudioEQPreset?
+    /// The input settings the file starts with. A log clip's own profile isn't an edit, so callers that know the
+    /// file pass this; without it, Display and Folder Default count as untouched.
+    public var sourceDefault: EditState.SourceDefault
 
     public init(
         grade: Grade = Grade(),
         moments: ClipMoments = ClipMoments(),
         sourceSize: CGSize? = nil,
         sourceDuration: Double? = nil,
-        selectedEQPreset: AudioEQPreset? = nil
+        selectedEQPreset: AudioEQPreset? = nil,
+        sourceDefault: EditState.SourceDefault = EditState.SourceDefault()
     ) {
         self.grade = grade
         self.moments = moments
         self.sourceSize = sourceSize
         self.sourceDuration = sourceDuration
         self.selectedEQPreset = selectedEQPreset
+        self.sourceDefault = sourceDefault
     }
 }
 
@@ -427,7 +432,7 @@ public enum EditSummaryGenerator {
         case .adjustments:
             return adjustmentsParts(grade)
         case .sourceAndRecipes:
-            return sourceAndRecipesParts(grade)
+            return sourceAndRecipesParts(grade, default: input.sourceDefault)
         case .cropAndFraming:
             return cropAndFramingParts(grade, sourceSize: input.sourceSize)
         case .perspectiveAndLens:
@@ -575,7 +580,7 @@ public enum EditSummaryGenerator {
         if p.tint != 0 { parts.append("Tint \(signedPercent(p.tint))") }
         if p.saturation != 0 { parts.append("Saturation \(signedPercent(p.saturation))") }
         if p.vibrance != 0 { parts.append("Vibrance \(signedPercent(p.vibrance))") }
-        if !p.rgb.isIdentity { parts.append("RGB") }
+        if !p.rgb.isIdentity { parts.append("Colour Balance") }
         if p.definition != 0 { parts.append("Definition \(unsignedPercent(p.definition))") }
         if p.noiseReduction != 0 { parts.append("Noise Reduction \(unsignedPercent(p.noiseReduction))") }
         if p.temporalNoiseReduction && p.noiseReduction != 0 { parts.append("Temporal Denoise") }
@@ -587,12 +592,24 @@ public enum EditSummaryGenerator {
             parts.append(plural(grade.shotGrades.count, singular: "shot grade", plural: "shot grades"))
         }
 
+        if let match = grade.shotMatch, match.options.enabled {
+            if let summary = match.reference.sourceSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !summary.isEmpty {
+                parts.append("Matched: \(summary)")
+            } else {
+                parts.append("Shot Match")
+            }
+        }
+
         return parts
     }
 
-    private static func sourceAndRecipesParts(_ grade: Grade) -> [String] {
+    private static func sourceAndRecipesParts(
+        _ grade: Grade,
+        default untouched: EditState.SourceDefault
+    ) -> [String] {
         var parts: [String] = []
-        if grade.input != .display {
+        if grade.input != untouched.input {
             parts.append(grade.input.title)
         }
         if let technical = grade.technicalLook {
@@ -604,20 +621,11 @@ public enum EditSummaryGenerator {
             parts.append(grade.rendering.title)
         }
 
-        if grade.autoMode != .folderDefault {
+        if !untouched.matches(grade.autoMode, input: grade.input) {
             if grade.autoMode == .off {
                 parts.append("Normalise Off")
             } else {
                 parts.append(normaliseSourceTitle(for: grade.autoMode))
-            }
-        }
-
-        if let match = grade.shotMatch, match.options.enabled {
-            if let summary = match.reference.sourceSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !summary.isEmpty {
-                parts.append("Matched: \(summary)")
-            } else {
-                parts.append("Shot Match")
             }
         }
 
@@ -665,8 +673,11 @@ public enum EditSummaryGenerator {
                     parts.append("\(w) \(multiplicationSign) \(h)")
                 }
             }
-            return parts
+            return parts + framingParts(grade.geometry)
         }
+
+        let framing = framingParts(grade.geometry)
+        if !framing.isEmpty { return framing }
 
         if !grade.cropVariants.isEmpty {
             return [plural(grade.cropVariants.count, singular: "saved crop", plural: "saved crops")]
@@ -674,10 +685,9 @@ public enum EditSummaryGenerator {
         return []
     }
 
-    private static func perspectiveAndLensParts(_ geometry: PictureGeometry) -> [String] {
+    /// Turns, mirroring and straightening. Their controls and reset are in Crop & Framing.
+    private static func framingParts(_ geometry: PictureGeometry) -> [String] {
         let g = geometry.normalized
-        guard !g.isIdentity else { return [] }
-
         var parts: [String] = []
         if g.quarterTurns != 0 {
             parts.append("\(g.quarterTurns * 90)°")
@@ -692,6 +702,12 @@ public enum EditSummaryGenerator {
         if g.straighten != 0 {
             parts.append("\(signedDecimal(g.straighten))°")
         }
+        return parts
+    }
+
+    private static func perspectiveAndLensParts(_ geometry: PictureGeometry) -> [String] {
+        let g = geometry.normalized
+        var parts: [String] = []
         if g.hasPerspective {
             parts.append("Perspective")
         }
@@ -915,7 +931,7 @@ public enum EditSummaryGenerator {
         if !adjustmentsParts(grade).isEmpty {
             segments.append(EditSummarySegment(title: "Adjustments", section: .adjustments))
         }
-        let sourceParts = sourceAndRecipesParts(grade)
+        let sourceParts = sourceAndRecipesParts(grade, default: input.sourceDefault)
         if !sourceParts.isEmpty {
             segments.append(EditSummarySegment(title: sourceParts[0], section: .sourceAndRecipes))
         }
@@ -928,6 +944,10 @@ public enum EditSummaryGenerator {
                 title: plural(grade.cropVariants.count, singular: "saved crop", plural: "saved crops"),
                 section: .cropAndFraming
             ))
+        }
+        let framingSummaryParts = framingParts(grade.geometry)
+        if !framingSummaryParts.isEmpty {
+            segments.append(EditSummarySegment(title: framingSummaryParts[0], section: .cropAndFraming))
         }
 
         let geometryParts = perspectiveAndLensParts(grade.geometry)

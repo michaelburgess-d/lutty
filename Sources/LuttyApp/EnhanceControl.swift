@@ -11,7 +11,7 @@ struct EnhanceControl: View {
     let model: EnhancePresentation
     /// Retained for call-site compatibility; per `UX-025` / `O-9`, Enhance always displays its text label.
     var compact = false
-    /// The popover, and whether a click asked to see the results when the run ends. The app avoids `@State`, whose
+    /// The popover, and whether a click started the run, so the control answers when it ends. The app avoids `@State`, whose
     /// macro needs Xcode's plugins.
     @StateObject private var popover = EnhancePopoverState()
     @ObservedObject private var frontDoorNotifier = EnhanceFrontDoorNotifier.shared
@@ -94,7 +94,9 @@ struct EnhanceControl: View {
             model.actions.postRunConfirmation()
             guard popover.showWhenDone else { return }
             popover.showWhenDone = false
-            if model.hasResults { popover.shown = true }
+            // The confirmation in the status bar reports what changed, and the arrow opens the details, so a run that
+            // worked leaves the picture clear. A run that changed nothing opens the popover to say why.
+            if model.hasResults, !model.engaged { popover.shown = true }
         }
         .onChange(of: model.selection) { _, _ in
             popover.showWhenDone = false
@@ -105,6 +107,7 @@ struct EnhanceControl: View {
                 popover.shown = true
             }
         }
+        .onChange(of: frontDoorNotifier.detailsToken) { _, _ in popover.shown = true }
         .onChange(of: frontDoorNotifier.openToken) { _, _ in
             guard frontDoorNotifier.consumeOpen(), model.canRun else { return }
             if popover.shown {
@@ -119,8 +122,8 @@ struct EnhanceControl: View {
 
     // O-18 tooltip body (plan 65 UX-002): what it changes, told apart from Auto Adjust, then scope and
     // reversibility. The Settings path stays one click away in the results popover (`Enhance Settings…`).
-    static let summary = "Runs automatic corrections on this file in one step; Auto Adjust only sets the Styles "
-        + "sliders. It changes only this file, and Undo restores everything it changed."
+    static let summary = "Fixes light, colour and sound on this file in one step. Auto Adjust, in Styles, sets only "
+        + "the light and colour sliders. ⌘Z undoes everything Enhance changed."
 }
 
 @MainActor private final class EnhancePopoverState: ObservableObject {
@@ -151,6 +154,7 @@ private struct EnhancePopover: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Enhance").font(LuttyTheme.bodyFont.weight(.semibold))
                 note(EnhanceControl.summary)
+                note("Light and colour appear in Styles › Adjustments, where you can change them.")
             }
             if running {
                 HStack(spacing: 6) {
@@ -217,6 +221,7 @@ private struct EnhancePopover: View {
                             .font(LuttyTheme.captionFont.monospacedDigit())
                             .foregroundStyle(LuttyTheme.secondary)
                     }
+                    .frame(minHeight: 24)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

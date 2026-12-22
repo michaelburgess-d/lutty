@@ -742,6 +742,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         nav.playing = state.transport.playing
         nav.inspectorAutoRevealed = state.view.inspectorAutoRevealed == true
         nav.surfaceLanesOverride = state.view.surfaceLanesOverride
+        nav.expandPreviewHides = .current()
 
         let effects: [WorkspaceNavigationEffect]
         do {
@@ -1218,6 +1219,32 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 state.transport.time = time
                 state.transport.playing = false
             }
+        case .goToStart, .goToEnd, .previousEdit, .nextEdit, .backTenFrames, .forwardTenFrames:
+            if let time = try await edits.navigationTime(matched, from: state.transport.time, in: state) {
+                state.transport.time = time
+                state.transport.playing = false
+            }
+        case .trimStartToPlayhead, .trimEndToPlayhead:
+            if let time = try await edits.trimShot(matched == .trimStartToPlayhead ? .start : .end,
+                                                   toPlayhead: state.transport.time, in: state) {
+                state.transport.time = time
+                state.transport.playing = false
+            }
+        case .resetCuts:
+            if let time = try await edits.resetCuts(at: state.transport.time, in: state) {
+                state.transport.time = time
+                state.transport.playing = false
+            }
+        case .expandPreview:
+            try await applyNavigation(.toggleExpandedPreview)
+        case .fullScreenPreview:
+            try await applyNavigation(.fullscreen(.toggle))
+        // As `view zoom`.
+        case .zoomFit, .zoomActual, .toggleZoom:
+            let showsActual = matched == .zoomActual || (matched == .toggleZoom && state.view.zoomMode != "actual")
+            state.view.zoomMode = showsActual ? "actual" : "fit"
+            state.view.zoom = 1
+            state.view.pan = [0, 0]
         case .detectShots: try await edits.detectShots(in: state)
         case .addMoment:
             if let file = state.current {
@@ -1462,7 +1489,11 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         if state.view.page == "batch" { return state.selected }
         let current = state.current.map { URL(fileURLWithPath: $0) }
         let selected = Set(state.selected.map { URL(fileURLWithPath: $0) })
-        return LibrarySelection.targets(current: current, selection: selected).map(\.path).sorted()
+        // Not `shortcutContext.cullActive`: the shortcut context asks for these targets.
+        let cullActive = state.view.page == "media" && nav.cullMode
+        return LibrarySelection.markTargets(current: current, selection: selected,
+                                            cullingFullSize: cullActive && multiPreview == nil)
+            .map(\.path).sorted()
     }
 
     private var currentURL: URL? {
@@ -2438,7 +2469,7 @@ extension AdditionalCommands {
             if let uuid = UUID(uuidString: text) { return .id(uuid) }
             if let index = Int(text), index >= 0 { return .index(index) }
         }
-        throw CLIError.usage("Timeline segment must be a zero-based index or segment UUID.")
+        throw CLIError.usage("Timeline shot must be a zero-based index or shot UUID.")
     }
 
     private static func parseAudioSpeedMode(_ raw: Any?) throws -> SegmentAudioSpeedMode? {

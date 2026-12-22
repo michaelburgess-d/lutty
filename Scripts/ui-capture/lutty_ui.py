@@ -52,12 +52,28 @@ def sh(cmd: list[str], check=True, timeout=60) -> str:
     return r.stdout
 
 
+CAPTURE_ID = "com.michaelburgess-d.lutty.uicapture"  # never the real identifier: see isolated_copy
+WINDOW_SIZE: tuple[int, int] | None = None  # --window; None keeps the size Lutty opens at
+
+
+def screen_locked() -> bool:
+    """While the screen is locked, windows render blank and the accessibility tree is empty."""
+    root = subprocess.run(["/usr/sbin/ioreg", "-n", "Root", "-d1", "-a"], capture_output=True, text=True).stdout
+    return re.search(r"CGSSessionScreenIsLocked</key>\s*<true/>", root) is not None
+
+
+def require_unlocked() -> None:
+    if screen_locked():
+        sys.exit("The screen is locked, so windows would capture blank. Unlock the Mac, then run again "
+                 "(tour --append --passes … continues an earlier capture).")
+
+
 def build(force=False) -> None:
     BUILD.mkdir(parents=True, exist_ok=True)
     src_m, src_ax = HERE / "LuttyUICapture.m", HERE / "lutty-ax.swift"
     if force or not DYLIB.exists() or DYLIB.stat().st_mtime < src_m.stat().st_mtime:
         sh(["clang", "-dynamiclib", "-fobjc-arc", "-Wno-deprecated-declarations", "-framework", "AppKit",
-            "-framework", "AVFoundation", "-framework", "CoreGraphics", str(src_m), "-o", str(DYLIB)], timeout=300)
+            "-framework", "AVFoundation", "-framework", "CoreGraphics", "-framework", "Security", str(src_m), "-o", str(DYLIB)], timeout=300)
     if force or not AX.exists() or AX.stat().st_mtime < src_ax.stat().st_mtime:
         sh(["swiftc", "-O", str(src_ax), "-o", str(AX)], timeout=300)
 
@@ -112,6 +128,15 @@ class Session:
 
     def labels(self, pattern: str) -> list[str]:
         return [re.sub(r"^\d+ ", "", l) for l in self.ax("list", pattern).splitlines() if re.match(r"^\d+ ", l)]
+
+    def wait_for(self, pattern: str, timeout=15.0) -> bool:
+        """Waits for a control to appear. A busy Mac can take longer than any fixed pause."""
+        end = time.time() + timeout
+        while time.time() < end:
+            if self.labels(pattern):
+                return True
+            time.sleep(0.5)
+        return False
 
     def press(self, pattern: str, index=0, settle=0.7) -> bool:
         out = self.ax("press", pattern, str(index))
@@ -201,6 +226,7 @@ class Session:
 
     # ---- snapshots ---------------------------------------------------------------------------------------
     def snap(self, name: str, ax_dump=True) -> Path:
+        require_unlocked()
         for p in self.raw.glob(f"{name}__w*.png"):
             p.unlink()
         self.cmd(f"snap {name}")
@@ -310,6 +336,21 @@ def build_app_args(
     return args
 
 
+def isolated_copy(app: Path) -> Path:
+    """The app under its own bundle identifier, with empty preferences.
+
+    CFFIXED_USER_HOME moves files, but preferences go through cfprefsd by bundle identifier. Without this the capture
+    reads and writes the person's real Lutty preferences, and can use their Cloud AI key.
+    """
+    copy = BUILD / "app" / "Lutty.app"
+    shutil.rmtree(copy.parent, ignore_errors=True)
+    copy.parent.mkdir(parents=True)
+    sh(["/bin/cp", "-Rc", str(app), str(copy)], timeout=300)
+    sh(["/usr/libexec/PlistBuddy", "-c", f"Set :CFBundleIdentifier {CAPTURE_ID}", str(copy / "Contents/Info.plist")])
+    sh(["/usr/bin/codesign", "--force", "--sign", "-", str(copy)], timeout=300)
+    return copy
+
+
 def launch(
     app: Path,
     out: Path,
@@ -322,6 +363,7 @@ def launch(
     settings_overrides: dict[str, object] | None = None,
     extra_args: list[str] | None = None,
 ) -> Session:
+    require_unlocked()
     build()
     stop(quiet=True)
     if out.exists() and not append:
@@ -331,6 +373,9 @@ def launch(
     for stale in ("snap.log", "cmd", "menuname"):
         (raw / stale).unlink(missing_ok=True)
     home = BUILD / "home"
+    app = isolated_copy(app)
+    if fresh:
+        sh(["/usr/bin/defaults", "delete", CAPTURE_ID], check=False)
     if fresh and home.exists():
         shutil.rmtree(home)  # same starting state every run: first-launch defaults with the bundled examples
     for d in ("Library/Preferences", "Library/Application Support", "Library/Caches"):
@@ -382,6 +427,9 @@ def launch(
             break
         time.sleep(0.5)
     time.sleep(1.2)
+    if WINDOW_SIZE and not capture_hub:
+        s.cmd(f"frame 0 0 {WINDOW_SIZE[0]} {WINDOW_SIZE[1]}")
+        time.sleep(1.2)
     return s
 
 
@@ -432,17 +480,22 @@ class Tour:
                               "ax": f"ax/{name}.txt" if shot else None, "menus": menus or []})
         print(f"  {name}: {note}", flush=True)
 
-    def inspector_left(self) -> int:
-        stage = self.s.labels(r"\|lutty\.stage\|")
-        if stage:
-            x, _, w, _ = frame_of(stage[0])
-            return x + w
+    def in_inspector(self):
+        """A test for whether an element's x is in the inspector column, whichever side of the picture it is on."""
         win = self.s.labels("^AXWindow")
-        return (frame_of(win[0])[0] if win else 0) + 1280
+        wx, _, ww, _ = frame_of(win[0]) if win else (0, 0, 1710, 1073)
+        stage = self.s.labels(r"\|lutty\.stage\|")
+        if not stage:
+            return lambda x: x >= wx + 1280
+        x0, _, w, _ = frame_of(stage[0])
+        rail = 60
+        if x0 - wx > wx + ww - (x0 + w):  # inspector on the left, after the tab rail
+            return lambda x: wx + rail <= x < x0
+        return lambda x: x0 + w <= x < wx + ww - rail
 
     def menus_in(self, prefix: str, region: str) -> list[str]:
         """Record every menu (context or pull-down) reachable in a region: 'inspector', 'tray' or 'all'."""
-        left = self.inspector_left()
+        inside = self.in_inspector()
         found: list[str] = []
         seen_titles: dict[str, int] = {}
         for line in self.s.ax("actions", ".").splitlines():
@@ -451,7 +504,7 @@ class Tour:
                 continue
             index, label = int(m.group(1)), m.group(3)
             x = frame_of(label)[0]
-            if (region == "inspector" and x < left) or (region == "tray" and x >= left):
+            if (region == "inspector" and not inside(x)) or (region == "tray" and inside(x)):
                 continue
             title = field(label, 2) or field(label, 1) or field(label, 3) or "menu"
             n = seen_titles.get(title, 0)
@@ -484,9 +537,9 @@ class Tour:
             lab = s.labels(r"lutty\.inspector\.allSections")[0]
             if "Expand" in lab:
                 s.press(r"lutty\.inspector\.allSections", settle=1.0)
-                left = self.inspector_left()
+                inside = self.in_inspector()
                 for _ in range(3):  # nested sub-sections (Light, Color, ...) that Expand All leaves closed
-                    nested = [l for l in s.labels(r"\|lutty\.disclosure\.[^|]*\|.*v=Collapsed") if frame_of(l)[0] >= left]
+                    nested = [l for l in s.labels(r"\|lutty\.disclosure\.[^|]*\|.*v=Collapsed") if inside(frame_of(l)[0])]
                     if not nested:
                         break
                     for l in nested:
@@ -562,7 +615,7 @@ class Tour:
         for pat, name, note in [
             (r"\|Filter Media\|", "tray-filter-popover", "media selector Filter popover"),
             (r"\|Enhance Results and Steps\|", "tray-enhance-popover", "Enhance results and steps"),
-            (r"\|Segment Speed\|lutty\.tray", "tray-segment-speed", "timeline Segment Speed"),
+            (r"\|(Shot Speed…|Segment Speed)\|lutty\.tray", "tray-shot-speed", "timeline Shot Speed"),
             (r"\|Open Audio\|", "tray-audio-popover", "timeline Audio"),
             (r"\|lutty\.status\.history\|", "status-history", "status bar History"),
             (r"\|lutty\.status\.jobs\|", "status-jobs", "status bar Activity"),
@@ -582,7 +635,7 @@ class Tour:
             self.state("tray-multi-preview", "Multi preview with three selected files", expand=False, menus_region=None)
             s.press(r"\|Single Preview\|", settle=0.8)
         s.press(r"\|Expand Preview\|", settle=1.0)
-        self.record("tray-expand-preview", "Expand Preview (inspector hidden)", s.snap("tray-expand-preview"))
+        self.record("tray-expand-preview", "Expand Preview (inspector hidden; newer builds also hide the timeline and media strip)", s.snap("tray-expand-preview"))
         s.press(r"\|Expand Preview\|", settle=0.8)
         s.press(r"lutty\.status\.timeline", settle=1.0)
         self.record("status-timeline-hidden", "status bar: timeline hidden", s.snap("status-timeline-hidden"))
@@ -590,9 +643,15 @@ class Tour:
         self.record("status-timeline-and-media-hidden", "status bar: timeline and media selector hidden",
                     s.snap("status-timeline-and-media-hidden"))
         s.press(r"\|Full Screen Preview\|", settle=1.2)
+        s.wait_for(r"\|Exit Full Screen")
         self.record("tray-full-screen-preview", "in-app Full Screen Preview", s.snap("tray-full-screen-preview"))
-        s.cmd("escape")
-        time.sleep(0.8)
+        # A synthetic Escape doesn't reach this mode. Everything after this needs the inspector back.
+        for _ in range(3):
+            s.press(r"\|Exit Full Screen", settle=1.0)
+            if s.wait_for(r"lutty\.rail\.media\|"):
+                break
+        else:
+            raise RuntimeError("the app stayed in Full Screen Preview")
         s.press(r"lutty\.status\.reset-ui", settle=1.2)
         self.record("status-after-reset-ui", "after Reset UI", s.snap("status-after-reset-ui"))
 
@@ -622,9 +681,9 @@ class Tour:
             self.s.press(r"lutty\.inspector\.allSections", settle=1.0)
 
     def expand_nested(self) -> None:
-        left = self.inspector_left()
+        inside = self.in_inspector()
         for _ in range(3):
-            nested = [l for l in self.s.labels(r"\|lutty\.disclosure\.[^|]*\|.*v=Collapsed") if frame_of(l)[0] >= left]
+            nested = [l for l in self.s.labels(r"\|lutty\.disclosure\.[^|]*\|.*v=Collapsed") if inside(frame_of(l)[0])]
             if not nested:
                 return
             for l in nested:
@@ -634,26 +693,45 @@ class Tour:
         self.s.nudge(r"^AXSlider\|\|Size\|", 12)  # a broad brush so strokes read in screenshots
         return self.s.drag_in(r"\|lutty\.stage\|", points)
 
-    def complex_styles(self, prefix: str, look: str, brush_look: str) -> None:
+    def reveal(self, pattern: str) -> bool:
+        """Scroll the inspector until the element is on screen: drags land on what is drawn there."""
+        _, top, _, height = self.s.window_frame()
+        for page in range(11):
+            f = self.s.element_frame(pattern)
+            if f and top + 110 < f[1] and f[1] + f[3] < top + height - 60:
+                return True
+            self.s.cmd(f"scroll {page / 10}")
+            time.sleep(0.4)
+        return False
+
+    def move(self, control: str, to: float) -> None:
+        """Drag a value control by name. Works for sliders and for pills, which report no slider role."""
+        name = r"^AX(Slider|Unknown|Group)\|\|" + re.escape(control) + r"\|"
+        self.reveal(name)
+        self.step(f"{control} to {to}", self.s.drag_in(name, [(0.5, 0.5), ((0.5 + to) / 2, 0.5), (to, 0.5)], settle=0.4))
+
+    def add_brush_mask(self, preset: str) -> None:
         s = self.s
-        self.tab("looks"); self.expand_all()
-        s.cmd("scroll 1"); time.sleep(0.8)
+        self.expand_all()  # capturing with every section expanded leaves them all closed
+        s.press(r"lutty\.styles\.localMasks\.(addButton|addEmpty)\|", settle=1.0)
+        s.press(r"lutty\.styles\.addMask\.tab\.brush\|", settle=0.8)
+        self.step(f"brush mask {preset}", s.press(r"lutty\.styles\.addMask\." + re.escape(preset) + r"\|", settle=1.5))
+        s.cmd("closepopovers")
+        time.sleep(0.4)
+
+    def complex_styles(self, prefix: str, look: str) -> None:
+        s = self.s
+        self.tab("looks"); s.press(r"\|lutty\.section\.looks\|", settle=0.8); self.expand_all()
         self.step(f"style tile {look}", s.press(r"^AXButton\|\|" + re.escape(look) + r"\|", settle=1.5))
-        s.cmd("scroll 0"); time.sleep(0.6)
-        self.step("stack a style layer", s.pick(r"\|Add layer\|plus\|", f"Brush In a Style > {brush_look}"))
-        time.sleep(1.0)
-        self.shot(f"{prefix}-styles-brush-style-layer", f"{prefix}: style '{look}' plus a brushed '{brush_look}' layer, brush mode")
+        self.shot(f"{prefix}-styles-applied", f"{prefix}: style '{look}' applied")
         self.expand_nested()
-        self.step("paint the style brush", self.paint([(0.30, 0.35), (0.55, 0.30), (0.70, 0.45), (0.50, 0.60), (0.30, 0.55)]))
-        self.shot(f"{prefix}-styles-brush-painted", f"{prefix}: after painting the '{brush_look}' brush on the preview")
-        self.step("new adjustment brush", s.pick(r"\|Add layer\|plus\|", "New Adjustment Brush"))
-        time.sleep(1.0)
-        self.expand_nested()
-        self.step("paint adjustment brush", self.paint([(0.15, 0.70), (0.35, 0.80), (0.60, 0.78), (0.85, 0.70)]))
-        for slider, steps in (("Exposure / ISO", 10), ("Contrast", 12), ("Saturation", -15), ("Warmth", 10), ("Vignette", 12)):
-            self.step(f"slider {slider}", s.nudge(r"^AXSlider\|\|" + re.escape(slider) + r"\|", steps))
-        time.sleep(1.0)
-        self.shot(f"{prefix}-styles-layers", f"{prefix}: three style layers (base look, brushed look, adjustment brush) with sliders moved", expand=True)
+        self.move("Exposure", 0.62); self.move("Contrast", 0.70); self.move("Shadows", 0.40)
+        self.shot(f"{prefix}-styles-adjusted", f"{prefix}: style '{look}' with adjustments moved", expand=True)
+        self.add_brush_mask("preset.dodge")
+        self.step("paint the mask", self.paint([(0.30, 0.35), (0.55, 0.30), (0.70, 0.45), (0.50, 0.60), (0.30, 0.55)]))
+        self.shot(f"{prefix}-styles-mask-painting", f"{prefix}: painting a Dodge brush mask on the preview")
+        s.press(r"^AXButton\|\|(Done|‹ Whole Picture|Whole Picture|Back to Whole Picture)\|", settle=1.0)
+        self.shot(f"{prefix}-styles-masks", f"{prefix}: the mask in the Local Masks list", expand=True)
 
     def complex_picture(self, prefix: str, aspect: str, retouch: str) -> None:
         s = self.s
@@ -667,11 +745,12 @@ class Tour:
         self.shot(f"{prefix}-picture-cropped", f"{prefix}: {aspect} crop applied", expand=True)
         s.press(r"\|lutty\.section\.touchup\|", settle=1.0)
         self.expand_all()
-        if s.press(r"^AXButton\|\|" + re.escape(retouch) + r"\|", settle=1.0):
+        if s.press(r"^AXButton\|\|Start Retouching\|", settle=1.5):
+            s.press(r"^AX(Button|RadioButton)\|\|" + re.escape(retouch) + r"\|", settle=0.6)
             self.step(f"{retouch} strokes", s.drag_in(r"\|lutty\.stage\|", [(0.40, 0.40), (0.48, 0.42), (0.55, 0.47)]))
             s.drag_in(r"\|lutty\.stage\|", [(0.62, 0.30), (0.66, 0.36)])
             self.shot(f"{prefix}-picture-retouching", f"{prefix}: {retouch} retouch tool active with strokes")
-            s.press(r"^AXButton\|\|Done\|", settle=1.0)
+            s.press(r"^AXButton\|\|Done", settle=1.0)
 
     def complex_text(self, prefix: str, presets: list[str]) -> None:
         s = self.s
@@ -686,23 +765,21 @@ class Tour:
         for frac in (0.25, 0.55):
             self.step(f"playhead {frac}", s.click_in(ruler, frac, 0.5))
             self.step("split", s.press(r"\|Split at Playhead\|", settle=0.8))
-        s.click_in(ruler, 0.40, 0.5)
-        self.step("2x speed", s.pick(r"\|Timeline Sections\|", "Speed (* > 2×"))
         s.click_in(ruler, 0.85, 0.5)
-        self.step("freeze", s.pick(r"\|Timeline Sections\|", "Insert 2.0 s Freeze Frame at Playhead"))
+        self.step("freeze", s.press(r"\|Insert Freeze Frame\|", settle=0.8))
         for frac in (0.10, 0.70):
             s.click_in(ruler, frac, 0.5)
-            self.step("moment", s.pick(r"AXMenuButton\|\|Moments\|", "Add Moment at Playhead"))
+            self.step("moment", s.press(r"^AXButton\|\|Add Moment\|lutty\.tray", settle=0.6))
         s.click_in(ruler, 0.45, 0.5)
-        sections = s.labels(r"\|Section [0-9.]+–")
-        if len(sections) > 1:
-            self.step("select a section", s.press(r"\|" + re.escape(field(sections[1], 2)) + r"\|", settle=0.8))
-        self.shot(f"{prefix}-timeline-edited", f"{prefix}: timeline with two cuts, a 2x section, a freeze frame and two moments")
+        shots = s.labels(r"\|(Shot|Section) \d+, [0-9.:]+–")
+        if len(shots) > 1:
+            self.step("select a shot", s.press(r"\|" + re.escape(field(shots[1], 2)) + r"\|", settle=0.8))
+        self.shot(f"{prefix}-timeline-edited", f"{prefix}: timeline with two cuts, a freeze frame, two moments and a shot selected")
         s.press(r"\|Zoom In Timeline\|", settle=0.6); s.press(r"\|Zoom In Timeline\|", settle=0.8)
         self.shot(f"{prefix}-timeline-zoomed", f"{prefix}: the edited timeline zoomed in")
         s.press(r"\|Fit Timeline to View\|", settle=0.6)
-        if s.press(r"\|Segment Speed\|lutty\.tray", settle=1.2):
-            self.shot(f"{prefix}-timeline-segment-speed", f"{prefix}: Segment Speed popover on an edited section")
+        if s.press(r"\|(Shot Speed…|Segment Speed)\|lutty\.tray", settle=1.2):
+            self.shot(f"{prefix}-timeline-segment-speed", f"{prefix}: Shot Speed popover on the selected shot")
             s.cmd("escape"); time.sleep(0.4); s.cmd("closepopovers"); time.sleep(0.4)
 
     def complex_pass(self) -> None:
@@ -710,8 +787,8 @@ class Tour:
         print("complex pass", flush=True)
         # A video with every kind of edit
         s.press(r"\|Lavender · Rec\.709\|", settle=1.5)
-        self.complex_styles("complex-video", "Teal & Amber", "Ethereal")
-        self.complex_picture("complex-video", "Vertical video, 9:16", "Dodge")
+        self.complex_styles("complex-video", "Teal & Amber")
+        self.complex_picture("complex-video", "Vertical video, 9:16", "Heal")
         self.complex_text("complex-video", ["Opening Title", "Lower Third"])
         self.complex_timeline("complex-video")
         for rail in ("media", "export", "batch"):
@@ -723,8 +800,8 @@ class Tour:
             s.press(r"\|Expand Preview\|", settle=0.8)
         # A photo with edits
         s.press(r"\|Sony RX100 V · RAW\|", settle=2.5)
-        self.complex_styles("complex-photo", "Rich Contrast", "Warm")
-        self.complex_picture("complex-photo", "Square, 1:1", "Spot Heal")
+        self.complex_styles("complex-photo", "Rich Contrast")
+        self.complex_picture("complex-photo", "Square, 1:1", "Heal")
         self.complex_text("complex-photo", ["Signature", "Copyright"])
         self.tab("export")
         self.shot("complex-photo-export", "edited RAW photo on the Export tab", expand=True)
@@ -898,6 +975,8 @@ def main() -> None:
         p = sub.add_parser(name)
         p.add_argument("--app", type=Path, default=Path(os.environ.get("LUTTY_APP", DEFAULT_APP)))
         p.add_argument("--out", type=Path, default=DEFAULT_OUT)
+        p.add_argument("--window", metavar="WxH", default="1440x900",
+                       help="window size in points (default 1440x900, the size UX-CRITERIA.md measures); 'default' keeps Lutty's own")
         p.add_argument("--keep-home", action="store_true", help="reuse the previous run's settings and library")
         if name in ("launch", "tour"):
             p.add_argument("--project", type=Path, default=None, help="open a .luttyproj package on launch")
@@ -918,6 +997,10 @@ def main() -> None:
     sub.add_parser("dump")
     sub.add_parser("stop")
     a = ap.parse_args()
+    if getattr(a, "window", "default") != "default":
+        global WINDOW_SIZE
+        width, height = a.window.lower().split("x")
+        WINDOW_SIZE = (int(width), int(height))
     if a.cmd == "build":
         build(force=True)
     elif a.cmd == "launch":

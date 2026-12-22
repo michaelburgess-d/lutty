@@ -1886,7 +1886,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                       let previous = next.sections.lastIndex(where: { section in
                           exact.map { section.time() < $0 } ?? (section.start < time)
                       }), next.sections[previous].disposition == .keep else {
-                    throw LuttyError.message("The recorded cut at \(time) s is outside a playable section.")
+                    throw LuttyError.message("The recorded cut at \(time) s is outside a playable shot.")
                 }
                 let snapped = exact ?? Self.roundedTime(time)
                 guard next.isNewBoundary(snapped, after: previous) else {
@@ -1918,7 +1918,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             for disposition in change.dispositions {
                 try Task.checkCancellation()
                 guard disposition.start < sourceDuration, let match = index(near: disposition.start) else {
-                    throw LuttyError.message("The recorded section at \(disposition.start) s is missing. Check the step order and the clip length.")
+                    throw LuttyError.message("The recorded shot at \(disposition.start) s is missing. Check the step order and the clip length.")
                 }
                 let following = match + 1
                 let actualEnd = next.sections.indices.contains(following) ? next.sections[following].start : nil
@@ -1930,11 +1930,11 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                     endMatches = actual.map { abs($0 - (disposition.end ?? sourceDuration)) < epsilon } ?? false
                 }
                 guard endMatches else {
-                    throw LuttyError.message("The recorded section at \(disposition.start) s has a different end on this clip.")
+                    throw LuttyError.message("The recorded shot at \(disposition.start) s has a different end on this clip.")
                 }
                 let current = next.sections[match].disposition
                 guard current == disposition.before || current == disposition.after else {
-                    throw LuttyError.message("The section at \(disposition.start) s has a conflicting edit.")
+                    throw LuttyError.message("The shot at \(disposition.start) s has a conflicting edit.")
                 }
                 next.sections[match].setDisposition(disposition.after)
             }
@@ -1942,7 +1942,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                 try Task.checkCancellation()
                 guard let cut = index(near: time) else { continue }
                 guard cut > 0, next.sections[cut].disposition == next.sections[cut - 1].disposition else {
-                    throw LuttyError.message("The recorded merge at \(time) s would discard a section edit.")
+                    throw LuttyError.message("The recorded merge at \(time) s would discard a shot edit.")
                 }
                 let leading = next.sections[cut - 1]
                 let trailing = next.sections[cut]
@@ -1961,7 +1961,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                           trailing.ramp == recordedMerge.ramp,
                           trailing.audioMode == (recordedMerge.audioMode ?? .keepPitch),
                           trailing.slowMotionMethod == (recordedMerge.slowMotionMethod ?? .automatic) else {
-                        throw LuttyError.message("The recorded merge at \(time) s would discard a section edit.")
+                        throw LuttyError.message("The recorded merge at \(time) s would discard a shot edit.")
                     }
                 }
                 next.sections.remove(at: cut)
@@ -2034,7 +2034,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             next.pruneOrphanedTransitions()
             let resolved = next.segments(sourceDuration: sourceDuration)
             guard resolved.contains(where: { $0.kind == .clip }) else {
-                throw LuttyError.message("The workflow must leave at least one playable section.")
+                throw LuttyError.message("The workflow must leave at least one playable shot.")
             }
             if change.usesExactTimes, next.hasRetimeEdits {
                 let hasExactJoins = resolved.allSatisfy { TimelineTimeMath.isExactTime($0.startTime) }

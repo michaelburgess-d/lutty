@@ -7,6 +7,12 @@ extension View {
                                action: ShortcutAction? = nil) -> some View {
         modifier(OptionTooltip(title: title, detail: detail, placement: placement, action: action))
     }
+
+    /// For a control that already draws its shortcut: the tooltip leaves it out, and VoiceOver still hears it.
+    func optionTooltip(_ title: String, detail: String, spokenShortcut: String?) -> some View {
+        modifier(OptionTooltip(title: title, detail: detail, placement: .automatic, action: nil,
+                               spokenShortcut: spokenShortcut))
+    }
 }
 
 private struct OptionTooltip: ViewModifier {
@@ -14,10 +20,12 @@ private struct OptionTooltip: ViewModifier {
     let detail: String
     let placement: TooltipPlacement
     let action: ShortcutAction?
+    var spokenShortcut: String?
     @StateObject private var anchor = TooltipAnchor()
     @Environment(\.isFocused) private var focused
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.luttyTooltipsSuppressed) private var tooltipsSuppressed
+    @Environment(\.luttyDisabledReason) private var disabledReason
 
     func body(content: Content) -> some View {
         content
@@ -31,10 +39,18 @@ private struct OptionTooltip: ViewModifier {
                 if !focused { anchor.dismiss(keyboard: true) }
             }
             .onDisappear { anchor.dismiss() }
-            .accessibilityHint(detail)
+            .accessibilityHint(disabledReason ?? spokenHint)
+    }
+
+    /// The detail with the shortcut in words, since the tooltip's drawn shortcut is never read out.
+    private var spokenHint: String {
+        SpokenShortcut.hint(detail, shortcut: spokenShortcut
+            ?? action.flatMap { LuttyDesignPreferences.shared.shortcutDisplay(for: $0) })
     }
 
     private func show(keyboard: Bool) {
+        // `luttyDisabled(reason:)` shows the reason from outside the disabled control.
+        guard disabledReason == nil else { return }
         let trimmedDetail = detail.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasDistinctDetail = !trimmedDetail.isEmpty
@@ -44,6 +60,54 @@ private struct OptionTooltip: ViewModifier {
         OptionTooltips.controller(for: window).schedule(anchor.id, view: view, title: title,
             detail: hasDistinctDetail ? detail : "",
             placement: placement, action: action, keyboard: keyboard, reduceMotion: reduceMotion)
+    }
+}
+
+/// The tooltip and spoken hint for `luttyDisabled(reason:)`. It sits outside the disabled control, so hovering it
+/// still explains why nothing happens.
+struct LuttyDisabledReasonTooltip: ViewModifier {
+    let title: String
+    let reason: String?
+    @StateObject private var anchor = TooltipAnchor()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.luttyTooltipsSuppressed) private var tooltipsSuppressed
+
+    init(title: String, reason: String?) {
+        self.title = title
+        self.reason = reason
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .background { TooltipAnchorView(anchor: anchor).allowsHitTesting(false) }
+            .onHover { inside in
+                if inside { show() } else { anchor.dismiss(keyboard: false) }
+            }
+            .onChange(of: reason) { _, _ in anchor.dismiss() }
+            .onDisappear { anchor.dismiss() }
+            .modifier(OptionalAccessibilityHint(hint: reason))
+    }
+
+    private func show() {
+        guard let reason, !tooltipsSuppressed, let view = anchor.view, let window = view.window else { return }
+        OptionTooltips.controller(for: window).schedule(
+            anchor.id, view: view, title: title, detail: reason,
+            placement: .automatic, action: nil, keyboard: false, reduceMotion: reduceMotion)
+    }
+}
+
+/// Adds a hint only when there is one, so an enabled control keeps its own. Branching on the hint instead would
+/// rebuild the control each time it was enabled. macOS 14 can't switch a hint off, so there the reason is spoken only
+/// by controls with an `optionTooltip`, which reads it from the environment.
+private struct OptionalAccessibilityHint: ViewModifier {
+    let hint: String?
+
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.accessibilityHint(Text(hint ?? ""), isEnabled: hint != nil)
+        } else {
+            content
+        }
     }
 }
 

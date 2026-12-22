@@ -151,32 +151,11 @@ final class LuttySettings: ObservableObject {
             _ = try? store.set(.bool(showTimelyTips), for: "appearance.tips.enabled")
         }
     }
-    /// Tab opened on launch (`general.startPage`, `UX-256`). Defaults to `"media"`.
-    @Published var startPage: String {
-        didSet {
-            guard !syncingFromStore else { return }
-            if (try? store.set(.string(startPage), for: "general.startPage")) == nil {
-                let authoritative = store.string(for: "general.startPage") ?? "media"
-                if startPage != authoritative {
-                    syncingFromStore = true
-                    startPage = authoritative
-                    syncingFromStore = false
-                }
-            }
-        }
-    }
-    /// Whether launching Lutty skips the Project Hub and reopens the most recent saved project (`interface.reopenLastProject`, Plan 101 D-5). Off by default.
+    /// Whether launching Lutty reopens the last project instead of showing the Project Hub (`interface.reopenLastProject`). On by default.
     @Published var reopenLastProject: Bool {
         didSet {
             guard !syncingFromStore else { return }
             _ = try? store.set(.bool(reopenLastProject), for: "interface.reopenLastProject")
-        }
-    }
-    /// Whether launching Lutty reopens the last opened folder (`general.reopenLastFolder`, `UX-256`). On by default.
-    @Published var reopenLastFolder: Bool {
-        didSet {
-            guard !syncingFromStore else { return }
-            _ = try? store.set(.bool(reopenLastFolder), for: "general.reopenLastFolder")
         }
     }
     /// Whether the persistent macOS Menu Bar Companion icon is shown (`record.menuBar.enabled`, Plan 118). On by default.
@@ -643,6 +622,13 @@ final class LuttySettings: ObservableObject {
             SettingsMigration.mirrorToLegacyDefaults(val, for: "editing.crop.guide", defaults: defaults)
         }
     }
+    /// Whether a Reel's preview is rendered before anyone presses Play (`timeline.reelPreviewsWhileIdle`). On by default.
+    @Published var reelPreviewsWhileIdle: Bool {
+        didSet {
+            guard !syncingFromStore else { return }
+            _ = try? store.set(.bool(reelPreviewsWhileIdle), for: "timeline.reelPreviewsWhileIdle")
+        }
+    }
     @Published var rippleDelete: Bool {
         didSet {
             guard !syncingFromStore else { return }
@@ -859,9 +845,7 @@ final class LuttySettings: ObservableObject {
         appearance = store.string(for: "appearance.theme").flatMap(LuttyAppearance.init(rawValue:)) ?? .neon
         showArt = store.bool(for: "appearance.showArt")
         showTimelyTips = store.value(for: "appearance.tips.enabled")?.boolValue ?? true
-        startPage = store.string(for: "general.startPage") ?? "media"
-        reopenLastProject = store.value(for: "interface.reopenLastProject")?.boolValue ?? false
-        reopenLastFolder = store.value(for: "general.reopenLastFolder")?.boolValue ?? true
+        reopenLastProject = store.value(for: "interface.reopenLastProject")?.boolValue ?? true
         menuBarEnabled = store.value(for: "record.menuBar.enabled")?.boolValue ?? true
         menuBarAfterCapture = store.string(for: "record.menuBar.afterCapture") ?? "review"
         menuBarCountdown = store.value(for: "record.menuBar.countdown")?.boolValue ?? false
@@ -901,16 +885,11 @@ final class LuttySettings: ObservableObject {
         styleAutoMethod = store.string(for: "editing.styleAuto.method").flatMap(StyleAutoMethod.init(rawValue:)) ?? .standard
         cropGuide = store.string(for: "editing.crop.guide").flatMap(CropGuideOverlay.init(settingSlug:)) ?? .thirds
         rippleDelete = store.bool(for: "editing.timeline.rippleDelete")
-        let resolvedCredentialSource = store.string(for: "ai.openRouter.credentialSource")
+        reelPreviewsWhileIdle = store.bool(for: "timeline.reelPreviewsWhileIdle")
+        openRouterCredentialSource = store.string(for: "ai.openRouter.credentialSource")
             .flatMap(GenerationWorkspace.CredentialSource.init(rawValue:)) ?? .disconnected
-        openRouterCredentialSource = resolvedCredentialSource
-        let storedCloudAIEnabled = store.value(for: "ai.cloud.enabled")?.boolValue ?? false
-        if !store.isOverridden("ai.cloud.enabled"), resolvedCredentialSource != .disconnected {
-            cloudAIEnabled = true
-            _ = try? store.set(.bool(true), for: "ai.cloud.enabled")
-        } else {
-            cloudAIEnabled = storedCloudAIEnabled
-        }
+        // Saving a key never turns Cloud AI on: only the person's own choice does.
+        cloudAIEnabled = store.value(for: "ai.cloud.enabled")?.boolValue ?? false
         generationDefaultMode = GenerationWorkspace.composerKind(
             store.string(for: "ai.generation.defaultMode").flatMap(GenerationKind.init(rawValue:)) ?? .image
         )
@@ -952,6 +931,9 @@ final class LuttySettings: ObservableObject {
         prefs.stylePreviewDelayProvider = { [weak self] in
             self?.stylePreviewDelay ?? Self.defaultStylePreviewDelay
         }
+        prefs.valueScrollProvider = { [weak self] in
+            self?.choice(ValueScrollChoice.self) ?? .standard
+        }
     }
 
     func configureMediaTools(ffmpeg: String, ffprobe: String) {
@@ -972,6 +954,11 @@ final class LuttySettings: ObservableObject {
 
     func value(for key: String) -> SettingValue? {
         store.value(for: key)
+    }
+
+    /// The person's choice for one of the `WorkflowChoice` settings. Changing it updates every view of these settings.
+    func choice<Choice: WorkflowChoice>(_ type: Choice.Type) -> Choice {
+        Choice.current(in: store)
     }
 
     func value(forKey key: String) -> SettingValue? {
@@ -1071,6 +1058,9 @@ final class LuttySettings: ObservableObject {
             if let raw = value.stringValue, let choice = choices.first(where: { $0.value == raw }) {
                 return choice.title
             }
+            if let raw = value.stringValue, raw.hasPrefix(UserExportPreset.idPrefix) {
+                return UserExportPresetStore.shared.preset(id: raw)?.name ?? "Deleted preset"
+            }
             return value.stringValue ?? "Default"
         case .int(_, _, _, let unit):
             let number = value.intValue ?? 0
@@ -1164,10 +1154,10 @@ final class LuttySettings: ObservableObject {
 
     func resetGeneral() {
         _ = try? reset(keys: [
-            "general.startPage",
             "interface.reopenLastProject",
-            "general.reopenLastFolder",
+            DontSaveChoice.settingKey,
             "general.recentFolders.limit",
+            ValueScrollChoice.settingKey,
             "appearance.tips.enabled",
         ])
     }
@@ -1222,6 +1212,7 @@ final class LuttySettings: ObservableObject {
         let info = value.placement(for: .info)
         _ = try? store.setValues([
             "appearance.layout.selector": .string(value.selector.rawValue),
+            "appearance.layout.fullStripForVideo": .bool(value.fullStripForVideo),
             "appearance.layout.gridFraction": .double(value.gridFraction),
             "appearance.layout.showLanes": .bool(value.lanes),
             "appearance.layout.showInspector": .bool(value.inspector),
@@ -1270,12 +1261,8 @@ final class LuttySettings: ObservableObject {
         if showArt != nextShowArt { showArt = nextShowArt }
         let nextShowTips = store.value(for: "appearance.tips.enabled")?.boolValue ?? true
         if showTimelyTips != nextShowTips { showTimelyTips = nextShowTips }
-        let nextStartPage = store.string(for: "general.startPage") ?? "media"
-        if startPage != nextStartPage { startPage = nextStartPage }
-        let nextReopenLastProject = store.value(for: "interface.reopenLastProject")?.boolValue ?? false
+        let nextReopenLastProject = store.value(for: "interface.reopenLastProject")?.boolValue ?? true
         if reopenLastProject != nextReopenLastProject { reopenLastProject = nextReopenLastProject }
-        let nextReopenLast = store.value(for: "general.reopenLastFolder")?.boolValue ?? true
-        if reopenLastFolder != nextReopenLast { reopenLastFolder = nextReopenLast }
         let nextMenuBarEnabled = store.value(for: "record.menuBar.enabled")?.boolValue ?? true
         if menuBarEnabled != nextMenuBarEnabled { menuBarEnabled = nextMenuBarEnabled }
         let nextMenuBarAfterCapture = store.string(for: "record.menuBar.afterCapture") ?? "review"
@@ -1346,6 +1333,8 @@ final class LuttySettings: ObservableObject {
         if cropGuide != nextCropGuide { cropGuide = nextCropGuide }
         let nextRipple = store.bool(for: "editing.timeline.rippleDelete")
         if rippleDelete != nextRipple { rippleDelete = nextRipple }
+        let nextReelPreviews = store.bool(for: "timeline.reelPreviewsWhileIdle")
+        if reelPreviewsWhileIdle != nextReelPreviews { reelPreviewsWhileIdle = nextReelPreviews }
         let nextCloudAIEnabled = store.value(for: "ai.cloud.enabled")?.boolValue ?? false
         if cloudAIEnabled != nextCloudAIEnabled { cloudAIEnabled = nextCloudAIEnabled }
         let nextCred = store.string(for: "ai.openRouter.credentialSource")
@@ -1391,6 +1380,7 @@ final class LuttySettings: ObservableObject {
            let selector = SelectorSize(rawValue: raw) {
             result.selector = selector
         }
+        result.fullStripForVideo = store.bool(for: "appearance.layout.fullStripForVideo")
         result.gridFraction = store.double(for: "appearance.layout.gridFraction")
         result.lanes = store.bool(for: "appearance.layout.showLanes")
         result.inspector = store.bool(for: "appearance.layout.showInspector")
@@ -1477,6 +1467,14 @@ final class LuttySettings: ObservableObject {
         guard !collapsedSections.isEmpty || !expandedSections.isEmpty || hadSavedSection else { return }
         collapsedSections = []
         expandedSections = []
+        save()
+    }
+
+    /// Puts back the saved sections Reset UI forgot.
+    func restoreSections(collapsed: Set<String>, expanded: Set<String>) {
+        guard collapsed != collapsedSections || expanded != expandedSections else { return }
+        collapsedSections = collapsed
+        expandedSections = expanded
         save()
     }
 

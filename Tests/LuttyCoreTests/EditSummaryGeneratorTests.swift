@@ -191,7 +191,9 @@ struct EditSummaryGeneratorTests {
         grade.stabilisation = StabilisationSettings(enabled: true, mode: .smooth, strength: 0.5)
 
         let input = EditSummaryInput(grade: grade)
-        #expect(EditSummaryGenerator.sectionSummary(for: .perspectiveAndLens, in: input) == "90° · Flipped H · +2.5°")
+        // Turns, mirroring and straightening belong to the section that holds their controls and reset.
+        #expect(EditSummaryGenerator.sectionSummary(for: .cropAndFraming, in: input) == "90° · Flipped H · +2.5°")
+        #expect(EditSummaryGenerator.sectionSummary(for: .perspectiveAndLens, in: input) == nil)
         #expect(EditSummaryGenerator.sectionSummary(for: .depthEffects, in: input) == "Blur 60% · Haze 35%")
         #expect(EditSummaryGenerator.sectionSummary(for: .stabilisation, in: input) == "Smooth · 50%")
     }

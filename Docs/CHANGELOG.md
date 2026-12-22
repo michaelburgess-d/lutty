@@ -4,6 +4,26 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **The picture fills the viewer** — Photos and clips open fitted to the viewer instead of at actual size, and Full Screen Preview fills the screen. Percentages always mean actual pixels, and pinch or ⌘-scroll zooms at the pointer. Choose the opening zoom in Settings.
+- **Location left out of exports** — New projects and command-line exports no longer include where a photo was taken unless you ask for it with the setting or `--location include`. The export summary says when it is included. Projects you already have keep their choice.
+- **Discarding is safe** — Discarding an unsaved project, or choosing Don't Save, moves it to the Trash instead of deleting it. You can undo a discard, or choose in Settings to keep a copy to recover.
+- **Back to your work** — Lutty reopens your last project. Hold ⌥ at launch for the Project Hub, or turn this off in Settings.
+- **New Project Hub** — Start by dropping or choosing your photos and videos. Recent projects appear as pictures, and unfinished recordings are offered for recovery.
+- **Original export preset** — New projects start by exporting the picture's own shape and size. Choose another starting preset, or your last used one, in Settings.
+- **Clip menu** — Split, trim, speed, freeze frames, transitions, moments and timeline view now have a menu. Right-click a shot and choose Split Here to cut where you clicked.
+- **Video keys** — Arrow keys step frames and move between cuts, Home and End go to the ends, and Q and W trim to the playhead. `,` and `.` always step one frame.
+- **Save shortcuts** — ⇧⌘S is always Save Project As. Save Frame moves to ⌥⌘S, and project shortcuts can be changed in Settings.
+- **Delete does what you expect** — It removes whatever you last clicked on the timeline: a title, an effect, a transition or a shot.
+- **Compare keys fixed** — Hold ` for the original and ⇧` for the picture before styles, as the labels say.
+- **One way to set a value** — Every slider, pill and the colour wheel drags, steps and resets the same way. Click a number to type a value, hold ⌥ or ⇧ for fine control, and double-click to reset. Scrolling a panel no longer changes values by accident.
+- **One drag, one undo** — Dragging a transition, effect or motion control is a single undo step.
+- **Recording and On Air are always visible** — Both show wherever you are in Lutty, and together in the menu bar.
+- **Honest microphone state** — While you are on air, Lutty no longer says you are muted: your meeting app controls what the meeting hears.
+- **Clear live problems** — Lutty won't go on air with a black picture, and offers a fix. A missing camera or microphone is named, and a recording that can't start says why.
+- **Stop cue** — It ends the recording and keeps you on air. Press it again to go off air, or choose in Settings to end both.
+- **Easier to read and reach** — Secondary text is brighter, words are at least 11 pt, small buttons are easier to click, and unavailable controls say why.
+- **Keyboard and VoiceOver** — Keyboard focus has one clear outline, right-click menus open from the keyboard, and VoiceOver speaks shortcuts, warnings and failures.
+
 - **Still treatments** — Find Frames matches SDR source brightness and compares film and book looks. Use `frames extract` for video or `frames treat` for existing JPEGs and PNGs. Both support two independent .cube LUTs or built-in styles.
 
 - **Find Frames** — Find dialogue, times or marked Moments in videos, compare stills with smart picks and contact sheets, and replay selections from `lutty-cli help frames`. Capture consecutive frames or every Nth source frame and optionally add a fitted top-right film and time label with centred, outlined dialogue. Choose the fonts independently. Subtitle reading now includes UTF-16 with a BOM and a Windows-1252 fallback.

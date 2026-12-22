@@ -29,10 +29,10 @@ struct StyleStackUXTests {
         vignetteOnly.vignette = 0.8
         #expect(StyleStackEditing.contentBasedBrushName(for: vignetteOnly) == "Adjustment Brush")
 
-        // Tonal RGB changes pick "RGB Brush".
+        // Colour balance changes pick "Colour Balance Brush", the name the panel uses for the control.
         var rgbOnly = PictureAdjustments()
         rgbOnly.rgb[.shadows, .blue] = 0.35
-        #expect(StyleStackEditing.contentBasedBrushName(for: rgbOnly) == "RGB Brush")
+        #expect(StyleStackEditing.contentBasedBrushName(for: rgbOnly) == "Colour Balance Brush")
     }
 
     @Test func uniqueLayerNameAppendsIncrementingNumbers() {
@@ -107,5 +107,25 @@ struct StyleStackUXTests {
         #expect(smart.styleKey == nil && smart.texture == nil)
         #expect(smart.mask == .smart && smart.smartMask?.kind == .subject && smart.adjustments == adj)
         #expect(!StyleStackEditing.clearStyle(onLayer: UUID(), in: &stack))
+    }
+
+    /// A custom style's tile finds its layers whatever their strength, and shows nothing once one of them is gone.
+    @Test func appliedFindsACustomStylesLayersOnlyWhileAllArePresent() {
+        var adjustments = PictureAdjustments()
+        adjustments.exposure = 0.3
+        let look = StyleLayerDecision(name: "Mine", styleKey: "warm")
+        let sliders = StyleLayerDecision(name: "Mine", styleKey: nil, adjustments: adjustments)
+        var softened = StyleLayerDecision(name: "Mine", styleKey: "warm")
+        softened.strength = 0.4
+        let sameSliders = StyleLayerDecision(name: "Mine", styleKey: nil, adjustments: adjustments)
+        let other = StyleLayerDecision(name: "Cool", styleKey: "cool")
+
+        let found = StyleStackEditing.applied([look, sliders], in: [other, softened, sameSliders])
+        #expect(found.map(\.id) == [softened.id, sameSliders.id])
+        #expect(StyleStackEditing.applied([look, sliders], in: [other, softened]).isEmpty)
+
+        var masked = softened
+        masked.mask = .brush
+        #expect(StyleStackEditing.applied([look], in: [masked]).isEmpty)
     }
 }

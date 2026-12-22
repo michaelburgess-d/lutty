@@ -15,10 +15,10 @@ struct SettingsInterfaceSection: View {
 
     private static let appearanceKeys = ["appearance.theme", "appearance.showArt", "appearance.notifications.longJobs"]
     private static let generalKeys = [
-        "general.startPage",
         "interface.reopenLastProject",
-        "general.reopenLastFolder",
+        DontSaveChoice.settingKey,
         "general.recentFolders.limit",
+        ValueScrollChoice.settingKey,
         "appearance.tips.enabled",
     ]
     private static let menuBarKeys = [
@@ -30,14 +30,21 @@ struct SettingsInterfaceSection: View {
     ]
     private static let tooltipKeys = ["appearance.tooltips.visibility", "appearance.tooltips.delay", "appearance.tooltips.duration"]
     private static let layoutKeys = [
-        "appearance.layout.showLanes", "appearance.layout.selector", "appearance.layout.gridFraction",
+        "appearance.layout.showLanes", "appearance.layout.selector",
+        "appearance.layout.fullStripForVideo", "appearance.layout.gridFraction",
         "appearance.layout.side", "appearance.layout.previewArrangement", "appearance.layout.multiPerPage",
         "appearance.layout.multiStyle", "appearance.layout.profileGridAspect",
         "appearance.layout.infoOverlayAnchor", "appearance.layout.infoOverlayHidden",
+        ExpandPreviewChoice.settingKey, MediaOpeningZoom.settingKey,
     ]
     private static let interfaceAdvancedKeys = [
         "appearance.viewer.sdrViewingTransform", "appearance.viewer.surface", "cache.preview.maxMB", "cache.mkv.maxMB",
     ]
+
+    private var defaultThemeName: String {
+        SettingsRegistry.descriptor(for: "appearance.theme")
+            .map { LuttySettings.formatSettingValue($0.defaultValue, descriptor: $0) } ?? "default"
+    }
 
     private var extraInterfaceAdvancedDescriptors: [SettingDescriptor] {
         SettingsRegistry.all.filter { descriptor in
@@ -59,7 +66,6 @@ struct SettingsInterfaceSection: View {
         let allInterfaceAdvancedKeys = Self.interfaceAdvancedKeys + extraAdvanced.map(\.key)
         let interfaceAdvancedOverrides = settings.overriddenCount(forKeys: allInterfaceAdvancedKeys)
         let layoutSummary = "\(MediaSelector.title(layout.current.selector.resolvedAppSize)) · \(layout.current.side == .left ? "Left" : "Right")"
-        let startPageTitle = startPageChoices.first { $0.id == settings.startPage }?.title ?? "Media"
 
         VStack(alignment: .leading, spacing: LuttyTheme.sectionSpacing) {
             LuttyDisclosure("Appearance", id: "settings.ui.appearance", systemImage: "circle.lefthalf.filled",
@@ -67,7 +73,7 @@ struct SettingsInterfaceSection: View {
                 appearanceControls
             }
             .resetAction(title: "Reset Appearance",
-                         detail: "Restore Near Black theme, Tab Artwork, and notification defaults.",
+                         detail: "Restore the \(defaultThemeName) theme, tab artwork and notification defaults.",
                          disabled: appearanceOverrides == 0) {
                 onRequestSectionReset("Appearance", appearanceOverrides) {
                     settings.resetAppearance()
@@ -75,11 +81,13 @@ struct SettingsInterfaceSection: View {
             }
 
             LuttyDisclosure("General", id: "settings.interface.general", systemImage: "gearshape",
-                            detail: LuttySettingsPanel.disclosureDetail(startPageTitle, overrides: generalOverrides)) {
+                            detail: LuttySettingsPanel.disclosureDetail(
+                                settings.reopenLastProject ? "Opens last project" : "Opens Project Hub",
+                                overrides: generalOverrides)) {
                 generalControls
             }
             .resetAction(title: "Reset General",
-                         detail: "Restore Media start page, Reopen Last Project, Reopen Last Folder, Recent Folders limit, and Timely Tips.",
+                         detail: "Restore the defaults for reopening your last project, Don’t Save, recent folders, scrolling and tips.",
                          disabled: generalOverrides == 0) {
                 onRequestSectionReset("General", generalOverrides) {
                     settings.resetGeneral()
@@ -115,10 +123,11 @@ struct SettingsInterfaceSection: View {
                 layoutControls
             }
             .resetAction(title: "Reset Workspace Layout",
-                         detail: "Restore the default selector, lanes, inspector, preview and overlays.",
+                         detail: "Restore the default selector, lanes, inspector, preview, overlays, opening zoom and Expand Preview.",
                          disabled: layout.current == LayoutPreferences.defaults && layoutOverrides == 0) {
                 onRequestSectionReset("Workspace Layout", layoutOverrides) {
                     layout.change { $0.reset() }
+                    _ = try? settings.reset(keys: [ExpandPreviewChoice.settingKey, MediaOpeningZoom.settingKey])
                 }
             }
 
@@ -136,45 +145,15 @@ struct SettingsInterfaceSection: View {
         }
     }
 
-    private var startPageChoices: [LuttyChoice<String>] {
-        if let choices = SettingsRegistry.descriptor(for: "general.startPage")?.choices, !choices.isEmpty {
-            return choices.map { LuttyChoice($0.value, $0.title) }
-        }
-        return [
-            LuttyChoice("media", "Media"),
-            LuttyChoice("lastUsed", "Last Used Tab"),
-            LuttyChoice("looks", "Styles"),
-            LuttyChoice("picture", "Picture"),
-            LuttyChoice("audio", "Audio"),
-            LuttyChoice("text", "Text"),
-            LuttyChoice("unify", "Unify"),
-            LuttyChoice("batch", "Batch"),
-            LuttyChoice("export", "Export"),
-        ]
-    }
-
     private var generalControls: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
-            LuttySettingPickerRow(
-                key: "general.startPage",
-                selection: $settings.startPage,
-                choices: startPageChoices,
-                title: "Start Page"
-            )
-            .accessibilityIdentifier("lutty.settings.general.startPage")
-            LuttyRowNote("Record and Settings are never restored automatically on launch.")
             LuttySettingToggleRow(
                 key: "interface.reopenLastProject",
-                isOn: $settings.reopenLastProject,
-                title: "Reopen last project on launch"
+                isOn: $settings.reopenLastProject
             )
             .accessibilityIdentifier("lutty.settings.interface.reopenLastProject")
-            LuttySettingToggleRow(
-                key: "general.reopenLastFolder",
-                isOn: $settings.reopenLastFolder,
-                title: "Reopen Last Folder"
-            )
-            .accessibilityIdentifier("lutty.settings.general.reopenLastFolder")
+            LuttyChoiceSettingRow(key: DontSaveChoice.settingKey)
+            LuttyChoiceSettingRow(key: ValueScrollChoice.settingKey)
             LuttySettingIntRow(
                 key: "general.recentFolders.limit",
                 value: Binding(
@@ -189,7 +168,7 @@ struct SettingsInterfaceSection: View {
             LuttySettingToggleRow(
                 key: "appearance.tips.enabled",
                 isOn: $settings.showTimelyTips,
-                title: "Show Timely Tips"
+                title: "Show tips in the status bar"
             )
             .accessibilityIdentifier("lutty.settings.general.timelyTips")
         }
@@ -234,7 +213,7 @@ struct SettingsInterfaceSection: View {
             LuttySettingToggleRow(
                 key: "record.menuBar.enabled",
                 isOn: $settings.menuBarEnabled,
-                title: "Show Menu Bar Companion",
+                title: "Show the menu bar companion",
                 caption: "Keep Lutty in the macOS menu bar for quick capture, Stream controls, export handoff, and file drops. Active recordings always show a menu bar indicator."
             )
             .accessibilityIdentifier("lutty.settings.interface.menuBarEnabled")
@@ -280,7 +259,7 @@ struct SettingsInterfaceSection: View {
                 themeSwatch("Surface", color: LuttyTheme.surface)
                 themeSwatch("Accent", color: LuttyTheme.accent)
             }
-            LuttySettingToggleRow(key: "appearance.showArt", isOn: $settings.showArt, title: "Tab Artwork")
+            LuttySettingToggleRow(key: "appearance.showArt", isOn: $settings.showArt, title: "Tab artwork")
             LuttySettingToggleRow(key: "appearance.notifications.longJobs", isOn: $settings.notifyLongJobs)
         }
     }
@@ -314,20 +293,26 @@ struct SettingsInterfaceSection: View {
             LuttySettingPickerRow(key: "appearance.layout.selector",
                                   selection: layout.binding({ $0.selector.resolvedAppSize }, { $0.setSelector($1) }),
                                   choices: SelectorSize.appCases.map { .init($0, MediaSelector.title($0)) },
-                                  title: "Media Selector",
+                                  title: "Media selector",
                                   isOverriddenOverride: preferences.selector.resolvedAppSize != LayoutPreferences.defaults.selector,
                                   onReset: { layout.change { $0.setSelector(LayoutPreferences.defaults.selector) } })
+            LuttySettingToggleRow(key: "appearance.layout.fullStripForVideo",
+                                  isOn: layout.binding({ $0.fullStripForVideo }, { $0.setFullStripForVideo($1) }),
+                                  title: "Full strip for video",
+                                  isOverriddenOverride: preferences.fullStripForVideo,
+                                  onReset: { layout.change { $0.setFullStripForVideo(false) } })
+                .accessibilityIdentifier("lutty.settings.layout.fullStripForVideo")
             LuttySettingSliderRow(key: "appearance.layout.gridFraction",
                                   value: layout.binding({ $0.gridFraction }, { $0.setGridFraction($1) }),
                                   fallbackRange: LayoutPreferences.gridFractionRange,
                                   fallbackStep: LayoutPreferences.gridFractionStep,
                                   fallbackResetTo: LayoutPreferences.defaultGridFraction,
-                                  title: "Grid share",
+                                  title: "Grid height",
                                   isOverriddenOverride: abs(preferences.gridFraction - LayoutPreferences.defaultGridFraction) > 0.001) {
                 $0.formatted(.percent.precision(.fractionLength(0)))
             }
-            .disabled(preferences.selector != .grid)
-            .opacity(preferences.selector == .grid ? 1.0 : 0.5)
+            .luttyDisabled(reason: preferences.selector == .grid
+                ? nil : "Choose the Grid media selector to set its share.")
             if preferences.selector == .grid {
                 LuttyRowNote("The grid takes " + preferences.gridFraction.formatted(.percent.precision(.fractionLength(0)))
                              + " of the column. The preview keeps at least 120 points.")
@@ -335,14 +320,14 @@ struct SettingsInterfaceSection: View {
             LuttySettingPickerRow(key: "appearance.layout.side",
                                   selection: layout.binding({ $0.side }, { $0.setSide($1) }),
                                   choices: [.init(.left, "Left"), .init(.right, "Right")],
-                                  title: "Side",
+                                  title: "Inspector side",
                                   isOverriddenOverride: preferences.side != LayoutPreferences.defaults.side,
                                   onReset: { layout.change { $0.setSide(LayoutPreferences.defaults.side) } })
                 .accessibilityIdentifier("lutty.settings.layout.side")
             LuttySettingPickerRow(key: "appearance.layout.previewArrangement",
                                   selection: layout.binding({ $0.arrangement }, { $0.setArrangement($1) }),
                                   choices: [.init(.single, "Single"), .init(.multi, "Multi")],
-                                  title: "Preview",
+                                  title: "Preview layout",
                                   isOverriddenOverride: preferences.arrangement != LayoutPreferences.defaults.arrangement,
                                   onReset: { layout.change { $0.setArrangement(LayoutPreferences.defaults.arrangement) } })
             let perPageValues = SettingsRegistry.descriptor(for: "appearance.layout.multiPerPage")?.allowedIntChoices
@@ -350,58 +335,66 @@ struct SettingsInterfaceSection: View {
             LuttySettingPickerRow(key: "appearance.layout.multiPerPage",
                                   selection: layout.binding({ $0.multiPerPage }, { $0.setMultiPerPage($1) }),
                                   choices: perPageValues.map { .init($0, "\($0)") },
-                                  title: "Cells per page",
+                                  title: "Files per page in Multi",
                                   isOverriddenOverride: preferences.multiPerPage != LayoutPreferences.defaults.multiPerPage,
                                   onReset: { layout.change { $0.setMultiPerPage(LayoutPreferences.defaults.multiPerPage) } })
             LuttySettingPickerRow(key: "appearance.layout.multiStyle",
                                   selection: layout.binding({ $0.multiStyle }, { $0.setMultiStyle($1) }),
                                   choices: [.init(.compare, "Compare"), .init(.profileGrid, "Profile Grid")],
-                                  title: "Multi-preview style",
+                                  title: "Multi style",
                                   isOverriddenOverride: preferences.multiStyle != LayoutPreferences.defaults.multiStyle,
                                   onReset: { layout.change { $0.setMultiStyle(LayoutPreferences.defaults.multiStyle) } })
             LuttySettingPickerRow(key: "appearance.layout.profileGridAspect",
                                   selection: layout.binding({ $0.profileGridAspect }, { $0.setProfileGridAspect($1) }),
                                   choices: [.init(.threeByFour, "3:4"), .init(.fourByFive, "4:5"), .init(.square, "1:1")],
-                                  title: "Profile Grid aspect",
+                                  title: "Profile Grid shape",
                                   isOverriddenOverride: preferences.profileGridAspect != LayoutPreferences.defaults.profileGridAspect,
                                   onReset: { layout.change { $0.setProfileGridAspect(LayoutPreferences.defaults.profileGridAspect) } })
+            LuttyChoiceSettingRow(key: MediaOpeningZoom.settingKey)
+            LuttyChoiceSettingRow(key: ExpandPreviewChoice.settingKey)
             ForEach(PreviewOverlay.allCases, id: \.self) { overlay in
                 overlayRow(overlay)
             }
             LuttyToggleRow(title: "Show 3:4 grid crop on Reel guide",
                            isOn: layout.binding({ $0.showReelGridCrop }, { $0.setShowReelGridCrop($1) }))
+            Button("Reset UI", action: workspace.resetUI)
+                .buttonStyle(LuttyButtonStyle())
+                .optionTooltip("Reset UI", detail: workspace.resetUIDetail, action: .resetUI)
+                .accessibilityIdentifier("lutty.settings.layout.resetUI")
         }
     }
 
     private func overlayRow(_ overlay: PreviewOverlay) -> some View {
         let anchor = layout.binding({ $0.placement(for: overlay).anchor }, { $0.moveOverlay(overlay, to: $1) })
-        let hidden = layout.binding({ $0.placement(for: overlay).hidden }, { $0.setOverlayHidden($1, for: overlay) })
+        let shown = layout.binding({ !$0.placement(for: overlay).hidden }, { $0.setOverlayHidden(!$1, for: overlay) })
+        let name = overlay.title.lowercased()
         return VStack(alignment: .leading, spacing: 6) {
             if overlay == .info {
                 LuttySettingPickerRow(
                     key: "appearance.layout.infoOverlayAnchor",
                     selection: anchor,
                     choices: OverlayAnchor.allCases.map { .init($0, $0.title) },
-                    title: "\(overlay.title) overlay",
+                    title: "\(overlay.title) overlay position",
                     detail: overlay.detail,
                     isOverriddenOverride: layout.current.placement(for: .info).anchor != PreviewOverlay.info.defaultPlacement.anchor,
                     onReset: { layout.change { $0.moveOverlay(.info, to: PreviewOverlay.info.defaultPlacement.anchor) } }
                 )
                 LuttySettingToggleRow(
                     key: "appearance.layout.infoOverlayHidden",
-                    isOn: hidden,
-                    title: "Hidden",
-                    tooltipTitle: "Hide \(overlay.title) Overlay",
+                    isOn: shown,
+                    title: "Show \(name) overlay",
+                    tooltipTitle: "Show \(overlay.title) Overlay",
+                    detail: overlay.detail,
                     isOverriddenOverride: layout.current.placement(for: .info).hidden != PreviewOverlay.info.defaultPlacement.hidden,
                     onReset: { layout.change { $0.setOverlayHidden(PreviewOverlay.info.defaultPlacement.hidden, for: .info) } }
                 )
             } else {
-                LuttyPicker("\(overlay.title) overlay", selection: anchor,
+                LuttyPicker("\(overlay.title) overlay position", selection: anchor,
                             choices: OverlayAnchor.allCases.map { .init($0, $0.title) },
                             accessibilityTitle: "\(overlay.title) overlay position")
                     .optionTooltip("\(overlay.title) Overlay", detail: overlay.detail)
-                LuttyToggleRow(title: "Hidden", isOn: hidden,
-                               tooltipTitle: "Hide \(overlay.title) Overlay", detail: nil)
+                LuttyToggleRow(title: "Show \(name) overlay", isOn: shown,
+                               tooltipTitle: "Show \(overlay.title) Overlay", detail: overlay.detail)
             }
         }
         .accessibilityElement(children: .contain)
@@ -422,7 +415,7 @@ struct SettingsInterfaceSection: View {
         return VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
             LuttySettingLinkRow(
                 key: "appearance.viewer.sdrViewingTransform",
-                title: "SDR Viewing Transform",
+                title: "SDR viewing",
                 valueText: sdrLabel,
                 scope: "App",
                 caption: "Change from View › SDR Viewing. Applies to the preview without altering exports."

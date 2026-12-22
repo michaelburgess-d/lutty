@@ -6,10 +6,8 @@ import LuttyUnify
 
 // MARK: - UnifyTransportBar
 
-/// Unified 34 pt transport bar for Unify matching `TransportView` pixel-for-pixel:
-/// Play/Pause (or inline draft render progress), custom capsule progress/scrubber that demotes when
-/// NLE lanes are shown, clickable `MM:SS.t / MM:SS.t` timecode, Preview Speed menu, Loop toggle,
-/// and Frame / Draft switch.
+/// The reel's transport row, matching the clip's: Play and the time, then the scrubber, or the timeline's tools while
+/// the lanes show, then speed, loop and the still or moving preview.
 @MainActor
 struct UnifyTransportBar: View {
     @ObservedObject var workspace: Workspace
@@ -17,56 +15,16 @@ struct UnifyTransportBar: View {
     let layout: LuttyCore.PreviewLayout
 
     var body: some View {
-        let duration = unify.plan?.duration ?? 0
-        let hasPlan = unify.plan != nil && !unify.isStale
-
-        HStack(spacing: 6) {
-            playControl
-
-            UnifyTransportScrubAndTime(
-                clock: unify.playbackClock,
-                duration: duration,
-                isDemoted: layout.showsLanes,
-                isDisabled: !hasPlan,
-                onScrub: { unify.scrub(to: $0) }
-            )
-
-            LuttyDivider(vertical: true).frame(height: 16)
-
-            UnifySpeedMenu(speed: $unify.playbackRate)
-                .disabled(!hasPlan)
-
-            TrayIconButton(
-                title: unify.loopEnabled ? "Disable Loop" : "Loop Playback",
-                systemImage: "repeat",
-                detail: unify.loopEnabled
-                    ? "Looping draft playback is on. Click to stop at the end of the reel."
-                    : "Loop draft playback continuously from the start when it reaches the end.",
-                active: unify.loopEnabled
-            ) {
-                unify.loopEnabled.toggle()
-            }
-            .disabled(!hasPlan)
-
-            if unify.draftIsCurrent {
-                LuttyChip(
-                    unify.showsDraft ? "Draft" : "Frame",
-                    icon: unify.showsDraft ? "film" : "photo",
-                    detail: unify.showsDraft
-                        ? "Showing rendered draft playback. Click to inspect single storyboard frames."
-                        : "Showing single-frame preview. Click to switch to the rendered draft movie.",
-                    isSelected: unify.showsDraft
-                ) {
-                    unify.showsDraft.toggle()
+        Group {
+            if layout.showsLanes {
+                ViewThatFits(in: .horizontal) {
+                    row(.all)
+                    row(.main)
+                    row(.none)
+                    row(.none, foldsViewTools: true)
                 }
-            }
-
-            if case let .failed(message) = unify.draft {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.warning)
-                    .help(message)
-                    .accessibilityLabel("Draft error: \(message)")
+            } else {
+                row(.main)
             }
         }
         .padding(.leading, 8)
@@ -78,32 +36,242 @@ struct UnifyTransportBar: View {
         .accessibilityIdentifier("lutty.unify.transport")
     }
 
+    private func row(_ labels: LuttyToolLabels, foldsViewTools: Bool = false) -> some View {
+        let hasPlan = unify.plan != nil && !unify.isStale
+        return HStack(spacing: 6) {
+            playControl
+
+            UnifyTransportScrubAndTime(
+                clock: unify.playbackClock,
+                duration: unify.plan?.duration ?? 0,
+                showsScrubber: !layout.showsLanes,
+                isDisabled: !hasPlan,
+                onScrub: { unify.scrub(to: $0) }
+            )
+
+            if layout.showsLanes {
+                UnifyTimelineTools(workspace: workspace, unify: unify, nleState: workspace.unifyNLETimelineState,
+                                   foldsViewTools: foldsViewTools)
+            } else {
+                LuttyDivider(vertical: true).frame(height: 16)
+            }
+
+            UnifySpeedMenu(speed: $unify.playbackRate)
+                .luttyDisabled(reason: hasPlan ? nil : "Add something to the reel first.", title: "Preview Speed")
+
+            TrayIconButton(
+                title: "Loop",
+                systemImage: "repeat",
+                detail: unify.loopEnabled
+                    ? "The preview starts again when it reaches the end."
+                    : "The preview stops when it reaches the end.",
+                active: unify.loopEnabled
+            ) {
+                unify.loopEnabled.toggle()
+            }
+            .accessibilityValue(unify.loopEnabled ? "On" : "Off")
+            .luttyDisabled(reason: hasPlan ? nil : "Add something to the reel first.", title: "Loop")
+
+            if unify.draftIsCurrent {
+                LuttyChip(
+                    unify.showsDraft ? "Moving" : "Still",
+                    icon: unify.showsDraft ? "film" : "photo",
+                    detail: unify.showsDraft
+                        ? "Showing the preview that plays. Click for a sharper still frame."
+                        : "Showing one still frame. Click for the preview that plays.",
+                    isSelected: unify.showsDraft
+                ) {
+                    unify.showsDraft.toggle()
+                }
+            }
+        }
+        .luttyToolLabels(labels)
+    }
+
+    /// Play, once there is something to play. Until then the button says it renders a preview first, and gives way to
+    /// progress and Cancel while it does.
     @ViewBuilder
     private var playControl: some View {
-        if case let .rendering(fallbackFraction) = unify.draft {
-            UnifyDraftRenderProgressPill(
-                clock: unify.playbackClock,
-                fallbackFraction: fallbackFraction,
-                onCancel: unify.cancelDraft
-            )
-            .tutorialTarget(.reelDraft)
-        } else {
+        if unify.isRenderingRequestedDraft {
+            UnifyDraftRenderProgressPill(clock: unify.playbackClock, onCancel: unify.cancelDraft)
+                .tutorialTarget(.reelDraft)
+        } else if unify.draftIsCurrent {
             let playing = unify.showsDraft && unify.playing
             TrayIconButton(
                 title: playing ? "Pause" : "Play",
                 systemImage: playing ? "pause.fill" : "play.fill",
                 detail: playing
-                    ? "Pause draft playback."
-                    : (unify.draftIsCurrent
-                       ? "Play the rendered draft preview."
-                       : "Render a half-size draft preview and start playing automatically."),
+                    ? "Stops here. Play carries on from the same place."
+                    : "Plays the half-size preview. Your export is full size.",
                 shortcut: .playPause,
                 size: LuttyTheme.playButtonSize,
                 action: unify.togglePlayback
             )
             .disabled(!unify.canTogglePlayback)
             .tutorialTarget(.reelDraft)
+        } else {
+            LuttyToolButton(
+                "Render Preview",
+                title: "Render Preview and Play",
+                systemImage: "play.fill",
+                detail: "Makes a half-size preview of the reel, then plays it. Changing the reel makes a new one.",
+                shortcut: .playPause,
+                unavailable: playUnavailable,
+                action: unify.togglePlayback
+            )
+            .accessibilityIdentifier("lutty.unify.renderPreview")
+            .tutorialTarget(.reelDraft)
         }
+    }
+
+    private var playUnavailable: String? {
+        if unify.canTogglePlayback { return nil }
+        if unify.isUpdating { return "Lutty is still working out the reel." }
+        if unify.statusError != nil { return "Fix the problem under the preview first." }
+        return "Add something to the reel first."
+    }
+}
+
+/// The reel timeline's tools, in the transport row above the lanes: the selected shot, then the view tools and
+/// settings. It follows `ClipTimelineTools`.
+@MainActor
+struct UnifyTimelineTools: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var unify: UnifyWorkspace
+    @ObservedObject var nleState: NLETimelineViewState
+    /// The narrowest row leaves Snap and zoom to the settings menu, which always has them.
+    var foldsViewTools = false
+
+    var body: some View {
+        HStack(spacing: LuttyToolMetrics.groupSpacing) {
+            shot
+            Spacer(minLength: 4)
+            if !foldsViewTools {
+                NLETimelineViewTools(
+                    state: nleState,
+                    duration: unify.plan?.duration ?? 0,
+                    frameRate: Double(unify.plan?.fps ?? unify.options.fps),
+                    anchorTime: { unify.playbackClock.inspectTime },
+                    toggleSnapping: workspace.toggleTimelineSnapping
+                )
+            }
+            UnifyTimelineSettingsMenu(workspace: workspace, unify: unify, nleState: nleState)
+        }
+    }
+
+    private var shot: some View {
+        let url = unify.inspectedShotURL
+        let index = url.flatMap { unify.selection.firstIndex(of: $0) }
+        let ordered = unify.options.order == .given
+        let needsShot = "Select a shot on the timeline first."
+        let needsOrder = "The reel is ordered by \(unify.options.order == .date ? "date" : "shuffle"). Choose As Selected to move shots yourself."
+        return LuttyToolGroup("Selected shot") {
+            LuttyToolButton(
+                "Earlier",
+                title: "Move Shot Earlier",
+                systemImage: "arrow.left.to.line",
+                detail: "Plays the selected shot one place sooner.",
+                rank: .extra,
+                unavailable: !ordered ? needsOrder : index == nil ? needsShot : index == 0 ? "This shot is already first." : nil
+            ) {
+                if let url { unify.move(url, by: -1) }
+            }
+            .accessibilityIdentifier("lutty.unify.timeline.earlier")
+
+            LuttyToolButton(
+                "Later",
+                title: "Move Shot Later",
+                systemImage: "arrow.right.to.line",
+                detail: "Plays the selected shot one place further on.",
+                rank: .extra,
+                unavailable: !ordered ? needsOrder : index == nil ? needsShot
+                    : index == unify.selection.count - 1 ? "This shot is already last." : nil
+            ) {
+                if let url { unify.move(url, by: 1) }
+            }
+            .accessibilityIdentifier("lutty.unify.timeline.later")
+
+            LuttyToolButton(
+                "Remove",
+                title: "Remove Shot from Reel",
+                systemImage: "trash",
+                detail: "Takes the selected shot or card out of the reel. The file itself isn’t deleted.",
+                shortcut: .deleteSection,
+                unavailable: unify.inspectedSegment == nil || unify.plan == nil ? needsShot : nil,
+                action: unify.removeSelectedSegment
+            )
+            .accessibilityIdentifier("lutty.unify.timeline.remove")
+
+            if unify.options.order == .shuffle {
+                LuttyToolButton(
+                    "Shuffle",
+                    title: "Shuffle Again",
+                    systemImage: "shuffle",
+                    detail: "Picks another random order.",
+                    unavailable: unify.selection.count < 2 ? "Add at least two shots first." : nil
+                ) {
+                    unify.options.seed &+= 1
+                }
+                .accessibilityIdentifier("lutty.unify.timeline.shuffle")
+            }
+        }
+    }
+}
+
+/// Everything about how the reel timeline looks and orders itself, and the idle preview setting.
+@MainActor
+private struct UnifyTimelineSettingsMenu: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var unify: UnifyWorkspace
+    @ObservedObject var nleState: NLETimelineViewState
+    @ObservedObject private var settings = LuttySettings.shared
+
+    init(workspace: Workspace, unify: UnifyWorkspace, nleState: NLETimelineViewState) {
+        self.workspace = workspace
+        self.unify = unify
+        self.nleState = nleState
+    }
+
+    var body: some View {
+        let empty = (unify.plan?.duration ?? 0) <= 0
+        LuttyIconMenu(
+            title: "Timeline Settings",
+            systemImage: "gearshape",
+            detail: "Shot order, snapping, fitting the timeline and when previews are made."
+        ) {
+            Picker("Order", selection: $unify.options.order) {
+                Text("As Selected").tag(UnifyOptions.Order.given)
+                Text("Capture Date").tag(UnifyOptions.Order.date)
+                Text("Shuffle").tag(UnifyOptions.Order.shuffle)
+            }
+            .pickerStyle(.menu)
+
+            Divider()
+
+            Button("Fit Timeline") { nleState.fitToView() }
+                .disabled(nleState.isFitted || empty)
+            Toggle("Magnetic Snapping", isOn: Binding(
+                get: { nleState.snappingEnabled },
+                set: { _ in workspace.toggleTimelineSnapping() }
+            ))
+            .disabled(empty)
+
+            Divider()
+
+            Toggle("Prepare Reel Previews While Idle", isOn: Binding(
+                get: { settings.reelPreviewsWhileIdle },
+                set: {
+                    settings.reelPreviewsWhileIdle = $0
+                    unify.scheduleIdlePreview()
+                }
+            ))
+
+            if !unify.issues.isEmpty {
+                Divider()
+                Button("Try Unreadable Files Again") { unify.retry() }
+            }
+        }
+        .accessibilityIdentifier("lutty.unify.timeline.settings")
     }
 }
 
@@ -112,7 +280,8 @@ struct UnifyTransportBar: View {
 private struct UnifyTransportScrubAndTime: View {
     let clock: UnifyPlaybackClock
     let duration: Double
-    let isDemoted: Bool
+    /// Off while the lanes show: their ruler scrubs.
+    let showsScrubber: Bool
     let isDisabled: Bool
     let onScrub: @MainActor (Double) -> Void
 
@@ -130,6 +299,7 @@ private struct UnifyTransportScrubAndTime: View {
         let totalText = LuttyTimeFormat.tenths(duration, rounding: .down)
 
         HStack(spacing: 6) {
+            if showsScrubber {
             GeometryReader { geometry in
                 let width = max(1, geometry.size.width - 8)
                 let position = width * fraction
@@ -140,12 +310,10 @@ private struct UnifyTransportScrubAndTime: View {
                     Capsule()
                         .fill(LuttyTheme.accent)
                         .frame(width: position, height: 3)
-                    if !isDemoted {
-                        Circle()
-                            .fill(scrub.isScrubbing ? LuttyTheme.accent : LuttyTheme.primary)
-                            .frame(width: 7, height: 7)
-                            .offset(x: position - 3.5)
-                    }
+                    Circle()
+                        .fill(scrub.isScrubbing ? LuttyTheme.accent : LuttyTheme.primary)
+                        .frame(width: 7, height: 7)
+                        .offset(x: position - 3.5)
                 }
                 .padding(.leading, 4)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -170,7 +338,7 @@ private struct UnifyTransportScrubAndTime: View {
             .frame(height: 25)
             .opacity(isDisabled ? LuttyTheme.disabledOpacity : 1)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(isDemoted ? "Reel playback progress" : "Reel playhead")
+            .accessibilityLabel("Reel playhead")
             .accessibilityValue("\(currentText) of \(totalText)")
             .accessibilityAdjustableAction { direction in
                 guard !isDisabled, duration > 0 else { return }
@@ -184,12 +352,8 @@ private struct UnifyTransportScrubAndTime: View {
                 guard !isDisabled else { return }
                 onScrub(0)
             }
-            .optionTooltip(
-                isDemoted ? "Playback Progress" : "Playhead",
-                detail: isDemoted
-                    ? "Shows reel playback position. Click to jump coarsely; use the timeline ruler below for precise scrubbing."
-                    : "Drag or click to scrub the reel."
-            )
+            .optionTooltip("Playhead", detail: "Drag or click to move through the reel.")
+            }
 
             Button {
                 guard !isDisabled else { return }
@@ -209,7 +373,7 @@ private struct UnifyTransportScrubAndTime: View {
             .disabled(isDisabled)
             .accessibilityLabel("Reel playhead \(currentText) of \(totalText)")
             .accessibilityHint("Click to return to start.")
-            .optionTooltip("Timecode", detail: "Current reel time and total length. Click to return to start.")
+            .optionTooltip("Timecode", detail: "Where you are in the reel, and how long it is. Click to go back to the start.")
         }
     }
 }
@@ -218,23 +382,22 @@ private struct UnifyTransportScrubAndTime: View {
 @MainActor
 private struct UnifyDraftRenderProgressPill: View {
     let clock: UnifyPlaybackClock
-    let fallbackFraction: Double
     let onCancel: () -> Void
 
     var body: some View {
-        let fraction = clock.draftRenderFraction ?? fallbackFraction
+        let fraction = clock.draftRenderFraction ?? 0
         HStack(spacing: 5) {
             ProgressView(value: fraction)
                 .frame(width: 56)
-                .accessibilityLabel("Rendering draft preview")
+                .accessibilityLabel("Rendering the reel preview")
             Text("\(Int((fraction * 100).rounded()))%")
                 .font(LuttyTheme.captionFont.monospacedDigit())
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize()
             TrayIconButton(
-                title: "Cancel Draft",
+                title: "Cancel Preview",
                 systemImage: "xmark",
-                detail: "Stop rendering the draft preview.",
+                detail: "Stops making the preview. Your reel isn’t affected.",
                 action: onCancel
             )
         }
@@ -307,7 +470,7 @@ private struct UnifySpeedMenu: View {
         .accessibilityAction(named: "Reset Preview Speed") {
             speed = 1.0
         }
-        .optionTooltip("Preview Speed", detail: "How fast the Unify draft preview plays. Never affects the exported reel.")
+        .optionTooltip("Preview Speed", detail: "How fast the preview plays. The exported reel always plays at normal speed.")
     }
 }
 
@@ -315,11 +478,12 @@ private struct UnifySpeedMenu: View {
 
 /// Synchronised 3-column NLE timeline for Unify mounted inside `WorkspaceTray` when `layout.showsLanes`,
 /// matching `WorkspaceTrayTimelineStack` and `CompositeTimeline`:
-/// - LHS rail (`58 pt`): Zoom −/+ controls, shot move/remove/shuffle actions, and File Audio mute toggle.
+/// - LHS rail (`58 pt`): the name of each lane, and the mute and soundtrack buttons.
 /// - Centre synchronized `ScrollView`: Beat-grid ruler, filmstrip video lane with drag-to-reorder and
 ///   editable transition bowties, clip audio lane, optional soundtrack music lane, and continuous playhead.
-/// - RHS rail (`42 pt`): Timeline configuration menu (`Fit Timeline to View`, `Magnetic Snapping`,
-///   `Order`, `Show Frame Preview`, `Retry Failed Files`).
+/// - RHS rail (`42 pt`): the tempo cuts follow.
+///
+/// The tools are in the transport row above (`UnifyTimelineTools`).
 @MainActor
 struct UnifyNLETimelineView: View {
     static let rulerHeight: CGFloat = 26
@@ -525,14 +689,7 @@ struct UnifyNLETimelineView: View {
         .overlay(alignment: .top) {
             LuttyDivider()
         }
-        .overlay {
-            if timelineFocused {
-                RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                    .strokeBorder(LuttyTheme.accent.opacity(0.65), lineWidth: 1.5)
-                    .padding(.horizontal, 2)
-                    .allowsHitTesting(false)
-            }
-        }
+        .luttyFocusRing(timelineFocused, cornerRadius: LuttyTheme.badgeCornerRadius)
         .focusable()
         .focusEffectDisabled()
         .focused($timelineFocused)
@@ -546,6 +703,11 @@ struct UnifyNLETimelineView: View {
                 return .handled
             }
             return .ignored
+        }
+        .onKeyPress(keys: [.delete, .deleteForward]) { _ in
+            guard unify.inspectedSegment != nil, unify.plan != nil else { return .ignored }
+            unify.removeSelectedSegment()
+            return .handled
         }
         .onChange(of: unify.selection) { _, _ in
             nleState.activeSnapGuide = nil
@@ -568,124 +730,19 @@ struct UnifyNLETimelineView: View {
 
     private func leadingTrackColumn(ctx: TrackContext) -> some View {
         let upperHeight = Self.rulerHeight + Self.videoLaneHeight
-        let selectedURL = unify.inspectedShotURL
-        let canReorder = unify.options.order == .given
-        let selectedSelectionIndex = selectedURL.flatMap { unify.selection.firstIndex(of: $0) }
-        let canMoveEarlier = canReorder && (selectedSelectionIndex ?? 0) > 0
-        let canMoveLater = canReorder && selectedSelectionIndex.map { $0 < unify.selection.count - 1 } == true
-        let canRemoveSelected = unify.inspectedSegment != nil && unify.plan != nil
         let isMuted = !unify.keepsClipAudio
 
         return VStack(alignment: .center, spacing: 0) {
             VStack(alignment: .center, spacing: 0) {
-                NLEZoomToolbarControls(
-                    state: nleState,
-                    duration: ctx.snapshot.totalDuration,
-                    frameRate: ctx.snapshot.frameRate,
-                    canZoom: ctx.snapshot.capabilities.canZoom && ctx.snapshot.totalDuration > 0,
-                    canSnap: ctx.snapshot.capabilities.canSnap && ctx.snapshot.totalDuration > 0,
-                    compact: true,
-                    verticalGrid: true,
-                    anchorTimeProvider: { unify.playbackClock.inspectTime }
-                )
-
-                LuttyDivider()
-                    .frame(width: 28)
-                    .padding(.vertical, 3)
-
-                if canReorder {
-                    HStack(spacing: 2) {
-                        LuttyRailCell(
-                            title: "Move Shot Earlier",
-                            detail: "Move the selected shot one position earlier in the reel."
-                        ) {
-                            if let url = selectedURL { unify.move(url, by: -1) }
-                        } label: {
-                            Image(systemName: "chevron.left")
-                                .font(LuttyTheme.captionFont.weight(.semibold))
-                        }
-                        .disabled(!canMoveEarlier)
-
-                        LuttyRailCell(
-                            title: "Move Shot Later",
-                            detail: "Move the selected shot one position later in the reel."
-                        ) {
-                            if let url = selectedURL { unify.move(url, by: 1) }
-                        } label: {
-                            Image(systemName: "chevron.right")
-                                .font(LuttyTheme.captionFont.weight(.semibold))
-                        }
-                        .disabled(!canMoveLater)
-                    }
-                    .frame(width: 54, height: 24)
-
-                    HStack(spacing: 2) {
-                        LuttyRailCell(
-                            title: "Remove Selected Shot",
-                            detail: "Remove the selected shot or card from the reel (⌫). Files on disk are not deleted.",
-                            isDestructive: true
-                        ) {
-                            unify.removeSelectedSegment()
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(LuttyTheme.captionFont.weight(.medium))
-                        }
-                        .disabled(!canRemoveSelected)
-
-                        LuttyRailCell(
-                            title: "Fit Timeline to View",
-                            detail: "Fit the full reel timeline into view."
-                        ) {
-                            nleState.fitToView()
-                        } label: {
-                            Image(systemName: "arrow.left.and.right.square")
-                                .font(LuttyTheme.captionFont.weight(.medium))
-                        }
-                        .disabled(nleState.isFitted || ctx.snapshot.totalDuration <= 0)
-                    }
-                    .frame(width: 54, height: 24)
-                } else {
-                    HStack(spacing: 2) {
-                        if unify.options.order == .shuffle {
-                            LuttyRailCell(
-                                title: "Shuffle Again",
-                                detail: "Pick a new random play order for the shots in the reel."
-                            ) {
-                                unify.options.seed &+= 1
-                            } label: {
-                                Image(systemName: "shuffle")
-                                    .font(LuttyTheme.captionFont.weight(.medium))
-                            }
-                            .disabled(unify.selection.count < 2)
-                        } else {
-                            LuttyRailCell(
-                                title: "Switch to Custom Order",
-                                detail: "Switch Order to As Selected so you can drag shots into any order."
-                            ) {
-                                unify.options.order = .given
-                            } label: {
-                                Image(systemName: "arrow.up.arrow.down")
-                                    .font(LuttyTheme.captionFont.weight(.medium))
-                            }
-                        }
-
-                        LuttyRailCell(
-                            title: "Remove Selected Shot",
-                            detail: "Remove the selected shot or card from the reel (⌫). Files on disk are not deleted.",
-                            isDestructive: true
-                        ) {
-                            unify.removeSelectedSegment()
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(LuttyTheme.captionFont.weight(.medium))
-                        }
-                        .disabled(!canRemoveSelected)
-                    }
-                    .frame(width: 54, height: 24)
-                }
-
-                Spacer(minLength: 0)
+                Color.clear.frame(height: Self.rulerHeight)
+                // The lane speaks its own name, so VoiceOver skips this.
+                Text("Shots")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, minHeight: Self.videoLaneHeight, maxHeight: Self.videoLaneHeight)
             }
+            .accessibilityHidden(true)
             .frame(width: ctx.leadingWidth, height: upperHeight, alignment: .top)
 
             LuttyDivider().frame(width: 28)
@@ -945,86 +1002,24 @@ struct UnifyNLETimelineView: View {
             }
     }
 
-    // MARK: - 3. RHS Rail (42 pt) — Timeline Config Popup
+    // MARK: - 3. RHS Rail (42 pt)
 
     private func trailingTrackColumn(ctx: TrackContext) -> some View {
-        let warnings = unify.plan?.warnings ?? []
-        return VStack(alignment: .center, spacing: 0) {
+        VStack(alignment: .center, spacing: 0) {
             Color.clear
                 .frame(width: ctx.trailingWidth, height: Self.rulerHeight)
                 .accessibilityHidden(true)
 
-            LuttyIconMenu(
-                title: "Timeline Settings",
-                systemImage: "gearshape",
-                detail: "Fit timeline, toggle magnetic snapping, change shot order or retry failed files."
-            ) {
-                Button("Fit Timeline to View") {
-                    nleState.fitToView()
-                }
-                .disabled(nleState.isFitted || ctx.snapshot.totalDuration <= 0)
-
-                Button {
-                    nleState.toggleSnapping()
-                } label: {
-                    if nleState.snappingEnabled {
-                        Label("Magnetic Snapping", systemImage: "checkmark")
-                    } else {
-                        Text("Magnetic Snapping")
-                    }
-                }
-                .disabled(ctx.snapshot.totalDuration <= 0)
-
-                Divider()
-
-                Menu("Order") {
-                    orderMenuItem(.given, title: "As Selected")
-                    orderMenuItem(.date, title: "Capture Date")
-                    orderMenuItem(.shuffle, title: "Shuffle")
-                    Divider()
-                    Button("Shuffle Again") {
-                        unify.options.order = .shuffle
-                        unify.options.seed &+= 1
-                    }
-                }
-
-                if unify.draftIsCurrent {
-                    Divider()
-                    Button {
-                        unify.showsDraft.toggle()
-                    } label: {
-                        if !unify.showsDraft {
-                            Label("Show Frame Preview", systemImage: "checkmark")
-                        } else {
-                            Text("Show Frame Preview")
-                        }
-                    }
-                }
-
-                if !unify.issues.isEmpty {
-                    Divider()
-                    Button("Retry Failed Files") {
-                        unify.retry()
-                    }
-                }
-
-                if !warnings.isEmpty {
-                    Divider()
-                    Section("Warnings (\(warnings.count))") {
-                        ForEach(warnings, id: \.self) { warning in
-                            Text(warning)
-                        }
-                    }
-                }
-            }
-            .frame(width: ctx.trailingWidth, height: Self.videoLaneHeight, alignment: .center)
+            Color.clear
+                .frame(width: ctx.trailingWidth, height: Self.videoLaneHeight)
+                .accessibilityHidden(true)
 
             if let tempo = unify.plan?.tempo, unify.plan?.beatSynced == true {
                 Text("\(Int(tempo.rounded()))")
                     .font(LuttyTheme.microFont.weight(.semibold).monospacedDigit())
                     .foregroundStyle(LuttyTheme.accent)
                     .frame(width: ctx.trailingWidth, height: Self.audioLaneHeight, alignment: .center)
-                    .help(String(format: "Cuts synced to beats at %.0f BPM.", tempo))
+                    .optionTooltip("Beats per Minute", detail: "Cuts land on the beats of the soundtrack.")
                     .accessibilityLabel(String(format: "%.0f beats per minute", tempo))
             } else {
                 Color.clear
@@ -1040,18 +1035,6 @@ struct UnifyNLETimelineView: View {
         }
         .frame(width: ctx.trailingWidth, alignment: .center)
         .clipped()
-    }
-
-    private func orderMenuItem(_ order: UnifyOptions.Order, title: String) -> some View {
-        Button {
-            unify.options.order = order
-        } label: {
-            if unify.options.order == order {
-                Label(title, systemImage: "checkmark")
-            } else {
-                Text(title)
-            }
-        }
     }
 
     // MARK: - Context Menus & Accessibility
@@ -1138,7 +1121,7 @@ struct UnifyNLETimelineView: View {
             to: menu,
             title: nleState.snappingEnabled ? "Disable Magnetic Snapping" : "Enable Magnetic Snapping"
         ) {
-            nleState.toggleSnapping()
+            workspace.toggleTimelineSnapping()
         }
         return menu
     }

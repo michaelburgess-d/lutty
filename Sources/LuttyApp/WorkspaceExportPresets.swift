@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyProject
 import SwiftUI
 
 /// Photo | Video export mode switching, user-saved export presets, and mixed Photo + Video Batch export.
@@ -163,7 +164,42 @@ extension Workspace {
         }
     }
 
+    /// Shows a project created just now with the first presets its settings chose. Call it after mounting, before
+    /// any media is added.
+    func startNewProjectExportPresets(_ configuration: ProjectExportConfiguration, kind: ProjectKind) {
+        let settings = configuration.mediaEdit
+        exportMediaMode = kind == .reel ? .video : .photo
+        exportMediaModeManuallyPinned = false
+        lastAutoFollowedMediaKind = nil
+        if let saved = UserExportPresetStore.shared.preset(id: settings.activePresetID) {
+            loadUserExportPresets()
+            selectUserExportPreset(saved)
+        }
+        newProjectExportPresetIDs = [.photo: settings.photoPresetID, .video: settings.videoPresetID]
+    }
+
+    /// Applies the first preset for `kind` the first time a new project needs one.
+    private func applyNewProjectExportPreset(for kind: ExportMediaKind) -> Bool {
+        var remaining = newProjectExportPresetIDs
+        guard let presetID = remaining.removeValue(forKey: kind) else { return false }
+        // Applying a preset clears the list, so the other kind's preset goes back afterwards.
+        defer { newProjectExportPresetIDs = remaining }
+        if presetID == activeExportPresetID { return true }
+        if let saved = UserExportPresetStore.shared.preset(id: presetID) {
+            loadUserExportPresets()
+            selectUserExportPreset(saved)
+            return true
+        }
+        guard let target = ExportTarget(rawValue: presetID), target.supports(kind) else { return false }
+        let leavesSavedPreset = selectedUserExportPresetID != nil
+        exportTarget = target
+        // The saved preset's own choice about location ends with it.
+        if leavesSavedPreset { exportLocation = target.defaultIncludeLocation }
+        return true
+    }
+
     private func ensureActiveExportPresetSupports(_ kind: ExportMediaKind) {
+        if applyNewProjectExportPreset(for: kind) { return }
         if let saved = selectedUserExportPreset {
             if saved.mediaKind != kind {
                 selectedUserExportPresetID = nil
@@ -180,7 +216,7 @@ extension Workspace {
             let fallback = kind == .photo ? lastPhotoExportTarget : lastVideoExportTarget
             exportTarget = validForMode.contains(fallback)
                 ? fallback
-                : (kind == .photo ? .instagramFeed : .instagramReel)
+                : .original
         }
     }
 
@@ -204,6 +240,7 @@ extension Workspace {
     }
 
     func selectBuiltInExportTarget(_ target: ExportTarget) {
+        newProjectExportPresetIDs = [:]
         let wasUserPreset = selectedUserExportPresetID != nil
         selectedUserExportPresetID = nil
         if target.supports(.photo) && !target.supports(.video) {
@@ -221,8 +258,8 @@ extension Workspace {
         if target.isPrintPreset, let printSize = ExportPrintSize(presetID: target.rawValue) {
             ExportRecentPresetsStore.shared.lastPrintSize = printSize
         }
+        if wasUserPreset { exportLocation = exportLocation && target.defaultIncludeLocation }
         if !changed || wasUserPreset {
-            exportLocation = target.defaultIncludeLocation
             exportDPI = nil
             exportIncludeMetadata = true
             if target.isPrintPreset {
@@ -232,6 +269,7 @@ extension Workspace {
     }
 
     func selectUserExportPreset(_ preset: UserExportPreset) {
+        newProjectExportPresetIDs = [:]
         isApplyingSavedExportPreset = true
         defer { isApplyingSavedExportPreset = false }
         selectedUserExportPresetID = preset.id
@@ -630,10 +668,6 @@ extension Workspace {
 
     @discardableResult
     func exportBatchFilesMixed(sources: [URL]) -> Bool {
-        if exportPreparation != nil {
-            status = "Already preparing an export."
-            return false
-        }
         guard !sources.isEmpty else {
             status = "Select files to export."
             return false
@@ -679,7 +713,11 @@ extension Workspace {
                         }
                         settings["autoTrackMasks"] = exportAutoTrackMasks ? "true" : "false"
                     }
-                    includeLocation = ExportSetMember.defaultLocation(forPreset: presetID)
+                    // The setting never adds location to a project that leaves it out. Projects saved before
+                    // location became opt-in kept it in videos only for these presets.
+                    includeLocation = ExportSetMember.defaultLocation(
+                        forPreset: presetID, following: exportLocation ? .current() : .omit)
+                        || (exportLocation && ExportPresetCatalog.includedLocationBeforeOptIn.contains(presetID))
                 } else {
                     if presetID == ExportTarget.customPhoto.rawValue || presetID == ExportTarget.custom.rawValue {
                         settings = batchCustomExport.settings(video: false)
@@ -693,13 +731,13 @@ extension Workspace {
                             settings["targetBytes"] = String(InstagramPreflight.stillAutoFitTargetBytes)
                         }
                     }
-                    includeLocation = !batchPhotoStripGPS
+                    includeLocation = exportLocation
                     if !batchPhotoIncludeMetadata {
                         settings["includeMetadata"] = "false"
                     } else if userPreset != nil {
                         settings["includeMetadata"] = "true"
                     }
-                    if batchPhotoStripGPS {
+                    if !exportLocation {
                         settings["stripGPS"] = "true"
                     } else if userPreset != nil {
                         settings["stripGPS"] = "false"
@@ -747,9 +785,7 @@ extension Workspace {
             status = skipped.first ?? "Select files to export."
             return false
         }
-        exportJobs += pending
-        trackQueuedExports(pending)
-        scheduleExports()
+        queueExportRun(pending, name: exportRunName(pending))
         if let first = skipped.first {
             status = "Queued \(pending.count) exports. Skipped \(skipped.count). \(first)"
         } else {

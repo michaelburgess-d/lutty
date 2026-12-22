@@ -135,24 +135,30 @@ struct GenerationModelShelfGrid: View {
         let shown = model.displayedModels(for: draft)
         LuttyDisclosure("Model & Options", id: "generation.models", detail: sectionDetail(shown: shown)) {
             if !settings.cloudAIEnabled {
-                Text("Enable Cloud AI in Settings › Cloud AI to list OpenRouter models.")
+                Text("Turn on Cloud AI to see models.")
                     .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else if draft.loading && shown.isEmpty {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Listing \(draft.cleanup ? "Cloud Edit" : draft.kind.title) models…")
+                    Text("Loading models")
                         .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 }
                 .accessibilityElement(children: .combine)
             } else if shown.isEmpty {
                 Text(model.shelves.chosen(GenerationShelf.forDraft(draft)) == nil ? Self.emptyMessage(for: draft)
-                     : "No chosen models are available for this task. Choose compatible models in Settings.")
+                     : "None of the models you chose can do this. Choose others in Settings.")
                     .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 6)], alignment: .leading, spacing: 6) {
-                    ForEach(shown) { tile($0) }
+                    ForEach(GenerationPriceHint.sorted(shown, by: draft.prices)) { entry in
+                        GenerationModelTile(entry: entry, selected: entry.id == draft.selectedModelID,
+                                            price: draft.prices[entry.id]) {
+                            model.activate(draft)
+                            draft.selectModel(entry.id)
+                        }
+                    }
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("\(draft.cleanup ? "Cloud Edit" : draft.kind.title) models")
@@ -165,14 +171,14 @@ struct GenerationModelShelfGrid: View {
         }
         .accessory {
             if let chooseModels {
-                LuttyIconButton(title: "Choose Models", systemImage: "square.grid.2x2",
-                                detail: "Pick up to six \(GenerationShelf.forDraft(draft).title) models in Settings.",
+                LuttyIconButton(title: "Choose \(GenerationShelf.forDraft(draft).title) Models", systemImage: "square.grid.2x2",
+                                detail: "Pick which six are shown here, in Settings.",
                                 action: chooseModels)
             }
-            LuttyIconButton(title: "Refresh Models", systemImage: "arrow.clockwise",
+            LuttyIconButton(title: "Refresh \(GenerationShelf.forDraft(draft).title) Models", systemImage: "arrow.clockwise",
                             detail: settings.cloudAIEnabled
-                                ? "Reload the OpenRouter model list for this shelf."
-                                : "Enable Cloud AI in Settings › Cloud AI before loading models.") {
+                                ? "Load the latest models and prices from OpenRouter."
+                                : "Turn on Cloud AI to load models.") {
                 Task { await model.loadModels(for: draft, refresh: true) }
             }
             .disabled(draft.loading || !settings.cloudAIEnabled)
@@ -185,41 +191,57 @@ struct GenerationModelShelfGrid: View {
     }
 
     static func emptyMessage(for draft: GenerationDraft) -> String {
-        if draft.cleanup { return "No compatible Cloud Edit model is listed. Refresh Models to try again." }
-        return "No \(draft.kind.title) models are listed. Check the connection, then Refresh Models."
+        if draft.cleanup { return "No model can edit this right now. Use Refresh to look again." }
+        return "No \(draft.kind.title.lowercased()) models are listed. Check your internet connection, then use Refresh."
     }
+}
 
-    private func tile(_ entry: GenerationModel) -> some View {
-        let selected = entry.id == draft.selectedModelID
+/// One model: its whole name, what sets it apart, and roughly what it costs with the current settings.
+struct GenerationModelTile: View {
+    let entry: GenerationModel
+    let selected: Bool
+    let price: GenerationPriceHint?
+    let action: () -> Void
+
+    private var priceText: String { price?.text() ?? GenerationPriceHint.unknownText }
+
+    var body: some View {
         let text = entry.tileText
-        return Button {
-            model.activate(draft)
-            draft.selectModel(entry.id)
-        } label: {
-            HStack(spacing: 7) {
-                Image(systemName: entry.symbol).font(LuttyTheme.secondaryFont.weight(.medium))
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 7) {
+                Image(systemName: selected ? "checkmark.circle.fill" : entry.symbol)
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
                     .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
                     .frame(width: 18)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(text.title)
                         .font(LuttyTheme.secondaryFont.weight(.semibold))
                         .foregroundStyle(LuttyTheme.primary)
-                        .lineLimit(1)
-                    Text(text.subtitle)
-                        .font(LuttyTheme.captionFont)
+                        .lineLimit(2)
+                    if !text.subtitle.isEmpty {
+                        Text(text.subtitle)
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .lineLimit(1)
+                    }
+                    Text(priceText)
+                        .font(LuttyTheme.captionFont.monospacedDigit())
                         .foregroundStyle(LuttyTheme.secondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
                 }
+                .multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 7)
-            .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: 58, maxHeight: .infinity, alignment: .topLeading)
             .background { LuttyTheme.optionSurface(selected: selected) }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(entry.name)
-        .accessibilityValue(selected ? "Selected" : "")
+        .accessibilityLabel([text.title, text.subtitle].filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityValue(priceText)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .optionTooltip(entry.name, detail: entry.description.isEmpty ? entry.id : String(entry.description.prefix(240)))
     }
@@ -329,21 +351,21 @@ private struct GenerationShelfSettingsGroup: View {
                         Image(systemName: "questionmark.circle").foregroundStyle(LuttyTheme.warning).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(id).font(LuttyTheme.bodyFont).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                            Text(catalog.isEmpty ? "Saved. The catalogue is not listed yet."
+                            Text(catalog.isEmpty ? "Saved. The model list hasn’t loaded yet."
                                  : "Not listed now. It stays hidden until it returns.")
                                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 4)
                         LuttyIconButton(title: "Remove \(id)", systemImage: "minus.circle",
-                                        detail: "Remove this unlisted model from the shelf.") {
+                                        detail: "Stop showing this model.") {
                             generation.setShelf(shelf, models: effective.filter { $0 != id })
                         }
                     }
                     .accessibilityElement(children: .contain)
                 }
                 if catalog.isEmpty {
-                    Text(loading ? "Listing models…" : "No models are listed. Check the connection, then Refresh Models.")
+                    Text(loading ? "Loading models" : "No models are listed. Check your internet connection, then use Refresh Models.")
                         .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else if matches.isEmpty {
@@ -399,8 +421,7 @@ struct GenerationModelSettingsControls: View {
         VStack(alignment: .leading, spacing: 10) {
             LuttySearchField("Filter models", text: $search)
             Text("Choose up to six models for each group. Cloud AI shows only these. A group left on Automatic "
-                 + "shows the first six models Lutty lists for it. The catalogue loads from OpenRouter only while "
-                 + "Cloud AI is enabled.")
+                 + "shows the first six Lutty lists.")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
@@ -408,8 +429,8 @@ struct GenerationModelSettingsControls: View {
                     title: "Refresh Models",
                     systemImage: "arrow.clockwise",
                     detail: settings.cloudAIEnabled
-                        ? "Reload the OpenRouter model catalogue."
-                        : "Enable Cloud AI above before refreshing the OpenRouter model catalogue.",
+                        ? "Load the latest models and prices from OpenRouter."
+                        : "Turn on Cloud AI above to load models.",
                     showsTitle: true
                 ) {
                     Task { await generation.loadShelfCatalogs(refresh: true) }
@@ -425,11 +446,6 @@ struct GenerationModelSettingsControls: View {
                     }
                 }
                 Spacer(minLength: 0)
-            }
-            if let message = generation.message {
-                Label(message, systemImage: "info.circle")
-                    .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

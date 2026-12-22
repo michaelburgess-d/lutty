@@ -1,115 +1,41 @@
-import AppKit
 import AVFoundation
 import LuttyCore
 import SwiftUI
 import LuttyTimeline
 
-/// Captures vertical and horizontal scroll-wheel gestures started directly over a video speed control
-/// without hijacking an enclosing inspector `ScrollView` when scrolling past from outside.
-struct SpeedScrollWheelOverlay: NSViewRepresentable {
-    let isEnabled: Bool
-    let onScrollDelta: (Double, Bool) -> Void
+/// The constant-speed slider for a shot. Equal travel multiplies the speed, so slow and fast are as easy to set.
+struct SpeedSlider: View {
+    @Binding var rate: Double
+    /// The fastest this shot can play.
+    let maximum: Double
+    /// Runs once when the change is finished.
+    let onCommit: () -> Void
 
-    func makeNSView(context: Context) -> SpeedScrollWheelCaptureNSView {
-        let view = SpeedScrollWheelCaptureNSView()
-        view.isCaptureEnabled = isEnabled
-        view.onScrollDelta = onScrollDelta
-        return view
-    }
-
-    func updateNSView(_ nsView: SpeedScrollWheelCaptureNSView, context: Context) {
-        nsView.isCaptureEnabled = isEnabled
-        nsView.onScrollDelta = onScrollDelta
-    }
-}
-
-final class SpeedScrollWheelCaptureNSView: NSView {
-    var isCaptureEnabled: Bool = true
-    var onScrollDelta: ((Double, Bool) -> Void)?
-
-    private var beganScrollHere = false
-    private var capturedScrollGesture = false
-    nonisolated(unsafe) private var monitor: Any?
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        // Let clicks, slider drags, double-click reset, hover and tooltips pass through to SwiftUI.
-        nil
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if window != nil {
-            installMonitorIfNeeded()
-        } else if let monitor {
-            NSEvent.removeMonitor(monitor)
-            self.monitor = nil
-            beganScrollHere = false
-            capturedScrollGesture = false
+    var body: some View {
+        let canAdjust = maximum > SpeedRamp.minRate + 1e-6
+        LuttySlider(
+            title: "Speed",
+            // Speeds are saved in hundredths.
+            value: Binding(get: { rate }, set: { rate = ($0 * 100).rounded() / 100 }),
+            range: SpeedRamp.minRate...max(SpeedRamp.minRate, maximum),
+            keyStep: 0.05,
+            unit: .multiplier,
+            curve: .logarithmic,
+            readout: Workspace.speedTitle(rate),
+            resetTo: 1,
+            accessibilityTitle: "Shot speed",
+            defaultLabel: "1×"
+        ) { editing in
+            if !editing { onCommit() }
         }
+        .optionTooltip("Shot Speed",
+                       detail: "Drag, or click the number to type a speed. Hold ⌥ or ⇧ for fine movement.")
+        .luttyDisabled(reason: canAdjust ? nil : "This shot is too short to play at another speed.")
     }
 
-    deinit {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-    }
-
-    private func installMonitorIfNeeded() {
-        guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            guard let self,
-                  self.isCaptureEnabled,
-                  let window = self.window,
-                  event.window === window,
-                  !self.isHiddenOrHasHiddenAncestor else {
-                return event
-            }
-
-            if !event.momentumPhase.isEmpty {
-                let shouldConsume = self.capturedScrollGesture
-                if event.momentumPhase.contains(.ended) || event.momentumPhase.contains(.cancelled) {
-                    self.capturedScrollGesture = false
-                }
-                return shouldConsume ? nil : event
-            }
-
-            let local = self.convert(event.locationInWindow, from: nil)
-            let inside = self.bounds.contains(local)
-
-            if !event.phase.isEmpty {
-                if event.phase.contains(.began) || event.phase.contains(.mayBegin) {
-                    self.beganScrollHere = inside
-                    self.capturedScrollGesture = inside
-                }
-                guard self.beganScrollHere else {
-                    self.capturedScrollGesture = false
-                    return event
-                }
-                if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
-                    self.beganScrollHere = false
-                }
-            } else {
-                self.capturedScrollGesture = false
-                guard inside else { return event }
-            }
-
-            let dx = Double(event.scrollingDeltaX)
-            let dy = Double(event.scrollingDeltaY)
-            let hasHorizontal = abs(dx) > 0.01
-            let hasVertical = abs(dy) > 0.01
-            guard hasHorizontal || hasVertical else {
-                return self.capturedScrollGesture ? nil : event
-            }
-
-            let horizontalIntent = abs(dx) > abs(dy)
-            let rawDelta: Double = if horizontalIntent {
-                event.isDirectionInvertedFromDevice ? -dx : dx
-            } else {
-                dy
-            }
-            let fine = event.modifierFlags.contains(.option) || event.modifierFlags.contains(.shift)
-            let normalized = event.hasPreciseScrollingDeltas ? (rawDelta / 120.0) : (rawDelta * 0.04)
-            self.onScrollDelta?(normalized, fine)
-            return nil
-        }
+    /// Why a speed above the shot's limit can't be chosen.
+    static func limitReason(_ maximum: Double) -> String {
+        "This shot is too short for that. Its fastest speed is \(Workspace.speedTitle(maximum))."
     }
 }
 
@@ -119,8 +45,7 @@ struct SegmentSpeedPopover: View {
     @MainActor
     private final class Draft: ObservableObject {
         var lastSegmentID: UUID?
-        @Published var logRate: Double = 0
-        @Published var draggingSlider = false
+        @Published var rate = 1.0
         @Published var audioMode: SegmentAudioSpeedMode = .keepPitch
         @Published var userChoseAudioMode = false
         @Published var slowMotionMethod: SlowMotionMethod = .automatic
@@ -131,26 +56,18 @@ struct SegmentSpeedPopover: View {
             SpeedRampPoint(sourceFraction: 1, rate: 1),
         ]
         @Published var retimeOverlays = true
-        var scrollCommitTask: Task<Void, Never>?
-        var hasPendingScrollCommit = false
     }
 
     @ObservedObject var workspace: Workspace
     let segment: TimelineSegment
     @StateObject private var draft = Draft()
 
-    private let minLogRate = log2(SpeedRamp.minRate)
-
     private var maxAllowedRate: Double {
         workspace.maxAllowedSpeedRate(for: segment)
     }
 
-    private var maxLogRate: Double {
-        max(minLogRate + 1e-4, log2(max(SpeedRamp.minRate, maxAllowedRate)))
-    }
-
     private var currentConstantRate: Double {
-        min(maxAllowedRate, max(SpeedRamp.minRate, pow(2.0, draft.logRate)))
+        min(maxAllowedRate, max(SpeedRamp.minRate, draft.rate))
     }
 
     private var previewRamp: SpeedRamp? {
@@ -183,6 +100,13 @@ struct SegmentSpeedPopover: View {
         return sourceSeconds / max(SpeedRamp.minRate, currentConstantRate)
     }
 
+    private var isDefaultSpeedSettings: Bool {
+        segment.ramp == nil
+            && (segment.rationalRate?.isUnit ?? true)
+            && segment.audioMode == .keepPitch
+            && segment.slowMotionMethod == .automatic
+    }
+
     private static let popoverPresetValues: [Double] = [0.25, 0.5, 1.0, 2.0, 4.0]
 
     private var popoverSpeedPresets: [Workspace.SpeedPreset] {
@@ -196,7 +120,16 @@ struct SegmentSpeedPopover: View {
             header
             presetRow
             if !draft.rampEnabled {
-                speedSlider
+                SpeedSlider(rate: Binding(
+                    get: { currentConstantRate },
+                    set: { rate in
+                        draft.rate = rate
+                        suggestAudioModeIfNeeded(for: rate)
+                    }
+                ), maximum: maxAllowedRate) {
+                    // A ramp chosen meanwhile replaces the constant speed.
+                    if !draft.rampEnabled { commitConstantSpeed() }
+                }
                 if maxAllowedRate < SpeedRamp.maxRate - 1e-6 {
                     LuttyRowNote("Maximum speed for this short shot is \(Workspace.speedTitle(maxAllowedRate)).",
                                  font: LuttyTheme.captionFont)
@@ -221,7 +154,6 @@ struct SegmentSpeedPopover: View {
         .luttyFormControls()
         .onAppear { syncFromSegment() }
         .onChange(of: segment) { _, _ in syncFromSegment() }
-        .onDisappear { flushPendingScrollCommit() }
     }
 
     private var header: some View {
@@ -256,20 +188,14 @@ struct SegmentSpeedPopover: View {
         return HStack(spacing: 6) {
             Toggle("Retime overlays with clip", isOn: $draft.retimeOverlays)
                 .font(LuttyTheme.secondaryFont)
-                .disabled(!hasTimedText)
+                .retimeOverlaysHelp(hasTimedText: hasTimedText)
             if !hasTimedText {
                 Spacer(minLength: 4)
                 Text("No timed text")
                     .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary.opacity(0.65))
+                    .foregroundStyle(LuttyTheme.muted)
             }
         }
-        .optionTooltip(
-            "Retime Overlays",
-            detail: hasTimedText
-                ? "Scale and shift timed text overlays so they stay aligned with the clip."
-                : "No timed text overlays on this clip to retime."
-        )
     }
 
     private var presetRow: some View {
@@ -279,9 +205,8 @@ struct SegmentSpeedPopover: View {
                 let exceedsLimit = preset.value > maxAllowedRate + 1e-6
                 let active = !draft.rampEnabled && !exceedsLimit && abs(currentConstantRate - preset.value) < 0.005
                 Button {
-                    cancelPendingScrollCommit()
                     draft.rampEnabled = false
-                    draft.logRate = log2(clampedValue)
+                    draft.rate = clampedValue
                     suggestAudioModeIfNeeded(for: clampedValue)
                     let quantized = Int32(max(10, min(1600, (clampedValue * 100).rounded(.down))))
                     let commitRate = exceedsLimit ? RationalRate(numerator: quantized, denominator: 100) : preset.rate
@@ -290,7 +215,8 @@ struct SegmentSpeedPopover: View {
                             rate: rate,
                             audioMode: draft.audioMode,
                             slowMotionMethod: draft.slowMotionMethod,
-                            retimeOverlays: draft.retimeOverlays
+                            retimeOverlays: draft.retimeOverlays,
+                            segmentID: segment.id
                         )
                     }
                 } label: {
@@ -302,59 +228,10 @@ struct SegmentSpeedPopover: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(exceedsLimit)
-                .opacity(exceedsLimit ? LuttyTheme.disabledOpacity : 1)
                 .accessibilityLabel("Set shot speed to \(preset.spokenTitle)")
                 .accessibilityAddTraits(active ? .isSelected : [])
                 .optionTooltip("Speed \(preset.title)", detail: "Set constant shot speed to \(preset.spokenTitle).")
-            }
-        }
-    }
-
-    private var speedSlider: some View {
-        let formattedAX = String(format: "%.2f×", locale: Locale(identifier: "en_US_POSIX"), currentConstantRate)
-        let canAdjust = maxAllowedRate > SpeedRamp.minRate + 1e-6
-        return VStack(alignment: .leading, spacing: 2) {
-            LuttySliderHeader(title: "Speed", value: Workspace.speedTitle(currentConstantRate))
-            Slider(
-                value: $draft.logRate,
-                in: minLogRate...maxLogRate,
-                onEditingChanged: { editing in
-                    if editing { cancelPendingScrollCommit() }
-                    draft.draggingSlider = editing
-                    if !editing {
-                        commitConstantSpeed()
-                    }
-                }
-            )
-            .labelsHidden()
-            .accessibilityLabel("Shot speed")
-            .accessibilityValue(formattedAX)
-            .sliderReset("Shot speed", value: $draft.logRate, to: 0, defaultLabel: "1×", undoable: true) {
-                cancelPendingScrollCommit()
-                commitConstantSpeed()
-            }
-            Text("Scroll over speed area to adjust · ⌥ fine")
-                .font(LuttyTheme.microFont)
-                .foregroundStyle(LuttyTheme.muted)
-                .accessibilityHidden(true)
-        }
-        .padding(.vertical, 2)
-        .contentShape(Rectangle())
-        .overlay {
-            SpeedScrollWheelOverlay(isEnabled: canAdjust) { delta, fine in
-                applySpeedScroll(delta, fine: fine)
-            }
-        }
-        .disabled(!canAdjust)
-        .optionTooltip(
-            "Shot Speed",
-            detail: "Adjust constant playback rate smoothly on a logarithmic scale. Scroll vertically or horizontally over this area to increase or decrease speed (hold ⌥ or ⇧ for fine steps)."
-        )
-        .onChange(of: draft.logRate) { _, newValue in
-            let rate = min(maxAllowedRate, max(SpeedRamp.minRate, pow(2.0, newValue)))
-            if draft.draggingSlider {
-                suggestAudioModeIfNeeded(for: rate)
+                .luttyDisabled(reason: exceedsLimit ? SpeedSlider.limitReason(maxAllowedRate) : nil)
             }
         }
     }
@@ -385,8 +262,7 @@ struct SegmentSpeedPopover: View {
                 showsTitle: true,
                 detail: { audioModeTooltip($0) }
             )
-            .disabled(!workspace.hasAudioTrack)
-            .opacity(workspace.hasAudioTrack ? 1 : LuttyTheme.disabledOpacity)
+            .luttyDisabled(reason: workspace.hasAudioTrack ? nil : "This clip has no audio track.")
             if workspace.hasAudioTrack && hasExtremeSpeed {
                 LuttyRowNote("Extreme speeds sound cleanest when silent or varispeed.", font: LuttyTheme.captionFont)
             }
@@ -437,7 +313,8 @@ struct SegmentSpeedPopover: View {
                                 nil,
                                 audioMode: draft.audioMode,
                                 slowMotionMethod: draft.slowMotionMethod,
-                                retimeOverlays: draft.retimeOverlays
+                                retimeOverlays: draft.retimeOverlays,
+                                segmentID: segment.id
                             )
                         }
                     }
@@ -451,12 +328,13 @@ struct SegmentSpeedPopover: View {
                     rampPresetButton("Dip") { applyRampPreset(.pulseSlowMo()) }
                     rampPresetButton("Flat") {
                         draft.rampEnabled = false
-                        draft.logRate = 0
+                        draft.rate = 1
                         workspace.setTimelineSpeedRamp(
                             nil,
                             audioMode: draft.audioMode,
                             slowMotionMethod: draft.slowMotionMethod,
-                            retimeOverlays: draft.retimeOverlays
+                            retimeOverlays: draft.retimeOverlays,
+                            segmentID: segment.id
                         )
                     }
                 }
@@ -492,16 +370,14 @@ struct SegmentSpeedPopover: View {
     private var footer: some View {
         HStack {
             Button("Reset to 1×") {
-                cancelPendingScrollCommit()
                 draft.rampEnabled = false
-                draft.logRate = 0
+                draft.rate = 1
                 draft.audioMode = .keepPitch
                 draft.userChoseAudioMode = false
                 draft.slowMotionMethod = .automatic
-                workspace.resetSelectedSegmentSpeed(retimeOverlays: draft.retimeOverlays)
+                workspace.resetSelectedSegmentSpeed(retimeOverlays: draft.retimeOverlays, segmentID: segment.id)
             }
-            .disabled(segment.ramp == nil && (segment.rationalRate?.isUnit ?? true)
-                      && segment.audioMode == .keepPitch && segment.slowMotionMethod == .automatic)
+            .luttyDisabled(reason: isDefaultSpeedSettings ? "This shot already plays at normal speed." : nil)
             Spacer()
             Button("Done") {
                 workspace.showingSegmentSpeedPopover = false
@@ -511,14 +387,13 @@ struct SegmentSpeedPopover: View {
     }
 
     private func syncFromSegment() {
-        cancelPendingScrollCommit()
         let segmentChanged = draft.lastSegmentID != segment.id
         if segmentChanged {
             draft.lastSegmentID = segment.id
             draft.userChoseAudioMode = false
         }
         let rate = segment.rationalRate?.value ?? 1.0
-        draft.logRate = log2(min(maxAllowedRate, max(SpeedRamp.minRate, rate)))
+        draft.rate = min(maxAllowedRate, max(SpeedRamp.minRate, rate))
         draft.audioMode = segment.audioMode
         draft.slowMotionMethod = segment.slowMotionMethod
         if let ramp = segment.ramp {
@@ -561,49 +436,16 @@ struct SegmentSpeedPopover: View {
         }
     }
 
-    private func applySpeedScroll(_ normalizedDelta: Double, fine: Bool) {
-        guard !draft.rampEnabled, maxAllowedRate > SpeedRamp.minRate + 1e-6 else { return }
-        let span = maxLogRate - minLogRate
-        guard span > 0 else { return }
-        let factor = fine ? 0.12 : 0.45
-        let next = min(maxLogRate, max(minLogRate, draft.logRate + normalizedDelta * span * factor))
-        guard abs(next - draft.logRate) > 1e-6 else { return }
-        draft.logRate = next
-        suggestAudioModeIfNeeded(for: currentConstantRate)
-        draft.hasPendingScrollCommit = true
-        draft.scrollCommitTask?.cancel()
-        draft.scrollCommitTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(180))
-            guard !Task.isCancelled else { return }
-            draft.hasPendingScrollCommit = false
-            draft.scrollCommitTask = nil
-            commitConstantSpeed()
-        }
-    }
-
-    private func cancelPendingScrollCommit() {
-        draft.scrollCommitTask?.cancel()
-        draft.scrollCommitTask = nil
-        draft.hasPendingScrollCommit = false
-    }
-
-    private func flushPendingScrollCommit() {
-        let pending = draft.hasPendingScrollCommit
-        cancelPendingScrollCommit()
-        if pending && !draft.rampEnabled {
-            commitConstantSpeed()
-        }
-    }
-
     private func commitConstantSpeed() {
-        let rateValue = min(maxAllowedRate, max(SpeedRamp.minRate, currentConstantRate))
-        let quantized = Int32(max(10, min(1600, (rateValue * 100).rounded(.down))))
+        // `setTimelineSpeed` keeps the rate within what the shot allows.
+        let quantized = Int32(max(10, min(1600, (currentConstantRate * 100).rounded())))
         guard let rate = RationalRate(numerator: quantized, denominator: 100) else { return }
         workspace.setTimelineSpeed(
             rate: rate,
             audioMode: draft.audioMode,
             slowMotionMethod: draft.slowMotionMethod,
-            retimeOverlays: draft.retimeOverlays
+            retimeOverlays: draft.retimeOverlays,
+            segmentID: segment.id
         )
     }
 
@@ -613,7 +455,8 @@ struct SegmentSpeedPopover: View {
             ramp,
             audioMode: draft.audioMode,
             slowMotionMethod: draft.slowMotionMethod,
-            retimeOverlays: draft.retimeOverlays
+            retimeOverlays: draft.retimeOverlays,
+            segmentID: segment.id
         )
     }
 
@@ -815,6 +658,15 @@ struct SpeedRampCurveEditor: View {
     }
 }
 
+extension View {
+    /// Explains the Retime Overlays switch, and why it's off limits when the clip has no timed text.
+    func retimeOverlaysHelp(hasTimedText: Bool) -> some View {
+        optionTooltip("Retime Overlays",
+                      detail: "Moves and stretches timed text so it stays aligned with the clip.")
+            .luttyDisabled(reason: hasTimedText ? nil : "This clip has no timed text to retime.")
+    }
+}
+
 /// Anchored popover for inspecting and resizing a selected freeze frame.
 struct FreezeFramePopover: View {
     @MainActor
@@ -866,20 +718,14 @@ struct FreezeFramePopover: View {
             HStack(spacing: 6) {
                 Toggle("Retime overlays with clip", isOn: $draft.retimeOverlays)
                     .font(LuttyTheme.secondaryFont)
-                    .disabled(!hasTimedText)
+                    .retimeOverlaysHelp(hasTimedText: hasTimedText)
                 if !hasTimedText {
                     Spacer(minLength: 4)
                     Text("No timed text")
                         .font(LuttyTheme.captionFont)
-                        .foregroundStyle(LuttyTheme.secondary.opacity(0.65))
+                        .foregroundStyle(LuttyTheme.muted)
                 }
             }
-            .optionTooltip(
-                "Retime Overlays",
-                detail: hasTimedText
-                    ? "Scale and shift timed text overlays so they stay aligned with the clip."
-                    : "No timed text overlays on this clip to retime."
-            )
 
             LuttyDivider()
 

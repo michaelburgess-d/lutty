@@ -146,7 +146,7 @@ extension Unify {
             throw LuttyError.message("\(destination.lastPathComponent) is \(input == options.audio.soundtrack ? "the soundtrack" : "one of the selected inputs") and cannot be replaced.")
         }
         guard destination.pathExtension.lowercased() == "mp4" else {
-            throw LuttyError.message("Unify videos are written as .mp4 files.")
+            throw LuttyError.message("Reels are written as .mp4 files.")
         }
         let staging = try UnifyStaging(beside: destination)
         defer { staging.finish() }

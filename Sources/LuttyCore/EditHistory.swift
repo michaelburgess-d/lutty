@@ -53,10 +53,7 @@ public struct EditHistoryChange: Sendable {
             if before.input != after.input, before.input == .cameraRaw || after.input == .cameraRaw {
                 return "Change RAW Rendering"
             }
-            let onlyRendering = before.input == after.input && before.rendering != after.rendering &&
-                before.technicalLook?.id == after.technicalLook?.id &&
-                before.unresolvedTechnicalStyle == after.unresolvedTechnicalStyle
-            return onlyRendering ? "Change Log Rendering" : "Change Input Profile"
+            return "Change Input Profile"
         case .auto: return "Change Auto"
         case .autoBias: return "Change Personal Auto"
         case .picture:
@@ -98,7 +95,7 @@ public struct EditHistoryChange: Sendable {
             if probe == after.picture && before.picture.rgb != after.picture.rgb {
                 return "Adjust RGB"
             }
-            return "Adjust Style Controls"
+            return "Change Adjustments"
         case .shotGrades:
             let changedSections = before.shotGrades.sectionIDs.union(after.shotGrades.sectionIDs).filter {
                 before.shotGrades[$0] != after.shotGrades[$0]

@@ -21,7 +21,7 @@ struct GenerationPanel: View {
     }
 
     private enum SettingsSheet: String, Identifiable {
-        case key, budget
+        case key, budget, suggestedBudget
         var id: Self { self }
     }
 
@@ -29,66 +29,46 @@ struct GenerationPanel: View {
         settings.cloudAIEnabled && model.hasCredential
     }
 
-    private var isOverBudget: Bool {
+    private var isOutOfCredit: Bool {
         guard model.hasCredential, let remaining = model.keyUsage?.remainingUSD else { return false }
         return remaining <= 0
     }
 
+    /// The limit is what a person can act on here, so the strip leads with it.
     private var liveStatusSummary: String {
-        var parts = ["OpenRouter"]
-        if let remaining = model.keyUsage?.remainingUSD {
-            parts.append(remaining <= 0 ? "Budget exhausted" : "\(generationMoney(remaining)) left")
-        } else if let cap = model.budget.perJobUSD {
-            parts.append("Cap \(generationMoney(cap))/job")
-        }
-        if let periodCap = model.budget.periodUSD {
-            parts.append("\(generationMoney(model.periodSpendUSD))/\(generationMoney(periodCap))")
-        } else if model.periodSpendUSD > 0 {
-            parts.append("\(generationMoney(model.periodSpendUSD)) spent")
-        }
-        return parts.joined(separator: " · ")
+        if !model.waiting.isEmpty { return GenerationNotice.checkingTitle(model.waiting.count) }
+        return model.budget.spentText(model.periodSpendUSD)
     }
 
     private var liveStatusTooltip: String {
-        var lines = ["Connected to OpenRouter."]
-        if let remaining = model.keyUsage?.remainingUSD {
-            lines.append("Remaining remote key balance: \(generationMoney(remaining)).")
-        }
+        var lines = ["Spent from Lutty: \(model.budget.spentText(model.periodSpendUSD))."]
         if let cap = model.budget.perJobUSD {
-            lines.append("Local per-job cap: \(generationMoney(cap)).")
+            lines.append("Your limit for one request is \(GenerationMoney.text(cap, rounding: .down)).")
         }
-        let days = model.budget.periodDays
-        let dayWord = days == 1 ? "day" : "days"
-        if let periodCap = model.budget.periodUSD {
-            lines.append("Local spend: \(generationMoney(model.periodSpendUSD)) of \(generationMoney(periodCap)) in the last \(days) \(dayWord).")
-        } else {
-            lines.append("Local spend: \(generationMoney(model.periodSpendUSD)) in the last \(days) \(dayWord).")
+        if let remaining = model.keyUsage?.remainingUSD {
+            lines.append("Your OpenRouter key has \(GenerationMoney.text(remaining, rounding: .down)) left.")
         }
         return lines.joined(separator: " ")
+    }
+
+    private func perform(_ action: GenerationNotice.Action) {
+        switch action {
+        case .tryAgain: model.retryNotice()
+        case .replaceKey: presentation.sheet = .key
+        case .chooseModel: GenerationReviewButton.openModels(for: model.activeDraft)
+        case .changeLimit: presentation.sheet = .budget
+        case .checkOnOpenRouter: OpenRouterPage.activity.open()
+        case .addCredit: OpenRouterPage.credits.open()
+        case .turnOnCloudAI:
+            model.clearNotice()
+            settings.cloudAIEnabled = true
+        case .reviewAgain: model.review(folder: workspace.currentFolder)
+        }
     }
 
     private func openCloudAISettings() {
         workspace.requestedSettingsSection = .ai
         workspace.page = .settings
-    }
-
-    private func connectWorkspaceCallbacks() {
-        model.onOpenCloudAIPage = { [weak workspace] in
-            guard let workspace else { return }
-            if workspace.playing { workspace.stopTransport() }
-            if workspace.multiPreviewEffective { workspace.setPreviewArrangement(.single) }
-            workspace.page = .generation
-            LuttySectionRegistry.open("generation.jobs")
-            workspace.showLayoutRegion(.inspector)
-        }
-        model.onShowFilesInMedia = { [weak workspace] media in
-            guard let workspace, !media.isEmpty else { return }
-            workspace.generation.clearJobPreview()
-            workspace.add(media) {
-                if let first = media.first { workspace.select(first) }
-            }
-            workspace.page = .media
-        }
     }
 
     var body: some View {
@@ -126,9 +106,9 @@ struct GenerationPanel: View {
             }
         }
         .foregroundStyle(LuttyTheme.primary)
-        .onAppear { connectWorkspaceCallbacks() }
+        .onAppear { workspace.connectCloudAICallbacks() }
         .task {
-            connectWorkspaceCallbacks()
+            workspace.connectCloudAICallbacks()
             if !workspace.isCaptureSession { await model.open() }
         }
         // Focus Prompt, a Cloud Edit preset or the shortcut opens the prompt's section, as a choice made for the
@@ -140,14 +120,11 @@ struct GenerationPanel: View {
                 LuttySectionRegistry.open(model.mode == .video ? "generation.video" : "generation.image")
             }
         }
-        .onChange(of: model.message) { _, message in
-            // The banner may truncate a long message; VoiceOver hears all of it as it arrives.
-            if let message { AccessibilityNotification.Announcement(message).post() }
-        }
         .sheet(item: $presentation.sheet) { active in
             switch active {
             case .key: GenerationKeySheet(model: model)
             case .budget: GenerationBudgetSheet(model: model)
+            case .suggestedBudget: GenerationBudgetSheet(model: model, suggestsLimit: true)
             }
         }
         .sheet(isPresented: Binding(get: { model.quote != nil }, set: { if !$0 { model.quote = nil } })) {
@@ -155,8 +132,7 @@ struct GenerationPanel: View {
                 GenerationReviewSheet(
                     quote: quote,
                     modelName: modelName(quote.request.modelID),
-                    budget: model.budget,
-                    periodSpendUSD: model.periodSpendUSD,
+                    model: model,
                     submit: model.submit
                 )
             }
@@ -186,7 +162,7 @@ struct GenerationPanel: View {
                         .font(LuttyTheme.sectionFont)
                         .foregroundStyle(LuttyTheme.primary)
                     Spacer(minLength: 4)
-                    Text("OpenRouter · Paid")
+                    Text("Paid service")
                         .font(LuttyTheme.microFont.weight(.medium))
                         .foregroundStyle(LuttyTheme.railAccent(for: .generation))
                         .padding(.horizontal, 6)
@@ -196,12 +172,12 @@ struct GenerationPanel: View {
                                 .fill(LuttyTheme.railAccent(for: .generation).opacity(0.14))
                         }
                 }
-                Text("Cloud AI uses OpenRouter (paid third-party API). Nothing leaves this Mac until you enable it and approve a cost quote.")
+                Text("Make or edit pictures and video with online models, through a paid service called OpenRouter. Nothing leaves this Mac until you turn this on and approve a cost.")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if model.hasCredential && !settings.cloudAIEnabled {
-                    Text("Your OpenRouter key is configured, but Cloud AI is currently turned off.")
+                    Text("Your OpenRouter key is saved. Cloud AI is off.")
                         .font(LuttyTheme.captionFont)
                         .foregroundStyle(LuttyTheme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -209,9 +185,9 @@ struct GenerationPanel: View {
                 HStack(spacing: 8) {
                     if model.hasCredential && !settings.cloudAIEnabled {
                         LuttyIconButton(
-                            title: "Enable Cloud AI",
+                            title: "Turn On Cloud AI",
                             systemImage: "cloud",
-                            detail: "Turn on Cloud AI so you can list OpenRouter models and review cost quotes.",
+                            detail: "Lutty will contact OpenRouter to check your key and load models and prices. No pictures are sent.",
                             prominent: true,
                             showsTitle: true
                         ) {
@@ -222,7 +198,7 @@ struct GenerationPanel: View {
                         LuttyIconButton(
                             title: "Connect OpenRouter…",
                             systemImage: "key",
-                            detail: "Save an OpenRouter API key or connect through gopass, and enable Cloud AI.",
+                            detail: "Add your key, choose a monthly limit, and decide whether to turn on Cloud AI.",
                             prominent: true,
                             showsTitle: true
                         ) {
@@ -233,7 +209,7 @@ struct GenerationPanel: View {
                     LuttyIconButton(
                         title: "Cloud AI Settings…",
                         systemImage: "gearshape",
-                        detail: "Configure Cloud AI enablement, spending caps, reference privacy, and model shelves in Settings › Cloud AI.",
+                        detail: "Change your key, limits, privacy and which models are shown.",
                         showsTitle: true
                     ) {
                         openCloudAISettings()
@@ -249,14 +225,7 @@ struct GenerationPanel: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("lutty.generation.setupCard")
 
-            if let message = model.message {
-                LuttyBanner(
-                    severity: .info,
-                    message: message,
-                    dismissAction: { model.message = nil }
-                )
-                .accessibilityIdentifier("lutty.generation.notice")
-            }
+            GenerationNoticeBanner(model: model, perform: perform)
         }
     }
 
@@ -267,19 +236,28 @@ struct GenerationPanel: View {
             HStack(spacing: 6) {
                 Image(systemName: "cloud")
                     .font(LuttyTheme.captionFont.weight(.medium))
-                    .foregroundStyle(isOverBudget ? LuttyTheme.warning : LuttyTheme.railAccent(for: .generation))
+                    .foregroundStyle(isOutOfCredit ? LuttyTheme.warning : LuttyTheme.railAccent(for: .generation))
                     .accessibilityHidden(true)
                 Text(liveStatusSummary)
                     .font(LuttyTheme.captionFont.monospacedDigit())
-                    .foregroundStyle(isOverBudget ? LuttyTheme.warning : LuttyTheme.secondary)
+                    .foregroundStyle(isOutOfCredit ? LuttyTheme.warning : LuttyTheme.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .optionTooltip("OpenRouter Status", detail: liveStatusTooltip)
+                    .optionTooltip("Cloud AI Spending", detail: liveStatusTooltip)
+                    .accessibilityLabel("Cloud AI spending")
+                    .accessibilityValue(liveStatusSummary)
                 Spacer(minLength: 4)
                 if model.working {
                     ProgressView()
                         .controlSize(.mini)
                         .accessibilityLabel("Working")
+                }
+                if model.budget.periodUSD == nil {
+                    Button("Set Limit…") { presentation.sheet = .suggestedBudget }
+                        .buttonStyle(LuttyLinkButtonStyle())
+                        .accessibilityLabel("Set Monthly Limit")
+                        .accessibilityIdentifier("lutty.generation.setLimit")
+                        .optionTooltip("Set Limit…", detail: "No monthly limit is set. Choose the most Lutty may spend in 30 days.")
                 }
                 Button("Settings…") {
                     openCloudAISettings()
@@ -288,7 +266,7 @@ struct GenerationPanel: View {
                 .font(LuttyTheme.captionFont.weight(.medium))
                 .accessibilityLabel("Cloud AI Settings")
                 .accessibilityIdentifier("lutty.generation.statusSettings")
-                .optionTooltip("Cloud AI Settings…", detail: "Manage your OpenRouter key, local spending caps, and model shelves in Settings › Cloud AI.")
+                .optionTooltip("Cloud AI Settings…", detail: "Change your key, limits, privacy and which models are shown.")
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("lutty.generation.statusStrip")
@@ -298,21 +276,16 @@ struct GenerationPanel: View {
     }
 
     @ViewBuilder private var statusBanner: some View {
-        if isOverBudget {
+        if isOutOfCredit {
             LuttyBanner(
                 severity: .warning,
-                message: "OpenRouter budget is exhausted. Adjust your limit in Settings › Cloud AI before sending a job.",
-                actionTitle: "Cloud AI Settings…",
-                action: { openCloudAISettings() }
+                message: "Your OpenRouter key has nothing left to spend.",
+                actionTitle: GenerationNotice.Action.addCredit.title,
+                action: { OpenRouterPage.credits.open() }
             )
             .accessibilityIdentifier("lutty.generation.budgetBanner")
-        } else if let message = model.message {
-            LuttyBanner(
-                severity: .info,
-                message: message,
-                dismissAction: { model.message = nil }
-            )
-            .accessibilityIdentifier("lutty.generation.notice")
+        } else {
+            GenerationNoticeBanner(model: model, perform: perform)
         }
     }
 
@@ -380,9 +353,27 @@ struct GenerationPanel: View {
         ) {
             cleanupSourceControls
         }
+        // Edit works on the selected file, and follows the selection until the instructions are the person's own.
+        // Loading a file here uploads nothing.
+        .task(id: FollowedFile(workspace)) {
+            // A video is loaded once its length is known, so the frame is read at the right time.
+            guard !workspace.isVideo || workspace.sourceDuration > 0 else { return }
+            if model.shouldFollowSelection(workspace.selection) { workspace.openCloudEdit() }
+        }
         if model.cleanupSource != nil, !model.cleanupDraft.references.isEmpty {
             composerBody(model.cleanupDraft)
                 .id(model.cleanupTarget)
+        }
+    }
+
+    /// The selected file and, for a video, its length once Lutty has opened it.
+    private struct FollowedFile: Hashable {
+        let file: URL?
+        let duration: Double
+
+        @MainActor init(_ workspace: Workspace) {
+            file = workspace.selection
+            duration = workspace.sourceDuration
         }
     }
 
@@ -395,13 +386,18 @@ struct GenerationPanel: View {
                 source.file.lastPathComponent
             }
             VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-                Label(sourceTitle, systemImage: source.isVideo ? "film" : "photo")
+                Label("Editing \(sourceTitle)", systemImage: source.isVideo ? "film" : "photo")
                     .font(LuttyTheme.bodyFont.weight(.semibold))
                     .lineLimit(1).truncationMode(.middle)
                     .optionTooltip(sourceTitle, detail: source.file.path)
-                if workspace.selection != source.file || workspace.columnRegions.selectorCollapsed {
+                if workspace.selection != source.file || model.cleanupTarget == .frame
+                    || workspace.columnRegions.selectorCollapsed {
                     HStack(spacing: 6) {
-                        if workspace.selection != source.file { useSelection }
+                        if workspace.selection != source.file {
+                            switchToSelection(from: source.file)
+                        } else if model.cleanupTarget == .frame {
+                            useCurrentFrame
+                        }
                         if workspace.columnRegions.selectorCollapsed {
                             chooseMediaButton
                         }
@@ -427,11 +423,11 @@ struct GenerationPanel: View {
                     )
                     LuttyRowNote(cleanupVideoNote(source, for: model.cleanupTarget), font: LuttyTheme.captionFont)
                 } else {
-                    LuttyRowNote("Uploads the selected photo to OpenRouter after cost review.", font: LuttyTheme.captionFont)
+                    LuttyRowNote("This photo is sent only after you approve the cost.", font: LuttyTheme.captionFont)
                 }
             }
         } else if workspace.media.isEmpty {
-            LuttyEmptyState("Open photos or videos in Media, then choose one for Cloud Edit with an OpenRouter model.",
+            LuttyEmptyState("Open a photo or video to edit it with an online model.",
                             systemImage: Page.media.icon) {
                 LuttyIconButton(title: "Go to Media", systemImage: Page.media.icon,
                                 detail: "Switch to the Media tab to open photos or videos.",
@@ -440,7 +436,7 @@ struct GenerationPanel: View {
                 }
             }
         } else {
-            LuttyEmptyState("Choose a photo or video in Media for Cloud Edit with an OpenRouter model.",
+            LuttyEmptyState("Select a photo or video to edit it with an online model.",
                             systemImage: "photo.badge.plus") {
                 HStack(spacing: 6) {
                     useSelection
@@ -507,18 +503,44 @@ struct GenerationPanel: View {
         .disabled(workspace.selection == nil)
     }
 
+    private func switchToSelection(from current: URL) -> some View {
+        LuttyIconButton(
+            title: "Switch to This File",
+            systemImage: "arrow.triangle.2.circlepath",
+            detail: workspace.selection.map {
+                "Edit \($0.lastPathComponent) instead of \(current.lastPathComponent). Your instructions stay."
+            } ?? "Select a photo or video first.",
+            showsTitle: true
+        ) {
+            workspace.openCloudEdit()
+        }
+        .disabled(workspace.selection == nil)
+        .accessibilityIdentifier("lutty.generation.switchFile")
+    }
+
+    private var useCurrentFrame: some View {
+        LuttyIconButton(
+            title: "Use the Frame on Screen",
+            systemImage: "viewfinder",
+            detail: "Edit the frame at the playhead instead of the one named here.",
+            showsTitle: true
+        ) {
+            workspace.openCloudEdit()
+        }
+    }
+
     private func cleanupVideoNote(_ source: GenerationWorkspace.CleanupSource,
                                   for target: GenerationWorkspace.CleanupTarget) -> String {
         switch target {
         case .image: return ""
         case .frame:
             return source.frame != nil
-                ? "Uploads a single video frame with the source colour profile applied (not the full clip). For a full clip, use an MP4 up to 15 seconds and 50 MiB."
-                : "Move the playhead onto a frame in Media, then open Cloud Edit again."
+                ? "Sends this one frame as a picture, not the clip. To edit the whole clip, use an MP4 of up to 15 seconds and 50 MB."
+                : "Move the playhead onto a frame first."
         case .clip:
             return source.isMP4
-                ? "Uploads the full MP4 file (up to 15 seconds and 50 MiB), including its audio track and embedded metadata."
-                : "Full-clip Cloud Edit requires an MP4 clip up to 15 seconds and 50 MiB."
+                ? "Sends the whole MP4, up to 15 seconds and 50 MB, with its sound and any location or camera details stored in it."
+                : "To edit the whole clip, use an MP4 of up to 15 seconds and 50 MB."
         }
     }
 
@@ -543,17 +565,17 @@ struct GenerationPanel: View {
             .accessibilityIdentifier("lutty.generation.outputs")
         }
         .accessory {
-            Button("Activity →") {
+            Button("Show in Activity") {
                 workspace.jobs.requestShowActivity(filter: .cloudAI)
             }
             .buttonStyle(LuttyLinkButtonStyle(quiet: true))
             .font(LuttyTheme.captionFont.weight(.medium))
             .accessibilityLabel("Open Cloud AI Activity")
             .accessibilityIdentifier("lutty.generation.openActivity")
-            .optionTooltip("Activity →", detail: "Open the unified Activity centre filtered to Cloud AI jobs.")
+            .optionTooltip("Show in Activity", detail: "See every Cloud AI job in Activity.")
 
             LuttyIconButton(title: "Refresh Outputs", systemImage: "arrow.clockwise",
-                            detail: "Read saved Cloud AI outputs and their files from disk again.") {
+                            detail: "Look again for results saved on this Mac.") {
                 Task { await model.refreshJobs() }
             }
         }
@@ -816,7 +838,7 @@ private struct VideoGenerateSection: View {
                 model.selectMode(.video)
                 model.addReferences(files, to: draft)
             case .failure:
-                model.message = "The selected reference files could not be opened."
+                model.message = "Those files couldn’t be opened."
             }
         }
         .onChange(of: isExpanded) { _, expanded in
@@ -942,7 +964,7 @@ private struct ImageGenerateSection: View {
                 model.selectMode(.image)
                 model.addReferences(files, to: draft)
             case .failure:
-                model.message = "The selected reference files could not be opened."
+                model.message = "Those files couldn’t be opened."
             }
         }
         .onChange(of: isExpanded) { _, expanded in
@@ -1128,6 +1150,7 @@ private struct GenerateReferencesBody: View {
                     showsTitle: false
                 )
                 .fixedSize()
+                .optionTooltip("How to Use This Picture", detail: "Tells the model what the picture is for, such as the first frame or the style.")
             }
             LuttyIconButton(
                 title: "Remove \(file.lastPathComponent)",
@@ -1159,18 +1182,18 @@ private struct GenerateModelShelfAccessory: View {
         HStack(spacing: 6) {
             if let chooseModels {
                 LuttyIconButton(
-                    title: "Choose Models",
+                    title: "Choose \(draft.kind.title) Models",
                     systemImage: "square.grid.2x2",
-                    detail: "Pick up to six \(GenerationShelf.forDraft(draft).title) models in Settings.",
+                    detail: "Pick which six are shown here, in Settings.",
                     action: chooseModels
                 )
             }
             LuttyIconButton(
-                title: "Refresh Models",
+                title: "Refresh \(draft.kind.title) Models",
                 systemImage: "arrow.clockwise",
                 detail: settings.cloudAIEnabled
-                    ? "Reload the OpenRouter model list for this shelf."
-                    : "Enable Cloud AI in Settings › Cloud AI before loading models."
+                    ? "Load the latest models and prices from OpenRouter."
+                    : "Turn on Cloud AI to load models."
             ) {
                 model.selectMode(draft.kind)
                 Task { await model.loadModels(for: draft, refresh: true) }
@@ -1189,14 +1212,14 @@ private struct GenerateModelGridBody: View {
 
     var body: some View {
         if !settings.cloudAIEnabled {
-            Text("Enable Cloud AI in Settings › Cloud AI to list OpenRouter models.")
+            Text("Turn on Cloud AI to see models.")
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         } else if draft.loading && shown.isEmpty {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Listing \(draft.kind.title) models…")
+                Text("Loading \(draft.kind.title.lowercased()) models")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
             }
@@ -1204,46 +1227,18 @@ private struct GenerateModelGridBody: View {
         } else if shown.isEmpty {
             Text(model.shelves.chosen(GenerationShelf.forDraft(draft)) == nil
                  ? GenerationModelShelfGrid.emptyMessage(for: draft)
-                 : "No chosen models are available for this task. Choose compatible models in Settings.")
+                 : "None of the models you chose can do this. Choose others in Settings.")
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         } else {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 6)], alignment: .leading, spacing: 6) {
-                ForEach(shown) { entry in
-                    let selected = entry.id == draft.selectedModelID
-                    let text = entry.tileText
-                    Button {
+                ForEach(GenerationPriceHint.sorted(shown, by: draft.prices)) { entry in
+                    GenerationModelTile(entry: entry, selected: entry.id == draft.selectedModelID,
+                                        price: draft.prices[entry.id]) {
                         model.selectMode(draft.kind)
                         draft.selectModel(entry.id)
-                    } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: entry.symbol)
-                                .font(LuttyTheme.secondaryFont.weight(.medium))
-                                .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
-                                .frame(width: 18)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(text.title)
-                                    .font(LuttyTheme.secondaryFont.weight(.semibold))
-                                    .foregroundStyle(LuttyTheme.primary)
-                                    .lineLimit(1)
-                                Text(text.subtitle)
-                                    .font(LuttyTheme.captionFont)
-                                    .foregroundStyle(LuttyTheme.secondary)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 7)
-                        .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-                        .background { LuttyTheme.optionSurface(selected: selected) }
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(entry.name)
-                    .accessibilityValue(selected ? "Selected" : "")
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .optionTooltip(entry.name, detail: entry.description.isEmpty ? entry.id : String(entry.description.prefix(240)))
                 }
             }
             .accessibilityElement(children: .contain)
@@ -1300,6 +1295,7 @@ private struct GenerateModelOptionsBody: View {
                         ),
                         choices: [.init(0, "Automatic")] + details.durations.map { .init($0, "\($0) s") }
                     )
+                    .optionTooltip("Duration", detail: "How long the video is. Longer videos usually cost more.")
                 }
                 if details.supportsAudio {
                     LuttyPicker(
@@ -1310,6 +1306,7 @@ private struct GenerateModelOptionsBody: View {
                         ),
                         choices: [.init(nil, "Automatic"), .init(true, "On"), .init(false, "Off")]
                     )
+                    .optionTooltip("Audio", detail: "Whether the model makes sound to go with the video.")
                 }
             }
         }
@@ -1319,6 +1316,7 @@ private struct GenerateModelOptionsBody: View {
 
     private func optionPicker(_ title: String, selection: Binding<String>, values: [String]) -> some View {
         LuttyPicker(title, selection: selection, choices: [.init("", "Automatic")] + values.map { .init($0, $0) })
+            .optionTooltip(title, detail: "Automatic leaves this choice to the model.")
     }
 }
 
@@ -1359,7 +1357,7 @@ private struct GenerationJobRow: View {
                     .frame(width: 40, height: 28)
                     .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(job.shortModel)
+                        Text(modelTitle)
                             .font(LuttyTheme.bodyFont.weight(.semibold))
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -1374,22 +1372,22 @@ private struct GenerationJobRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(job.kind.title) from \(job.shortModel), \(job.state.title)")
+            .accessibilityLabel("\(job.kind.title) from \(modelTitle), \(job.state.title)")
             .accessibilityValue(job.createdAt.formatted(date: .abbreviated, time: .shortened))
             .accessibilityHint("Show this output in the preview.")
             .accessibilityAddTraits(selected ? .isSelected : [])
             if waiting {
-                LuttyIconButton(title: "Stop Waiting", systemImage: "stop",
-                                detail: "Stop monitoring on this Mac. Any remote job continues.") {
+                LuttyIconButton(title: "Stop Checking", systemImage: "stop",
+                                detail: "Stop asking OpenRouter about this. It keeps being made, and you still pay for it.") {
                     model.stopWaiting(job.id)
                 }
             } else if job.state == .pending || job.state == .running {
                 LuttyIconButton(
-                    title: "Resume Monitoring",
-                    systemImage: "play",
+                    title: "Check Again",
+                    systemImage: "arrow.clockwise",
                     detail: (settings.cloudAIEnabled && model.hasCredential)
-                        ? "Continue checking this job’s progress on OpenRouter."
-                        : "Enable Cloud AI and connect an OpenRouter key to resume checking this job."
+                        ? "Ask OpenRouter whether this is ready. Checking is free."
+                        : "Turn on Cloud AI and connect OpenRouter to check this."
                 ) {
                     model.startWaiting(job.id)
                 }
@@ -1399,12 +1397,20 @@ private struct GenerationJobRow: View {
                     title: "Download",
                     systemImage: "arrow.down.to.line",
                     detail: settings.cloudAIEnabled
-                        ? "Download the finished output files to this Mac."
-                        : "Enable Cloud AI in Settings › Cloud AI to download finished files."
+                        ? "Save the finished result on this Mac. You won’t be charged again."
+                        : "Turn on Cloud AI to download this."
                 ) {
                     model.download(job.id)
                 }
                 .disabled(!settings.cloudAIEnabled)
+            } else if job.state == .unresolved {
+                LuttyIconButton(
+                    title: GenerationNotice.Action.checkOnOpenRouter.title,
+                    systemImage: "arrow.up.forward.square",
+                    detail: "\(GenerationNotice.chargeUnknownTitle) Opens your activity on openrouter.ai in your browser."
+                ) {
+                    OpenRouterPage.activity.open()
+                }
             }
         }
         .padding(.horizontal, 8)
@@ -1416,9 +1422,14 @@ private struct GenerationJobRow: View {
         }
     }
 
+    /// The model's own name once its list has loaded; until then the short ID the job was saved with.
+    private var modelTitle: String {
+        model.allDrafts.lazy.compactMap { $0.catalog.first { $0.id == job.modelID }?.tileText.title }.first ?? job.shortModel
+    }
+
     private var jobCost: String? {
         if let actual = job.actualUSD { return generationMoney(actual) }
-        return job.reservedUSD > 0 ? "~\(generationMoney(job.reservedUSD))" : nil
+        return job.reservedUSD > 0 ? "up to \(GenerationMoney.text(job.reservedUSD, rounding: .up))" : nil
     }
 
     private struct PosterKey: Hashable {
@@ -1483,23 +1494,5 @@ extension GenerationModel {
         case (.video, 1): "waveform.path"
         default: kind.symbol
         }
-    }
-}
-
-extension GenerationModel {
-    var tileText: (title: String, subtitle: String) {
-        let parts = name.split(separator: ":", maxSplits: 1)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-        let provider = parts.count == 2 ? parts[0] : ""
-        let label = parts.last ?? id
-        let words = label.split(whereSeparator: \.isWhitespace)
-        var titleWords = words.prefix(2)
-        if let second = titleWords.dropFirst().first, second.first?.isNumber == true {
-            titleWords = words.prefix(1)
-        }
-        let title = titleWords.joined(separator: " ")
-        let variant = words.dropFirst(titleWords.count).joined(separator: " ")
-        let subtitle = [variant, provider].filter { !$0.isEmpty }.joined(separator: " · ")
-        return (title.isEmpty ? label : title, subtitle.isEmpty ? kind.title : subtitle)
     }
 }

@@ -2,36 +2,11 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
-/// A slider's title at the leading edge and its value at the trailing edge, above the slider. Every slider row in
-/// an inspector has this shape, so the sliders all start and end at the same place.
-package struct LuttySliderHeader: View {
-    package let title: String
-    package let value: String
-    package var isOverridden = false
-
-    package var body: some View {
-        HStack(spacing: 5) {
-            Text(title).lineLimit(1)
-            Spacer(minLength: 4)
-            Text(value).monospacedDigit().foregroundStyle(LuttyTheme.secondary).lineLimit(1)
-        }
-        .font(LuttyTheme.secondaryFont)
-        // The slider itself carries the name and value.
-        .accessibilityHidden(true)
-    }
-
-    package init(
-        title: String,
-        value: String,
-        isOverridden: Bool = false
-    ) {
-        self.title = title
-        self.value = value
-        self.isOverridden = isOverridden
-    }
-}
-
-/// A titled slider with its value and reset button, in the shared slider row shape.
+/// A titled slider: its name and value above a full-width track. Every slider in an inspector has this shape, so
+/// the tracks and the numbers all line up.
+///
+/// The number can be clicked and typed over. ↺ appears beside it whenever the value isn't the default. See
+/// `LuttyValueInteraction` for the drag, key, scroll and VoiceOver behaviour every value control shares.
 package struct LuttySlider: View {
     package let title: String
     @Binding package var value: Double
@@ -43,14 +18,31 @@ package struct LuttySlider: View {
     package var isOverridden = false
     package var defaultLabel: String? = nil
     package var onEditingChanged: (Bool) -> Void = { _ in }
+    private var keyStep: Double?
+    private var unit: SliderValueUnit?
+    private var curve = ValueTrack.Curve.linear
+    private var marker: Double?
     private var isAtDefaultOverride: Bool? = nil
     private var onResetOverride: (() -> Void)? = nil
 
+    @StateObject private var interaction = LuttyValueInteraction()
+    @FocusState private var isFocused: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    /// - Parameters:
+    ///   - keyStep: One arrow press or scroll step. Defaults to `step`, or about a hundredth of the range.
+    ///   - unit: Needed only when `readout` can be a word, such as "Off". Otherwise it comes from `readout`.
+    ///   - curve: How travel maps to the value. Use `.logarithmic` for a rate.
+    ///   - marker: A value to mark on the track, such as the one recorded with the clip.
     package init(
         title: String,
         value: Binding<Double>,
         range: ClosedRange<Double>,
         step: Double? = nil,
+        keyStep: Double? = nil,
+        unit: SliderValueUnit? = nil,
+        curve: ValueTrack.Curve = .linear,
+        marker: Double? = nil,
         readout: String,
         resetTo: Double? = nil,
         accessibilityTitle: String? = nil,
@@ -62,6 +54,10 @@ package struct LuttySlider: View {
         _value = value
         self.range = range
         self.step = step
+        self.keyStep = keyStep
+        self.unit = unit
+        self.curve = curve
+        self.marker = marker
         self.readout = readout
         self.resetTo = resetTo
         self.accessibilityTitle = accessibilityTitle
@@ -78,6 +74,7 @@ package struct LuttySlider: View {
         fallback: Double,
         in range: ClosedRange<Double>,
         step: Double? = nil,
+        keyStep: Double? = nil,
         readout: String,
         accessibilityTitle: String? = nil,
         defaultLabel: String? = nil,
@@ -91,6 +88,7 @@ package struct LuttySlider: View {
         )
         self.range = range
         self.step = step
+        self.keyStep = keyStep
         self.readout = readout
         self.resetTo = fallback
         self.accessibilityTitle = accessibilityTitle
@@ -98,89 +96,112 @@ package struct LuttySlider: View {
         self.defaultLabel = defaultLabel
         self.onEditingChanged = onEditingChanged
         self.isAtDefaultOverride = !nonNil
-        self.onResetOverride = {
-            value.wrappedValue = nil
-            onEditingChanged(false)
-        }
+        self.onResetOverride = { value.wrappedValue = nil }
+    }
+
+    private var spec: LuttyValueSpec {
+        let resolvedStep = keyStep ?? SliderBehavior.resolveStep(explicit: step, range: range,
+                                                                 resetTo: resetTo ?? range.lowerBound)
+        return LuttyValueSpec(
+            name: accessibilityTitle ?? title,
+            value: $value,
+            track: ValueTrack(range: range, neutral: resetTo, curve: curve),
+            step: step,
+            keyStep: resolvedStep,
+            readout: readout,
+            unit: unit,
+            resetTo: resetTo,
+            isAtDefault: isAtDefaultOverride ?? resetTo.map { abs(value - $0) < 1e-9 } ?? true,
+            onReset: onResetOverride,
+            onEditingChanged: onEditingChanged
+        )
     }
 
     package var body: some View {
+        let spec = self.spec
+        let _ = interaction.configure(spec, isEnabled: isEnabled) { isFocused = true }
+        let shown = interaction.readout
+
         VStack(alignment: .leading, spacing: 2) {
-            LuttySliderHeader(title: title, value: readout, isOverridden: isOverridden)
-            slider
-                .labelsHidden()
-                .accessibilityLabel(accessibilityTitle ?? title)
-                .accessibilityValue(readout)
-                .modifier(OptionalSliderReset(title: accessibilityTitle ?? title, value: $value, resetTo: resetTo,
-                                              isAtDefault: isAtDefaultOverride,
-                                              defaultLabel: defaultLabel,
-                                              onReset: { onEditingChanged(false) },
-                                              onResetOverride: onResetOverride))
-        }
-    }
-
-    @ViewBuilder private var slider: some View {
-        if let step {
-            Slider(value: $value, in: range, step: step, label: { Text(title) }, onEditingChanged: onEditingChanged)
-        } else {
-            Slider(value: $value, in: range, label: { Text(title) }, onEditingChanged: onEditingChanged)
-        }
-    }
-}
-
-private struct OptionalSliderReset: ViewModifier {
-    let title: String
-    @Binding var value: Double
-    let resetTo: Double?
-    var isAtDefault: Bool? = nil
-    var defaultLabel: String? = nil
-    let onReset: () -> Void
-    var onResetOverride: (() -> Void)? = nil
-
-    func body(content: Content) -> some View {
-        if let resetTo {
-            if let onResetOverride {
-                let resetBinding = Binding<Double>(
-                    get: { value },
-                    set: { _ in onResetOverride() }
-                )
-                content.sliderReset(
-                    title,
-                    value: resetBinding,
-                    to: resetTo,
-                    isAtDefault: isAtDefault,
-                    defaultLabel: defaultLabel
-                )
-            } else {
-                content.sliderReset(
-                    title,
-                    value: $value,
-                    to: resetTo,
-                    isAtDefault: isAtDefault,
-                    defaultLabel: defaultLabel,
-                    onReset: onReset
-                )
+            HStack(spacing: 4) {
+                Text(title).font(LuttyTheme.secondaryFont).lineLimit(1)
+                Spacer(minLength: 4)
+                if spec.canReset {
+                    LuttyResetButton(title: spec.name, target: defaultLabel ?? "default") { interaction.reset() }
+                }
+                LuttyValueReadout(interaction: interaction, name: spec.name, readout: shown)
             }
-        } else {
-            content
+            .frame(minHeight: 24)
+            // The number and ↺ keep 24 pt targets without spreading the rows out.
+            .padding(.vertical, -3)
+            .zIndex(1)
+
+            LuttySliderTrack(interaction: interaction, track: spec.track, value: value, marker: marker)
+            LuttyValueEntryMessage(interaction: interaction)
         }
+        .contentShape(Rectangle())
+        .luttyValueInput(interaction, focused: $isFocused, ringOutset: 4)
+        .luttyValueAccessibility(interaction, name: spec.name, readout: shown, canReset: spec.canReset)
     }
 }
 
-/// Canonical inline value-slider row (`UX-203`), enforcing one slider behaviour across the app:
-/// 1. Live drag commits as one undo/Automation step via the caller's binding and `onEditingChanged` (existing coalescing).
-/// 2. Scroll over track nudges one step (`Shift` = 10 steps); arrow keys when focused; `Home`/`End` jump to bounds.
-/// 3. Double-click numeric readout opens inline text entry (`Return` commits, `Esc` cancels, out-of-range clamps with
-///    an inline cue).
-/// 4. Reset via `↺` (always visible, dimmed at default per `O-21`/`UXP-7`) or double-click on the slider knob restores
-///    the documented or configured default (`resetTo`).
-/// 5. Readout precision always represents `resetTo` and `step` honestly (`4.5%` never rounds to `"5%"`).
-/// 6. `Option`-drag engages fine precision (`fineFactor`, default `0.1` = 10× finer).
+/// The track and knob. The system slider draws them; the shared behaviour moves them, because the system one can't
+/// drag finely from where it is, reset, or let the panel scroll.
+private struct LuttySliderTrack: View {
+    @ObservedObject var interaction: LuttyValueInteraction
+    let track: ValueTrack
+    let value: Double
+    var marker: Double?
+    @GestureState private var pressing = false
+
+    /// From the edge of the track to the middle of the knob at either end.
+    private static let knobInset: CGFloat = 10
+
+    var body: some View {
+        let fraction = track.fraction(for: value)
+        Slider(value: .constant(fraction), in: 0...1)
+            .labelsHidden()
+            .focusable(false)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .frame(maxWidth: .infinity, minHeight: 20)
+            .overlay {
+                GeometryReader { proxy in
+                    let length = max(1, proxy.size.width - 2 * Self.knobInset)
+                    ZStack(alignment: .topLeading) {
+                        Color.clear
+                        if let marker {
+                            Rectangle()
+                                .fill(LuttyTheme.secondary)
+                                .frame(width: 1, height: 5)
+                                .offset(x: Self.knobInset + CGFloat(track.fraction(for: marker)) * length,
+                                        y: proxy.size.height - 5)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .updating($pressing) { _, pressing, _ in pressing = true }
+                            .onChanged { gesture in
+                                let pressed = Double((gesture.startLocation.x - Self.knobInset) / length)
+                                // A press on the knob holds it where it is. Elsewhere, the knob comes to the pointer.
+                                let onKnob = abs(pressed - fraction) * Double(length) <= Double(Self.knobInset)
+                                interaction.pointerMoved(gesture, width: length,
+                                                         jumpTo: onKnob ? nil : min(1, max(0, pressed)))
+                            }
+                            .onEnded { _ in interaction.pointerReleased() }
+                    )
+                    // Also ends a drag the system cancelled.
+                    .onChange(of: pressing) { _, pressing in if !pressing { interaction.pointerReleased() } }
+                }
+            }
+    }
+}
+
+/// Canonical inline value-slider row (`UX-203`): name, track, value and ↺ on one line.
 ///
-/// Documented non-linear exceptions (kept separate from `LuttyInlineSliderRow`; see `DESIGN.md` / `UX-205`):
-/// - Shot Speed (`SegmentSpeedPopover.swift`): logarithmic (`log2`) rate slider (`pow(2, logRate)`).
-/// - Tone & Detail / Tonal RGB (`PictureAdjustmentControls.swift`, `TonalRGBControls.swift`): cubic `StyleControlScale`
-///   shaping around neutral for fine near-neutral travel.
+/// It behaves as every value control does (`LuttyValueInteraction`), and its number always shows the default and the
+/// step in full (`4.5%` never rounds to `"5%"`).
 package struct LuttyInlineSliderRow: View {
     package let title: String
     package var subtitle: String? = nil
@@ -200,468 +221,89 @@ package struct LuttyInlineSliderRow: View {
     package var undoable: Bool = true
     package var onEditingChanged: (Bool) -> Void = { _ in }
 
-    /// View-local interaction state. Uses `@StateObject` rather than `@State` because Command Line Tools builds omit
-    /// Xcode's `SwiftUIMacros` plugin.
-    @StateObject private var state = SliderRowState()
-    @FocusState private var isRowFocused: Bool
-    @FocusState private var isTextFieldFocused: Bool
+    @StateObject private var interaction = LuttyValueInteraction()
+    @FocusState private var isFocused: Bool
     @Environment(\.isEnabled) private var isEnabled
 
-    @MainActor
-    private final class SliderRowState: ObservableObject {
-        @Published var isEditingText = false
-        @Published var draftText = ""
-        @Published var isHoveringTrack = false
-        @Published var clampCue: String? = nil
-        @Published var finePrecisionActive = false
-        @Published var customPrecisionDigits: Int? = nil
-        @Published var customPrecisionValue: Double? = nil
+    private var resolvedStep: Double {
+        SliderBehavior.resolveStep(explicit: step, range: range, resetTo: resetTo, quantize: quantize)
+    }
 
-        var dragMapper: SliderDragMapper?
-        var clampCueTask: Task<Void, Never>?
+    private var resolvedUnit: SliderValueUnit {
+        unit ?? SliderValueUnit.infer(fromSampleReadout: readout(resetTo), range: range)
+    }
 
-        func showClampCue(_ message: String) {
-            clampCueTask?.cancel()
-            clampCue = message
-            clampCueTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(2.4))
-                guard !Task.isCancelled else { return }
-                self?.clampCue = nil
-            }
-        }
+    /// The caller's text for `value`, with more decimal places when it would round away the default or a step.
+    private func honest(_ value: Double) -> String {
+        SliderBehavior.honestReadout(value: value, callerReadout: readout(value), unit: resolvedUnit,
+                                     resetTo: resetTo, step: resolvedStep, range: range)
+    }
 
-        func clearClampCue() {
-            clampCueTask?.cancel()
-            clampCueTask = nil
-            clampCue = nil
-        }
+    private var spec: LuttyValueSpec {
+        LuttyValueSpec(
+            name: accessibilityTitle ?? title,
+            value: $value,
+            track: ValueTrack(range: range, neutral: resetTo),
+            // Dragging stays smooth unless the caller rounds.
+            step: nil,
+            keyStep: resolvedStep,
+            quantize: quantize,
+            fineFactor: fineFactor,
+            readout: mixed ? readout(value) : honest(value),
+            unit: unit,
+            sample: { (range.upperBound, readout(range.upperBound)) },
+            mixed: mixed,
+            resetTo: resetTo,
+            isAtDefault: !mixed && (isAtDefault?(value) ?? (abs(value - resetTo) < 1e-9)),
+            onEditingChanged: onEditingChanged
+        )
+    }
+
+    /// What ↺ puts back. `readout` may only say "Mixed", so then the number is written out here.
+    private var defaultReadout: String {
+        mixed ? SliderBehavior.formatValue(resetTo, unit: resolvedUnit) : honest(resetTo)
     }
 
     package var body: some View {
-        let resolvedStep = SliderBehavior.resolveStep(
-            explicit: step,
-            range: range,
-            resetTo: resetTo,
-            quantize: quantize
-        )
-        let resolvedUnit = unit ?? SliderValueUnit.infer(
-            fromSampleReadout: readout(resetTo),
-            range: range
-        )
-        let extraDigits = activeExtraFractionDigits(resolvedStep: resolvedStep, resolvedUnit: resolvedUnit)
-        let reading = formattedReading(resolvedUnit: resolvedUnit, resolvedStep: resolvedStep, extraDigits: extraDigits)
-        let resetReadout = formattedResetReadout(resolvedUnit: resolvedUnit, resolvedStep: resolvedStep)
-        let resolvedAccessibilityTitle = accessibilityTitle ?? title
-        let atDefault = !mixed && (isAtDefault?(value) ?? (abs(value - resetTo) < 1e-9))
-        let fullKeyboardAccess = NSApp.isFullKeyboardAccessEnabled
-        let resetBinding = Binding<Double>(get: { value }, set: { _ in performReset() })
+        let spec = self.spec
+        let _ = interaction.configure(spec, isEnabled: isEnabled) { isFocused = true }
+        let shown = interaction.readout
 
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: LuttyTheme.rowSpacing) {
-                sliderLabel(fullKeyboardAccess: fullKeyboardAccess)
-
-                HStack(spacing: 6) {
-                    sliderControl(
-                        resolvedStep: resolvedStep,
-                        resolvedUnit: resolvedUnit,
-                        reading: reading,
-                        resolvedAccessibilityTitle: resolvedAccessibilityTitle
-                    )
-
-                    inlineReadoutOrEditor(
-                        reading: reading,
-                        resolvedUnit: resolvedUnit,
-                        resolvedStep: resolvedStep,
-                        resolvedAccessibilityTitle: resolvedAccessibilityTitle
-                    )
-                }
-                .sliderReset(
-                    resolvedAccessibilityTitle,
-                    value: resetBinding,
-                    to: resetTo,
-                    isAtDefault: atDefault,
-                    defaultLabel: resetReadout,
-                    undoable: undoable
-                )
-            }
-
-            if let cue = state.clampCue {
-                clampCueView(cue)
-            }
-        }
-        .contentShape(Rectangle())
-        .focusable(interactions: .edit)
-        .focused($isRowFocused)
-        .focusEffectDisabled(!fullKeyboardAccess)
-        .onKeyPress(phases: [.down, .repeat]) { press in
-            handleKeyPress(press, resolvedStep: resolvedStep)
-        }
-        .onDisappear {
-            state.clearClampCue()
-        }
-    }
-
-    // MARK: - Subviews
-
-    private func sliderLabel(fullKeyboardAccess: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(title)
-                .font(LuttyTheme.secondaryFont.weight(.medium))
-                .foregroundStyle(isRowFocused && !fullKeyboardAccess ? LuttyTheme.accent : LuttyTheme.primary)
-            if let subtitle {
-                Text(subtitle).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary)
-            }
-        }
-        .frame(width: labelWidth, alignment: .leading)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if isEnabled { isRowFocused = true }
-        }
-        .accessibilityHidden(true)
-    }
-
-    private func sliderControl(
-        resolvedStep: Double,
-        resolvedUnit: SliderValueUnit,
-        reading: String,
-        resolvedAccessibilityTitle: String
-    ) -> some View {
-        Slider(
-            value: dragBinding(resolvedStep: resolvedStep, resolvedUnit: resolvedUnit),
-            in: range,
-            label: { Text(resolvedAccessibilityTitle) },
-            onEditingChanged: { editing in
-                if editing {
-                    isRowFocused = true
-                    if state.isEditingText {
-                        cancelTextEditing()
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                        .foregroundStyle(LuttyTheme.primary)
+                    if let subtitle {
+                        Text(subtitle).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary)
                     }
-                    state.clearClampCue()
-                    var mapper = SliderDragMapper(range: range, fineFactor: fineFactor)
-                    mapper.begin(currentValue: value)
-                    state.dragMapper = mapper
-                } else {
-                    state.dragMapper?.end()
-                    state.finePrecisionActive = false
                 }
-                onEditingChanged(editing)
-            }
-        )
-        .labelsHidden()
-        .accessibilityValue(reading)
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: nudgeBy(1, resolvedStep: resolvedStep)
-            case .decrement: nudgeBy(-1, resolvedStep: resolvedStep)
-            @unknown default: break
-            }
-        }
-        .accessibilityAction(named: "Reset \(resolvedAccessibilityTitle)", performReset)
-        .accessibilityAction(named: "Edit \(resolvedAccessibilityTitle) Value") {
-            beginTextEditing(initialReading: reading)
-        }
-        // The row owns keyboard focus so arrow keys and Home/End step cleanly without a duplicate tab stop.
-        .focusable(false)
-        .onHover { hovering in
-            state.isHoveringTrack = hovering
-        }
-        .overlay {
-            SliderTrackInteractionOverlay(
-                active: state.isHoveringTrack && isEnabled && !state.isEditingText,
-                currentValue: value,
-                range: range,
-                onFocusRow: { isRowFocused = true },
-                onScrollSteps: { steps in nudgeBy(steps, resolvedStep: resolvedStep) },
-                onResetKnob: performReset
-            )
-            .accessibilityHidden(true)
-        }
-    }
+                .frame(width: labelWidth, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture { if isEnabled { isFocused = true } }
 
-    @ViewBuilder
-    private func inlineReadoutOrEditor(
-        reading: String,
-        resolvedUnit: SliderValueUnit,
-        resolvedStep: Double,
-        resolvedAccessibilityTitle: String
-    ) -> some View {
-        if state.isEditingText {
-            TextField(mixed ? "Mixed" : reading, text: $state.draftText)
-                .textFieldStyle(.plain)
-                .font(LuttyTheme.secondaryFont)
-                .monospacedDigit()
-                .multilineTextAlignment(.trailing)
-                .foregroundStyle(LuttyTheme.primary)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 2)
-                .background(LuttyTheme.canvas, in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
-                .overlay {
-                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                        .strokeBorder(LuttyTheme.accent, lineWidth: 1)
-                        .allowsHitTesting(false)
-                }
-                .frame(minWidth: max(readoutWidth, 52), maxWidth: max(readoutWidth, 72))
-                .focused($isTextFieldFocused)
-                .onAppear {
-                    DispatchQueue.main.async {
-                        if state.isEditingText {
-                            isTextFieldFocused = true
+                HStack(spacing: 0) {
+                    LuttySliderTrack(interaction: interaction, track: spec.track, value: value)
+                    LuttyValueReadout(interaction: interaction, name: spec.name, readout: shown,
+                                      colour: mixed ? LuttyTheme.accent : LuttyTheme.secondary,
+                                      width: readoutWidth)
+                        .padding(.leading, 6)
+                    if spec.isAtDefault {
+                        // Holds the space, so the track keeps its length when ↺ appears.
+                        Color.clear.frame(width: 24, height: 24)
+                    } else {
+                        LuttyResetButton(title: spec.name, target: defaultReadout, undoable: undoable) {
+                            interaction.reset()
                         }
                     }
                 }
-                .onSubmit {
-                    commitTextEditing(resolvedUnit: resolvedUnit, resolvedStep: resolvedStep)
-                }
-                .onExitCommand {
-                    cancelTextEditing()
-                }
-                .onKeyPress(.escape) {
-                    cancelTextEditing()
-                    return .handled
-                }
-                .onChange(of: isTextFieldFocused) { wasFocused, nowFocused in
-                    if wasFocused && !nowFocused && state.isEditingText {
-                        commitTextEditing(resolvedUnit: resolvedUnit, resolvedStep: resolvedStep)
-                    }
-                }
-                .accessibilityLabel("\(resolvedAccessibilityTitle) value")
-        } else {
-            Text(reading)
-                .monospacedDigit()
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(mixed ? LuttyTheme.accent : LuttyTheme.secondary)
-                .frame(width: readoutWidth, alignment: .trailing)
-                .contentShape(Rectangle())
-                .onTapGesture(count: 2) {
-                    beginTextEditing(initialReading: reading)
-                }
-                .accessibilityHidden(true)
-        }
-    }
-
-    private func clampCueView(_ cue: String) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: "exclamationmark.circle")
-                .font(LuttyTheme.captionFont)
-                .accessibilityHidden(true)
-            Text(cue)
-                .font(LuttyTheme.captionFont)
-                .lineLimit(1)
-        }
-        .foregroundStyle(LuttyTheme.warning)
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .accessibilityLabel(cue)
-    }
-
-    // MARK: - Interaction Helpers
-
-    private func dragBinding(resolvedStep: Double, resolvedUnit: SliderValueUnit) -> Binding<Double> {
-        Binding<Double>(
-            get: { value },
-            set: { proposed in
-                let optionHeld = NSEvent.modifierFlags.contains(.option)
-                if state.dragMapper == nil || state.dragMapper?.range != range || state.dragMapper?.fineFactor != fineFactor {
-                    state.dragMapper = SliderDragMapper(range: range, fineFactor: fineFactor)
-                }
-                let mapped = state.dragMapper?.update(proposed: proposed, currentValue: value, optionHeld: optionHeld) ?? proposed
-                state.finePrecisionActive = optionHeld
-                state.clearClampCue()
-                if optionHeld, quantize == nil {
-                    let fineStep = max(1e-6, resolvedStep * fineFactor)
-                    let snappedFine = StyleControlScale(range: range, neutral: resetTo, neutralSlope: 1)
-                        .snapped(mapped, step: fineStep)
-                    let baseRequired = SliderBehavior.requiredFractionDigits(
-                        resetTo: resetTo, step: resolvedStep, range: range, unit: resolvedUnit
-                    )
-                    state.customPrecisionDigits = min(3, baseRequired + 1)
-                    state.customPrecisionValue = snappedFine == 0 ? 0 : snappedFine
-                    applyValue(snappedFine, allowQuantize: false)
-                } else {
-                    if !optionHeld {
-                        state.customPrecisionDigits = nil
-                        state.customPrecisionValue = nil
-                    }
-                    applyValue(mapped, allowQuantize: true)
-                }
             }
-        )
-    }
-
-    private func nudgeBy(_ steps: Int, resolvedStep: Double) {
-        guard isEnabled else { return }
-        state.clearClampCue()
-        state.customPrecisionDigits = nil
-        state.customPrecisionValue = nil
-        let next = SliderBehavior.nudge(
-            value,
-            by: steps,
-            step: resolvedStep,
-            in: range,
-            anchor: resetTo,
-            quantize: quantize
-        )
-        applyValue(next, allowQuantize: false)
-    }
-
-    private func performReset() {
-        guard isEnabled else { return }
-        state.clearClampCue()
-        state.customPrecisionDigits = nil
-        state.customPrecisionValue = nil
-        state.isEditingText = false
-        isTextFieldFocused = false
-        if mixed || value != resetTo {
-            value = resetTo
+            LuttyValueEntryMessage(interaction: interaction)
         }
-        onEditingChanged(false)
-    }
-
-    private func handleKeyPress(_ press: KeyPress, resolvedStep: Double) -> KeyPress.Result {
-        guard isEnabled, !state.isEditingText else { return .ignored }
-        let steps = press.modifiers.contains(.shift) ? 10 : 1
-        switch press.key {
-        case .rightArrow, .upArrow:
-            nudgeBy(steps, resolvedStep: resolvedStep)
-        case .leftArrow, .downArrow:
-            nudgeBy(-steps, resolvedStep: resolvedStep)
-        case .home:
-            state.clearClampCue()
-            state.customPrecisionDigits = nil
-            state.customPrecisionValue = nil
-            applyValue(range.lowerBound, allowQuantize: false)
-        case .end:
-            state.clearClampCue()
-            state.customPrecisionDigits = nil
-            state.customPrecisionValue = nil
-            applyValue(range.upperBound, allowQuantize: false)
-        default:
-            return .ignored
-        }
-        return .handled
-    }
-
-    private func formattedReading(resolvedUnit: SliderValueUnit, resolvedStep: Double, extraDigits: Int) -> String {
-        if mixed {
-            return readout(value)
-        }
-        return SliderBehavior.honestReadout(
-            value: value,
-            callerReadout: readout(value),
-            unit: resolvedUnit,
-            resetTo: resetTo,
-            step: resolvedStep,
-            range: range,
-            extraFractionDigits: extraDigits
-        )
-    }
-
-    private func formattedResetReadout(resolvedUnit: SliderValueUnit, resolvedStep: Double) -> String {
-        if mixed {
-            return SliderBehavior.formatValue(
-                resetTo,
-                unit: resolvedUnit,
-                minFractionDigits: SliderBehavior.minimumFractionDigits(
-                    forDisplayValue: resetTo * resolvedUnit.displayScale
-                )
-            )
-        }
-        return SliderBehavior.honestReadout(
-            value: resetTo,
-            callerReadout: readout(resetTo),
-            unit: resolvedUnit,
-            resetTo: resetTo,
-            step: resolvedStep,
-            range: range
-        )
-    }
-
-    private func activeExtraFractionDigits(resolvedStep: Double, resolvedUnit: SliderValueUnit) -> Int {
-        if state.finePrecisionActive {
-            let base = SliderBehavior.requiredFractionDigits(
-                resetTo: resetTo,
-                step: resolvedStep,
-                range: range,
-                unit: resolvedUnit
-            )
-            return min(3, base + 1)
-        }
-        if let digits = state.customPrecisionDigits,
-           let remembered = state.customPrecisionValue,
-           abs(value - remembered) < 1e-9 {
-            return digits
-        }
-        return 0
-    }
-
-    /// Single value-write path so drags, scroll nudges, keyboard steps, and numeric commits all flow through the
-    /// caller's undoable, Automation-recorded binding.
-    private func applyValue(_ next: Double, allowQuantize: Bool = true, endGesture: Bool = false) {
-        let clamped = min(range.upperBound, max(range.lowerBound, next))
-        let quantized = allowQuantize ? (quantize?(clamped) ?? clamped) : clamped
-        let finalValue = min(range.upperBound, max(range.lowerBound, quantized))
-        let normalized = finalValue == 0 ? 0 : finalValue
-        if mixed || normalized != value {
-            value = normalized
-        }
-        if endGesture {
-            onEditingChanged(false)
-        }
-    }
-
-    private func beginTextEditing(initialReading: String) {
-        guard isEnabled else { return }
-        state.clearClampCue()
-        state.draftText = mixed ? "" : initialReading
-        state.isEditingText = true
-    }
-
-    private func cancelTextEditing() {
-        state.isEditingText = false
-        isTextFieldFocused = false
-        isRowFocused = true
-    }
-
-    private func commitTextEditing(resolvedUnit: SliderValueUnit, resolvedStep: Double) {
-        guard state.isEditingText else { return }
-        let entered = state.draftText
-        state.isEditingText = false
-        isTextFieldFocused = false
-        isRowFocused = true
-
-        switch SliderBehavior.parse(entered, unit: resolvedUnit, range: range, quantize: quantize) {
-        case .exact(let parsed):
-            state.clearClampCue()
-            state.customPrecisionDigits = SliderBehavior.minimumFractionDigits(
-                forDisplayValue: parsed * resolvedUnit.displayScale
-            )
-            state.customPrecisionValue = parsed
-            applyValue(parsed, allowQuantize: false, endGesture: true)
-        case .clamped(let clampedValue, let bound):
-            state.customPrecisionDigits = SliderBehavior.minimumFractionDigits(
-                forDisplayValue: clampedValue * resolvedUnit.displayScale
-            )
-            state.customPrecisionValue = clampedValue
-            applyValue(clampedValue, allowQuantize: false, endGesture: true)
-            let boundText = mixed
-                ? SliderBehavior.formatValue(
-                    clampedValue,
-                    unit: resolvedUnit,
-                    minFractionDigits: SliderBehavior.minimumFractionDigits(
-                        forDisplayValue: clampedValue * resolvedUnit.displayScale
-                    )
-                )
-                : SliderBehavior.honestReadout(
-                    value: clampedValue,
-                    callerReadout: readout(clampedValue),
-                    unit: resolvedUnit,
-                    resetTo: resetTo,
-                    step: resolvedStep,
-                    range: range
-                )
-            state.showClampCue(SliderBehavior.clampCueMessage(bound: bound, formattedLimit: boundText))
-        case .invalid:
-            break
-        }
+        .contentShape(Rectangle())
+        .luttyValueInput(interaction, focused: $isFocused, ringOutset: 3)
+        .luttyValueAccessibility(interaction, name: spec.name, readout: shown, canReset: !spec.isAtDefault)
     }
 
     package init(
@@ -700,133 +342,5 @@ package struct LuttyInlineSliderRow: View {
         self.accessibilityTitle = accessibilityTitle
         self.undoable = undoable
         self.onEditingChanged = onEditingChanged
-    }
-}
-
-/// Passive AppKit overlay for `LuttyInlineSliderRow` tracks (`hitTest` returns `nil`), monitoring scroll-wheel nudges,
-/// click-to-focus, and double-click-on-knob reset only while the pointer hovers the track (mirroring `StyleTileScroll`).
-private struct SliderTrackInteractionOverlay: NSViewRepresentable {
-    let active: Bool
-    let currentValue: Double
-    let range: ClosedRange<Double>
-    let onFocusRow: () -> Void
-    let onScrollSteps: (Int) -> Void
-    let onResetKnob: () -> Void
-
-    func makeNSView(context: Context) -> Region { Region() }
-
-    func updateNSView(_ view: Region, context: Context) {
-        view.currentValue = currentValue
-        view.range = range
-        view.onFocusRow = onFocusRow
-        view.onScrollSteps = onScrollSteps
-        view.onResetKnob = onResetKnob
-        view.active = active
-    }
-
-    static func dismantleNSView(_ view: Region, coordinator: ()) {
-        view.active = false
-    }
-
-    final class Region: NSView {
-        var currentValue: Double = 0
-        var range: ClosedRange<Double> = 0...1
-        var onFocusRow: (() -> Void)?
-        var onScrollSteps: ((Int) -> Void)?
-        var onResetKnob: (() -> Void)?
-        var active = false { didSet { updateMonitor() } }
-
-        private var monitor: Any?
-        private var scrollAccumulator = SliderScrollAccumulator()
-        private var beganScrollHere = false
-        private var capturedScrollGesture = false
-
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            updateMonitor()
-        }
-
-        private func updateMonitor() {
-            if active, window != nil {
-                guard monitor == nil else { return }
-                monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .leftMouseDown]) { [weak self] event in
-                    guard let self, self.active, self.window === event.window else { return event }
-                    let localPoint = self.convert(event.locationInWindow, from: nil)
-                    guard self.visibleRect.contains(localPoint) else { return event }
-                    return self.handle(event, localPoint: localPoint)
-                }
-            } else if let monitor {
-                beganScrollHere = false
-                capturedScrollGesture = false
-                scrollAccumulator.reset()
-                NSEvent.removeMonitor(monitor)
-                self.monitor = nil
-            }
-        }
-
-        private func handle(_ event: NSEvent, localPoint: NSPoint) -> NSEvent? {
-            switch event.type {
-            case .leftMouseDown:
-                guard !event.modifierFlags.contains(.control) else { return event }
-                if event.clickCount == 1 {
-                    onFocusRow?()
-                    return event
-                }
-                if event.clickCount == 2,
-                   SliderBehavior.isPointOnKnob(
-                       x: Double(localPoint.x),
-                       trackWidth: Double(bounds.width),
-                       value: currentValue,
-                       range: range,
-                       isRightToLeft: userInterfaceLayoutDirection == .rightToLeft
-                   ) {
-                    onResetKnob?()
-                    return nil
-                }
-                return event
-
-            case .scrollWheel:
-                if !event.momentumPhase.isEmpty {
-                    let shouldConsume = capturedScrollGesture
-                    if event.momentumPhase.contains(.ended) || event.momentumPhase.contains(.cancelled) {
-                        capturedScrollGesture = false
-                    }
-                    return shouldConsume ? nil : event
-                }
-                if !event.phase.isEmpty {
-                    if event.phase.contains(.began) || event.phase.contains(.mayBegin) {
-                        beganScrollHere = true
-                        capturedScrollGesture = true
-                        scrollAccumulator.reset()
-                    }
-                    guard beganScrollHere else {
-                        capturedScrollGesture = false
-                        return event
-                    }
-                    if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
-                        beganScrollHere = false
-                        scrollAccumulator.reset()
-                    }
-                } else {
-                    capturedScrollGesture = false
-                }
-                let steps = scrollAccumulator.consume(
-                    deltaX: Double(event.scrollingDeltaX),
-                    deltaY: Double(event.scrollingDeltaY),
-                    isPrecise: event.hasPreciseScrollingDeltas,
-                    shiftHeld: event.modifierFlags.contains(.shift)
-                )
-                if steps != 0 {
-                    onScrollSteps?(steps)
-                }
-                let hasDelta = event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0
-                return (capturedScrollGesture || hasDelta) ? nil : event
-
-            default:
-                return event
-            }
-        }
     }
 }

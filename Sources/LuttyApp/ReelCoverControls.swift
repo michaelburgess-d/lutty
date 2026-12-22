@@ -46,7 +46,7 @@ struct ReelCoverControls: View {
     }
 
     static func summaryDetail(for workspace: Workspace) -> String {
-        guard let cover = workspace.grade.reelCover else { return "Frame 0" }
+        guard let cover = workspace.grade.reelCover else { return "0:00.0" }
         let seconds = workspace.currentReelCoverResolved?.editedSeconds ?? 0
         let offset = cover.gridOffset
         let gridText = abs(offset) < 0.005
@@ -88,8 +88,8 @@ struct ReelCoverControls: View {
             )
             VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                 HStack(alignment: .top, spacing: 10) {
-                    thumbnailBox(image: preview.fullImage, failed: preview.failed, title: "9:16 Reel", width: 54, height: 96)
-                    thumbnailBox(image: preview.gridImage, failed: preview.failed, title: "3:4 Grid", width: 72, height: 96)
+                    thumbnailBox(image: preview.fullImage, failed: preview.failed, title: "Cover", width: 54, height: 96)
+                    thumbnailBox(image: preview.gridImage, failed: preview.failed, title: "In Your Grid", width: 72, height: 96)
                     Spacer(minLength: 0)
                 }
 
@@ -99,9 +99,9 @@ struct ReelCoverControls: View {
 
                 HStack(spacing: 6) {
                     LuttyIconButton(
-                        title: "Set to Playhead",
+                        title: "Use This Frame",
                         systemImage: "pin",
-                        detail: "Use the current edited playhead frame as this clip's Reel Cover.",
+                        detail: "Makes the frame at the playhead this video’s Reel cover.",
                         shortcut: .setReelCover,
                         showsTitle: true
                     ) {
@@ -110,53 +110,51 @@ struct ReelCoverControls: View {
                     LuttyIconButton(
                         title: "Jump to Cover",
                         systemImage: "arrow.uturn.left",
-                        detail: "Seek the playhead to the committed Reel Cover frame."
+                        detail: "Moves the playhead to the cover."
                     ) {
                         workspace.jumpToReelCover()
                     }
-                    .disabled(cover == nil)
+                    .luttyDisabled(reason: cover == nil ? "Choose a cover first." : nil, title: "Jump to Cover")
                     LuttyIconButton(
-                        title: "Clear",
+                        title: "Clear Cover",
                         systemImage: "xmark",
-                        detail: "Clear the Reel Cover and return to frame 0."
+                        detail: "Goes back to the first frame, at 0:00.0."
                     ) {
                         workspace.clearReelCover()
                     }
-                    .disabled(cover == nil)
+                    .luttyDisabled(reason: cover == nil ? "The cover is already the first frame." : nil, title: "Clear Cover")
                 }
 
                 if cover != nil {
-                    VStack(alignment: .leading, spacing: 2) {
-                        LuttySliderHeader(
-                            title: "Cover grid offset",
-                            value: gridOffset.formatted(.percent.precision(.fractionLength(0)))
-                        )
-                        Slider(value: offsetBinding, in: -1...1, onEditingChanged: workspace.sliderEditing) {
-                            Text("Cover grid offset")
-                        }
-                        .labelsHidden()
-                        .accessibilityValue(gridOffset.formatted(.percent.precision(.fractionLength(0))))
-                        .sliderReset("Cover grid offset", value: offsetBinding, to: 0.0)
-                    }
+                    LuttySlider(
+                        title: "Position in grid",
+                        value: offsetBinding,
+                        range: -1...1,
+                        step: 0.01,
+                        readout: gridOffset.formatted(.percent.precision(.fractionLength(0))),
+                        resetTo: 0,
+                        defaultLabel: "centred",
+                        onEditingChanged: workspace.sliderEditing
+                    )
                 }
 
-                Button("Preview in Profile Grid →") {
+                Button("Preview in Profile Grid") {
                     workspace.openProfileGridPreview()
                 }
                 .buttonStyle(LuttyLinkButtonStyle())
                 .optionTooltip(
                     "Preview in Profile Grid",
-                    detail: "Open Profile Grid on the stage to check how this Reel Cover's 3:4 grid crop sits alongside neighbouring posts."
+                    detail: "Shows this cover among your other posts, cropped the way your grid crops it."
                 )
                 .accessibilityIdentifier("lutty.export.reelCover.openProfileGrid")
 
                 if isReelTarget {
-                    Toggle("Export Cover JPEG", isOn: $workspace.exportReelCover)
-                        .optionTooltip("Export Cover JPEG", detail: "Writes a matching 1080 × 1920 <stem>__cover.jpg beside the Reel MP4.")
+                    Toggle("Save a cover beside the Reel", isOn: $workspace.exportReelCover)
+                        .optionTooltip("Save a Cover Beside the Reel", detail: "Adds a 1080 × 1920 photo of the cover, with the same name and __cover.jpg at the end.")
                     LuttyIconButton(
-                        title: "Export Cover Only",
+                        title: "Save Cover Only",
                         systemImage: "photo.badge.arrow.down",
-                        detail: "Export just the graded Reel Cover JPEG without re-encoding the video.",
+                        detail: "Saves the cover as a JPEG now, without exporting the video.",
                         showsTitle: true
                     ) {
                         workspace.exportReelCoverOnly()
@@ -190,7 +188,8 @@ struct ReelCoverControls: View {
                     Image(systemName: "exclamationmark.triangle")
                         .font(LuttyTheme.secondaryFont)
                         .foregroundStyle(LuttyTheme.secondary)
-                        .help("Could not decode the Reel Cover preview frame.")
+                        .accessibilityLabel("Cover preview unavailable")
+                        .optionTooltip("No Preview", detail: "Lutty couldn’t read this frame. Try another moment for the cover.")
                 } else {
                     ProgressView().controlSize(.mini)
                 }

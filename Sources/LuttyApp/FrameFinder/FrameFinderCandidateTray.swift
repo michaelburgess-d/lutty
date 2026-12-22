@@ -34,7 +34,7 @@ struct FrameFinderCandidateTray: View {
             LuttyDivider().allowsHitTesting(false)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Candidate frames")
+        .accessibilityLabel("Frames found")
         .accessibilityIdentifier("lutty.frameFinder.candidateTray")
     }
 
@@ -52,8 +52,8 @@ struct FrameFinderCandidateTray: View {
                 }
                 Text(
                     controller.planning
-                        ? "Planning frames…"
-                        : "\(included) of \(total) \(total == 1 ? "frame" : "frames") included"
+                        ? "Finding frames…"
+                        : "\(included) of \(total) \(total == 1 ? "frame" : "frames") chosen"
                 )
                 .font(LuttyTheme.captionFont.weight(.semibold))
                 .monospacedDigit()
@@ -66,21 +66,23 @@ struct FrameFinderCandidateTray: View {
                     controller.selectAllCandidates()
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                .optionTooltip("Include All", detail: "Check all candidate frames for export.")
+                .accessibilityLabel("Choose all frames")
+                .optionTooltip("Choose All", detail: "Ticks every frame, so they are all exported.")
 
                 Button("None") {
                     controller.selectNoCandidates()
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                .optionTooltip("Include None", detail: "Uncheck all candidate frames.")
+                .accessibilityLabel("Choose no frames")
+                .optionTooltip("Choose None", detail: "Unticks every frame, so you can tick only the ones you want.")
 
                 if total > 1 {
-                    Button("Keep 1/Row") {
+                    Button("Keep One per Row") {
                         controller.keepOnePerRow()
                     }
                     .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
                     .accessibilityIdentifier("lutty.frameFinder.keepOnePerRow")
-                    .optionTooltip("Keep One per Row", detail: "Keep one pinned, inspected, highest-scored, or centre frame per cue or target.")
+                    .optionTooltip("Keep One per Row", detail: "Keeps one frame at each moment and unticks the rest. Pinned frames come first, then the one you’re viewing, then the best match.")
                 }
             }
 
@@ -88,50 +90,52 @@ struct FrameFinderCandidateTray: View {
 
             if hasInspected {
                 HStack(spacing: 4) {
-                    Button("−1f") {
+                    Button("−1 Frame") {
                         controller.stepInspectedFrame(by: -1)
                     }
                     .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                    .optionTooltip("Previous Frame", detail: "Step backward by one real video frame to fine-tune the playhead.")
+                    .accessibilityLabel("Previous frame")
+                    .optionTooltip("Previous Frame", detail: "Moves the preview back one frame. Use Replace with Playhead to keep it.")
 
-                    Button("+1f") {
+                    Button("+1 Frame") {
                         controller.stepInspectedFrame(by: 1)
                     }
                     .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                    .optionTooltip("Next Frame", detail: "Step forward by one real video frame to fine-tune the playhead.")
+                    .accessibilityLabel("Next frame")
+                    .optionTooltip("Next Frame", detail: "Moves the preview on one frame. Use Replace with Playhead to keep it.")
 
                     Button("Replace with Playhead") {
                         controller.replaceInspectedWithPlayhead()
                     }
                     .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
                     .accessibilityIdentifier("lutty.frameFinder.replaceWithPlayhead")
-                    .optionTooltip("Replace with Playhead", detail: "Replace the inspected tile with the exact frame currently shown at the playhead and pin it.")
+                    .optionTooltip("Replace with Playhead", detail: "Swaps the frame you chose below for the one in the preview, and pins it.")
                 }
             }
 
-            Button("+ Moment") {
+            Button("Add Moment") {
                 controller.addMomentAtPlayhead()
             }
             .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
             .disabled(!workspace.canAddMoment)
-            .optionTooltip("Add Moment", detail: "Persist an undoable Moment at the current playhead (M).")
+            .optionTooltip("Add Moment", detail: "Marks this place in the video, so you can come back to it. Press M to do the same.")
 
-            Button("Regenerate") {
+            Button("Find Again") {
                 controller.requestRegeneratePlan()
             }
             .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
             .disabled(controller.planning)
-            .optionTooltip("Regenerate Candidates", detail: "Recompute candidates for the current target and window; asks before replacing reviewed picks.")
+            .optionTooltip("Find Again", detail: "Looks again with the settings on the right. If you have already chosen frames, Lutty asks before replacing them.")
 
             LuttySegments(
-                title: "Candidate view mode",
+                title: "Show frames as",
                 selection: $controller.trayMode,
                 choices: FrameCandidateTrayMode.allCases.map { LuttyChoice($0, $0.title) },
                 showsTitle: true,
                 detail: { mode in
                     switch mode {
-                    case .strip: "Show candidate frames in a single compact filmstrip."
-                    case .contactSheet: "Expand into a multi-row contact sheet grouped by cue or target."
+                    case .strip: "One row of frames."
+                    case .contactSheet: "A row for each line or moment."
                     }
                 }
             )
@@ -149,28 +153,30 @@ struct FrameFinderCandidateTray: View {
                 .font(LuttyTheme.captionFont)
                 .foregroundStyle(LuttyTheme.warning)
                 .accessibilityHidden(true)
-            Text("This row has \(prompt.reviewedCount) reviewed \(prompt.reviewedCount == 1 ? "pick" : "picks"). Keep pinned picks or replace all?")
+            Text(prompt.pinnedCount > 0
+                 ? "You have already chosen \(prompt.reviewedCount) \(prompt.reviewedCount == 1 ? "frame" : "frames") here. Keep the pinned ones, or replace them all?"
+                 : "You have already chosen \(prompt.reviewedCount) \(prompt.reviewedCount == 1 ? "frame" : "frames") here. Replace them all?")
                 .font(LuttyTheme.captionFont)
                 .foregroundStyle(LuttyTheme.primary)
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             if prompt.pinnedCount > 0 {
                 Button("Keep Pinned (\(prompt.pinnedCount))") {
                     controller.confirmRegenerate(keepPinned: true)
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                .optionTooltip("Keep Pinned Picks", detail: "Regenerate unpinned candidates while keeping pinned frames.")
+                .optionTooltip("Keep Pinned", detail: "Finds new frames and leaves the pinned ones alone.")
             }
             Button("Replace All") {
                 controller.confirmRegenerate(keepPinned: false)
             }
             .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-            .optionTooltip("Replace All", detail: "Discard reviewed changes and regenerate all candidates.")
+            .optionTooltip("Replace All", detail: "Finds new frames and forgets the ones you ticked, swapped or pinned here.")
             Button("Cancel") {
                 controller.cancelRegeneratePrompt()
             }
             .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-            .optionTooltip("Cancel", detail: "Keep the current reviewed candidates.")
+            .optionTooltip("Cancel", detail: "Leaves the frames as they are.")
         }
         .padding(.horizontal, WorkspaceTray.sharedLeadingInset)
         .padding(.vertical, 5)
@@ -181,23 +187,23 @@ struct FrameFinderCandidateTray: View {
 
     private var emptyTrayBody: some View {
         let message: String = if controller.planning {
-            "Planning candidate frames…"
+            "Finding frames…"
         } else if let error = controller.planError {
             error
         } else {
             switch controller.locateMode {
             case .subtitles:
-                "Choose a subtitle track or drop an SRT/VTT file, then select one or more cues."
+                "Choose subtitles on the right, then click a line. The frames appear here."
             case .time:
-                "Enter a timestamp or time range in the inspector to preview candidate frames."
+                "Type a time on the right. The frames appear here."
             case .moments:
-                "Add or select a Moment in the inspector to preview candidate frames."
+                "Click a moment on the right, or press M to mark one. The frames appear here."
             }
         }
         return HStack(spacing: 8) {
             Image(systemName: "photo.on.rectangle.angled")
                 .font(LuttyTheme.iconMediumFont)
-                .foregroundStyle(LuttyTheme.muted)
+                .foregroundStyle(LuttyTheme.secondary)
                 .accessibilityHidden(true)
             Text(message)
                 .font(LuttyTheme.secondaryFont)
@@ -255,16 +261,15 @@ struct FrameFinderCandidateTray: View {
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                             Text(group.timeSummary)
-                                .font(LuttyTheme.microFont.monospaced())
+                                .font(LuttyTheme.captionFont.monospaced())
                                 .monospacedDigit()
                                 .foregroundStyle(LuttyTheme.secondary)
                                 .lineLimit(1)
                             Spacer(minLength: 4)
                             let rowIncluded = group.items.count(where: \.included)
-                            Text("\(rowIncluded)/\(group.items.count) kept")
-                                .font(LuttyTheme.microFont.monospaced())
-                                .monospacedDigit()
-                                .foregroundStyle(LuttyTheme.muted)
+                            Text("\(rowIncluded) of \(group.items.count) chosen")
+                                .font(LuttyTheme.captionFont.monospacedDigit())
+                                .foregroundStyle(LuttyTheme.secondary)
                         }
 
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -303,9 +308,9 @@ struct FrameFinderCandidateTray: View {
         guard let targets = controller.currentPlan?.targets,
               let groupIndex = item.pick.groups.first,
               targets.indices.contains(groupIndex) else {
-            return "Frame #\(item.id)"
+            return "Frame \(item.id)"
         }
-        return targets[groupIndex].label?.isEmpty == false ? targets[groupIndex].label! : "Target \(groupIndex + 1)"
+        return targets[groupIndex].label?.isEmpty == false ? targets[groupIndex].label! : "Moment \(groupIndex + 1)"
     }
 }
 
@@ -335,15 +340,15 @@ private struct FrameFinderCandidateTile: View {
         let voiceOverDescription: String = {
             var parts = [targetLabel, "at \(primaryTime)"]
             if showDualClock && abs(item.pick.time - item.pick.source) > 0.005 {
-                parts.append("source \(sourceTime)")
+                parts.append("original time \(sourceTime)")
             }
             if let score = item.pick.score {
-                parts.append(String(format: "score %.0f percent", score * 100))
+                parts.append(String(format: "match %.0f percent", score * 100))
             }
             if !item.pick.reasons.isEmpty {
                 parts.append(item.pick.reasons.joined(separator: ", "))
             }
-            parts.append(item.included ? "Included" : "Excluded")
+            parts.append(item.included ? "Chosen for export" : "Not chosen")
             if item.pinned { parts.append("Pinned") }
             if item.manuallyReplaced { parts.append("Replaced from playhead") }
             return parts.joined(separator: ", ")
@@ -378,7 +383,7 @@ private struct FrameFinderCandidateTile: View {
                     HStack(spacing: 4) {
                         if let score = item.pick.score {
                             Text(String(format: "%.0f%%", min(1, max(0, score)) * 100))
-                                .font(LuttyTheme.microFont.monospaced().weight(.semibold))
+                                .font(LuttyTheme.captionFont.monospaced().weight(.semibold))
                                 .monospacedDigit()
                                 .foregroundStyle(LuttyTheme.primary)
                                 .padding(.horizontal, 5)
@@ -390,7 +395,7 @@ private struct FrameFinderCandidateTile: View {
                         }
                         if item.manuallyReplaced {
                             Text("Edited")
-                                .font(LuttyTheme.microFont.weight(.semibold))
+                                .font(LuttyTheme.captionFont.weight(.semibold))
                                 .foregroundStyle(LuttyTheme.warning)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 2)
@@ -402,7 +407,7 @@ private struct FrameFinderCandidateTile: View {
                         Spacer(minLength: 0)
                         if isInspected {
                             Text("Viewing")
-                                .font(LuttyTheme.microFont.weight(.semibold))
+                                .font(LuttyTheme.captionFont.weight(.semibold))
                                 .foregroundStyle(LuttyTheme.accentInk)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 2)
@@ -421,7 +426,7 @@ private struct FrameFinderCandidateTile: View {
             .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
             .accessibilityLabel(voiceOverDescription)
             .accessibilityAddTraits(isInspected ? .isSelected : [])
-            .accessibilityAction(named: item.included ? "Exclude frame" : "Include frame") {
+            .accessibilityAction(named: item.included ? "Leave out of export" : "Choose for export") {
                 onToggleInclude()
             }
             .accessibilityAction(named: item.pinned ? "Unpin frame" : "Pin frame") {
@@ -430,8 +435,8 @@ private struct FrameFinderCandidateTile: View {
             .optionTooltip(
                 primaryTime,
                 detail: item.pick.reasons.isEmpty
-                    ? "Click to inspect in preview."
-                    : "Click to inspect · \(item.pick.reasons.joined(separator: ", "))"
+                    ? "Shows this frame in the preview."
+                    : "Shows this frame in the preview. Chosen for: \(item.pick.reasons.joined(separator: ", "))."
             )
 
             // Footer row: include checkbox, timecode, pin toggle
@@ -443,31 +448,26 @@ private struct FrameFinderCandidateTile: View {
                             .foregroundStyle(item.included ? LuttyTheme.accent : LuttyTheme.secondary)
                             .accessibilityHidden(true)
                         Text(primaryTime)
-                            .font(LuttyTheme.microFont.monospaced().weight(isInspected ? .semibold : .regular))
+                            .font(LuttyTheme.captionFont.monospaced().weight(isInspected ? .semibold : .regular))
                             .monospacedDigit()
-                            .foregroundStyle(item.included ? LuttyTheme.primary : LuttyTheme.muted)
+                            .foregroundStyle(item.included ? LuttyTheme.primary : LuttyTheme.secondary)
                             .lineLimit(1)
                     }
+                    .frame(minHeight: 24)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
-                .accessibilityLabel(item.included ? "Exclude frame \(primaryTime)" : "Include frame \(primaryTime)")
-                .optionTooltip("Include in Export", detail: item.included ? "Uncheck to exclude this frame from export." : "Check to include this frame in export.")
+                .accessibilityLabel(item.included ? "Leave out frame at \(primaryTime)" : "Choose frame at \(primaryTime)")
+                .optionTooltip(item.included ? "Leave Out" : "Choose for Export", detail: item.included ? "Untick to leave this frame out of the export." : "Tick to export this frame.")
 
                 Spacer(minLength: 2)
 
                 Button(action: onTogglePin) {
-                    HStack(spacing: 2) {
-                        Image(systemName: item.pinned ? "pin.fill" : "pin")
-                            .font(LuttyTheme.microFont)
-                            .accessibilityHidden(true)
-                        Text(item.pinned ? "Pinned" : "Pin")
-                            .font(LuttyTheme.microFont)
-                    }
-                    .foregroundStyle(item.pinned ? LuttyTheme.accent : LuttyTheme.muted)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1.5)
+                    Image(systemName: item.pinned ? "pin.fill" : "pin")
+                        .font(LuttyTheme.captionFont)
+                    .foregroundStyle(item.pinned ? LuttyTheme.accent : LuttyTheme.secondary)
+                    .frame(width: 24, height: 24)
                     .background {
                         if item.pinned {
                             RoundedRectangle(cornerRadius: LuttyTheme.microCornerRadius)
@@ -478,16 +478,16 @@ private struct FrameFinderCandidateTile: View {
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
-                .accessibilityLabel(item.pinned ? "Unpin frame \(primaryTime)" : "Pin frame \(primaryTime)")
-                .optionTooltip("Pin Pick", detail: "Keep this pick when regenerating the row.")
+                .accessibilityLabel(item.pinned ? "Unpin frame at \(primaryTime)" : "Pin frame at \(primaryTime)")
+                .optionTooltip(item.pinned ? "Unpin" : "Pin", detail: item.pinned ? "Lets Find Again replace this frame." : "Keeps this frame when you click Find Again.")
             }
             .frame(width: thumbnailSize.width)
 
             if showDualClock && abs(item.pick.time - item.pick.source) > 0.005 {
-                Text("Src \(sourceTime)")
-                    .font(LuttyTheme.microFont.monospaced())
+                Text("Original \(sourceTime)")
+                    .font(LuttyTheme.captionFont.monospaced())
                     .monospacedDigit()
-                    .foregroundStyle(LuttyTheme.muted)
+                    .foregroundStyle(LuttyTheme.secondary)
                     .lineLimit(1)
                     .frame(width: thumbnailSize.width, alignment: .leading)
             }

@@ -381,17 +381,10 @@ struct CompositeRegionsCanvasOverlay: View {
             if isSelected {
                 HStack {
                     Spacer(minLength: 0)
-                    Button {
+                    LuttyCloseButton(label: "Delete \(title)", detail: "Removes this region. Press ⌫ to do the same.") {
                         composite.removeDraftRegion(id: region.id)
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(.white, Color.black.opacity(0.75))
                     }
-                    .buttonStyle(.plain)
-                    .padding(4)
-                    .help("Delete region (⌫)")
-                    .accessibilityLabel("Delete \(title)")
+                    .background(LuttyTheme.panel.opacity(0.9), in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
                 }
             }
         }
@@ -504,6 +497,7 @@ struct CompositeRegionsCanvasOverlay: View {
             }
             .buttonStyle(LuttyButtonStyle())
             .disabled(composite.isDetectingRegions)
+            .optionTooltip("Detect Again", detail: "Looks for the screen and camera again. It replaces the regions shown now.")
 
             LuttyTitleMenu(
                 "Add Region",
@@ -555,6 +549,7 @@ struct CompositeRegionsCanvasOverlay: View {
                 composite.cancelRegionEditing()
             }
             .buttonStyle(LuttyButtonStyle())
+            .optionTooltip("Cancel", detail: "Goes back without using these regions.")
 
             Button {
                 composite.commitRegionEdits()
@@ -565,6 +560,7 @@ struct CompositeRegionsCanvasOverlay: View {
             .buttonStyle(LuttyButtonStyle(prominent: true))
             .disabled(composite.isDetectingRegions)
             .accessibilityIdentifier("lutty.composite.regions.apply")
+            .optionTooltip("Use These Regions", detail: "Makes a separate source from each region, so layouts can move them around.")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
@@ -846,7 +842,7 @@ struct CompositeRegionsSectionContent: View {
                     hideOthersSection
                 }
             } else {
-                LuttyRowNote("Carve a Zoom, Teams, Meet, or screen+webcam video into Screen and Camera sources automatically.")
+                LuttyRowNote("For a Zoom, Teams or Meet recording, or any video with the screen and camera together. Lutty splits it into Screen and Camera.")
             }
         }
     }
@@ -856,10 +852,9 @@ struct CompositeRegionsSectionContent: View {
     private var primaryActionRow: some View {
         VStack(alignment: .leading, spacing: 6) {
             LuttyIconButton(
-                title: "New from One Recording…",
+                title: "Split One Recording…",
                 systemImage: "viewfinder.rectangular",
-                detail: "Pick a pre-composited recording and detect Screen, Camera, and Ignore regions automatically.",
-                prominent: !composite.hasSingleRecordingRegions && !composite.isEditingRegions,
+                detail: "Choose a video that shows the screen and the camera together. Lutty finds each part so you can lay them out again.",
                 showsTitle: true
             ) {
                 composite.presentNewFromSingleRecordingPanel()
@@ -920,10 +915,11 @@ struct CompositeRegionsSectionContent: View {
                     .font(LuttyTheme.secondaryFont.monospacedDigit())
                     .foregroundStyle(LuttyTheme.secondary)
                 Spacer(minLength: 0)
-                Button("Cancel", role: .destructive) {
+                Button("Cancel") {
                     composite.cancelRegionDetection()
                 }
                 .buttonStyle(LuttyButtonStyle())
+                .optionTooltip("Cancel", detail: "Stops looking. You can still draw regions yourself.")
             }
         }
     }
@@ -975,6 +971,7 @@ struct CompositeRegionsSectionContent: View {
                     get: { composite.selectedStretchIndex },
                     set: { composite.selectRegionStretch(index: $0) }
                 ), choices: choices)
+                .optionTooltip("Stretch", detail: "The picture was arranged differently in each stretch, so each has its own regions.")
             }
 
             LuttyPicker(
@@ -1017,6 +1014,7 @@ struct CompositeRegionsSectionContent: View {
                         .font(LuttyTheme.captionFont.weight(.medium))
                 }
                 .buttonStyle(LuttyButtonStyle())
+                .optionTooltip("Add Region", detail: "Adds a box you can move and resize on the recording.")
             }
 
             if regions.isEmpty {
@@ -1068,7 +1066,7 @@ struct CompositeRegionsSectionContent: View {
                         }
                         if let scale = lowResScale {
                             LuttyStatusPill(String(format: "%.1f×", scale), tint: LuttyTheme.warning)
-                                .help(lowResHelp ?? "Region enlarges > 1.5×.")
+                                .optionTooltip("May Look Soft", detail: lowResHelp ?? "This region is shown more than 1.5 times larger than it was recorded.")
                         }
                     }
                     .contentShape(Rectangle())
@@ -1274,6 +1272,7 @@ struct CompositeRegionsSectionContent: View {
                     LuttyChoice(CompositeIgnoreRegion.Style.cover, "Cover"),
                 ]
             )
+            .optionTooltip("Mode", detail: "Blur softens these parts. Cover hides them completely.")
             .disabled(!composite.project.hideIgnoredRegions && composite.project.ignoreRegions.isEmpty)
         }
     }

@@ -47,19 +47,11 @@ struct PostNotesSection: View {
         }
     }
 
-    private var isInstagramCounterContext: Bool {
-        if workspace.batchExportMode == .carousel { return true }
-        if workspace.batchExportMode == .exportSet, let set = workspace.selectedExportSet {
-            return set.members.contains { InstagramPreflight.isInstagramPreset($0.preset) }
-        }
-        return workspace.activeExportBaseTarget.isSocialPreset
-    }
-
     var body: some View {
         let notes = workspace.currentPostNotes
         let metrics = notes.metrics
         let hasSelection = workspace.selection != nil
-        let isSocialPreset = isInstagramCounterContext
+        let isSocialPreset = workspace.exportIsForPosting
         let showsMultiScopeNote = workspace.exportScope != .current
         LuttyDisclosure("Post Notes", id: "export.notes", systemImage: "text.quote",
                         detail: headerDetail(for: notes)) {
@@ -74,7 +66,7 @@ struct PostNotesSection: View {
                 let altTextTooltip = "Keep alt text concise (~100 characters recommended; 1,000 max)."
                 let altTextDetail: String? = notes.altText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? nil
-                    : "\(metrics.altTextCount.formatted()) chars"
+                    : "\(metrics.altTextCount.formatted()) characters"
 
                 VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                     if showsMultiScopeNote, let currentFile = workspace.selection {
@@ -89,12 +81,13 @@ struct PostNotesSection: View {
                             Spacer(minLength: 4)
                             if isSocialPreset {
                                 let overHardLimit = metrics.exceedsCaptionLimit || metrics.exceedsHashtagGuidance
-                                Text("\(metrics.characterCount.formatted()) / 2,200 · \(metrics.hashtagCount) #")
+                                Text(ExportSummary.captionCount(characters: metrics.characterCount, limit: InstagramCaptionMetrics.captionLimit,
+                                                                hashtags: metrics.hashtagCount))
                                     .font(LuttyTheme.captionFont.monospacedDigit())
                                     .foregroundStyle(overHardLimit ? LuttyTheme.error : LuttyTheme.secondary)
                                     .optionTooltip("Caption Limits", detail: captionTooltip)
                             } else if metrics.characterCount > 0 {
-                                Text("\(metrics.characterCount.formatted()) chars")
+                                Text("\(metrics.characterCount.formatted()) characters")
                                     .font(LuttyTheme.captionFont.monospacedDigit())
                                     .foregroundStyle(LuttyTheme.secondary)
                             }
@@ -118,12 +111,12 @@ struct PostNotesSection: View {
                             HStack {
                                 Spacer(minLength: 4)
                                 if isSocialPreset {
-                                    Text("\(metrics.altTextCount.formatted()) / 1,000")
+                                    Text("\(metrics.altTextCount.formatted()) of 1,000 characters")
                                         .font(LuttyTheme.captionFont.monospacedDigit())
                                         .foregroundStyle(metrics.exceedsAltTextLimit ? LuttyTheme.error : LuttyTheme.secondary)
                                         .optionTooltip("Alt Text Limits", detail: altTextTooltip)
                                 } else if metrics.altTextCount > 0 {
-                                    Text("\(metrics.altTextCount.formatted()) chars")
+                                    Text("\(metrics.altTextCount.formatted()) characters")
                                         .font(LuttyTheme.captionFont.monospacedDigit())
                                         .foregroundStyle(LuttyTheme.secondary)
                                 }
@@ -165,8 +158,9 @@ struct PostNotesSection: View {
                         .disabled(notes.altText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
 
-                    Toggle("Write caption .txt sidecar", isOn: $workspace.exportWriteCaptionSidecar)
-                        .optionTooltip("Write Caption Sidecar", detail: "Writes a UTF-8 <stem>.txt sidecar file beside exported media when caption or alt text is non-empty.")
+                    Toggle("Save caption as a text file", isOn: $workspace.exportWriteCaptionSidecar)
+                        .optionTooltip("Save Caption as a Text File",
+                                       detail: "Puts the caption and alt text beside the exported file, with the same name and .txt at the end.")
 
                     LuttyDivider()
 

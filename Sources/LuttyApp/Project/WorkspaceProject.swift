@@ -31,11 +31,15 @@ extension Workspace {
     /// Refreshes Project Hub lists: recent projects, recoverable scratch projects, and legacy
     /// Composite projects still living in the app-global library.
     func refreshProjectHubState() async {
+        let declinedBeforeScan = DeclinedProjects.ids
         async let recents = RecentProjectsStore.shared.resolvedEntries()
         async let legacies = LegacyLibraryImporter.discoverLegacyCompositeProjects()
         async let scratch = ScratchProjectManager.discoverRecoverableScratchProjects()
         projectSession.recentProjects = await recents
-        projectSession.recoverableScratchProjects = await scratch
+        let scratchProjects = await scratch
+        projectSession.recoverableScratchProjects = scratchProjects
+        // The scan runs off the main thread, so a project declined meanwhile may be missing from it. Keep that one.
+        DeclinedProjects.keep(only: scratchProjects.map(\.id) + DeclinedProjects.ids.subtracting(declinedBeforeScan))
         projectSession.legacyCompositeProjects = await legacies
     }
 
@@ -43,9 +47,9 @@ extension Workspace {
 
     /// Launch routing (Plan 101.2, Decision D-5), called once from `loadStartup()` after global library
     /// assets load: `--project` opens that package, `--capture-hub` stays on the Project Hub, any
-    /// capture/CLI/tutorial flag starts a scratch project so existing capture scripts keep working, the
-    /// opt-in reopen-last-project setting reopens the most recent available project, and every other
-    /// launch stays cleanly on the Project Hub with no active project.
+    /// capture/CLI/tutorial flag starts a scratch project so existing capture scripts keep working, and any
+    /// other launch reopens the last project (`interface.reopenLastProject`, on by default) unless ⌥ is held
+    /// or files were opened from Finder. When it can't, the Project Hub says why.
     func routeStartupProject(loadBundledExampleMedia: Bool) async {
         await refreshProjectHubState()
         let arguments = CommandLine.arguments
@@ -85,13 +89,29 @@ extension Workspace {
             await createProject(kind: kind, loadExamples: loadBundledExampleMedia)
             return
         }
-        if SettingsStore.shared.bool(for: "interface.reopenLastProject"),
-           let recent = projectSession.recentProjects.first(where: { $0.isAvailable }),
-           let packageURL = recent.resolvedURL {
+        let attemptKey = "project.reopenAttemptInProgress"
+        let defaults = UserDefaults.standard
+        let lastAttemptFailed = defaults.bool(forKey: attemptKey)
+        defaults.removeObject(forKey: attemptKey)
+        let destination = ProjectStartupPolicy.destination(
+            reopensLastProject: LuttySettings.shared.reopenLastProject,
+            skipsReopening: NSEvent.modifierFlags.contains(.option)
+                || ExportAppDelegate.hasPendingOpenURLs
+                || !Self.explicitLaunchURLs(from: arguments).isEmpty,
+            lastAttemptFailed: lastAttemptFailed,
+            recents: projectSession.recentProjects,
+            unsaved: projectSession.recoverableScratchProjects,
+            declined: DeclinedProjects.ids)
+        switch destination {
+        case .hub:
+            break
+        case .hubBecause(let reason):
+            projectSession.errorMessage = reason
+        case .project(let packageURL):
+            defaults.set(true, forKey: attemptKey)
             await openProject(at: packageURL)
-            return
+            defaults.removeObject(forKey: attemptKey)
         }
-        // Otherwise: the Project Hub. `activeProject` stays nil.
     }
 
     // MARK: - Create
@@ -99,7 +119,8 @@ extension Workspace {
     /// Creates a project of `kind` and mounts it, closing any current project first. Without a
     /// `destinationURL` the project starts as a scratch package; with one it is created in place.
     /// `folder` becomes the linked folder (legacy folder edits are imported non-destructively),
-    /// `mediaURLs` are added explicitly, and `loadExamples` brings in the bundled samples.
+    /// `mediaURLs` are added explicitly, with the media in any further folders among them, and `loadExamples` brings
+    /// in the bundled samples.
     func createProject(
         kind: ProjectKind,
         name: String? = nil,
@@ -128,7 +149,7 @@ extension Workspace {
                     opened = try await ProjectPackageStore.create(
                         at: standardizedDestination,
                         manifest: manifest,
-                        exportConfiguration: ProjectExportConfiguration.defaultConfiguration(for: kind),
+                        exportConfiguration: ProjectExportConfiguration.newProject(kind),
                         overwrite: overwrite)
                 } else {
                     opened = try await ScratchProjectManager.createScratch(kind: kind, name: name)
@@ -136,14 +157,14 @@ extension Workspace {
                 }
                 let lock = try? ProjectPackageStore.acquireLock(for: opened.packageURL, exclusive: true)
                 await mountOpenedProject(opened, isScratch: isScratch, lock: lock)
+                startNewProjectExportPresets(opened.exportConfiguration, kind: kind)
                 configureWorkspaceForKind(kind)
-                if let folder {
-                    await openProjectFolder(folder)
+                if kind == .reel {
+                    unify.beginNewReel()
+                    // A project saved to a chosen place keeps its shape even if it is closed while still empty.
+                    if !isScratch, !isCaptureSession { try persistProjectSidecarsNow() }
                 }
-                if !mediaURLs.isEmpty {
-                    await addAndWait(mediaURLs.map(\.standardizedFileURL))
-                    projectSession.markUserMutation()
-                }
+                await addNewProjectMedia(kind, folder: folder, others: mediaURLs)
                 if loadExamples {
                     await loadProjectExamples(for: kind)
                 }
@@ -177,6 +198,51 @@ extension Workspace {
         }
     }
 
+    /// Links `folder` and adds everything else that was chosen, then puts it all in a new Reel or Talk, so nobody has
+    /// to add their files twice.
+    private func addNewProjectMedia(_ kind: ProjectKind, folder: URL?, others: [URL]) async {
+        guard let folder else {
+            if !others.isEmpty { await finishNewProjectMedia(kind, folder: nil, others: others) }
+            return
+        }
+        // A folder scan that another one replaces never reports back, so creating the project doesn't wait for it.
+        let projectID = projectSession.activeProject?.id
+        await openProjectFolder(folder) { [weak self] in
+            guard let self, self.projectSession.activeProject?.id == projectID else { return }
+            Task { @MainActor in await self.finishNewProjectMedia(kind, folder: folder, others: others) }
+        }
+    }
+
+    private func finishNewProjectMedia(_ kind: ProjectKind, folder: URL?, others: [URL]) async {
+        let projectID = projectSession.activeProject?.id
+        let recursive = includeSubfolders
+        var fromFolders = folder == nil ? [] : media.filter { !examples.contains($0) }
+        let picked = others.map(\.standardizedFileURL).filter { !NewProjectMedia.isFolder($0) }
+        let chosen = await Task.detached(priority: .userInitiated) {
+            NewProjectMedia.files(in: others, recursive: recursive)
+        }.value
+        guard projectSession.activeProject?.id == projectID else { return }
+        if !chosen.isEmpty {
+            await addAndWait(chosen, preservingOrder: true)
+            guard projectSession.activeProject?.id == projectID else { return }
+        }
+        let known = Set(media)
+        let pickedFiles = Set(picked)
+        fromFolders += chosen.filter { !pickedFiles.contains($0) }
+        let start = NewProjectMedia.starting(kind, fromFolders: fromFolders.filter(known.contains),
+                                             picked: picked.filter(known.contains))
+        if !start.files.isEmpty {
+            switch kind {
+            case .reel: unify.add(start.files)
+            case .composite: record.composite.addSourceFilesWithSmartRoles(start.files, fitStarterLayout: true)
+            case .mediaEdit, .stream: break
+            }
+        }
+        if let notice = start.notice(kind) { status = notice }
+        projectSession.markUserMutation()
+        scheduleProjectSidecarSave()
+    }
+
     /// Bundled examples inside a fresh project. Reel projects also seed the storyboard so Compose
     /// lights up straight away.
     private func loadProjectExamples(for kind: ProjectKind) async {
@@ -208,7 +274,7 @@ extension Workspace {
 
     /// Opens `folder` as the active project's linked folder, importing any legacy global-library edits
     /// for its files into the project's `edits.sqlite` first (the legacy library is never modified).
-    private func openProjectFolder(_ folder: URL) async {
+    private func openProjectFolder(_ folder: URL, completion: (() -> Void)? = nil) async {
         let standardized = folder.standardizedFileURL
         if let discovery = await LegacyLibraryImporter.discoverLegacyEdits(
             forFolder: standardized,
@@ -229,7 +295,7 @@ extension Workspace {
                 projectSession.errorMessage = error.localizedDescription
             }
         }
-        openFolder(standardized)
+        openFolder(standardized, completion: completion)
         projectSession.markUserMutation()
         scheduleProjectSidecarSave()
     }
@@ -288,7 +354,7 @@ extension Workspace {
                     let lock = try? ProjectPackageStore.acquireLock(for: opened.packageURL, exclusive: true)
                     await mountOpenedProject(opened, isScratch: true, lock: lock, hasUserMutations: true)
                     status = "Imported ‘\(opened.manifest.name)’ as an unsaved Talk & Composite project. "
-                        + "Use Save Project to keep it as a .luttyproj package."
+                        + "Choose Save Project… to keep it."
                     return
                 }
                 if isRecipeFolder {
@@ -298,7 +364,7 @@ extension Workspace {
                     let lock = try? ProjectPackageStore.acquireLock(for: opened.packageURL, exclusive: true)
                     await mountOpenedProject(opened, isScratch: true, lock: lock, hasUserMutations: true)
                     status = "Imported ‘\(opened.manifest.name)’ as an unsaved Reel project. "
-                        + "Use Save Project to keep it as a .luttyproj package."
+                        + "Choose Save Project… to keep it."
                     return
                 }
                 var readOnly = false
@@ -345,7 +411,7 @@ extension Workspace {
             allowsMultipleSelection: false,
             canChooseDirectories: true,
             title: "Open Project",
-            message: "Choose a Lutty project (.luttyproj), a legacy Composite JSON file, or a Unify recipe folder.",
+            message: "Choose a Lutty project, or an older Talk or Reel file.",
             prompt: "Open"),
               let url = urls.first
         else { return }
@@ -386,6 +452,7 @@ extension Workspace {
         if projectSession.lockHandle !== lock {
             projectSession.lockHandle?.release()
         }
+        if isScratch { DeclinedProjects.remove(opened.manifest.id) }
         projectSession.activeLibraryStore = opened.libraryStore
         projectSession.lockHandle = lock
         projectSession.activeProject = ActiveProject(
@@ -613,7 +680,7 @@ extension Workspace {
     func saveProject() async {
         guard let project = projectSession.activeProject else { return }
         if project.isScratch {
-            saveProjectAsPanel(promotingScratch: true)
+            _ = await saveUnsavedProject()
             return
         }
         await withProjectTransition {
@@ -625,6 +692,17 @@ extension Workspace {
                 tutorials.perform(.saveProject)
             }
         }
+    }
+
+    /// Asks where to save a project that was never saved, then saves it. Returns `true` once it is saved.
+    func saveUnsavedProject() async -> Bool {
+        guard let project = projectSession.activeProject,
+              let destination = chooseProjectSaveDestination(
+                title: "Save Project",
+                suggestedName: project.displayName,
+                directory: defaultProjectSaveDirectory())
+        else { return false }
+        return await saveProjectAs(to: destination, consolidateMedia: false)
     }
 
     /// Flushes the library, writes `project.json`, `export.json`, the active kind sidecar and
@@ -769,7 +847,7 @@ extension Workspace {
         let alert = NSAlert()
         alert.messageText = "Copy media into ‘\(project.displayName)’?"
         alert.informativeText = "Lutty will copy every referenced photo, clip, and imported style into "
-            + "the project package so it can be moved on its own. Original files are left untouched."
+            + "the project file so it can be moved on its own. Original files are left untouched."
         alert.addButton(withTitle: "Copy Media In")
         let cancelButton = alert.addButton(withTitle: "Cancel")
         cancelButton.keyEquivalent = "\u{1b}"
@@ -891,7 +969,7 @@ extension Workspace {
         let projectType = UTType(filenameExtension: "luttyproj") ?? .package
         guard let chosen = FileDialogService.chooseSaveURL(
             title: title,
-            message: "Projects are saved as .luttyproj packages.",
+            message: "The project keeps your edits. Your photos and videos stay where they are.",
             prompt: "Save",
             defaultFileName: "\(sanitizedProjectFileName(suggestedName)).luttyproj",
             allowedContentTypes: [projectType],
@@ -1006,7 +1084,7 @@ extension Workspace {
                 return
             }
             scheduleProjectSidecarSave()
-            status = "Project type changed to \(newKind.displayName). Existing sidecar files are kept."
+            status = "Project type changed to \(newKind.displayName). Nothing you’ve edited is deleted."
         }
     }
 
@@ -1041,7 +1119,7 @@ extension Workspace {
     }
 
     /// Renames the active project. With `renameOnDisk`, a saved package is cloned to the new name
-    /// beside the original, which is then removed; scratch projects only change their display name.
+    /// beside the original, which then goes to the Trash; scratch projects only change their display name.
     func renameProject(to newName: String, renameOnDisk: Bool = false) async {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let project = projectSession.activeProject else { return }
@@ -1063,9 +1141,15 @@ extension Workspace {
                 return
             }
             let originalID = project.id
+            let originalStore = projectSession.activeLibraryStore
             if await saveProjectAs(to: destination, consolidateMedia: false) {
                 ProjectSidecarWriter.shared.close(originalURL)
-                try? FileManager.default.removeItem(at: originalURL)
+                do {
+                    _ = try await ScratchProjectManager.trashProject(at: originalURL, libraryStore: originalStore)
+                    status = "Renamed to ‘\(trimmed)’. The file with the old name is in the Trash."
+                } catch {
+                    status = "Renamed to ‘\(trimmed)’. The file with the old name is still beside it."
+                }
                 _ = try? await RecentProjectsStore.shared.remove(id: originalID)
                 await refreshProjectHubState()
             }
@@ -1221,62 +1305,161 @@ extension Workspace {
             guard presentProjectCloseBlockerAlert(blocker) else { return false }
             await stopProjectCloseBlocker(blocker)
         }
-        var discardScratch = false
-        if confirmUnsaved && !isCaptureSession && projectSession.hasUnsavedScratchProject {
-            switch presentUnsavedScratchAlert(displayName: project.displayName) {
+        // A heal still finding its donor is an edit the save question and the disposal below must know about.
+        finishPendingRetouchCommits()
+        var choice: UnsavedProjectChoice?
+        if confirmUnsaved && !isCaptureSession && projectSession.hasUnsavedScratchProject && !isPracticeProject {
+            choice = presentUnsavedProjectAlert(displayName: project.displayName)
+            switch choice {
             case .save:
-                guard let destination = chooseProjectSaveDestination(
-                    title: "Save Project",
-                    suggestedName: project.displayName,
-                    directory: defaultProjectSaveDirectory()),
-                      await saveProjectAs(to: destination, consolidateMedia: false)
-                else { return false }
-            case .dontSave:
-                discardScratch = true
+                guard await saveUnsavedProject() else { return false }
             case .cancel:
                 return false
+            case .dontSave, nil:
+                break
             }
-        } else if project.isScratch && (!project.hasUserMutations || isCaptureSession) {
-            discardScratch = true
         }
-        guard let current = projectSession.activeProject else { return true }
-        let shouldDiscard = discardScratch && current.isScratch
-        if !shouldDiscard {
+        guard projectSession.activeProject != nil else { return true }
+        let disposal = projectDisposal(after: choice)
+        if disposal != .removeUntouched {
             _ = await flushProject()
         }
-        await teardownProjectWorkspace(discardScratch: shouldDiscard)
+        await teardownProjectWorkspace(disposal: disposal)
         if standaloneClose { tutorials.perform(.closeProject) }
         return true
     }
 
-    /// Quit-time close used by `ExportAppDelegate` after its own scratch/export prompts: flushes and
-    /// checkpoints, releases the lock, and clears the session without Hub presentation work. Scratch
-    /// bundles are kept on disk so an unsaved project can be recovered on the next launch.
-    func closeProjectForQuit() async {
-        guard projectSession.activeProject != nil else { return }
-        _ = await flushProject()
-        projectSidecarSaveTask?.cancel()
-        projectSidecarSaveTask = nil
-        ProjectSidecarWriter.shared.waitForPendingWrites()
+    /// What closing the open project does to its files, given the person's answer to the save question.
+    func projectDisposal(after choice: UnsavedProjectChoice?) -> ProjectDisposal {
+        guard let project = projectSession.activeProject else { return .keep }
+        return ProjectClosePolicy.disposal(
+            neverSaved: project.isScratch,
+            hasUserChanges: project.hasUserMutations,
+            isCaptureSession: isCaptureSession,
+            isPractice: isPracticeProject,
+            choice: choice,
+            dontSave: LuttySettings.shared.choice(DontSaveChoice.self))
+    }
+
+    /// Quit-time close used by `ExportAppDelegate` after its own questions: flushes and checkpoints, releases
+    /// the lock, and clears the session without Hub presentation work, then does what the person chose with a
+    /// project they never saved.
+    func closeProjectForQuit(disposal: ProjectDisposal) async {
+        guard let closing = projectSession.activeProject else { return }
+        if disposal != .removeUntouched {
+            _ = await flushProject()
+        }
+        await settlePendingProjectSaves()
+        let store = projectSession.activeLibraryStore
         if saveEnabled {
             await activeLibraryStore.checkpointAndClose()
         }
         projectSession.clearActiveProject()
+        // Without a project, saves go to the shared library. Nothing left over from this one may.
+        if !disposal.keepsFiles { pendingLibraryMutations = LibraryMutationBatch() }
+        await disposeOfUnsavedProject(closing, disposal: disposal, store: store)
+    }
+
+    /// Applies `disposal` to a project that was never saved. Its lock must already be released.
+    private func disposeOfUnsavedProject(
+        _ project: ActiveProject,
+        disposal: ProjectDisposal,
+        store: LibraryStore?
+    ) async {
+        guard project.isScratch else { return }
+        switch disposal {
+        case .keep:
+            break
+        case .keepToRecover:
+            DeclinedProjects.insert(project.manifest.id)
+            projectSession.recoveryBannerDismissed = false
+            status = "Kept a copy of ‘\(project.displayName)’. Restore it from the Project Hub."
+        case .removeUntouched:
+            // The files are the last word on whether anything was made.
+            if !isCaptureSession, ScratchProjectManager.hasWork(at: project.packageURL) {
+                _ = await moveUnsavedProjectToTrash(
+                    at: project.packageURL, name: project.displayName, store: store)
+            } else {
+                ProjectSidecarWriter.shared.close(project.packageURL)
+                await ScratchProjectManager.discardScratch(at: project.packageURL, libraryStore: store)
+            }
+        case .moveToTrash:
+            _ = await moveUnsavedProjectToTrash(at: project.packageURL, name: project.displayName, store: store)
+        }
+    }
+
+    /// Cancels saves that haven't started and waits for one that has, so nothing is writing to the open project.
+    private func settlePendingProjectSaves() async {
+        let sidecarSave = projectSidecarSaveTask
+        let libraryWrite = writeLibraryTask
+        projectSidecarSaveTask = nil
+        writeLibraryTask = nil
+        sidecarSave?.cancel()
+        libraryWrite?.cancel()
+        await sidecarSave?.value
+        await libraryWrite?.value
+        ProjectSidecarWriter.shared.waitForPendingWrites()
+    }
+
+    /// The one way an unsaved project goes to the Trash (Move to Trash on the Hub, and Don't Save when closing
+    /// or quitting). The project must be closed first. Settles pending saves, closes its library for good and its
+    /// file writer until it is opened again, then moves it, so no late save can bring it back. Offers Undo. When the
+    /// Trash isn't available, asks before deleting anything. Returns `false` when the project is still where it was.
+    @discardableResult
+    private func moveUnsavedProjectToTrash(at packageURL: URL, name: String, store: LibraryStore?) async -> Bool {
+        // Pending saves always belong to the open project, so another project's saves are left alone.
+        if projectSession.activeProject == nil { await settlePendingProjectSaves() }
+        // Opening the project again, here or after Undo, accepts saves for it again.
+        ProjectSidecarWriter.shared.close(packageURL)
+        do {
+            let trashed = try await ScratchProjectManager.trashScratch(at: packageURL, libraryStore: store)
+            status = "Moved ‘\(trashed.name)’ to the Trash."
+            ProjectUndoNotices.shared.show("Moved ‘\(trashed.name)’ to the Trash", systemImage: "trash") { [weak self] in
+                self?.putBackTrashedProject(trashed)
+            }
+            return true
+        } catch ProjectTrashError.trashUnavailable(_) {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Delete ‘\(name)’?"
+            alert.informativeText = "The Trash isn’t available, so its edits can’t be recovered. "
+                + "Your original photos and videos aren’t affected."
+            alert.addButton(withTitle: "Keep Project")
+            let deleteButton = alert.addButton(withTitle: "Delete")
+            deleteButton.hasDestructiveAction = true
+            guard alert.runModal() == .alertSecondButtonReturn else {
+                projectSession.recoveryBannerDismissed = false
+                return false
+            }
+            await ScratchProjectManager.discardScratch(at: packageURL, libraryStore: store)
+            status = "Deleted ‘\(name)’."
+            return true
+        } catch {
+            presentProjectError(error)
+            return false
+        }
+    }
+
+    private func putBackTrashedProject(_ project: TrashedProject) {
+        do {
+            try ScratchProjectManager.putBack(project)
+            projectSession.recoveryBannerDismissed = false
+            status = "Put ‘\(project.name)’ back."
+        } catch {
+            presentProjectError(error)
+        }
+        Task { @MainActor [weak self] in await self?.refreshProjectHubState() }
     }
 
     private enum ProjectCloseBlocker {
-        case recording
-        case onAir
+        case live(LiveWorkQuestion)
         case exports
     }
 
     private func projectCloseBlocker() -> ProjectCloseBlocker? {
         if let recordWorkspace = loadedRecord {
-            if recordWorkspace.blocksQuit || recordWorkspace.isRecording {
-                return .recording
-            }
-            if recordWorkspace.stream.isOnAir {
-                return .onAir
+            if let question = recordWorkspace.liveWorkQuestion(before: .closeProject) {
+                return .live(question)
             }
             if recordWorkspace.composite.isExporting {
                 return .exports
@@ -1292,33 +1475,29 @@ extension Workspace {
         let alert = NSAlert()
         alert.alertStyle = .warning
         let stopTitle: String
+        var keepTitle = "Keep Project Open"
         switch blocker {
-        case .recording:
-            alert.messageText = "Stop recording and close this project?"
-            alert.informativeText = "Lutty will stop the recording and finish writing this take’s files "
-                + "before closing. Nothing recorded so far is lost."
-            stopTitle = "Stop Recording and Close"
-        case .onAir:
-            alert.messageText = "Go Off Air and close this project?"
-            alert.informativeText = "The live programme feed will stop and the virtual display will be removed."
-            stopTitle = "Go Off Air and Close"
+        case .live(let question):
+            alert.messageText = question.title
+            alert.informativeText = question.message
+            keepTitle = question.cancelTitle
+            stopTitle = question.confirmTitle
         case .exports:
             alert.messageText = "Cancel exports and close this project?"
             alert.informativeText = "Exports that are still running will be cancelled. "
                 + "Finished files are kept."
             stopTitle = "Cancel Exports and Close"
         }
-        alert.addButton(withTitle: "Keep Project Open")
+        alert.addButton(withTitle: keepTitle)
         alert.addButton(withTitle: stopTitle)
         return alert.runModal() == .alertSecondButtonReturn
     }
 
     private func stopProjectCloseBlocker(_ blocker: ProjectCloseBlocker) async {
         switch blocker {
-        case .recording:
-            await loadedRecord?.finishForQuit()
-        case .onAir:
-            loadedRecord?.stream.goOffAir()
+        case .live:
+            if loadedRecord?.stream.isOnAir == true { loadedRecord?.stream.goOffAir() }
+            if loadedRecord?.blocksQuit == true { await loadedRecord?.finishForQuit() }
         case .exports:
             await cancelAllExports()
             if loadedRecord?.composite.isExporting == true {
@@ -1327,20 +1506,18 @@ extension Workspace {
         }
     }
 
-    private enum UnsavedScratchChoice {
-        case save
-        case dontSave
-        case cancel
-    }
-
-    private func presentUnsavedScratchAlert(displayName: String) -> UnsavedScratchChoice {
+    /// Asks whether to keep a project that was never saved, before closing it or quitting.
+    func presentUnsavedProjectAlert(displayName: String, quitting: Bool = false) -> UnsavedProjectChoice {
+        let question = UnsavedProjectQuestion(
+            projectName: displayName, quitting: quitting,
+            dontSave: LuttySettings.shared.choice(DontSaveChoice.self))
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Do you want to save changes to ‘\(displayName)’?"
-        alert.informativeText = "Your changes will be lost if you don’t save them."
+        alert.messageText = question.title
+        alert.informativeText = question.message
         alert.addButton(withTitle: "Save…")
         let dontSaveButton = alert.addButton(withTitle: "Don’t Save")
-        dontSaveButton.hasDestructiveAction = true
+        dontSaveButton.hasDestructiveAction = question.dontSaveIsDestructive
         let cancelButton = alert.addButton(withTitle: "Cancel")
         cancelButton.keyEquivalent = "\u{1b}"
         switch alert.runModal() {
@@ -1352,13 +1529,12 @@ extension Workspace {
 
     /// Deterministic teardown after the final flush: cancels folder, missing-media, Enhance/Analyse,
     /// library-write, and sidecar tasks; pauses every player and stops the folder watcher, Capture
-    /// previews, and the Stream virtual display (via Record reset); checkpoints or discards the package;
+    /// previews, and the Stream virtual display (via Record reset); checkpoints the package or applies `disposal`;
     /// releases the lock; then clears all in-memory project state and refreshes the Hub.
-    private func teardownProjectWorkspace(discardScratch: Bool) async {
+    private func teardownProjectWorkspace(disposal: ProjectDisposal) async {
         guard let closing = projectSession.activeProject else { return }
         let store = projectSession.activeLibraryStore
-        projectSidecarSaveTask?.cancel()
-        projectSidecarSaveTask = nil
+        await settlePendingProjectSaves()
         folderScan?.cancel()
         folderScan = nil
         folderScanRequest += 1
@@ -1384,16 +1560,10 @@ extension Workspace {
             closeFrameFinder()
         }
         goToTimePresented = false
-        if discardScratch {
-            ProjectSidecarWriter.shared.close(closing.packageURL)
-        } else {
-            ProjectSidecarWriter.shared.waitForPendingWrites()
-        }
+        ProjectSidecarWriter.shared.waitForPendingWrites()
         projectSession.lockHandle?.release()
         projectSession.lockHandle = nil
-        if discardScratch {
-            await ScratchProjectManager.discardScratch(at: closing.packageURL, libraryStore: store)
-        } else if saveEnabled, let store {
+        if saveEnabled, let store {
             await store.checkpointAndClose()
         } else if let store {
             await store.close()
@@ -1427,8 +1597,12 @@ extension Workspace {
         resetTextTokenMetadata()
         exportJobs = []
         lastCompletedExportOutputs = []
+        lastExportRun = nil
+        missingFolderSearch = nil
         status = "Open a folder or drop files to start."
         page = .media
+        // Last, once nothing in the workspace refers to the project any more.
+        await disposeOfUnsavedProject(closing, disposal: disposal, store: store)
         await refreshProjectHubState()
     }
 
@@ -1437,10 +1611,10 @@ extension Workspace {
     /// Debounced (400 ms) save of `project.json`, `export.json`, and the active kind sidecar. The values are taken
     /// here and written by `ProjectSidecarWriter` in the background.
     /// Also marks the project as user-mutated, so Unify, Composite, Record, and Batch edits all count
-    /// towards the scratch save prompt.
-    func scheduleProjectSidecarSave() {
+    /// towards the scratch save prompt. Pass `marksChange: false` for details read from the files, which nobody edited.
+    func scheduleProjectSidecarSave(marksChange: Bool = true) {
         guard projectSession.activeProject != nil, !isCaptureSession else { return }
-        projectSession.markUserMutation()
+        if marksChange { projectSession.markUserMutation() }
         projectSidecarSaveTask?.cancel()
         projectSidecarSaveTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
@@ -1584,6 +1758,7 @@ extension Workspace {
     /// Wave 3 expands the unified Export UI around the same model).
     func applyProjectExportConfigurationToWorkspace(_ configuration: ProjectExportConfiguration) {
         let settings = configuration.mediaEdit
+        newProjectExportPresetIDs = [:]
         isApplyingSavedExportPreset = true
         defer { isApplyingSavedExportPreset = false }
         exportScope = switch settings.scope {
@@ -1597,12 +1772,12 @@ extension Workspace {
         case .carousel: .carousel
         case .exportSet: .exportSet
         }
-        if let photo = ExportTarget(rawValue: settings.photoPresetID) {
-            lastPhotoExportTarget = photo
+        // A saved preset falls back to the built-in one it was made from, not to the last project's.
+        func target(for presetID: String) -> ExportTarget? {
+            ExportTarget(rawValue: UserExportPresetStore.shared.preset(id: presetID)?.basePreset ?? presetID)
         }
-        if let video = ExportTarget(rawValue: settings.videoPresetID) {
-            lastVideoExportTarget = video
-        }
+        lastPhotoExportTarget = target(for: settings.photoPresetID) ?? .original
+        lastVideoExportTarget = target(for: settings.videoPresetID) ?? .original
         batchPhotoPresetID = settings.photoPresetID
         batchVideoPresetID = settings.videoPresetID
         if settings.activePresetID.hasPrefix(UserExportPreset.idPrefix) {
@@ -1621,7 +1796,6 @@ extension Workspace {
         exportFill = ProductionExport.FillMode(rawValue: settings.fillMode) ?? .color
         exportIncludeMetadata = settings.includeMetadata
         batchPhotoIncludeMetadata = settings.includeMetadata
-        batchPhotoStripGPS = settings.stripGPS
         exportLocation = !settings.stripGPS
         batchCarouselOptions.includeLocation = !settings.stripGPS
         exportDPI = settings.dpi
@@ -1651,7 +1825,7 @@ extension Workspace {
     func syncProjectExportConfigurationFromWorkspace() {
         guard var project = projectSession.activeProject else { return }
         var configuration = project.exportConfiguration
-        configuration.mediaEdit.scope = switch exportScope {
+        configuration.mediaEdit.scope = switch ownExportScope {
         case .current: .current
         case .selected: .selected
         case .filtered: .shown
@@ -1709,17 +1883,16 @@ extension Workspace {
         await openProject(at: summary.packageURL)
     }
 
-    /// Deletes a recoverable scratch project from the Project Hub.
-    func discardScratchProject(_ summary: ScratchProjectSummary) async {
+    /// Moves an unsaved project from the Project Hub to the Trash, with Undo.
+    func trashScratchProject(_ summary: ScratchProjectSummary) async {
         guard !projectSession.isTransitioning else { return }
         if projectSession.activeProject?.packageURL == summary.packageURL {
-            projectSession.errorMessage = "Close this project before discarding it."
+            projectSession.errorMessage = "Close this project before moving it to the Trash."
             return
         }
         let store = LibraryStore(
             file: summary.packageURL.appending(path: ProjectPackageLayout.editsDatabaseFileName))
-        ProjectSidecarWriter.shared.close(summary.packageURL)
-        await ScratchProjectManager.discardScratch(at: summary.packageURL, libraryStore: store)
+        await moveUnsavedProjectToTrash(at: summary.packageURL, name: summary.name, store: store)
         await refreshProjectHubState()
     }
 
@@ -1734,7 +1907,7 @@ extension Workspace {
             await openProject(at: opened.packageURL)
             if projectSession.activeProject?.packageURL == opened.packageURL {
                 status = "Imported ‘\(composite.name)’ as an unsaved Talk & Composite project. "
-                    + "Use Save Project to keep it as a .luttyproj package."
+                    + "Choose Save Project… to keep it."
             }
         } catch {
             presentProjectError(error)

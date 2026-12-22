@@ -36,7 +36,7 @@ enum SectionCompareScope: String, CaseIterable, Hashable, Sendable {
         case .videoFX: "Video FX"
         case .clipMotion: "Clip Motion"
         case .stabilisation: "Stabilisation"
-        case .frameProcessing: "Frame Processing"
+        case .frameProcessing: "Motion & Noise"
         case .audioLoudness: "Loudness"
         case .audioCleanup: "Cleanup"
         case .audioEqualizer: "Equaliser"
@@ -259,7 +259,7 @@ struct SectionCompareBadge: View {
                         }
                         .foregroundStyle(.white)
                         .padding(.horizontal, 8)
-                        .frame(minHeight: 22)
+                        .frame(minHeight: 24)
                         .background(.white.opacity(0.16), in: Capsule())
                         .contentShape(Capsule())
                     }

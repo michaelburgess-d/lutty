@@ -104,7 +104,7 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
     public static let defaultMultiPerPage = 4
     /// Allowed draggable Inspector width range in points (`UX-288`).
     public static let inspectorWidthRange: ClosedRange<Double> = 300...520
-    /// Narrow-window automatic Inspector width and first drag detent (`UX-288`, `IDEAS #6`).
+    /// Automatic Inspector width in windows up to `wideWindowWidth`, and first drag detent (`UX-288`, `IDEAS #6`).
     public static let automaticInspectorMinWidth: Double = 368
     /// Wide-window automatic Inspector width and second drag detent (`UX-288`, `IDEAS #6`).
     public static let automaticInspectorMaxWidth: Double = 396
@@ -112,8 +112,11 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
     public static let inspectorWidthDetents: [Double] = [368, 396]
     /// Default snap tolerance around each Inspector width detent in points (`UX-288`).
     public static let inspectorWidthDetentTolerance: Double = 6
-    /// Minimum window width reserved for the preview column, rail, and dividers (`480 pt`),
-    /// matching `LuttyTheme.inspectorWidth(windowWidth:) = min(396, max(368, windowWidth - 480))`.
+    /// Above this window width the automatic Inspector grows towards `automaticInspectorMaxWidth`. Below it the room
+    /// goes to the picture.
+    public static let wideWindowWidth: Double = 1600
+    /// Minimum window width reserved for the preview column, rail, and dividers (`480 pt`). A custom Inspector width
+    /// that would leave less falls back to the automatic width.
     public static let minimumWindowNonInspectorWidth: Double = 480
     public static let defaultOverlays = Dictionary(uniqueKeysWithValues: PreviewOverlay.allCases.map {
         ($0, $0.defaultPlacement)
@@ -121,12 +124,16 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
     public static let defaults = LayoutPreferences()
 
     public var selector: SelectorSize
+    /// Keep the full strip while a video is open. Off, a video gets one slim row of thumbnails
+    /// (`PreviewLayout.mediaRowHeight`) and the picture gets the room. Photos always have the full strip.
+    public var fullStripForVideo: Bool
     /// The grid selector's share of the column, 0.2–0.8.
     public var gridFraction: Double
     /// Show the clip's moments, video and audio lanes below the transport row. While they are hidden the status line
     /// offers Show Timeline (`PreviewLayout.lanesCollapsed`).
     public var lanes: Bool
-    /// Show the inspector. The rail always shows. Expand Preview, below the preview, turns it off and on.
+    /// Show the inspector. The rail always shows. Expand Preview hides it, with the lanes and the selector unless
+    /// the person chose otherwise.
     public var inspector: Bool
     public var arrangement: PreviewArrangement
     /// Cells per Multi page: 2, 4, 6 or 9.
@@ -155,8 +162,10 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
                 safeZoneGuide: SafeZoneGuide = .off,
                 showReelGridCrop: Bool = true,
                 side: LayoutSide = .left,
-                inspectorWidth: Double? = nil) {
+                inspectorWidth: Double? = nil,
+                fullStripForVideo: Bool = false) {
         self.selector = selector
+        self.fullStripForVideo = fullStripForVideo
         self.gridFraction = gridFraction
         self.lanes = lanes
         self.inspector = inspector
@@ -231,13 +240,13 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
         return clamped
     }
 
-    /// Automatic Inspector width for `windowWidth`, scaling between `368` and `396` pt while reserving
-    /// `minimumWindowNonInspectorWidth` (`480 pt`) for the preview column, rail, and dividers (`UX-288`, `IDEAS #6`).
+    /// Automatic Inspector width for `windowWidth`: `368` pt up to `wideWindowWidth`, then growing with the window to
+    /// `396` pt, so on an ordinary display the picture gets the room (`UX-288`, `IDEAS #6`).
     public static func automaticInspectorWidth(windowWidth: CGFloat) -> CGFloat {
         guard windowWidth.isFinite else { return CGFloat(automaticInspectorMinWidth) }
         return min(
             CGFloat(automaticInspectorMaxWidth),
-            max(CGFloat(automaticInspectorMinWidth), windowWidth - CGFloat(minimumWindowNonInspectorWidth))
+            CGFloat(automaticInspectorMinWidth) + max(0, windowWidth - CGFloat(wideWindowWidth))
         )
     }
 
@@ -273,7 +282,7 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case selector, gridFraction, lanes, inspector, arrangement, multiPerPage, multiStyle, profileGridAspect, overlays
-        case safeZoneGuide, showReelGridCrop, side, inspectorWidth
+        case safeZoneGuide, showReelGridCrop, side, inspectorWidth, fullStripForVideo
     }
 
     private struct NameKey: CodingKey {
@@ -331,6 +340,9 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
         if let value = try? container.decodeIfPresent(Double.self, forKey: .inspectorWidth) {
             inspectorWidth = Self.clampedInspectorWidth(value)
         }
+        if let value = try? container.decodeIfPresent(Bool.self, forKey: .fullStripForVideo) {
+            fullStripForVideo = value
+        }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -352,6 +364,7 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
         try container.encode(value.showReelGridCrop, forKey: .showReelGridCrop)
         try container.encode(value.side, forKey: .side)
         try container.encodeIfPresent(value.inspectorWidth, forKey: .inspectorWidth)
+        try container.encode(value.fullStripForVideo, forKey: .fullStripForVideo)
     }
 }
 
@@ -360,7 +373,71 @@ public enum LayoutRegion: String, CaseIterable, Sendable {
     case selector, lanes, inspector
 }
 
+/// The regions Expand Preview hid, so using it again puts them back.
+public struct PreviewExpansion: Codable, Equatable, Sendable {
+    public var selector: SelectorSize
+    public var lanes: Bool
+    public var inspector: Bool
+
+    public init(selector: SelectorSize, lanes: Bool, inspector: Bool) {
+        self.selector = selector
+        self.lanes = lanes
+        self.inspector = inspector
+    }
+
+    /// Whether `layout` shows everything this hid, so there is nothing left to put back.
+    public func isRestored(in layout: LayoutPreferences) -> Bool {
+        (selector == .hidden || layout.selector != .hidden)
+            && (!lanes || layout.lanes) && (!inspector || layout.inspector)
+    }
+}
+
 extension LayoutPreferences {
+    /// The inspector, timeline and media selector are all hidden.
+    public var isPreviewExpanded: Bool { isPreviewExpanded(hiding: .everything) }
+
+    /// Expand Preview is on: everything it hides is hidden.
+    public func isPreviewExpanded(hiding choice: ExpandPreviewChoice) -> Bool {
+        switch choice {
+        case .everything: !inspector && !lanes && selector == .hidden
+        case .inspector: !inspector
+        }
+    }
+
+    /// Expand Preview: hides what `choice` names, or puts back what it hid. Regions that were already hidden stay
+    /// hidden. When some came back by themselves since `saved`, the rest are still remembered. With nothing
+    /// remembered, everything `choice` names shows. Returns what to remember next.
+    public mutating func togglePreviewExpansion(
+        saved: PreviewExpansion?, hiding choice: ExpandPreviewChoice = .standard
+    ) -> PreviewExpansion? {
+        if isPreviewExpanded(hiding: choice) {
+            let remembered = saved.flatMap { $0.isRestored(in: self) ? nil : $0 }
+            if choice == .inspector {
+                // Something remembered from when Expand Preview hid more comes back too.
+                if let remembered, selector == .hidden { selector = remembered.selector }
+                lanes = lanes || remembered?.lanes == true
+                inspector = true
+                return nil
+            }
+            let restored = remembered ?? PreviewExpansion(selector: .strip, lanes: true, inspector: true)
+            selector = restored.selector
+            lanes = restored.lanes
+            inspector = restored.inspector
+            return nil
+        }
+        if choice == .inspector {
+            inspector = false
+            return PreviewExpansion(selector: .hidden, lanes: false, inspector: true)
+        }
+        let hidden = PreviewExpansion(selector: selector == .hidden ? saved?.selector ?? .hidden : selector,
+                                      lanes: lanes || saved?.lanes == true,
+                                      inspector: inspector || saved?.inspector == true)
+        selector = .hidden
+        lanes = false
+        inspector = false
+        return hidden
+    }
+
     public static let gridFractionStep = 0.05
 
     public func isShown(_ region: LayoutRegion) -> Bool {
@@ -394,6 +471,16 @@ extension LayoutPreferences {
 
     public mutating func setSelector(_ size: SelectorSize) {
         selector = size
+    }
+
+    /// The media selector's shapes while a video is open: a slim row or the full strip.
+    public mutating func setVideoStrip(full: Bool) {
+        selector = .strip
+        fullStripForVideo = full
+    }
+
+    public mutating func setFullStripForVideo(_ full: Bool) {
+        fullStripForVideo = full
     }
 
     public mutating func cycleSelector() {

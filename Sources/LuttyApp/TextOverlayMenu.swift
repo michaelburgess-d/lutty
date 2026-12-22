@@ -534,6 +534,8 @@ struct TextTokenContentField: View {
 struct TextOverlayEditor: View {
     @ObservedObject var workspace: Workspace
     let overlayID: UUID
+    /// Puts the insertion point in the words when it names this overlay, as Add Title does.
+    var focusRequest: TextInlineEditFocusBus.Request? = nil
     @StateObject private var fonts = FontFamilies()
     @StateObject private var tokenSignal = TokenSignal()
 
@@ -604,6 +606,7 @@ struct TextOverlayEditor: View {
                 workspace: workspace,
                 overlayID: overlayID,
                 editorHeight: 62,
+                focusRequest: focusRequest,
                 tokenInsertedSerial: tokenSignal.insertedSerial
             )
             ColorPicker("Text colour", selection: colorBinding(overlay, \.color), supportsOpacity: false)

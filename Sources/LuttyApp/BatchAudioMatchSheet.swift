@@ -162,7 +162,7 @@ struct AudioMatchTrackChoices: View {
                     Text(name)
                         .lineLimit(1).truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .help(name)
+                        .optionTooltip(name, detail: "Choose this clip’s track on the right.")
                         // The picker's label names the clip.
                         .accessibilityHidden(true)
                     LuttyPicker("Track for \(name)",
@@ -293,7 +293,7 @@ struct BatchAudioMatchSheet: View {
     private var levelsSection: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
+                luttyWithAnimation(.easeInOut(duration: 0.16)) {
                     uiState.levelsExpanded.toggle()
                 }
             } label: {
@@ -420,7 +420,7 @@ struct BatchAudioMatchSheet: View {
         return HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).lineLimit(1).truncationMode(.middle)
-                    .help(title)
+                    .optionTooltip(title, detail: clip.path)
                 if isReference {
                     Text("Reference")
                         .font(LuttyTheme.captionFont.weight(.semibold))

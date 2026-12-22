@@ -21,6 +21,7 @@ extension ShortcutScope {
         case .batch: "Batch"
         case .export: "Export"
         case .video: "Timeline"
+        case .videoArrows: "Video"
         case .timelineSelection: "Timeline"
         case .overlaySelection: "Text"
         case .momentSelection: "Timeline"

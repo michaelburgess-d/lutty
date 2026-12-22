@@ -4,6 +4,14 @@ import LuttyCore
 import LuttyComposite
 import LuttyProject
 
+/// What a new export does about location when the command doesn't say: the person's setting, except in a project
+/// that leaves location out. A project always keeps its own choice, so the setting never adds location to it.
+enum ExportLocationDefault {
+    @TaskLocal static var projectLeavesOut = false
+
+    static var choice: ExportLocationChoice { projectLeavesOut ? .omit : .current() }
+}
+
 /// Bridges `.luttyproj` directory packages with `LuttyCLI`'s `WorkspaceState` and `WorkspaceOperation`
 /// under cross-process `.project.lock` locking, enforcing `ProjectKind` guardrails and persisting
 /// mutations back to `edits.sqlite`, `project.json`, and sidecars.
@@ -658,6 +666,22 @@ enum ProjectWorkspaceBridge {
     /// Runs any non-`project` CLI command against a `.luttyproj` package, enforcing kind guardrails,
     /// acquiring the appropriate `.project.lock`, hydrating `WorkspaceState`, and persisting mutations back.
     static func run(_ command: Invocation, projectPath: String) async throws -> Any {
+        try await ExportLocationDefault.$projectLeavesOut.withValue(projectLeavesOutLocation(projectPath)) {
+            try await runCommand(command, projectPath: projectPath)
+        }
+    }
+
+    /// Whether the project's own export settings leave location out. A project that can't be read says no here:
+    /// the command itself then reports why.
+    private static func projectLeavesOutLocation(_ projectPath: String) -> Bool {
+        let file = packageURL(for: projectPath).appending(path: ProjectPackageLayout.exportConfigFileName)
+        guard let data = try? Data(contentsOf: file),
+              let configuration = try? JSONDecoder().decode(ProjectExportConfiguration.self, from: data)
+        else { return false }
+        return configuration.mediaEdit.stripGPS
+    }
+
+    private static func runCommand(_ command: Invocation, projectPath: String) async throws -> Any {
         let id = command.command.id
 
         if id == "workspace init" {

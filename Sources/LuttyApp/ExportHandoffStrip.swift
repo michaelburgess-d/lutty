@@ -2,7 +2,7 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
-/// Inline `Phone & Photos Handoff` controls shared across `.mediaEdit` (`Files`, `Carousel`, `Sets`),
+/// Inline `Photos and Phone` controls shared across `.mediaEdit` (`Files`, `Carousel`, `Sets`),
 /// `.reel`, and `.composite` Export inspectors (Plan 117 §2.2 & §2.3).
 ///
 /// Syncs bidirectionally with `Settings › Editing › Export & Photos` (`export.photosAlbum` and
@@ -59,7 +59,7 @@ struct ExportPhoneAndPhotosHandoffStrip: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            LuttyGroupLabel("Phone & Photos Handoff")
+            LuttyGroupLabel("Photos and Phone")
             LuttyPicker(
                 "Photos album",
                 selection: albumSelection,
@@ -67,7 +67,7 @@ struct ExportPhoneAndPhotosHandoffStrip: View {
             )
             .optionTooltip(
                 "Photos Album",
-                detail: "Album used when clicking Save to Photos on an exported file. Syncs with Settings › Editing › Export & Photos."
+                detail: "The album Save to Photos uses. The same setting as in Settings › Editing › Export & Photos."
             )
             .accessibilityIdentifier("lutty.export.handoff.photosAlbum")
 
@@ -93,7 +93,7 @@ struct ExportPhoneAndPhotosHandoffStrip: View {
             Toggle("Copy caption after export", isOn: $settings.copyCaptionAfterExport)
                 .optionTooltip(
                     "Copy Caption After Export",
-                    detail: "Automatically copies the post caption to your clipboard (Universal Clipboard syncs to iPhone) when an export finishes. Syncs with Settings."
+                    detail: "Copies the caption when an export finishes, ready to paste here or on your iPhone. The same setting as in Settings."
                 )
                 .accessibilityIdentifier("lutty.export.handoff.copyCaptionAfterExport")
         }
@@ -116,7 +116,7 @@ struct ExportPhoneAndPhotosHandoffStrip: View {
 }
 
 /// Compact `Share ▾` / Last Delivery menu for pinned Export headers (`Share…`, `Save to Photos`,
-/// `Copy Caption`, `Reveal in Finder`), giving one-click handoff without an icon-only mystery button.
+/// `Copy Caption`, `Show in Finder`), giving one-click handoff without an icon-only mystery button.
 @MainActor
 struct ExportLastDeliveryMenu: View {
     @ObservedObject var workspace: Workspace
@@ -162,7 +162,7 @@ struct ExportLastDeliveryMenu: View {
                 Button(captionTitle, systemImage: "doc.on.doc", action: onCopyCaption)
             }
             Divider()
-            Button("Reveal in Finder", systemImage: "folder") {
+            Button("Show in Finder", systemImage: "folder") {
                 NSWorkspace.shared.activateFileViewerSelecting(urls)
             }
         } label: {
@@ -188,11 +188,11 @@ struct ExportLastDeliveryMenu: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .fixedSize()
-        .accessibilityLabel("Last delivery handoff")
+        .accessibilityLabel("Share last export")
         .accessibilityIdentifier(identifier)
         .optionTooltip(
-            "Share Last Delivery",
-            detail: "Share, save to Photos, copy caption, or reveal the most recent finished export."
+            "Share Last Export",
+            detail: "Share the last finished export, save it to Photos, copy its caption or show it in Finder."
         )
     }
 }
@@ -214,11 +214,15 @@ struct ExportSafeZoneGuideControls: View {
                 "Safe-Zone Guide",
                 detail: "Shows where Instagram's buttons and captions will cover your picture. One setting for every tab; never exported."
             )
-            Toggle("Show 3:4 Grid Crop on Reel", isOn: workspace.showReelGridCropBinding())
-                .optionTooltip(
-                    "Show 3:4 Grid Crop on Reel",
-                    detail: "Overlays the 3:4 profile-grid centre crop on top of the 9:16 Instagram Reel safe-zone guide. View only."
-                )
+            // Only the Reel guide draws the grid crop, so the choice appears with it.
+            if workspace.layout.safeZoneGuide
+                .resolved(forExportPreset: workspace.activeExportBaseTarget.rawValue) == .instagramReel {
+                Toggle("Show 3:4 Grid Crop on Reel", isOn: workspace.showReelGridCropBinding())
+                    .optionTooltip(
+                        "Show 3:4 Grid Crop on Reel",
+                        detail: "Also marks the part of the Reel that shows in your profile grid. View only."
+                    )
+            }
         }
     }
 }

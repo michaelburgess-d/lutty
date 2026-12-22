@@ -125,6 +125,22 @@ public enum StyleStackEditing {
         return true
     }
 
+    /// The whole-frame layers a saved custom style put on the stack, in the order of `template` (the layers applying
+    /// it would add). Strength and visibility may have changed since. Empty unless every layer is still there.
+    public static func applied(_ template: [StyleLayerDecision],
+                               in layers: [StyleLayerDecision]) -> [StyleLayerDecision] {
+        var remaining = layers.filter { $0.mask == .whole }
+        var found: [StyleLayerDecision] = []
+        for wanted in template {
+            guard let index = remaining.firstIndex(where: {
+                $0.name == wanted.name && $0.styleKey == wanted.styleKey && $0.texture == wanted.texture
+                    && $0.adjustments == wanted.adjustments
+            }) else { return [] }
+            found.append(remaining.remove(at: index))
+        }
+        return found
+    }
+
     public static func brushLayerName(_ name: String, inverse: Bool) -> String {
         name + (inverse ? " Brush Out" : " Brush")
     }
@@ -249,7 +265,7 @@ extension StyleStackEditing {
     }
 
     /// Content-based creation name for an adjustment brush (`UX-058`): names the layer after its largest
-    /// normalized adjustment (e.g. `"Exposure Brush"`, `"Contrast Brush"`, `"RGB Brush"`), falling back to
+    /// normalized adjustment (e.g. `"Exposure Brush"`, `"Contrast Brush"`, `"Colour Balance Brush"`), falling back to
     /// `"Adjustment Brush"` when neutral. Never rewrites names on existing or saved layers.
     public static func contentBasedBrushName(
         for adjustments: PictureAdjustments,

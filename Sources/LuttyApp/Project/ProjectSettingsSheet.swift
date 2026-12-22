@@ -210,9 +210,11 @@ struct ProjectSettingsSheet: View {
         } else if !canApply {
             project.isScratch
                 ? "Edit the project name to apply a change."
-                : "Edit the project name or tick ‘Also rename .luttyproj package on disk’ to apply a change."
+                : "Edit the name, or tick ‘Also rename the project file’, to apply a change."
         } else {
-            "Save the new project name to project.json\(model.renameOnDisk && !project.isScratch ? " and rename the .luttyproj package on disk." : ".")"
+            model.renameOnDisk && !project.isScratch
+                ? "Change the project’s name, and its file’s name in Finder."
+                : "Change the project’s name."
         }
 
         return VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
@@ -238,14 +240,14 @@ struct ProjectSettingsSheet: View {
             }
 
             if !project.isScratch {
-                Toggle("Also rename .luttyproj package on disk", isOn: $model.renameOnDisk)
+                Toggle("Also rename the project file", isOn: $model.renameOnDisk)
                     .font(LuttyTheme.secondaryFont)
                     .disabled(isBusy)
-                    .accessibilityLabel("Also rename .luttyproj package on disk")
+                    .accessibilityLabel("Also rename the project file")
                     .accessibilityIdentifier("lutty.project.settings.renameOnDisk")
                     .optionTooltip(
-                        "Rename Package on Disk",
-                        detail: "When ticked, Apply Name also renames the .luttyproj package folder beside its current location."
+                        "Also rename the project file",
+                        detail: "Apply Name renames the file in Finder too. It stays in the same folder."
                     )
             }
         }
@@ -299,7 +301,7 @@ struct ProjectSettingsSheet: View {
                 .accessibilityIdentifier("lutty.project.settings.changeKindToggle")
                 .optionTooltip(
                     "Change Project Type…",
-                    detail: "Switch this project to another deliverable type without deleting any existing sidecar files."
+                    detail: "Turn this into another type of project. Nothing you’ve edited is deleted."
                 )
             }
 
@@ -397,7 +399,7 @@ struct ProjectSettingsSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Text("\(targetKind == .stream ? "Outputs adapt to:" : "Export adapts to:") \(targetKind.deliverableSummary). Existing sidecar files and saved edits stay intact on disk.")
+            Text("\(targetKind == .stream ? "Outputs adapt to:" : "Export adapts to:") \(targetKind.deliverableSummary). Nothing you’ve edited is deleted.")
                 .font(LuttyTheme.captionFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -416,7 +418,7 @@ struct ProjectSettingsSheet: View {
                 .accessibilityIdentifier("lutty.project.settings.confirmKindChange")
                 .optionTooltip(
                     "Confirm Project Type Change",
-                    detail: "Convert this project to \(targetKind.displayName) now. Sidecar JSON files are preserved."
+                    detail: "Turn this into a \(targetKind.displayName) project now. You can change it back."
                 )
 
                 Button("Cancel") {
@@ -553,8 +555,8 @@ struct ProjectSettingsSheet: View {
 
     private func storageSection(project: ActiveProject, isBusy: Bool) -> some View {
         let storageDescription: String = switch project.manifest.mediaStorageMode {
-        case .referenced: "Referenced — keeps original files in place"
-        case .managed: "Managed — copies media inside the project package"
+        case .referenced: "Your files stay where they are"
+        case .managed: "Copied into the project"
         }
         let formattedUsage: String = model.diskUsageBytes.map {
             ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)
@@ -567,10 +569,10 @@ struct ProjectSettingsSheet: View {
             if project.isScratch {
                 HStack(spacing: LuttyTheme.rowSpacing) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Unsaved scratch project")
+                        Text("Unsaved project")
                             .font(LuttyTheme.secondaryFont.weight(.medium))
                             .foregroundStyle(LuttyTheme.warning)
-                        Text("Save as a .luttyproj package to keep this project permanently.")
+                        Text("Save it to choose its name and where it’s kept.")
                             .font(LuttyTheme.captionFont)
                             .foregroundStyle(LuttyTheme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -585,13 +587,13 @@ struct ProjectSettingsSheet: View {
                     .accessibilityIdentifier("lutty.project.settings.saveScratch")
                     .optionTooltip(
                         "Save Project…",
-                        detail: "Promote this temporary scratch project to a saved .luttyproj package."
+                        detail: "Choose a name and a folder for this project."
                     )
                 }
             } else {
                 HStack(alignment: .center, spacing: LuttyTheme.rowSpacing) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Package location")
+                        Text("Project file")
                             .font(LuttyTheme.captionFont)
                             .foregroundStyle(LuttyTheme.secondary)
                         Text(project.packageURL.path)
@@ -609,7 +611,7 @@ struct ProjectSettingsSheet: View {
                     .accessibilityIdentifier("lutty.project.settings.revealInFinder")
                     .optionTooltip(
                         "Reveal in Finder",
-                        detail: "Select this .luttyproj package in Finder."
+                        detail: "Show this project’s file in Finder."
                     )
                 }
             }
@@ -617,7 +619,7 @@ struct ProjectSettingsSheet: View {
             LuttyValueRow("Media storage", value: storageDescription)
                 .accessibilityIdentifier("lutty.project.settings.storageMode")
 
-            LuttyValueRow("Package disk usage", value: formattedUsage)
+            LuttyValueRow("Project size", value: formattedUsage)
                 .accessibilityIdentifier("lutty.project.settings.diskUsage")
 
             if let linkedFolder = workspace.currentFolder {
@@ -710,7 +712,7 @@ struct ProjectSettingsSheet: View {
                     detail: consolidateDisabledReason
                         ?? (isBusy
                             ? "Wait for the current project action to finish."
-                            : "Copy referenced photos, clips, and imported styles into this .luttyproj package so it can be moved on its own.")
+                            : "Copy this project’s photos, clips and imported styles into it, so you can move it to another Mac or disk.")
                 )
                 Spacer(minLength: 0)
             }

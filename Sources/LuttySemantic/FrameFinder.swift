@@ -104,7 +104,7 @@ extension FrameFinder {
         }
         var plan = FramePlan(identity: revision, options: options, targets: groups, picks: [])
         if options.visual != nil, SemanticModel.fromEnvironment() == nil {
-            plan.warnings.append("Using Apple Vision subject labels and composition cues. OpenCLIP is not configured.")
+            plan.warnings.append(FramePlan.subjectMatchingNote)
         }
         let edits = decision.timeline
         let mapping = try await timeline.frameMap(for: edits)
@@ -265,4 +265,9 @@ extension FrameFinder {
         plan.picks.sort { $0.time < $1.time }
         return try named(plan, source: source)
     }
+}
+
+extension FramePlan {
+    /// Said when frames are matched without a model that understands whole descriptions.
+    public static let subjectMatchingNote = "Matching by subject and composition. Descriptions like “laughing at the camera” may be less accurate."
 }

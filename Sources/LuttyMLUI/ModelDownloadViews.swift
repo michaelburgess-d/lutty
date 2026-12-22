@@ -389,8 +389,8 @@ package struct ModelProgressBar: View {
             Text(activity.caption)
                 .font(LuttyTheme.captionFont.monospaced())
                 .foregroundStyle(LuttyTheme.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityHidden(true)
         }
     }

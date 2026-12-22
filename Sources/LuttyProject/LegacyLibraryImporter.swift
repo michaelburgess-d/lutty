@@ -258,7 +258,7 @@ public enum LegacyLibraryImporter: Sendable {
             kind: .reel,
             mediaItems: mediaItems
         )
-        let exportConfiguration = ProjectExportConfiguration.defaultConfiguration(for: .reel)
+        let exportConfiguration = ProjectExportConfiguration.newProject(.reel)
         let unifyState = ProjectUnifyState(commit: commit)
 
         let opened = try await ProjectPackageStore.create(
@@ -369,7 +369,7 @@ public enum LegacyLibraryImporter: Sendable {
             kind: .composite,
             mediaItems: mediaItems
         )
-        let exportConfiguration = ProjectExportConfiguration.defaultConfiguration(for: .composite)
+        let exportConfiguration = ProjectExportConfiguration.newProject(.composite)
 
         let opened = try await ProjectPackageStore.create(
             at: packageURL,

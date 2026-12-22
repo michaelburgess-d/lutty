@@ -17,8 +17,10 @@ struct RecordStage: View {
             case .capture:
                 if record.phase == .review, let review = record.review {
                     RecordReviewStage(record: record, review: review)
+                        .overlay(alignment: .topTrailing) { onAirIndicator }
                 } else if record.phase == .recording || record.phase == .finalising {
                     RecordingStatusStage(record: record)
+                        .overlay(alignment: .topTrailing) { onAirIndicator }
                 } else {
                     RecordSetupStage(workspace: workspace, record: record)
                 }
@@ -34,6 +36,11 @@ struct RecordStage: View {
         .onDisappear { record.setStageVisible(false) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.record.stage")
+    }
+
+    /// These stages have no top strip, and they show the recording themselves.
+    private var onAirIndicator: some View {
+        LiveIndicators(workspace: workspace, showsRecording: false, margin: 12)
     }
 }
 
@@ -141,10 +148,10 @@ private struct RecordSetupStage: View {
             .menuStyle(.button)
             .buttonStyle(.plain)
             .fixedSize()
-            .disabled(record.phase != .idle)
             .accessibilityLabel("Layout")
             .accessibilityValue(record.layoutName)
-            .help("Choose a layout template.")
+            .optionTooltip("Layout", detail: "Choose where each source goes in the picture.")
+            .luttyDisabled(reason: record.setupLockedReason)
 
             PreviewTopStripDivider()
 
@@ -152,8 +159,8 @@ private struct RecordSetupStage: View {
                 record.enterLayoutStudio()
             }
             .fixedSize()
-            .disabled(record.phase != .idle)
-            .help("Open Layout Studio to add overlays, toggle snap and safe margins, and save custom layouts.")
+            .optionTooltip("Layout Studio", detail: "Move the sources, add words and pictures over them, and save your own layouts.")
+            .luttyDisabled(reason: record.setupLockedReason)
 
             if record.phase == .idle, let selectedID = record.selectedStudioPartID {
                 let studio = record.captureStudioAdapter()
@@ -173,7 +180,8 @@ private struct RecordSetupStage: View {
                     studio.toggleLock(selectedID)
                 }
                 .fixedSize()
-                .help(studio.isLocked(selectedID) ? "Unlock selected part" : "Lock selected part")
+                .optionTooltip(studio.isLocked(selectedID) ? "Unlock" : "Lock",
+                               detail: studio.isLocked(selectedID) ? "Let the selected part move again." : "Keep the selected part where it is.")
             }
         } trailing: {
             if record.phase == .idle && (record.canUndoLayout || record.canRedoLayout) {
@@ -184,7 +192,7 @@ private struct RecordSetupStage: View {
                 )
                 .fixedSize()
                 .disabled(!record.canUndoLayout)
-                .help(record.undoLayoutTitle ?? "Undo Layout Change")
+                .optionTooltip("Undo", detail: record.undoLayoutTitle ?? "Take back the last layout change.")
 
                 PreviewTopStripButton(
                     systemImage: "arrow.uturn.forward",
@@ -193,7 +201,7 @@ private struct RecordSetupStage: View {
                 )
                 .fixedSize()
                 .disabled(!record.canRedoLayout)
-                .help(record.redoLayoutTitle ?? "Redo Layout Change")
+                .optionTooltip("Redo", detail: record.redoLayoutTitle ?? "Put back the layout change you undid.")
 
                 PreviewTopStripDivider()
             }
@@ -206,9 +214,10 @@ private struct RecordSetupStage: View {
                     action: record.togglePreviewPaused
                 )
                 .fixedSize()
-                .help(record.previewPaused
-                      ? "Resume live camera, microphone, and screen preview."
-                      : "Pause live preview monitors without changing your sources.")
+                .optionTooltip(record.previewPaused ? "Resume Preview" : "Pause Preview",
+                               detail: record.previewPaused
+                                   ? "Show the camera, microphone and screen again."
+                                   : "Stop showing the camera, microphone and screen. Your choices stay.")
             }
         }
     }
@@ -287,7 +296,13 @@ private struct RecordSetupStage: View {
             Text("\(count)")
                 .font(LuttyTheme.countdownFont)
                 .foregroundStyle(LuttyTheme.primary)
+            if let notice = record.liveState.mutedRecordingNotice {
+                LuttyBanner(severity: .warning, message: notice, systemImage: "mic.slash.fill",
+                            actionTitle: "Unmute", action: { record.setMicrophoneMuted(false) })
+                    .frame(maxWidth: 380)
+            }
             Button("Cancel", action: record.cancelCountdown)
+                .buttonStyle(LuttyButtonStyle())
                 .keyboardShortcut(.cancelAction)
                 .accessibilityHint("Stops the countdown without recording.")
         }
@@ -679,7 +694,7 @@ struct RecordLayoutPreview: View {
             } else if record.previewPaused {
                 stateBadge(symbol: "pause.circle", title: "Camera Paused", color: LuttyTheme.warning)
             } else if record.previewSuspendedByOcclusion {
-                stateBadge(symbol: "eye.slash", title: "Window Occluded", color: LuttyTheme.warning)
+                stateBadge(symbol: "eye.slash", title: "The window is covered or minimised", color: LuttyTheme.warning)
             } else if record.permission(.camera) != .authorized {
                 if suppressInlineQuickAction {
                     Rectangle().fill(LuttyTheme.inspector)
@@ -803,7 +818,7 @@ struct RecordLayoutPreview: View {
         switch slot.role {
         case .camera:
             if let firstCam = record.cameras.first {
-                record.cameraID = firstCam.id
+                record.chooseDevice(firstCam.id, for: .camera)
             }
             record.revealAndHighlightSection("record.sources")
         case .focus:
@@ -911,7 +926,7 @@ struct RecordLayoutPreview: View {
                 case .paused:
                     stateBadge(symbol: "pause.circle", title: "Screen Preview Paused", color: LuttyTheme.warning)
                 case .occluded:
-                    stateBadge(symbol: "eye.slash", title: "Window Occluded", color: LuttyTheme.warning)
+                    stateBadge(symbol: "eye.slash", title: "The window is covered or minimised", color: LuttyTheme.warning)
                 case let .failed(message):
                     stateBadge(symbol: "display.trianglebadge.exclamationmark", title: message, color: LuttyTheme.warning)
                 case .idle, .stopped:
@@ -1160,15 +1175,17 @@ private struct RecordingStatusStage: View {
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
             RecordMinutesLeftReadout(record: record, meters: record.meters)
-            if let warning = record.diskWarning {
-                Label(warning, systemImage: "externaldrive.badge.exclamationmark")
-                    .foregroundStyle(LuttyTheme.warning)
-                    .font(LuttyTheme.secondaryFont)
-            }
-            ForEach(record.faults) { fault in
-                Label(fault.message, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(LuttyTheme.warning)
-                    .font(LuttyTheme.secondaryFont)
+            RecordNoticeList(notices: record.notices(in: .capture))
+                .frame(maxWidth: 480)
+            // Problems already answered with Keep Recording stay listed, so the take's state is never a surprise.
+            ForEach(record.faults.filter { record.acknowledgedFaultIDs.contains($0.id) }) { fault in
+                Label {
+                    Text("\(LuttyTimeFormat.clock(fault.elapsed)): \(fault.message)")
+                        .foregroundStyle(LuttyTheme.secondary)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(LuttyTheme.warning)
+                }
+                .font(LuttyTheme.secondaryFont)
             }
             if record.cueCount > 0 {
                 let detail = record.lastCueFeedback.map { " · Last: \($0)" } ?? ""
@@ -1306,10 +1323,15 @@ struct RecordLevelMeter: View {
                             RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                                 .strokeBorder(isClipped ? LuttyTheme.live.opacity(0.9) : LuttyTheme.divider, lineWidth: 1)
                         }
+                        // The target is 24 pt; the mark and the row stay their own size.
+                        .padding(8)
+                        .frame(minWidth: 24, minHeight: 24)
+                        .contentShape(Rectangle())
+                        .padding(-8)
                 }
                 .buttonStyle(.plain)
                 .disabled(!isClipped || onClearClip == nil)
-                .help(clipTooltip)
+                .optionTooltip(isClipped ? "Clear Clip Indicator" : "Clip Indicator", detail: clipTooltip)
                 .accessibilityLabel(isClipped ? "Clear clip indicator" : "Clip indicator")
                 .accessibilityValue(isClipped ? clipTooltip : "Clean")
             }

@@ -47,6 +47,12 @@ class AllowlistEntry:
 
 ALLOWLIST: tuple[AllowlistEntry, ...] = (
     AllowlistEntry(
+        path_suffix="Sources/LuttyDesignSystem/LuttyAccessibilityKit.swift",
+        categories=frozenset({"bare-animation"}),
+        bucket="reduce_motion_wrapper",
+        reason="`luttyWithAnimation` itself, which reads Reduce Motion before calling withAnimation.",
+    ),
+    AllowlistEntry(
         path_suffix="Sources/LuttyTimelineUI/AudioVisualizerCanvas.swift",
         categories=frozenset({"raw-color-literal"}),
         bucket="semantic_plot",
@@ -209,6 +215,22 @@ _RADIUS_PATTERNS = (
 )
 _COLOR_ARG_LABELS = frozenset({"red", "white", "hue"})
 
+# Readable text and Reduce Motion (F14, F15, F16 in Plans/ux-overhaul/audits/F-foundations.md)
+_SMALL_FONT_RE = re.compile(r"\.font\s*\(\s*LuttyTheme\.(eyebrowFont|miniGlyphFont)\b")
+_FOREGROUND_RE = re.compile(r"\.foreground(?:Style|Color)\s*\(")
+_DIMMED_TEXT_COLOR_RE = re.compile(r"\.(?:secondary|muted)\s*\.opacity\s*\(")
+_BARE_ANIMATION_RE = re.compile(r"(?<![A-Za-z0-9_])withAnimation\s*[({]")
+_REDUCE_MOTION_RE = re.compile(r"reduceMotion", re.IGNORECASE)
+_WORDS_RE = re.compile(r"\b(?:Text|Label|TextField)\s*\(")
+_UPPERCASE_RE = re.compile(r"\.textCase\s*\(\s*\.uppercase\s*\)|\.uppercased\s*\(")
+# System hues ignore Graphite and Neon (F22). Black, white, clear, primary and secondary stay allowed.
+_HUES = "red|orange|yellow|green|mint|teal|cyan|blue|indigo|purple|pink|brown"
+_SYSTEM_COLOR_RE = re.compile(
+    rf"\bColor\.(?:accentColor|{_HUES})\b"
+    rf"|(?:\.(?:foregroundStyle|foregroundColor|fill|stroke|strokeBorder|tint|background|color)\s*\(\s*)\.(?:{_HUES})\b"
+)
+_IDENT_TAIL_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*$")
+
 
 @dataclass(frozen=True)
 class Finding:
@@ -266,6 +288,75 @@ def match_allowlist(rel_path: str, kind: str, snippet: str) -> AllowlistEntry | 
 
 def contains_numeric_literal(expr: str) -> bool:
     return bool(_NUMERIC_LIT_RE.search(expr))
+
+
+def _match_back(masked: str, i: int) -> int:
+    """Index of the bracket opening `masked[i]`, or -1 if unbalanced."""
+    depth = 0
+    for j in range(i, -1, -1):
+        c = masked[j]
+        if c in ")}]":
+            depth += 1
+        elif c in "({[":
+            depth -= 1
+            if depth == 0:
+                return j
+    return -1
+
+
+def modified_view(masked: str, dot: int) -> tuple[str, int]:
+    """The view a modifier at `masked[dot]` applies to: its name and where it starts.
+
+    Walks back over the modifiers before it, so `Text("a").bold().font(…)` gives `Text`. A container gives the
+    container's name, and its contents lie between the returned index and `dot`. Returns ("", dot) when unknown.
+    """
+    i = dot
+    while True:
+        i = len(masked[:i].rstrip()) - 1 if masked[i - 1 : i].isspace() else i - 1
+        start = i
+        while i >= 0 and masked[i] in ")}]":
+            start = _match_back(masked, i)
+            if start < 0:
+                return "", dot
+            i = start - 1
+            while i >= 0 and masked[i] in " \t\n":
+                i -= 1
+        tail = _IDENT_TAIL_RE.search(masked, max(0, i - 80), i + 1)
+        if tail is None:
+            return "", dot
+        name = tail.group(0)
+        begin = tail.start()
+        if begin > 0 and masked[begin - 1] == ".":
+            i = begin - 1
+            continue
+        return name, begin
+
+
+def _applies_to_words(masked: str, dot: int) -> bool:
+    """True when the modifier at `dot` styles text: on a text view, or on a container that holds one."""
+    name, begin = modified_view(masked, dot)
+    if name in ("Text", "Label", "TextField"):
+        return True
+    return begin < dot and bool(_WORDS_RE.search(masked, begin, dot))
+
+
+def _statement_end(masked: str, i: int) -> int:
+    """Where the modifier chain running through `i` ends."""
+    while True:
+        while i < len(masked) and masked[i] in " \t\n":
+            i += 1
+        if i >= len(masked) or masked[i] != ".":
+            return i
+        i += 1
+        while i < len(masked) and (masked[i].isalnum() or masked[i] == "_"):
+            i += 1
+        while i < len(masked) and masked[i] in "({":
+            close = match(masked, i)
+            if close < 0:
+                return len(masked)
+            i = close + 1
+            while i < len(masked) and masked[i] == " ":
+                i += 1
 
 
 # MARK: Scanner
@@ -452,6 +543,60 @@ def scan_snapshot(
                     ))
 
 
+def scan_text_and_motion(
+    snap: SwiftFileSnapshot,
+    hard: list[Finding],
+    candidates: list[Finding],
+    allowlisted: Counter,
+) -> None:
+    """Words are at least 11 pt and never dimmed, and state changes respect Reduce Motion."""
+    text, masked, rel_path = snap.text, snap.masked, snap.rel_path
+
+    def add(index: int, kind: str, snippet: str, advice: str) -> None:
+        entry = match_allowlist(rel_path, kind, snippet)
+        if entry:
+            allowlisted[entry.bucket] += 1
+            return
+        hard.append(Finding("HARD", kind, rel_path, snap.line_number(index), f"{_compact(snippet)} ({advice})"))
+
+    for m in _SMALL_FONT_RE.finditer(masked):
+        close = match(masked, masked.index("(", m.start()))
+        if close < 0 or not _applies_to_words(masked, m.start()):
+            continue
+        if m.group(1) == "eyebrowFont":
+            _, begin = modified_view(masked, m.start())
+            chain = text[begin : _statement_end(masked, close + 1)]
+            words = [w for w in re.findall(r'"([^"\\]*)"', chain) if re.search(r"[A-Za-z]", w)]
+            if _UPPERCASE_RE.search(chain) or (words and all(w == w.upper() for w in words)):
+                continue
+            advice = "eyebrowFont is for uppercase group labels; use microFont"
+        else:
+            advice = "miniGlyphFont is for symbols; use microFont for words"
+        add(m.start(), "small-font-text", text[m.start() : close + 1], advice)
+
+    if ".opacity" in masked:
+        for m in _FOREGROUND_RE.finditer(masked):
+            close = match(masked, m.end() - 1)
+            if close < 0 or not _DIMMED_TEXT_COLOR_RE.search(masked, m.end(), close):
+                continue
+            if _applies_to_words(masked, m.start()):
+                add(m.start(), "dimmed-text", text[m.start() : close + 1],
+                    "dimmed text fails contrast; use secondary or muted at full strength")
+
+    theme_spans = lutty_theme_spans(masked)
+    for m in _SYSTEM_COLOR_RE.finditer(masked):
+        if not in_spans(m.start(), theme_spans):
+            add(m.start(), "system-colour", text[m.start() : m.end()],
+                "use a LuttyTheme colour: accent, warning, error, success, live, guide or marker")
+
+    for m in _BARE_ANIMATION_RE.finditer(masked):
+        close = match(masked, m.end() - 1)
+        argument = masked[m.end() : close] if close > 0 and masked[m.end() - 1] == "(" else ""
+        if not _REDUCE_MOTION_RE.search(argument):
+            add(m.start(), "bare-animation", text[m.start() : max(close + 1, m.end())],
+                "use luttyWithAnimation, which respects Reduce Motion")
+
+
 def scan_file(
     rel_path: str,
     text: str,
@@ -461,6 +606,7 @@ def scan_file(
 ) -> None:
     snap = SwiftFileSnapshot(pathlib.Path(rel_path), rel_path, text)
     scan_snapshot(snap, hard, candidates, allowlisted)
+    scan_text_and_motion(snap, hard, candidates, allowlisted)
 
 
 def check(
@@ -482,6 +628,7 @@ def check(
     snaps = cache.ui_files(changed_paths=changed_paths)
     for snap in snaps:
         scan_snapshot(snap, hard, candidates, allowlisted)
+        scan_text_and_motion(snap, hard, candidates, allowlisted)
     return ScanResult(len(snaps), hard, candidates, allowlisted)
 
 
@@ -677,6 +824,96 @@ SELF_TEST_CASES: list[tuple[str, str, str, int, int, str | None]] = [
         0,
         0,
         None,
+    ),
+    (
+        "symbol font on words, even through a container, is caught",
+        "Sample.swift",
+        """
+        import SwiftUI
+        struct Demo: View {
+            var body: some View {
+                Text("Hi").bold().font(LuttyTheme.miniGlyphFont)
+                HStack { Image(systemName: "x"); Text(name) }.font(LuttyTheme.miniGlyphFont)
+                Image(systemName: "x").font(LuttyTheme.miniGlyphFont)
+            }
+        }
+        """,
+        2,
+        0,
+        "small-font-text",
+    ),
+    (
+        "eyebrow font passes on uppercase labels only",
+        "Sample.swift",
+        """
+        import SwiftUI
+        struct Demo: View {
+            var body: some View {
+                Text("ON AIR").font(LuttyTheme.eyebrowFont)
+                Text(group).font(LuttyTheme.eyebrowFont).textCase(.uppercase)
+                Text("Ready").font(LuttyTheme.eyebrowFont)
+            }
+        }
+        """,
+        1,
+        0,
+        "small-font-text",
+    ),
+    (
+        "dimmed text caught; dimmed symbols and full-strength text pass",
+        "Sample.swift",
+        """
+        import SwiftUI
+        struct Demo: View {
+            var body: some View {
+                Text("Hi")
+                    .foregroundStyle(on ? LuttyTheme.primary : LuttyTheme.secondary.opacity(0.65))
+                Image(systemName: "x").foregroundStyle(LuttyTheme.secondary.opacity(0.65))
+                Text("Hi").foregroundStyle(LuttyTheme.muted)
+            }
+        }
+        """,
+        1,
+        0,
+        "dimmed-text",
+    ),
+    (
+        "bare withAnimation caught; Reduce Motion forms pass",
+        "Sample.swift",
+        """
+        import SwiftUI
+        struct Demo: View {
+            var body: some View {
+                Button("A") { withAnimation(.easeOut) { open = true } }
+                Button("B") { withAnimation { open = true } }
+                Button("C") { withAnimation(reduceMotion ? nil : .easeOut) { open = true } }
+                Button("D") { luttyWithAnimation(.easeOut) { open = true } }
+            }
+        }
+        """,
+        2,
+        0,
+        "bare-animation",
+    ),
+    (
+        "system hues caught; theme, black and white pass",
+        "Sample.swift",
+        """
+        import SwiftUI
+        struct Demo: View {
+            var body: some View {
+                Text("A").foregroundStyle(.orange)
+                Circle().fill(Color.cyan.opacity(0.5))
+                Text("B").foregroundStyle(Color.accentColor)
+                Text("C").foregroundStyle(LuttyTheme.warning)
+                Text("D").foregroundStyle(.white)
+                Button("E") { perform(.redo) }
+            }
+        }
+        """,
+        3,
+        0,
+        "system-colour",
     ),
 ]
 

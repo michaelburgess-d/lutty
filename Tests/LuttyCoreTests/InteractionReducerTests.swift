@@ -71,7 +71,7 @@ struct InteractionReducerTests {
 
         // 3. Unify `.video` strictly follows `unifyHasPlan` regardless of `isVideo`.
         let unifyWithPlan = ShortcutContext(page: "unify", hasSelection: false, isVideo: false, unifyHasPlan: true)
-        #expect(unifyWithPlan.activeScopes() == [.global, .browser, .video])
+        #expect(unifyWithPlan.activeScopes() == [.global, .browser, .video, .videoArrows])
         let unifyWithoutPlan = ShortcutContext(page: "unify", hasSelection: true, isVideo: true, unifyHasPlan: false)
         #expect(unifyWithoutPlan.activeScopes() == [.global, .browser])
 
@@ -331,8 +331,8 @@ struct InteractionReducerTests {
             selectedTimelineSegment: false
         )
         #expect(noSegmentSelected.headlessPaletteUnavailableReason(for: .freezeFrame) == nil)
-        #expect(noSegmentSelected.headlessPaletteUnavailableReason(for: .openSegmentSpeed) == "Open the relevant tab or select its target")
-        #expect(noSegmentSelected.headlessPaletteUnavailableReason(for: .resetSegmentSpeed) == "Open the relevant tab or select its target")
+        #expect(noSegmentSelected.headlessPaletteUnavailableReason(for: .openSegmentSpeed) == "Available in the app")
+        #expect(noSegmentSelected.headlessPaletteUnavailableReason(for: .resetSegmentSpeed) == "Needs a selected shot on the timeline")
     }
 
     // MARK: - PaletteCatalog
@@ -588,8 +588,28 @@ struct InteractionReducerTests {
         try WorkspaceNavigationReducer.reduce(state: &state, action: .multiPage(.number(0), fileCount: 0))
         #expect(state.multiPage == 1)
 
+        state.currentFile = "/a.jpg"
+        state.page = "media"
+        try WorkspaceNavigationReducer.reduce(state: &state, action: .fullscreen(.on))
+        #expect(state.previewMode == .fullscreen)
         try WorkspaceNavigationReducer.reduce(state: &state, action: .resetUI)
         #expect(state.layout == .defaults && state.previewGallery == nil && state.multiPage == nil)
+        #expect(state.previewMode != .fullscreen, "Reset UI leaves Full Screen Preview")
+
+        // Expand Preview hides all three regions, and puts back what it hid.
+        try WorkspaceNavigationReducer.reduce(state: &state, action: .toggleExpandedPreview)
+        #expect(state.layout.isPreviewExpanded)
+        try WorkspaceNavigationReducer.reduce(state: &state, action: .toggleExpandedPreview)
+        #expect(state.layout.inspector && state.layout.lanes && state.layout.selector == LayoutPreferences.defaults.selector)
+        #expect(state.previewExpansion == nil)
+
+        // Settings can make it hide the inspector only.
+        state.expandPreviewHides = .inspector
+        try WorkspaceNavigationReducer.reduce(state: &state, action: .toggleExpandedPreview)
+        #expect(!state.layout.inspector && state.layout.lanes)
+        #expect(state.layout.selector == LayoutPreferences.defaults.selector)
+        try WorkspaceNavigationReducer.reduce(state: &state, action: .toggleExpandedPreview)
+        #expect(state.layout == .defaults && state.previewExpansion == nil)
     }
 
     @Test func navigationReducerCropDraftPaletteJumpMatchCullAndTrays() throws {

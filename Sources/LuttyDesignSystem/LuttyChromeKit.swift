@@ -34,7 +34,7 @@ package struct LuttyMiddleDot: View {
     package var body: some View {
         Text("·")
             .font(font)
-            .foregroundStyle(LuttyTheme.secondary.opacity(0.65))
+            .foregroundStyle(LuttyTheme.muted)
             .accessibilityHidden(true)
     }
 }
@@ -46,6 +46,8 @@ package struct LuttySearchField: View {
     package var accessibilityIdentifier: String? = nil
     package var focusBinding: FocusState<Bool>.Binding? = nil
     package var onSubmit: (() -> Void)? = nil
+    /// Follows focus for callers that don't bind it themselves.
+    @FocusState private var ownFocus: Bool
 
     package init(
         _ placeholder: String = "Search",
@@ -62,7 +64,7 @@ package struct LuttySearchField: View {
     }
 
     package var body: some View {
-        let isFocused = focusBinding?.wrappedValue ?? false
+        let isFocused = focusBinding?.wrappedValue ?? ownFocus
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(LuttyTheme.captionFont.weight(.medium))
@@ -78,10 +80,11 @@ package struct LuttySearchField: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(LuttyTheme.captionFont)
                         .foregroundStyle(LuttyTheme.secondary)
-                        .frame(width: 20, height: 20)
+                        .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .luttyPressFocus(cornerRadius: LuttyTheme.badgeCornerRadius)
                 .accessibilityLabel("Clear search")
                 .optionTooltip("Clear Search", detail: "Clear the search query.")
             }
@@ -89,14 +92,10 @@ package struct LuttySearchField: View {
         .padding(.horizontal, 8)
         .frame(minHeight: LuttyTheme.formControlHeight)
         .background {
-            let shape = RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
-            ZStack {
-                shape.fill(LuttyTheme.canvas)
-                if isFocused {
-                    shape.strokeBorder(LuttyTheme.primary.opacity(0.28), lineWidth: 1)
-                }
-            }
+            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                .fill(LuttyTheme.canvas)
         }
+        .luttyFocusRing(isFocused, cornerRadius: LuttyTheme.fieldCornerRadius)
     }
 
     @ViewBuilder
@@ -106,17 +105,63 @@ package struct LuttySearchField: View {
             .font(LuttyTheme.secondaryFont)
             .foregroundStyle(LuttyTheme.primary)
             .onSubmit { onSubmit?() }
+            .focused(focusBinding ?? $ownFocus)
+            .accessibilityLabel(placeholder)
 
-        if let focusBinding, let accessibilityIdentifier {
-            base
-                .focused(focusBinding)
-                .accessibilityIdentifier(accessibilityIdentifier)
-        } else if let focusBinding {
-            base.focused(focusBinding)
-        } else if let accessibilityIdentifier {
+        if let accessibilityIdentifier {
             base.accessibilityIdentifier(accessibilityIdentifier)
         } else {
             base
+        }
+    }
+}
+
+/// The one close or dismiss button: a quiet × with a 24 pt target. `label` says what it closes ("Dismiss tip"), and
+/// `detail` what happens next.
+package struct LuttyCloseButton: View {
+    package let label: String
+    package var detail: String
+    package var accessibilityIdentifier: String?
+    package let action: () -> Void
+
+    @StateObject private var hover = LuttyHoverBox()
+
+    package init(
+        label: String,
+        detail: String = "",
+        accessibilityIdentifier: String? = nil,
+        action: @escaping () -> Void
+    ) {
+        self.label = label
+        self.detail = detail
+        self.accessibilityIdentifier = accessibilityIdentifier
+        self.action = action
+    }
+
+    package var body: some View {
+        let button = Button(action: action) {
+            Image(systemName: "xmark")
+                .font(LuttyTheme.captionFont.weight(.semibold))
+                .foregroundStyle(hover.isHovered ? LuttyTheme.primary : LuttyTheme.secondary)
+                .frame(width: 24, height: 24)
+                .background {
+                    if hover.isHovered {
+                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                            .fill(LuttyTheme.primary.opacity(0.08))
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .luttyPressFocus(cornerRadius: LuttyTheme.badgeCornerRadius)
+        .onHover { hover.isHovered = $0 }
+        .accessibilityLabel(label)
+        .optionTooltip(label, detail: detail)
+
+        if let accessibilityIdentifier {
+            button.accessibilityIdentifier(accessibilityIdentifier)
+        } else {
+            button
         }
     }
 }
@@ -200,9 +245,9 @@ package struct LuttyChip: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
+        .luttyPressFocus(cornerRadius: LuttyTheme.fieldCornerRadius)
         .onHover { hover.isHovered = $0 }
-        .opacity(isEnabled ? 1 : LuttyTheme.disabledOpacity)
+        .luttyDisabledLook(enabled: isEnabled)
         .accessibilityLabel(title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .optionTooltip(title, detail: detail ?? "")
@@ -230,7 +275,7 @@ package struct LuttyGroupLabel: View {
                 Spacer(minLength: 4)
                 Text(detail)
                     .font(LuttyTheme.captionFont.monospacedDigit())
-                    .foregroundStyle(LuttyTheme.secondary.opacity(0.85))
+                    .foregroundStyle(LuttyTheme.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
@@ -295,7 +340,8 @@ package struct LuttyRailCell<Label: View>: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .opacity(isEnabled ? 1 : LuttyTheme.disabledOpacity)
+        .luttyPressFocus(cornerRadius: LuttyTheme.badgeCornerRadius)
+        .luttyDisabledLook(enabled: isEnabled)
         .onHover { hover.isHovered = $0 }
         .accessibilityLabel(title)
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -360,6 +406,7 @@ package struct LuttyListRow<Content: View>: View {
                 rowSurface
             }
             .buttonStyle(.plain)
+            .luttyPressFocus(cornerRadius: LuttyTheme.fieldCornerRadius)
             .accessibilityAddTraits(isSelected ? .isSelected : [])
         } else {
             rowSurface
@@ -381,6 +428,47 @@ package struct LuttyListRow<Content: View>: View {
             }
             .contentShape(Rectangle())
             .onHover { hover.isHovered = $0 }
+    }
+}
+
+private struct SelectedTick: ViewModifier {
+    let selected: Bool
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .topTrailing) {
+            if selected, differentiateWithoutColor || contrast == .increased {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(LuttyTheme.captionFont.weight(.bold))
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(LuttyTheme.accentInk, LuttyTheme.accent)
+                    .padding(2)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+extension View {
+    /// The 2 pt line under the chosen one of several words or icons, so the choice doesn't rest on a small change of shade.
+    package func luttySelectedUnderline(_ selected: Bool, inset: CGFloat = 8) -> some View {
+        overlay(alignment: .bottom) {
+            if selected {
+                Capsule()
+                    .fill(LuttyTheme.accent)
+                    .frame(height: 2)
+                    .padding(.horizontal, inset)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    /// Adds a tick to a chosen tile or swatch when Differentiate Without Colour or Increase Contrast is on.
+    package func luttySelectedTick(_ selected: Bool) -> some View {
+        modifier(SelectedTick(selected: selected))
     }
 }
 
@@ -481,9 +569,11 @@ package struct LuttyColorSwatchRow: View {
                         }
                         .frame(width: swatchSize, height: swatchSize)
                         .frame(width: max(24, swatchSize), height: max(24, swatchSize))
+                        .luttySelectedTick(isSelected)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .luttyPressFocus(cornerRadius: LuttyTheme.badgeCornerRadius)
                 .accessibilityLabel("Colour \(hex)")
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
                 .optionTooltip("Colour", detail: hex)
@@ -504,6 +594,8 @@ package struct LuttySheet<Content: View>: View {
     package var subtitle: String? = nil
     package var primaryTitle: String = "Done"
     package var primaryDisabled: Bool = false
+    /// Why the main button is disabled, for its tooltip and spoken hint.
+    package var primaryDisabledReason: String? = nil
     package var cancelTitle: String = "Cancel"
     package var width: CGFloat? = nil
     package let onCancel: () -> Void
@@ -515,6 +607,7 @@ package struct LuttySheet<Content: View>: View {
         subtitle: String? = nil,
         primaryTitle: String = "Done",
         primaryDisabled: Bool = false,
+        primaryDisabledReason: String? = nil,
         cancelTitle: String = "Cancel",
         width: CGFloat? = nil,
         onCancel: @escaping () -> Void,
@@ -525,6 +618,7 @@ package struct LuttySheet<Content: View>: View {
         self.subtitle = subtitle
         self.primaryTitle = primaryTitle
         self.primaryDisabled = primaryDisabled
+        self.primaryDisabledReason = primaryDisabledReason
         self.cancelTitle = cancelTitle
         self.width = width
         self.onCancel = onCancel
@@ -567,6 +661,7 @@ package struct LuttySheet<Content: View>: View {
                     .buttonStyle(LuttyButtonStyle(prominent: true))
                     .disabled(primaryDisabled)
                     .keyboardShortcut(.defaultAction)
+                    .luttyDisabled(reason: primaryDisabled ? primaryDisabledReason : nil, title: primaryTitle)
             }
             .padding(.horizontal, LuttyTheme.paneInset)
             .padding(.vertical, 12)
@@ -628,6 +723,7 @@ package struct LuttyNamePromptSheet: View {
             subtitle: subtitle,
             primaryTitle: primaryTitle,
             primaryDisabled: model.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            primaryDisabledReason: "Type a name first.",
             cancelTitle: cancelTitle,
             width: width,
             onCancel: onCancel,

@@ -12,8 +12,6 @@ package struct TonalRGBControls: View {
     package var onResetRGB: ((_ range: TonalRGBRange?, _ channel: TonalRGBChannel?) -> Void)? = nil
 
     @StateObject private var state = RangeState()
-    @FocusState private var focusedChannel: TonalRGBChannel?
-    @Environment(\.isEnabled) private var isEnabled
 
     @MainActor
     private final class RangeState: ObservableObject {
@@ -29,9 +27,7 @@ package struct TonalRGBControls: View {
 
             HStack(alignment: .center, spacing: 14) {
                 LuttyColourWheel(
-                    red: channelBinding(.red, in: range),
-                    green: channelBinding(.green, in: range),
-                    blue: channelBinding(.blue, in: range),
+                    balance: balanceBinding(in: range),
                     diameter: 104,
                     rangeTitle: range.title,
                     onEditingChanged: onEditingChanged,
@@ -86,7 +82,6 @@ package struct TonalRGBControls: View {
                         Text(range.title)
                             .font(LuttyTheme.captionFont.weight(selected ? .semibold : .medium))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.85)
                         if adjusted {
                             Circle()
                                 .fill(LuttyTheme.looksRailAccent)
@@ -128,6 +123,20 @@ package struct TonalRGBControls: View {
         .accessibilityLabel("RGB tonal range")
     }
 
+    /// All three channels at once, so moving the wheel is one edit rather than three.
+    private func balanceBinding(in range: TonalRGBRange) -> Binding<ColourBalance> {
+        Binding<ColourBalance>(
+            get: { ColourBalance(red: rgb[range, .red], green: rgb[range, .green], blue: rgb[range, .blue]) },
+            set: { balance in
+                var next = rgb
+                next[range, .red] = balance.red
+                next[range, .green] = balance.green
+                next[range, .blue] = balance.blue
+                if next != rgb { rgb = next }
+            }
+        )
+    }
+
     private func channelBinding(_ channel: TonalRGBChannel, in range: TonalRGBRange) -> Binding<Double> {
         Binding<Double>(
             get: { rgb[range, channel] },
@@ -146,13 +155,7 @@ package struct TonalRGBControls: View {
         let value = channelBinding(channel, in: range)
         let current = value.wrappedValue
         let readout = current.formatted(.percent.sign(strategy: .always(includingZero: false)).precision(.fractionLength(0)))
-        let move: (Int) -> Void = { steps in
-            let next = scale.nudged(value.wrappedValue, by: steps, step: step)
-            if next != value.wrappedValue { value.wrappedValue = next }
-        }
         let reset = { resetRGB(range: range, channel: channel) }
-        let focused = focusedChannel == channel
-        let fullKeyboardAccess = NSApp.isFullKeyboardAccessEnabled
 
         return LuttyScrubberPill(
             title: channel.title,
@@ -165,28 +168,10 @@ package struct TonalRGBControls: View {
             isBipolar: true,
             height: 28,
             compact: true,
-            isFocused: focused,
-            onFocus: { focusedChannel = channel },
-            onEditingChanged: { editing in
-                if editing { focusedChannel = channel }
-                onEditingChanged(editing)
-            },
+            accessibilityTitle: title,
+            onEditingChanged: onEditingChanged,
             onReset: reset
         )
-        .focusable(interactions: .edit)
-        .focused($focusedChannel, equals: channel)
-        .focusEffectDisabled(!fullKeyboardAccess)
-        .onKeyPress(phases: [.down, .repeat]) { press in
-            let steps = press.modifiers.contains(.shift) ? 10 : 1
-            switch press.key {
-            case .rightArrow, .upArrow: move(steps)
-            case .leftArrow, .downArrow: move(-steps)
-            case .home: value.wrappedValue = scale.range.lowerBound
-            case .end: value.wrappedValue = scale.range.upperBound
-            default: return .ignored
-            }
-            return .handled
-        }
         .contextMenu {
             Button("Reset \(title)", action: reset)
                 .disabled(current == scale.neutral)
@@ -203,9 +188,8 @@ package struct TonalRGBControls: View {
         }
         .optionTooltip(
             title,
-            detail: "Adjusts \(channel.title.lowercased()) balance in \(range.title.lowercased()).\nDrag or scroll pill (⌥ fine) · Double-click resets."
+            detail: "Drag to adjust \(channel.title.lowercased()), with ⌥ or ⇧ for fine movement. Click the number to type, or double-click to reset."
         )
-        .accessibilityLabel(title)
         .accessibilityIdentifier("lutty.rgb.slider.\(range.rawValue).\(channel.rawValue)")
     }
 
@@ -213,7 +197,7 @@ package struct TonalRGBControls: View {
         if let onResetRGB {
             onResetRGB(range, channel)
         } else {
-            onEditingChanged(false)
+            onEditingChanged(true)
             switch (range, channel) {
             case let (range?, channel?): rgb[range, channel] = 0
             case let (range?, nil): rgb.reset(range)

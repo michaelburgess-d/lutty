@@ -44,7 +44,11 @@ struct MediaSelector: View {
     @ObservedObject private var versions: MediaVersionsController
     /// Automatic Moments (plan 54): heat strips and tooltips for `.choose` video tiles.
     @ObservedObject private var moments: MomentsController
+    @ObservedObject private var settings = LuttySettings.shared
     @FocusState private var gridSearchFocused: Bool
+
+    /// Kept with the other dismissed tips, so Settings brings it back with them.
+    private static let gridHintTipID = "media.gridForLargeFolders"
 
     init(workspace: Workspace, height: CGFloat = 0, columnHeight: CGFloat = 0, maximumGridHeight: CGFloat = 0) {
         _workspace = ObservedObject(wrappedValue: workspace)
@@ -162,7 +166,7 @@ struct MediaSelector: View {
         let showsFilteredChip = workspace.activeFiltersIncludeCull
         let showsCatalogProgress = role == .choose
             && (versions.confirming || (workspace.mediaCatalogMetadataNeeded && workspace.mediaCatalog.isReading))
-        let showsLargeFolderHint = total > 40 && !interaction.dismissedLargeFolderHint
+        let showsLargeFolderHint = total > 40 && !settings.isTipDismissed(Self.gridHintTipID)
         let revealTarget = MediaSelectorHelpers.currentRevealTarget(in: displayedMedia, role: role, workspace: workspace)
         let showsSelectionChip = (role == .choose && (!workspace.batchSelection.isEmpty || revealTarget != nil))
             || (role == .compositeSources && revealTarget != nil)
@@ -241,22 +245,16 @@ struct MediaSelector: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Button("Switch to Grid") {
-                        interaction.dismissedLargeFolderHint = true
+                        settings.dismissTip(Self.gridHintTipID)
                         workspace.setSelectorSize(.grid)
                     }
-                    .buttonStyle(.plain)
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.accent)
-                    Button {
-                        interaction.dismissedLargeFolderHint = true
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(LuttyTheme.miniGlyphFont)
-                            .foregroundStyle(LuttyTheme.secondary)
+                    .buttonStyle(LuttyLinkButtonStyle())
+                    .padding(.vertical, -5)
+                    LuttyCloseButton(label: "Dismiss Grid suggestion", detail: "Hides this hint for good. You can still choose Grid yourself.") {
+                        settings.dismissTip(Self.gridHintTipID)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Dismiss Grid suggestion")
-                    .help("Dismiss this hint.")
+                    // The target reaches past the chip, so the strip's bar keeps its height.
+                    .padding(.vertical, -5)
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2)
@@ -265,7 +263,11 @@ struct MediaSelector: View {
                 .accessibilityIdentifier("lutty.tray.largeFolderHint")
             }
             Spacer(minLength: 4)
-            if showsSelectionChip {
+            if role == .choose, workspace.batchSelection.count > 1 {
+                SelectionActionBar(workspace: workspace, reveal: revealTarget == nil ? nil : {
+                    interaction.revealCurrentToken &+= 1
+                })
+            } else if showsSelectionChip {
                 revealCurrentChip(displayedMedia: displayedMedia, role: role, index: index, revealTarget: revealTarget)
             }
         }
@@ -314,7 +316,10 @@ struct MediaSelector: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+            .frame(minHeight: 24)
             .contentShape(Rectangle())
+            // The target reaches 3 pt past the chip on each side, so the strip's bar keeps its height.
+            .padding(.vertical, -3)
         }
         .buttonStyle(.plain)
         .disabled(revealTarget == nil)
@@ -340,7 +345,9 @@ struct MediaSelector: View {
                             flagFilter: workspace.mediaFilter.flag
                         )
                     } else {
-                        LuttyEmptyState("No matching media.", systemImage: "line.3.horizontal.decrease.circle") {
+                        LuttyEmptyState(MediaSelectorHelpers.emptyText(role, filtered: workspace.activeFiltersIncludeCull),
+                                        systemImage: workspace.activeFiltersIncludeCull
+                                            ? "line.3.horizontal.decrease.circle" : "tray") {
                             if workspace.activeFiltersIncludeCull {
                                 Button("Clear Filters", action: workspace.clearAllMediaFilters)
                                     .buttonStyle(LuttyLinkButtonStyle())
@@ -399,14 +406,12 @@ struct MediaSelector: View {
                 }
                 .scrollIndicators(.visible, axes: .horizontal)
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                .overlay(alignment: .bottom) {
-                    if displayedMedia.count > 1, let index {
-                        stripScrollPositionCue(index: index, count: displayedMedia.count)
-                            .padding(.bottom, 1)
-                    }
-                }
-                .onChange(of: workspace.selection, initial: true) { _, selection in
+                .onChange(of: workspace.selection) { _, selection in
                     if role == .choose, let selection { proxy.scrollTo(selection, anchor: .center) }
+                }
+                // Once the strip has a width, and again when it changes: before then there is nothing to scroll.
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in
+                    if role == .choose, let selection = workspace.selection { proxy.scrollTo(selection, anchor: .center) }
                 }
                 .onChange(of: compositeFocusedURL) { _, focused in
                     guard role == .compositeSources, let focused,
@@ -415,7 +420,7 @@ struct MediaSelector: View {
                 }
                 .onChange(of: interaction.revealCurrentToken) { _, _ in
                     if let target = MediaSelectorHelpers.currentRevealTarget(in: displayedMedia, role: role, workspace: workspace) {
-                        withAnimation(.easeOut(duration: 0.18)) {
+                        luttyWithAnimation(.easeOut(duration: 0.18)) {
                             proxy.scrollTo(target, anchor: .center)
                         }
                     }
@@ -441,26 +446,6 @@ struct MediaSelector: View {
         .padding(.top, hasTopBar ? 0 : Self.topPadding)
     }
 
-    /// Subtle horizontal position cue showing where the current file sits in a multi-item Strip (`UX-037`).
-    private func stripScrollPositionCue(index: Int, count: Int) -> some View {
-        GeometryReader { geo in
-            let width = max(1, geo.size.width)
-            let thumbWidth = min(width, max(20, width / CGFloat(max(1, count))))
-            let maxOffset = max(0, width - thumbWidth)
-            let fraction = count > 1 ? CGFloat(index) / CGFloat(count - 1) : 0
-            ZStack(alignment: .leading) {
-                Capsule().fill(LuttyTheme.divider.opacity(0.45))
-                Capsule()
-                    .fill(LuttyTheme.secondary.opacity(0.75))
-                    .frame(width: thumbWidth)
-                    .offset(x: maxOffset * fraction)
-            }
-        }
-        .frame(height: 2)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
     @ViewBuilder
     private func stripCullCell(_ url: URL, in shown: [URL], isExample: Bool, role: TraySelectorRole,
                                size: CGSize, stack: CullTile?) -> some View {
@@ -470,6 +455,7 @@ struct MediaSelector: View {
                            summary: CullBrowsing.stackSummary(count: stack.memberCount, isBest: best,
                                                               mark: workspace.workflow.mark(for: url)),
                            kind: .burst,
+                           pill: .strip,
                            toggle: { cull.toggleExpanded(key) }) {
                 MediaSelectorStripTile(
                     workspace: workspace,
@@ -529,6 +515,7 @@ struct MediaSelector: View {
                     duplicates: duplicates
                 ),
                 kind: .version,
+                pill: .strip,
                 toggle: { versions.toggleExpanded(key) }
             ) {
                 MediaSelectorStripTile(
@@ -569,7 +556,7 @@ struct MediaSelector: View {
     private func arrow(_ title: String, detail: String, icon: String, enabled: Bool,
                        action: @escaping () -> Void) -> some View {
         TrayIconButton(title: title, systemImage: icon, detail: detail,
-                       size: CGSize(width: 21, height: 30), action: action)
+                       size: CGSize(width: 24, height: 30), action: action)
             .disabled(!enabled)
     }
 
@@ -683,7 +670,7 @@ struct MediaSelector: View {
 // MARK: - Extracted Selector Subviews
 
 /// The selector's controls, aligned to `WorkspaceTray`'s shared leading rail (`x = 8...66`, center `37 pt`):
-/// the size toggle (Strip | Grid), then the filter. Both Strip and Grid use it.
+/// the size toggle (Row for a video, Strip, Grid), then the filter. Both Strip and Grid use it.
 private struct MediaSelectorEdgeColumn: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var interaction: SelectorInteraction
@@ -696,6 +683,8 @@ private struct MediaSelectorEdgeColumn: View {
         let current: SelectorSize = effective == .rows ? .strip : effective
         VStack(alignment: .center, spacing: 4) {
             VStack(spacing: 2) {
+                // A video can also have the slim row, whose own menu leads back here.
+                if workspace.columnRegions.offersMediaRow { rowButton }
                 ForEach([SelectorSize.strip, .grid], id: \.self) { sizeButton($0, current: current) }
             }
             .accessibilityElement(children: .contain)
@@ -710,13 +699,27 @@ private struct MediaSelectorEdgeColumn: View {
         .padding(.leading, WorkspaceTray.sharedLeadingInset)
     }
 
+    private var rowButton: some View {
+        TrayIconButton(title: "Media Selector: Row", systemImage: "rectangle.compress.vertical",
+                       detail: "One slim row without file names while a video is open, so its picture can be larger.",
+                       size: WorkspaceTray.edgeCellSize) {
+            workspace.setVideoStrip(full: false)
+        }
+        .accessibilityLabel("Row")
+    }
+
     private func sizeButton(_ size: SelectorSize, current: SelectorSize) -> some View {
         let selected = size == current
         return TrayIconButton(title: size == .hidden ? "Hide Media Selector" : "Media Selector: \(MediaSelector.title(size))",
                               systemImage: MediaSelector.symbol(size), detail: MediaSelector.detail(size),
                               shortcut: size == .hidden ? .toggleMediaSelector : nil, active: selected,
                               size: WorkspaceTray.edgeCellSize) {
-            workspace.setSelectorSize(size)
+            // For a video, "strip" alone means the slim row unless the full strip is asked for.
+            if size == .strip, workspace.columnRegions.offersMediaRow {
+                workspace.setVideoStrip(full: true)
+            } else {
+                workspace.setSelectorSize(size)
+            }
         }
         .accessibilityLabel(size == .hidden ? "Hide Media Selector" : MediaSelector.title(size))
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -778,9 +781,9 @@ private struct MediaSelectorFilteredChip: View {
                 .lineLimit(1)
             LuttyMiddleDot(font: LuttyTheme.captionFont)
             Button("Clear Filters", action: workspace.clearAllMediaFilters)
-                .buttonStyle(.plain)
-                .font(LuttyTheme.captionFont.weight(.semibold))
-                .foregroundStyle(LuttyTheme.accent)
+                .buttonStyle(LuttyLinkButtonStyle())
+                // The target reaches past the chip, so the bar keeps its height.
+                .padding(.vertical, -5)
                 .optionTooltip("Clear Filters",
                                detail: "Show every file in the library. The selection does not change.")
         }
@@ -818,7 +821,7 @@ private struct MediaSelectorTileThumbnailOverlays: View {
                     if hasStoryboardIssue {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(LuttyTheme.microFont)
-                            .foregroundStyle(.yellow)
+                            .foregroundStyle(LuttyTheme.warning)
                             .padding(3)
                             .background(.black.opacity(0.65), in: Circle())
                             .padding(3)
@@ -826,32 +829,19 @@ private struct MediaSelectorTileThumbnailOverlays: View {
                             .padding(inset)
                     }
                 } else if cullActive {
-                    CullQualityBadges(analysis: analysis, isBest: !stackHead && isBest, compact: true)
-                        .padding(inset)
-                } else if role == .choose && !stackHead && isBest && mark == .unmarked {
-                    Image(systemName: "star.fill")
-                        .font(LuttyTheme.microFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.warning)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 2)
-                        .background(.black.opacity(0.7), in: Capsule())
-                        .accessibilityHidden(true)
-                        .padding(inset)
+                    HStack(spacing: 3) {
+                        CullQualityBadges(analysis: analysis, isBest: !stackHead && isBest, compact: true)
+                        // A stack's count takes the lower left corner.
+                        if stackHead { markAndScore }
+                    }
+                    .padding(inset)
+                } else if stackHead {
+                    markAndScore.padding(inset)
                 }
             }
             .overlay(alignment: .bottomLeading) {
                 HStack(spacing: 3) {
-                    if (isGrid || role == .choose) && mark != .unmarked {
-                        Image(systemName: mark.icon)
-                            .font(LuttyTheme.microFont.weight(.semibold))
-                            .foregroundStyle(mark == .pick ? LuttyTheme.success : LuttyTheme.error)
-                            .padding(4)
-                            .background(.black.opacity(0.65), in: Circle())
-                            .accessibilityHidden(true)
-                    }
-                    if cullActive {
-                        cullScoreBadge
-                    }
+                    if !stackHead { markAndScore }
                     if role == .choose && !stackHead, let versionMember {
                         MediaVersionMemberPill(member: versionMember)
                     }
@@ -901,6 +891,20 @@ private struct MediaSelectorTileThumbnailOverlays: View {
             .allowsHitTesting(false)
     }
 
+    private var markAndScore: some View {
+        HStack(spacing: 3) {
+            if (isGrid || role == .choose) && mark != .unmarked {
+                Image(systemName: mark.icon)
+                    .font(LuttyTheme.microFont.weight(.semibold))
+                    .foregroundStyle(mark == .pick ? LuttyTheme.success : LuttyTheme.error)
+                    .padding(4)
+                    .background(.black.opacity(0.65), in: Circle())
+                    .accessibilityHidden(true)
+            }
+            if cullActive { cullScoreBadge }
+        }
+    }
+
     @ViewBuilder
     private var cullScoreBadge: some View {
         if let analysis, !analysis.analysisFailed {
@@ -925,7 +929,8 @@ private struct MediaSelectorTileThumbnailOverlays: View {
     }
 }
 
-private struct MediaSelectorThumbnailImage: View {
+/// A file's thumbnail, or its kind's symbol until one is ready.
+struct MediaSelectorThumbnailImage: View {
     let posters: MediaPosters
     let url: URL
     let video: Bool
@@ -950,13 +955,13 @@ private struct MediaSelectorTileSurface: View {
         switch role {
         case .choose:
             ZStack {
-                if selected {
+                // The file on screen is filled as well as outlined, so it stands out in a row of outlined tiles.
+                if current {
+                    shape.fill(LuttyTheme.elevated)
+                } else if selected {
                     shape.fill(LuttyTheme.accent.opacity(0.08))
                 }
-                shape.strokeBorder(
-                    current ? LuttyTheme.primary : LuttyTheme.divider,
-                    lineWidth: current ? (grid ? 2 : 1.5) : 1
-                )
+                shape.strokeBorder(current ? LuttyTheme.primary : LuttyTheme.divider, lineWidth: current ? 2 : 1)
             }
         case .compositeSources, .recordAttachments, .storyboardMembership:
             if current {
@@ -988,9 +993,10 @@ private struct MediaSelectorSelectBadge: View {
         } label: {
             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                 .font((large ? LuttyTheme.bodyFont : LuttyTheme.secondaryFont).weight(.semibold))
-                .foregroundStyle(selected ? Color.accentColor : .white)
+                .foregroundStyle(selected ? LuttyTheme.accent : .white)
                 .background(Color.black.opacity(0.65), in: Circle())
                 .padding(large ? 4 : 3)
+                .frame(minWidth: 24, minHeight: 24)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1020,7 +1026,7 @@ private struct MediaSelectorTileBadge: View {
             Group {
                 if let position = unify?.position(of: url) {
                     Text(position.formatted()).font((large ? LuttyTheme.captionFont : LuttyTheme.microFont).weight(.bold))
-                        .foregroundStyle(.black)
+                        .foregroundStyle(LuttyTheme.accentInk)
                         .frame(minWidth: large ? 20 : 16, minHeight: large ? 20 : 16)
                         .background(LuttyTheme.accent, in: Capsule())
                 } else {
@@ -1083,6 +1089,8 @@ private struct MediaSelectorTileBadge: View {
                     .foregroundStyle(!existing.isEmpty ? LuttyTheme.accent : .white)
                     .background(Color.black.opacity(0.68), in: Circle())
                     .padding(large ? 4 : 3)
+                    .frame(minWidth: 24, minHeight: 24)
+                    .contentShape(Rectangle())
             }
             .menuIndicator(.hidden)
             .menuStyle(.borderlessButton)
@@ -1255,14 +1263,13 @@ private struct MediaSelectorStripTileContent: View, Equatable {
                             .lineLimit(1).truncationMode(.middle)
                             .opacity(dimReject ? 0.7 : 1)
                         if state.edited {
-                            Circle()
-                                .fill(LuttyTheme.accent)
-                                .frame(width: 5, height: 5)
+                            Image(systemName: "slider.horizontal.3")
+                                .font(LuttyTheme.microFont.weight(.semibold))
+                                .foregroundStyle(LuttyTheme.accent)
                                 .accessibilityLabel("Edited")
                         }
                     }
                     .frame(width: size.width, alignment: .leading)
-                    .padding(.trailing, state.stackHead ? 44 : 0)
                 }
                 .padding(EdgeInsets(top: 3, leading: 4, bottom: 3, trailing: 4))
                 .background { MediaSelectorTileSurface(role: role, selected: state.selected, current: state.current, grid: false) }
@@ -1417,15 +1424,13 @@ private struct MediaSelectorGridTileContent: View, Equatable {
                             .opacity(dimReject ? 0.7 : 1)
                             .lineLimit(1).truncationMode(.middle)
                         if state.edited {
-                            Circle()
-                                .fill(LuttyTheme.accent)
-                                .frame(width: 5, height: 5)
+                            Image(systemName: "slider.horizontal.3")
+                                .font(LuttyTheme.microFont.weight(.semibold))
+                                .foregroundStyle(LuttyTheme.accent)
                                 .accessibilityLabel("Edited")
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    // Room for a stack's count pill.
-                    .padding(.trailing, state.stackHead ? 44 : 0)
                 }
                 .padding(6)
                 .background { MediaSelectorTileSurface(role: role, selected: state.selected, current: state.current, grid: true) }
@@ -1638,7 +1643,7 @@ private struct MediaSelectorGridBody: View {
                             }
                             .onChange(of: interaction.revealCurrentToken) { _, _ in
                                 if let target = MediaSelectorHelpers.currentRevealTarget(in: displayedMedia, role: role, workspace: workspace) {
-                                    withAnimation(.easeOut(duration: 0.18)) {
+                                    luttyWithAnimation(.easeOut(duration: 0.18)) {
                                         proxy.scrollTo(target, anchor: .center)
                                     }
                                 }
@@ -1701,13 +1706,19 @@ private struct MediaSelectorGridBody: View {
                     )
                 }
                 let canReveal = MediaSelectorHelpers.currentRevealTarget(in: media, role: role, workspace: workspace) != nil
-                if canReveal {
+                if role == .choose, workspace.batchSelection.count > 1 {
+                    SelectionActionBar(workspace: workspace, reveal: canReveal ? {
+                        interaction.revealCurrentToken &+= 1
+                    } : nil)
+                } else if canReveal {
                     Button {
                         interaction.revealCurrentToken &+= 1
                     } label: {
                         Text(summaryText)
                             .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                             .lineLimit(1)
+                            .frame(minHeight: 24)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .optionTooltip("Reveal Current", detail: "\(summaryText). Click to scroll the current file into view.")
@@ -1717,7 +1728,7 @@ private struct MediaSelectorGridBody: View {
                     Text(summaryText)
                         .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                         .lineLimit(1)
-                        .help(summaryText)
+                        .optionTooltip("Files Shown", detail: summaryText)
                 }
                 Spacer(minLength: 0)
                 if role == .choose && !workspace.media.isEmpty {
@@ -1822,6 +1833,9 @@ private struct MediaSelectorGridBody: View {
                     cull: cull,
                     flagFilter: workspace.mediaFilter.flag
                 )
+            } else if !workspace.activeFiltersIncludeCull {
+                LuttyEmptyState(MediaSelectorHelpers.emptyText(role, filtered: false), systemImage: "tray")
+                    .fixedSize()
             } else {
                 LuttyEmptyState(
                     "No files match the active filters.",
@@ -1842,7 +1856,7 @@ private struct MediaSelectorGridBody: View {
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("No matching media")
+        .accessibilityLabel(MediaSelectorHelpers.emptyText(role, filtered: workspace.activeFiltersIncludeCull))
     }
 
     @ViewBuilder
@@ -1921,6 +1935,7 @@ private struct MediaSelectorGridBody: View {
                     duplicates: duplicates
                 ),
                 kind: .version,
+                pill: .grid,
                 toggle: { versions.toggleExpanded(key) }
             ) {
                 MediaSelectorGridTile(
@@ -1964,6 +1979,7 @@ private struct MediaSelectorGridBody: View {
                            summary: CullBrowsing.stackSummary(count: stack.memberCount, isBest: best,
                                                               mark: workspace.workflow.mark(for: url)),
                            kind: .burst,
+                           pill: .grid,
                            toggle: { cull.toggleExpanded(key) }) {
                 MediaSelectorGridTile(
                     workspace: workspace,
@@ -2189,8 +2205,18 @@ private enum MediaSelectorHelpers {
         let size = MediaSelector.title(workspace.columnRegions.selector).lowercased()
         return switch role {
         case .choose, .recordAttachments: "Media selector, \(size)"
-        case .storyboardMembership: "Media selector, Unify sources, \(size)"
+        case .storyboardMembership: "Media selector, Reel sources, \(size)"
         case .compositeSources: "Media selector, Composite sources, \(size)"
+        }
+    }
+
+    /// What an empty tray says: what a filter did, or what will appear here.
+    static func emptyText(_ role: TraySelectorRole, filtered: Bool) -> String {
+        if filtered { return "No files match the filter." }
+        return switch role {
+        case .compositeSources: "Recordings you add appear here."
+        case .storyboardMembership: "Photos and videos you add appear here."
+        case .choose, .recordAttachments: "Files you add appear here."
         }
     }
 
@@ -2583,7 +2609,8 @@ private struct SelectorFilterFields: View {
                 focusBinding: searchFocus
             )
             .frame(minWidth: 110, maxWidth: expands ? .infinity : 220)
-            .help("Show only files whose names or saved place names contain this text. Every tab uses the same filter.")
+            .optionTooltip("Search Media",
+                           detail: "Show only files whose names or saved place names contain this text. Every tab uses the same filter.")
         }
         MediaHighlightedPicker(
             title: "Media kind",
@@ -2618,7 +2645,7 @@ private struct SelectorFilterFields: View {
 /// The shared filter popover (`UX-036`, `A1-15`) for both Strip and Grid. Its search field takes focus when it
 /// opens from Strip, and its collapsed `More filters` disclosure holds `MediaFilterControls` (auto-expanded whenever
 /// any metadata filter inside it is active).
-private struct SelectorFilterPopover: View {
+struct SelectorFilterPopover: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var cull: CullController
     @ObservedObject private var settings = LuttySettings.shared
@@ -2699,6 +2726,7 @@ private struct SelectorFilterPopover: View {
                             }
                             Spacer(minLength: 0)
                         }
+                        .frame(minHeight: 24)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -2753,14 +2781,13 @@ private struct SelectorFilterPopover: View {
     }
 }
 
-/// The selector's own view state: whether the filter popover is open, tile popovers, one-time large-folder hint,
+/// The selector's own view state: whether the filter popover is open, tile popovers,
 /// reveal-current triggers, and the grid's resize drag.
 @MainActor
 private final class SelectorInteraction: ObservableObject {
     @Published var showsFilters = false
     @Published var showsGridFilters = false
     @Published var compositeRolePopoverURL: URL? = nil
-    @Published var dismissedLargeFolderHint = false
     @Published var revealCurrentToken: Int = 0
     private var cullURLs: (tiles: [CullTile], urls: [URL]) = ([], [])
     /// The grid's height when a drag on its top edge began.

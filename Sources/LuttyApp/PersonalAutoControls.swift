@@ -3,68 +3,32 @@ import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The Remember My Tweaks row under Normalise Source: the "Auto Adjust + my tweaks" marker,
-/// Remember My Tweaks and the update action. Internal names stay Personal Auto; only display strings changed (UX-002).
-struct PersonalAutoControls: View {
+/// Remember My Tweaks and its options, for the Auto Adjust menu. Internal names stay Personal Auto; only display
+/// strings changed (UX-002).
+struct PersonalAutoMenuItems: View {
     @ObservedObject var workspace: Workspace
 
     var body: some View {
         let isOn = workspace.personalAutoIsOn
-        let rememberAvailability = workspace.personalAutoRememberAvailability
-        let updateAvailability = ActionAvailability.when(
+        let remember = workspace.personalAutoRememberAvailability
+        let update = ActionAvailability.when(
             workspace.personalAutoUpdateAvailable,
             item: "Update Remembered Tweaks",
             requirement: !isOn ? "turn on Normalise Source first" : "already using your latest remembered tweaks"
         )
-        let baselineAvailability = ActionAvailability.when(
+        let baseline = ActionAvailability.when(
             isOn,
             item: "Measure Changes From Here",
             requirement: "turn on Normalise Source first"
         )
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                PersonalAutoBadge(workspace: workspace)
-                LuttyIconButton(title: "Remember My Tweaks", systemImage: "person.crop.circle.badge.plus",
-                                detail: rememberAvailability.tooltip(
-                                    whenEnabled: "Saves how you tweaked Adjustments, so Auto Adjust includes it next time. "
-                                        + "Applies per camera, Input Profile and media kind."
-                                ),
-                                showsTitle: true, action: workspace.reviewPersonalAuto)
-                    .disabled(rememberAvailability.isDisabled)
-                LuttyIconMenu(title: "Remembered Tweaks Options", systemImage: "chevron.down",
-                              detail: "Updates this file to your current remembered tweaks, or restarts measurement from here.") {
-                    Button(updateAvailability.inlineLabel("Update Remembered Tweaks"), action: workspace.updateItemPersonalAuto)
-                        .disabled(updateAvailability.isDisabled)
-                        .help(updateAvailability.menuHelpTag ?? updateHelpText)
-                    Button(baselineAvailability.inlineLabel("Measure Changes From Here"), action: workspace.restartPersonalAutoBaseline)
-                        .disabled(baselineAvailability.isDisabled)
-                        .help(baselineAvailability.menuHelpTag ?? "Measure Remember My Tweaks from the current Adjustments sliders.")
-                }
-                .disabled(workspace.selection == nil)
-            }
-            if let notice = workspace.personalAutoNotice {
-                Text(notice)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        Section("Remembered Tweaks") {
+            Button(remember.inlineLabel("Remember My Tweaks…"), action: workspace.reviewPersonalAuto)
+                .disabled(remember.isDisabled)
+            Button(update.inlineLabel("Update Remembered Tweaks"), action: workspace.updateItemPersonalAuto)
+                .disabled(update.isDisabled)
+            Button(baseline.inlineLabel("Measure Changes From Here"), action: workspace.restartPersonalAutoBaseline)
+                .disabled(baseline.isDisabled)
         }
-        .disabled(workspace.selection == nil)
-        .onAppear(perform: workspace.presentPersonalAuto)
-        .onChange(of: workspace.selection) { _, _ in
-            workspace.personalAutoNotice = nil
-            workspace.presentPersonalAuto()
-        }
-        .onChange(of: workspace.mediaInfoRevision) { _, _ in workspace.presentPersonalAuto() }
-        .onChange(of: workspace.grade.input) { _, _ in workspace.presentPersonalAuto() }
-        .onChange(of: isOn) { _, _ in workspace.presentPersonalAuto() }
-    }
-
-    private var updateHelpText: String {
-        let target = workspace.personalAutoPreference?.key.map { " (\(PersonalAutoText.key($0)))" } ?? ""
-        return workspace.grade.autoBias == nil
-            ? "This file does not include your current remembered tweaks\(target)."
-            : "This file keeps earlier remembered tweaks. Updating copies the current ones\(target)."
     }
 }
 
@@ -149,25 +113,9 @@ struct AdjustmentsPersonalAutoBar: View {
         }
         .onChange(of: workspace.mediaInfoRevision) { _, _ in workspace.presentPersonalAuto() }
         .onChange(of: workspace.grade.input) { _, _ in workspace.presentPersonalAuto() }
+        .onChange(of: workspace.personalAutoIsOn) { _, _ in workspace.presentPersonalAuto() }
         .onReceive(NotificationCenter.default.publisher(for: .luttyAutoBiasStoreDidChange)) { _ in
             workspace.refreshPersonalAutoPreference()
-        }
-    }
-}
-
-struct PersonalAutoBadge: View {
-    @ObservedObject var workspace: Workspace
-
-    var body: some View {
-        if workspace.personalAutoIsOn, let bias = workspace.grade.autoBias {
-            Button(action: workspace.clearItemPersonalAuto) {
-                Text("Auto Adjust + my tweaks").font(LuttyTheme.secondaryFont.weight(.medium))
-            }
-            .buttonStyle(LuttyButtonStyle())
-            .accessibilityLabel("Remembered tweaks included")
-            .accessibilityValue(PersonalAutoText.summary(bias))
-            .accessibilityHint("Turns off remembered tweaks for this file.")
-            .optionTooltip("Auto Adjust + My Tweaks", detail: PersonalAutoText.summary(bias))
         }
     }
 }

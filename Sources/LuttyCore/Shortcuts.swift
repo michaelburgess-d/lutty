@@ -6,6 +6,8 @@ public enum ShortcutScope: String, Codable, Hashable, Sendable {
     case record
     /// Record › Composite subtab (plan 80): layout switching (`1`–`9`), focus cycling (`n`), and scene cut (`b`).
     case composite
+    /// The arrow keys on a video, wherever they don't already move through Media, a crop or Composite.
+    case videoArrows
 
     private var page: Self? {
         switch self {
@@ -19,6 +21,8 @@ public enum ShortcutScope: String, Codable, Hashable, Sendable {
 
     func canOverlap(_ other: Self) -> Bool {
         if self == .browser || other == .browser { return true }
+        if self == .videoArrows { return !Self.outsideVideoArrows.contains(other) }
+        if other == .videoArrows { return !Self.outsideVideoArrows.contains(self) }
         let outsideComposite: Set<Self> = [
             .asset, .video, .crop, .retouch, .timelineSelection, .overlaySelection, .momentSelection,
         ]
@@ -32,6 +36,9 @@ public enum ShortcutScope: String, Codable, Hashable, Sendable {
         guard let first = page, let second = other.page else { return true }
         return first == second
     }
+
+    /// Scopes that keep the arrow keys for themselves.
+    private static let outsideVideoArrows: Set<Self> = [.media, .crop, .retouch, .composite]
 
     fileprivate var newlyOverlapsBrowser: Bool {
         page.map { $0 != .media && $0 != .batch } ?? false
@@ -98,6 +105,12 @@ public struct ShortcutChord: Codable, Hashable, Sendable {
         return modifiers.contains(.command) && modifiers.contains(.option) && key == "escape"
     }
 
+    /// Whether `action` may not use this chord. An action may always keep its own default, so Close Project
+    /// accepts ⌘W although nothing else can.
+    public func isReserved(for action: ShortcutAction) -> Bool {
+        isReserved && !action.defaults.contains(self)
+    }
+
     public var isValid: Bool {
         let named = ["space", "return", "tab", "escape", "delete", "forward-delete", "left", "right",
                      "up", "down", "home", "end", "page-up", "page-down"]
@@ -138,7 +151,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .openFolder, .importMedia, .importStyles, .settingsTab, .openModels, .helpTab, .updatesTab,
              .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab,
              .unifyTab, .batchTab, .generationTab, .automationTab, .workflowsTab, .focusGenerationPrompt, .reviewGeneration, .focusSearch,
-             .recordTab, .startRecording:
+             .recordTab, .startRecording, .videoTab, .fullScreenPreview,
+             .newProject, .openProject, .saveProject, .saveProjectAs, .closeProject, .projectSettings:
             true
         default: false
         }
@@ -180,6 +194,30 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     /// Plan 118: Menu Bar Companion quick captures and live microphone mute toggle.
     case quickCaptureLast, quickCaptureDesktop, quickCaptureAllSources, quickCaptureWindow
     case toggleRecordMicrophoneMute
+    /// Project commands from the File menu.
+    case newProject, openProject, saveProject, saveProjectAs, closeProject, projectSettings
+    /// Go to Video › Edit.
+    case videoTab
+    /// Moving through a video.
+    case goToStart, goToEnd, previousEdit, nextEdit, backTenFrames, forwardTenFrames
+    /// Cutting and timeline view.
+    case trimStartToPlayhead, trimEndToPlayhead
+    case trimStartEarlier, trimStartLater, trimEndEarlier, trimEndLater
+    case toggleSnapping, timelineZoomIn, timelineZoomOut, timelineFit
+    /// More room for the picture.
+    case expandPreview, fullScreenPreview
+
+    /// The project commands, in File menu order.
+    public static let projectActions: [ShortcutAction] = [
+        .newProject, .openProject, .saveProject, .saveProjectAs, .projectSettings, .closeProject,
+    ]
+
+    /// Commands that change the selected video's cuts, or move by them.
+    public static let clipTimelineActions: Set<ShortcutAction> = [
+        .goToStart, .goToEnd, .previousEdit, .nextEdit, .backTenFrames, .forwardTenFrames,
+        .trimStartToPlayhead, .trimEndToPlayhead,
+        .trimStartEarlier, .trimStartLater, .trimEndEarlier, .trimEndLater,
+    ]
 
     public var id: Self { self }
 
@@ -201,7 +239,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         switch self {
         case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
              .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .openModels, .helpTab, .updatesTab, .commandPalette, .toggleInspector,
-             .resetUI, .recordTab:
+             .resetUI, .recordTab, .videoTab,
+             .newProject, .openProject, .saveProject, .saveProjectAs, .closeProject, .projectSettings:
             .navigation
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture, .focusSearch, .findSimilar, .selectVisible,
              .clearSelection, .markPick, .markReject, .clearMark, .enhance, .cycleMediaSelector, .toggleMediaSelector,
@@ -210,11 +249,16 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
             .media
         case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
              .fastReverse, .fastForward, .zoomFit, .zoomActual, .toggleZoom, .compareCreative, .compareNormalized,
-             .toggleSafeZoneGuide, .toggleProfileGrid, .previewFrameEffects:
+             .toggleSafeZoneGuide, .toggleProfileGrid, .previewFrameEffects,
+             .goToStart, .goToEnd, .previousEdit, .nextEdit, .backTenFrames, .forwardTenFrames,
+             .expandPreview, .fullScreenPreview:
             .viewer
         case .split, .freezeFrame, .openSegmentSpeed, .resetSegmentSpeed, .detectShots, .deleteSection, .rippleDelete, .resetCuts,
              .addMoment, .findMoments, .previousMoment, .nextMoment, .keepMoment, .dismissMoment, .keepOnlyMoments,
-             .toggleTimelineLanes:
+             .toggleTimelineLanes,
+             .trimStartToPlayhead, .trimEndToPlayhead,
+             .trimStartEarlier, .trimStartLater, .trimEndEarlier, .trimEndLater,
+             .toggleSnapping, .timelineZoomIn, .timelineZoomOut, .timelineFit:
             .timeline
         case .crop, .commitCrop, .cancelCrop, .cropLeft, .cropRight, .cropUp, .cropDown,
              .nudgeLeft, .nudgeRight, .nudgeUp, .nudgeDown,
@@ -254,13 +298,13 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .importStyles: "Import Styles"
         case .mediaTab: "Go to Media"
         case .stylesTab: "Go to Styles"
-        case .pictureTab: "Go to Styles › Frame"
+        case .pictureTab: "Go to Frame"
         case .audioTab: "Go to Audio"
         case .textTab: "Go to Text"
         case .exportTab: "Go to Export"
-        case .unifyTab: "Go to Unify"
+        case .unifyTab: "Go to Reel or Composite"
         case .batchTab: "Go to Batch"
-        case .generationTab: "Go to AI Generation"
+        case .generationTab: "Go to Cloud AI"
         case .automationTab: "Go to Workflows"
         // Workflows and Repeat became one page. Both actions open it so saved shortcut profiles still resolve.
         case .workflowsTab: "Go to Workflows (Alternate)"
@@ -297,18 +341,18 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .shuttleForward: "Play Forward"
         case .fastReverse: "Shuttle Backward"
         case .fastForward: "Shuttle Forward"
-        case .zoomFit: "Zoom to Fit"
+        case .zoomFit: "Fit"
         case .zoomActual: "Actual Size"
-        case .toggleZoom: "Toggle Zoom"
-        case .compareCreative: "Compare Styles"
-        case .compareNormalized: "Compare Input"
+        case .toggleZoom: "Fit or Actual Size"
+        case .compareCreative: "Compare Before Styles"
+        case .compareNormalized: "Compare to Original"
         case .split: "Split at Playhead"
         case .freezeFrame: "Freeze Frame"
         case .openSegmentSpeed: "Shot Speed"
         case .resetSegmentSpeed: "Reset Shot Speed"
         case .detectShots: "Detect Shots"
-        case .deleteSection: "Delete Section"
-        case .rippleDelete: "Toggle Ripple Delete"
+        case .deleteSection: "Delete Timeline Selection"
+        case .rippleDelete: "Close Gap After Delete"
         case .resetCuts: "Reset Cuts"
         case .crop: "Edit Crop"
         case .retouch: "Toggle Retouch"
@@ -343,12 +387,12 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .moveStyleUp: "Move Style Up"
         case .moveStyleDown: "Move Style Down"
         case .addTitle: "Add Title"
-        case .addText: "Add Text"
+        case .addText: "Add Caption"
         case .addWatermark: "Add Watermark"
-        case .deleteOverlay: "Delete Selected Overlay"
+        case .deleteOverlay: "Delete Selected Text"
         case .quickExport: "Quick Export"
         case .exportBatch: "Export Batch"
-        case .grabFrame: "Save Frame"
+        case .grabFrame: "Save Frame to Exports"
         case .copyFrame: "Copy Frame"
         case .revealOutput: "Reveal Latest Export"
         case .undo: "Undo"
@@ -417,7 +461,32 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .quickCaptureDesktop: "Record Desktop"
         case .quickCaptureAllSources: "Record All Sources"
         case .quickCaptureWindow: "Record Frontmost Window"
-        case .toggleRecordMicrophoneMute: "Mute Capture Microphone"
+        case .toggleRecordMicrophoneMute: "Mute Recording Microphone"
+        case .newProject: "New Project"
+        case .openProject: "Open Project"
+        case .saveProject: "Save Project"
+        case .saveProjectAs: "Save Project As"
+        case .closeProject: "Close Project"
+        case .projectSettings: "Project Settings"
+        case .videoTab: "Go to Video"
+        case .goToStart: "Go to Start"
+        case .goToEnd: "Go to End"
+        case .previousEdit: "Go to Previous Cut"
+        case .nextEdit: "Go to Next Cut"
+        case .backTenFrames: "Back 10 Frames"
+        case .forwardTenFrames: "Forward 10 Frames"
+        case .trimStartToPlayhead: "Trim Start to Playhead"
+        case .trimEndToPlayhead: "Trim End to Playhead"
+        case .trimStartEarlier: "Move Shot Start 1 Frame Earlier"
+        case .trimStartLater: "Move Shot Start 1 Frame Later"
+        case .trimEndEarlier: "Move Shot End 1 Frame Earlier"
+        case .trimEndLater: "Move Shot End 1 Frame Later"
+        case .toggleSnapping: "Snapping"
+        case .timelineZoomIn: "Zoom In Timeline"
+        case .timelineZoomOut: "Zoom Out Timeline"
+        case .timelineFit: "Fit Timeline"
+        case .expandPreview: "Expand Preview"
+        case .fullScreenPreview: "Full Screen Preview"
         }
     }
 
@@ -436,9 +505,15 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
              .fastReverse, .fastForward, .split, .freezeFrame, .detectShots, .rippleDelete, .resetCuts, .grabFrame, .copyFrame,
              .addMoment, .findMoments, .previousMoment, .nextMoment, .keepOnlyMoments, .toggleStabilisation, .setReelCover,
-             .previewFrameEffects, .toggleFrameEffectsPreview:
+             .previewFrameEffects, .toggleFrameEffectsPreview,
+             .goToStart, .goToEnd, .trimStartToPlayhead, .trimEndToPlayhead,
+             .trimStartEarlier, .trimStartLater, .trimEndEarlier, .trimEndLater:
             .video
-        case .deleteSection, .openSegmentSpeed, .resetSegmentSpeed: .timelineSelection
+        case .previousEdit, .nextEdit, .backTenFrames, .forwardTenFrames: .videoArrows
+        case .toggleSnapping, .timelineZoomIn, .timelineZoomOut, .timelineFit: .video
+        // A clip with one shot needs no selection to change its speed.
+        case .openSegmentSpeed, .resetSegmentSpeed: .video
+        case .deleteSection: .timelineSelection
         case .keepMoment, .dismissMoment: .momentSelection
         case .crop, .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry, .autoFrame, .resetPicture, .retouch,
              .pickFocusPoint, .toggleDepthOverlay:
@@ -450,7 +525,9 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
             .crop
         case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown, .toggleMaskOverlay, .invertMask,
              .findObjects, .toggleStickyBrush, .correctObjectTrack: .styles
-        case .addTitle, .addText, .addWatermark: .text
+        // T works wherever a photo or video is open. The other two stay on the Text tab, beside their presets.
+        case .addTitle: .asset
+        case .addText, .addWatermark: .text
         case .deleteOverlay: .overlaySelection
         case .exportBatch: .batch
         case .focusGenerationPrompt, .addGenerationReference, .reviewGeneration: .generation
@@ -465,8 +542,20 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
              .toggleInspector, .toggleTimelineLanes, .resetUI, .recordTab, .recordCompositeTab, .toggleSafeZoneGuide,
              .toggleProfileGrid, .shareLastExport,
              .addSelectionToComposite, .returnToComposite, .switchTrayToTakes,
-             .quickCaptureLast, .quickCaptureDesktop, .quickCaptureAllSources, .quickCaptureWindow:
+             .quickCaptureLast, .quickCaptureDesktop, .quickCaptureAllSources, .quickCaptureWindow,
+             .newProject, .openProject, .saveProject, .saveProjectAs, .closeProject, .projectSettings, .videoTab,
+             .expandPreview, .fullScreenPreview:
             .global
+        }
+    }
+
+    /// Where `chord` runs this action. A bare arrow assigned to a frame step yields to Media, Crop and Composite,
+    /// which use the arrows themselves; every other key keeps the action's own scope.
+    public func scope(for chord: ShortcutChord) -> ShortcutScope {
+        switch self {
+        case .previousFrame, .nextFrame:
+            chord.modifiers.isEmpty && ["left", "right", "up", "down"].contains(chord.key) ? .videoArrows : scope
+        default: scope
         }
     }
 
@@ -477,7 +566,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .previousFrame, .nextFrame,
              .previousInGroup, .nextInGroup,
              .cropLeft, .cropRight, .cropUp, .cropDown, .nudgeLeft, .nudgeRight, .nudgeUp, .nudgeDown,
-             .smallerRetouchBrush, .largerRetouchBrush, .retouchSofterBrush, .retouchHarderBrush:
+             .smallerRetouchBrush, .largerRetouchBrush, .retouchSofterBrush, .retouchHarderBrush,
+             .previousEdit, .nextEdit, .backTenFrames, .forwardTenFrames, .timelineZoomIn, .timelineZoomOut:
             true
         default: false
         }
@@ -506,7 +596,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
             case .recordTab: return [.init("r", [.command, .shift])]
             case .helpTab, .updatesTab,
                  .resetEdits, .grabFrame, .copyFrame, .showHistory,
-                 .selectVisible, .clearSelection, .openSegmentSpeed, .addText:
+                 .selectVisible, .clearSelection, .openSegmentSpeed, .addTitle:
                 return []
             default:
                 break
@@ -555,8 +645,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .nextInGroup: [.init("right", .option)]
         case .playPause: [.init("space")]
         case .stop: [.init("k")]
-        case .previousFrame: [.init(",")]
-        case .nextFrame: [.init(".")]
+        case .previousFrame: [.init(","), .init("left")]
+        case .nextFrame: [.init("."), .init("right")]
         case .slower: [.init("[")]
         case .faster: [.init("]")]
         case .shuttleReverse: [.init("j")]
@@ -566,9 +656,9 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .zoomFit: [.init("1")]
         case .zoomActual: [.init("2")]
         case .toggleZoom: [.init("0")]
-        case .compareCreative: [.init("`")]
-        case .compareNormalized: [.init("`", .shift)]
-        case .split: [.init("b")]
+        case .compareCreative: [.init("`", .shift)]
+        case .compareNormalized: [.init("`")]
+        case .split: [.init("b"), .init("b", .command)]
         case .freezeFrame: [.init("f", .shift)]
         case .openSegmentSpeed: [.init("s")]
         case .detectShots: [.init("b", .shift)]
@@ -593,9 +683,9 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .nudgeRight: [.init("right", .shift)]
         case .nudgeUp: [.init("up", .shift)]
         case .nudgeDown: [.init("down", .shift)]
-        case .addText: [.init("t")]
+        case .addTitle: [.init("t")]
         case .quickExport: [.init("e", .command)]
-        case .grabFrame: [.init("s", [.command, .shift])]
+        case .grabFrame: [.init("s", [.command, .option])]
         case .copyFrame: [.init("c", [.command, .option, .shift])]
         case .undo: [.init("z", .command)]
         case .redo: [.init("z", [.command, .shift])]
@@ -643,6 +733,31 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .findObjects: [.init("o", [.option, .shift])]
         case .pickFocusPoint: [.init("f")]
         case .toggleDepthOverlay: [.init("d")]
+        case .newProject: [.init("n", [.command, .shift])]
+        case .openProject: [.init("o", [.command, .shift])]
+        case .saveProject: [.init("s", .command)]
+        case .saveProjectAs: [.init("s", [.command, .shift])]
+        case .closeProject: [.init("w", .command)]
+        case .projectSettings: [.init(",", [.command, .option])]
+        case .videoTab: [.init("4", [.command, .option])]
+        case .goToStart: [.init("home")]
+        case .goToEnd: [.init("end")]
+        case .previousEdit: [.init("up")]
+        case .nextEdit: [.init("down")]
+        case .backTenFrames: [.init("left", .shift)]
+        case .forwardTenFrames: [.init("right", .shift)]
+        case .trimStartToPlayhead: [.init("q")]
+        case .trimEndToPlayhead: [.init("w")]
+        case .trimStartEarlier: [.init(",", .control)]
+        case .trimStartLater: [.init(".", .control)]
+        case .trimEndEarlier: [.init(",", [.option, .shift])]
+        case .trimEndLater: [.init(".", [.option, .shift])]
+        case .toggleSnapping: [.init("n")]
+        case .timelineZoomIn: [.init("=", .command), .init("+", .command)]
+        case .timelineZoomOut: [.init("-", .command)]
+        case .timelineFit: [.init("z", .shift)]
+        case .expandPreview: [.init("f", [.command, .option])]
+        case .fullScreenPreview: [.init("f", [.command, .control])]
         default: []
         }
     }
@@ -663,12 +778,12 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
 /// What the media selector's shortcuts and View menu commands do (plan 56). The layout itself is a preference, not
 /// an edit: the app stores it in its settings and the CLI in its view state.
 extension SelectorSize {
-    /// Cycle Media Selector Size: Strip, Rows and Grid in turn. A hidden selector comes back as the strip.
+    /// Cycle Media Selector Size: Strip and Grid in turn, the sizes the app offers. A hidden selector comes back as
+    /// the strip, and the retired Rows size moves on to Grid.
     public var cycled: SelectorSize {
         switch self {
         case .hidden, .grid: .strip
-        case .strip: .rows
-        case .rows: .grid
+        case .strip, .rows: .grid
         }
     }
 
@@ -737,11 +852,26 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
                        .pickFocusPoint, .toggleDepthOverlay,
                        .generationTab, .automationTab, .helpTab, .updatesTab,
                        .resetEdits, .grabFrame, .copyFrame, .showHistory,
-                       .selectVisible, .clearSelection, .openSegmentSpeed, .addText,
-                       .findSimilar, .quickCaptureLast]
+                       .selectVisible, .clearSelection, .openSegmentSpeed, .addTitle,
+                       .findSimilar, .quickCaptureLast,
+                       .newProject, .openProject, .saveProject, .saveProjectAs, .closeProject, .projectSettings,
+                       .videoTab, .goToStart, .goToEnd, .previousEdit, .nextEdit, .backTenFrames, .forwardTenFrames,
+                       .trimStartToPlayhead, .trimEndToPlayhead,
+                       .trimStartEarlier, .trimStartLater, .trimEndEarlier, .trimEndLater,
+                       .toggleSnapping, .timelineZoomIn, .timelineZoomOut, .timelineFit,
+                       .expandPreview, .fullScreenPreview,
+                       .compareCreative, .compareNormalized]
             where overrides[action.rawValue] == nil {
             if action.defaults(forScheme: schemeVersion).contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
                 set(nil, for: action)
+            }
+        }
+        // These actions gained a second default key. If an older mapping already uses it, only the first one stays.
+        for action in [ShortcutAction.split, .previousFrame, .nextFrame] where overrides[action.rawValue] == nil {
+            let chords = action.defaults(forScheme: schemeVersion)
+            if let first = chords.first,
+               chords.dropFirst().contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
+                set(first, for: action)
             }
         }
         // The shared tray expanded these shortcuts to every page. Keep an existing page-specific
@@ -751,6 +881,11 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
                conflicts(for: chord, assigning: action).contains(where: { $0.scope.newlyOverlapsBrowser }) {
                 set(nil, for: action)
             }
+        }
+        // Add Title once worked only on the Text tab, so its key could also be another tab's. That tab keeps it.
+        if let chord = overrides[ShortcutAction.addTitle.rawValue]?.chord,
+           !conflicts(for: chord, assigning: .addTitle).isEmpty {
+            set(nil, for: .addTitle)
         }
     }
 
@@ -790,7 +925,8 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
     public func matching(_ chord: ShortcutChord, in scopes: Set<ShortcutScope>,
                          accepting: (ShortcutAction) -> Bool = { _ in true }) -> ShortcutAction? {
         if let primary = ShortcutAction.allCases.first(where: { action in
-            (action.scope == .global || scopes.contains(action.scope))
+            let scope = action.scope(for: chord)
+            return (scope == .global || scopes.contains(scope))
                 && bindings(for: action).contains(chord)
                 && accepting(action)
         }) {
@@ -807,8 +943,37 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
 
     public func conflicts(for chord: ShortcutChord, assigning action: ShortcutAction) -> [ShortcutAction] {
         ShortcutAction.allCases.filter {
-            $0 != action && $0.scope.canOverlap(action.scope) && bindings(for: $0).contains(chord)
+            $0 != action && $0.scope(for: chord).canOverlap(action.scope(for: chord)) && bindings(for: $0).contains(chord)
         }
+    }
+
+    /// What happened when a person chose `chord` for an action.
+    public enum Assignment: Equatable, Sendable {
+        case assigned
+        /// macOS or Lutty keeps the keys for itself. Nothing changed.
+        case reserved
+        /// Other commands use the keys. Nothing changed; assign again with `replacing` to take the keys from them.
+        case overlaps([ShortcutAction])
+
+        /// What to tell the person, or nil when the shortcut was set.
+        public func message(for chord: ShortcutChord) -> String? {
+            switch self {
+            case .assigned: nil
+            case .reserved: "That key combination is reserved."
+            case .overlaps(let actions):
+                "\(chord.display) overlaps \(actions.map(\.title).joined(separator: ", "))."
+            }
+        }
+    }
+
+    /// Sets the keys a person chose. Settings and the command palette share these rules.
+    public mutating func assign(_ chord: ShortcutChord, to action: ShortcutAction, replacing: Bool = false) -> Assignment {
+        guard chord.isValid, !chord.isReserved(for: action) else { return .reserved }
+        let overlapping = conflicts(for: chord, assigning: action)
+        guard overlapping.isEmpty || replacing else { return .overlaps(overlapping) }
+        for other in overlapping { set(nil, for: other) }
+        set(chord, for: action)
+        return .assigned
     }
 
     public func validationProblems() -> [String] {
@@ -819,7 +984,7 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
         return overrides.keys.sorted().flatMap { id -> [String] in
             guard let action = ShortcutAction(rawValue: id) else { return ["Unknown shortcut action \(id)."] }
             guard let chord = overrides[id]?.chord else { return [] }
-            if !chord.isValid || chord.isReserved { return ["\(action.title) uses a reserved or invalid shortcut."] }
+            if !chord.isValid || chord.isReserved(for: action) { return ["\(action.title) uses a reserved or invalid shortcut."] }
             return conflicts(for: chord, assigning: action).map {
                 "\(action.title) conflicts with \($0.title) for \(chord.display)."
             }

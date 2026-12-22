@@ -42,7 +42,7 @@ extension Workspace {
     func matchCurrent(to reference: ShotMatchReferenceSource, referenceMode: ShotMatchReference.Mode? = nil) {
         shotMatchState.isPickerPresented = false
         shotMatchState.pendingReference = nil
-        LuttySectionRegistry.open("styles.layers")
+        LuttySectionRegistry.open("styles.controls")
         applyShotMatch(from: reference, referenceMode: referenceMode)
     }
 
@@ -129,7 +129,7 @@ struct MatchToReferenceButton: View {
     var body: some View {
         let shotTitle = workspace.activeShotPictureShot.map { "Shot \($0.index)" }
         let scope = workspace.activeShotMatchScopeSectionID == nil ? "this file" : (shotTitle ?? "this shot")
-        LuttyIconButton(title: "Match to…", systemImage: "rectangle.split.2x1",
+        LuttyIconButton(title: "Match to…", systemImage: "eyedropper.halffull",
                         detail: "Makes \(scope)'s exposure and colour match a reference photo or frame. Runs on this Mac.",
                         shortcut: .matchToReference, showsTitle: true) {
             if workspace.shotMatchState.isPickerPresented {
@@ -158,7 +158,7 @@ struct MatchToReferenceButton: View {
 }
 
 /// Progress, failure and cancellation notes for Shot Match, under the Auto row. A first match (or a collapsed
-/// Style Layers section) has no visible card yet, so its spinner, error and cancel live here.
+/// Match group) shows no card, so its spinner, error and cancel live here.
 struct ShotMatchStatusNotes: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var settings = LuttySettings.shared
@@ -171,8 +171,7 @@ struct ShotMatchStatusNotes: View {
 
     private var cardVisible: Bool {
         workspace.activeShotMatch != nil && (
-            settings.isSectionExpanded("styles.layers", default: LuttySectionRegistry.defaultExpanded)
-                || workspace.styleBrush.enabled
+            settings.isSectionExpanded("styles.layers.match", default: LuttySectionRegistry.defaultExpanded)
                 || tutorials.expected == .adjustMatchStrength
         )
     }
@@ -369,7 +368,7 @@ struct MatchReferencePickerPopover: View {
 // MARK: - Match Layer card
 
 /// The collapsible Shot Match group above the style layer stack (`Plan 100 A2-20`): registry-owned disclosure
-/// state (`styles.layers.match`), un-boxed inside `Style Layers`, with Strength, Tone, Colour, Skin-Aware,
+/// state (`styles.layers.match`), un-boxed inside Adjustments, with Strength, Tone, Colour, Skin-Aware,
 /// and nested Match Fine-Tune. Sliders pin the shot during a drag when in Shot scope.
 struct MatchLayerCard: View {
     @ObservedObject var workspace: Workspace

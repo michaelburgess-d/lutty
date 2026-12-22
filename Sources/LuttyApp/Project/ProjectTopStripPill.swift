@@ -24,6 +24,7 @@ struct ProjectTopStripPill: View {
     @ObservedObject var workspace: Workspace
     var compact: Bool = false
 
+    @ObservedObject private var settings = LuttySettings.shared
     @StateObject private var hover = LuttyHoverBox()
 
     var body: some View {
@@ -49,19 +50,19 @@ struct ProjectTopStripPill: View {
                     Button(project.isScratch ? "Save Project…" : "Save Project", systemImage: "square.and.arrow.down") {
                         Task { await workspace.saveProject() }
                     }
-                    .keyboardShortcut("s", modifiers: .command)
+                    .menuShortcut(.saveProject, in: settings.shortcuts)
                     .disabled(isBusy)
 
                     Button("Save Project As…", systemImage: "square.and.arrow.down.on.square") {
                         workspace.saveProjectAsPanel(promotingScratch: project.isScratch)
                     }
-                    .keyboardShortcut("s", modifiers: [.command, .shift])
+                    .menuShortcut(.saveProjectAs, in: settings.shortcuts)
                     .disabled(isBusy)
 
                     Button("Project Settings…", systemImage: "slider.horizontal.3") {
                         workspace.presentProjectSettings()
                     }
-                    .keyboardShortcut(",", modifiers: [.command, .option])
+                    .menuShortcut(.projectSettings, in: settings.shortcuts)
                     .disabled(isBusy)
 
                     Button("Consolidate Media into Project…", systemImage: "folder.badge.plus") {
@@ -70,7 +71,7 @@ struct ProjectTopStripPill: View {
                     .disabled(isBusy || consolidateDisabledReason != nil)
                     .help(
                         consolidateDisabledReason
-                            ?? "Copy external media into this .luttyproj package so it stays self-contained."
+                            ?? "Copy this project's photos and clips into it, so you can move it to another Mac or disk."
                     )
 
                     Divider()
@@ -90,7 +91,7 @@ struct ProjectTopStripPill: View {
                     Button("Open Project…", systemImage: "folder") {
                         workspace.openProjectPanel()
                     }
-                    .keyboardShortcut("o", modifiers: [.command, .shift])
+                    .menuShortcut(.openProject, in: settings.shortcuts)
                     .disabled(isBusy)
 
                     if !recentProjects.isEmpty {
@@ -128,7 +129,7 @@ struct ProjectTopStripPill: View {
                     Button("Close Project", systemImage: "xmark.rectangle") {
                         Task { _ = await workspace.closeCurrentProject(confirmUnsaved: true) }
                     }
-                    .keyboardShortcut("w", modifiers: .command)
+                    .menuShortcut(.closeProject, in: settings.shortcuts)
                     .disabled(isBusy)
 
                     if canSpawnFromSelection || canSpawnFromTake {
@@ -228,7 +229,7 @@ struct ProjectTopStripPill: View {
                 .optionTooltip(
                     tooltipTitle,
                     detail: isUnsavedScratch
-                        ? "Unsaved scratch project. Open to save, configure Project Settings, switch, or close."
+                        ? "Unsaved project. Open to save it, change its settings, switch or close."
                         : "Open to save, configure Project Settings, consolidate media, switch, or close."
                 )
 

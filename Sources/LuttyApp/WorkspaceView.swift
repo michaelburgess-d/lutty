@@ -471,6 +471,7 @@ struct WorkspaceView: View {
             showsInspector: showsHub ? isHubUtility : nil
         ) {
             WorkspaceColumnHost(workspace: workspace, automation: workspace.automation, layout: layout)
+                .undoNoticeBanner(LayoutUndoNotices.shared)
         } inspector: {
             editorControls
         }
@@ -702,7 +703,11 @@ private struct PreviewTrayHost: View {
 
     var body: some View {
         let hasActiveJobs = jobs.activeCount > 0 || jobs.pausedCount > 0 || jobs.failedCount > 0 || jobs.readyDownloadCount > 0
-        PreviewTray(
+        let notice = EnhancePresentation.confirmation(in: workspace.lastCommandNotice)
+        var model = self.model
+        // The info area shows it beside this tray, with room for the Details button.
+        if notice != nil, model.inspectorShown { model.middle.readout = nil }
+        return PreviewTray(
             model: model,
             foldedInfo: foldedInfo,
             availableWidth: availableWidth,
@@ -717,11 +722,12 @@ private struct PreviewTrayHost: View {
             onShowInspector: { workspace.toggleLayoutRegion(.inspector) },
             onUndo: { workspace.performHistory(.undo) },
             onRedo: { workspace.performHistory(.redo) },
-            onResetUI: workspace.resetUI,
             onReturnToComposite: workspace.completeReturnToCompositeFromEditor,
             onDismissCompositeReturn: workspace.dismissCompositeEditorReturnContext,
             onTapRecording: onTapRecording,
             onRecoveryAction: onRecoveryAction,
+            notice: notice,
+            onNoticeDetails: workspace.showEnhanceDetails,
             jobsItem: { tier in
                 JobsStatusItem(
                     jobs: jobs,
@@ -821,6 +827,7 @@ private struct InfoTrayHost: View {
         if isProjectHub && hideHubVersion {
             info.versionLabel = ""
         }
+        info.notice = isProjectHub ? nil : EnhancePresentation.confirmation(in: workspace.lastCommandNotice)
         return InfoTray(
             model: info,
             isProjectHub: isProjectHub,
@@ -834,6 +841,7 @@ private struct InfoTrayHost: View {
                 workspace.jobs.requestShowActivity()
             },
             onRecoveryAction: onRecoveryAction,
+            onNoticeDetails: workspace.showEnhanceDetails,
             onTapVersion: {
                 workspace.openInspectorSection("updates.whatsNew")
             },
@@ -844,7 +852,8 @@ private struct InfoTrayHost: View {
                 if let tip = info.activeTip {
                     TimelyTipEngine.dismiss(tip)
                 }
-            }
+            },
+            showsHints: settings.showTimelyTips && tutorials.run == nil
         )
         .devLabel("InfoTray")
     }
@@ -892,7 +901,7 @@ private struct HubFooterHost: View {
                     } label: {
                         Text(version.displayLabel)
                             .font(LuttyTheme.secondaryFont.monospacedDigit())
-                            .foregroundStyle(LuttyTheme.secondary.opacity(0.85))
+                            .foregroundStyle(LuttyTheme.secondary)
                             .lineLimit(1)
                             .frame(minHeight: 24)
                             .contentShape(Rectangle())
@@ -943,6 +952,12 @@ struct WorkspaceColumnHost: View {
         case .hub:
             ProjectHubView(workspace: workspace)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    VStack(alignment: .trailing, spacing: 0) {
+                        LiveIndicators(workspace: workspace, margin: 10)
+                        InterruptedTakesBanner(workspace: workspace)
+                    }
+                }
                 .overlay {
                     if layout.showsRail && !layout.showsInspector && workspace.page == .settings {
                         SettingsInspectorRecoveryView(obscuresEmptyStage: false) {
@@ -976,6 +991,9 @@ struct WorkspaceColumnHost: View {
                 .devLabel("RecordStage")
         case .workflowGraph:
             WorkflowNodeCanvas(workspace: workspace, automation: automation)
+                .safeAreaInset(edge: .top, alignment: .trailing, spacing: 0) {
+                    LiveIndicators(workspace: workspace, margin: 8)
+                }
                 .devLabel("WorkflowNodeCanvas")
         case .stage:
             // Editing tabs, Batch, AI Generation, Workflows, Settings and Help share one structural branch, so
@@ -1379,8 +1397,8 @@ extension Workspace {
                 "Timeline — cuts, speed and moments of the current file."
             }
         case .storyboard:
-            lanes ? "Hide the Unify reel timeline, transitions and soundtrack."
-                : "Show the Unify reel timeline, transitions and soundtrack."
+            lanes ? "Hide the reel's timeline, transitions and soundtrack."
+                : "Show the reel's timeline, transitions and soundtrack."
         }
         var toggles = [
             StatusToggle(id: "inspector", title: "Inspector", shown: inspector,
@@ -1494,6 +1512,8 @@ struct StatusItem: View {
     var note = ""
     var active = true
     var enabled = true
+    /// Least width and height. The bar is on every screen and holds the controls used most.
+    var minimumSize: CGFloat = 28
     /// Optional accent or status highlight on the symbol (e.g. open popover, active or failed jobs).
     var symbolTint: Color? = nil
     /// Optional tint on the trailing note (e.g. active or failed jobs).
@@ -1529,7 +1549,7 @@ struct StatusItem: View {
             }
             .foregroundStyle(baseColor)
             .lineLimit(1)
-            .frame(minWidth: showsTitle ? nil : 24, minHeight: 24)
+            .frame(minWidth: showsTitle ? nil : minimumSize, minHeight: minimumSize)
             .fixedSize()
             .contentShape(Rectangle())
         }
@@ -1539,7 +1559,6 @@ struct StatusItem: View {
         .optionTooltip(tooltip, detail: detail, action: shortcut)
         .accessibilityLabel(accessibilityTitle ?? title)
         .accessibilityValue(value ?? "")
-        .accessibilityHint(detail)
         .accessibilityIdentifier("lutty.status.\(id)")
     }
 }

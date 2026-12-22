@@ -12,6 +12,41 @@ import UniformTypeIdentifiers
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct WorkflowGraphTests {
+    // MARK: - Location in saved export targets
+
+    /// Location became opt-in, but workflows saved before then keep the behaviour they were saved with.
+    @Test func savedExportTargetsKeepTheLocationTheyWereSavedWith() throws {
+        func decode(_ json: String) throws -> WorkflowExportTarget {
+            try JSONDecoder().decode(WorkflowExportTarget.self, from: Data(json.utf8))
+        }
+        #expect(try decode(#"{"presetID": "high-def-image"}"#).includeLocation == true)
+        #expect(try decode(#"{"presetID": "high-def-image", "includeLocation": false}"#).includeLocation == false)
+        #expect(try decode(#"{"presetID": "web-2048"}"#).includeLocation == nil)
+
+        let new = WorkflowExportTarget(presetID: "high-def-image")
+        let saved = try JSONDecoder().decode(WorkflowExportTarget.self, from: JSONEncoder().encode(new))
+        #expect(saved.includeLocation == false)
+        let old = try decode(#"{"presetID": "archival-tiff"}"#)
+        #expect(try JSONDecoder().decode(WorkflowExportTarget.self, from: JSONEncoder().encode(old)) == old)
+    }
+
+    /// What the node inspector shows is what gets saved: these presets have no "Default", and start at leaving
+    /// location out.
+    @Test func choosingAPresetThatOnceIncludedLocationWritesAnExplicitChoice() {
+        let start = WorkflowExportTarget(presetID: "youtube-4k", kind: .video)
+        #expect(!start.needsLocationChoice)
+        for preset in ExportPresetCatalog.includedLocationBeforeOptIn {
+            let chosen = start.choosing(presetID: preset)
+            #expect(chosen.needsLocationChoice)
+            #expect(chosen.includeLocation == false)
+            #expect(chosen.kind == .video)
+        }
+        #expect(start.choosing(presetID: "web-2048").includeLocation == nil)
+        // A choice already made stays.
+        let including = WorkflowExportTarget(presetID: "web-2048", includeLocation: true)
+        #expect(including.choosing(presetID: "high-def-image").includeLocation == true)
+    }
+
     // MARK: - Helpers
 
     private static func exposureStep(title: String = "Exposure", value: Double = 0.5) throws -> AutomationStep {

@@ -7,6 +7,8 @@ struct TouchUpPanel: View {
     @ObservedObject var workspace: Workspace
 
     var body: some View {
+        // section-inventory: header
+        EditingScopeLine(workspace: workspace)
         RetouchControls(workspace: workspace)
         DepthEffectsControls(workspace: workspace)
         if workspace.activeTabPolicy.isVisible(.generation) && workspace.selection != nil {
@@ -42,7 +44,7 @@ private struct TouchUpCloudEditCard: View {
                                 .fill(LuttyTheme.railAccent(for: .generation).opacity(0.14))
                         }
                 }
-                Text("Need generative object removal or restoration? Uploads the current photo or frame to OpenRouter after cost review.")
+                Text("Remove or replace things with AI. The current photo or frame is sent to OpenRouter after you approve the cost.")
                     .font(LuttyTheme.captionFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)

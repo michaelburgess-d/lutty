@@ -51,7 +51,6 @@ struct LookLocalMasksSection: View {
             systemImage: "circle.dashed",
             detail: sectionDetail,
             revealed: [
-                .adjustMatchStrength,
                 .addStyleLayer,
                 .maskSubject,
                 .maskOverlay,
@@ -62,33 +61,21 @@ struct LookLocalMasksSection: View {
                 .addBrushMask,
             ].contains(tutorials.expected)
         ) {
-            MatchLayerCard(workspace: workspace)
-
             if localMasks.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    LuttyRowNote("Isolate a subject, object, depth range, or brushed area to style and adjust it independently.")
+                    LuttyRowNote("Change one part of the picture, such as a face, the sky or the background.")
 
-                    Button {
-                        addMaskInitialTab = .subject
-                        showAddMaskPopover = true
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "plus")
-                                .font(LuttyTheme.captionFont.weight(.semibold))
-                                .accessibilityHidden(true)
-                            Text("Add Mask")
-                                .font(LuttyTheme.secondaryFont.weight(.semibold))
-                        }
-                        .frame(maxWidth: .infinity)
+                    addMaskAnchor {
+                        LuttyIconButton(
+                            title: "Add Mask",
+                            systemImage: "plus",
+                            detail: "Choose the subject, people, an object, the background, or paint the area yourself.",
+                            showsTitle: true,
+                            action: showChooser
+                        )
+                        .accessibilityLabel("Add Local Mask")
+                        .accessibilityIdentifier("lutty.styles.localMasks.addEmpty")
                     }
-                    .buttonStyle(LuttyButtonStyle(prominent: true))
-                    .disabled(workspace.selection == nil)
-                    .accessibilityLabel("Add Local Mask")
-                    .accessibilityIdentifier("lutty.styles.localMasks.addEmpty")
-                    .optionTooltip(
-                        "Add Mask",
-                        detail: "Create a Subject, Object, Brush, Depth, or People & Sky local mask."
-                    )
                 }
             } else {
                 VStack(alignment: .leading, spacing: 6) {
@@ -119,24 +106,18 @@ struct LookLocalMasksSection: View {
             }
         }
         .accessory {
-            LuttyIconButton(
-                title: "Add Mask",
-                systemImage: "plus",
-                detail: "Creates a Subject, Object, Brush, Depth, or People & Sky local mask.",
-                showsTitle: true
-            ) {
-                addMaskInitialTab = .subject
-                showAddMaskPopover = true
-            }
-            .disabled(workspace.selection == nil)
-            .accessibilityIdentifier("lutty.styles.localMasks.addButton")
-            .tutorialTarget(tutorials.expected == .addBrushMask ? .addBrushMask : .addStyleLayer)
-            .popover(isPresented: $showAddMaskPopover, arrowEdge: popoverEdge) {
-                AddMaskChooserPopover(
-                    workspace: workspace,
-                    initialTab: addMaskInitialTab,
-                    onDismiss: { showAddMaskPopover = false }
-                )
+            // While the list is empty, its own button stands alone.
+            if !localMasks.isEmpty {
+                addMaskAnchor {
+                    LuttyIconButton(
+                        title: "Add Mask",
+                        systemImage: "plus",
+                        detail: "Adds another local mask.",
+                        showsTitle: true,
+                        action: showChooser
+                    )
+                    .accessibilityIdentifier("lutty.styles.localMasks.addButton")
+                }
             }
         }
         .resetAction(
@@ -154,6 +135,25 @@ struct LookLocalMasksSection: View {
             workspace.toggleSectionCompare(.localMasks)
         }
         .paletteTarget(.styleLayers)
+    }
+
+    private func showChooser() {
+        addMaskInitialTab = .list
+        showAddMaskPopover = true
+    }
+
+    /// The popover and tutorial marker belong to whichever Add Mask button is showing.
+    private func addMaskAnchor(@ViewBuilder _ button: () -> some View) -> some View {
+        button()
+            .disabled(workspace.selection == nil)
+            .tutorialTarget(tutorials.expected == .addBrushMask ? .addBrushMask : .addStyleLayer)
+            .popover(isPresented: $showAddMaskPopover, arrowEdge: popoverEdge) {
+                AddMaskChooserPopover(
+                    workspace: workspace,
+                    initialTab: addMaskInitialTab,
+                    onDismiss: { showAddMaskPopover = false }
+                )
+            }
     }
 }
 
@@ -215,8 +215,7 @@ private struct LocalMaskRow: View {
                     Image(systemName: layer.enabled ? "eye" : "eye.slash")
                         .font(LuttyTheme.captionFont.weight(.medium))
                         .foregroundStyle(layer.enabled ? LuttyTheme.primary : LuttyTheme.secondary)
-                        .opacity(layer.enabled ? 1 : LuttyTheme.disabledOpacity)
-                        .frame(width: 22, height: 22)
+                        .frame(width: 28, height: 28)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -247,7 +246,7 @@ private struct LocalMaskRow: View {
                 } else {
                     Button {
                         workspace.drillIntoLocalMask(layer.id)
-                        LuttySectionRegistry.open("styles.mask")
+                        workspace.openMaskEditor()
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 5) {
@@ -304,7 +303,7 @@ private struct LocalMaskRow: View {
                     .accessibilityValue(StyleStackEditing.summary(layer))
                     .optionTooltip(
                         layer.name,
-                        detail: "Click to edit this mask's selection, motion tracking, style and adjustments."
+                        detail: "Opens this mask so you can change its adjustments, selection and style."
                     )
                 }
 
@@ -315,7 +314,7 @@ private struct LocalMaskRow: View {
                 ) {
                     Button("Edit Mask") {
                         workspace.drillIntoLocalMask(layer.id)
-                        LuttySectionRegistry.open("styles.mask")
+                        workspace.openMaskEditor()
                     }
                     Button("Duplicate") {
                         workspace.duplicateLocalMask(layer.id)

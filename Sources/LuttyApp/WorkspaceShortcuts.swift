@@ -48,8 +48,10 @@ extension Workspace {
             isNativeVideo: selection.map { isVideo && !MediaFormats.isMatroska($0) } ?? false,
             cropEditing: cropEditing,
             retouchEditing: retouchEditing,
-            selectedTimelineSegment: selectedTimelineSegment != nil || nleTimelineState.selectedTransitionID != nil,
-            selectedTextOverlay: selectedTextOverlay != nil,
+            selectedTimelineSegment: selectedTimelineSegment != nil,
+            selectedTimelineItem: timelineItemsInView
+                && (selectedTransitionSectionID != nil || selectedVideoFXID != nil || selectedTimelineKeyframeID != nil),
+            selectedTextOverlay: selectedTextOverlay != nil && (page == .text || timelineItemsInView),
             hasSelectedMoment: hasSelectedMoment,
             hasSelectedSuggestedMoment: hasSelectedSuggestedMoment,
             hasMoments: hasMomentLane,
@@ -80,6 +82,11 @@ extension Workspace {
         )
     }
 
+    /// Whether the person can see what is selected on the clip's timeline, so Delete never acts on something hidden.
+    private var timelineItemsInView: Bool {
+        columnRegions.transport == .clip && (columnRegions.showsLanes || page == .video || page == .videoEffects)
+    }
+
     var shortcutScopes: Set<ShortcutScope> {
         shortcutContext.activeScopes()
     }
@@ -87,21 +94,8 @@ extension Workspace {
     private func handleKey(_ event: NSEvent) -> Bool {
         // While the palette is open it owns the keyboard; no shortcut reaches the workspace (CommandPalette.swift).
         if commandPalette.isPresented, event.type == .keyDown { return handlePaletteKey(event) }
-        if shotMarkerFocused, event.type == .keyDown,
-           event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
-           [36, 51, 76, 117].contains(event.keyCode) { return false }
-        if momentMarkerFocused, event.type == .keyDown {
-            let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            if modifiers.isEmpty, [36, 49, 51, 76, 117].contains(event.keyCode) { return false }
-            if (modifiers == .option || modifiers == .shift), [123, 124].contains(event.keyCode) { return false }
-        }
-        if styleLayerRowFocused, event.type == .keyDown,
-           event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
-           [36, 49, 51, 76, 117].contains(event.keyCode) { return false }
-        if matchWipeHandleFocused, event.type == .keyDown {
-            let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            if (modifiers.isEmpty || modifiers == .shift), [123, 124].contains(event.keyCode) { return false }
-        }
+        // A focused control has first refusal of its own keys.
+        if ShortcutRouter.focusOwns(event) { return false }
         if event.type == .keyDown, event.keyCode == 53, !event.isARepeat,
            event.window?.isSheet != true, event.window?.attachedSheet == nil {
             if previewFullscreen { leavePreviewFullscreen(); return true }
@@ -201,6 +195,15 @@ extension Workspace {
                     semantic.clearSimilar()
                     return true
                 }
+                // Last, so Escape steps out one level at a time.
+                if page == .looks, stylesDrilledMaskID != nil {
+                    exitLocalMaskDrillIn()
+                    return true
+                }
+                if cullActive {
+                    if cull.compareWithBest { toggleCompareWithBest() } else { setCullMode(false) }
+                    return true
+                }
             }
         }
         // Style brush `[` / `]` (size) and `⇧[` / `⇧]` (hardness) stepping works on both stills and videos
@@ -241,23 +244,6 @@ extension Workspace {
                 let harder = LuttySettings.shared.shortcuts.bindings(for: .retouchHarderBrush)
                 if chords.contains(where: { harder.contains($0) }) {
                     stepStyleBrushHardness(by: 1)
-                    return true
-                }
-            }
-        }
-        // Composite live vision-mixer Tab key: plain Tab cycles focus ONLY while playing (preserving
-        // keyboard focus navigation when paused).
-        if event.type == .keyDown, isCompositeActive,
-           !LuttySettings.shared.isRecordingShortcut,
-           let window = event.window, window.isKeyWindow, !(window is NSPanel), !window.isSheet,
-           window.attachedSheet == nil, NSApp.modalWindow == nil {
-            let textual = window.firstResponder as? NSTextView
-            let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
-                || textual?.hasMarkedText() == true
-            if !editingText {
-                let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-                if !event.isARepeat, event.keyCode == 48, mods.isEmpty, record.composite.isPlaying {
-                    record.composite.cycleFocus()
                     return true
                 }
             }
@@ -442,6 +428,8 @@ extension Workspace {
         if action == .toggleTimelineLanes {
             return columnRegions.transport.supportsLanes
         }
+        if ShortcutContext.timelineViewActions.contains(action) { return timelineViewUnavailableReason(action) == nil }
+        if ShortcutAction.projectActions.contains(action) { return projectCommandUnavailableReason(action) == nil }
         if ShortcutContext.transportActions.contains(action) {
             return switch columnRegions.transport {
             case .clip: isVideo
@@ -451,13 +439,24 @@ extension Workspace {
             case .none: false
             }
         }
+        if action == .goToStart || action == .goToEnd, columnRegions.transport == .storyboard {
+            return unify.plan != nil && !unify.isStale
+        }
+        if action == .goToStart || action == .goToEnd, columnRegions.transport == .composite {
+            return loadedRecord?.composite.canTogglePlayback ?? false
+        }
         let context = shortcutContext
         if let allowed = context.canPerformAppShortcut(action) { return allowed }
         return switch action {
         case .playPause: page == .unify ? unify.canTogglePlayback : true
         // Settings focuses its search bar; Styles and Media focus their inspector's search; every other tab with media focuses the media selector's.
         case .focusSearch: page == .settings || page == .media || page == .looks || showsTraySelector
-        case .deleteSection: nleTimelineState.selectedTransitionID != nil || canDeleteTimelineSegment
+        case .deleteSection: timelineDeleteTarget != nil
+        case .trimStartToPlayhead, .trimEndToPlayhead: shotToTrimAtPlayhead != nil
+        case .trimStartEarlier, .trimStartLater, .trimEndEarlier, .trimEndLater: shotToTrimByFrame != nil
+        case .fullScreenPreview:
+            previewFullscreen
+                || (selection != nil && WorkspaceSurface.stagePages.contains(page.automationName))
         case .freezeFrame: canInsertFreezeFrame
         case .openSegmentSpeed: speedTarget != nil || selectedFreezeFrame != nil
         case .resetSegmentSpeed: speedTarget != nil
@@ -527,7 +526,7 @@ extension Workspace {
         case .quickCaptureDesktop, .quickCaptureAllSources, .quickCaptureWindow:
             loadedRecord.map { $0.phase == .idle || $0.phase == .review } ?? true
         case .toggleRecordMicrophoneMute:
-            loadedRecord.map { $0.isRecording || $0.stream.isOnAir || $0.microphoneID != nil } ?? false
+            loadedRecord?.liveState.recordingMicrophone.isEnabled ?? false
         case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9:
             isCompositeActive
@@ -554,7 +553,7 @@ extension Workspace {
         switch action {
         case .settingsTab, .helpTab, .updatesTab:
             return nil
-        case .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab,
+        case .mediaTab, .stylesTab, .pictureTab, .videoTab, .audioTab, .textTab, .exportTab,
              .unifyTab, .batchTab, .generationTab, .automationTab, .workflowsTab,
              .recordTab, .recordCaptureTab, .recordCompositeTab, .recordStreamTab, .openInPicture:
             break
@@ -593,7 +592,7 @@ extension Workspace {
 
     private func performShortcut(_ action: ShortcutAction) {
         switch action {
-        case .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab,
+        case .mediaTab, .stylesTab, .pictureTab, .videoTab, .audioTab, .textTab, .exportTab,
              .unifyTab, .batchTab, .generationTab, .automationTab, .workflowsTab,
              .settingsTab, .helpTab, .updatesTab, .recordTab:
             if let blocked = tabShortcutBlockedReason(for: action) {
@@ -643,6 +642,12 @@ extension Workspace {
                 }
             }
         case .openFolder: openFolder()
+        case .newProject: presentNewProjectHub()
+        case .openProject: openProjectPanel()
+        case .saveProject: Task { @MainActor [weak self] in await self?.saveProject() }
+        case .saveProjectAs: saveProjectAsPanel()
+        case .projectSettings: presentProjectSettings()
+        case .closeProject: Task { @MainActor [weak self] in _ = await self?.closeCurrentProject(confirmUnsaved: true) }
         case .importMedia: importMedia()
         case .importStyles: importLooks()
         case .openInPicture:
@@ -739,23 +744,36 @@ extension Workspace {
         case .markPick: markCurrent(.pick)
         case .markReject: markCurrent(.reject)
         case .clearMark: markCurrent(.unmarked)
-        case .previousFrame:
-            if columnRegions.transport == .clip, columnRegions.showsLanes,
-               nleTimelineState.selectedTransitionID != nil || selectedTimelineSegment != nil {
-                nudgeSelectedTimelineEdge(frames: -1)
-            } else {
-                performTransportShortcut(action)
-            }
-        case .nextFrame:
-            if columnRegions.transport == .clip, columnRegions.showsLanes,
-               nleTimelineState.selectedTransitionID != nil || selectedTimelineSegment != nil {
-                nudgeSelectedTimelineEdge(frames: 1)
-            } else {
-                performTransportShortcut(action)
-            }
-        case .playPause, .stop, .slower, .faster,
+        case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster,
              .shuttleReverse, .shuttleForward, .fastReverse, .fastForward:
             performTransportShortcut(action)
+        case .goToStart where columnRegions.transport == .storyboard, .goToEnd where columnRegions.transport == .storyboard:
+            unify.pausePlayback()
+            unify.scrub(to: action == .goToStart ? 0 : unify.plan?.duration ?? 0)
+        case .goToStart where columnRegions.transport == .composite, .goToEnd where columnRegions.transport == .composite:
+            if let composite = loadedRecord?.composite {
+                composite.pause()
+                composite.seek(to: action == .goToStart ? 0 : composite.duration)
+            }
+        case .goToStart, .goToEnd:
+            stopTransport()
+            scrub(to: action == .goToStart ? 0 : duration, precise: true)
+        case .previousEdit: goToTimelineEdit(forward: false)
+        case .nextEdit: goToTimelineEdit(forward: true)
+        case .backTenFrames: step(-10)
+        case .forwardTenFrames: step(10)
+        case .trimStartToPlayhead: trimShotToPlayhead(.start)
+        case .trimEndToPlayhead: trimShotToPlayhead(.end)
+        case .trimStartEarlier: trimShotEdge(.leading, frames: -1)
+        case .trimStartLater: trimShotEdge(.leading, frames: 1)
+        case .trimEndEarlier: trimShotEdge(.trailing, frames: -1)
+        case .trimEndLater: trimShotEdge(.trailing, frames: 1)
+        case .toggleSnapping: toggleTimelineSnapping()
+        case .timelineZoomIn: zoomInTimeline()
+        case .timelineZoomOut: zoomOutTimeline()
+        case .timelineFit: fitTimeline()
+        case .expandPreview: toggleExpandedPreview()
+        case .fullScreenPreview: togglePreviewFullscreen()
         case .addSelectionToComposite:
             composeSelectedInComposite()
         case .returnToComposite:
@@ -763,39 +781,41 @@ extension Workspace {
         case .switchTrayToTakes:
             toggleTrayTakesScope()
         case .zoomFit: fit()
-        case .zoomActual: zoomToActual()
+        case .zoomActual: setViewerZoom(percent: 100)
         case .toggleZoom:
-            if abs(zoom - fitToActualZoomFactor) < 0.01 {
-                if let actual = actualPixelsZoomFactor, abs(actual - fitToActualZoomFactor) > 0.02 {
-                    zoomToActual()
-                } else if fitToActualZoomFactor < 0.99 {
-                    fitToViewport()
-                } else {
-                    zoomToActual()
-                }
-            } else {
-                fit()
-            }
+            toggleViewerZoom()
         case .compareCreative: compareMode = "creative"
         case .compareNormalized: compareMode = "normalized"
-        case .split: splitTimeline()
+        case .split:
+            if playhead > 0, playhead < duration {
+                splitTimeline()
+            } else {
+                status = "Nothing split. Move the playhead inside a shot first."
+            }
         case .freezeFrame: insertFreezeFrame()
-        case .openSegmentSpeed: showingSegmentSpeedPopover = true
+        case .openSegmentSpeed:
+            if speedTarget != nil || selectedFreezeFrame != nil {
+                // The speed controls open from the timeline, so it has to be showing.
+                if !columnRegions.showsLanes { showLayoutRegion(.lanes) }
+                showingSegmentSpeedPopover = true
+            } else {
+                status = "Shot Speed didn’t open. " + (speedUnavailableReason ?? "Select a shot first.")
+            }
         case .resetSegmentSpeed: resetSelectedSegmentSpeed()
         case .detectShots: detectShots()
-        case .addMoment: addMoment(at: playhead)
+        case .addMoment:
+            if canAddMoment {
+                addMoment(at: playhead)
+            } else {
+                status = "No moment added. Move the playhead over footage first."
+            }
         case .findMoments: findMomentsForCurrent()
         case .previousMoment: navigateMoment(forward: false)
         case .nextMoment: navigateMoment(forward: true)
         case .keepMoment: if let id = selectedMomentID { keepMoment(id) }
         case .dismissMoment: if let id = selectedMomentID { dismissMoment(id) }
         case .keepOnlyMoments: keepOnlyMoments()
-        case .deleteSection:
-            if let joinID = nleTimelineState.selectedTransitionID {
-                removeTimelineCut(joinID: joinID)
-            } else if let selectedID = selectedTimelineSegment {
-                deleteTimelineShotWithConfirmation(selectedID)
-            }
+        case .deleteSection: deleteSelectedTimelineItem()
         case .rippleDelete: rippleDelete.toggle()
         case .resetCuts: resetTimeline()
         case .crop:
@@ -900,13 +920,13 @@ extension Workspace {
             if let id = selectedStyleLayer { moveStyleLayer(id, by: 1) }
         case .moveStyleDown:
             if let id = selectedStyleLayer { moveStyleLayer(id, by: -1) }
-        case .addTitle: addTextOverlay(.openingTitle)
+        case .addTitle: addTitle()
         case .addText: addTextOverlay(.centeredCaption)
         case .addWatermark: addTextOverlay(.signature)
         case .deleteOverlay: if let selectedTextOverlay { deleteTextOverlay(selectedTextOverlay) }
         case .quickExport: quickExport()
         case .exportBatch: exportBatch()
-        case .grabFrame: saveCurrentFrame()
+        case .grabFrame: saveCurrentFrameToExports()
         case .copyFrame: copyCurrentFrame()
         case .revealOutput:
             if let url = exportJobs.last(where: { $0.status == .done })?.destination {
@@ -989,6 +1009,20 @@ extension Workspace {
                || action == .retouchSofterBrush || action == .retouchHarderBrush {
             return nil
         }
+        if ShortcutContext.timelineViewActions.contains(action) { return timelineViewUnavailableReason(action) }
+        if ShortcutAction.projectActions.contains(action) { return projectCommandUnavailableReason(action) }
+        if action == .goToStart || action == .goToEnd, columnRegions.transport == .storyboard {
+            return unify.plan != nil && !unify.isStale ? nil : "Add media to the reel first"
+        }
+        if action == .goToStart || action == .goToEnd, columnRegions.transport == .composite {
+            return loadedRecord?.composite.canTogglePlayback == true ? nil : "Add a source first"
+        }
+        // A row or menu item runs the command itself, so the pages that keep the arrow keys don't matter here.
+        if ShortcutAction.clipTimelineActions.contains(action) {
+            guard selection != nil, isVideo, duration > 0 else { return "Needs a video" }
+            guard columnRegions.transport == .clip else { return "Open the video on an editing tab first" }
+        }
+        if action.scope == .videoArrows { return nil }
         if ShortcutContext.transportActions.contains(action) {
             return switch columnRegions.transport {
             case .none:
@@ -996,7 +1030,7 @@ extension Workspace {
             case .storyboard:
                 (action == .playPause ? unify.canTogglePlayback : (unify.plan != nil && !unify.isStale))
                     ? nil
-                    : "Needs a planned reel"
+                    : "Add media to the reel first"
             case .composite:
                 (loadedRecord?.composite.canTogglePlayback ?? false) ? nil : "Add a source in Composite first"
             case .recordReview:
@@ -1012,13 +1046,14 @@ extension Workspace {
                     ? "Not used while streaming."
                     : "Not used while setting up Capture."
             }
-            return "Needs a video clip, Unify reel, Review, or Composite"
+            return "Needs a video clip, Reel, Review, or Composite"
         }
         let scopes = shortcutScopes
         guard action.scope == .global || scopes.contains(action.scope) else {
-            if page == .unify, !isCompositeActive, action.scope == .video { return "Needs a planned reel" }
+            if page == .unify, !isCompositeActive, action.scope == .video { return "Not used in a Reel" }
             return switch action.scope {
-            case .video: "Needs a video"
+            case .video, .videoArrows:
+                cropEditing || retouchEditing ? "Finish editing the picture first" : "Needs a video"
             case .asset: "Needs selected media on an editing tab"
             case .media: "Only on the Media tab"
             case .browser: "Needs the library tray"
@@ -1030,12 +1065,12 @@ extension Workspace {
             case .text: "Only on the Text tab"
             case .batch: "Only on the Batch tab"
             case .export: "Only on the Export tab"
-            case .timelineSelection: "Needs a selected section on the timeline"
+            case .timelineSelection: isVideo ? timelineDeleteUnavailableReason ?? "Select something on the timeline first." : "Needs a video"
             case .overlaySelection: "Needs a selected text overlay on the Text tab"
             case .momentSelection: "Needs a selected moment"
-            case .generation: "Only on AI Generation"
+            case .generation: "Only on Cloud AI"
             case .record: "Only on the Record tab"
-            case .composite: "Only on Compose › Composite"
+            case .composite: "Only in Composite"
             case .global: nil
             }
         }
@@ -1044,7 +1079,7 @@ extension Workspace {
            [.enhance, .grabFrame, .copyFrame, .compareCreative, .compareNormalized].contains(action) {
             return lockReason
         }
-        if page == .unify, !isCompositeActive, action.scope == .video { return "Only playback controls work on Unify" }
+        if page == .unify, !isCompositeActive, action.scope == .video { return "Only playback controls work on Reel" }
         return switch action {
         case .focusSearch: "Needs media in the library"
         case .findSimilar: selection == nil ? "Needs selected media" : nil
@@ -1053,10 +1088,14 @@ extension Workspace {
         case .markPick, .markReject, .clearMark:
             !libraryMarksLoaded ? "Loading library…"
                 : (page == .media || page == .batch ? "Needs selected media" : "Only on the Media or Batch tab")
-        case .deleteSection: "Needs a section that can be deleted"
+        case .deleteSection: timelineDeleteUnavailableReason ?? "Select something on the timeline first."
+        case .trimStartToPlayhead, .trimEndToPlayhead: "Move the playhead inside a shot first."
+        case .trimStartEarlier, .trimStartLater, .trimEndEarlier, .trimEndLater: "Select a shot first."
+        case .fullScreenPreview:
+            selection == nil ? "Select media first" : "Open the file on an editing tab first"
         case .freezeFrame: freezeUnavailableReason
-        case .openSegmentSpeed: speedUnavailableReason ?? "Select a section or move the playhead onto one"
-        case .resetSegmentSpeed: speedUnavailableReason ?? "Select a playing section to reset its speed"
+        case .openSegmentSpeed: speedUnavailableReason ?? "Select a shot first."
+        case .resetSegmentSpeed: speedUnavailableReason ?? "Select a shot first."
         case .detectShots: shotDetectionUnavailableReason
         case .addMoment: "Needs the playhead over visible clip footage"
         case .findMoments: moments.running ? "Wait for the current analysis to finish" : "Needs a video"
@@ -1101,15 +1140,15 @@ extension Workspace {
         case .quickCaptureLast, .quickCaptureDesktop, .quickCaptureAllSources, .quickCaptureWindow:
             "A recording is already in progress"
         case .toggleRecordMicrophoneMute:
-            "Start a recording or Stream with a microphone first"
+            loadedRecord?.liveState.recordingMicrophone.disabledReason ?? "Start a recording with a microphone first"
         case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9:
-            "Only on Compose › Composite"
-        case .compositeNextFocus: isCompositeActive ? "Add a source in Composite first" : "Only on Compose › Composite"
-        case .compositeCutScene: isCompositeActive ? "Needs a Composite timeline with duration" : "Only on Compose › Composite"
+            "Only in Composite"
+        case .compositeNextFocus: isCompositeActive ? "Add a source in Composite first" : "Only in Composite"
+        case .compositeCutScene: isCompositeActive ? "Needs a Composite timeline with duration" : "Only in Composite"
         case .addSelectionToComposite: "Select media first"
         case .returnToComposite: "Open a Composite source in the editor first"
-        case .switchTrayToTakes: "Only on Compose › Composite"
+        case .switchTrayToTakes: "Only in Composite"
         case .toggleGroupStacks:
             cullActive ? nil
                 : (!versions.stacks.isEmpty
@@ -1133,6 +1172,14 @@ extension Workspace {
         case .shareLastExport: "No finished export yet"
         default: selection == nil ? "Needs selected media" : "Not available here"
         }
+    }
+
+    /// Why a project command can't run now, for its key, menu item and palette row.
+    func projectCommandUnavailableReason(_ action: ShortcutAction) -> String? {
+        if !loadedExamples { return "Library is still loading." }
+        if projectSession.isTransitioning { return "Wait for the current project to finish opening or closing." }
+        if action == .newProject || action == .openProject { return nil }
+        return hasActiveProject ? nil : "Open or create a project first."
     }
 
     /// Runs an action from the palette through its shortcut's handler, checking availability again first.
@@ -1231,13 +1278,5 @@ extension Workspace {
         styleBrush.erases = false
         styleBrush.stickyObject = true
         viewerRedraw.send()
-    }
-
-    private func zoomToActual() {
-        zoomViewerToActualPixels()
-    }
-
-    func fit() {
-        fitToActualSize()
     }
 }

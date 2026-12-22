@@ -753,7 +753,7 @@ extension Workspace {
         retouchSession.pointerState.sampling.resetAlignment()
         retouchSession.clearSourceOverlayPreview()
         retouchSession.revision &+= 1
-        reportRetouch("Reset donor alignment.")
+        reportRetouch("Reset the area to copy from.")
     }
 
     func clearRetouchDonorSource() {
@@ -1357,7 +1357,7 @@ extension Workspace {
                 var next = grade
                 next.retouchOperations[index] = .stroke(stroke)
                 edit("Next Retouch Source", scope: .picture, grade: next)
-                reportRetouch("Tried next donor source.")
+                reportRetouch("Trying another area to copy from.")
                 return
             }
         }
@@ -1370,9 +1370,9 @@ extension Workspace {
             return
         }
         if retouchSession.activeDonorSource != nil {
-            reportRetouch("Donor source ready. Option-click or Right-click to pick a new source.")
+            reportRetouch("Copying from this area. Option-click or right-click to pick a new one.")
         } else {
-            reportRetouch("Select a spot or pick a donor source first.")
+            reportRetouch("Select a spot or choose an area to copy from first.")
         }
     }
 
@@ -1904,14 +1904,12 @@ extension Workspace {
         let session = retouchSession
         let delta = Double(event.scrollingDeltaY)
         if event.modifierFlags.contains(.command) {
-            zoom = min(8, max(1, zoom * exp(delta / 150)))
+            magnifyViewer(by: exp(delta / 150), at: retouchPointer)
             return
         }
         if !event.modifierFlags.contains(.option), zoom > 1, event.hasPreciseScrollingDeltas {
-            pan.width += event.scrollingDeltaX
-            pan.height -= event.scrollingDeltaY
+            panViewer(by: CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY))
             session.revision &+= 1
-            requestViewerRedraw()
             return
         }
         guard event.momentumPhase.isEmpty else { return }
@@ -1934,15 +1932,20 @@ extension Workspace {
     }
 
     func retouchMagnify(_ event: NSEvent) {
-        zoom = min(8, max(1, zoom * (1 + event.magnification)))
+        magnifyViewer(by: 1 + event.magnification, at: retouchPointer)
+    }
+
+    /// The pointer over the Retouch canvas, in viewer points from the lower-left corner.
+    private var retouchPointer: CGPoint? {
+        retouchSession.hover.map {
+            CGPoint(x: $0.x, y: viewportSize.height / viewportStore.backingScale - $0.y)
+        }
     }
 
     func retouchPan(by delta: CGSize) {
         guard zoom > 1 else { return }
-        pan.width += delta.width
-        pan.height -= delta.height
+        panViewer(by: delta)
         retouchSession.revision &+= 1
-        requestViewerRedraw()
     }
 
     // MARK: Keys

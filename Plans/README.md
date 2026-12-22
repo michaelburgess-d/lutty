@@ -8,6 +8,7 @@ See [`Docs/CHANGELOG.md`](../Docs/CHANGELOG.md) for shipped features and [`Docs/
 
 - [125 · Performance overhaul](125-performance-overhaul-NEXT.md) — measured speed-ups across the app and CLI, on `experiment/perf-overhaul`.
 - [Find Frames](frame-finder/implementation.md) — search subtitles, timecodes and Moments, review nearby frames and extract stills from the CLI or viewer.
+- [UX overhaul](ux-overhaul/PLAN.md) — criteria, audits and staged fixes on `experiment/ux-overhaul`.
 
 ## Upcoming (`-NEXT`)
 
@@ -22,6 +23,7 @@ See [`Docs/CHANGELOG.md`](../Docs/CHANGELOG.md) for shipped features and [`Docs/
 | [122 · True Multicam](122-true-multicam-NEXT.md) | Record 2–4 synced ISO webcams on one clock with live Stream switching and Composite angle re-cuts. | L |
 | [123 · Edit Snapshots and Virtual Copies](123-edit-snapshots-and-virtual-copies-NEXT.md) | Named pinned History snapshots and lightweight virtual copies in Media without duplicating files. | S–M |
 | [124 · Live Transcription and Live Captions](124-live-transcription-and-live-captions-NEXT.md) | On-device live caption bar in Stream, searchable presenter transcript, and time-stamped live sidecar. | M–L |
+| [140 · Volume for Each Shot](140-volume-for-each-shot-NEXT.md) | A volume in dB for each shot, dragged on the timeline waveform, with matching preview and export, CLI and Automation. Accepted; to be built after the UX overhaul's release. | L |
 
 ## Deferred (`-LATER` / `-DEFERRED`)
 

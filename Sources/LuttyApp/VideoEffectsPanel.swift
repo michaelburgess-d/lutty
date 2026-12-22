@@ -8,12 +8,10 @@ import SwiftUI
 @MainActor
 struct VideoEffectsPanel: View {
     @ObservedObject var workspace: Workspace
-    @ObservedObject private var depthSession: DepthSession
     @ObservedObject private var tutorials: GuidedTutorials
 
     init(workspace: Workspace) {
         self.workspace = workspace
-        _depthSession = ObservedObject(wrappedValue: workspace.depthSession)
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
     }
 
@@ -37,25 +35,22 @@ struct VideoEffectsPanel: View {
         workspace.isVideo && workspace.selection != nil
     }
 
-    private var showsCinematicFocusLink: Bool {
-        depthSession.cinematicFocus.isCinematicClip
-            || depthSession.hasCameraAuxiliaryDepth
-            || workspace.grade.picture.hasDepthEffects
-            || workspace.grade.depthMap != nil
-    }
-
     var body: some View {
         if !hasVideoSelection {
             // section-inventory: header
             LuttyEmptyState(
                 workspace.selection == nil
-                    ? "Select a video clip to add video FX, clip motion, stabilisation, or frame processing."
-                    : "Video effects apply to video clips. Select a video to animate motion, FX, or stabilisation.",
+                    ? "Select a video clip to add effects, clip motion, stabilisation or noise reduction."
+                    : "Video effects apply to video clips. Select a video to add effects, motion or stabilisation.",
                 title: "Video Effects",
                 systemImage: "wand.and.stars"
-            )
+            ) {
+                VideoNeededActions(workspace: workspace)
+            }
             .accessibilityIdentifier("lutty.video.effects.emptyState")
         } else {
+            // section-inventory: header
+            EditingScopeLine(workspace: workspace)
             videoFXSection
             clipMotionSection
             StabilisationControls(workspace: workspace)
@@ -80,7 +75,7 @@ struct VideoEffectsPanel: View {
         }
         .resetAction(
             title: "Clear Video FX",
-            detail: "Remove all creative video FX spans from this clip. ⌘Z restores them.",
+            detail: "Remove every video effect from this clip. ⌘Z restores them.",
             disabled: spans.isEmpty
         ) {
             var next = workspace.grade
@@ -147,7 +142,7 @@ struct VideoEffectsPanel: View {
         let detailText: String? = detailParts.isEmpty ? nil : detailParts.joined(separator: " · ")
 
         return LuttyDisclosure(
-            "Frame Processing",
+            "Motion & Noise",
             id: "video.frameProcessing",
             systemImage: "sparkles.tv",
             detail: detailText
@@ -170,40 +165,28 @@ struct VideoEffectsPanel: View {
                 LuttyDivider()
 
                 VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-                    LuttyGroupLabel("Export Frame Processing")
+                    LuttyGroupLabel("When Exporting")
                     LuttyValueRow(
                         "Frame Rate Mode",
-                        value: exportFX.frameRateMode == .opticalFlow ? "Optical Flow" : "Cadence"
+                        value: exportFX.frameRateMode == .opticalFlow ? "Optical Flow" : "Match Source"
                     )
                     LuttyValueRow(
                         "Super Resolution",
                         value: exportFX.enhanceResolution ? "On" : "Standard Scaling"
                     )
-                    Button("Configure in Export › Output Settings →") {
+                    Button("Configure in Export › Size, Format & Framing →") {
                         workspace.openInspectorSection("export.settings")
                     }
                     .buttonStyle(LuttyLinkButtonStyle(quiet: true))
-                    .accessibilityLabel("Configure Frame Processing in Export Output Settings")
+                    .accessibilityLabel("Configure motion and noise in Export, Size, Format & Framing")
                     .accessibilityIdentifier("lutty.video.frameProcessing.openExport")
-
-                    if showsCinematicFocusLink {
-                        Button("Cinematic Focus in Styles › TouchUp →") {
-                            workspace.openInspectorSection("picture.depth")
-                        }
-                        .buttonStyle(LuttyLinkButtonStyle(quiet: true))
-                        .accessibilityLabel("Open Cinematic Focus in Styles TouchUp")
-                        .accessibilityIdentifier("lutty.video.frameProcessing.openCinematicFocus")
-                    }
                 }
-            }
-            .task(id: workspace.selection) {
-                await workspace.refreshCinematicFocusAvailability()
             }
         }
         .compareAction(
             active: workspace.activeSectionCompare == .frameProcessing,
             disabled: !motionBlurActive && !temporalActive,
-            help: "Toggle Before/After for Frame Processing."
+            help: "Toggle Before/After for Motion & Noise."
         ) {
             workspace.toggleSectionCompare(.frameProcessing)
         }

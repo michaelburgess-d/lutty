@@ -28,6 +28,10 @@ final class GenerationDraft: ObservableObject {
     /// Counts successful catalog loads, so a refresh reloads the selected model's details.
     @Published private(set) var catalogRevision = 0
 
+    /// Roughly what each shown model costs with these settings, by model ID. A model that is missing publishes no
+    /// usable price.
+    @Published private(set) var prices: [String: GenerationPriceHint] = [:]
+
     private var catalogRequest = UUID()
     /// Set by an explicit refresh that kept the selected model, so its details are read again from the service.
     private var detailsNeedRefresh = false
@@ -43,6 +47,7 @@ final class GenerationDraft: ObservableObject {
         catalogRequest = UUID()
         catalog = []
         loading = false
+        prices = [:]
         selectModel(nil)
     }
 
@@ -135,9 +140,32 @@ final class GenerationDraft: ObservableObject {
         if audio != nil, !model.supportsAudio { audio = nil }
     }
 
+    /// The settings that change a price. The words of the prompt barely do, so typing never looks prices up again.
+    var priceSettings: GenerationRequest {
+        func option(_ value: String) -> String? { value.isEmpty ? nil : value }
+        return GenerationRequest(modelID: selectedModelID ?? "", kind: kind, prompt: "", provider: option(provider),
+                                 resolution: option(resolution), aspectRatio: option(aspectRatio),
+                                 duration: duration == 0 ? nil : duration, quality: option(quality), generateAudio: audio,
+                                 references: references.isEmpty ? nil : references)
+    }
+
+    /// The selected model's price for these settings, for the line beside Review Cost.
+    var selectedPrice: GenerationPriceHint? { selectedModelID.flatMap { prices[$0] } }
+
+    func loadPrices(using service: GenerationService, models: [GenerationModel]) async {
+        let settings = priceSettings, version = catalogRequest
+        var found: [String: GenerationPriceHint] = [:]
+        for model in models {
+            guard !Task.isCancelled else { return }
+            if let hint = try? await service.priceHint(for: model, like: settings) { found[model.id] = hint }
+        }
+        guard !Task.isCancelled, version == catalogRequest else { return }
+        if prices != found { prices = found }
+    }
+
     func addReferences(_ files: [URL]) -> String? {
         guard !cleanup, let details, details.maximumReferences > 0 else {
-            return "Choose a generation model that accepts still images."
+            return "Choose a model that accepts photos first."
         }
         let available = max(0, details.maximumReferences - references.count)
         var unique = Set(references.map(\.file))
@@ -145,8 +173,8 @@ final class GenerationDraft: ObservableObject {
         let additions = valid.map(\.standardizedFileURL).filter { unique.insert($0).inserted }
         references += additions.prefix(available).map { GenerationReference(file: $0) }
         updateReferenceRoles(details.referenceRoles)
-        if valid.count != files.count { return "Choose still images for generation references." }
-        if additions.count > available { return "This model accepts up to \(details.maximumReferences) reference files." }
+        if valid.count != files.count { return "Only photos can be used as references." }
+        if additions.count > available { return "This model accepts up to \(details.maximumReferences) references." }
         return nil
     }
 

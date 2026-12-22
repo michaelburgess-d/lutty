@@ -40,6 +40,11 @@ extension FrameCrop {
         .custom,
     ]
 
+    /// The ratios always on show. The rest sit under More Ratios.
+    static let everydayRatios: [FrameCrop] = [
+        .original, .portrait, .square, .vertical, .wide, .photo, .custom,
+    ]
+
     /// Unique O-18 tooltip detail for every aspect ratio tile (UX-062).
     var tileTooltipDetail: String {
         switch self {
@@ -106,6 +111,9 @@ struct PicturePanel: View {
     }
 
     var body: some View {
+        // section-inventory: header
+        EditingScopeLine(workspace: workspace)
+
         // 1. Crop & Framing (starting section, O-1; auto-opens once on crop entry without locking collapse, IDEAS #1)
         LuttyDisclosure("Crop & Framing", id: "picture.crop", systemImage: "crop",
                         detail: cropAndFramingHeaderSummary,
@@ -114,8 +122,10 @@ struct PicturePanel: View {
             cropPrimaryBar
             autoFramePinnedNotice
             cropPixelReadout
+            straightenControl
             aspectRatioGroup
-            framingEverydayGroup
+            LuttyDivider()
+            orientationRow
 
             // Level 2: Collapsed nested groups (auto-revealed when non-default or palette-jumped)
             LuttyDisclosure("Saved Crops", id: "picture.crop.savedCrops",
@@ -133,15 +143,15 @@ struct PicturePanel: View {
                 guidesGroup
             }
         }
-        .resetAction(title: "Reset Crop",
-                     detail: "Reset the active crop to the original frame and clear any safe-zone guide while preserving geometry and saved crops.",
+        .resetAction(title: "Reset Crop & Framing",
+                     detail: "Goes back to the full picture and clears Straighten, Rotate and Flip. Keeps saved crops, Perspective & Lens and guides. ⌘Z restores it.",
                      target: "the original frame",
                      disabled: !workspace.canResetCrop) {
             workspace.resetCrop()
         }
         .compareAction(
             active: workspace.activeSectionCompare == .crop,
-            disabled: workspace.selection == nil || !hasCropOrFramingEdits,
+            disabled: !workspace.canResetCrop,
             help: "Toggle Before/After for Crop & Framing."
         ) {
             workspace.toggleSectionCompare(.crop)
@@ -161,16 +171,6 @@ struct PicturePanel: View {
 
     // MARK: - Section Summaries (UX-068, UXP-3)
 
-    private var hasCropOrFramingEdits: Bool {
-        let geom = workspace.activeGeometry.normalized
-        return workspace.grade.crop != .original
-            || workspace.grade.customCropRatio != nil
-            || workspace.grade.cropRectangle != nil
-            || geom.quarterTurns != 0
-            || geom.flipHorizontal
-            || geom.flipVertical
-            || abs(geom.straighten) >= 0.05
-    }
 
     private var cropAndFramingHeaderSummary: String? {
         guard workspace.selection != nil else { return nil }
@@ -302,8 +302,8 @@ struct PicturePanel: View {
             } else {
                 LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                     LuttyIconButton(title: editCropButtonTitle, systemImage: "crop",
-                                    detail: "Open crop handles on the picture to drag, resize, or pan the crop box.",
-                                    shortcut: .crop, prominent: true, showsTitle: true, action: workspace.beginCrop)
+                                    detail: "Shows handles on the picture so you can drag, resize or move the crop. A ratio or Straighten below is already applied.",
+                                    shortcut: .crop, showsTitle: true, action: workspace.beginCrop)
                         .disabled(workspace.sourceSize == .zero)
                     autoFrameControls
                 }
@@ -351,21 +351,13 @@ struct PicturePanel: View {
                         message: reason,
                         systemImage: "viewfinder"
                     )
-                    LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
-                        Button("Apply") {
-                            workspace.finishCrop()
-                        }
-                        .font(LuttyTheme.secondaryFont.weight(.semibold))
-                        .buttonStyle(LuttyButtonStyle(prominent: true, compact: true))
-                        .optionTooltip("Apply Auto Frame", detail: "Keep this Auto Frame suggestion as one undoable step.")
-
-                        Button("Undo") {
-                            _ = workspace.revertAutoFrameSuggestion()
-                        }
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                        .buttonStyle(LuttyButtonStyle(compact: true))
-                        .optionTooltip("Undo Auto Frame", detail: "Restore the framing from before this Auto Frame suggestion.")
+                    // Apply Crop, just above, keeps the suggestion.
+                    Button("Undo") {
+                        _ = workspace.revertAutoFrameSuggestion()
                     }
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                    .buttonStyle(LuttyButtonStyle(compact: true))
+                    .optionTooltip("Undo Auto Frame", detail: "Restore the framing from before this Auto Frame suggestion.")
                 }
             } else {
                 LuttyBanner(severity: .info, message: reason)
@@ -398,6 +390,13 @@ struct PicturePanel: View {
     @ViewBuilder
     private var aspectRatioGroup: some View {
         let active = workspace.activeCropPreset
+        // A less common ratio joins the grid while it is chosen or has a saved crop, so its state stays in view.
+        let shown = FrameCrop.everydayRatios.filter { $0 != .custom }
+            + FrameCrop.shapeOrdered.filter {
+                !FrameCrop.everydayRatios.contains($0) && ($0 == active || workspace.hasSavedCropVariant(for: $0))
+            }
+            + [.custom]
+        let hidden = FrameCrop.shapeOrdered.filter { !shown.contains($0) }
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 LuttyGroupLabel("Aspect Ratio", detail: activeRatioSummary)
@@ -410,20 +409,38 @@ struct PicturePanel: View {
                 .disabled(workspace.selection == nil)
             }
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 56), spacing: 6)], spacing: 6) {
-                ForEach(FrameCrop.shapeOrdered) { preset in
-                    presetTile(preset, selected: active == preset)
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Aspect ratio")
-            .disabled(workspace.selection == nil)
-            .paletteTarget(.cropPresets)
+            ratioGrid(shown, active: active)
+                .accessibilityLabel("Aspect ratio")
+                .paletteTarget(.cropPresets)
 
             if active == .custom {
                 customRatioRow
             }
+
+            if !hidden.isEmpty {
+                LuttyDisclosure("More Ratios", id: "picture.crop.moreRatios",
+                                detail: "\(hidden.count)", level: .group, revealed: revealsMoreRatios(hidden)) {
+                    ratioGrid(hidden, active: active)
+                        .accessibilityLabel("More aspect ratios")
+                }
+            }
         }
+    }
+
+    private func ratioGrid(_ presets: [FrameCrop], active: FrameCrop) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 56), spacing: 6)], spacing: 6) {
+            ForEach(presets) { preset in
+                presetTile(preset, selected: active == preset)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .disabled(workspace.selection == nil)
+    }
+
+    /// Opens More Ratios when a tutorial asks for a ratio inside it.
+    private func revealsMoreRatios(_ hidden: [FrameCrop]) -> Bool {
+        guard case .crop(let wanted) = tutorials.expected else { return false }
+        return hidden.contains(wanted)
     }
 
     private var activeRatioSummary: String {
@@ -459,17 +476,11 @@ struct PicturePanel: View {
                     Text(preset == .square ? "1:1" : preset.rawValue)
                         .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                    Text(preset.displayName)
-                        .font(LuttyTheme.captionFont)
-                        .foregroundStyle(selected ? LuttyTheme.accent.opacity(0.85) : LuttyTheme.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
                 }
                 .padding(.horizontal, 3)
                 .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
                 .frame(maxWidth: .infinity)
-                .frame(height: 54)
+                .frame(height: 46)
                 .background { LuttyTheme.optionSurface(selected: selected) }
 
                 if hasSaved {
@@ -595,31 +606,27 @@ struct PicturePanel: View {
 
     // MARK: - Live Framing Geometry inside Crop & Framing (UX-060, UX-064)
 
-    private var framingEverydayGroup: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            LuttyDivider()
-            orientationRow
-            VStack(alignment: .leading, spacing: 4) {
-                geometrySlider(
-                    "Straighten",
-                    value: geometryValue(\.straighten),
-                    range: PictureGeometry.straightenRange,
-                    step: 0.1,
-                    readout: String(format: "%.1f°", workspace.activeGeometry.straighten),
-                    resetTo: 0,
-                    detail: "Level a tilted horizon live without leaving empty corners. Each drag is one undo step.",
-                    isStraighten: true
-                )
-                .paletteTarget(.straighten)
+    private var straightenControl: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            geometrySlider(
+                "Straighten",
+                value: geometryValue(\.straighten),
+                range: PictureGeometry.straightenRange,
+                step: 0.1,
+                readout: String(format: "%.1f°", workspace.activeGeometry.straighten),
+                resetTo: 0,
+                detail: "Levels a tilted horizon without leaving empty corners.",
+                isStraighten: true
+            )
+            .paletteTarget(.straighten)
 
-                if workspace.cropRegion.straightenHintAsset != nil,
-                   workspace.cropRegion.straightenHintAsset == workspace.selection {
-                    LuttyRowNote("The crop shrinks to avoid empty corners.", font: LuttyTheme.captionFont)
-                }
+            if workspace.cropRegion.straightenHintAsset != nil,
+               workspace.cropRegion.straightenHintAsset == workspace.selection {
+                LuttyRowNote("The crop shrinks to avoid empty corners.", font: LuttyTheme.captionFont)
             }
-            // PICTURE tutorials (round 2): on the container, so the slider keeps its palette scroll identity.
-            .tutorialTarget(.straighten)
         }
+        // PICTURE tutorials (round 2): on the container, so the slider keeps its palette scroll identity.
+        .tutorialTarget(.straighten)
     }
 
     private var cropScaleControl: some View {
@@ -637,7 +644,7 @@ struct PicturePanel: View {
             keyStep: 0.05,
             readout: scaleReadout,
             resetTo: 1,
-            detail: "Scale the delivered crop in or out around its centre, reducing kept pixels. Applies live."
+            detail: "Scale the delivered crop in or out around its centre, reducing kept pixels."
         )
         .disabled(workspace.sourceSize == .zero)
         .paletteTarget(.cropScale)
@@ -649,12 +656,12 @@ struct PicturePanel: View {
                 .font(LuttyTheme.secondaryFont.weight(.medium))
                 .foregroundStyle(LuttyTheme.secondary)
             LuttyIconButton(title: "Rotate Left", systemImage: "rotate.left",
-                            detail: "Turn the picture 90° counter-clockwise. Commits live as one undo step.",
+                            detail: "Turn the picture 90° counter-clockwise.",
                             shortcut: .rotateLeft) {
                 workspace.turnPicture(clockwise: false)
             }
             LuttyIconButton(title: "Rotate Right", systemImage: "rotate.right",
-                            detail: "Turn the picture 90° clockwise. Commits live as one undo step.",
+                            detail: "Turn the picture 90° clockwise.",
                             shortcut: .rotateRight) {
                 workspace.turnPicture(clockwise: true)
             }
@@ -663,12 +670,12 @@ struct PicturePanel: View {
                 .font(LuttyTheme.secondaryFont.weight(.medium))
                 .foregroundStyle(LuttyTheme.secondary)
             LuttyIconButton(title: "Flip Horizontal", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right",
-                            detail: "Mirror the picture left to right. Commits live as one undo step.",
+                            detail: "Mirror the picture left to right.",
                             shortcut: .flipHorizontal) {
                 workspace.flipPicture(horizontal: true)
             }
             LuttyIconButton(title: "Flip Vertical", systemImage: "arrow.up.and.down.righttriangle.up.righttriangle.down",
-                            detail: "Mirror the picture top to bottom. Commits live as one undo step.",
+                            detail: "Mirror the picture top to bottom.",
                             shortcut: .flipVertical) {
                 workspace.flipPicture(horizontal: false)
             }
@@ -702,12 +709,16 @@ struct PicturePanel: View {
                 detail: "Shows where Instagram's buttons and captions will cover your picture. One setting for every tab; never exported."
             )
             .paletteTarget(.safeZoneGuide)
-            Toggle("Show 3:4 Grid Crop on Reel", isOn: workspace.showReelGridCropBinding())
-                .optionTooltip(
-                    "Show 3:4 Grid Crop on Reel",
-                    detail: "Overlays the 3:4 profile-grid centre crop on top of the 9:16 Instagram Reel safe-zone guide. View only."
-                )
-                .accessibilityIdentifier("lutty.picture.showReelGridCrop")
+            // Only the Reel guide draws the grid crop, so the choice appears with it.
+            if workspace.layout.safeZoneGuide
+                .resolved(forExportPreset: workspace.activeExportBaseTarget.rawValue) == .instagramReel {
+                Toggle("Show 3:4 Grid Crop on Reel", isOn: workspace.showReelGridCropBinding())
+                    .optionTooltip(
+                        "Show 3:4 Grid Crop on Reel",
+                        detail: "Also marks the part of the Reel that shows in your profile grid. View only."
+                    )
+                    .accessibilityIdentifier("lutty.picture.showReelGridCrop")
+            }
         }
     }
 
@@ -742,12 +753,12 @@ struct PicturePanel: View {
                                        value: geometryValue(\.vertical),
                                        range: PictureGeometry.perspectiveRange, step: 0.5,
                                        readout: String(format: "%.1f°", geometry.vertical),
-                                       resetTo: 0, detail: "Correct converging verticals when tilting the camera up or down. Applies live.")
+                                       resetTo: 0, detail: "Correct converging verticals when tilting the camera up or down.")
                         geometrySlider("Horizontal", accessibilityTitle: "Horizontal Perspective",
                                        value: geometryValue(\.horizontal),
                                        range: PictureGeometry.perspectiveRange, step: 0.5,
                                        readout: String(format: "%.1f°", geometry.horizontal),
-                                       resetTo: 0, detail: "Square off angled facades and screens. Applies live.")
+                                       resetTo: 0, detail: "Square off angled facades and screens.")
                     }
                     .paletteTarget(.perspective)
                 }
@@ -776,11 +787,11 @@ struct PicturePanel: View {
                                            value: geometryValue(\.distortion),
                                            range: PictureGeometry.distortionRange, step: 0.01,
                                            readout: geometry.distortion.formatted(.percent.precision(.fractionLength(0))),
-                                           resetTo: 0, detail: "Correct barrel (positive) or pincushion (negative) lens curvature. Applies live.")
+                                           resetTo: 0, detail: "Correct barrel (positive) or pincushion (negative) lens curvature.")
                             geometrySlider("Anamorphic Stretch", value: geometryValue(\.stretch),
                                            range: PictureGeometry.stretchRange, step: 0.01,
                                            readout: String(format: "%.2f×", geometry.stretch),
-                                           resetTo: 1, detail: "De-squeeze anamorphic footage or fix non-square pixels. Applies live.")
+                                           resetTo: 1, detail: "De-squeeze anamorphic footage or fix non-square pixels.")
                             if showAnamorphicChips {
                                 LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                                     ForEach([1.0, 1.33, 1.5, 1.8, 2.0], id: \.self) { factor in
@@ -803,9 +814,9 @@ struct PicturePanel: View {
 
                             VStack(alignment: .leading, spacing: 8) {
                                 Toggle("Remove Optical Vignetting", isOn: workspace.geometryBoolBinding(\.removeVignetting))
-                                    .optionTooltip("Remove Optical Vignetting", detail: "Brighten corners darkened by the lens. Applies live.")
+                                    .optionTooltip("Remove Optical Vignetting", detail: "Brighten corners darkened by the lens.")
                                 Toggle("Remove Colour Fringing", isOn: workspace.geometryBoolBinding(\.removeFringing))
-                                    .optionTooltip("Remove Colour Fringing", detail: "Recolour thin purple, green or red outlines along contrast edges. Applies live.")
+                                    .optionTooltip("Remove Colour Fringing", detail: "Recolour thin purple, green or red outlines along contrast edges.")
                             }
                             .font(LuttyTheme.secondaryFont)
                             .padding(.top, 2)
@@ -912,18 +923,12 @@ struct PicturePanel: View {
         isStraighten: Bool = false
     ) -> some View {
         let name = accessibilityTitle ?? title
-        let nudge = keyStep ?? step
-        let position = Binding {
-            value.wrappedValue
-        } set: { proposed in
-            let steps = ((proposed - range.lowerBound) / step).rounded()
-            let next = min(range.upperBound, max(range.lowerBound, range.lowerBound + steps * step))
-            if next != value.wrappedValue { value.wrappedValue = next }
-        }
         return LuttySlider(
             title: title,
-            value: position,
+            value: value,
             range: range,
+            step: step,
+            keyStep: keyStep,
             readout: readout,
             resetTo: defaultValue,
             accessibilityTitle: name,
@@ -937,23 +942,6 @@ struct PicturePanel: View {
                 }
             }
         )
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: position.wrappedValue += nudge
-            case .decrement: position.wrappedValue -= nudge
-            @unknown default: break
-            }
-        }
-        .onKeyPress(phases: [.down, .repeat]) { press in
-            switch press.key {
-            case .rightArrow, .upArrow: position.wrappedValue += nudge
-            case .leftArrow, .downArrow: position.wrappedValue -= nudge
-            case .home: position.wrappedValue = range.lowerBound
-            case .end: position.wrappedValue = range.upperBound
-            default: return .ignored
-            }
-            return .handled
-        }
         .optionTooltip(name, detail: detail)
         .disabled(workspace.selection == nil)
     }

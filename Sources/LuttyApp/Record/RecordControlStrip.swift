@@ -87,65 +87,99 @@ final class RecordControlPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// The floating strip's content: a red dot and the elapsed time, the latest fault, Mark and Stop.
+/// The floating strip's content: what is live, then Mark and Stop. A lost source or a muted microphone gets a line of
+/// its own in words, because this is what people look at while they talk.
 struct RecordControlStripView: View {
     @ObservedObject var record: RecordWorkspace
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "record.circle.fill")
-                .foregroundStyle(.red)
-                .accessibilityHidden(true)
-            RecordControlStripElapsedText(meters: record.meters)
-            if record.microphoneMuted {
-                Image(systemName: "mic.slash.fill")
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .help("Capture microphone is muted.")
-                    .accessibilityLabel("Microphone muted")
+        let live = record.liveState
+        let shape = RoundedRectangle(cornerRadius: LuttyTheme.panelCornerRadius)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Image(systemName: "record.circle.fill")
+                    .foregroundStyle(LuttyTheme.live)
+                    .accessibilityHidden(true)
+                RecordControlStripElapsedText(meters: record.meters)
+                if live.isOnAir {
+                    LuttyStatusPill("On Air", icon: "dot.radiowaves.left.and.right", tint: LuttyTheme.live, style: .capsule)
+                        .optionTooltip("On Air", detail: "You are on air too. Stop ends the recording only.")
+                }
+                if record.cueCount > 0 {
+                    let badge = record.lastCueFeedback.map { "\($0) (\(record.cueCount))" }
+                        ?? "\(record.cueCount) \(record.cueCount == 1 ? "cue" : "cues")"
+                    Text(badge)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.accent)
+                        .lineLimit(1)
+                } else if !record.marks.isEmpty {
+                    Text("\(record.marks.count) \(record.marks.count == 1 ? "mark" : "marks")")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                }
+                Button {
+                    record.addMark()
+                } label: {
+                    Label("Mark", systemImage: "bookmark")
+                }
+                .optionTooltip("Mark", detail: "Mark this moment, so you can find it when you edit.")
+                .accessibilityLabel("Mark")
+                Button {
+                    Task { await record.stopRecording() }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "stop.fill").foregroundStyle(LuttyTheme.live)
+                        Text("Stop")
+                    }
+                }
+                .optionTooltip("Stop Recording", detail: live.isOnAir
+                    ? "Save the take’s files. You stay on air."
+                    : "Save the take’s files.")
+                .accessibilityLabel("Stop recording")
+                .disabled(record.phase != .recording)
             }
-            if let fault = record.faults.last {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.yellow)
-                    .help(fault.message)
-                    .accessibilityLabel(fault.message)
+            if let fault = record.openFault {
+                strip(symbol: "exclamationmark.triangle.fill", tint: LuttyTheme.error, text: fault.message) {
+                    Button("Keep Recording") { record.keepRecordingDespiteFaults() }
+                        .buttonStyle(LuttyButtonStyle(compact: true))
+                        .optionTooltip("Keep Recording", detail: "Carry on with the sources that are left.")
+                }
             }
-            if record.cueCount > 0 {
-                let badge = record.lastCueFeedback.map { "\($0) (\(record.cueCount))" }
-                    ?? "\(record.cueCount) \(record.cueCount == 1 ? "cue" : "cues")"
-                Text(badge)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.accent)
-                    .lineLimit(1)
-            } else if !record.marks.isEmpty {
-                Text("\(record.marks.count) \(record.marks.count == 1 ? "mark" : "marks")")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
+            if record.isRecording, let notice = live.mutedRecordingNotice {
+                strip(symbol: "mic.slash.fill", tint: LuttyTheme.warning,
+                      text: record.isSpeakingWhileMuted ? "You’re muted. \(notice)" : notice) {
+                    Button("Unmute") { record.setMicrophoneMuted(false) }
+                        .buttonStyle(LuttyButtonStyle(compact: true))
+                        .optionTooltip("Unmute", detail: "Record your voice again.")
+                }
             }
-            Button {
-                record.addMark()
-            } label: {
-                Label("Mark", systemImage: "bookmark")
-            }
-            .help("Mark this moment in the take.")
-            .accessibilityLabel("Mark")
-            Button(role: .destructive) {
-                Task { await record.stopRecording() }
-            } label: {
-                Label("Stop", systemImage: "stop.fill")
-            }
-            .help("Stop recording and finish the take’s files.")
-            .accessibilityLabel("Stop recording")
-            .disabled(record.phase != .recording)
         }
         .buttonStyle(LuttyButtonStyle())
         .foregroundStyle(LuttyTheme.primary)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(LuttyTheme.inspector, in: Capsule())
-        .overlay { Capsule().strokeBorder(LuttyTheme.divider) }
+        .background(LuttyTheme.inspector, in: shape)
+        .overlay { shape.strokeBorder(LuttyTheme.divider) }
         .padding(6)
         .fixedSize()
         .preferredColorScheme(.dark)
+    }
+
+    private func strip<Action: View>(symbol: String, tint: Color, text: String,
+                                     @ViewBuilder action: () -> Action) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
+                .foregroundStyle(tint)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.primary)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: 280, alignment: .leading)
+            action()
+        }
+        .accessibilityElement(children: .contain)
     }
 }
 

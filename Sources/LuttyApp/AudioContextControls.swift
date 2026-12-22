@@ -102,11 +102,16 @@ struct AudioShotAndJoinCard: View {
 
     static func isRelevant(for workspace: Workspace) -> Bool {
         guard workspace.isVideo, workspace.selection != nil else { return false }
-        return workspace.speedTarget != nil || selectedCutJoin(in: workspace) != nil
+        return selectedShot(in: workspace) != nil || selectedCutJoin(in: workspace) != nil
+    }
+
+    /// The shot chosen on the timeline. A clip's only shot doesn't count here until it is clicked.
+    private static func selectedShot(in workspace: Workspace) -> TimelineSegment? {
+        workspace.selectedTimelineSegment == nil ? nil : workspace.speedTarget
     }
 
     var body: some View {
-        let shot = workspace.speedTarget
+        let shot = Self.selectedShot(in: workspace)
         let cutJoin = Self.selectedCutJoin(in: workspace)
 
         if shot != nil || cutJoin != nil {
@@ -163,13 +168,15 @@ struct AudioShotAndJoinCard: View {
                             workspace.setTimelineSpeedRamp(
                                 ramp,
                                 audioMode: nextMode,
-                                slowMotionMethod: segment.slowMotionMethod
+                                slowMotionMethod: segment.slowMotionMethod,
+                                segmentID: segment.id
                             )
                         } else if let rate = segment.rationalRate ?? RationalRate(numerator: 1, denominator: 1) {
                             workspace.setTimelineSpeed(
                                 rate: rate,
                                 audioMode: nextMode,
-                                slowMotionMethod: segment.slowMotionMethod
+                                slowMotionMethod: segment.slowMotionMethod,
+                                segmentID: segment.id
                             )
                         }
                     }
@@ -204,7 +211,7 @@ struct AudioShotAndJoinCard: View {
                         set: { nextCrossfade in
                             var updated = current
                             updated.audioCrossfadeDuration = nextCrossfade
-                            workspace.setTimelineTransition(updated)
+                            workspace.setTimelineTransition(updated, control: "audioCrossfade")
                         }
                     ),
                     range: Self.audioCrossfadeRange,
@@ -212,7 +219,8 @@ struct AudioShotAndJoinCard: View {
                     readout: String(format: "%.2f s", locale: Locale(identifier: "en_US_POSIX"), effectiveAudioXfade),
                     resetTo: min(Self.audioCrossfadeRange.upperBound, current.duration),
                     accessibilityTitle: "Cut audio crossfade duration",
-                    defaultLabel: String(format: "%.2f s", locale: Locale(identifier: "en_US_POSIX"), current.duration)
+                    defaultLabel: String(format: "%.2f s", locale: Locale(identifier: "en_US_POSIX"), current.duration),
+                    onEditingChanged: workspace.sliderEditing
                 )
                 .accessibilityIdentifier("lutty.audio.joinCrossfade")
                 .optionTooltip("Audio Crossfade", detail: "Equal-power audio fade across this cut join.")
@@ -223,7 +231,9 @@ struct AudioShotAndJoinCard: View {
                 value: Binding(
                     get: { splitOffset },
                     set: { nextOffset in
-                        workspace.setTimelineAudioSplitOffset(nextOffset, forIncomingSectionID: join.incomingSectionID)
+                        workspace.setTimelineAudioSplitOffset(
+                            nextOffset, forIncomingSectionID: join.incomingSectionID, continuous: true
+                        )
                     }
                 ),
                 range: TimelineTransition.audioSplitOffsetRange,
@@ -231,7 +241,8 @@ struct AudioShotAndJoinCard: View {
                 readout: splitReadout,
                 resetTo: 0,
                 accessibilityTitle: "Audio J or L cut split offset",
-                defaultLabel: "Synced (0.0 s)"
+                defaultLabel: "Synced (0.0 s)",
+                onEditingChanged: workspace.sliderEditing
             )
             .accessibilityIdentifier("lutty.audio.joinSplitOffset")
             .optionTooltip(
