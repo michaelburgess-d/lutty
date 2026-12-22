@@ -35,3 +35,11 @@ You are one of several agents overhauling Lutty's interface in **one shared chec
 5. Requests for other streams: file, line, exact edit.
 6. Docs to update.
 7. What you are least sure compiles or behaves as intended.
+
+## Wave 2 additions
+- Wave 1 is committed (`8450d38`). Build on its components: `LuttyAccessibilityKit`, `LuttyValueInteraction`, `LuttyCloseButton`, `disabledReason`, `WorkflowChoices`. The guide is now v1.1.
+- **Start gate:** read and plan first. Before your first edit, check that `.build/ux/GO` exists. If it doesn't, end your turn with your plan (files, order, risks, needs from other streams), and the coordinator will wake you.
+- Close your lines in `Plans/ux-overhaul/FOLLOWUPS.md` (report them; don't edit the file), and the shared clean-ups listed above the wave 2 table, in your own files.
+- Fresh captures of the unmodified app, including photos and edited files: `.build/ux/base/shots/`, `.build/ux/probe2/shots/complex-*`. They show the look before wave 1.
+- The owner approved the choices in `PLAN.md`. A new choice that reverses a deliberate behaviour goes under "Owner decision" in your report, with your recommendation, and isn't built.
+- A preference, as opposed to a fix, becomes a setting through `SettingsRegistry` (`DECISIONS.md` §5).
