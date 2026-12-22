@@ -98,6 +98,8 @@ extension CameraSession {
             var state = CaptureState(options: options, continuation: continuation, floor: floor)
             state.ledger.ignore(existing)
             if recorded > 0 { state.clipFloor = floor }
+            // Whoever gave up meanwhile has already called `stopCapture()`, so nobody would end this one.
+            try Task.checkCancellation()
             capture = state
             return stream
         }

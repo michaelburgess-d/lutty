@@ -896,6 +896,8 @@ final class CameraDesk: ObservableObject {
             }
             work = .idle
             settled(destination)
+            // The hand-over leaves the desk, which cancels `workTask`. A cancelled task can't save or create a project.
+            workTask = nil
             await openInLutty(outcome.imports, problem: outcome.failure)
             return
         }

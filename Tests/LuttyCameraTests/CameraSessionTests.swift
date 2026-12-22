@@ -689,6 +689,18 @@ struct CameraCaptureTests {
         }
     }
 
+    @Test("A capture given up while it was starting does not stay behind")
+    func givenUp() async throws {
+        try await withSession { session, _ in
+            let start = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                _ = try await session.startCapture(CaptureOptions(folder: nil))
+            }
+            await #expect(throws: CancellationError.self) { try await start.value }
+            _ = try await session.startCapture(CaptureOptions(folder: nil))
+        }
+    }
+
     @Test("A burst, and shots from the camera's own button, are each delivered once")
     func burst() async throws {
         try await TempDirectory.withTemporaryDirectory { folder in
