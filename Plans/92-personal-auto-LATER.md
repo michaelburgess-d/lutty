@@ -99,7 +99,7 @@ lutty-cli --workspace "$session" auto bias update [--scope SCOPE]
 
 ## Verification
 
-- **Unit tests (`AutoBiasTests`).** The difference calculation; lookup by specificity; strength scaling; an item with a stored offset is unchanged when the store changes; `update` replaces it in one transaction.
+- **Unit tests (`AutoBiasStoreTests`, `ShotGradingTests`).** The difference calculation; lookup by specificity; strength scaling; an item with a stored offset is unchanged when the store changes; `update` replaces it in one transaction.
 - **Render.** A generated still rendered with Auto plus an offset equals the same still with Auto and the offset entered on the sliders.
 - **Recipes.** A recipe with the `auto` group carries the offset and reproduces the render on another item.
 - **CLI.** `auto bias save-from`, then `grade show` on a second item from the same camera after Auto.

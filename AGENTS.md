@@ -26,7 +26,7 @@ Scripts/dev test parity                 # Strict 323/323 CLI parity check
 # Coordinator only
 Scripts/dev test media
 Scripts/dev test all
-Scripts/dev test cli --tier full        # All 142 headless CLI scenarios (parallel --jobs 4)
+Scripts/dev test cli --tier full        # All 149 headless CLI scenarios (parallel --jobs 4)
 Scripts/dev test probes                 # Opt-in LuttyProbesTests (sets LUTTY_INCLUDE_PROBES=1)
 Scripts/dev release shared vX.Y.Z       # Locked atomic ~/Shared/lutty publish + auto verification
 Scripts/dev release github vX.Y.Z       # Fail-fast preflight + atomic gh release create (Lutty.app only)

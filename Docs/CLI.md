@@ -5,7 +5,7 @@
 ## Quick start
 
 ```sh
-./Scripts/fetch-samples.sh
+./Scripts/samples/fetch-samples.sh
 ./Scripts/build-app.sh
 cli="$PWD/dist/lutty-cli"
 scratch=$(mktemp -d)
@@ -722,7 +722,7 @@ dist/lutty-cli updates show latest
 Requires the bundled video and LUTs, the checksum-verified Sony RAW fixture, and FFmpeg tools. The scripts use fresh temporary workspaces. Direct command tests and batch tests inspect actual media outputs.
 
 ```sh
-./Scripts/fetch-samples.sh
+./Scripts/samples/fetch-samples.sh
 swift test
 python3 Scripts/test_cli.py --suite prototype
 python3 Scripts/test_cli.py --suite full
