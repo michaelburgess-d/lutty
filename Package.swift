@@ -118,6 +118,12 @@ let package = Package(
             name: "LuttyRecord",
             dependencies: ["LuttyFoundation", "LuttyCore", "LuttyComposite"]
         ),
+        // Camera control, card access and wireless delivery. Media-agnostic on purpose: it depends on
+        // LuttyFoundation only, so hosts connect it to LuttyCore.
+        .target(
+            name: "LuttyCamera",
+            dependencies: ["LuttyFoundation"]
+        ),
         // Layer 2.5 — Acyclic UI library targets extracted from LuttyApp for parallel/incremental builds.
         .target(
             name: "LuttyDesignSystem",
@@ -203,6 +209,7 @@ let package = Package(
                 "LuttyGeneration",
                 "LuttyTimeline",
                 "LuttyRecord",
+                "LuttyCamera",
                 "LuttyDesignSystem",
                 "LuttyAppServices",
                 "LuttyTimelineUI",
@@ -228,6 +235,7 @@ let package = Package(
                 "LuttyGeneration",
                 "LuttyTimeline",
                 "LuttyRecord",
+                "LuttyCamera",
             ],
             swiftSettings: [
                 .unsafeFlags(["-no-whole-module-optimization", "-incremental"], .when(configuration: .release)),
@@ -300,6 +308,7 @@ let package = Package(
                 "LuttyGeneration",
                 "LuttyTimeline",
                 "LuttyRecord",
+                "LuttyCamera",
                 "LuttyTestSupport",
             ]
         ),
@@ -314,6 +323,10 @@ let package = Package(
         .testTarget(
             name: "LuttyRecordTests",
             dependencies: ["LuttyFoundation", "LuttyCore", "LuttyComposite", "LuttyRecord", "LuttyTestSupport"]
+        ),
+        .testTarget(
+            name: "LuttyCameraTests",
+            dependencies: ["LuttyFoundation", "LuttyCamera", "LuttyFoundationTestSupport"]
         ),
     ]
 )

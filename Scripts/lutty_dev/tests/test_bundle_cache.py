@@ -35,6 +35,8 @@ class TestInfoPlist(unittest.TestCase):
         self.assertIn("NSPhotoLibraryAddUsageDescription", plist)
         self.assertIn("NSCameraUsageDescription", plist)
         self.assertIn("NSMicrophoneUsageDescription", plist)
+        self.assertIn("NSLocalNetworkUsageDescription", plist)
+        self.assertIn("NSRemovableVolumesUsageDescription", plist)
 
         doc_types = plist["CFBundleDocumentTypes"]
         self.assertEqual(len(doc_types), 1)

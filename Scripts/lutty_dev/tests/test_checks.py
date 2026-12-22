@@ -106,7 +106,7 @@ class SwiftLexerTests(unittest.TestCase):
         all_dirs = swift_lexer.discover_source_dirs(_REPO_ROOT)
         ui_dirs = swift_lexer.discover_ui_dirs(_REPO_ROOT)
         # All 21 Swift source modules (excluding CRNNoise C target and Tests/* support libs).
-        self.assertEqual(len(all_dirs), 21)
+        self.assertEqual(len(all_dirs), 22)
         self.assertIn("Sources/LuttyCLI", all_dirs)
         self.assertIn("Sources/LuttyMLRuntime", all_dirs)
         self.assertIn("Sources/LuttyWorkflow", all_dirs)
