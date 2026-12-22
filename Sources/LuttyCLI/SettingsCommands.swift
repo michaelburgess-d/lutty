@@ -4,6 +4,11 @@ import LuttyCore
 
 enum SettingsCommands {
     static func run(_ command: Invocation, store: SettingsStore = .shared) throws -> Any {
+        do {
+            try store.checkReadable()
+        } catch {
+            throw CLIError.failed("E_IO", "\(error.localizedDescription) The file is at \(store.fileURL.path)")
+        }
         switch command.command.id {
         case "settings list":
             return try list(command, store: store)
@@ -23,11 +28,6 @@ enum SettingsCommands {
     }
 
     private static func list(_ command: Invocation, store: SettingsStore) throws -> [String: Any] {
-        do {
-            try store.checkReadable()
-        } catch let error as LuttyError {
-            throw CLIError.usage(error.localizedDescription)
-        }
         let baseDescriptors: [SettingDescriptor]
         if let rawSection = command["section"] {
             guard let matched = SettingsRegistry.descriptors(matchingSectionName: rawSection) else {
@@ -58,11 +58,6 @@ enum SettingsCommands {
     }
 
     private static func get(_ command: Invocation, store: SettingsStore) throws -> [String: Any] {
-        do {
-            try store.checkReadable()
-        } catch let error as LuttyError {
-            throw CLIError.usage(error.localizedDescription)
-        }
         let key = command.arguments[0]
         guard let descriptor = SettingsRegistry.descriptor(for: key) else {
             throw CLIError.usage("Unknown setting '\(key)'.")

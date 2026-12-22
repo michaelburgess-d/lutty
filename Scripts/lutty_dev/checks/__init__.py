@@ -24,6 +24,7 @@ from . import (
     icon_only,
     raw_errors,
     section_inventory,
+    symbol_names,
     theme_literals,
 )
 from .changelog import check_changelog
@@ -44,6 +45,7 @@ CHECK_NAMES: tuple[str, ...] = (
     "section_inventory",
     "code_hygiene",
     "raw_errors",
+    "symbol_names",
 )
 
 CHECK_ALIASES: dict[str, str] = {
@@ -67,6 +69,9 @@ CHECK_ALIASES: dict[str, str] = {
     "errors": "raw_errors",
     "raw-errors": "raw_errors",
     "raw_errors": "raw_errors",
+    "symbols": "symbol_names",
+    "symbol-names": "symbol_names",
+    "symbol_names": "symbol_names",
 }
 
 
@@ -187,7 +192,7 @@ def run_checks(
         changed_paths = discover_changed_swift_files(root)
         changed_source_paths = {p for p in changed_paths if p.startswith("Sources/")}
 
-    needs_glossary = "glossary" in selected
+    needs_all_sources = "glossary" in selected or "symbol_names" in selected
     needs_sections = "section_inventory" in selected
 
     # Single-walk SwiftSourceCache build:
@@ -199,15 +204,15 @@ def run_checks(
         if not changed_source_paths:
             cache = SwiftSourceCache(root)
         elif needs_sections:
-            cache = SwiftSourceCache.from_repo(root, include_non_ui=needs_glossary)
+            cache = SwiftSourceCache.from_repo(root, include_non_ui=needs_all_sources)
         else:
             cache = SwiftSourceCache.from_repo(
                 root,
-                include_non_ui=needs_glossary,
+                include_non_ui=needs_all_sources,
                 only_rel_paths=changed_source_paths,
             )
     else:
-        cache = SwiftSourceCache.from_repo(root, include_non_ui=needs_glossary)
+        cache = SwiftSourceCache.from_repo(root, include_non_ui=needs_all_sources)
     cache_seconds = time.perf_counter() - t_cache_start
 
     results_json: dict[str, dict[str, Any]] = {}
@@ -218,12 +223,13 @@ def run_checks(
     for name in selected:
         t0 = time.perf_counter()
 
-        if name in ("accessibility", "icon_only", "theme_literals", "raw_errors"):
+        if name in ("accessibility", "icon_only", "theme_literals", "raw_errors", "symbol_names"):
             mod = {
                 "accessibility": accessibility,
                 "icon_only": icon_only,
                 "theme_literals": theme_literals,
                 "raw_errors": raw_errors,
+                "symbol_names": symbol_names,
             }[name]
             res = mod.check(root, cache=cache, changed_paths=changed_paths)
             elapsed = time.perf_counter() - t0
@@ -401,6 +407,8 @@ def run_checks(
                 fails = code_hygiene.self_test(quiet=json_output)
             elif st_name == "raw_errors":
                 fails = raw_errors.self_test(quiet=json_output)
+            elif st_name == "symbol_names":
+                fails = symbol_names.self_test(quiet=json_output)
             elif st_name == "changelog":
                 fails = changelog.self_test(repo_root=root, quiet=json_output)
             else:

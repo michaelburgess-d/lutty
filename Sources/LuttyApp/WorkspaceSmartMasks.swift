@@ -2880,6 +2880,7 @@ extension Workspace {
             report(failure)
             return
         }
+        succeeded(doing: "correct the mask")
 
         var newConfig = oldConfig
         newConfig.sourceTime = keyframeTime
@@ -4021,6 +4022,7 @@ extension Workspace {
             report(failure)
             return
         }
+        succeeded(doing: "correct the mask")
 
         let refinement: SmartMaskRefinement = if current.mask == .smart, let existing = current.smartMask {
             existing.refinement

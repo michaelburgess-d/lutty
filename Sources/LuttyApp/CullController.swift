@@ -661,6 +661,7 @@ final class CullController: ObservableObject {
         let job = delayedJob
         delayedJob = nil
         let failed = progress.failed
+        workspace?.succeeded(doing: "analyse the photos")
         job?.finish(
             state: .completed,
             detail: "\(progress.completed - failed) analysed" + (failed > 0 ? " · \(failed) failed" : "")

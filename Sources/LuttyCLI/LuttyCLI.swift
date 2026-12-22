@@ -484,6 +484,7 @@ struct LuttyCLI {
         "media cull auto-pick",
         "media cull reject-flagged",
         "media moments keep-only",
+        "media missing relink-folder",
     ]
 
     private static func isGlobalOnlyCommand(_ id: String) -> Bool {

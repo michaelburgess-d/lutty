@@ -164,6 +164,7 @@ final class PhotosWorkspace: ObservableObject {
                 let message = try await Self.performSave(urls: [(url, resource)], albumName: normalizedAlbum)
                 self.saves[exportID] = .saved
                 jobs.finish(job, detail: message)
+                jobs.settleFailure(doing: "save to Photos")
             } catch {
                 let failure = FailureText(doing: "save to Photos", unaffected: "The exported file is unchanged.", error: error)
                 self.saves[exportID] = .failed(failure.text)
@@ -193,6 +194,7 @@ final class PhotosWorkspace: ObservableObject {
                 let message = try await Self.performSave(urls: items, albumName: normalizedAlbum)
                 self.saves[groupID] = .saved
                 jobs.finish(job, detail: message)
+                jobs.settleFailure(doing: "save to Photos")
             } catch {
                 let failure = FailureText(doing: "save to Photos", unaffected: "The exported files are unchanged.", error: error)
                 self.saves[groupID] = .failed(failure.text)

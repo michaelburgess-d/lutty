@@ -725,6 +725,7 @@ extension Workspace {
             report(error, doing: "add the retouch", unaffected: "Nothing was changed.")
             return
         }
+        succeeded(doing: "add the retouch")
         var next = grade
         next.retouchOperations.append(committed)
         let label = switch committed {
