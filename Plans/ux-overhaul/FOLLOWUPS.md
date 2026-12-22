@@ -52,3 +52,9 @@ Work passed to a later wave. Delete a line when it is done.
 - Trimming a shot or removing a cut deleted transitions on other cuts (`SingleClipTimelineOperations.TimelineDocument`). Fix and test written; not yet built.
 - With Normalise on, an export lost dissolve sound and early or late audio at cuts (`AudioCalibrationCache`). Reproduced with the CLI from before the fix: sound set to start 0.2 s before a cut did so with Normalise off (881 Hz where 880 was expected) and not with it on (444 Hz, the outgoing shot). Fix and media test written; not yet built. Add a changelog line for each.
 - Wave 3: preview measures loudness without transitions (`WorkspacePlayback.swift`, `MultiPreviewPlayback.swift`, `AudioPanel.swift`), so its level can differ slightly from the export's.
+
+## From the round-one captures (coordinator)
+
+- The capture stopped at `photo-batch`: the app left a command unanswered for 15 s after 110 states, with no crash report. Going from Text to Batch in a fresh app worked. Being repeated with a watcher that samples a stalled app. A release blocker if it is a hang.
+- Measured after round one at 1440×900, 110 states against 177, so only the shares and contrast compare directly: picture 36.3 % of the window for video (was 10.0–17.8 %) and 50.2 % for photos (unchanged). Lowest secondary contrast 5.57 (was 4.24), muted 4.61 (was 2.06).
+
