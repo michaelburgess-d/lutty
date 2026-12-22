@@ -109,6 +109,52 @@ struct RetimedPlaybackCarrierTests {
         #expect(waveform.right.allSatisfy { $0 == 0 })
     }
 
+    @Test func rampsMutedClipsAndConformedClipsPlay() async throws {
+        try await TempDirectory.withTemporaryDirectory { folder in
+            for (name, frameRate) in [("24", FrameRate.rate24), ("29.97", .ntsc29_97), ("30", .rate30)] {
+                let clip = try await makeAudioClip(in: folder, name: name, seconds: 1, frameRate: frameRate) { frame, _ in
+                    Float(0.35 * sin(2 * .pi * 440 * Double(frame) / 48_000))
+                }
+                let duration = try await AVURLAsset(url: clip).load(.duration)
+                var ramped = TimelineEdits()
+                let shot = try #require(ramped.segments(sourceDuration: duration).first).id
+                let changed = ramped.setSpeedRamp(segmentID: shot, ramp: .easeIn(), audioMode: .varispeed, sourceDuration: duration)
+                try #require(changed)
+                let carrier = try await RetimedPlaybackCarrier(clip, timeline: ramped)
+                let end = try #require(carrier.snappedSegments.last?.endTime)
+                #expect(carrier.duration == end, "\(name) fps")
+                #expect(try await carrier.composition.load(.duration) == end, "\(name) fps")
+
+                let audio = try #require(try await carrier.composition.loadTracks(withMediaType: .audio).first)
+                let middle = Int64(end.seconds * 24_000)
+                let playback = try #require(try await carrier.replacingAudio(edits: AudioEdits(), waitsForRenderer: true,
+                                                                             startingAt: time(middle)))
+                let sound = try readMix(playback.mix, asset: carrier.composition, track: audio, frames: middle..<(middle + 4_800))
+                #expect(sound.contains { abs($0) > 0.02 } && playback.session.issue == nil, "\(name) fps after a seek")
+
+                guard frameRate == .rate30 else { continue }
+                var muted = TimelineEdits()
+                let half = try #require(RationalRate(numerator: 1, denominator: 2))
+                let owner = try #require(muted.segments(sourceDuration: duration).first).id
+                let silenced = muted.setSpeed(segmentID: owner, rate: half, audioMode: .mute, sourceDuration: duration)
+                try #require(silenced)
+                let silent = try await RetimedPlaybackCarrier(clip, timeline: muted)
+                #expect(try await silent.composition.loadTracks(withMediaType: .audio).isEmpty)
+                #expect(try await silent.replacingAudio(edits: AudioEdits(), waitsForRenderer: true) == nil)
+            }
+
+            let fast = folder.appending(path: "120.mov")
+            try await writeTestVideo(to: fast, frameRate: FrameRate(numerator: 120), frameCount: 60)
+            var conformed = TimelineEdits()
+            let didConform = conformed.conform(sourceFPS: 120, sourceFrameDuration: CMTime(value: 1, timescale: 120),
+                                               to: .rate30, sourceDuration: CMTime(value: 60, timescale: 120))
+            try #require(didConform)
+            let carrier = try await RetimedPlaybackCarrier(fast, timeline: conformed)
+            #expect(abs(carrier.duration.seconds - 2) < 1e-4)
+            #expect(carrier.steppedTime(from: .zero, by: 30) == CMTime(value: 1, timescale: 1))
+        }
+    }
+
     @Test func videoOnlyCarrierKeepsATrailingGap() async throws {
         let url = FileManager.default.temporaryDirectory.appending(path: "LuttyRetimeTail-\(UUID()).mp4")
         defer { try? FileManager.default.removeItem(at: url) }

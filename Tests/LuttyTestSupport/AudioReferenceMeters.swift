@@ -102,6 +102,13 @@ public func referenceTruePeakDB(_ samples: [Float], channels: Int) -> Double {
     return peak > 0 ? 20 * log10(Double(peak)) : -.infinity
 }
 
+/// Integrated loudness from the shipping meter, or `nil` for silence.
+package func integratedLUFS(_ samples: [Float], channels: Int = 1, rate: Double = 48_000) -> Double? {
+    var meter = AudioLoudnessMeter(rate: rate, channels: channels)
+    samples.withUnsafeBufferPointer { meter.append($0.baseAddress, frames: samples.count / channels, channels: channels) }
+    return meter.integratedLUFS
+}
+
 /// Loudness of steady 997 Hz tones from their mean squares. BS.1770 calibrates K-weighting so a
 /// full-scale 997 Hz sine in one channel reads −3.01 LUFS, so L = 10·log10(Σ Gᵢ·msᵢ).
 public func referenceToneLUFS(_ audio: DecodedAudio, weights: [Double], frames range: Range<Int>) -> Double {
@@ -115,11 +122,13 @@ public func referenceToneLUFS(_ audio: DecodedAudio, weights: [Double], frames r
     return 10 * log10(sum)
 }
 
-/// A movie with a 64×36 picture and Float32 audio from `sample(frame, channel)`, in `channelLayout`
+/// A movie with a 64×36 picture, white unless `colorForFrame` says otherwise, and Float32 audio from `sample(frame, channel)`, in `channelLayout`
 /// when given, otherwise in `layoutTag` or a default layout for the channel count.
 public func makeAudioClip(in directory: URL, name: String, rate: Double = 48_000, channels: Int = 1,
                    layoutTag: AudioChannelLayoutTag? = nil, channelLayout: AVAudioChannelLayout? = nil,
-                   seconds: Double, sample: (Int, Int) -> Float) async throws -> URL {
+                   seconds: Double, frameRate: FrameRate = .rate30,
+                   colorForFrame: @Sendable (Int) -> (UInt8, UInt8, UInt8) = { _ in (255, 255, 255) },
+                   sample: (Int, Int) -> Float) async throws -> URL {
     let audioURL = directory.appending(path: "\(name).caf")
     let tagged = AVAudioChannelLayout(layoutTag: layoutTag ?? (channels == 1
         ? kAudioChannelLayoutTag_Mono : channels == 2 ? kAudioChannelLayoutTag_Stereo
@@ -138,7 +147,8 @@ public func makeAudioClip(in directory: URL, name: String, rate: Double = 48_000
         try file.write(from: buffer)
     }
     let video = directory.appending(path: "\(name)-picture.mp4")
-    try await writeTestVideo(to: video, frameCount: max(2, Int((seconds * 30).rounded(.up))))
+    try await writeTestVideo(to: video, frameRate: frameRate,
+                             frameCount: max(2, Int((seconds * frameRate.value).rounded(.up))), colorForFrame: colorForFrame)
     let composition = AVMutableComposition()
     let duration = CMTime(value: CMTimeValue(frames), timescale: CMTimeScale(rate))
     for (url, type): (URL, AVMediaType) in [(video, .video), (audioURL, .audio)] {

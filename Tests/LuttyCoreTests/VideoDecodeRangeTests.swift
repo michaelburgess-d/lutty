@@ -252,6 +252,16 @@ private func firstFrameLumaCodes(from url: URL, columns: [Int], row: Int = 100) 
         #expect(abs(white - 1.0) < 0.001)
         #expect(superWhite > 1.07)
 
+        // Scrubbing and posters read the file their own ways and must show the same levels.
+        let scrubbed = try await VideoScrubber(source: source, longEdge: width, input: .display).frame(at: 0, precision: .exact).image
+        let poster = try await PreviewMedia.poster(from: source, longEdge: width).image
+        for column in columns[2...7] {
+            let point = CGPoint(x: column, y: 100)
+            let expected = renderWorkingRGB(decoded, at: point, engine: engine)
+            #expect(simd_reduce_max(simd_abs(renderWorkingRGB(scrubbed, at: point, engine: engine) - expected)) < 0.001)
+            #expect(simd_reduce_max(simd_abs(renderWorkingRGB(poster, at: point, engine: engine) - expected)) < 0.001)
+        }
+
         // Ungraded 10-bit HEVC identity export preserves 420 / 512 / 940 within ±1 code.
         let exported = scratch.appending(path: "identity_hevc10.mp4")
         var grade = Grade()
@@ -356,36 +366,5 @@ private func firstFrameLumaCodes(from url: URL, columns: [Int], row: Int = 100) 
         // has less red after conversion to the Rec.709 working primaries.
         #expect(rgb709.x > 0.25)
         #expect(rgb2020.x < rgb709.x - 0.15)
-    }
-
-    @Test(.tags(.media), .mediaTest, .enabled(if: MediaFormats.capabilities.ffmpegAvailable))
-    func posterAndVideoScrubberMatchReaderPath() async throws {
-        let tools = try FFmpegTools()
-        let scratch = try makeScratchDirectory("LuttyPosterMatch")
-        defer { try? FileManager.default.removeItem(at: scratch) }
-
-        let width = 640
-        let height = 368
-        let codes: [UInt16] = [4, 64, 95, 171, 420, 512, 598, 940, 1000, 1019]
-        let columns = (0..<codes.count).map { $0 * 64 + 32 }
-
-        let rawYUV = scratch.appending(path: "gray.yuv")
-        try writeSyntheticYUV10(to: rawYUV, width: width, height: height, codes: codes)
-        let clip = scratch.appending(path: "gray_tv_709.mp4")
-        try await encodeLosslessHEVC10(rawYUV: rawYUV, to: clip, width: width, height: height, range: "tv", tools: tools)
-
-        let engine = GradeEngine()
-        let readerFrame = try await engine.firstVideoFrame(from: clip, input: .display)
-        let scrubberFrame = try await VideoScrubber(source: clip, longEdge: width, input: .display).frame(at: 0, precision: .exact)
-        let poster = try await PreviewMedia.poster(from: clip, longEdge: width)
-
-        for index in 2...7 {
-            let point = CGPoint(x: columns[index], y: 100)
-            let readerRGB = renderWorkingRGB(readerFrame, at: point, engine: engine)
-            let scrubberRGB = renderWorkingRGB(scrubberFrame.image, at: point, engine: engine)
-            let posterRGB = renderWorkingRGB(poster.image, at: point, engine: engine)
-            #expect(simd_reduce_max(simd_abs(scrubberRGB - readerRGB)) < 0.001)
-            #expect(simd_reduce_max(simd_abs(posterRGB - readerRGB)) < 0.001)
-        }
     }
 }

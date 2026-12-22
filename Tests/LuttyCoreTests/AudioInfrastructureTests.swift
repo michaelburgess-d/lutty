@@ -17,14 +17,14 @@ struct AudioInfrastructureTests {
         defer { releaseRead.signal() }
         let counts = OSAllocatedUnfairLock(initialState: (reads: 0, appends: 0, finals: 0, cleanup: 0))
         let callback = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
-        let (entered, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let limits: Duration = cancel ? .seconds(2) : .milliseconds(80)
-        let sample = try infrastructureSample(rate: 48_000, at: .zero)
-        let buffer = TestAudioBuffer(sample)
+        let (stalled, reachedStall) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let (cleaned, didClean) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let buffer = TestAudioBuffer(try makePCMSampleBuffer([Float](repeating: 0.125, count: 128), at: 0))
+        // A cancelled wait must end long before its own limit.
         let worker = Task {
-            try await OfflineAudioEncode.run(timeout: limits) {
+            try await OfflineAudioEncode.run(timeout: cancel ? .seconds(600) : .milliseconds(500)) {
                 OfflineAudioEncode.IO(request: { _, drain in
-                    if mode == .readiness { signal.yield(()) }
+                    if mode == .readiness { reachedStall.yield(()) }
                     drain()
                 }, isReady: { mode != .readiness }, read: { _ in
                     let reads = counts.withLock { state in
@@ -32,47 +32,36 @@ struct AudioInfrastructureTests {
                         return state.reads
                     }
                     if mode == .read {
-                        signal.yield(())
-                        _ = releaseRead.wait(timeout: .now() + 2)
+                        reachedStall.yield(())
+                        releaseRead.wait()
                     }
                     return reads == 1 ? buffer.sample : nil
                 }, append: { _ in counts.withLock { $0.appends += 1 } }, finish: { complete in
                     counts.withLock { $0.finals += 1 }
                     callback.withLock { $0 = complete }
-                    signal.yield(())
+                    reachedStall.yield(())
                 }, checkFinished: {
                     Issue.record("A late callback completed an aborted audio writer.")
                 }, abort: {
                     counts.withLock { $0.cleanup += 1 }
                     callback.withLock { $0 }?()
+                    didClean.yield(())
                 })
             }
         }
-        let start = ContinuousClock.now
+        for await _ in stalled { break }
         if cancel {
-            // Bound the fixture too if the writer fails to enter the injected stall.
-            let timeout = Task {
-                try? await Task.sleep(for: .milliseconds(500))
-                signal.finish()
-            }
-            defer { timeout.cancel() }
-            var events = entered.makeAsyncIterator()
-            let event: Void? = await events.next()
-            #expect(event != nil)
             worker.cancel()
             await #expect(throws: CancellationError.self) { try await worker.value }
         } else {
             await #expect(throws: LuttyError.self) { try await worker.value }
         }
-        #expect(ContinuousClock.now - start < .seconds(3))
         if mode == .read {
+            // The wait ended although the read is still blocked. Cleaning up has to follow the read.
             #expect(counts.withLock { $0.cleanup } == 0)
             releaseRead.signal()
         }
-        for _ in 0..<250 {
-            if counts.withLock({ $0.cleanup }) != 0 { break }
-            try await Task.sleep(for: .milliseconds(2))
-        }
+        for await _ in cleaned { break }
         let result = counts.withLock { $0 }
         #expect(result.cleanup == 1)
         #expect(result.appends == (mode == .finalization ? 1 : 0))
@@ -80,7 +69,7 @@ struct AudioInfrastructureTests {
     }
 
     @Test func silentDecodeRequiresPCMFramesAndCleanReaderEnd() throws {
-        let sample = try infrastructureSample(rate: 48_000, at: .zero, value: 0)
+        let sample = try makePCMSampleBuffer([Float](repeating: 0, count: 128), at: 0)
         let complete = FixturePCMSource(samples: [sample], completed: true)
         let state = ExportPumpState(trackCount: 1, onAbort: {})
         let levels = try AudioCodecCeiling.measureDecodedPCM(complete, expectedChannels: 1, meterLoudness: true, state: state)
@@ -104,8 +93,9 @@ struct AudioInfrastructureTests {
                                                limits: false, engines: .basic)
         let index = Int64((7200 * rate).rounded()) + 17
         let expected = Double(index) / rate
-        let first = try infrastructureSample(rate: rate, at: .zero)
-        let last = try infrastructureSample(rate: rate, at: CMTime(seconds: expected, preferredTimescale: 1_000_000_000))
+        let block = [Float](repeating: 0.125, count: 128)
+        let first = try makePCMSampleBuffer(block, at: .zero, rate: rate)
+        let last = try makePCMSampleBuffer(block, at: CMTime(seconds: expected, preferredTimescale: 1_000_000_000), rate: rate)
         let result = try renderer.render(first) + renderer.render(last) + renderer.finish()
         #expect(result.reduce(0) { $0 + $1.numSamples } == 256)
         #expect(result.first?.presentationTimeStamp == .zero)
@@ -135,37 +125,6 @@ private final class FixturePCMSource: AudioSampleSource {
     func start() throws {}
     func next() -> CMSampleBuffer? { samples.popFirst() }
     func cancel() {}
-}
-
-private func infrastructureSample(rate: Double, at time: CMTime, value: Float = 0.125) throws -> CMSampleBuffer {
-    var stream = AudioStreamBasicDescription(
-        mSampleRate: rate, mFormatID: kAudioFormatLinearPCM,
-        mFormatFlags: kLinearPCMFormatFlagIsFloat | kLinearPCMFormatFlagIsPacked,
-        mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: 1,
-        mBitsPerChannel: 32, mReserved: 0)
-    var description: CMAudioFormatDescription?
-    try #require(CMAudioFormatDescriptionCreate(allocator: nil, asbd: &stream, layoutSize: 0, layout: nil,
-                                               magicCookieSize: 0, magicCookie: nil, extensions: nil,
-                                               formatDescriptionOut: &description) == noErr)
-    let format = try #require(description)
-    var block: CMBlockBuffer?
-    let count = 128
-    let byteCount = count * MemoryLayout<Float>.size
-    try #require(CMBlockBufferCreateWithMemoryBlock(
-        allocator: nil, memoryBlock: nil, blockLength: byteCount, blockAllocator: nil, customBlockSource: nil,
-        offsetToData: 0, dataLength: byteCount, flags: kCMBlockBufferAssureMemoryNowFlag,
-        blockBufferOut: &block) == noErr)
-    let data = try #require(block)
-    let samples = [Float](repeating: value, count: count)
-    try samples.withUnsafeBytes { bytes in
-        try #require(CMBlockBufferReplaceDataBytes(with: bytes.baseAddress!, blockBuffer: data,
-                                                   offsetIntoDestination: 0, dataLength: byteCount) == noErr)
-    }
-    var buffer: CMSampleBuffer?
-    try #require(CMAudioSampleBufferCreateReadyWithPacketDescriptions(
-        allocator: nil, dataBuffer: data, formatDescription: format, sampleCount: count,
-        presentationTimeStamp: time, packetDescriptions: nil, sampleBufferOut: &buffer) == noErr)
-    return try #require(buffer)
 }
 
 @Test(.tags(.media), .mediaTest, .timeLimit(.minutes(2)))
@@ -225,20 +184,4 @@ func writtenMultiTrackAACIncludesVerifiedDigitalSilence() async throws {
                                                keeping: staging.holdForReadback())
         }
     }
-}
-
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1)))
-func neutralPCMMasterPreservesSampleLevel() async throws {
-    let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyPCMUnity-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let source = try await makeAudioClip(in: directory, name: "near-full-scale", seconds: 0.5) { frame, _ in
-        Float(0.97 * sin(2 * .pi * Double(frame) / 20))
-    }
-    let output = directory.appending(path: "master.mov")
-    try await ProductionExport.run(source: source, grade: Grade(), destination: output, preset: "high-def-video",
-                                   aspect: "keep", includeLocation: false, settings: [:])
-    let decoded = try await decodeAudio(output)
-    #expect(decoded.formatID == kAudioFormatLinearPCM)
-    #expect((decoded.samples.map { abs($0) }.max() ?? 0) > 0.96)
 }

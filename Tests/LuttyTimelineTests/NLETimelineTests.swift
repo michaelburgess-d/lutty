@@ -1,89 +1,12 @@
-import CoreGraphics
 import CoreMedia
 import Foundation
-import os
 import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyTimeline
-@testable import LuttyUnify
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct NLETimelineTests {
-    // MARK: - Plan 62 UX Overhaul (UX-080, UX-083, UX-084, UX-087, UX-091, UX-283)
-
-    @Test func singleClipTimelineOperationsTrimRollHealAndCloseGap() throws {
-        var timeline = TimelineEdits()
-        let source = CMTime(value: 10, timescale: 1)
-        let splitID = timeline.split(at: CMTime(value: 4, timescale: 1), sourceDuration: source)
-        #expect(splitID != nil)
-        let initialSegs = timeline.segments(sourceDuration: source)
-        #expect(initialSegs.count == 2)
-
-        // 1. Interior cut roll: dragging Shot 1's trailing edge by +1.0 s moves cut from 4 s -> 5 s, preserving 10 s total.
-        let rolled = try #require(
-            SingleClipTimelineOperations.trimEdge(
-                timeline: timeline,
-                segments: initialSegs,
-                segmentID: initialSegs[0].id,
-                edge: .trailing,
-                deltaSeconds: 1.0,
-                sourceDuration: 10.0
-            )
-        )
-        let rolledSegs = rolled.timeline.segments(sourceDuration: source)
-        #expect(rolledSegs.count == 2)
-        #expect(abs(rolledSegs[0].end - 5.0) < 0.05)
-        #expect(abs((rolledSegs.last?.end ?? 0) - 10.0) < 0.05)
-
-        // 2. Outer head trim: trimming Shot 1's leading edge by +1.0 s trims 1 s off the head.
-        let headTrimmed = try #require(
-            SingleClipTimelineOperations.trimEdge(
-                timeline: rolled.timeline,
-                segments: rolledSegs,
-                segmentID: rolledSegs[0].id,
-                edge: .leading,
-                deltaSeconds: 1.0,
-                sourceDuration: 10.0
-            )
-        )
-        let headSegs = headTrimmed.timeline.segments(sourceDuration: source)
-        #expect(abs((headSegs.last?.end ?? 0) - 9.0) < 0.05)
-
-        // 3. Remove Cut heals contiguous join between Shot 1 and Shot 2.
-        let joinID = "join:\(rolledSegs[0].id.uuidString)->\(rolledSegs[1].id.uuidString)"
-        let healed = try #require(
-            SingleClipTimelineOperations.removeCut(
-                timeline: rolled.timeline,
-                segments: rolledSegs,
-                joinID: joinID,
-                sourceDuration: 10.0
-            )
-        )
-        let healedSegs = healed.timeline.segments(sourceDuration: source)
-        #expect(healedSegs.count == 1)
-        #expect(abs(healedSegs[0].end - 10.0) < 0.05)
-
-        // 4. Retained gap + Close Gap (`UX-087`): delete Shot 1 with rippleDelete == false, then closeGap.
-        var gapped = rolled.timeline
-        gapped.rippleDelete = false
-        let deleted = gapped.delete(segmentID: rolledSegs[0].id, sourceDuration: 10.0)
-        #expect(deleted)
-        let gappedSegs = gapped.segments(sourceDuration: source)
-        let gapSeg = try #require(gappedSegs.first { $0.isGap })
-        let closed = try #require(
-            SingleClipTimelineOperations.closeGap(
-                timeline: gapped,
-                segments: gappedSegs,
-                gapSegmentID: gapSeg.id,
-                sourceDuration: 10.0
-            )
-        )
-        let closedSegs = closed.timeline.segments(sourceDuration: source)
-        #expect(closedSegs.allSatisfy { !$0.isGap })
-        #expect(abs((closedSegs.last?.end ?? 0) - 5.0) < 0.05)
-    }
-
     @Test func trimmingAndRemovingCutsKeepTheOtherTransitions() throws {
         let source = CMTime(value: 12, timescale: 1)
         var timeline = TimelineEdits()
@@ -116,6 +39,33 @@ struct NLETimelineTests {
         }
         #expect(try removing(1) == transitions)
         #expect(try removing(0) == [transitions[1]])
+
+        // Shots that differ in speed, sound or ramp can't be joined.
+        let double = try #require(RationalRate(numerator: 2, denominator: 1))
+        func joining(_ edit: (inout TimelineEdits, _ left: UUID, _ right: UUID) -> Bool) throws -> [TimelineSegment]? {
+            var edits = TimelineEdits()
+            _ = edits.split(at: CMTime(value: 6, timescale: 1), sourceDuration: source)
+            let ids = edits.segments(sourceDuration: source).map(\.id)
+            let changed = edit(&edits, ids[0], ids[1])
+            try #require(changed)
+            return SingleClipTimelineOperations.removeCut(in: edits, afterSegmentID: ids[0], beforeSegmentID: ids[1],
+                                                          sourceDuration: source)?.timeline.segments(sourceDuration: source)
+        }
+        #expect(try joining { edits, _, right in
+            edits.setSpeed(segmentID: right, rate: double, sourceDuration: source)
+        } == nil, "different speeds")
+        #expect(try joining { edits, left, _ in
+            edits.setSpeedRamp(segmentID: left, ramp: .easeIn(), sourceDuration: source)
+        } == nil, "a ramp on one side")
+        #expect(try joining { edits, left, right in
+            edits.setSpeed(segmentID: left, rate: double, audioMode: .mute, sourceDuration: source)
+                && edits.setSpeed(segmentID: right, rate: double, audioMode: .keepPitch, sourceDuration: source)
+        } == nil, "different sound")
+        let joined = try #require(try joining { edits, left, right in
+            edits.setSpeed(segmentID: left, rate: double, sourceDuration: source)
+                && edits.setSpeed(segmentID: right, rate: double, sourceDuration: source)
+        })
+        #expect(joined.count == 1 && abs(joined[0].end - 6) < 0.05)
     }
 
     @Test func trimEdgePreservesOppositeDispositionSpansAndProtectsAttachedFreeze() throws {
@@ -227,94 +177,33 @@ struct NLETimelineTests {
             rippleDelete: true
         )
         #expect(rejected == nil)
-    }
 
-    @Test func removeCutRejectsMismatchedSpeedAudioOrRamp() throws {
-        let source = CMTime(value: 10, timescale: 1)
+        // 4. Between two shots, a trim moves the cut and the total stays 10 s.
+        var timeline = TimelineEdits()
+        let cut = timeline.split(at: CMTime(value: 4, timescale: 1), sourceDuration: source)
+        try #require(cut != nil)
+        let shots = timeline.segments(sourceDuration: source)
+        let rolled = try #require(SingleClipTimelineOperations.trimEdge(
+            timeline: timeline, segments: shots, segmentID: shots[0].id, edge: .trailing, deltaSeconds: 1, sourceDuration: 10
+        )).timeline
+        let rolledShots = rolled.segments(sourceDuration: source)
+        try #require(rolledShots.count == 2)
+        #expect(abs(rolledShots[0].end - 5) < 0.05 && abs(rolledShots[1].end - 10) < 0.05)
+        let headTrimmed = try #require(SingleClipTimelineOperations.trimEdge(
+            timeline: rolled, segments: rolledShots, segmentID: rolledShots[0].id, edge: .leading, deltaSeconds: 1, sourceDuration: 10))
+        let trimmedEnd = try #require(headTrimmed.timeline.segments(sourceDuration: source).last).end
+        #expect(abs(trimmedEnd - 9) < 0.05)
 
-        // 1. Mismatched speed (2x vs 1x) must be rejected.
-        var speedTimeline = TimelineEdits()
-        _ = speedTimeline.split(at: CMTime(value: 5, timescale: 1), sourceDuration: source)
-        let speedSegs = speedTimeline.segments(sourceDuration: source)
-        #expect(speedSegs.count == 2)
-        let setRight2x = speedTimeline.setSpeed(
-            segmentID: speedSegs[1].id,
-            rate: RationalRate(numerator: 2, denominator: 1)!,
-            sourceDuration: source
-        )
-        #expect(setRight2x)
-        let updatedSpeedSegs = speedTimeline.segments(sourceDuration: source)
-        #expect(
-            SingleClipTimelineOperations.removeCut(
-                in: speedTimeline,
-                afterSegmentID: updatedSpeedSegs[0].id,
-                beforeSegmentID: updatedSpeedSegs[1].id,
-                sourceDuration: source
-            ) == nil
-        )
-
-        // Matching speed (2x and 2x) heals cleanly and preserves total duration.
-        let setLeft2x = speedTimeline.setSpeed(
-            segmentID: updatedSpeedSegs[0].id,
-            rate: RationalRate(numerator: 2, denominator: 1)!,
-            sourceDuration: source
-        )
-        #expect(setLeft2x)
-        let matchedSegs = speedTimeline.segments(sourceDuration: source)
-        let healedMatched = try #require(
-            SingleClipTimelineOperations.removeCut(
-                in: speedTimeline,
-                afterSegmentID: matchedSegs[0].id,
-                beforeSegmentID: matchedSegs[1].id,
-                sourceDuration: source
-            )
-        )
-        let healedMatchedSegs = healedMatched.timeline.segments(sourceDuration: source)
-        #expect(healedMatchedSegs.count == 1)
-        #expect(abs(healedMatchedSegs[0].end - 5.0) < 0.05)
-
-        // 2. Speed ramp on either side must be rejected (even if both sides have a ramp).
-        var rampTimeline = TimelineEdits()
-        _ = rampTimeline.split(at: CMTime(value: 5, timescale: 1), sourceDuration: source)
-        let rampSegs = rampTimeline.segments(sourceDuration: source)
-        let setRamp = rampTimeline.setSpeedRamp(segmentID: rampSegs[0].id, ramp: .easeIn(), sourceDuration: source)
-        #expect(setRamp)
-        let rampedSegs = rampTimeline.segments(sourceDuration: source)
-        #expect(
-            SingleClipTimelineOperations.removeCut(
-                in: rampTimeline,
-                afterSegmentID: rampedSegs[0].id,
-                beforeSegmentID: rampedSegs[1].id,
-                sourceDuration: source
-            ) == nil
-        )
-
-        // 3. Mismatched audioMode (.mute vs .keepPitch) must be rejected.
-        var audioTimeline = TimelineEdits()
-        _ = audioTimeline.split(at: CMTime(value: 5, timescale: 1), sourceDuration: source)
-        let audioSegs = audioTimeline.segments(sourceDuration: source)
-        let setLeftMute = audioTimeline.setSpeed(
-            segmentID: audioSegs[0].id,
-            rate: RationalRate(numerator: 2, denominator: 1)!,
-            audioMode: .mute,
-            sourceDuration: source
-        )
-        #expect(setLeftMute)
-        let setRightKeepPitch = audioTimeline.setSpeed(
-            segmentID: audioSegs[1].id,
-            rate: RationalRate(numerator: 2, denominator: 1)!,
-            audioMode: .keepPitch,
-            sourceDuration: source
-        )
-        #expect(setRightKeepPitch)
-        let mismatchedAudioSegs = audioTimeline.segments(sourceDuration: source)
-        #expect(
-            SingleClipTimelineOperations.removeCut(
-                in: audioTimeline,
-                afterSegmentID: mismatchedAudioSegs[0].id,
-                beforeSegmentID: mismatchedAudioSegs[1].id,
-                sourceDuration: source
-            ) == nil
-        )
+        // Closing the gap a shot left moves the next one to the start.
+        var gapped = rolled
+        gapped.rippleDelete = false
+        let deleted = gapped.delete(segmentID: rolledShots[0].id, sourceDuration: 10)
+        #expect(deleted)
+        let gappedShots = gapped.segments(sourceDuration: source)
+        let gap = try #require(gappedShots.first { $0.isGap })
+        let closed = try #require(SingleClipTimelineOperations.closeGap(
+            timeline: gapped, segments: gappedShots, gapSegmentID: gap.id, sourceDuration: 10))
+        let closedShots = closed.timeline.segments(sourceDuration: source)
+        #expect(closedShots.allSatisfy { !$0.isGap } && closedShots.count == 1 && abs(closedShots[0].end - 5) < 0.05)
     }
 }

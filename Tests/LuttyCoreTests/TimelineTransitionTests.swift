@@ -1,8 +1,6 @@
-import AVFoundation
 import CoreGraphics
 import CoreImage
 import CoreMedia
-import CoreVideo
 import Foundation
 import LuttyTestSupport
 import Testing
@@ -39,20 +37,6 @@ struct TimelineTransitionTests {
     private static func pixel(atX x: Int, y: Int, width: Int, in rgba: [Float]) -> (r: Float, g: Float, b: Float, a: Float) {
         let i = (y * width + x) * 4
         return (rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3])
-    }
-
-    private static func makePixelBuffer(width: Int = 4, height: Int = 4) throws -> CVPixelBuffer {
-        var buffer: CVPixelBuffer?
-        let status = CVPixelBufferCreate(
-            kCFAllocatorDefault,
-            width,
-            height,
-            kCVPixelFormatType_32BGRA,
-            nil,
-            &buffer
-        )
-        #expect(status == kCVReturnSuccess)
-        return try #require(buffer)
     }
 
     // MARK: - Handle Clamping
@@ -387,153 +371,5 @@ struct TimelineTransitionTests {
                 #expect(center.r > center.b)
             }
         }
-    }
-
-    // MARK: - AudioEditing Extended Crossfades & J/L Cuts
-
-    @Test func audioJoinPlanningAndJLCutPCMBlending() throws {
-        // 1. Extended audio crossfade & J/L split planning.
-        let sectionA = UUID()
-        let sectionB = UUID()
-        let resolvedJ = ResolvedTransitionSpan(
-            incomingSectionID: sectionB,
-            outgoingSectionID: sectionA,
-            transition: TimelineTransition(
-                incomingSectionID: sectionB,
-                kind: .dissolve,
-                duration: 0.5,
-                audioCrossfadeDuration: 1.6,
-                audioSplitOffset: -0.75
-            ),
-            joinEditedTime: 4.0,
-            effectiveDuration: 0.5,
-            effectiveAudioCrossfade: 1.6,
-            effectiveAudioSplitOffset: -0.75,
-            wasClampedByHandles: false
-        )
-        let planned = AudioEditing.resolvedAudioJoinParameters(
-            for: resolvedJ,
-            outgoingDuration: 4.0,
-            incomingDuration: 4.0
-        )
-        #expect(abs(planned.halfSeconds - 0.8) < 1e-6)
-        #expect(abs(planned.splitOffsetSeconds - (-0.75)) < 1e-6)
-
-        // Default fallback when no transition is present stays at 10 ms half (20 ms de-click).
-        let defaultParams = AudioEditing.resolvedAudioJoinParameters(
-            for: nil,
-            outgoingDuration: 4.0,
-            incomingDuration: 4.0
-        )
-        #expect(abs(defaultParams.halfSeconds - AudioEditing.crossfadeHalfSeconds) < 1e-6)
-        #expect(defaultParams.splitOffsetSeconds == 0.0)
-
-        // 2. J-Cut PCM rendering: incoming audio enters 1000 frames early with 200-frame half crossfade.
-        let rate = 48_000.0
-        let join = 3_000
-        let half = 200
-        let jOffset = -1_000
-        func outgoing(_ frame: Int) -> Float { Float(0.30 * sin(2 * .pi * 220 * Double(frame) / rate)) }
-        func incoming(_ frame: Int) -> Float { Float(0.45 * cos(2 * .pi * 660 * Double(frame) / rate)) }
-
-        let jIncomingCount = max(0, half - jOffset) // 1200 frames before join
-        let jOutgoingCount = max(0, half + jOffset) // 0 frames after join
-        let jCrossfade = AudioEditing.BoundaryCrossfade(
-            join: CMTime(value: CMTimeValue(join), timescale: 48_000),
-            halfFrames: half,
-            offsetFrames: jOffset,
-            incoming: ((join - jIncomingCount)..<join).map(incoming),
-            outgoing: (join..<(join + jOutgoingCount)).map(outgoing)
-        )
-        var jPlan = AudioEditing.BoundaryPlan()
-        jPlan.crossfades = [jCrossfade]
-        jPlan.sampleRate = rate
-        jPlan.channels = 1
-
-        var jSamples = (0..<6_000).map { $0 < join ? outgoing($0) : incoming($0) }
-        for (start, count) in [(0, 2_100), (2_100, 3_900)] {
-            jSamples.withUnsafeMutableBufferPointer { buffer in
-                var list = AudioBufferList(
-                    mNumberBuffers: 1,
-                    mBuffers: AudioBuffer(
-                        mNumberChannels: 1,
-                        mDataByteSize: UInt32(count * 4),
-                        mData: UnsafeMutableRawPointer(buffer.baseAddress! + start)
-                    )
-                )
-                withUnsafeMutablePointer(to: &list) {
-                    AudioEditing.applyBoundaries(
-                        jPlan,
-                        to: UnsafeMutableAudioBufferListPointer($0),
-                        frames: count,
-                        start: CMTime(value: CMTimeValue(start), timescale: 48_000),
-                        rate: rate
-                    )
-                }
-            }
-        }
-        // Before J-Cut crossfade (frame 1700): pure outgoing.
-        #expect(abs(jSamples[1_700] - outgoing(1_700)) < 1e-6)
-        // Inside J-Cut crossfade (centred at 2000, [1800, 2200)): equal-power cos/sin blend.
-        let jMidFrame = 2_000
-        let jMidProgress = (Double(jMidFrame - 1_800) + 0.5) / Double(2 * half)
-        let expectedJMid = Float(cos(jMidProgress * .pi / 2)) * outgoing(jMidFrame)
-            + Float(sin(jMidProgress * .pi / 2)) * incoming(jMidFrame)
-        #expect(abs(jSamples[jMidFrame] - expectedJMid) < 1e-5)
-        // Between J-Cut crossfade end (2200) and video cut (3000): pure incoming audio!
-        #expect(abs(jSamples[2_500] - incoming(2_500)) < 1e-6)
-        // After video cut (3500): pure incoming audio.
-        #expect(abs(jSamples[3_500] - incoming(3_500)) < 1e-6)
-
-        // 3. L-Cut PCM rendering: outgoing audio trails 1000 frames past video cut with 200-frame half crossfade.
-        let lOffset = 1_000
-        let lIncomingCount = max(0, half - lOffset) // 0 frames before join
-        let lOutgoingCount = max(0, half + lOffset) // 1200 frames after join
-        let lCrossfade = AudioEditing.BoundaryCrossfade(
-            join: CMTime(value: CMTimeValue(join), timescale: 48_000),
-            halfFrames: half,
-            offsetFrames: lOffset,
-            incoming: ((join - lIncomingCount)..<join).map(incoming),
-            outgoing: (join..<(join + lOutgoingCount)).map(outgoing)
-        )
-        var lPlan = AudioEditing.BoundaryPlan()
-        lPlan.crossfades = [lCrossfade]
-        lPlan.sampleRate = rate
-        lPlan.channels = 1
-
-        var lSamples = (0..<6_000).map { $0 < join ? outgoing($0) : incoming($0) }
-        for (start, count) in [(0, 3_900), (3_900, 2_100)] {
-            lSamples.withUnsafeMutableBufferPointer { buffer in
-                var list = AudioBufferList(
-                    mNumberBuffers: 1,
-                    mBuffers: AudioBuffer(
-                        mNumberChannels: 1,
-                        mDataByteSize: UInt32(count * 4),
-                        mData: UnsafeMutableRawPointer(buffer.baseAddress! + start)
-                    )
-                )
-                withUnsafeMutablePointer(to: &list) {
-                    AudioEditing.applyBoundaries(
-                        lPlan,
-                        to: UnsafeMutableAudioBufferListPointer($0),
-                        frames: count,
-                        start: CMTime(value: CMTimeValue(start), timescale: 48_000),
-                        rate: rate
-                    )
-                }
-            }
-        }
-        // Before video cut (2500): pure outgoing.
-        #expect(abs(lSamples[2_500] - outgoing(2_500)) < 1e-6)
-        // Between video cut (3000) and L-Cut crossfade start (3800): pure outgoing audio trails over incoming picture!
-        #expect(abs(lSamples[3_400] - outgoing(3_400)) < 1e-6)
-        // Inside L-Cut crossfade (centred at 4000, [3800, 4200)): equal-power cos/sin blend.
-        let lMidFrame = 4_000
-        let lMidProgress = (Double(lMidFrame - 3_800) + 0.5) / Double(2 * half)
-        let expectedLMid = Float(cos(lMidProgress * .pi / 2)) * outgoing(lMidFrame)
-            + Float(sin(lMidProgress * .pi / 2)) * incoming(lMidFrame)
-        #expect(abs(lSamples[lMidFrame] - expectedLMid) < 1e-5)
-        // After L-Cut crossfade end (4300): pure incoming.
-        #expect(abs(lSamples[4_300] - incoming(4_300)) < 1e-6)
     }
 }

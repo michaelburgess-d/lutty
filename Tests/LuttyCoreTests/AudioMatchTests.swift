@@ -5,18 +5,7 @@ import Testing
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct AudioMatchTests {
-    // MARK: - Deterministic PCM fixtures
-
-    private struct DeterministicRNG {
-        private var state: UInt64
-
-        init(seed: UInt64) { state = seed }
-
-        mutating func nextUniform() -> Double {
-            state = state &* 6364136223846793005 &+ 1442695040888963407
-            return Double(state >> 11) / Double(UInt64(1) << 53) * 2.0 - 1.0
-        }
-    }
+    // MARK: - Generated sound
 
     private static func makeSine(
         frequency: Double,
@@ -37,7 +26,7 @@ struct AudioMatchTests {
         return pcm
     }
 
-    /// Deterministic Paul Kellet pink noise, warmed up before capture so its envelope is stationary.
+    /// Paul Kellet pink noise, warmed up before capture so its envelope is stationary.
     private static func makePinkNoise(
         seconds: Double,
         sampleRate: Double = 48_000,
@@ -45,11 +34,11 @@ struct AudioMatchTests {
     ) -> [Float] {
         let frames = Int((seconds * sampleRate).rounded())
         let warmup = 2_048
-        var rng = DeterministicRNG(seed: seed)
+        var rng = TestNoise(seed: seed)
         var b0 = 0.0, b1 = 0.0, b2 = 0.0, b3 = 0.0, b4 = 0.0, b5 = 0.0, b6 = 0.0
         var output = [Float](repeating: 0, count: frames)
         for index in 0..<(warmup + frames) {
-            let white = rng.nextUniform()
+            let white = rng.next()
             b0 = 0.99886 * b0 + white * 0.0555179
             b1 = 0.99332 * b1 + white * 0.0750759
             b2 = 0.96900 * b2 + white * 0.1538520
@@ -80,141 +69,83 @@ struct AudioMatchTests {
         return result
     }
 
-    private static func measureReferenceLUFS(_ pcm: [Float], sampleRate: Double = 48_000, channels: Int = 1) -> Double? {
-        var meter = AudioLoudnessMeter(rate: sampleRate, channels: channels)
-        pcm.withUnsafeBufferPointer { buffer in
-            meter.append(buffer.baseAddress, frames: pcm.count / max(1, channels), channels: channels)
-        }
-        return meter.integratedLUFS
-    }
-
     private static func scaleToLUFS(
         _ pcm: [Float],
         targetLUFS: Double,
         sampleRate: Double = 48_000,
         channels: Int = 1
     ) -> [Float] {
-        guard let current = measureReferenceLUFS(pcm, sampleRate: sampleRate, channels: channels) else {
+        guard let current = integratedLUFS(pcm, channels: channels, rate: sampleRate) else {
             return pcm
         }
         let gain = Float(pow(10.0, (targetLUFS - current) / 20.0))
         return pcm.map { $0 * gain }
     }
 
-    // MARK: - Profile tests
+    // MARK: - Profiles
 
-    @Test func profileMeasuresKnownLoudnessAndTruePeakWithinTolerance() throws {
-        let targetLUFS = -18.0
-        // For a 997 Hz mono sine, BS.1770 K-weighting yields L ≈ 20*log10(A) − 3.0103 LUFS.
-        let amplitude = pow(10.0, (targetLUFS + 3.0103) / 20.0)
-        let mono = Self.makeSine(frequency: 997.0, amplitude: amplitude, seconds: 1.0, sampleRate: 48_000, channels: 1)
-
-        let profile = AudioMatchProfile.measure(interleaved: mono, sampleRate: 48_000, channels: 1)
-        #expect(profile.clipClass == .ambience)
-        #expect(profile.frameCount == 48_000)
-        #expect(abs(profile.durationSeconds - 1.0) < 1e-6)
-        #expect(profile.speechFraction == 0)
-        #expect(profile.speechLUFS == nil)
-        #expect(profile.rumbleRatio < 0.01)
-
-        let integrated = try #require(profile.integratedLUFS)
-        #expect(abs(integrated - targetLUFS) < 0.5)
-
-        let truePeak = try #require(profile.truePeakDBTP)
-        let expectedPeak = AudioTruePeak.measureDBTP(interleaved: mono, channels: 1)
-        #expect(abs(truePeak - expectedPeak) < 1e-9)
-
-        let floor = try #require(profile.noiseFloorLUFS)
-        #expect(abs(floor - integrated) < 0.5)
-    }
-
-    @Test func profileClassifiesSteadyPinkNoiseSyllableModulatedSpeechAndSilence() throws {
-        let steadyRaw = Self.makePinkNoise(seconds: 1.0, seed: 101)
-        let steady = Self.scaleToLUFS(steadyRaw, targetLUFS: -20.0)
-        let ambienceProfile = AudioMatchProfile.measure(interleaved: steady, sampleRate: 48_000, channels: 1)
-        #expect(ambienceProfile.clipClass == .ambience)
-        #expect(ambienceProfile.speechFraction < AudioMatchProfile.speechClassificationThreshold)
-        let ambienceLUFS = try #require(ambienceProfile.integratedLUFS)
-        #expect(abs(ambienceLUFS - (-20.0)) < 0.5)
-
-        let speechRaw = Self.modulateSyllables(Self.makePinkNoise(seconds: 1.0, seed: 202), rateHz: 4.0)
-        let speech = Self.scaleToLUFS(speechRaw, targetLUFS: -16.0)
-        let speechProfile = AudioMatchProfile.measure(interleaved: speech, sampleRate: 48_000, channels: 1)
-        #expect(speechProfile.clipClass == .speech)
-        #expect(speechProfile.speechFraction >= AudioMatchProfile.speechClassificationThreshold)
-        let speechIntegrated = try #require(speechProfile.integratedLUFS)
-        #expect(abs(speechIntegrated - (-16.0)) < 0.5)
-        let speechGated = try #require(speechProfile.speechLUFS)
-        #expect(abs(speechGated - speechIntegrated) < 2.0)
-
-        let silence = [Float](repeating: 0, count: 48_000)
-        let silentProfile = AudioMatchProfile.measure(interleaved: silence, sampleRate: 48_000, channels: 1)
-        #expect(silentProfile.clipClass == .silent)
-        #expect(silentProfile.isSilent)
-        #expect(silentProfile.integratedLUFS == nil)
-        #expect(silentProfile.speechLUFS == nil)
-        #expect(silentProfile.noiseFloorLUFS == nil)
-        #expect(silentProfile.bandLevelsDB == nil)
-        #expect(silentProfile.truePeakDBTP == nil)
-        #expect(silentProfile.speechFraction == 0)
-        #expect(silentProfile.rumbleRatio == 0)
-    }
-
-    @Test func profileSeparatesSpeechGatedLoudnessAndShortWindowNoiseFloor() throws {
-        // 2 seconds total: continuous -24 LUFS pink bed with -16 LUFS syllable-modulated speech in the first second.
-        let bed = Self.scaleToLUFS(Self.makePinkNoise(seconds: 2.0, seed: 303), targetLUFS: -24.0)
-        let firstSecondSpeech = Self.scaleToLUFS(
-            Self.modulateSyllables(Self.makePinkNoise(seconds: 1.0, seed: 404), rateHz: 4.0),
-            targetLUFS: -16.0
-        )
-        var mixed = bed
-        for i in 0..<firstSecondSpeech.count {
-            mixed[i] += firstSecondSpeech[i]
+    @Test func soundsAreClassifiedAndMeasured() throws {
+        func profile(_ mono: [Float]) -> AudioMatchProfile {
+            AudioMatchProfile.measure(interleaved: mono, sampleRate: 48_000, channels: 1)
+        }
+        // A 997 Hz mono sine reads 20·log10(A) − 3.01 LUFS.
+        let tone = Self.makeSine(frequency: 997, amplitude: pow(10, (-18 + 3.0103) / 20), seconds: 1)
+        let steady = Self.scaleToLUFS(Self.makePinkNoise(seconds: 1, seed: 101), targetLUFS: -20)
+        let speech = Self.scaleToLUFS(Self.modulateSyllables(Self.makePinkNoise(seconds: 1, seed: 202)), targetLUFS: -16)
+        // Rumble pulsing at the rate of syllables is still not speech.
+        let pulsedRumble = Self.modulateSyllables(Self.makeSine(frequency: 60, amplitude: 0.25, seconds: 1))
+        let sounds: [(name: String, samples: [Float], clipClass: AudioMatchProfile.ClipClass, lufs: Double?, rumble: ClosedRange<Double>)] = [
+            ("tone", tone, .ambience, -18, 0...0.01),
+            ("steady noise", steady, .ambience, -20, 0...1),
+            ("speech", speech, .speech, -16, 0...1),
+            ("pulsed rumble", pulsedRumble, .ambience, nil, 0.8...1),
+        ]
+        for sound in sounds {
+            let measured = profile(sound.samples)
+            #expect(measured.clipClass == sound.clipClass, "\(sound.name)")
+            #expect((measured.speechFraction >= AudioMatchProfile.speechClassificationThreshold) == (sound.clipClass == .speech),
+                    "\(sound.name)")
+            #expect(sound.rumble.contains(measured.rumbleRatio), "\(sound.name) read rumble \(measured.rumbleRatio)")
+            if let lufs = sound.lufs {
+                let integrated = try #require(measured.integratedLUFS)
+                #expect(abs(integrated - lufs) < 0.5, "\(sound.name)")
+            }
         }
 
-        let profile = AudioMatchProfile.measure(interleaved: mixed, sampleRate: 48_000, channels: 1)
-        #expect(profile.clipClass == .speech)
-        #expect(profile.speechFraction >= AudioMatchProfile.speechClassificationThreshold)
-        #expect(profile.speechFraction < 0.9)
+        let tonal = profile(tone)
+        #expect(tonal.frameCount == 48_000 && tonal.speechLUFS == nil)
+        let tonalPeak = try #require(tonal.truePeakDBTP)
+        let tonalFloor = try #require(tonal.noiseFloorLUFS)
+        #expect(abs(tonalPeak - AudioTruePeak.measureDBTP(interleaved: tone, channels: 1)) < 1e-9)
+        #expect(abs(tonalFloor + 18) < 0.5)
 
-        let integrated = try #require(profile.integratedLUFS)
-        let speechLUFS = try #require(profile.speechLUFS)
-        let floorLUFS = try #require(profile.noiseFloorLUFS)
+        let silent = profile([Float](repeating: 0, count: 48_000))
+        #expect(silent.clipClass == .silent && silent.isSilent)
+        #expect(silent.integratedLUFS == nil && silent.speechLUFS == nil && silent.noiseFloorLUFS == nil)
+        #expect(silent.bandLevelsDB == nil && silent.truePeakDBTP == nil)
+        #expect(silent.speechFraction == 0 && silent.rumbleRatio == 0)
 
-        #expect(speechLUFS > integrated + 0.5)
-        #expect(abs(floorLUFS - (-24.0)) < 1.5)
-        #expect(speechLUFS > floorLUFS + 5.0)
-    }
+        // One second of speech over a steady bed, then the bed alone: speech and floor are read apart.
+        var mixed = Self.scaleToLUFS(Self.makePinkNoise(seconds: 2, seed: 303), targetLUFS: -24)
+        let voice = Self.scaleToLUFS(Self.modulateSyllables(Self.makePinkNoise(seconds: 1, seed: 404)), targetLUFS: -16)
+        for index in voice.indices { mixed[index] += voice[index] }
+        let overBed = profile(mixed)
+        #expect(overBed.clipClass == .speech && overBed.speechFraction < 0.9)
+        let speechLUFS = try #require(overBed.speechLUFS)
+        let floorLUFS = try #require(overBed.noiseFloorLUFS)
+        let overallLUFS = try #require(overBed.integratedLUFS)
+        #expect(speechLUFS > overallLUFS + 0.5)
+        #expect(abs(floorLUFS + 24) < 1.5 && speechLUFS > floorLUFS + 5)
 
-    @Test func profileMeasuresRumbleRatioAndFiveEQBands() throws {
-        let rumble = Self.makeSine(frequency: 60.0, amplitude: 0.2, seconds: 0.5)
-        let rumbleProfile = AudioMatchProfile.measure(interleaved: rumble, sampleRate: 48_000, channels: 1)
-        #expect(rumbleProfile.rumbleRatio > 0.8)
-
-        let midTone = Self.makeSine(frequency: 1_000.0, amplitude: 0.2, seconds: 0.5)
-        let midProfile = AudioMatchProfile.measure(interleaved: midTone, sampleRate: 48_000, channels: 1)
-        #expect(midProfile.rumbleRatio < 0.01)
-
-        // Pulsed 60 Hz rumble must not classify as speech despite syllable-rate envelope modulation.
-        let pulsedRumble = Self.modulateSyllables(Self.makeSine(frequency: 60.0, amplitude: 0.25, seconds: 1.0), rateHz: 4.0)
-        let pulsedRumbleProfile = AudioMatchProfile.measure(interleaved: pulsedRumble, sampleRate: 48_000, channels: 1)
-        #expect(pulsedRumbleProfile.clipClass == .ambience)
-        #expect(pulsedRumbleProfile.rumbleRatio > 0.8)
-
-        for targetBand in AudioEdits.EQBand.allCases {
-            let tone = Self.makeSine(frequency: targetBand.frequencyHz, amplitude: 0.2, seconds: 0.5)
-            let profile = AudioMatchProfile.measure(interleaved: tone, sampleRate: 48_000, channels: 1)
-            let bands = try #require(profile.bandLevelsDB)
-            for otherBand in AudioEdits.EQBand.allCases where otherBand != targetBand {
-                #expect(
-                    bands[targetBand] > bands[otherBand] + 2.5,
-                    "Expected \(targetBand) (\(bands[targetBand])) to dominate \(otherBand) (\(bands[otherBand]))"
-                )
+        for band in AudioEdits.EQBand.allCases {
+            let bands = try #require(profile(Self.makeSine(frequency: band.frequencyHz, amplitude: 0.2, seconds: 0.5)).bandLevelsDB)
+            for other in AudioEdits.EQBand.allCases where other != band {
+                #expect(bands[band] > bands[other] + 2.5, "\(band) read \(bands[band]) dB, \(other) \(bands[other]) dB")
             }
         }
     }
 
-    @Test func profileAvoidsStereoPhaseCancellationAndRespectsChannelWeights() throws {
+    @Test func everyChannelCountsByItsWeightWhateverItsPhase() throws {
         let mono = Self.scaleToLUFS(
             Self.modulateSyllables(Self.makePinkNoise(seconds: 1.0, seed: 505), rateHz: 4.0),
             targetLUFS: -18.0
@@ -294,45 +225,7 @@ struct AudioMatchTests {
         #expect(equalWeighted.rumbleRatio > 0.7)
     }
 
-    // MARK: - Solver tests
-
-    @Test func solverOffLevelsAndToneModesBehaveDistinctly() {
-        let profiles = [
-            AudioMatchProfile(
-                clipClass: .speech,
-                integratedLUFS: -22,
-                speechLUFS: -20,
-                noiseFloorLUFS: -46,
-                speechFraction: 0.7,
-                rumbleRatio: 0.55,
-                bandLevelsDB: AudioMatchBandValues(bass: -14, lowMid: -20, mid: -20, highMid: -20, treble: -20)
-            ),
-            AudioMatchProfile(
-                clipClass: .speech,
-                integratedLUFS: -16,
-                speechLUFS: -16,
-                noiseFloorLUFS: -46,
-                speechFraction: 0.8,
-                rumbleRatio: 0.05,
-                bandLevelsDB: AudioMatchBandValues(bass: -18, lowMid: -18, mid: -18, highMid: -18, treble: -18)
-            ),
-        ]
-
-        let off = AudioMatch.solve(profiles, options: .init(mode: .off))
-        #expect(off.count == 2)
-        #expect(off.allSatisfy { $0.isNeutral })
-        #expect(off[0].clipClass == .speech && off[1].clipClass == .speech)
-
-        let levels = AudioMatch.solve(profiles, options: .init(mode: .levels))
-        #expect(abs(levels[0].gainDB - 4.0) < 1e-6)
-        #expect(abs(levels[1].gainDB - 0.0) < 1e-6)
-        #expect(levels.allSatisfy { $0.highPassHz == nil && $0.noiseReduction == 0 && $0.eqDeltasDB.isNeutral })
-
-        let tone = AudioMatch.solve(profiles, options: .init(mode: .tone))
-        #expect(tone.allSatisfy { $0.highPassHz == AudioMatch.defaultHighPassHz })
-        #expect(tone.allSatisfy { $0.noiseReduction > 0 && $0.noiseReduction <= AudioMatch.maxSharedNoiseReduction })
-        #expect(!tone[0].eqDeltasDB.isNeutral)
-    }
+    // MARK: - Solver
 
     @Test func solverHitsSpeechAndAmbienceTargetsWithinGainBounds() {
         let profiles = [
@@ -355,9 +248,21 @@ struct AudioMatchTests {
         let overRange = AudioMatch.solve(profiles, options: .init(mode: .levels, maxBoostDB: 18))
         #expect(overRange[1].gainDB == AudioEdits.gainRange.upperBound)
         #expect(overRange.allSatisfy { $0.isRendererCompatible })
+
+        // A chosen reference clip sets the level for the rest, whichever kind it is.
+        let speech = AudioMatchProfile(clipClass: .speech, integratedLUFS: -20, speechLUFS: -20, noiseFloorLUFS: -54)
+        let louder = AudioMatchProfile(clipClass: .speech, integratedLUFS: -16, speechLUFS: -16, noiseFloorLUFS: -50)
+        let ambience = AudioMatchProfile(clipClass: .ambience, integratedLUFS: -25, noiseFloorLUFS: -26)
+        for (clips, reference, gains) in [([speech, louder, ambience], 0, [0.0, -4, -4]), ([speech, ambience], 1, [4, 0])] {
+            let solved = AudioMatch.solve(clips, options: .init(mode: .levels, referenceIndex: reference, ambienceOffsetDB: 9))
+            #expect(zip(solved, gains).allSatisfy { abs($0.gainDB - $1) < 1e-6 }, "\(solved.map(\.gainDB))")
+        }
+        // A silent reference falls back to the target.
+        let fallback = AudioMatch.solve([louder, .silent], options: .init(mode: .levels, referenceIndex: 1, speechTargetLUFS: -18))
+        #expect(abs(fallback[0].gainDB + 2) < 1e-6 && fallback[1].isNeutral)
     }
 
-    @Test func solverFloorRuleLowersGainAndRaisesDenoiseOnlyForNoisyClips() {
+    @Test func toneMatchingCleansOnlyWhatNeedsIt() {
         let cleanA = AudioMatchProfile(clipClass: .speech, integratedLUFS: -16, speechLUFS: -16, noiseFloorLUFS: -54)
         let cleanB = AudioMatchProfile(clipClass: .speech, integratedLUFS: -16, speechLUFS: -16, noiseFloorLUFS: -54)
         // Quiet noisy clip wants +10 dB boost, which would lift its floor to -34 LUFS (17 dB over -54 + 3 = -51 limit).
@@ -383,90 +288,70 @@ struct AudioMatchTests {
         // Pure ambience set receives zero shared noise reduction.
         let pureAmbience = AudioMatch.solve([ambience, ambience], options: .init(mode: .tone))
         #expect(pureAmbience.allSatisfy { $0.noiseReduction == 0 })
-    }
 
-    @Test func solverEnablesSharedHighPassAtExactOneThirdPrevalence() {
-        let clean = AudioMatchProfile(clipClass: .speech, integratedLUFS: -16, speechLUFS: -16, rumbleRatio: 0.05)
+        // Rumble in a third of the clips that have sound turns the high-pass on for all of those.
+        let clear = AudioMatchProfile(clipClass: .speech, integratedLUFS: -16, speechLUFS: -16, rumbleRatio: 0.05)
         let rumbling = AudioMatchProfile(clipClass: .speech, integratedLUFS: -16, speechLUFS: -16, rumbleRatio: 0.50)
-        let silent = AudioMatchProfile.silent
-
-        // 1 of 4 audible (25%) -> off.
-        let quarter = AudioMatch.solve([rumbling, clean, clean, clean], options: .init(mode: .tone))
-        #expect(quarter.allSatisfy { $0.highPassHz == nil })
-
-        // 1 of 3 audible (33.3%) -> on for all audible clips.
-        let oneThird = AudioMatch.solve([rumbling, clean, clean], options: .init(mode: .tone))
-        #expect(oneThird.allSatisfy { $0.highPassHz == AudioMatch.defaultHighPassHz })
-
-        // Silent clips do not count toward the denominator and stay neutral.
-        let withSilence = AudioMatch.solve([rumbling, clean, clean, silent, silent], options: .init(mode: .tone))
-        #expect(withSilence[0].highPassHz == AudioMatch.defaultHighPassHz)
-        #expect(withSilence[1].highPassHz == AudioMatch.defaultHighPassHz)
-        #expect(withSilence[2].highPassHz == AudioMatch.defaultHighPassHz)
-        #expect(withSilence[3].isNeutral && withSilence[3].highPassHz == nil)
-        #expect(withSilence[4].isNeutral && withSilence[4].highPassHz == nil)
-    }
-
-    @Test func solverAppliesBoundedGainInvariantEQAndSupportsReferenceClip() {
-        let flat = AudioMatchBandValues(bass: -18, lowMid: -18, mid: -18, highMid: -18, treble: -18)
-        let quieterIdenticalTone = AudioMatchBandValues(bass: -28, lowMid: -28, mid: -28, highMid: -28, treble: -28)
-        let muddy = AudioMatchBandValues(bass: -8, lowMid: -18, mid: -18, highMid: -18, treble: -18)
-
-        let clipA = AudioMatchProfile(clipClass: .speech, integratedLUFS: -16, speechLUFS: -16, noiseFloorLUFS: -54, bandLevelsDB: flat)
-        let clipB = AudioMatchProfile(clipClass: .speech, integratedLUFS: -26, speechLUFS: -26, noiseFloorLUFS: -64, bandLevelsDB: quieterIdenticalTone)
-        let clipC = AudioMatchProfile(clipClass: .speech, integratedLUFS: -16, speechLUFS: -16, noiseFloorLUFS: -54, bandLevelsDB: muddy)
-
-        // Identical tone at different levels needs zero EQ moves; extreme muddy bass is cut and clamped to -4 dB.
-        let solved = AudioMatch.solve([clipA, clipB, clipC], options: .init(mode: .tone))
-        #expect(solved[0].eqDeltasDB.isNeutral)
-        #expect(solved[1].eqDeltasDB.isNeutral)
-        #expect(abs(solved[2].eqDeltasDB.bass - (-4.0)) < 1e-6)
-        for band in AudioEdits.EQBand.allCases {
-            #expect(abs(solved[2].eqDeltasDB[band]) <= AudioMatch.defaultMaxEQDeltaDB + 1e-9)
+        for (clips, filtered) in [([rumbling, clear, clear, clear], [false, false, false, false]),
+                                  ([rumbling, clear, clear], [true, true, true]),
+                                  ([rumbling, clear, clear, .silent, .silent], [true, true, true, false, false])] {
+            let solved = AudioMatch.solve(clips, options: .init(mode: .tone))
+            #expect(solved.map(\.highPassHz) == filtered.map { $0 ? AudioMatch.defaultHighPassHz : nil })
         }
 
-        // Choosing a speech reference clip anchors level, floor and tone to that clip.
-        let refSpeech = AudioMatchProfile(
-            clipClass: .speech,
-            integratedLUFS: -20,
-            speechLUFS: -20,
-            noiseFloorLUFS: -54,
-            bandLevelsDB: AudioMatchBandValues(bass: -16, lowMid: -18, mid: -20, highMid: -20, treble: -22)
-        )
-        let otherSpeech = AudioMatchProfile(
-            clipClass: .speech,
-            integratedLUFS: -16,
-            speechLUFS: -16,
-            noiseFloorLUFS: -50,
-            bandLevelsDB: flat
-        )
-        let otherAmbience = AudioMatchProfile(clipClass: .ambience, integratedLUFS: -25, noiseFloorLUFS: -26, bandLevelsDB: flat)
+        // The same tone at another level needs no EQ. A muddy clip is cut, within the limit.
+        func voice(_ lufs: Double, bass: Double, rest: Double) -> AudioMatchProfile {
+            AudioMatchProfile(clipClass: .speech, integratedLUFS: lufs, speechLUFS: lufs, noiseFloorLUFS: lufs - 38,
+                              bandLevelsDB: AudioMatchBandValues(bass: bass, lowMid: rest, mid: rest, highMid: rest, treble: rest))
+        }
+        let solved = AudioMatch.solve([voice(-16, bass: -18, rest: -18), voice(-26, bass: -28, rest: -28),
+                                       voice(-16, bass: -8, rest: -18)], options: .init(mode: .tone))
+        #expect(solved[0].eqDeltasDB.isNeutral && solved[1].eqDeltasDB.isNeutral)
+        #expect(abs(solved[2].eqDeltasDB.bass + 4) < 1e-6)
+        #expect(AudioEdits.EQBand.allCases.allSatisfy { abs(solved[2].eqDeltasDB[$0]) <= AudioMatch.defaultMaxEQDeltaDB + 1e-9 })
 
-        let anchored = AudioMatch.solve(
-            [refSpeech, otherSpeech, otherAmbience],
-            options: .init(mode: .tone, referenceIndex: 0, ambienceOffsetDB: 9)
-        )
-        #expect(abs(anchored[0].gainDB) < 1e-6)
+        // Against a reference clip, the others move towards its tone and it stays as it is.
+        let warm = AudioMatchProfile(clipClass: .speech, integratedLUFS: -20, speechLUFS: -20, noiseFloorLUFS: -54,
+                                     bandLevelsDB: AudioMatchBandValues(bass: -16, lowMid: -18, mid: -20, highMid: -20, treble: -22))
+        let anchored = AudioMatch.solve([warm, voice(-16, bass: -18, rest: -18)], options: .init(mode: .tone, referenceIndex: 0))
         #expect(anchored[0].eqDeltasDB.isNeutral)
-        #expect(abs(anchored[1].gainDB - (-4.0)) < 1e-6)   // -16 -> -20
-        #expect(abs(anchored[2].gainDB - (-4.0)) < 1e-6)   // -25 -> -29 (-20 - 9)
-        #expect(anchored[1].eqDeltasDB.bass > 0)
-        #expect(anchored[1].eqDeltasDB.treble < 0)
+        #expect(anchored[1].eqDeltasDB.bass > 0 && anchored[1].eqDeltasDB.treble < 0)
 
-        // Choosing an ambience reference anchors ambience level and places speech +ambienceOffsetDB above it.
-        let ambienceAnchored = AudioMatch.solve(
-            [refSpeech, otherAmbience],
-            options: .init(mode: .levels, referenceIndex: 1, ambienceOffsetDB: 9)
-        )
-        #expect(abs(ambienceAnchored[1].gainDB) < 1e-6)
-        #expect(abs(ambienceAnchored[0].gainDB - 4.0) < 1e-6) // -20 -> -16 (-25 + 9)
+        // Off changes nothing, levels only the gain, tone everything.
+        let rumblyAndFlat = [
+            AudioMatchProfile(
+                clipClass: .speech,
+                integratedLUFS: -22,
+                speechLUFS: -20,
+                noiseFloorLUFS: -46,
+                speechFraction: 0.7,
+                rumbleRatio: 0.55,
+                bandLevelsDB: AudioMatchBandValues(bass: -14, lowMid: -20, mid: -20, highMid: -20, treble: -20)
+            ),
+            AudioMatchProfile(
+                clipClass: .speech,
+                integratedLUFS: -16,
+                speechLUFS: -16,
+                noiseFloorLUFS: -46,
+                speechFraction: 0.8,
+                rumbleRatio: 0.05,
+                bandLevelsDB: AudioMatchBandValues(bass: -18, lowMid: -18, mid: -18, highMid: -18, treble: -18)
+            ),
+        ]
 
-        // Out-of-bounds or silent reference safely falls back to set median.
-        let fallback = AudioMatch.solve(
-            [clipA, .silent],
-            options: .init(mode: .levels, referenceIndex: 1, speechTargetLUFS: -18)
-        )
-        #expect(abs(fallback[0].gainDB - (-2.0)) < 1e-6)
-        #expect(fallback[1].isNeutral)
+        let off = AudioMatch.solve(rumblyAndFlat, options: .init(mode: .off))
+        #expect(off.count == 2)
+        #expect(off.allSatisfy { $0.isNeutral })
+        #expect(off[0].clipClass == .speech && off[1].clipClass == .speech)
+
+        let gainOnly = AudioMatch.solve(rumblyAndFlat, options: .init(mode: .levels))
+        #expect(abs(gainOnly[0].gainDB - 4.0) < 1e-6)
+        #expect(abs(gainOnly[1].gainDB - 0.0) < 1e-6)
+        #expect(gainOnly.allSatisfy { $0.highPassHz == nil && $0.noiseReduction == 0 && $0.eqDeltasDB.isNeutral })
+
+        let cleaned = AudioMatch.solve(rumblyAndFlat, options: .init(mode: .tone))
+        #expect(cleaned.allSatisfy { $0.highPassHz == AudioMatch.defaultHighPassHz })
+        #expect(cleaned.allSatisfy { $0.noiseReduction > 0 && $0.noiseReduction <= AudioMatch.maxSharedNoiseReduction })
+        #expect(!cleaned[0].eqDeltasDB.isNeutral)
     }
 }

@@ -4,8 +4,6 @@ import Testing
 @testable import LuttyCore
 @testable import LuttyTimeline
 
-/// Plan 15 Workstream C: copy/paste and recipe portability, export auto-track default,
-/// brush history labels and shortcuts, hover audition parity, and NLE badge folding.
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct MaskPortabilityAndExportTests {
     private static let stroke = StyleBrushStroke(points: [StyleMaskPoint(x: 0.3, y: 0.4)], radius: 0.1)

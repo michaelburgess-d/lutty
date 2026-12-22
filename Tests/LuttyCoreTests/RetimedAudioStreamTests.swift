@@ -4,7 +4,7 @@ import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
-@Suite(.serialized, .tags(.media), .mediaTest, .timeLimit(.minutes(1)))
+@Suite(.serialized, .fastTest, .timeLimit(.minutes(1)))
 struct RetimedAudioStreamTests {
     private let sampleRate: Double = 48_000
 
@@ -57,73 +57,88 @@ struct RetimedAudioStreamTests {
         }
         #expect(requests.contains(1_097..<7_200))
         #expect(requests.contains(7_250..<10_000))
-    }
 
-    @Test func padsACleanShortReadAndStopsAtTheFiniteRange() throws {
-        let plan = try makePlan([segment(edited: 0..<80, source: 1_000..<1_080)], track: 0..<2_000)
-        let samples = try constant(0.5, in: 1_000..<1_010)
-        let later = try constant(0.75, in: 1_100..<1_110)
-        for buffers in [[samples], [samples, later]] {
+        // A source that ends early is padded, and one that runs on is cut off.
+        let short = try makePlan([segment(edited: 0..<80, source: 1_000..<1_080)], track: 0..<2_000)
+        let start = try constant(0.5, in: 1_000..<1_010), beyond = try constant(0.75, in: 1_100..<1_110)
+        for buffers in [[start], [start, beyond]] {
             let decoder = FixtureReader(buffers)
-            let feed = try RetimedAudioPreviewFeed(plan: plan, delivery: delivery()) { _ in decoder }
-            let read = try feed.start(at: 0)
+            let read = try RetimedAudioPreviewFeed(plan: short, delivery: delivery()) { _ in decoder }.start(at: 0)
             defer { read.cancel() }
-            let output = try readPreview(read, from: 0, through: 80)
-            #expect(output[10...].allSatisfy { $0 == 0 })
+            #expect(try readPreview(read, from: 0, through: 80)[10...].allSatisfy { $0 == 0 })
             #expect(decoder.reads == 2)
         }
     }
 
-    @Test func retimedSeekUsesBoundedRationalPrerollAndExactOutputLength() throws {
+    /// A seek reads from a run-up of at most 9,600 edited frames, so that the pitch processor has settled.
+    @Test func aSeekStartsFromTheExactSourceFrameAndPlaysTheSameSound() async throws {
         let speed = try #require(RationalRate(numerator: 2, denominator: 3))
-        let plan = try makePlan([
-            segment(edited: 0..<30_003, source: 3_000..<23_002, rate: speed),
-        ], track: 0..<25_000)
-        let tone = try makeBuffer((0..<22_000).map { Float(0.1 * sin(Double($0) * 0.07)) }, at: 2_000)
+        let slowed = try makePlan([segment(edited: 0..<30_003, source: 3_000..<23_002, rate: speed)], track: 0..<25_000)
+        let tone = try makePCMSampleBuffer((0..<22_000).map { Float(0.1 * sin(Double($0) * 0.07)) }, at: 2_000)
         var requests: [Range<Int64>] = []
-        let feed = try RetimedAudioPreviewFeed(plan: plan, delivery: delivery()) { range in
+        let feed = try RetimedAudioPreviewFeed(plan: slowed, delivery: delivery()) { range in
             requests.append(range)
             return FixtureReader([tone])
         }
-        let start: Int64 = 16_001
-        let seek = try feed.start(at: start)
+        let seek = try feed.start(at: 16_001)
         defer { seek.cancel() }
-        let output = try readPreview(seek, from: start, through: 30_003)
-        #expect(output.count == 14_002)
-        let finiteOutput = output.allSatisfy(\.isFinite)
-        #expect(finiteOutput)
-        #expect(output.contains { abs($0) > 0.01 })
-        // 16,001 - 9,600 output frames, advanced by exactly 2/3 and rounded down.
+        let output = try readPreview(seek, from: 16_001, through: 30_003)
+        #expect(output.allSatisfy { $0.isFinite } && output.contains { abs($0) > 0.01 })
+        // 16,001 − 9,600 edited frames, at exactly 2/3 and rounded down.
         #expect(requests == [7_267..<23_002])
 
         let nearStart = try feed.start(at: 144)
-        defer { nearStart.cancel() }
-        let hadNext = try nearStart.next { _, frame in #expect(frame == 144) }
-        #expect(hadNext)
-        #expect(requests.last == 3_000..<23_002)
+        let hadSound = try nearStart.next { _, frame in #expect(frame == 144) }
+        #expect(hadSound && requests.last == 3_000..<23_002)
         nearStart.cancel()
-        #expect(try !nearStart.next { _, _ in Issue.record("Unexpected PCM after cancellation") })
-    }
+        #expect(try !nearStart.next { _, _ in Issue.record("Unexpected sound after cancelling") })
 
-    @Test func interiorPrerollUsesTheExactSourceAndEditedAnchors() throws {
-        let speed = try #require(RationalRate(numerator: 16, denominator: 1))
-        let source: Range<Int64> = 0..<320_000
-        // A track lead of 100.25 source frames maps to 6.265625 edited frames.
-        let trackRange = CMTimeRange(start: CMTime(value: 401, timescale: 192_000), end: time(source.upperBound))
-        let plan = try RetimedAudioPlan(
-            segments: [segment(edited: 0..<20_000, source: source, rate: speed)],
-            trackRange: trackRange, sampleRate: sampleRate)
-        var requests: [Range<Int64>] = []
-        let feed = try RetimedAudioPreviewFeed(plan: plan, delivery: delivery()) { range in
+        // A track that starts 100.25 source frames late doesn't move the run-up: edited frame 4,400 is source frame 70,400.
+        let fast = try #require(RationalRate(numerator: 16, denominator: 1))
+        let late = try RetimedAudioPlan(
+            segments: [segment(edited: 0..<20_000, source: 0..<320_000, rate: fast)],
+            trackRange: CMTimeRange(start: CMTime(value: 401, timescale: 192_000), end: time(320_000)), sampleRate: sampleRate)
+        requests = []
+        let lateFeed = try RetimedAudioPreviewFeed(plan: late, delivery: delivery()) { range in
             requests.append(range)
             return FixtureReader([])
         }
-        let reader = try feed.start(at: 14_000)
-        defer { reader.cancel() }
-        let hadNext = try reader.next { _, frame in #expect(frame == 14_000) }
-        #expect(hadNext)
-        // Pre-roll starts at edited frame 4,400, which maps to source frame 70,400.
-        #expect(requests == [70_400..<320_000])
+        let lateSeek = try lateFeed.start(at: 14_000)
+        defer { lateSeek.cancel() }
+        let hadNext = try lateSeek.next { _, frame in #expect(frame == 14_000) }
+        #expect(hadNext && requests == [70_400..<320_000])
+
+        try await expectSameSoundAfterASeekInResampledSource()
+    }
+
+    /// A 44.1 kHz file is resampled to 48 kHz. A seek must land on the same resampler phase as playing from the start.
+    private func expectSameSoundAfterASeekInResampledSource() async throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "RetimedAudioPhase-\(UUID()).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let sourceRate = 44_100.0
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: sourceRate, channels: 1))
+        let pcm = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44_100))
+        pcm.frameLength = pcm.frameCapacity
+        let samples = try #require(pcm.floatChannelData?[0])
+        for frame in 0..<Int(pcm.frameLength) { samples[frame] = Float(0.1 * sin(2 * .pi * 550 * Double(frame) / sourceRate)) }
+        do {
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            try file.write(from: pcm)
+        }
+        let asset = AVURLAsset(url: url)
+        let track = try #require(try await asset.loadTracks(withMediaType: .audio).first)
+        let plan = try RetimedAudioPlan(segments: [segment(edited: 0..<23_765, source: 12_119..<35_884)],
+                                        trackRange: try await track.load(.timeRange), sampleRate: sampleRate)
+        let feed = try RetimedAudioPreviewFeed(asset: asset, track: track, plan: plan, delivery: delivery(),
+                                               sourceSampleRate: sourceRate)
+        let whole = try feed.start(at: 0), seek = try feed.start(at: 9_250)
+        defer {
+            whole.cancel()
+            seek.cancel()
+        }
+        let expected = try readPreview(whole, from: 0, through: 23_765)
+        #expect(expected.contains { abs($0) > 0.05 })
+        #expect(try readPreview(seek, from: 9_250, through: 23_765) == Array(expected[9_250...]))
     }
 
     @Test(arguments: [false, true])
@@ -136,7 +151,7 @@ struct RetimedAudioStreamTests {
             trackRange: CMTimeRange(start: trackStart, end: time(32_000)), sampleRate: sampleRate)
         // The decoder returns a buffer spanning both edges, including the sample just before a fractional cut.
         let samples: [Float] = (0..<32_000).map { (first..<28_000).contains($0) ? 0 : 0.5 }
-        let buffer = try makeBuffer(samples, at: 0)
+        let buffer = try makePCMSampleBuffer(samples, at: 0)
         let feed = try RetimedAudioPreviewFeed(plan: plan, delivery: delivery()) { range in
             #expect(range == Int64(first)..<28_000)
             return FixtureReader([buffer])
@@ -159,7 +174,7 @@ struct RetimedAudioStreamTests {
         let samples = (0..<33_000).flatMap { frame -> [Float] in
             [Float(0.1 * sin(Double(frame) * 0.07)), Float(0.07 * cos(Double(frame) * 0.11))]
         }
-        let buffer = try makeBuffer(samples, at: 0, channels: 2)
+        let buffer = try makePCMSampleBuffer(samples, at: 0, channels: 2)
         let clean = delivery(channels: 2)
         let factory: RetimedAudioReaderFactory = { _ in FixtureReader([buffer]) }
         var edits = AudioEdits()
@@ -193,41 +208,6 @@ struct RetimedAudioStreamTests {
         #expect(zip(rendered, played).allSatisfy { actual, expected in abs(actual - expected) < 1e-6 })
     }
 
-    @Test func convertedPCMSeekKeepsTheRunResamplerPhase() async throws {
-        let url = FileManager.default.temporaryDirectory.appending(path: "RetimedAudioPhase-\(UUID()).wav")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let sourceRate = 44_100.0
-        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: sourceRate, channels: 1))
-        let pcm = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44_100))
-        pcm.frameLength = pcm.frameCapacity
-        let samples = try #require(pcm.floatChannelData?[0])
-        for frame in 0..<Int(pcm.frameLength) {
-            samples[frame] = Float(0.1 * sin(2 * .pi * 550 * Double(frame) / sourceRate))
-        }
-        do {
-            let file = try AVAudioFile(forWriting: url, settings: format.settings)
-            try file.write(from: pcm)
-        }
-
-        let asset = AVURLAsset(url: url)
-        let track = try #require(try await asset.loadTracks(withMediaType: .audio).first)
-        let frames: Int64 = 23_765
-        let seek: Int64 = 9_250
-        let trackRange = try await track.load(.timeRange)
-        let plan = try RetimedAudioPlan(segments: [segment(edited: 0..<frames, source: 12_119..<35_884)],
-                                       trackRange: trackRange, sampleRate: sampleRate)
-        let feed = try RetimedAudioPreviewFeed(asset: asset, track: track, plan: plan, delivery: delivery(),
-                                               sourceSampleRate: sourceRate)
-        let initial = try feed.start(at: 0)
-        defer { initial.cancel() }
-        let sequential = try readPreview(initial, from: 0, through: frames)
-        let resumed = try feed.start(at: seek)
-        defer { resumed.cancel() }
-        let sought = try readPreview(resumed, from: seek, through: frames)
-        #expect(sought == Array(sequential[Int(seek)...]))
-    }
-
-    /// Making one shot silent used to replace every dissolve's sound in the clip with an 8 ms dip.
     @Test func aSilentShotKeepsTheSoundOfTheDissolvesAroundIt() throws {
         let segments = [
             segment(edited: 0..<48_000, source: 0..<48_000),
@@ -280,23 +260,20 @@ struct RetimedAudioStreamTests {
         let outgoing = try #require(trailing.voices?.first)
         #expect(outgoing.run.editedFrames == 0..<52_800)
         #expect(outgoing.run.sourceFrames == 0..<105_600)
-    }
 
-    @Test func aDissolveUsesOnlyTheSoundTheSourceHas() throws {
-        let segments = [
+        // Only 1,000 frames come before the last shot's start, so its fade is that long on each side of the join.
+        let short = [
             segment(edited: 0..<48_000, source: 0..<48_000),
             segment(edited: 48_000..<96_000, source: 60_000..<108_000, audio: .mute),
             segment(edited: 96_000..<144_000, source: 1_000..<49_000),
         ]
-        let transitions = [transition(at: 48_000, crossfade: 0.4), transition(at: 96_000, crossfade: 0.4)]
-        let plan = try makePlan(segments, track: 0..<108_000, transitions: transitions)
-        // 1,000 frames come before the last shot's start, so its fade is that long on each side of the join.
-        #expect(plan.voices?.last?.run.editedFrames == 95_000..<144_000)
-        #expect(plan.voices?.last?.fadeIn == RetimedAudioPlan.Voice.Fade(start: 95_000, end: 97_000))
-
-        let plain = try makePlan(segments, track: 0..<108_000)
-        #expect(plain.voices == nil)
-        #expect(plain.runs == plan.runs)
+        let dissolved = try makePlan(short, track: 0..<108_000, transitions: [
+            transition(at: 48_000, crossfade: 0.4), transition(at: 96_000, crossfade: 0.4),
+        ])
+        #expect(dissolved.voices?.last?.run.editedFrames == 95_000..<144_000)
+        #expect(dissolved.voices?.last?.fadeIn == RetimedAudioPlan.Voice.Fade(start: 95_000, end: 97_000))
+        let plain = try makePlan(short, track: 0..<108_000)
+        #expect(plain.voices == nil && plain.runs == dissolved.runs)
     }
 
     private func transition(at frame: Int64, crossfade: Double, split: Double = 0) -> ResolvedTransitionSpan {
@@ -313,15 +290,9 @@ struct RetimedAudioStreamTests {
     private func segment(_ kind: TimelineSegment.Kind = .clip, edited: Range<Int64>,
                          source: Range<Int64>, rate: RationalRate? = nil,
                          audio: SegmentAudioSpeedMode = .keepPitch) -> TimelineSegment {
-        let id = UUID()
-        let start = time(edited.lowerBound)
-        let end = time(edited.upperBound)
-        let sourceStart = time(source.lowerBound)
-        let sourceEnd = time(source.upperBound)
-        return TimelineSegment(id: id, sectionID: id, kind: kind, rationalRate: rate, audioMode: audio,
-                               start: start.seconds, end: end.seconds, sourceStart: sourceStart.seconds, sourceEnd: sourceEnd.seconds,
-                               startTime: start, endTime: end, sourceStartTime: sourceStart, sourceEndTime: sourceEnd,
-                               usesRetimeMath: true)
+        TimelineSegment(kind: kind, rationalRate: rate, audioMode: audio,
+                        startTime: time(edited.lowerBound), endTime: time(edited.upperBound),
+                        sourceStartTime: time(source.lowerBound), sourceEndTime: time(source.upperBound))
     }
 
     private func makePlan(_ segments: [TimelineSegment], track: Range<Int64>,
@@ -352,60 +323,19 @@ struct RetimedAudioStreamTests {
     }
 
     private func constant(_ value: Float, in range: Range<Int64>) throws -> CMSampleBuffer {
-        try makeBuffer([Float](repeating: value, count: range.count), at: range.lowerBound)
+        try makePCMSampleBuffer([Float](repeating: value, count: range.count), at: range.lowerBound)
     }
-
-    private func makeBuffer(_ samples: [Float], at start: Int64, channels: Int = 1) throws -> CMSampleBuffer {
-        let frameBytes = UInt32(channels * MemoryLayout<Float>.stride)
-        var stream = AudioStreamBasicDescription(
-            mSampleRate: sampleRate, mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kLinearPCMFormatFlagIsFloat | kLinearPCMFormatFlagIsPacked,
-            mBytesPerPacket: frameBytes, mFramesPerPacket: 1, mBytesPerFrame: frameBytes,
-            mChannelsPerFrame: UInt32(channels), mBitsPerChannel: 32, mReserved: 0)
-        var description: CMAudioFormatDescription?
-        try #require(CMAudioFormatDescriptionCreate(
-            allocator: nil, asbd: &stream, layoutSize: 0, layout: nil, magicCookieSize: 0,
-            magicCookie: nil, extensions: nil, formatDescriptionOut: &description) == noErr)
-        let format = try #require(description)
-        let size = samples.count * MemoryLayout<Float>.stride
-        var data: CMBlockBuffer?
-        try #require(CMBlockBufferCreateWithMemoryBlock(
-            allocator: nil, memoryBlock: nil, blockLength: size, blockAllocator: nil,
-            customBlockSource: nil, offsetToData: 0, dataLength: size,
-            flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &data) == kCMBlockBufferNoErr)
-        let block = try #require(data)
-        let copy = samples.withUnsafeBytes {
-            CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block,
-                                          offsetIntoDestination: 0, dataLength: size)
-        }
-        try #require(copy == kCMBlockBufferNoErr)
-        var buffer: CMSampleBuffer?
-        try #require(CMAudioSampleBufferCreateReadyWithPacketDescriptions(
-            allocator: nil, dataBuffer: block, formatDescription: format, sampleCount: samples.count / channels,
-            presentationTimeStamp: time(start), packetDescriptions: nil, sampleBufferOut: &buffer) == noErr)
-        return try #require(buffer)
-    }
-
-    private enum FixtureFailure: Error { case decode }
 
     private final class FixtureReader: AudioSampleSource {
         private let buffers: [CMSampleBuffer]
-        private let failure: FixtureFailure?
-        private let startFailure: FixtureFailure?
         private(set) var reads = 0
-        private(set) var cancelled = false
-        var completed: Bool { reads > buffers.count && failure == nil && !cancelled }
-        var error: Error? { reads > buffers.count ? failure : nil }
+        private var cancelled = false
+        var completed: Bool { reads > buffers.count && !cancelled }
+        var error: Error? { nil }
 
-        init(_ buffers: [CMSampleBuffer], failure: FixtureFailure? = nil, startFailure: FixtureFailure? = nil) {
-            self.buffers = buffers
-            self.failure = failure
-            self.startFailure = startFailure
-        }
+        init(_ buffers: [CMSampleBuffer]) { self.buffers = buffers }
 
-        func start() throws {
-            if let startFailure { throw startFailure }
-        }
+        func start() throws {}
 
         func next() -> CMSampleBuffer? {
             defer { reads += 1 }

@@ -30,27 +30,6 @@ struct AutomationAudioMatchTests {
         )
     }
 
-    private static func ambienceProfile(
-        loudness: Double = -30.0,
-        noiseFloor: Double = -48.0,
-        rumbleRatio: Double = 0.10,
-        bands: AudioMatchBandValues = AudioMatchBandValues(bass: -24, lowMid: -20, mid: -18, highMid: -20, treble: -23)
-    ) -> AudioMatchProfile {
-        AudioMatchProfile(
-            sampleRate: 48_000,
-            channelCount: 2,
-            frameCount: 48_000,
-            clipClass: .ambience,
-            integratedLUFS: loudness,
-            speechLUFS: nil,
-            noiseFloorLUFS: noiseFloor,
-            speechFraction: 0.02,
-            rumbleRatio: rumbleRatio,
-            bandLevelsDB: bands,
-            truePeakDBTP: -12.0
-        )
-    }
-
     private static func silentProfile() -> AudioMatchProfile {
         AudioMatchProfile(
             sampleRate: 48_000,
@@ -94,222 +73,84 @@ struct AutomationAudioMatchTests {
         return try #require(outcome.value)
     }
 
-    private static func jsonObject(_ data: Data) throws -> [String: Any] {
-        try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-    }
+    // MARK: - Finding the clips again
 
-    // MARK: - TargetKey Path Helpers
+    private static func url(_ path: String) -> URL { URL(fileURLWithPath: path) }
 
-    @Test func targetKeyCommonRootAndRelativePaths() {
-        let single = URL(fileURLWithPath: "/recorded/shoot/clip-a.mov")
-        let singleRoot = AutomationAudioMatchStep.TargetKey.commonRoot(for: [single])
-        #expect(singleRoot.standardizedFileURL.path == "/recorded/shoot")
-        #expect(AutomationAudioMatchStep.TargetKey.relativePath(of: single, under: singleRoot) == "clip-a.mov")
+    /// Exact paths win, then the folder structure, then the file name. Anything that could be two clips is refused.
+    @Test func recordedClipsAreFoundAfterTheirFoldersMoveOrRefused() throws {
+        typealias Key = AutomationAudioMatchStep.TargetKey
+        for (files, root, relative) in [
+            (["/recorded/shoot/clip-a.mov"], "/recorded/shoot", ["clip-a.mov"]),
+            (["/a/b/sub/c.mov", "/a/b/d.mov"], "/a/b", ["sub/c.mov", "d.mov"]),
+            // Folder names that start alike are still different folders.
+            (["/a/day1/clip.mov", "/a/day10/clip.mov"], "/a", ["day1/clip.mov", "day10/clip.mov"]),
+            (["/dir1/a.mov", "/dir2/b.mov"], "/", ["dir1/a.mov", "dir2/b.mov"]),
+            (["/a/b/../b/./sub/c.mov", "/a/b/d.mov"], "/a/b", ["sub/c.mov", "d.mov"]),
+            (["/solo.mov"], "/", ["solo.mov"]),
+        ] {
+            let common = Key.commonRoot(for: files.map(Self.url))
+            #expect(common.standardizedFileURL.path == root)
+            #expect(files.map { Key.relativePath(of: Self.url($0), under: common) } == relative)
+        }
 
-        let nestedA = URL(fileURLWithPath: "/a/b/sub/c.mov")
-        let nestedB = URL(fileURLWithPath: "/a/b/d.mov")
-        let nestedRoot = AutomationAudioMatchStep.TargetKey.commonRoot(for: [nestedA, nestedB])
-        #expect(nestedRoot.standardizedFileURL.path == "/a/b")
-        #expect(AutomationAudioMatchStep.TargetKey.relativePath(of: nestedA, under: nestedRoot) == "sub/c.mov")
-        #expect(AutomationAudioMatchStep.TargetKey.relativePath(of: nestedB, under: nestedRoot) == "d.mov")
-
-        // Sibling folders sharing a string prefix must split on path components, not raw strings.
-        let day1 = URL(fileURLWithPath: "/a/day1/clip.mov")
-        let day10 = URL(fileURLWithPath: "/a/day10/clip.mov")
-        let siblingRoot = AutomationAudioMatchStep.TargetKey.commonRoot(for: [day1, day10])
-        #expect(siblingRoot.standardizedFileURL.path == "/a")
-        #expect(AutomationAudioMatchStep.TargetKey.relativePath(of: day1, under: siblingRoot) == "day1/clip.mov")
-        #expect(AutomationAudioMatchStep.TargetKey.relativePath(of: day10, under: siblingRoot) == "day10/clip.mov")
-
-        // Disjoint top-level roots fall back to "/".
-        let dir1 = URL(fileURLWithPath: "/dir1/a.mov")
-        let dir2 = URL(fileURLWithPath: "/dir2/b.mov")
-        let rootFallback = AutomationAudioMatchStep.TargetKey.commonRoot(for: [dir1, dir2])
-        #expect(rootFallback.standardizedFileURL.path == "/")
-        #expect(AutomationAudioMatchStep.TargetKey.relativePath(of: dir1, under: rootFallback) == "dir1/a.mov")
-        #expect(AutomationAudioMatchStep.TargetKey.relativePath(of: dir2, under: rootFallback) == "dir2/b.mov")
-
-        // Non-standardized paths and root-level files produce non-empty relative paths.
-        let unstandardized = URL(fileURLWithPath: "/a/b/../b/./sub/c.mov")
-        #expect(AutomationAudioMatchStep.TargetKey.relativePath(of: unstandardized, under: nestedRoot) == "sub/c.mov")
-        let rootFile = URL(fileURLWithPath: "/solo.mov")
-        let slashRoot = AutomationAudioMatchStep.TargetKey.commonRoot(for: [rootFile])
-        #expect(slashRoot.standardizedFileURL.path == "/")
-        #expect(AutomationAudioMatchStep.TargetKey.relativePath(of: rootFile, under: slashRoot) == "solo.mov")
-    }
-
-    // MARK: - 3-Tier Deterministic Target Mapping
-
-    @Test func tier1ExactPathWinsEvenWithDuplicateBasenameElsewhere() throws {
-        let recA = URL(fileURLWithPath: "/nonexistent-tier1/dirA/clip.mov")
-        let recB = URL(fileURLWithPath: "/nonexistent-tier1/dirB/other.mov")
-        let transaction = try Self.makeTransaction(
-            scope: [recA, recB],
-            profiles: [recA: Self.speechProfile(loudness: -24), recB: Self.ambienceProfile(loudness: -30)]
-        )
-        let step = try AutomationAudioMatchStep.capture(from: transaction, missingTargetPolicy: .skipMissing)
-
-        let extraSameName = URL(fileURLWithPath: "/nonexistent-tier1/dirC/clip.mov")
-        let targets = [recA, extraSameName, recB]
-        let edits: [URL: AudioEdits] = [
-            recA: AudioEdits(),
-            extraSameName: AudioEdits(),
-            recB: AudioEdits(),
+        /// Matches the recorded clips, then replays that on `targets`.
+        func replay(_ recorded: [String], onto targets: [String], missing: AutomationAudioMatchStep.MissingTargetPolicy = .skipMissing)
+            throws -> (step: AutomationAudioMatchStep, outcome: AutomationAudioMatchStep.ReplayOutcome) {
+            let scope = recorded.map(Self.url)
+            let profiles = Dictionary(uniqueKeysWithValues: scope.enumerated().map { index, clip in
+                (clip, Self.speechProfile(loudness: -24 + 5 * Double(index)))
+            })
+            let step = try AutomationAudioMatchStep.capture(from: Self.makeTransaction(scope: scope, profiles: profiles),
+                                                            missingTargetPolicy: missing)
+            let clips = targets.map(Self.url)
+            return (step, try step.replay(onto: Dictionary(uniqueKeysWithValues: clips.map { ($0, AudioEdits()) }), orderedTargets: clips))
+        }
+        // Targets are listed in recorded order. Any after those are other clips.
+        let found: [(recorded: [String], targets: [String])] = [
+            // The same path, although another clip has the same name.
+            (["/recorded/a/clip.mov", "/recorded/b/other.mov"], ["/recorded/a/clip.mov", "/recorded/b/other.mov", "/recorded/c/clip.mov"]),
+            // The same folders somewhere else, although both clips have the same name.
+            (["/recorded/day1/clip.mov", "/recorded/day2/clip.mov"], ["/moved/day1/clip.mov", "/moved/day2/clip.mov"]),
+            // Only the names are left.
+            (["/recorded/a/alpha.mov", "/recorded/b/beta.mov"], ["/moved/flat/alpha.mov", "/moved/nested/deep/beta.mov"]),
         ]
-
-        let outcome = try step.replay(onto: edits, orderedTargets: targets)
-        #expect(outcome.matchedTargets == [recA, recB])
-        #expect(outcome.unmatchedTargets == [extraSameName])
-        #expect(outcome.skippedMissingEntries.isEmpty)
-        #expect(outcome.updatedAudioEdits[recA] == step.entries[0].after)
-        #expect(outcome.updatedAudioEdits[recB] == step.entries[1].after)
-        #expect(outcome.updatedAudioEdits[extraSameName] == AudioEdits())
-    }
-
-    @Test func tier2UniqueRelativePathMatchesMovedParentDirectory() throws {
-        // Notice both files share the same basename "clip.mov", distinguished by relative path.
-        let recA = URL(fileURLWithPath: "/nonexistent-recorded/day1/clip.mov")
-        let recB = URL(fileURLWithPath: "/nonexistent-recorded/day2/clip.mov")
-        let transaction = try Self.makeTransaction(
-            scope: [recA, recB],
-            profiles: [recA: Self.speechProfile(loudness: -22), recB: Self.speechProfile(loudness: -14)]
-        )
-        let step = try AutomationAudioMatchStep.capture(from: transaction, missingTargetPolicy: .fail)
-
-        let replayA = URL(fileURLWithPath: "/nonexistent-replay/day1/clip.mov")
-        let replayB = URL(fileURLWithPath: "/nonexistent-replay/day2/clip.mov")
-        let outcome = try step.replay(
-            onto: [replayA: AudioEdits(), replayB: AudioEdits()],
-            orderedTargets: [replayA, replayB]
-        )
-        #expect(outcome.matchedTargets == [replayA, replayB])
-        #expect(outcome.unmatchedTargets.isEmpty)
-        #expect(outcome.skippedMissingEntries.isEmpty)
-        #expect(outcome.updatedAudioEdits[replayA] == step.entries[0].after)
-        #expect(outcome.updatedAudioEdits[replayB] == step.entries[1].after)
-        #expect(outcome.updatedAudioEdits[replayA] != outcome.updatedAudioEdits[replayB])
-    }
-
-    @Test func tier3UniqueBasenameMatchesReorganizedDirectories() throws {
-        let recA = URL(fileURLWithPath: "/nonexistent-recorded/shootA/alpha.mov")
-        let recB = URL(fileURLWithPath: "/nonexistent-recorded/shootB/beta.mov")
-        let transaction = try Self.makeTransaction(
-            scope: [recA, recB],
-            profiles: [recA: Self.speechProfile(loudness: -24), recB: Self.ambienceProfile(loudness: -28)]
-        )
-        let step = try AutomationAudioMatchStep.capture(from: transaction, missingTargetPolicy: .fail)
-
-        let replayA = URL(fileURLWithPath: "/nonexistent-replay/flat/alpha.mov")
-        let replayB = URL(fileURLWithPath: "/nonexistent-replay/nested/deep/beta.mov")
-        let outcome = try step.replay(
-            onto: [replayA: AudioEdits(), replayB: AudioEdits()],
-            orderedTargets: [replayA, replayB]
-        )
-        #expect(outcome.matchedTargets == [replayA, replayB])
-        #expect(outcome.unmatchedTargets.isEmpty)
-        #expect(outcome.skippedMissingEntries.isEmpty)
-        #expect(outcome.updatedAudioEdits[replayA] == step.entries[0].after)
-        #expect(outcome.updatedAudioEdits[replayB] == step.entries[1].after)
-    }
-
-    // MARK: - Ambiguity / Collision Refusal
-
-    @Test func refusesDuplicateBasenameCollisionEvenWithSkipMissing() throws {
-        // Duplicate basename in recorded entries, reorganized so Tier 1 and Tier 2 cannot resolve.
-        let recA = URL(fileURLWithPath: "/nonexistent-recorded/camA/take.mov")
-        let recB = URL(fileURLWithPath: "/nonexistent-recorded/camB/take.mov")
-        let transaction = try Self.makeTransaction(
-            scope: [recA, recB],
-            profiles: [recA: Self.speechProfile(loudness: -22), recB: Self.speechProfile(loudness: -18)]
-        )
-        let step = try AutomationAudioMatchStep.capture(from: transaction, missingTargetPolicy: .skipMissing)
-
-        let replayOnly = URL(fileURLWithPath: "/nonexistent-replay/other/take.mov")
-        #expect(throws: LuttyError.self) {
-            _ = try step.replay(onto: [replayOnly: AudioEdits()], orderedTargets: [replayOnly])
-        }
-        do {
-            _ = try step.replay(onto: [replayOnly: AudioEdits()], orderedTargets: [replayOnly])
-        } catch {
-            #expect(error.localizedDescription.contains("take.mov"))
+        for (recorded, targets) in found {
+            // `.fail` also refuses clips that were never recorded.
+            let (step, outcome) = try replay(recorded, onto: targets, missing: targets.count > recorded.count ? .skipMissing : .fail)
+            let clips = targets.map(Self.url)
+            #expect(step.entries[0].after != step.entries[1].after)
+            #expect(outcome.matchedTargets == Array(clips.prefix(2)))
+            #expect(outcome.unmatchedTargets == Array(clips.dropFirst(2)))
+            #expect(outcome.skippedMissingEntries.isEmpty)
+            #expect(clips.map { outcome.updatedAudioEdits[$0] } == step.entries.map(\.after) + clips.dropFirst(2).map { _ in AudioEdits() })
         }
 
-        // Duplicate basename in replay targets also fails closed even under .skipMissing.
-        let recSingle = URL(fileURLWithPath: "/nonexistent-recorded/only/take.mov")
-        let singleTx = try Self.makeTransaction(scope: [recSingle], profiles: [recSingle: Self.speechProfile(loudness: -22)])
-        let singleStep = try AutomationAudioMatchStep.capture(from: singleTx, missingTargetPolicy: .skipMissing)
-
-        let dupTarget1 = URL(fileURLWithPath: "/nonexistent-replay/a/take.mov")
-        let dupTarget2 = URL(fileURLWithPath: "/nonexistent-replay/b/take.mov")
-        #expect(throws: LuttyError.self) {
-            _ = try singleStep.replay(
-                onto: [dupTarget1: AudioEdits(), dupTarget2: AudioEdits()],
-                orderedTargets: [dupTarget1, dupTarget2]
-            )
+        // Two recorded clips or two targets with one name can't be told apart, even when missing clips may be skipped.
+        for (recorded, targets) in [(["/recorded/a/take.mov", "/recorded/b/take.mov"], ["/moved/other/take.mov"]),
+                                    (["/recorded/only/take.mov"], ["/moved/a/take.mov", "/moved/b/take.mov"])] {
+            let error = #expect(throws: LuttyError.self) { _ = try replay(recorded, onto: targets) }
+            #expect(error?.localizedDescription.contains("take.mov") == true)
         }
-        do {
-            _ = try singleStep.replay(
-                onto: [dupTarget1: AudioEdits(), dupTarget2: AudioEdits()],
-                orderedTargets: [dupTarget1, dupTarget2]
-            )
-        } catch {
-            #expect(error.localizedDescription.contains("take.mov"))
-        }
-    }
-
-    @Test func refusesDuplicateRelativePathCollision() throws {
-        var afterA = AudioEdits()
-        afterA.gainDB = 2.0
-        var afterB = AudioEdits()
-        afterB.gainDB = -2.0
-
-        // Two entries with distinct sourcePath but colliding relativePath.
-        let step = AutomationAudioMatchStep(
-            mode: .levels,
-            missingTargetPolicy: .skipMissing,
-            entries: [
-                .init(
-                    target: .init(sourcePath: "/vol1/day1/scene.mov", relativePath: "day1/scene.mov", fileName: "scene.mov"),
-                    clipClass: .speech,
-                    disposition: .matched,
-                    isReference: false,
-                    before: AudioEdits(),
-                    after: afterA
-                ),
-                .init(
-                    target: .init(sourcePath: "/vol2/day1/scene.mov", relativePath: "day1/scene.mov", fileName: "scene.mov"),
-                    clipClass: .speech,
-                    disposition: .matched,
-                    isReference: false,
-                    before: AudioEdits(),
-                    after: afterB
-                ),
-            ]
-        )
+        // The same goes for two clips recorded at one place in different volumes.
+        let step = AutomationAudioMatchStep(mode: .levels, missingTargetPolicy: .skipMissing, entries: ["vol1", "vol2"].map { volume in
+            var after = AudioEdits()
+            after.gainDB = volume == "vol1" ? 2 : -2
+            return .init(target: .init(sourcePath: "/\(volume)/day1/scene.mov", relativePath: "day1/scene.mov", fileName: "scene.mov"),
+                         clipClass: .speech, disposition: .matched, isReference: false, before: AudioEdits(), after: after)
+        })
         try step.validate()
-
-        let replayA = URL(fileURLWithPath: "/replay/day1/scene.mov")
-        let replayB = URL(fileURLWithPath: "/replay/day2/other.mov")
-        #expect(throws: LuttyError.self) {
-            _ = try step.replay(
-                onto: [replayA: AudioEdits(), replayB: AudioEdits()],
-                orderedTargets: [replayA, replayB]
-            )
+        let clips = ["/replay/day1/scene.mov", "/replay/day2/other.mov"].map(Self.url)
+        let error = #expect(throws: LuttyError.self) {
+            _ = try step.replay(onto: Dictionary(uniqueKeysWithValues: clips.map { ($0, AudioEdits()) }), orderedTargets: clips)
         }
-        do {
-            _ = try step.replay(
-                onto: [replayA: AudioEdits(), replayB: AudioEdits()],
-                orderedTargets: [replayA, replayB]
-            )
-        } catch {
-            #expect(error.localizedDescription.contains("day1/scene.mov"))
-        }
+        #expect(error?.localizedDescription.contains("day1/scene.mov") == true)
     }
 
-    // MARK: - Stored-Value Replay, Unrelated Field Preservation & Idempotency
+    // MARK: - Replaying what was stored
 
     @Test func storedValueReplayPreservesUnrelatedFieldsAndIsStrictlyIdempotent() throws {
-        // Nonexistent local file URLs prove zero disk/PCM reads and zero profiling.
+        // None of these files exist, so nothing can be read or measured again.
         let refClip = URL(fileURLWithPath: "/nonexistent-replay/ref.mov")
         let speechClip = URL(fileURLWithPath: "/nonexistent-replay/speech.mov")
         let silentClip = URL(fileURLWithPath: "/nonexistent-replay/silent.mov")

@@ -39,73 +39,57 @@ struct RetimedPictureCursorTests {
     }
 
     @Test(.fastTest)
-    func halfSpeedRepeatsAndDoubleSpeedSkips() throws {
+    func framesRepeatSkipOrStayBlackAsTheSourceAllows() throws {
         let half = try #require(RationalRate(numerator: 1, denominator: 2))
         let double = try #require(RationalRate(numerator: 2, denominator: 1))
-        let slow = segment(edited: span(0..<6), source: span(0..<3), rate: half)
-        let fast = segment(edited: span(6..<9), source: span(3..<9), rate: double)
-        let source = SyntheticSource(Array(0..<9))
-        let cursor = try RetimedPictureCursor(segments: [slow, fast], frameDuration: time(1), readSample: source.next)
-
-        let frames = try take(9, from: cursor)
-        #expect(try frames.map(Self.frameID) == [0, 0, 1, 1, 2, 2, 3, 5, 7])
-        #expect(frames[1].sourceTime == CMTime(value: 1, timescale: 60))
-        #expect(frames[5].sectionID == slow.sectionID)
-        #expect(frames[6].sectionID == fast.sectionID)
-        #expect(try cursor.next() == nil)
+        struct Case {
+            var name: String
+            var segments: [TimelineSegment]
+            var decoded: [Int64]
+            var gaps: [CMTimeRange] = []
+            /// The source frame shown at each output frame. Nil is black.
+            var shown: [Int?]
+            var sourceTimes: [Int: CMTime]
+        }
+        let cases = [
+            Case(name: "half speed repeats and double speed skips", segments: [
+                segment(edited: span(0..<6), source: span(0..<3), rate: half),
+                segment(edited: span(6..<9), source: span(3..<9), rate: double),
+            ], decoded: Array(0..<9), shown: [0, 0, 1, 1, 2, 2, 3, 5, 7],
+               sourceTimes: [1: CMTime(value: 1, timescale: 60), 7: time(5)]),
+            Case(name: "the track starts late and has no frame at the cut", segments: [
+                segment(edited: span(0..<4), source: span(0..<4)), segment(edited: span(4..<7), source: span(5..<8)),
+            ], decoded: [2, 3, 6, 7], shown: [nil, nil, 2, 3, nil, 6, 7], sourceTimes: [0: .zero, 4: time(5)]),
+            Case(name: "the track stops and resumes late", segments: [segment(edited: span(0..<8), source: span(0..<8))],
+                 decoded: [0, 1, 6, 7], gaps: [CMTimeRange(start: time(2), end: time(5))],
+                 shown: [0, 1, nil, nil, nil, nil, 6, 7], sourceTimes: [2: time(2)]),
+            Case(name: "the source ends early, and only its own section holds the last frame", segments: [
+                segment(edited: span(0..<3), source: span(0..<3)), segment(edited: span(3..<5), source: span(3..<5)),
+            ], decoded: [0], shown: [0, 0, 0, nil, nil], sourceTimes: [2: time(2), 3: time(3)]),
+        ]
+        for test in cases {
+            let source = SyntheticSource(test.decoded)
+            let cursor = try RetimedPictureCursor(segments: test.segments, frameDuration: time(1),
+                                                  sourceGaps: test.gaps, readSample: source.next)
+            let frames = try take(test.shown.count, from: cursor)
+            #expect(try frames.map(Self.frameID) == test.shown, "\(test.name)")
+            for frame in frames {
+                let owner = try #require(TimelineSegment.containing(frame.editedTime, in: test.segments))
+                #expect(frame.sectionID == owner.sectionID, "\(test.name)")
+            }
+            for (index, time) in test.sourceTimes { #expect(frames[index].sourceTime == time, "\(test.name)") }
+            #expect(try cursor.next() == nil, "\(test.name)")
+            #expect(source.readCount <= test.decoded.count + 1, "\(test.name) reads on after the source ends")
+        }
     }
 
     @Test(.fastTest)
-    func trackLeadAndMissingCutSampleStayBlack() throws {
-        let lead = segment(edited: span(0..<4), source: span(0..<4))
-        let incoming = segment(edited: span(4..<7), source: span(5..<8))
-        // The track starts late and the feed has no sample at the snapped incoming cut.
-        let source = SyntheticSource([2, 3, 6, 7])
-        let cursor = try RetimedPictureCursor(segments: [lead, incoming], frameDuration: time(1),
-                                              readSample: source.next)
-        let frames = try take(7, from: cursor)
-        #expect(try frames.map(Self.frameID) == [nil, nil, 2, 3, nil, 6, 7])
-        #expect(frames[0].sourceTime == .zero)
-        #expect(frames[4].sourceTime == time(5))
-        #expect(frames[4].sectionID == incoming.sectionID)
-        #expect(try cursor.next() == nil)
-    }
-
-    @Test(.fastTest)
-    func sourceEditGapAndLateResumptionStayBlack() throws {
-        let clip = segment(edited: span(0..<8), source: span(0..<8))
-        let sourceGap = CMTimeRange(start: time(2), end: time(5))
-        let source = SyntheticSource([0, 1, 6, 7])
-        let cursor = try RetimedPictureCursor(segments: [clip], frameDuration: time(1),
-                                              sourceGaps: [sourceGap], readSample: source.next)
-        let frames = try take(8, from: cursor)
-        #expect(try frames.map(Self.frameID) == [0, 1, nil, nil, nil, nil, 6, 7])
-        #expect(frames[2].sourceTime == time(2))
-        #expect(try cursor.next() == nil)
-    }
-
-    @Test(.fastTest)
-    func sourceExhaustionHoldsOnlyWithinTheCurrentSection() throws {
-        let clip = segment(edited: span(0..<3), source: span(0..<3))
-        let incoming = segment(edited: span(3..<5), source: span(3..<5))
-        let source = SyntheticSource([0])
-        let cursor = try RetimedPictureCursor(segments: [clip, incoming], frameDuration: time(1),
-                                              readSample: source.next)
-
-        let frames = try take(5, from: cursor)
-        #expect(try frames.map(Self.frameID) == [0, 0, 0, nil, nil])
-        #expect(try cursor.next() == nil)
-        #expect(source.readCount == 2)
-    }
-
-    @Test(.fastTest)
-    func fractionalCadenceAndExclusiveTruncation() throws {
+    func outputFramesAndSteppingShareOneExactGrid() throws {
         let step = CMTime(value: 1_001, timescale: 30_000)
         let timeline = [segment(edited: span(0..<10), source: span(0..<10))]
+        // A frame that starts exactly at the end isn't shown.
         for (end, count) in [
-            (CMTime(value: 5_005, timescale: 30_000), 5),
-            (CMTime(value: 5_006, timescale: 30_000), 6),
-            (.zero, 0),
+            (CMTime(value: 5_005, timescale: 30_000), 5), (CMTime(value: 5_006, timescale: 30_000), 6), (.zero, 0),
         ] {
             let source = SyntheticSource(Array(0..<10))
             let cursor = try RetimedPictureCursor(segments: timeline, frameDuration: step, truncateAt: end,
@@ -113,14 +97,18 @@ struct RetimedPictureCursorTests {
             let frames = try take(count, from: cursor)
             for (index, frame) in frames.enumerated() {
                 let expected = CMTime(value: Int64(index) * 1_001, timescale: 30_000)
-                #expect(frame.editedTime == expected)
-                #expect(frame.sourceTime == expected)
+                #expect(frame.editedTime == expected && frame.sourceTime == expected)
                 #expect(!frame.editedTime.hasBeenRounded)
                 #expect(try Self.frameID(frame) == index)
+                #expect(TimelineTimeMath.steppedOutputTime(from: .zero, by: index, end: end, step: step) == expected)
             }
             #expect(try cursor.next() == nil)
             #expect(source.readCount == (count == 0 ? 0 : count + 1))
+            guard let last = frames.last?.editedTime else { continue }
+            #expect(TimelineTimeMath.steppedOutputTime(from: end, by: Int.max, end: end, step: step) == last)
+            #expect(TimelineTimeMath.steppedOutputTime(from: end, by: Int.min, end: end, step: step) == .zero)
         }
+        #expect(TimelineTimeMath.steppedOutputTime(from: step, by: 1, end: step, step: step) == .zero)
     }
 
     private func take(_ count: Int, from cursor: RetimedPictureCursor) throws -> [RetimedPictureCursor.Frame] {
@@ -133,13 +121,9 @@ struct RetimedPictureCursorTests {
         time(frames.lowerBound)..<time(frames.upperBound)
     }
 
-    private func segment(_ kind: TimelineSegment.Kind = .clip, edited: Range<CMTime>, source: Range<CMTime>,
-                         rate: RationalRate? = nil, sectionID: UUID = UUID()) -> TimelineSegment {
-        TimelineSegment(id: kind == .freeze ? UUID() : sectionID, sectionID: sectionID, kind: kind, rationalRate: rate,
-                        start: edited.lowerBound.seconds, end: edited.upperBound.seconds,
-                        sourceStart: source.lowerBound.seconds, sourceEnd: source.upperBound.seconds,
-                        startTime: edited.lowerBound, endTime: edited.upperBound,
-                        sourceStartTime: source.lowerBound, sourceEndTime: source.upperBound, usesRetimeMath: true)
+    private func segment(edited: Range<CMTime>, source: Range<CMTime>, rate: RationalRate? = nil) -> TimelineSegment {
+        TimelineSegment(kind: .clip, rationalRate: rate, startTime: edited.lowerBound, endTime: edited.upperBound,
+                        sourceStartTime: source.lowerBound, sourceEndTime: source.upperBound)
     }
 
     private static func frameID(_ frame: RetimedPictureCursor.Frame) throws -> Int? {
@@ -172,6 +156,4 @@ struct RetimedPictureCursorTests {
             return RetimedPictureCursor.Sample(time: CMTime(value: id, timescale: 30), pixels: pixels)
         }
     }
-
-    private enum FixtureFailure: Error, Equatable { case decode }
 }

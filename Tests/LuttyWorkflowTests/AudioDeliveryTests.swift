@@ -47,31 +47,6 @@ private func stages(_ voice: CountingVoice, rate: Double = 48_000, mode: AudioEd
                          makeVoice: { _, _ in voice })
 }
 
-/// Interleaved Float32 sample buffers with explicit timestamps.
-private func sampleBuffer(_ samples: [Float], channels: Int, at frame: Int64, rate: Double = 48_000) throws -> CMSampleBuffer {
-    var stream = AudioStreamBasicDescription(
-        mSampleRate: rate, mFormatID: kAudioFormatLinearPCM,
-        mFormatFlags: kLinearPCMFormatFlagIsFloat | kLinearPCMFormatFlagIsPacked,
-        mBytesPerPacket: UInt32(4 * channels), mFramesPerPacket: 1, mBytesPerFrame: UInt32(4 * channels),
-        mChannelsPerFrame: UInt32(channels), mBitsPerChannel: 32, mReserved: 0)
-    var description: CMAudioFormatDescription?
-    CMAudioFormatDescriptionCreate(allocator: nil, asbd: &stream, layoutSize: 0, layout: nil, magicCookieSize: 0,
-                                   magicCookie: nil, extensions: nil, formatDescriptionOut: &description)
-    var block: CMBlockBuffer?
-    let bytes = samples.count * 4
-    CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: bytes, blockAllocator: nil,
-                                       customBlockSource: nil, offsetToData: 0, dataLength: bytes,
-                                       flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block)
-    _ = samples.withUnsafeBytes { CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block!,
-                                                                 offsetIntoDestination: 0, dataLength: bytes) }
-    var sample: CMSampleBuffer?
-    CMAudioSampleBufferCreateReadyWithPacketDescriptions(
-        allocator: nil, dataBuffer: block!, formatDescription: description!, sampleCount: samples.count / channels,
-        presentationTimeStamp: CMTime(value: frame, timescale: CMTimeScale(rate)), packetDescriptions: nil,
-        sampleBufferOut: &sample)
-    return try #require(sample)
-}
-
 /// Collects renderer output into one timeline, checking that runs never overlap.
 private struct Timeline {
     var samples: [Float] = []
@@ -92,13 +67,16 @@ private struct Timeline {
     }
 }
 
-private func renderer(channels: Int = 1, output: Int? = nil,
-                      layout: Data? = nil) throws -> AudioExportRenderer {
+private func renderer() throws -> AudioExportRenderer {
+    let delivery = AudioDeliveryFormat(sampleRate: 48_000, sourceChannels: 1, outputChannels: 1,
+                                       ceilingDB: -1, sourceLayout: nil, aac: nil)
+    return try AudioExportRenderer(edits: gainEdits(-1), gain: 1, delivery: delivery, channelLabels: nil, engines: .basic)
+}
+
+private func gainEdits(_ decibels: Double) -> AudioEdits {
     var edits = AudioEdits()
-    edits.gainDB = -1
-    let delivery = AudioDeliveryFormat(sampleRate: 48_000, sourceChannels: channels, outputChannels: output ?? channels,
-                                       ceilingDB: -1, sourceLayout: layout, aac: nil)
-    return try AudioExportRenderer(edits: edits, gain: 1, delivery: delivery, channelLabels: nil, engines: .basic)
+    edits.gainDB = decibels
+    return edits
 }
 
 // MARK: - Export renderer
@@ -114,8 +92,8 @@ private func renderer(channels: Int = 1, output: Int? = nil,
     // Two 128-frame runs at frames 20 and 400: the hole becomes silence, every click keeps its frame.
     let chain = try renderer()
     var timeline = Timeline(channels: 1)
-    try chain.render(try sampleBuffer(clicks(128), channels: 1, at: 20)) { timeline.add($0, at: $1) }
-    try chain.render(try sampleBuffer(clicks(128), channels: 1, at: 400)) { timeline.add($0, at: $1) }
+    try chain.render(try makePCMSampleBuffer(clicks(128), at: 20)) { timeline.add($0, at: $1) }
+    try chain.render(try makePCMSampleBuffer(clicks(128), at: 400)) { timeline.add($0, at: $1) }
     try chain.finish { timeline.add($0, at: $1) }
     try chain.finish { timeline.add($0, at: $1) }
     #expect(timeline.runs.count == 1 && timeline.runs[0].start == 20)
@@ -129,56 +107,17 @@ private func renderer(channels: Int = 1, output: Int? = nil,
     let delayed = try renderer()
     #expect(delayed.latencyFrames > 64)
     var split = Timeline(channels: 1)
-    try delayed.render(try sampleBuffer(clicks(64), channels: 1, at: 20)) { split.add($0, at: $1) }
+    try delayed.render(try makePCMSampleBuffer(clicks(64), at: 20)) { split.add($0, at: $1) }
     let later: Int64 = 20 + 2 * 48_000
-    try delayed.render(try sampleBuffer(clicks(64), channels: 1, at: later)) { split.add($0, at: $1) }
+    try delayed.render(try makePCMSampleBuffer(clicks(64), at: later)) { split.add($0, at: $1) }
     // One frame earlier than expected: the overlapping first frame is dropped.
-    try delayed.render(try sampleBuffer(clicks(64), channels: 1, at: later + 63)) { split.add($0, at: $1) }
+    try delayed.render(try makePCMSampleBuffer(clicks(64), at: later + 63)) { split.add($0, at: $1) }
     try delayed.finish { split.add($0, at: $1) }
     #expect(split.runs.map(\.start) == [20, later], "runs \(split.runs)")
     // Latency compensation keeps each run exactly as long as its input.
     #expect(split.runs.map(\.frames) == [64, 127])
     let marks = split.samples.indices.filter { abs(split.samples[$0]) > 0.1 }
     #expect(marks == [20, 83, Int(later), Int(later) + 63, Int(later) + 126], "marks at \(marks)")
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func rendererMapsChannelsAfterTheLimiter() throws {
-    // Correlated stereo folds to mono at the same amplitude.
-    let stereo = try renderer(channels: 2, output: 1)
-    var mono = Timeline(channels: 1)
-    let tone = (0..<480).flatMap { frame -> [Float] in
-        let value = Float(0.25 * sin(2 * .pi * 997 * Double(frame) / 48_000))
-        return [value, value]
-    }
-    try stereo.render(try sampleBuffer(tone, channels: 2, at: 0)) { mono.add($0, at: $1) }
-    try stereo.finish { mono.add($0, at: $1) }
-    #expect(mono.samples.count == 480)
-    let gain = Float(pow(10, -1.0 / 20))
-    for frame in [7, 100, 479] { #expect(abs(mono.samples[frame] - tone[2 * frame] * gain) < 1e-5) }
-    #expect(stereo.outputWeights == [1])
-
-    // Mono upmixes to both channels at unity.
-    let upmix = try renderer(channels: 1, output: 2)
-    var both = Timeline(channels: 2)
-    try upmix.render(try sampleBuffer((0..<480).map { tone[2 * $0] }, channels: 1, at: 0)) { both.add($0, at: $1) }
-    try upmix.finish { both.add($0, at: $1) }
-    #expect(both.samples.count == 960)
-    #expect((0..<480).allSatisfy { both.samples[2 * $0] == both.samples[2 * $0 + 1] })
-
-    // A 5.1 centre-only signal reaches both stereo channels equally, below the source level.
-    var layout = AudioChannelLayout()
-    layout.mChannelLayoutTag = kAudioChannelLayoutTag_MPEG_5_1_A
-    let surround = try renderer(channels: 6, output: 2, layout: Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size))
-    var folded = Timeline(channels: 2)
-    let centre = (0..<480).flatMap { frame -> [Float] in [0, 0, tone[2 * frame], 0, 0, 0] }
-    try surround.render(try sampleBuffer(centre, channels: 6, at: 0)) { folded.add($0, at: $1) }
-    try surround.finish { folded.add($0, at: $1) }
-    let left = (0..<480).map { folded.samples[2 * $0] }
-    let right = (0..<480).map { folded.samples[2 * $0 + 1] }
-    #expect(left == right)
-    let ratio = (left.map(abs).max() ?? 0) / ((0..<480).map { abs(tone[2 * $0]) }.max()! * gain)
-    // BS.775 sends the centre at −3 dB, then the matrix is normalised for headroom.
-    #expect(ratio > 0.25 && ratio < 0.72, "centre folded at \(ratio)")
 }
 
 // MARK: - Preview tap
@@ -354,79 +293,65 @@ private func reference(_ source: FakeTapSource, from start: Int, edits: AudioEdi
     #expect(client.previewStats?.missingFrames == 0)
 }
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func previewTapPlaysItsSourceWhileTheRendererIsNotReady() {
-    var edits = AudioEdits()
-    edits.gainDB = -6
-    let source = FakeTapSource(frames: 4_000)
-    // A feed that never delivers: every frame plays from the tap's source with the gain applied.
-    final class Stalled: AudioPreviewFeed, AudioPreviewFeedReader {
-        func start(at frame: Int64) throws -> AudioPreviewFeedReader { self }
-        func next(_ body: (UnsafeBufferPointer<Float>, Int64) throws -> Void) throws -> Bool { usleep(20_000); return true }
-        func cancel() {}
-    }
-    let client = AudioPlayerTap.makeClient(edits: edits, gain: 1, boundaries: .empty, channelLabels: nil, channels: 2,
-                                           meterOutput: true, stages: nil,
-                                           previewSource: AudioPreviewSource(layout: nil, layoutChannels: nil) { _, _ in Stalled() })
-    client.prepare(maxFrames: 512, format: planarStereo)
-    defer { client.unprepare() }
-    let played = play(client, source, slices: 4)
-    let gain = Float(pow(10, -6.0 / 20))
-    let worst = (0..<2_048).map { abs(played[$0]!.left - source.left[$0] * gain) }.max() ?? 1
-    #expect(worst < 1e-6)
-    #expect(client.previewStats?.missingFrames == 2_048)
-}
-
-/// A busy Mac can take longer to render a clip than the clip lasts. A reader must still get every processed frame.
-@Test(.fastTest, .timeLimit(.minutes(1))) func readerTapWaitsForASlowRendererAndReportsAStalledOne() {
-    final class Slow: AudioPreviewFeed {
-        let feed: AudioPreviewFeed
-        init(_ feed: AudioPreviewFeed) { self.feed = feed }
-        func start(at frame: Int64) throws -> AudioPreviewFeedReader { Reader(try feed.start(at: frame)) }
+/// A busy Mac can take longer to render a clip than the clip lasts.
+@Test(.fastTest, .timeLimit(.minutes(1))) func previewTapCopesWithALateRenderer() {
+    /// Delivers `feed` one buffer at a time after a pause, or nothing at all without one.
+    final class Late: AudioPreviewFeed {
+        let feed: AudioPreviewFeed?
+        let pause: UInt32
+        init(_ feed: AudioPreviewFeed?, pause: UInt32) {
+            self.feed = feed
+            self.pause = pause
+        }
+        func start(at frame: Int64) throws -> AudioPreviewFeedReader { Reader(try feed?.start(at: frame), pause: pause) }
 
         final class Reader: AudioPreviewFeedReader {
-            let reader: AudioPreviewFeedReader
-            init(_ reader: AudioPreviewFeedReader) { self.reader = reader }
-            func next(_ body: (UnsafeBufferPointer<Float>, Int64) throws -> Void) throws -> Bool {
-                usleep(50_000)
-                return try reader.next(body)
+            let reader: AudioPreviewFeedReader?
+            let pause: UInt32
+            init(_ reader: AudioPreviewFeedReader?, pause: UInt32) {
+                self.reader = reader
+                self.pause = pause
             }
-            func cancel() { reader.cancel() }
+            func next(_ body: (UnsafeBufferPointer<Float>, Int64) throws -> Void) throws -> Bool {
+                usleep(pause)
+                return try reader?.next(body) ?? true
+            }
+            func cancel() { reader?.cancel() }
         }
     }
-    final class Stalled: AudioPreviewFeed, AudioPreviewFeedReader {
-        func start(at frame: Int64) throws -> AudioPreviewFeedReader { self }
-        func next(_ body: (UnsafeBufferPointer<Float>, Int64) throws -> Void) throws -> Bool { usleep(5_000); return true }
-        func cancel() {}
-    }
-    func client(_ feed: AudioPreviewFeed, stallLimit: Double) -> AudioPlayerTap {
+    func client(_ feed: AudioPreviewFeed, waits: Bool, stallLimit: Double = 10) -> AudioPlayerTap {
         let client = AudioPlayerTap.makeClient(edits: gainEdits(-6), gain: 1, boundaries: .empty, channelLabels: nil,
-                                               channels: 2, meterOutput: false, stages: nil,
+                                               channels: 2, meterOutput: true, stages: nil,
                                                previewSource: AudioPreviewSource(layout: nil, layoutChannels: nil) { _, _ in feed },
-                                               waitsForRenderer: true)
+                                               waitsForRenderer: waits)
         client.rendererStallLimit = stallLimit
         client.prepare(maxFrames: 512, format: planarStereo)
         return client
     }
 
-    // 32 buffers, 50 ms each: well past the limit in total, never past it between buffers.
-    let source = FakeTapSource(frames: 32_000)
-    let slow = client(Slow(source.feed), stallLimit: 1)
+    // A player can't wait, so it plays the source itself with the gain applied.
+    let source = FakeTapSource(frames: 4_000)
+    let live = client(Late(nil, pause: 5_000), waits: false)
+    defer { live.unprepare() }
+    let played = play(live, source, slices: 4)
+    let gain = Float(pow(10, -6.0 / 20))
+    #expect((0..<2_048).allSatisfy { abs((played[$0]?.left ?? 1) - source.left[$0] * gain) < 1e-6 })
+    #expect(live.previewStats?.missingFrames == 2_048)
+
+    // A reader waits as long as buffers keep coming: 32 of them pass the limit together, but not one by one.
+    let long = FakeTapSource(frames: 32_000)
+    let slow = client(Late(long.feed, pause: 20_000), waits: true, stallLimit: 0.5)
     defer { slow.unprepare() }
-    _ = play(slow, source, slices: 62)
+    _ = play(slow, long, slices: 62)
     #expect(slow.previewStats?.missingFrames == 0)
     #expect(slow.issue == nil)
 
-    let stalled = client(Stalled(), stallLimit: 0.05)
+    // When nothing comes it gives up and says so.
+    let stalled = client(Late(nil, pause: 5_000), waits: true, stallLimit: 0.05)
     defer { stalled.unprepare() }
     _ = play(stalled, FakeTapSource(frames: 4_000), slices: 4)
     #expect(stalled.previewStats?.missingFrames == 2_048)
     #expect(stalled.issue != nil)
-}
-
-private func gainEdits(_ decibels: Double) -> AudioEdits {
-    var edits = AudioEdits()
-    edits.gainDB = decibels
-    return edits
 }
 
 // MARK: - Voice and denoise stages
@@ -499,54 +424,94 @@ private func gainEdits(_ decibels: Double) -> AudioEdits {
 
 // MARK: - Crossfades
 
+/// Applies a boundary plan slice by slice, as successive render callbacks do.
+private func applying(_ plan: AudioEditing.BoundaryPlan, to original: [Float], from start: Int = 0, slices: [Int],
+                      rate: Double = 48_000) -> [Float] {
+    var samples = original
+    var offset = 0
+    for count in slices {
+        samples.withUnsafeMutableBufferPointer { buffer in
+            var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                mNumberChannels: 1, mDataByteSize: UInt32(count * 4),
+                mData: UnsafeMutableRawPointer(buffer.baseAddress! + offset)))
+            withUnsafeMutablePointer(to: &list) {
+                AudioEditing.applyBoundaries(plan, to: UnsafeMutableAudioBufferListPointer($0), frames: count,
+                                             start: CMTime(value: CMTimeValue(start + offset), timescale: CMTimeScale(rate)), rate: rate)
+            }
+        }
+        offset += count
+    }
+    return samples
+}
+
+private func outgoing(_ frame: Int) -> Float { Float(0.3 * sin(Double(frame) * 0.01)) }
+private func incoming(_ frame: Int) -> Float { Float(0.3 * cos(Double(frame) * 0.013)) }
+
+/// What an equal-power crossfade plays at `frame` when it is centred on `centre`.
+private func crossfaded(_ frame: Int, centre: Int, half: Int) -> Float {
+    if frame < centre - half { return outgoing(frame) }
+    if frame >= centre + half { return incoming(frame) }
+    let progress = (Double(frame - (centre - half)) + 0.5) / Double(2 * half)
+    return Float(cos(progress * .pi / 2)) * outgoing(frame) + Float(sin(progress * .pi / 2)) * incoming(frame)
+}
+
 @Test(.fastTest, .timeLimit(.minutes(1))) func crossfadesUseWholeFramesInEverySlice() {
-    let rate = 48_000.0
-    let half = 240
     // A join at a fractional 29.97 fps frame time: 37 × 1001/30000 s = 59 259.2 frames.
-    let join = CMTime(value: 37 * 1_001, timescale: 30_000)
+    let half = 240
     let joinFrame = 59_259
-    func outgoing(_ frame: Int) -> Float { Float(0.3 * sin(Double(frame) * 0.01)) }
-    func incoming(_ frame: Int) -> Float { Float(0.3 * cos(Double(frame) * 0.013)) }
     var plan = AudioEditing.BoundaryPlan()
-    plan.sampleRate = rate
+    plan.sampleRate = 48_000
     plan.channels = 1
     // Many distant joins before the real one exercise the ordered search.
     plan.crossfades = (0..<1_000).map { index in
         AudioEditing.BoundaryCrossfade(join: CMTime(value: CMTimeValue(index * 50), timescale: 48_000), halfFrames: 10,
                                        incoming: [Float](repeating: 0, count: 10), outgoing: [Float](repeating: 0, count: 10))
-    } + [AudioEditing.BoundaryCrossfade(join: join, halfFrames: half,
+    } + [AudioEditing.BoundaryCrossfade(join: CMTime(value: 37 * 1_001, timescale: 30_000), halfFrames: half,
                                          incoming: ((joinFrame - half)..<joinFrame).map(incoming),
                                          outgoing: (joinFrame..<(joinFrame + half)).map(outgoing))]
     let start = joinFrame - 600
     let original = (start..<(joinFrame + 600)).map { $0 < joinFrame ? outgoing($0) : incoming($0) }
-    func render(slices: [Int]) -> [Float] {
-        var samples = original
-        var offset = 0
-        for count in slices {
-            samples.withUnsafeMutableBufferPointer { buffer in
-                var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
-                    mNumberChannels: 1, mDataByteSize: UInt32(count * 4),
-                    mData: UnsafeMutableRawPointer(buffer.baseAddress! + offset)))
-                withUnsafeMutablePointer(to: &list) {
-                    AudioEditing.applyBoundaries(plan, to: UnsafeMutableAudioBufferListPointer($0), frames: count,
-                                                 start: CMTime(value: CMTimeValue(start + offset), timescale: 48_000), rate: rate)
-                }
-            }
-            offset += count
-        }
-        return samples
-    }
-    let whole = render(slices: [1_200])
-    let single = render(slices: [Int](repeating: 1, count: 1_200))
-    #expect(whole == single)
-    // The overlap is centred on the rounded join frame, with the incoming handle just before it.
-    for frame in (joinFrame - half)..<(joinFrame + half) {
-        let progress = (Double(frame - (joinFrame - half)) + 0.5) / Double(2 * half)
-        let expected = Float(cos(progress * .pi / 2)) * outgoing(frame) + Float(sin(progress * .pi / 2)) * incoming(frame)
-        #expect(abs(whole[frame - start] - expected) < 1e-5)
-    }
+    let whole = applying(plan, to: original, from: start, slices: [1_200])
+    #expect(applying(plan, to: original, from: start, slices: [Int](repeating: 1, count: 1_200)) == whole)
+    // The overlap is centred on the rounded join frame. Outside it nothing is touched.
+    #expect(whole.indices.allSatisfy { abs(whole[$0] - crossfaded(start + $0, centre: joinFrame, half: half)) < 1e-5 })
     #expect(whole[joinFrame - half - 1 - start] == outgoing(joinFrame - half - 1))
     #expect(whole[joinFrame + half - start] == incoming(joinFrame + half))
+
+    // Sound can change before the picture does or after it. Until then the first shot is heard, and from then on the second.
+    for (offset, slices) in [(0, [2_777, 3_223]), (-1_000, [2_100, 3_900]), (1_000, [3_900, 2_100])] {
+        let (join, half) = (3_000, 200)
+        var plan = AudioEditing.BoundaryPlan()
+        plan.sampleRate = 48_000
+        plan.channels = 1
+        plan.crossfades = [AudioEditing.BoundaryCrossfade(
+            join: CMTime(value: CMTimeValue(join), timescale: 48_000), halfFrames: half, offsetFrames: offset,
+            incoming: ((join - max(0, half - offset))..<join).map(incoming),
+            outgoing: (join..<(join + max(0, half + offset))).map(outgoing))]
+        plan.fallbackFades = [.init(timeRange: CMTimeRange(start: CMTime(value: CMTimeValue(join - 384), timescale: 48_000),
+                                                           duration: CMTime(value: 384, timescale: 48_000)), isFadeIn: false)]
+        let mixed = applying(plan, to: (0..<6_000).map { $0 < join ? outgoing($0) : incoming($0) }, slices: slices)
+        #expect(mixed.indices.allSatisfy { abs(mixed[$0] - crossfaded($0, centre: join + offset, half: half)) < 1e-5 },
+                "sound moved by \(offset) frames")
+
+        // At another rate the sound kept for the overlap doesn't fit, so the join dips to silence instead.
+        let flat = applying(plan, to: [Float](repeating: 0.5, count: 3_000), slices: [3_000], rate: 44_100)
+        let dip = Int((Double(join) / 48_000 * 44_100).rounded()) - 1
+        #expect(flat[0] == 0.5 && abs(flat[dip]) < 0.01)
+    }
+
+    // The transition sets how long the overlap is and how far the sound moves. A plain cut gets a short overlap.
+    let second = UUID()
+    let transition = ResolvedTransitionSpan(
+        incomingSectionID: second, outgoingSectionID: UUID(),
+        transition: TimelineTransition(incomingSectionID: second, kind: .dissolve, duration: 0.5,
+                                       audioCrossfadeDuration: 1.6, audioSplitOffset: -0.75),
+        joinEditedTime: 4, effectiveDuration: 0.5, effectiveAudioCrossfade: 1.6, effectiveAudioSplitOffset: -0.75,
+        wasClampedByHandles: false)
+    for (span, half, split) in [(transition, 0.8, -0.75), (nil, AudioEditing.crossfadeHalfSeconds, 0)] {
+        let join = AudioEditing.resolvedAudioJoinParameters(for: span, outgoingDuration: 4, incomingDuration: 4)
+        #expect(abs(join.halfSeconds - half) < 1e-6 && abs(join.splitOffsetSeconds - split) < 1e-6)
+    }
 }
 
 // MARK: - Export stream cancellation
@@ -584,7 +549,7 @@ private final class FakeAudioSource: AudioSampleSource {
 @Test(.fastTest, .timeLimit(.minutes(1))) func exportStreamStopsOnCancelAndFlushesOnlyAfterACleanEnd() throws {
     let tone = (0..<256).map { Float(0.1 * sin(Double($0) * 0.2)) }
     func buffers(_ count: Int) throws -> [CMSampleBuffer] {
-        try (0..<count).map { try sampleBuffer(tone, channels: 1, at: Int64($0 * 256)) }
+        try (0..<count).map { try makePCMSampleBuffer(tone, at: Int64($0 * 256)) }
     }
 
     // Cancelled while a read is blocked: the read finishes, nothing else is produced, the tail is
@@ -622,7 +587,7 @@ private final class FakeAudioSource: AudioSampleSource {
     #expect(try startup.next() == nil)
 
     // A clean end flushes the tail: a buffer shorter than the latency still comes out whole.
-    let short = ProcessedAudioStream(source: FakeAudioSource(buffers: [try sampleBuffer(Array(tone.prefix(10)), channels: 1, at: 0)]),
+    let short = ProcessedAudioStream(source: FakeAudioSource(buffers: [try makePCMSampleBuffer(Array(tone.prefix(10)), at: 0)]),
                                      renderer: try renderer())
     var frames = 0
     while let sample = try short.next() { frames += sample.numSamples }
