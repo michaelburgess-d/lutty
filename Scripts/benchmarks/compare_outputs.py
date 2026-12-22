@@ -3,12 +3,14 @@
 
   compare_outputs.py --before PATH --after PATH [--only REGEX]
 
-Each workload runs twice with the old build and once with the new one. "same" is a bit-exact match. Where the old
+Each workload runs twice with the old build and once with the new one. "same" is a bit-exact match, and "rounding"
+means that only audio samples differ, by at most one 24-bit step. Where the old
 build doesn't repeat itself, the largest difference is reported next to the old build's own.
 """
 from __future__ import annotations
 
 import argparse
+import array
 import json
 import re
 import subprocess
@@ -21,8 +23,9 @@ import perf_corpus
 from benchmark_perf_suite import ROOT, Box, retouch
 
 CASES = []
+ROUNDING = "audio within one 24-bit step"
 PRORES = '{"codec":"prores-422-hq","container":"mov"%s}'
-GRADE = ("picture", "set", '{"exposure":0.3,"contrast":0.2,"definition":0.3,"grain":0.3,"vignette":0.4}')
+GRADE = ("picture", "set", '{"exposure":0.3,"contrast":0.2,"definition":0.3}')
 
 
 def case(name):
@@ -41,6 +44,12 @@ def export(b: Box, source: Path, *edits, preset="custom-video", settings=PRORES 
     return sorted(p for p in d.rglob("*") if p.is_file())
 
 
+def style(b: Box):
+    """A style with glow and grain, whose noise and blur depend on the frame and its size."""
+    layer = b.w("style", "layers", "add", "warm")
+    b.w("style", "layers", "set", (layer.get("result") or layer)["layer"]["id"], '{"texture":{"glow":0.3,"grain":0.5}}')
+
+
 def clip(name):
     return perf_corpus_dir / "video" / name
 
@@ -54,17 +63,17 @@ def cut(b: Box):
 
 SHORT = "clip-1080p-12s.mp4"
 case("video.plain-1080p")(lambda b: export(b, clip(SHORT)))
-case("video.graded-1080p")(lambda b: export(b, clip(SHORT), GRADE, ("text", "add", "--content", "Same", "--start", "0", "--end", "9")))
-case("video.graded-4k10")(lambda b: export(b, clip("clip-4k10-10s.mp4"), GRADE))
+case("video.graded-1080p")(lambda b: export(b, clip(SHORT), GRADE, style, ("text", "add", "--content", "Same", "--start", "0", "--end", "9")))
+case("video.graded-4k10")(lambda b: export(b, clip("clip-4k10-10s.mp4"), GRADE, style))
 case("video.h264-1080p")(lambda b: export(b, clip(SHORT), GRADE, preset="youtube-1080p", settings=None))
 case("video.retouched")(lambda b: export(b, clip(SHORT), lambda b: retouch(b, 6)))
 case("video.transition")(lambda b: export(b, clip(SHORT), cut))
 case("video.noise-and-blur")(lambda b: export(b, extra("Lavender-Rec709.mp4"), ("picture", "set", '{"temporalNoiseReduction":true,"motionBlur":0.5}')))
-case("video.optical-flow-60")(lambda b: export(b, extra("Pacific-Arena-Cove-Stereo.mp4"), settings=PRORES % ',"frameRate":60,"frameRateMode":"optical-flow"'))
+case("video.optical-flow-slow")(lambda b: export(b, extra("Pacific-Arena-Cove-Stereo.mp4"), ("timeline", "speed", "0", "0.5", "--method", "optical-flow")))
 case("video.log-10bit")(lambda b: export(b, extra("Lavender-SLog3-Cine-Derived.mp4"), GRADE))
 case("video.hlg")(lambda b: export(b, hlg(), GRADE))
 case("video.audio-cleanup")(lambda b: export(b, extra("Pacific-Arena-Cove-Stereo.mp4"), ("audio", "set", '{"normalizeLoudness":true,"noiseReduction":0.6,"bassDB":3}')))
-case("video.audio-voice")(lambda b: export(b, extra("Pacific-Arena-Cove-Stereo.mp4"), ("audio", "set", '{"normalizeLoudness":true,"voiceIsolation":true}')))
+case("video.audio-voice")(lambda b: export(b, extra("Pacific-Arena-Cove-Stereo.mp4"), ("audio", "set", '{"normalizeLoudness":true,"voiceMode":"isolate"}')))
 for kind in ("jpg", "heic", "tiff16", "png16"):
     @case(f"still.open-{kind}")
     def _(b, kind=kind):
@@ -80,6 +89,16 @@ for kind in ("jpg", "heic", "tiff16", "png16"):
 @case("still.retouched-export")
 def _(b):
     return export(b, still("jpg"), lambda b: retouch(b, 8), GRADE, preset="web-2048", settings=None)
+
+
+@case("still.carousel")
+def _(b):
+    source = still("jpg")
+    b.workspace(source, select=source)
+    b.w(*GRADE)
+    d = b.dir / "slides"
+    b.w("export", "split", d, "--slides", "5")
+    return sorted(p for p in d.rglob("*") if p.is_file())
 
 
 @case("still.raw-export")
@@ -131,6 +150,19 @@ def decoded(path: Path) -> dict[str, list[str]]:
     return result
 
 
+def samples(path: Path) -> array.array:
+    data = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-map", "0:a", "-f", "f32le", "-"], capture_output=True).stdout
+    return array.array("f", data)
+
+
+def audio_note(a: Path, b: Path) -> str:
+    x, y = samples(a), samples(b)
+    if len(x) != len(y):
+        return f"{len(x)} and {len(y)} samples"
+    peak = max((abs(p - q) for p, q in zip(x, y)), default=0)
+    return ROUNDING if peak <= 2 ** -23 else f"largest difference {peak:.2g}"
+
+
 def worst(a: Path, b: Path) -> str:
     out = subprocess.run(["ffmpeg", "-v", "info", "-i", a, "-i", b, "-lavfi", "[0:v:0][1:v:0]psnr", "-f", "null", "-"],
                          capture_output=True).stderr.decode()
@@ -149,6 +181,9 @@ def differences(a: list[Path], b: list[Path]) -> list[str]:
         for key in left:
             if left[key] != right[key]:
                 bad = [i for i, (p, q) in enumerate(zip(left[key], right[key])) if p != q]
+                if key == "audio":
+                    found.append(audio_note(x, y))
+                    continue
                 note = f", {worst(x, y)}" if key == "frames" else ""
                 found.append(f"{x.name}: {len(bad)} of {len(left[key])}/{len(right[key])} {key} differ, first {bad[:3]}{note}")
     return found
@@ -175,6 +210,8 @@ def main() -> int:
                 changed, noise = differences(old, new), differences(old, again)
                 if not changed:
                     print(f"same     {name} ({len(old)} file(s))", flush=True)
+                elif changed == [ROUNDING]:
+                    print(f"rounding {name}: {ROUNDING}", flush=True)
                 elif noise:
                     print(f"unstable {name}: new {changed}; old build against itself {noise}", flush=True)
                 else:

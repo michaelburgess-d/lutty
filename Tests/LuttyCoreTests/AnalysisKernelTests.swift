@@ -369,7 +369,12 @@ struct AnalysisKernelTests {
 
         for pixels in [noise, repeating] {
             for (patchWidth, patchHeight) in [(16, 16), (17, 21)] {
-                let values = Self.floats(patchWidth * patchHeight, using: &random).map { $0 - 0.5 }
+                // Zero mean and unit length, as the tracker's templates are, which keeps scores within ±1.
+                var values = Self.floats(patchWidth * patchHeight, using: &random)
+                let mean = values.reduce(0, +) / Float(values.count)
+                values = values.map { $0 - mean }
+                let length = values.reduce(0) { $0 + $1 * $1 }.squareRoot()
+                values = values.map { $0 / length }
                 let patch = BrushMotionTracker.TemplatePatch(
                     width: patchWidth, height: patchHeight, values: values, hasTexture: true
                 )

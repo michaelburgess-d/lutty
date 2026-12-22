@@ -32,7 +32,7 @@ struct CullStreamTests {
         private static func writePicture(_ index: Int, to url: URL) throws {
             let context = try #require(CGContext(
                 data: nil, width: 96, height: 64, bitsPerComponent: 8, bytesPerRow: 0,
-                space: try #require(CGColorSpace(name: CGColorSpace.sRGB)),
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             ))
             for row in 0..<8 {

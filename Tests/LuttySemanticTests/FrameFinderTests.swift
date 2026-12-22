@@ -336,9 +336,11 @@ struct FrameFinderTests {
                     var one = plan
                     one.picks = [pick]
                     let single = dir.appendingPathComponent("\(name)-\(index)")
-                    _ = try await FrameFinder.export(source: file, grade: grade, plan: one, directory: single)
+                    // Files are numbered within one export.
+                    let alone = try await FrameFinder.export(source: file, grade: grade, plan: one, directory: single)
+                    let filename = try #require(alone.picks.first).filename
                     let picture = try Data(contentsOf: batch.appendingPathComponent(pick.filename))
-                    #expect(try picture == Data(contentsOf: single.appendingPathComponent(pick.filename)))
+                    #expect(try picture == Data(contentsOf: single.appendingPathComponent(filename)))
                     pictures.insert(picture)
                 }
                 #expect(pictures.count == 7)

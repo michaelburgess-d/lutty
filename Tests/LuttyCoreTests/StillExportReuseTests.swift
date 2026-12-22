@@ -72,7 +72,8 @@ struct StillExportReuseTests {
         try await TempDirectory.withTemporaryDirectory(prefix: "carousel-reuse") { folder in
             let source = folder.appending(path: "source.jpg")
             try writeSource(to: source, width: 320, height: 80)
-            let grade = Grade()
+            // Staging prepares the grade itself, which adds automatic adjustments.
+            let grade = try await engine.preparedGrade(for: source, with: Grade())
             let settings = ["carouselSlides": "5"]
             let destinations = (1...5).map { folder.appending(path: "slide-\($0).jpg") }
             let staging = try ExportStaging(beside: destinations[0])
