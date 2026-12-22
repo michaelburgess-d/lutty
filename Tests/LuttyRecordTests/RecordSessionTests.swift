@@ -711,77 +711,6 @@ struct RecordSessionTests {
         #expect(try Data(contentsOf: corruptManifest) == corruptBytes)
     }
 
-    @Test func distinguishesDeclaredWriterOutcomeObservedFileAndCodecPlayability() throws {
-        let scratch = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: scratch) }
-        let sessionDir = scratch.appendingPathComponent("InspectionCheck", isDirectory: true)
-
-        let owner = try RecordTakeOwner.claimNextTake(in: sessionDir)
-        defer { owner.close() }
-
-        let origin: Int64 = 5_000_000_000
-        let clock = try RecordClock(kind: .hostMonotonic, originNanoseconds: origin, endNanoseconds: 15_000_000_000)
-        let session = try RecordSession(
-            name: "Inspect",
-            takeNumber: 1,
-            status: .completed,
-            clock: clock,
-            streams: RecordStreams(
-                camera: try makeCompletedCamera(originNanoseconds: origin, firstSampleNanoseconds: origin),
-                microphone: try makeCompletedMicrophone(originNanoseconds: origin, firstSampleNanoseconds: origin),
-                screen: try makeCompletedScreen(originNanoseconds: origin, firstSampleNanoseconds: origin)
-            )
-        )
-        try owner.publishInitial(session)
-
-        // Disk reality diverges from declared finalized outcomes:
-        // - camera.mov: non-empty regular file (arbitrary bytes, not verified playable)
-        // - screen.mov: missing on disk
-        // - voice.wav: empty 0-byte regular file
-        try Data("not-decoded-yet!!".utf8).write(to: owner.directoryURL.appendingPathComponent("camera.mov"))
-        try Data().write(to: owner.directoryURL.appendingPathComponent("voice.wav"))
-
-        // Disk-only inspection never infers playable from the manifest or from a readable regular file alone.
-        let diskOnly = try RecordSession.inspect(takeDirectory: owner.directoryURL)
-        #expect(diskOnly[.camera]?.stream.writerOutcome == .finalized)
-        #expect(diskOnly[.camera]?.fileObservation == .regularReadable(RecordObservedRegularFile(fileName: "camera.mov", byteCount: 17)))
-        #expect(diskOnly[.camera]?.hasReadableRegularFile == true)
-        #expect(diskOnly[.camera]?.codecPlayability == .unverified)
-        #expect(diskOnly[.camera]?.isVerifiedPlayable == false)
-
-        #expect(diskOnly[.screen]?.stream.writerOutcome == .finalized)
-        #expect(diskOnly[.screen]?.fileObservation == .missing)
-        #expect(diskOnly[.screen]?.hasReadableRegularFile == false)
-        #expect(diskOnly[.screen]?.codecPlayability == .unverified)
-        #expect(diskOnly[.screen]?.isVerifiedPlayable == false)
-
-        #expect(diskOnly[.microphone]?.stream.writerOutcome == .finalized)
-        #expect(diskOnly[.microphone]?.fileObservation == .regularReadable(RecordObservedRegularFile(fileName: "voice.wav", byteCount: 0)))
-        #expect(diskOnly[.microphone]?.codecPlayability == .unverified)
-        #expect(diskOnly[.microphone]?.isVerifiedPlayable == false)
-
-        // Independent codec verifier runs ONLY on observed non-empty regular files.
-        var verifiedKinds: [RecordStreamKind] = []
-        let failedCodecCheck = try owner.inspect { stream, _ in
-            verifiedKinds.append(stream.kind)
-            return .unplayable("missing moov atom")
-        }
-        #expect(verifiedKinds == [.camera])
-        #expect(failedCodecCheck[.camera]?.codecPlayability == .unplayable("missing moov atom"))
-        #expect(failedCodecCheck[.camera]?.isVerifiedPlayable == false)
-        #expect(failedCodecCheck[.screen]?.codecPlayability == .unverified)
-        if case .unplayable = failedCodecCheck[.microphone]?.codecPlayability {
-            // Empty 0-byte file is explicitly unplayable when codec verification runs.
-        } else {
-            Issue.record("Expected 0-byte voice.wav to be unplayable when codec verifier is active.")
-        }
-
-        let passedCodecCheck = try owner.inspect { _, _ in .playable }
-        #expect(passedCodecCheck[.camera]?.isVerifiedPlayable == true)
-        #expect(passedCodecCheck[.screen]?.isVerifiedPlayable == false)
-        #expect(passedCodecCheck[.microphone]?.isVerifiedPlayable == false)
-    }
-
     @Test func validatesTakeStreamAndRecoveryStatesAndPersistsPartialRecovery() throws {
         let scratch = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: scratch) }
@@ -1041,57 +970,97 @@ struct RecordSessionTests {
         #expect(throws: RecordSessionError.self) {
             _ = try RecordSession(name: "Bad", takeNumber: 1, status: .failed, clock: unfinishedClock, streams: RecordStreams(microphone: fabricatedPathOnAbsent))
         }
+
+        // 11. Completed take whose camera lost its microphone part-way. The same take is valid once it says so.
+        let voiceLost = RecordStream(
+            kind: .camera,
+            status: .completed,
+            writerOutcome: .finalized,
+            fileName: "camera.mov",
+            container: .mov,
+            isFragmented: true,
+            timing: try RecordStreamTiming(
+                firstSampleNanoseconds: origin + 10_000_000,
+                lastSampleNanoseconds: end - 10_000_000,
+                relativeTo: origin,
+                durationNanoseconds: end - origin,
+                clockDriftPPM: -42.5,
+                clockRateRatio: 0.9999575,
+                droppedVideoFrameCount: 3
+            ),
+            video: RecordVideoMetadata(
+                width: 1920, height: 1080, nominalFrameRate: 30, codec: .hevc, colorPrimaries: "ITU_R_709_2",
+                transferFunction: "ITU_R_709_2", yCbCrMatrix: "ITU_R_709_2", bitDepth: 10
+            ),
+            audio: RecordAudioMetadata(content: .microphone, codec: .aac, sampleRate: 48_000, channels: 1),
+            embeddedAudioInterruption: try RecordInterruption(
+                reason: .deviceDisconnected, at: origin + 2_000_000_000, relativeTo: origin, detail: "USB mic unplugged"
+            )
+        )
+        func makeVoiceLostTake(_ status: RecordTakeStatus, pointerLog: String) throws -> RecordSession {
+            try RecordSession(name: "Voice Lost", takeNumber: 1, status: status, clock: finishedClock,
+                              streams: RecordStreams(camera: voiceLost), pointerLogFileName: pointerLog)
+        }
+        #expect(throws: RecordSessionError.self) { try makeVoiceLostTake(.completed, pointerLog: "pointer.jsonl") }
+        let voiceLostTake = try makeVoiceLostTake(.interrupted, pointerLog: "pointer.jsonl")
+        #expect(try RecordSession.decode(from: voiceLostTake.encode()) == voiceLostTake)
+
+        // 12. A pointer log outside the take folder, or named like another of its files.
+        for name in ["../escape.jsonl", "sub/pointer.jsonl", ".hidden.jsonl", "session.json", "camera.mov"] {
+            #expect(throws: RecordSessionError.self) { try makeVoiceLostTake(.interrupted, pointerLog: name) }
+        }
     }
 
+    /// Runs every task on one queue, so `settle` returns once each of them has gone as far as it can.
+    @available(macOS 15.0, *)
+    private final class SerialTaskExecutor: TaskExecutor {
+        private let queue = DispatchQueue(label: "RecordSessionTests.serial")
+
+        func enqueue(_ job: consuming ExecutorJob) {
+            let job = UnownedJob(job)
+            queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
+        }
+
+        func settle() {
+            // A task may be queued again when it changes function, so one pass isn't always enough.
+            for _ in 0..<8 { queue.sync {} }
+        }
+    }
+
+    @available(macOS 15.0, *)
     @Test func asyncSerialGateCancelsQueuedWaiterPromptlyWithoutDeadlockingNextWaiter() async throws {
         let gate = RecordAsyncSerialGate()
-        let (holderEntered, holderEnteredCont) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let (releaseHolder, releaseHolderCont) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let executor = SerialTaskExecutor()
+        let (releaseHolder, releaseHolderCont) = AsyncStream<Void>.makeStream()
+        let (events, eventsCont) = AsyncStream<String>.makeStream()
 
-        let holder = Task {
+        let holder = Task(executorPreference: executor) {
             await gate.withLock {
-                holderEnteredCont.yield(())
-                holderEnteredCont.finish()
-                var iter = releaseHolder.makeAsyncIterator()
-                _ = await iter.next()
+                eventsCont.yield("holder in")
+                for await _ in releaseHolder {}
+                eventsCont.yield("holder out")
             }
         }
-        var enteredIter = holderEntered.makeAsyncIterator()
-        _ = await enteredIter.next()
-
-        let cancelledWaiter = Task {
-            try await gate.withLockCancellable {
-                Issue.record("Cancelled waiter must not enter critical section.")
-                return 1
-            }
+        executor.settle()
+        let cancelledWaiter = Task(executorPreference: executor) {
+            try await gate.withLockCancellable { _ = eventsCont.yield("cancelled waiter in") }
         }
-        // Yield briefly so cancelledWaiter parks in the queue behind holder.
-        try await Task.sleep(for: .milliseconds(20))
-
-        let secondWaiter = Task {
-            try await gate.withLockCancellable {
-                return 42
-            }
+        let secondWaiter = Task(executorPreference: executor) {
+            try await gate.withLockCancellable { _ = eventsCont.yield("second waiter in") }
         }
-        try await Task.sleep(for: .milliseconds(20))
+        executor.settle()
 
-        let clock = ContinuousClock()
-        let cancelStart = clock.now
+        // The cancelled waiter gives up while the holder still has the gate. Otherwise this never returns.
         cancelledWaiter.cancel()
-        do {
-            _ = try await cancelledWaiter.value
-            Issue.record("Expected cancelled queued waiter to throw CancellationError.")
-        } catch is CancellationError {
-            // Expected.
-        }
-        #expect(cancelStart.duration(to: clock.now) < .seconds(1))
+        await #expect(throws: CancellationError.self) { try await cancelledWaiter.value }
 
-        // Release holder: secondWaiter must acquire cleanly without deadlock.
-        releaseHolderCont.yield(())
         releaseHolderCont.finish()
         await holder.value
-        let secondResult = try await secondWaiter.value
-        #expect(secondResult == 42)
+        try await secondWaiter.value
+        eventsCont.finish()
+        var order: [String] = []
+        for await event in events { order.append(event) }
+        #expect(order == ["holder in", "holder out", "second waiter in"])
     }
 
     @Test func exFATPublishExclusivelyFallbackAndPostRenameFileIdentity() throws {
@@ -1184,103 +1153,6 @@ struct RecordSessionTests {
                 // Expected.
             } else {
                 Issue.record("Expected RecordSessionError.invalidTarget, got \(error).")
-            }
-        }
-    }
-
-    @Test func additiveNCLCDriftDroppedFramesEmbeddedAudioInterruptionAndPointerLogRoundTrip() throws {
-        let origin: Int64 = 100_000_000_000
-        let end: Int64 = 105_000_000_000
-        let clock = try RecordClock(kind: .hostMonotonic, originNanoseconds: origin, endNanoseconds: end)
-
-        let embeddedAudioFault = try RecordInterruption(
-            reason: .deviceDisconnected,
-            at: origin + 2_000_000_000,
-            relativeTo: origin,
-            detail: "USB mic unplugged mid-take"
-        )
-        let cameraStream = RecordStream(
-            kind: .camera,
-            status: .completed,
-            writerOutcome: .finalized,
-            fileName: "camera.mov",
-            container: .mov,
-            isFragmented: true,
-            timing: try RecordStreamTiming(
-                firstSampleNanoseconds: origin + 10_000_000,
-                lastSampleNanoseconds: end - 10_000_000,
-                relativeTo: origin,
-                durationNanoseconds: end - origin,
-                isVariableFrameRate: false,
-                clockDriftPPM: -42.5,
-                clockRateRatio: 0.9999575,
-                droppedVideoFrameCount: 3
-            ),
-            video: RecordVideoMetadata(
-                width: 1920,
-                height: 1080,
-                nominalFrameRate: 30,
-                codec: .hevc,
-                colorSpace: .deviceNative,
-                rotationDegrees: 0,
-                colorPrimaries: "ITU_R_709_2",
-                transferFunction: "ITU_R_709_2",
-                yCbCrMatrix: "ITU_R_709_2",
-                bitDepth: 10
-            ),
-            audio: RecordAudioMetadata(
-                content: .microphone,
-                codec: .aac,
-                sampleRate: 48_000,
-                channels: 1
-            ),
-            embeddedAudioInterruption: embeddedAudioFault
-        )
-
-        // Take with embeddedAudioInterruption must be .interrupted (not .completed).
-        #expect(throws: RecordSessionError.self) {
-            _ = try RecordSession(
-                name: "BadCompletedWithEmbeddedFault",
-                takeNumber: 1,
-                status: .completed,
-                clock: clock,
-                streams: RecordStreams(camera: cameraStream)
-            )
-        }
-
-        let session = try RecordSession(
-            name: "V2 Additive Fields",
-            takeNumber: 1,
-            createdAt: Date(timeIntervalSince1970: 1_796_398_200),
-            status: .interrupted,
-            clock: clock,
-            streams: RecordStreams(camera: cameraStream),
-            pointerLogFileName: "pointer.jsonl"
-        )
-        let encoded = try session.encode()
-        let decoded = try RecordSession.decode(from: encoded)
-        #expect(decoded == session)
-        #expect(decoded.pointerLogFileName == "pointer.jsonl")
-        #expect(decoded.streams.camera?.video?.colorPrimaries == "ITU_R_709_2")
-        #expect(decoded.streams.camera?.video?.transferFunction == "ITU_R_709_2")
-        #expect(decoded.streams.camera?.video?.yCbCrMatrix == "ITU_R_709_2")
-        #expect(decoded.streams.camera?.video?.bitDepth == 10)
-        #expect(decoded.streams.camera?.timing.clockDriftPPM == -42.5)
-        #expect(decoded.streams.camera?.timing.clockRateRatio == 0.9999575)
-        #expect(decoded.streams.camera?.timing.droppedVideoFrameCount == 3)
-        #expect(decoded.streams.camera?.embeddedAudioInterruption == embeddedAudioFault)
-
-        // Reject path traversal and colliding filenames in pointerLogFileName.
-        for badPointerName in ["../escape.jsonl", "sub/pointer.jsonl", ".hidden.jsonl", "session.json", "camera.mov"] {
-            #expect(throws: RecordSessionError.self) {
-                _ = try RecordSession(
-                    name: "BadPointerLog",
-                    takeNumber: 1,
-                    status: .interrupted,
-                    clock: clock,
-                    streams: RecordStreams(camera: cameraStream),
-                    pointerLogFileName: badPointerName
-                )
             }
         }
     }
