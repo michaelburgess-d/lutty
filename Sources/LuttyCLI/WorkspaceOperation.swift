@@ -167,6 +167,12 @@ struct WorkspaceOperation {
                 info["audioTracks"] = try metadata.audioTracks.map(json)
                 info["make"] = metadata.make
                 info["model"] = metadata.model
+                info["lens"] = metadata.lens
+                info["iso"] = metadata.iso
+                info["shutterSeconds"] = metadata.shutterSeconds
+                info["aperture"] = metadata.aperture
+                info["focalLength"] = metadata.focalLength
+                info["pictureProfile"] = metadata.pictureProfile
                 info["bytes"] = metadata.fileSize
                 info["flags"] = metadata.flags.map(\.rawValue)
             }

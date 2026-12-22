@@ -712,6 +712,9 @@ enum ProjectWorkspaceBridge {
             }
             return try await RecordCommands.run(command, workspace: nil)
         }
+        if id.hasPrefix("camera ") {
+            return try await CameraCommands.run(command, workspace: nil)
+        }
         if id.hasPrefix("generate ") {
             let mutating = id == "generate download" && command["import"] != nil
             return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: mutating) { tempPath in

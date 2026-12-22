@@ -175,6 +175,21 @@
     },
     {
       "kind": "shortcutAction",
+      "id": "openCamera",
+      "where": "Sources/LuttyCore/Shortcuts.swift:118",
+      "cli": [
+        "camera status",
+        "camera card list",
+        "camera card pull"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
       "id": "helpTab",
       "where": "Sources/LuttyCore/Shortcuts.swift:116",
       "cli": [
@@ -8547,6 +8562,121 @@
     },
     {
       "id": "fx clear",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera help",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera detect",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera status",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera settings",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera live",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera shoot",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera record",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera focus",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera card days",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera card list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera card pull",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera card thumbnail",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera latest",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera looks list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera looks send",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera looks bake",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera looks monitor",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera looks remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera receive",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera receive setup",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera receive off",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "camera receive status",
       "inCapabilities": true,
       "inCLIdoc": true
     }

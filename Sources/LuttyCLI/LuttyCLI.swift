@@ -210,6 +210,9 @@ struct LuttyCLI {
         if command.command.id.hasPrefix("record ") {
             return try await RecordCommands.run(command, workspace: workspace)
         }
+        if command.command.id.hasPrefix("camera ") {
+            return try await CameraCommands.run(command, workspace: workspace)
+        }
         if command.command.id.hasPrefix("settings ") {
             return try SettingsCommands.run(command)
         }

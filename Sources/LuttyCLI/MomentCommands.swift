@@ -85,7 +85,9 @@ enum MomentCommands {
                 inputProfile: inputProfile,
                 cache: .shared
             )
-            let resolved = ClipMoments.resolve(committed: before, suggested: cached?.suggested ?? [])
+            // Shot Marks need no analysis: the camera wrote them into the clip.
+            let suggested = cached?.suggested ?? ShotMarkMoments.suggestions(for: url, timeline: timeline)
+            let resolved = ClipMoments.resolve(committed: before, suggested: suggested)
             let dismissed = before.moments.filter { $0.state == .dismissed }
             let listed: [Moment]
             switch filter {
@@ -145,7 +147,8 @@ enum MomentCommands {
                         inputProfile: inputProfile,
                         cache: .shared
                     )
-                    existingSuggested = cached?.suggested.first(where: { $0.id == momentID })
+                    let suggested = cached?.suggested ?? ShotMarkMoments.suggestions(for: url, timeline: timeline)
+                    existingSuggested = suggested.first(where: { $0.id == momentID })
                 } else {
                     existingSuggested = nil
                 }
