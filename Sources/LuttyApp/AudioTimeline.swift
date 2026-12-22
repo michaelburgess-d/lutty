@@ -159,13 +159,13 @@ struct AudioTimelineLeadingControls: View {
     }
 
     private var hasAudioProcessing: Bool {
-        let edits = workspace.grade.audio
+        let edits = workspace.ignoringSliderTicks { workspace.grade.audio }
         return edits.leftMuted || edits.rightMuted || edits.normalizeLoudness
             || abs(edits.gainDB) > 0.05 || edits.hasCleanupAdjustments || edits.hasEQAdjustments
     }
 
     var body: some View {
-        let edits = workspace.grade.audio
+        let edits = workspace.ignoringSliderTicks { workspace.grade.audio }
         if workspace.audioChannelCount == 0 {
             Image(systemName: "speaker.slash")
                 .font(LuttyTheme.iconSmallFont)

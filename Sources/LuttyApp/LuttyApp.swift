@@ -15,8 +15,11 @@ private final class AppWorkspaceOwner: ObservableObject {
     let workspace: Workspace
 
     init() {
+        LaunchProfile.recordProcessStart()
+        let start = LaunchProfile.begin()
         LuttyBuiltInPlugins.registerAll()
         self.workspace = Workspace()
+        LaunchProfile.end("launch.workspace", since: start)
     }
 }
 
@@ -38,7 +41,7 @@ struct LuttyApp: App {
                 AppSettingsMenuCommands(workspace: workspace)
             }
             CommandGroup(replacing: .newItem) {
-                FileMenuCommands(workspace: workspace, automation: workspace.automation)
+                FileMenuCommands(workspace: workspace, refresh: workspace.menuRefresh, automation: workspace.automation)
             }
             CommandGroup(replacing: .undoRedo) {
                 // The Edit menu's one Undo/Redo pair (plan 65 UX-009, plan 57 UX-023): one label convention,
@@ -60,16 +63,16 @@ struct LuttyApp: App {
                 Divider()
                 // Inspector, timeline lanes, Single | Multi, preview overlays (PreviewOverlays.swift).
                 LayoutCommands(workspace: workspace)
-                ViewSectionCommands(workspace: workspace)
+                ViewSectionCommands(workspace: workspace, refresh: workspace.menuRefresh)
             }
             CommandMenu("Go") {
-                GoMenuCommands(workspace: workspace)
+                GoMenuCommands(workspace: workspace, refresh: workspace.menuRefresh)
             }
             CommandMenu("Media") {
-                MediaMenuCommands(workspace: workspace, cull: workspace.cull)
+                MediaMenuCommands(workspace: workspace, refresh: workspace.menuRefresh, cull: workspace.cull)
             }
             CommandGroup(replacing: .help) {
-                HelpMenuCommands(workspace: workspace)
+                HelpMenuCommands(workspace: workspace, refresh: workspace.menuRefresh)
             }
         }
     }
@@ -109,7 +112,9 @@ struct LuttyWindowRoot: View {
                     }
                 }
             }
+            let start = LaunchProfile.begin()
             await workspace.loadStartup()
+            LaunchProfile.end("launch.ready", since: start)
             if workspace.layout.selector == .rows {
                 workspace.changeLayout { $0 = $0.appNormalized() }
             }
@@ -118,7 +123,10 @@ struct LuttyWindowRoot: View {
             }
             appDelegate.workspace = workspace
             appDelegate.drainPendingOpenURLs()
+            let automationStart = LaunchProfile.begin()
             await workspace.automation.load()
+            LaunchProfile.end("launch.automation", since: automationStart)
+            await workspace.prepareSuperResolutionAssetStatus()
         }
     }
 }
@@ -472,11 +480,15 @@ private struct AppSettingsMenuCommands: View {
 /// File menu (`UX-023`, `O-19`, Plan 101.3): project lifecycle commands, open/import media and styles,
 /// payload-named Quick Export, Record Start/Stop Recording (`⌘↩`), and Workflows Record Steps.
 private struct FileMenuCommands: View {
-    @ObservedObject var workspace: Workspace
+    let workspace: Workspace
+    @ObservedObject var refresh: MenuRefresh
     @ObservedObject var automation: AutomationWorkspace
     @ObservedObject private var settings = LuttySettings.shared
 
-    var body: some View {
+    var body: some View { workspace.ignoringSliderTicks { items } }
+
+    @ViewBuilder private var items: some View {
+        let _ = BodyCounts.note("FileMenuCommands")
         let session = workspace.projectSession
         let hasActiveProject = session.hasActiveProject
         let isScratch = session.activeProject?.isScratch == true
@@ -602,7 +614,8 @@ private struct FileMenuCommands: View {
 
         Group {
             let projectKind = session.activeProject?.kind ?? .mediaEdit
-            let quickExportTitle: String = workspace.quickExportPayloadTitle ?? {
+            let quickExportLabels = workspace.quickExportLabels
+            let quickExportTitle: String = quickExportLabels.title ?? {
                 switch projectKind {
                 case .mediaEdit:
                     "Quick Export: \(workspace.exportPresetTitle(for: workspace.activeExportPresetID))"
@@ -634,7 +647,7 @@ private struct FileMenuCommands: View {
             ])
             let quickExportEnabledDetail: String = switch projectKind {
             case .mediaEdit:
-                "Export using this project’s live Export settings · \(workspace.quickExportDestinationLabel)."
+                "Export using this project’s live Export settings · \(quickExportLabels.destination)."
             case .reel:
                 "Export the active Reel using this project’s saved Export settings."
             case .composite:
@@ -772,10 +785,14 @@ private struct AppMediaSelectorCommands: View {
 
 /// View menu additions (`UX-134`, `UX-022`): Inspector side toggle and Collapse All / Expand All Sections.
 private struct ViewSectionCommands: View {
-    @ObservedObject var workspace: Workspace
+    let workspace: Workspace
+    @ObservedObject var refresh: MenuRefresh
     @ObservedObject private var settings = LuttySettings.shared
 
-    var body: some View {
+    var body: some View { workspace.ignoringSliderTicks { items } }
+
+    @ViewBuilder private var items: some View {
+        let _ = BodyCounts.note("ViewSectionCommands")
         let _ = (settings.expandedSections, settings.collapsedSections)
         let layout = workspace.layout
         Button(layout.side == .right ? "Inspector on Left" : "Inspector on Right") {
@@ -807,10 +824,14 @@ private struct ViewSectionCommands: View {
 
 /// Go menu (`UX-023`, `UX-024`): Command Palette… (`⌘K`), then all 14 destinations generated from `Page`.
 private struct GoMenuCommands: View {
-    @ObservedObject var workspace: Workspace
+    let workspace: Workspace
+    @ObservedObject var refresh: MenuRefresh
     @ObservedObject private var settings = LuttySettings.shared
 
-    var body: some View {
+    var body: some View { workspace.ignoringSliderTicks { items } }
+
+    @ViewBuilder private var items: some View {
+        let _ = BodyCounts.note("GoMenuCommands")
         let loaded = ActionAvailability.when(workspace.loadedExamples, disabledReason: "Library is still loading.")
         Button("Command Palette…", action: workspace.openCommandPalette)
             .menuShortcut(.commandPalette, in: settings.shortcuts)
@@ -877,11 +898,15 @@ private struct GoMenuCommands: View {
 /// Unmodified single-key shortcuts (`P`, `X`, `U`, `C`, `1`, `2`, `E`) render as trailing label text so they
 /// never hijack `ShortcutRouter` or focused text fields.
 private struct MediaMenuCommands: View {
-    @ObservedObject var workspace: Workspace
+    let workspace: Workspace
+    @ObservedObject var refresh: MenuRefresh
     @ObservedObject var cull: CullController
     @ObservedObject private var settings = LuttySettings.shared
 
-    var body: some View {
+    var body: some View { workspace.ignoringSliderTicks { items } }
+
+    @ViewBuilder private var items: some View {
+        let _ = BodyCounts.note("MediaMenuCommands")
         let loaded = ActionAvailability.when(workspace.loadedExamples, disabledReason: "Library is still loading.")
 
         Group {
@@ -1050,10 +1075,14 @@ private struct RevertEditsMenuButton: View {
 /// Help menu (`UX-023`, `UX-127`): replaces SwiftUI’s default Help item so there is one working Lutty Help (`⌘?`)
 /// item below macOS AppKit’s automatic Help search field.
 private struct HelpMenuCommands: View {
-    @ObservedObject var workspace: Workspace
+    let workspace: Workspace
+    @ObservedObject var refresh: MenuRefresh
     @ObservedObject private var settings = LuttySettings.shared
 
-    var body: some View {
+    var body: some View { workspace.ignoringSliderTicks { items } }
+
+    @ViewBuilder private var items: some View {
+        let _ = BodyCounts.note("HelpMenuCommands")
         let loaded = ActionAvailability.when(workspace.loadedExamples, disabledReason: "Library is still loading.")
         Button("Lutty Help") {
             workspace.openHelp()

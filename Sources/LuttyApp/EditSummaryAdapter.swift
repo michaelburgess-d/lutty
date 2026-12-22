@@ -68,14 +68,13 @@ extension Workspace {
     /// Owning tabs with non-default committed edits on the current file (rail edited dots).
     var editedScopesForCurrentFile: Set<EditScope> {
         guard selection != nil else { return [] }
-        return EditSummaryGenerator.editedScopes(for: editSummaryInput)
+        return ignoringSliderTicks { EditSummaryGenerator.editedScopes(for: editSummaryInput) }
     }
 
-    /// Whether the rail tab `page` owns non-default committed edits on the current file.
-    func railPageEdited(_ page: Page) -> Bool {
-        let scopes = editedScopesForCurrentFile
-        guard !scopes.isEmpty else { return false }
-        return scopes.contains { Page.railPage(for: $0) == page.railPage }
+    /// Whether the rail tab `page` owns non-default committed edits, given `editedScopesForCurrentFile`. The rail
+    /// reads those once for all its tabs.
+    func railPageEdited(_ page: Page, scopes: Set<EditScope>) -> Bool {
+        scopes.contains { Page.railPage(for: $0) == page.railPage }
     }
 
     /// Live counts for `FileScopeLabel` (`UX-007`), from the same resolvers Export and Batch act
@@ -85,7 +84,7 @@ extension Workspace {
             hasCurrent: selection != nil,
             selected: batchSelection.count,
             shown: visibleMedia.count,
-            picked: media.count(where: { workflow.mark(for: $0) == .pick }),
+            picked: pickedMedia.count,
             total: media.count
         )
     }

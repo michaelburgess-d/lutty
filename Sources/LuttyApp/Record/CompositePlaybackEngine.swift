@@ -23,6 +23,38 @@ final class CompositePlaybackClock {
     var currentTime: Double = 0
 }
 
+/// Layout tile images and what decides them. Kept apart from `CompositePlaybackEngine` so a finished batch
+/// re-evaluates the tiles alone.
+@MainActor @Observable
+private final class CompositeLayoutThumbnails {
+    struct Request: Hashable {
+        let layout: CompositeLayout
+        let width: Int
+        let height: Int
+        let focusSourceID: String?
+        let secondarySourceID: String?
+        let cameraSourceID: String?
+        let titleCard: CompositeTitleCard?
+        let revision: UInt64
+    }
+
+    struct Entry {
+        let request: Request
+        let image: NSImage?
+    }
+
+    /// Changes when the source frames may have.
+    var revision: UInt64 = 0
+    /// A master time with the same active regions as the playhead, so tiles don't follow every tick.
+    var sourceTime: Double = 0
+    /// The last image of each layout, by layout ID. A tile keeps showing it until its next one is ready.
+    var entries: [String: Entry] = [:]
+    @ObservationIgnored var pending: [String: Request] = [:]
+    @ObservationIgnored var isRendering = false
+    /// Changes when the images are dropped, so a batch already rendering isn't kept.
+    @ObservationIgnored var generation: UInt64 = 0
+}
+
 /// Route A live multi-source preview engine for Record › Composite (Plan 80 Stage 1 & Plan 81).
 ///
 /// Deduplicates `AVPlayer` + `AVPlayerItemVideoOutput` decode channels by canonical file URL, input profile,
@@ -54,7 +86,6 @@ final class CompositePlaybackEngine: ObservableObject {
     @Published private(set) var isLoading = false
     @Published private(set) var loadError: String?
     @Published private(set) var halfScaleActive = false
-    @Published private(set) var thumbnailRevision: UInt64 = 0
     @Published private(set) var activeSceneID: String?
 
     let device: MTLDevice?
@@ -78,6 +109,7 @@ final class CompositePlaybackEngine: ObservableObject {
         let inputProfile: InputProfile
     }
 
+    @MainActor
     private final class PlayerChannel {
         let key: DecodeChannelKey
         let url: URL
@@ -96,6 +128,12 @@ final class CompositePlaybackEngine: ObservableObject {
         var audioVoiceSourceID: String?
         var audioActive = false
         var audioVolume: Float = 1.0
+        /// Identifies the newest seek. Completions of older ones are ignored.
+        var seekToken: UInt64 = 0
+        /// True while later seeks should wait for the current one.
+        var seekInFlight = false
+        /// The latest target asked for while a seek was in flight.
+        var pendingSeek: CMTime?
 
         init(
             key: DecodeChannelKey,
@@ -120,6 +158,9 @@ final class CompositePlaybackEngine: ObservableObject {
         }
 
         func tearDown() {
+            seekToken &+= 1
+            seekInFlight = false
+            pendingSeek = nil
             player.pause()
             if let videoOutput, let item = player.currentItem {
                 item.remove(videoOutput)
@@ -132,15 +173,23 @@ final class CompositePlaybackEngine: ObservableObject {
         }
     }
 
-    private struct LayoutThumbnailCacheKey: Hashable {
-        let layout: CompositeLayout
-        let width: Int
-        let height: Int
-        let focusSourceID: String?
-        let secondarySourceID: String?
-        let cameraSourceID: String?
-        let titleCard: CompositeTitleCard?
-        let revision: UInt64
+    private enum StillLoad: Sendable {
+        case loaded(CIImage)
+        case missing
+        case failed
+    }
+
+    private enum ChannelLoad: Sendable {
+        case loaded(PlayerChannel)
+        case missing
+        case failed(String)
+        case cancelled
+    }
+
+    /// What the last drawn frame showed, apart from the source frames themselves.
+    private struct DrawnScene: Equatable {
+        let sceneID: String?
+        let sourceIDs: [CompositeSlotRole: String]
     }
 
     private var plan: CompositePlan?
@@ -195,8 +244,11 @@ final class CompositePlaybackEngine: ObservableObject {
     private var preloadedBorderImages: [String: CIImage] = [:]
     private var preloadedPartImages: [String: CIImage] = [:]
     private var loadedLayoutAssetPaths: Set<String> = []
-    private var layoutThumbnailCache: [LayoutThumbnailCacheKey: NSImage] = [:]
-    private var lastThumbnailCacheRevision: UInt64 = 0
+    private let layoutThumbnails = CompositeLayoutThumbnails()
+    private var activeRegions: [Bool] = []
+    private var voicesByID: [String: CompositePlannedAudioVoice] = [:]
+    /// Nil until a frame is drawn and during a crossfade.
+    private var lastDrawnScene: DrawnScene?
     private var lastRegionStateHash: Int = 0
     private var frameSequence: UInt64 = 0
     private var loadTask: Task<Void, Never>? {
@@ -210,7 +262,6 @@ final class CompositePlaybackEngine: ObservableObject {
     private let teardownBox = TeardownBox()
     private var playAnchorHostTime: CFTimeInterval = 0
     private var playAnchorMasterTime: Double = 0
-    private var seekRevision: UInt64 = 0
 
     weak var metalView: CompositeCanvasMTKView?
 
@@ -252,6 +303,7 @@ final class CompositePlaybackEngine: ObservableObject {
         self.tokenContext = tokenContext
 
         guard let plan else {
+            voicesByID = [:]
             pause()
             tearDownAllChannels()
             if duration != 0 { duration = 0 }
@@ -273,6 +325,8 @@ final class CompositePlaybackEngine: ObservableObject {
             currentTime = newDuration
         }
         updateActiveSceneID(for: currentTime, in: plan)
+        activeRegions = []
+        updateThumbnailSourceTime(for: currentTime, in: plan)
         let nextHalfScale = plan.project.output.halfScalePreview && isPlaying
         if halfScaleActive != nextHalfScale {
             halfScaleActive = nextHalfScale
@@ -286,10 +340,11 @@ final class CompositePlaybackEngine: ObservableObject {
         let regionHash = Self.regionStateHash(for: plan.project)
         if regionHash != lastRegionStateHash {
             lastRegionStateHash = regionHash
-            layoutThumbnailCache.removeAll(keepingCapacity: true)
+            bumpThumbnailRevision()
         }
 
         let voicesByID = Dictionary(uniqueKeysWithValues: plan.audioVoices.map { ($0.sourceID, $0) })
+        self.voicesByID = voicesByID
 
         // First pass: determine which shared non-still file groups need a video output.
         struct BaseChannelGroup: Hashable {
@@ -443,73 +498,55 @@ final class CompositePlaybackEngine: ObservableObject {
             var preloadedLayoutAssets: (borderImages: [String: CIImage], partImages: [String: CIImage])?
             var firstError: String?
 
-            func tearDownLoadedChannels() {
-                for (_, channel) in loadedChannels { channel.tearDown() }
-                loadedChannels.removeAll()
+            // Results come back in request order, so the first error is the same one as loading in turn would give.
+            let stillLoads = await Self.loadConcurrently(stillsNeedingLoad) { request in
+                Self.loadStill(url: request.url, inputProfile: request.key.inputProfile, engine: engineRef)
             }
-
-            for (stillKey, url) in stillsNeedingLoad {
-                if Task.isCancelled {
-                    tearDownLoadedChannels()
-                    return
-                }
-                guard FileManager.default.fileExists(atPath: url.path) else {
-                    if firstError == nil {
-                        firstError = "Missing source file: \(url.lastPathComponent)"
-                    }
-                    continue
-                }
-                if let image = CompositeRender.loadNormalizedStill(url: url, inputProfile: stillKey.inputProfile, engine: engineRef) {
-                    loadedStills.append((stillKey, image))
-                } else if firstError == nil {
-                    firstError = "Could not load still \(url.lastPathComponent)."
+            if Task.isCancelled { return }
+            for (request, load) in zip(stillsNeedingLoad, stillLoads) {
+                switch load {
+                case let .loaded(image):
+                    loadedStills.append((request.key, image))
+                case .missing:
+                    if firstError == nil { firstError = "Missing source file: \(request.url.lastPathComponent)" }
+                case .failed:
+                    if firstError == nil { firstError = "Could not load still \(request.url.lastPathComponent)." }
                 }
             }
 
-            for (channelKey, url) in channelsNeedingLoad {
-                if Task.isCancelled {
-                    tearDownLoadedChannels()
-                    return
-                }
-                guard FileManager.default.fileExists(atPath: url.path) else {
+            let channelLoads = await Self.loadConcurrently(channelsNeedingLoad) { request in
+                await Self.loadChannel(key: request.key, url: request.url)
+            }
+            for (request, load) in zip(channelsNeedingLoad, channelLoads) {
+                switch load {
+                case let .loaded(channel):
+                    loadedChannels.append((request.key, channel))
+                case .missing:
+                    if firstError == nil { firstError = "Missing source file: \(request.url.lastPathComponent)" }
+                case let .failed(message):
                     if firstError == nil {
-                        firstError = "Missing source file: \(url.lastPathComponent)"
+                        firstError = "Could not open \(request.url.lastPathComponent): \(message)"
                     }
-                    continue
-                }
-                do {
-                    let channel = try await Self.makePlayerChannel(
-                        key: channelKey,
-                        url: url,
-                        needsVideo: channelKey.needsVideo,
-                        inputProfile: channelKey.inputProfile
-                    )
-                    if Task.isCancelled {
-                        channel.tearDown()
-                        tearDownLoadedChannels()
-                        return
-                    }
-                    loadedChannels.append((channelKey, channel))
-                } catch {
-                    if firstError == nil {
-                        firstError = "Could not open \(url.lastPathComponent): \(error.localizedDescription)"
-                    }
+                case .cancelled:
+                    break
                 }
             }
+            if Task.isCancelled {
+                Self.tearDown(loadedChannels.map(\.1))
+                return
+            }
 
-            for (rawPath, url) in cardImagesNeedingLoad {
-                if Task.isCancelled {
-                    tearDownLoadedChannels()
-                    return
-                }
-                if let image = CompositeRender.loadNormalizedStill(url: url, inputProfile: .display, engine: engineRef) {
-                    loadedCardImages.append((rawPath, url.path, image))
-                }
+            let cardLoads = await Self.loadConcurrently(cardImagesNeedingLoad) { request in
+                Self.loadStill(url: request.url, inputProfile: .display, engine: engineRef)
+            }
+            for (request, load) in zip(cardImagesNeedingLoad, cardLoads) {
+                guard case let .loaded(image) = load else { continue }
+                loadedCardImages.append((request.rawPath, request.url.path, image))
             }
 
             if !layoutsToPreload.isEmpty {
                 if Task.isCancelled {
-                    tearDownLoadedChannels()
+                    Self.tearDown(loadedChannels.map(\.1))
                     return
                 }
                 let preloadWork = Task.detached(priority: .userInitiated) {
@@ -526,7 +563,7 @@ final class CompositePlaybackEngine: ObservableObject {
             }
 
             guard !Task.isCancelled, let self, self.loadGeneration == generation else {
-                tearDownLoadedChannels()
+                Self.tearDown(loadedChannels.map(\.1))
                 return
             }
 
@@ -592,6 +629,11 @@ final class CompositePlaybackEngine: ObservableObject {
         }
         playAnchorHostTime = CACurrentMediaTime()
         playAnchorMasterTime = currentTime
+        // Playback starts at its own seek at once, whatever scrubbing left unfinished.
+        for channel in channels.values {
+            channel.seekInFlight = false
+            channel.pendingSeek = nil
+        }
         if playbackRate > 0 {
             syncPlayersDuringPlayback(at: currentTime, forceSeek: true)
         } else {
@@ -685,7 +727,6 @@ final class CompositePlaybackEngine: ObservableObject {
                 channel.lastFetchedSourceTime = nil
             }
         }
-        layoutThumbnailCache.removeAll(keepingCapacity: true)
         bumpThumbnailRevision()
         if !isPlaying {
             syncPlayersForScrub(at: currentTime)
@@ -698,6 +739,7 @@ final class CompositePlaybackEngine: ObservableObject {
         currentTime = clamped
         if let plan {
             updateActiveSceneID(for: clamped, in: plan)
+            updateThumbnailSourceTime(for: clamped, in: plan)
         }
         if isPlaying {
             playAnchorHostTime = CACurrentMediaTime()
@@ -717,10 +759,11 @@ final class CompositePlaybackEngine: ObservableObject {
         seek(to: currentTime + Double(deltaFrames) * frameDur)
     }
 
-    /// Renders (or returns a cached) small preview thumbnail of `layout` using the currently decoded preview frames
-    /// preprocessed through `CompositeRenderer.prepareSourceImage(...)`, so layout tiles in `CompositePanel` show
-    /// cropped virtual regions and Hide Others without GPU readback on 60 Hz ticks (Plan 80 line 48 & Plan 81).
-    func renderLayoutThumbnail(
+    /// The newest small preview of `layout`, made from the currently decoded preview frames preprocessed through
+    /// `CompositeRenderer.prepareSourceImage(...)`, so layout tiles in `CompositePanel` show cropped virtual regions
+    /// and Hide Others (Plan 80 line 48 & Plan 81). When that preview is out of date or missing, it queues a new one
+    /// and returns what there is. Views that call this from `body` update when the new one arrives.
+    func layoutThumbnail(
         for layout: CompositeLayout,
         size: CGSize = CGSize(width: 160, height: 90),
         focusSourceID: String? = nil,
@@ -728,22 +771,20 @@ final class CompositePlaybackEngine: ObservableObject {
         cameraSourceID: String? = nil,
         titleCard: CompositeTitleCard? = nil
     ) -> NSImage? {
+        // Read before returning, so that a tile drawn without a plan is drawn again.
+        _ = layoutThumbnails.revision
         guard let plan else { return nil }
         let project = plan.project
         let card: CompositeTitleCard? = layout.id == "title-card"
             ? (titleCard ?? CompositeTitleCard(title: project.name))
             : nil
 
-        if lastThumbnailCacheRevision != thumbnailRevision {
-            layoutThumbnailCache.removeAll(keepingCapacity: true)
-            lastThumbnailCacheRevision = thumbnailRevision
-        }
+        let time = layoutThumbnails.sourceTime
+        let resolvedFocus = focusSourceID ?? project.defaultFocusSourceID(at: time)
+        let resolvedCamera = cameraSourceID ?? project.defaultCameraSourceID(at: time)
+        let resolvedSecondary = secondarySourceID ?? project.defaultSecondarySourceID(excluding: resolvedFocus, at: time)
 
-        let resolvedFocus = focusSourceID ?? project.defaultFocusSourceID(at: currentTime)
-        let resolvedCamera = cameraSourceID ?? project.defaultCameraSourceID(at: currentTime)
-        let resolvedSecondary = secondarySourceID ?? project.defaultSecondarySourceID(excluding: resolvedFocus, at: currentTime)
-
-        let cacheKey = LayoutThumbnailCacheKey(
+        let request = CompositeLayoutThumbnails.Request(
             layout: layout,
             width: Int(size.width.rounded()),
             height: Int(size.height.rounded()),
@@ -751,13 +792,61 @@ final class CompositePlaybackEngine: ObservableObject {
             secondarySourceID: resolvedSecondary,
             cameraSourceID: resolvedCamera,
             titleCard: card,
-            revision: thumbnailRevision
+            revision: layoutThumbnails.revision
         )
-        if let cached = layoutThumbnailCache[cacheKey] {
-            return cached
+        let entry = layoutThumbnails.entries[layout.id]
+        if entry?.request != request {
+            layoutThumbnails.pending[layout.id] = request
+            startThumbnailRendering()
         }
+        return entry?.image
+    }
 
-        let canvas = CGRect(origin: .zero, size: size)
+    /// Renders queued tiles in batches, one batch at a time. The task starts after the current view update, so a
+    /// whole grid shares a batch.
+    private func startThumbnailRendering() {
+        let store = layoutThumbnails
+        guard !store.isRendering else { return }
+        store.isRendering = true
+        Task { [weak self] in
+            while let self, let plan = self.plan, !store.pending.isEmpty {
+                let requests = store.pending.values.filter { store.entries[$0.layout.id]?.request != $0 }
+                store.pending.removeAll(keepingCapacity: true)
+                if requests.isEmpty { break }
+                let generation = store.generation
+                let images = requests.map { self.layoutThumbnailImage(for: $0, plan: plan) }
+                let context = self.engine.context
+                let rendered = await Task.detached(priority: .userInitiated) {
+                    zip(requests, images).map { request, image in
+                        context.createCGImage(
+                            image,
+                            from: CGRect(x: 0, y: 0, width: request.width, height: request.height),
+                            format: .RGBA8,
+                            colorSpace: GradeEngine.sRGB
+                        )
+                    }
+                }.value
+                guard store.generation == generation else { continue }
+                var entries = store.entries
+                for (request, cgImage) in zip(requests, rendered) {
+                    // A failure is kept too, so a tile that can't render isn't tried again until something changes.
+                    entries[request.layout.id] = CompositeLayoutThumbnails.Entry(request: request, image: cgImage.map {
+                        NSImage(cgImage: $0, size: CGSize(width: request.width, height: request.height))
+                    })
+                }
+                store.entries = entries
+            }
+            store.isRendering = false
+        }
+    }
+
+    private func layoutThumbnailImage(
+        for request: CompositeLayoutThumbnails.Request,
+        plan: CompositePlan
+    ) -> CIImage {
+        let project = plan.project
+        let card = request.titleCard
+        let canvas = CGRect(x: 0, y: 0, width: request.width, height: request.height)
         let backgroundID = project.sources.first(where: { $0.role == .background })?.id
         let effectiveBase = effectiveBaseDirectory(for: plan)
         let masterCMTime = TimelineEdits.roundedTime(currentTime)
@@ -766,13 +855,13 @@ final class CompositePlaybackEngine: ObservableObject {
         if let bgID = backgroundID, let img = cachedVisualImage(for: bgID, at: masterCMTime, plan: plan, baseDirectory: effectiveBase) {
             slotImages[.background] = img
         }
-        if let camID = resolvedCamera, let img = cachedVisualImage(for: camID, at: masterCMTime, plan: plan, baseDirectory: effectiveBase) {
+        if let camID = request.cameraSourceID, let img = cachedVisualImage(for: camID, at: masterCMTime, plan: plan, baseDirectory: effectiveBase) {
             slotImages[.camera] = img
         }
-        if let fID = resolvedFocus, let img = cachedVisualImage(for: fID, at: masterCMTime, plan: plan, baseDirectory: effectiveBase) {
+        if let fID = request.focusSourceID, let img = cachedVisualImage(for: fID, at: masterCMTime, plan: plan, baseDirectory: effectiveBase) {
             slotImages[.focus] = img
         }
-        if let sID = resolvedSecondary, let img = cachedVisualImage(for: sID, at: masterCMTime, plan: plan, baseDirectory: effectiveBase) {
+        if let sID = request.secondarySourceID, let img = cachedVisualImage(for: sID, at: masterCMTime, plan: plan, baseDirectory: effectiveBase) {
             slotImages[.secondary] = img
         }
 
@@ -782,8 +871,8 @@ final class CompositePlaybackEngine: ObservableObject {
             blurredSources[blurredID] = img
         }
 
-        let composed = CompositeRenderer.compose(
-            layout: layout,
+        return CompositeRenderer.compose(
+            layout: request.layout,
             sources: slotImages,
             canvas: canvas,
             titleCard: card,
@@ -796,16 +885,10 @@ final class CompositePlaybackEngine: ObservableObject {
             drawShadows: false,
             engine: engine
         )
-        guard let cgImage = engine.context.createCGImage(composed, from: canvas, format: .RGBA8, colorSpace: GradeEngine.sRGB) else {
-            return nil
-        }
-        let image = NSImage(cgImage: cgImage, size: size)
-        layoutThumbnailCache[cacheKey] = image
-        return image
     }
 
     private func bumpThumbnailRevision() {
-        thumbnailRevision &+= 1
+        layoutThumbnails.revision &+= 1
     }
 
     func tearDown() {
@@ -813,6 +896,7 @@ final class CompositePlaybackEngine: ObservableObject {
         loadTask?.cancel()
         loadTask = nil
         tearDownAllChannels()
+        requestRedraw()
     }
 
     /// Extracts a single display-ready `NSImage` frame from `url` at `timeSeconds` for the interactive
@@ -948,7 +1032,9 @@ final class CompositePlaybackEngine: ObservableObject {
         let canvas = CGRect(origin: .zero, size: renderSize)
         let masterCMTime = TimelineEdits.roundedTime(currentTime)
 
-        guard let state = plan.frameState(at: masterCMTime) else {
+        let frameState = plan.frameState(at: masterCMTime)
+        lastDrawnScene = Self.isCrossfading(frameState) ? nil : Self.drawnScene(frameState)
+        guard let state = frameState else {
             return (CIImage(color: .black).cropped(to: canvas), canvas)
         }
 
@@ -978,6 +1064,42 @@ final class CompositePlaybackEngine: ObservableObject {
         }
 
         return (incoming, canvas)
+    }
+
+    private static func isCrossfading(_ state: CompositeFrameState?) -> Bool {
+        guard let state else { return false }
+        return state.outgoingScene != nil && state.transitionProgress < 1.0
+    }
+
+    private static func drawnScene(_ state: CompositeFrameState?) -> DrawnScene {
+        DrawnScene(sceneID: state?.scene.sceneID, sourceIDs: state?.slotSamples.mapValues(\.sourceID) ?? [:])
+    }
+
+    /// Whether drawing at the current time could differ from the last drawn frame. Plan, transport and size changes
+    /// ask for their own redraws, so only the passing of time matters here.
+    private func playbackPictureMayHaveChanged(in plan: CompositePlan) -> Bool {
+        let masterTime = TimelineEdits.roundedTime(currentTime)
+        let frameState = plan.frameState(at: masterTime)
+        if Self.isCrossfading(frameState) || lastDrawnScene != Self.drawnScene(frameState) { return true }
+        guard let state = frameState else { return false }
+        // Regions to hide can have start and end times.
+        if plan.project.hideIgnoredRegions, !plan.project.ignoreRegions.isEmpty { return true }
+
+        var samples = state.slotSamples.values.map { ($0.sourceID, $0.sampleTime.sourceTime) }
+        if case let .blurredSource(id) = state.scene.titleCard?.background {
+            samples.append((id, plan.clock.sampleTime(for: SourceSlotID(id), at: masterTime)?.sourceTime ?? .zero))
+        }
+        for (sourceID, sourceTime) in samples {
+            if let channel = channelKeyBySourceID[sourceID].flatMap({ channels[$0] }), let output = channel.videoOutput {
+                let time = displayTime(of: channel, output: output, sourceTime: sourceTime)
+                if channel.lastNormalizedImage == nil || (time.isValid && output.hasNewPixelBuffer(forItemTime: time)) {
+                    return true
+                }
+            }
+            // Grades are rendered for a time.
+            if sourceEdits[sourceID]?.effectiveVisualGrade() != nil { return true }
+        }
+        return false
     }
 
     private func renderPlannedScene(
@@ -1088,40 +1210,46 @@ final class CompositePlaybackEngine: ObservableObject {
         if channel.lastDecodedFrameSequence == frameSequence, let cached = channel.lastNormalizedImage {
             return cached
         }
-        guard let output = channel.videoOutput, let geometry = channel.geometry else {
+        guard let output = channel.videoOutput, channel.geometry != nil else {
             return channel.lastNormalizedImage
         }
 
-        let queryTime: CMTime
-        if isPlaying && channel.player.rate != 0 {
-            let hostItemTime = output.itemTime(forHostTime: CACurrentMediaTime())
-            queryTime = hostItemTime.isValid ? hostItemTime : sourceTime
-        } else {
-            queryTime = sourceTime
-        }
-
-        if queryTime.isValid {
-            let shouldPull = channel.lastNormalizedImage == nil || output.hasNewPixelBuffer(forItemTime: queryTime)
-            if shouldPull,
-               let pixels = output.copyPixelBuffer(forItemTime: queryTime, itemTimeForDisplay: nil) {
-                let effectiveInput = Self.resolvedInputProfile(
-                    for: pixels,
-                    configured: channel.inputProfile,
-                    trackTransfer: channel.trackTransfer
-                )
-                var presented = geometry.present(pixels, using: engine, input: effectiveInput)
-                if presented.extent.origin != .zero, !presented.extent.isInfinite {
-                    presented = presented.transformed(
-                        by: CGAffineTransform(translationX: -presented.extent.minX, y: -presented.extent.minY)
-                    )
-                }
-                channel.lastNormalizedImage = presented
-                channel.lastFrameHadHDRTransform = GradeEngine.receivesHDRInputTransform(pixels, input: effectiveInput)
-                channel.lastFetchedSourceTime = queryTime
-            }
+        let queryTime = displayTime(of: channel, output: output, sourceTime: sourceTime)
+        if queryTime.isValid,
+           channel.lastNormalizedImage == nil || output.hasNewPixelBuffer(forItemTime: queryTime) {
+            pullFrame(for: channel, at: queryTime)
         }
         channel.lastDecodedFrameSequence = frameSequence
         return channel.lastNormalizedImage
+    }
+
+    /// The item time whose frame belongs on screen now.
+    private func displayTime(of channel: PlayerChannel, output: AVPlayerItemVideoOutput, sourceTime: CMTime) -> CMTime {
+        guard isPlaying && channel.player.rate != 0 else { return sourceTime }
+        let hostItemTime = output.itemTime(forHostTime: CACurrentMediaTime())
+        return hostItemTime.isValid ? hostItemTime : sourceTime
+    }
+
+    /// Makes the player's frame at `time` the channel's current image. Returns false, changing nothing, if there is none.
+    @discardableResult
+    private func pullFrame(for channel: PlayerChannel, at time: CMTime) -> Bool {
+        guard let output = channel.videoOutput, let geometry = channel.geometry, time.isValid,
+              let pixels = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) else { return false }
+        let effectiveInput = Self.resolvedInputProfile(
+            for: pixels,
+            configured: channel.inputProfile,
+            trackTransfer: channel.trackTransfer
+        )
+        var presented = geometry.present(pixels, using: engine, input: effectiveInput)
+        if presented.extent.origin != .zero, !presented.extent.isInfinite {
+            presented = presented.transformed(
+                by: CGAffineTransform(translationX: -presented.extent.minX, y: -presented.extent.minY)
+            )
+        }
+        channel.lastNormalizedImage = presented
+        channel.lastFrameHadHDRTransform = GradeEngine.receivesHDRInputTransform(pixels, input: effectiveInput)
+        channel.lastFetchedSourceTime = time
+        return true
     }
 
     private func cachedVisualImage(
@@ -1169,9 +1297,7 @@ final class CompositePlaybackEngine: ObservableObject {
     private func startTimer() {
         playbackTimer?.invalidate()
         let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.playbackTick()
-            }
+            MainActor.assumeIsolated { self?.playbackTick() }
         }
         RunLoop.main.add(timer, forMode: .common)
         playbackTimer = timer
@@ -1194,6 +1320,7 @@ final class CompositePlaybackEngine: ObservableObject {
         }
         currentTime = min(max(0, duration), max(0, nextTime))
         updateActiveSceneID(for: currentTime, in: plan)
+        updateThumbnailSourceTime(for: currentTime, in: plan)
         let nextHalfScale = plan.project.output.halfScalePreview
         if halfScaleActive != nextHalfScale {
             halfScaleActive = nextHalfScale
@@ -1203,6 +1330,54 @@ final class CompositePlaybackEngine: ObservableObject {
         } else {
             syncPlayersForReverseShuttle(at: currentTime)
         }
+        if playbackPictureMayHaveChanged(in: plan) { requestRedraw() }
+    }
+
+    // MARK: Seeking
+
+    /// Seeks a channel. While one seek runs, only the latest target asked for is kept, and it follows when that seek
+    /// completes. Replacing a running seek instead would cancel it, and fast scrubbing would show no frames.
+    private func seek(_ channel: PlayerChannel, to target: CMTime, tolerance: CMTime = .zero) {
+        let isReady = channel.player.currentItem?.status == .readyToPlay
+        if channel.seekInFlight, isReady {
+            channel.pendingSeek = target
+            return
+        }
+        channel.seekToken &+= 1
+        let token = channel.seekToken
+        channel.pendingSeek = nil
+        // An item that isn't ready may never complete its seek, so nothing waits for it.
+        channel.seekInFlight = isReady
+        channel.player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) {
+            [weak self, weak channel] finished in
+            Task { @MainActor [weak self, weak channel] in
+                guard let self, let channel, channel.seekToken == token else { return }
+                self.seekCompleted(channel, finished: finished)
+            }
+        }
+    }
+
+    private func seekCompleted(_ channel: PlayerChannel, finished: Bool) {
+        channel.seekInFlight = false
+        let reached = channel.player.currentTime()
+        if let target = channel.pendingSeek {
+            channel.pendingSeek = nil
+            if !isPlaying {
+                if pullFrame(for: channel, at: reached) { requestRedraw() }
+                seek(channel, to: target)
+            } else if playbackRate > 0 {
+                // The playhead has moved on since that target.
+                syncPlayersDuringPlayback(at: currentTime, forceSeek: true, only: channel)
+            }
+            return
+        }
+        if isPlaying, playbackRate > 0 {
+            if channel.player.rate == 0, pullFrame(for: channel, at: reached) { requestRedraw() }
+            return
+        }
+        guard finished || !isPlaying else { return }
+        if !pullFrame(for: channel, at: reached) { channel.lastNormalizedImage = nil }
+        if !isPlaying, !channels.values.contains(where: { $0.seekInFlight }) { bumpThumbnailRevision() }
         requestRedraw()
     }
 
@@ -1210,23 +1385,18 @@ final class CompositePlaybackEngine: ObservableObject {
         guard let plan else { return }
         let masterTime = TimelineEdits.roundedTime(masterSeconds)
         let tolerance = CMTime(seconds: 0.04, preferredTimescale: 600)
-        for (channelKey, channel) in channels {
+        for channel in channels.values {
             if channel.player.rate != 0 {
                 channel.player.pause()
             }
             channel.player.isMuted = true
             guard let sample = sampleTime(for: channel, in: plan, at: masterTime) else { continue }
             let targetTime = sample.sourceTime
+            // The next tick seeks on from wherever a running seek ends up.
+            if channel.seekInFlight { continue }
             let currentSec = channel.player.currentTime().seconds
             if !currentSec.isFinite || abs(currentSec - targetTime.seconds) > 0.025 {
-                let key = channelKey
-                channel.player.seek(to: targetTime, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] finished in
-                    guard finished else { return }
-                    Task { @MainActor [weak self] in
-                        self?.channels[key]?.lastNormalizedImage = nil
-                        self?.requestRedraw()
-                    }
-                }
+                seek(channel, to: targetTime, tolerance: tolerance)
             }
         }
     }
@@ -1236,6 +1406,16 @@ final class CompositePlaybackEngine: ObservableObject {
         if activeSceneID != next {
             activeSceneID = next
         }
+    }
+
+    private func updateThumbnailSourceTime(for masterSeconds: Double, in plan: CompositePlan) {
+        let active = plan.project.sources.map { source in
+            guard let region = source.region else { return true }
+            return region.covers(timeSeconds: CompositeProject.nativeTime(for: source, atMasterSeconds: masterSeconds))
+        }
+        guard active != activeRegions else { return }
+        activeRegions = active
+        layoutThumbnails.sourceTime = masterSeconds
     }
 
     private func activeBlurredSourceIDs(in plan: CompositePlan, at masterTime: CMTime) -> Set<String> {
@@ -1259,25 +1439,20 @@ final class CompositePlaybackEngine: ObservableObject {
         return nil
     }
 
-    private func syncPlayersDuringPlayback(at masterSeconds: Double, forceSeek: Bool = false) {
+    private func syncPlayersDuringPlayback(at masterSeconds: Double, forceSeek: Bool = false,
+                                           only: PlayerChannel? = nil) {
         guard let plan else { return }
         let masterTime = TimelineEdits.roundedTime(masterSeconds)
-        let voicesByID = Dictionary(uniqueKeysWithValues: plan.audioVoices.map { ($0.sourceID, $0) })
-        let blurredIDs = activeBlurredSourceIDs(in: plan, at: masterTime)
-
-        for (channelKey, channel) in channels {
+        for channel in channels.values where only == nil || only === channel {
             guard let sample = sampleTime(for: channel, in: plan, at: masterTime) else {
                 if channel.player.rate != 0 { channel.player.pause() }
                 channel.player.isMuted = true
+                let blurredIDs = activeBlurredSourceIDs(in: plan, at: masterTime)
                 if channel.boundSourceIDs.contains(where: { blurredIDs.contains($0) }) {
                     let currentSec = channel.player.currentTime().seconds
-                    if forceSeek || channel.lastNormalizedImage == nil || !currentSec.isFinite || abs(currentSec) > 0.05 {
-                        channel.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-                            Task { @MainActor [weak self] in
-                                self?.channels[channelKey]?.lastNormalizedImage = nil
-                                self?.requestRedraw()
-                            }
-                        }
+                    let isAway = channel.lastNormalizedImage == nil || !currentSec.isFinite || abs(currentSec) > 0.05
+                    if forceSeek || (isAway && !channel.seekInFlight) {
+                        seek(channel, to: .zero)
                     }
                 }
                 continue
@@ -1305,8 +1480,9 @@ final class CompositePlaybackEngine: ObservableObject {
 
             if !shouldPlay {
                 if channel.player.rate != 0 { channel.player.pause() }
-                if forceSeek || abs(channel.player.currentTime().seconds - targetTime.seconds) > 0.08 {
-                    channel.player.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero)
+                let isAway = abs(channel.player.currentTime().seconds - targetTime.seconds) > 0.08
+                if forceSeek || (isAway && !channel.seekInFlight) {
+                    seek(channel, to: targetTime)
                 }
                 continue
             }
@@ -1315,8 +1491,8 @@ final class CompositePlaybackEngine: ObservableObject {
             let targetSeconds = targetTime.seconds
             let drift = playerSeconds.isFinite && targetSeconds.isFinite ? abs(playerSeconds - targetSeconds) : .infinity
 
-            if forceSeek || drift > 0.14 {
-                channel.player.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero)
+            if forceSeek || (drift > 0.14 && !channel.seekInFlight) {
+                seek(channel, to: targetTime)
             }
             let effectivePlaybackRate = playbackRate.isFinite && playbackRate > 0 ? playbackRate : 1.0
             let targetRate = Float(sample.instantaneousRate * effectivePlaybackRate)
@@ -1329,29 +1505,20 @@ final class CompositePlaybackEngine: ObservableObject {
     private func syncPlayersForScrub(at masterSeconds: Double) {
         guard let plan else { return }
         let masterTime = TimelineEdits.roundedTime(masterSeconds)
-        seekRevision &+= 1
-        let revision = seekRevision
         let blurredIDs = activeBlurredSourceIDs(in: plan, at: masterTime)
 
-        for (channelKey, channel) in channels {
-            channel.player.pause()
+        for channel in channels.values {
+            if channel.player.rate != 0 { channel.player.pause() }
             let targetTime: CMTime
             if let sample = sampleTime(for: channel, in: plan, at: masterTime) {
                 targetTime = sample.sourceTime
             } else if channel.boundSourceIDs.contains(where: { blurredIDs.contains($0) }) {
                 targetTime = .zero
             } else {
+                channel.pendingSeek = nil
                 continue
             }
-            let key = channelKey
-            channel.player.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    guard let self, self.seekRevision == revision else { return }
-                    self.channels[key]?.lastNormalizedImage = nil
-                    self.bumpThumbnailRevision()
-                    self.requestRedraw()
-                }
-            }
+            seek(channel, to: targetTime)
         }
     }
 
@@ -1380,7 +1547,9 @@ final class CompositePlaybackEngine: ObservableObject {
         preloadedBorderImages = [:]
         preloadedPartImages = [:]
         loadedLayoutAssetPaths = []
-        layoutThumbnailCache.removeAll()
+        layoutThumbnails.entries = [:]
+        layoutThumbnails.pending = [:]
+        layoutThumbnails.generation &+= 1
         lastRegionStateHash = 0
         bumpThumbnailRevision()
     }
@@ -1456,6 +1625,48 @@ final class CompositePlaybackEngine: ObservableObject {
             return trackTransfer == .pq ? .pq : .hlg
         }
         return .display
+    }
+
+    /// Runs `load` for each request, at most three at a time, and returns the results in request order.
+    private nonisolated static func loadConcurrently<Request: Sendable, Output: Sendable>(
+        _ requests: [Request],
+        _ load: @escaping @Sendable (Request) async -> Output
+    ) async -> [Output] {
+        await withTaskGroup(of: (Int, Output).self) { group in
+            var results = [Output?](repeating: nil, count: requests.count)
+            for (index, request) in requests.enumerated() {
+                if index >= 3, let (finished, output) = await group.next() { results[finished] = output }
+                group.addTask { (index, await load(request)) }
+            }
+            for await (finished, output) in group { results[finished] = output }
+            return results.compactMap { $0 }
+        }
+    }
+
+    private nonisolated static func loadStill(url: URL, inputProfile: InputProfile, engine: GradeEngine) -> StillLoad {
+        guard !Task.isCancelled else { return .failed }
+        guard FileManager.default.fileExists(atPath: url.path) else { return .missing }
+        return CompositeRender.loadNormalizedStill(url: url, inputProfile: inputProfile, engine: engine)
+            .map(StillLoad.loaded) ?? .failed
+    }
+
+    private static func loadChannel(key: DecodeChannelKey, url: URL) async -> ChannelLoad {
+        guard !Task.isCancelled else { return .cancelled }
+        guard FileManager.default.fileExists(atPath: url.path) else { return .missing }
+        do {
+            return .loaded(try await makePlayerChannel(
+                key: key,
+                url: url,
+                needsVideo: key.needsVideo,
+                inputProfile: key.inputProfile
+            ))
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    private static func tearDown(_ channels: [PlayerChannel]) {
+        for channel in channels { channel.tearDown() }
     }
 
     private static func makePlayerChannel(

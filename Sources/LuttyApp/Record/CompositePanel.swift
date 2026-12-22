@@ -255,28 +255,18 @@ struct CompositePanel: View {
 
     private func layoutTile(_ layout: CompositeLayout) -> some View {
         let isSelected = composite.activeLayoutID == layout.id
-        let thumb = composite.playback.renderLayoutThumbnail(
-            for: layout,
-            size: CGSize(width: 128, height: 72),
-            focusSourceID: composite.selectedScene?.focusSourceID,
-            secondarySourceID: composite.selectedScene?.secondarySourceID,
-            cameraSourceID: composite.selectedScene?.cameraSourceID,
-            titleCard: composite.selectedScene?.titleCard
-        )
         return Button {
             composite.switchLayout(id: layout.id)
         } label: {
             VStack(spacing: 3) {
                 ZStack(alignment: .topLeading) {
-                    if let thumb, !composite.project.sources.isEmpty {
-                        Image(nsImage: thumb)
-                            .resizable()
-                            .aspectRatio(16.0 / 9.0, contentMode: .fill)
-                            .frame(height: 48)
-                            .clipped()
-                    } else {
+                    CompositeLayoutTileImage(
+                        playback: composite.playback,
+                        layout: layout,
+                        scene: composite.selectedScene,
+                        hasSources: !composite.project.sources.isEmpty
+                    ) {
                         schematicPreview(for: layout)
-                            .frame(height: 48)
                     }
                     Text("\(layout.number)")
                         .font(LuttyTheme.microFont.weight(.bold).monospacedDigit())
@@ -1080,6 +1070,35 @@ struct CompositePanel: View {
             } else if let notice = composite.notice {
                 LuttyRowNote(notice)
             }
+        }
+    }
+}
+
+/// A layout tile's picture. A view of its own, so a new thumbnail doesn't re-evaluate the whole panel.
+private struct CompositeLayoutTileImage<Schematic: View>: View {
+    let playback: CompositePlaybackEngine
+    let layout: CompositeLayout
+    let scene: CompositeScene?
+    let hasSources: Bool
+    @ViewBuilder let schematic: Schematic
+
+    var body: some View {
+        if hasSources, let image = playback.layoutThumbnail(
+            for: layout,
+            size: CGSize(width: 128, height: 72),
+            focusSourceID: scene?.focusSourceID,
+            secondarySourceID: scene?.secondarySourceID,
+            cameraSourceID: scene?.cameraSourceID,
+            titleCard: scene?.titleCard
+        ) {
+            Image(nsImage: image)
+                .resizable()
+                .aspectRatio(16.0 / 9.0, contentMode: .fill)
+                .frame(height: 48)
+                .clipped()
+        } else {
+            schematic
+                .frame(height: 48)
         }
     }
 }

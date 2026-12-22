@@ -20,7 +20,7 @@ package struct NLETimelineRuler: View {
     package let snappingEnabled: Bool
     package let canScrub: Bool
     package var compact: Bool = false
-    @ObservedObject package var state: NLETimelineViewState
+    package let state: NLETimelineViewState
     package let onScrub: (Double, NLEScrubPhase) -> Void
 
     @Environment(\.displayScale) private var displayScale
@@ -76,14 +76,13 @@ package struct NLETimelineRuler: View {
             }
 
             // Lightweight hover hairline overlay
-            if let hovered = state.hoveredTime, duration > 0, pixelsPerSecond > 0, hovered >= 0, hovered <= duration {
-                let hx = CGFloat(NLETimelineGeometry.x(forTime: hovered, pixelsPerSecond: pixelsPerSecond, displayScale: scale))
-                Rectangle()
-                    .fill(LuttyTheme.accent.opacity(0.75))
-                    .frame(width: 1, height: height)
-                    .offset(x: hx)
-                    .allowsHitTesting(false)
-            }
+            NLERulerHoverHairline(
+                state: state,
+                duration: duration,
+                pixelsPerSecond: pixelsPerSecond,
+                height: height,
+                displayScale: scale
+            )
 
             // Lightweight moving playhead cap triangle overlay
             if duration > 0, pixelsPerSecond > 0 {
@@ -218,6 +217,26 @@ package struct NLETimelineRuler: View {
         self.compact = compact
         self.state = state
         self.onScrub = onScrub
+    }
+}
+
+/// The only ruler view that reads `hoveredTime`, so a pointer move redraws this line and nothing else.
+private struct NLERulerHoverHairline: View {
+    let state: NLETimelineViewState
+    let duration: Double
+    let pixelsPerSecond: Double
+    let height: CGFloat
+    let displayScale: Double
+
+    var body: some View {
+        if let hovered = state.hoveredTime, duration > 0, pixelsPerSecond > 0, hovered >= 0, hovered <= duration {
+            let hx = CGFloat(NLETimelineGeometry.x(forTime: hovered, pixelsPerSecond: pixelsPerSecond, displayScale: displayScale))
+            Rectangle()
+                .fill(LuttyTheme.accent.opacity(0.75))
+                .frame(width: 1, height: height)
+                .offset(x: hx)
+                .allowsHitTesting(false)
+        }
     }
 }
 

@@ -1,40 +1,46 @@
 import CoreGraphics
 import Foundation
 import LuttyCore
+import Observation
 import SwiftUI
 import LuttyTimeline
 import LuttyDesignSystem
 
 /// Observable UI state for an `NLETimelineView` instance (zoom, scroll, snapping, hover, snap guide, transition selection).
+///
+/// Each property is tracked on its own, so hovering or scrolling redraws only the views that read `hoveredTime` or
+/// `scrollOffset`. Read those two in leaf views. `ObservableObject` never publishes here. It lets views that still
+/// declare `@ObservedObject` hold the state.
 @MainActor
+@Observable
 package final class NLETimelineViewState: ObservableObject {
     /// Horizontal scale in points per second; `nil` means Fit to View.
-    @Published package var pixelsPerSecond: Double? = nil
+    package var pixelsPerSecond: Double? = nil
     /// Whether magnetic snapping to cuts, moments, overlays, and beats is active.
-    @Published package var snappingEnabled: Bool = true
+    package var snappingEnabled: Bool = true
     /// Edited timeline time currently under the pointer on the ruler, if any.
-    @Published package var hoveredTime: Double? = nil
+    package var hoveredTime: Double? = nil
     /// Active snap guide rendered across mounted lanes while dragging/scrubbing.
-    @Published package var activeSnapGuide: NLESnapResult? = nil
+    package var activeSnapGuide: NLESnapResult? = nil
     /// Currently selected transition join ID (for interactive transition editing).
-    @Published package var selectedTransitionID: String? = nil
+    package var selectedTransitionID: String? = nil
     /// Item ID temporarily highlighted while hovering a targeted action button (`UX-082`).
-    @Published package var highlightedItemID: String? = nil
+    package var highlightedItemID: String? = nil
     /// Live floating trim readout while dragging a clip/freeze edge or rolling a cut (`UX-080`).
-    @Published package var activeTrimTooltip: String? = nil
+    package var activeTrimTooltip: String? = nil
     /// Active shot-detection sensitivity for re-thresholding pending suggestions (`UX-283`).
-    @Published package var shotSensitivity: NLEShotSensitivity = .balanced
+    package var shotSensitivity: NLEShotSensitivity = .balanced
     /// Per-size-class user override for timeline lane height (`UX-243`: `nil` = automatic).
-    @Published package var smallWindowHeightOverride: NLELane.HeightClass?
-    @Published package var largeWindowHeightOverride: NLELane.HeightClass?
+    package var smallWindowHeightOverride: NLELane.HeightClass?
+    package var largeWindowHeightOverride: NLELane.HeightClass?
     /// Most recently measured horizontal viewport width of the scrollable track area.
-    @Published package var lastViewportWidth: CGFloat = 0
+    package var lastViewportWidth: CGFloat = 0
     /// Current horizontal scroll offset reported by `NLEHorizontalScrollBridge`.
-    @Published package var scrollOffset: CGFloat = 0
+    package var scrollOffset: CGFloat = 0
     /// Programmatic scroll offset waiting to be applied by `NLEHorizontalScrollBridge`.
-    @Published package var pendingScrollOffset: CGFloat? = nil
+    package var pendingScrollOffset: CGFloat? = nil
     /// True while the user is actively scrolling the horizontal track area.
-    @Published package var isUserScrolling: Bool = false
+    package var isUserScrolling: Bool = false
 
     private static let smallHeightDefaultsKey = "lutty.timeline.heightClass.small"
     private static let largeHeightDefaultsKey = "lutty.timeline.heightClass.large"

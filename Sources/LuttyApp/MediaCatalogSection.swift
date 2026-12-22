@@ -614,15 +614,6 @@ private struct MediaBadgeRead: Sendable {
 }
 
 extension Workspace {
-    /// True when the open library contains at least two non-Matroska videos that could form clip-version stacks.
-    var hasVersionableVideoPair: Bool {
-        var count = 0
-        for url in media where MediaFormats.isVideo(url) && !MediaFormats.isMatroska(url) {
-            count += 1
-            if count >= 2 { return true }
-        }
-        return false
-    }
 
     /// Whether capture metadata reads from disk are needed for the active sort, group, filter, search, or version stacks.
     var mediaCatalogMetadataNeeded: Bool {

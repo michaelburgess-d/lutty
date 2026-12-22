@@ -92,6 +92,11 @@ package struct NLEHorizontalScrollBridge: NSViewRepresentable {
             )
 
             handleBoundsDidChange()
+            // `NLEPendingScrollBridge` updates only when the pending offset changes, so one set before this view had
+            // a scroll view to move is applied here.
+            DispatchQueue.main.async { [weak self] in
+                self?.applyPendingScrollIfNeeded(targetOffset: self?.state?.pendingScrollOffset)
+            }
         }
 
         @objc private func boundsDidChange(_ notification: Notification) {
@@ -162,6 +167,20 @@ package struct NLEHorizontalScrollBridge: NSViewRepresentable {
     package init(state: NLETimelineViewState, pendingScrollOffset: CGFloat?) {
         self.state = state
         self.pendingScrollOffset = pendingScrollOffset
+    }
+}
+
+/// `NLEHorizontalScrollBridge` for a timeline's pending scroll. It alone reads the pending offset, so following the
+/// playhead does not redraw the lanes' container.
+package struct NLEPendingScrollBridge: View {
+    package let state: NLETimelineViewState
+
+    package init(state: NLETimelineViewState) {
+        self.state = state
+    }
+
+    package var body: some View {
+        NLEHorizontalScrollBridge(state: state, pendingScrollOffset: state.pendingScrollOffset)
     }
 }
 

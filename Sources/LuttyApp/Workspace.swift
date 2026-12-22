@@ -8,12 +8,22 @@ import SwiftUI
 import UniformTypeIdentifiers
 import LuttyGeneration
 import LuttySemantic
+import LuttyTimeline
 import LuttyUnify
 import LuttyProject
 
 @Observable @MainActor
 private final class PlaybackPosition {
-    var seconds = 0.0
+    var seconds = 0.0 { didSet { updateInsideClip() } }
+    @ObservationIgnored var duration = 0.0 { didSet { updateInsideClip() } }
+    /// `seconds` is past the clip's start and before its end. Assigned only when it changes, so a view that reads
+    /// this does not redraw on every playback tick.
+    private(set) var insideClip = false
+
+    private func updateInsideClip() {
+        let inside = seconds > 0 && seconds < duration
+        if inside != insideClip { insideClip = inside }
+    }
 }
 
 @Observable @MainActor
@@ -341,10 +351,10 @@ final class Workspace: ObservableObject {
     /// second writable copy: a capture session changes its in-memory `captureLayout`, otherwise the person's saved
     /// `LuttySettings.layout`. The value is normalized and written once, only when it changed. Layout is a setting,
     /// not an edit, so nothing here touches grade history or Automation.
-    func changeLayout(_ change: (inout LayoutPreferences) -> Void) {
+    func changeLayout(dragging: Bool = false, _ change: (inout LayoutPreferences) -> Void) {
         let previousInspector = layout.inspector
         let previousLanes = layout.lanes
-        let changed = layoutStore.change(change)
+        let changed = layoutStore.change(dragging: dragging, change)
         guard changed else { return }
         if layout.inspector != previousInspector {
             inspectorAutoRevealed = false
@@ -402,7 +412,7 @@ final class Workspace: ObservableObject {
     /// The matching local mask layer in `grade.styleLayers` while drilled in on `Styles › Look`, else `nil`.
     var drilledLocalMaskLayer: StyleLayerDecision? {
         guard let id = stylesDrilledMaskID,
-              let layer = grade.styleLayers.first(where: { $0.id == id }),
+              let layer = followingStyles({ grade.styleLayers.first(where: { $0.id == id }) }),
               layer.mask != .whole else {
             return nil
         }
@@ -708,12 +718,15 @@ final class Workspace: ObservableObject {
     }
     @Published var media: [URL] = [] {
         didSet {
+            mediaRevision &+= 1
+            sortedLibrary = nil
             invalidateMediaLists()
             refreshMediaCatalog(retryFailed: true)
         }
     }
     @Published var examples: [URL] = [] {
         didSet {
+            exampleFiles = Set(examples)
             cachedExamples = nil
             refreshMediaCatalog()
             // Tutorial steps name their samples by base name; they resolve against the bundled examples.
@@ -827,11 +840,17 @@ final class Workspace: ObservableObject {
     }()
     /// Quick Look panel for unmodified original preview (`⌘Y`, plan 53 / 94).
     private(set) lazy var quickLookOriginal = QuickLookOriginalController(workspace: self)
-    @Published var editHistory = EditHistory(
+    /// Holds `editHistory` and sends each new value.
+    let editHistoryChanges = CurrentValueSubject<EditHistory, Never>(EditHistory(
         limit: LuttySettings.shared.historyMaxEntries,
         coalesceWindow: .milliseconds(LuttySettings.shared.historyCoalesceMs)
-    ) {
-        didSet {
+    ))
+    var editHistory: EditHistory {
+        get { editHistoryChanges.value }
+        set {
+            // Later ticks of one drag merge into its entry, so nothing that lists the history changes.
+            if !quietSliderTick || !newValue.hasSameEntries(as: editHistoryChanges.value) { objectWillChange.send() }
+            editHistoryChanges.value = newValue
             if !applyingEditHistory, lastCommandNotice != nil {
                 lastCommandNotice = nil
             }
@@ -842,7 +861,7 @@ final class Workspace: ObservableObject {
     var editIntent: (label: String, scope: EditScope, resetCuts: Bool)?
     let posters = MediaPosters()
     var posterCache = PinnedLRUCache<URL>()
-    let rawPreviewCache = PreviewMedia.RawPreviewCache()
+    let rawPreviewCache = RawPreviewStore()
     var currentFolder: URL? {
         didSet {
             if let folder = currentFolder, folder != oldValue, !isCaptureSession {
@@ -861,7 +880,7 @@ final class Workspace: ObservableObject {
     }
     var folderScanRequest = 0
     var requestedFolder: URL?
-    var mediaDates: [URL: Date] = [:]
+    var mediaDates: [URL: Date] = [:] { didSet { sortedLibrary = nil } }
     var mediaInfoRevision: Int {
         get { searchStore.mediaInfoRevision }
         set {
@@ -879,11 +898,61 @@ final class Workspace: ObservableObject {
     private var cachedMedia: [URL]?
     private var cachedMarkedMedia: (revision: Int, urls: [URL])?
     private var cachedExamples: [URL]?
+    /// Counts changes to `media`, for facts derived from the whole library.
+    private(set) var mediaRevision = 0
+    private var cachedPickedMedia: (media: Int, marks: Int, urls: [URL])?
+    private var cachedVersionablePair: (media: Int, value: Bool)?
+    private var listPositions = ListPositionCache<URL>(limit: 6)
+    /// `examples` as a set, kept by its observer.
+    private(set) var exampleFiles: Set<URL> = []
+    /// The whole library in the current ungrouped order, before search and kind, so typing never sorts.
+    private var sortedLibrary: SortedLibrary?
+
+    private struct SortedLibrary {
+        let sort: MediaSort
+        let direction: MediaGrouping.SortDirection
+        let usesCatalog: Bool
+        /// The metadata the order was made from, or nil for Name and Modified, which read only `media` and
+        /// `mediaDates`; those clear the order themselves.
+        let catalogRevision: Int?
+        let urls: [URL]
+    }
 
     func invalidateMediaLists() {
         cachedMedia = nil
         cachedMarkedMedia = nil
         cachedExamples = nil
+        if sortedLibrary?.catalogRevision != nil { sortedLibrary = nil }
+    }
+
+    /// Picked files in the whole library, in library order.
+    var pickedMedia: [URL] {
+        let marks = workflow.markRevision
+        if let cachedPickedMedia, cachedPickedMedia.media == mediaRevision, cachedPickedMedia.marks == marks {
+            return cachedPickedMedia.urls
+        }
+        let urls = media.filter { workflow.mark(for: $0) == .pick }
+        cachedPickedMedia = (mediaRevision, marks, urls)
+        return urls
+    }
+
+    /// True when the open library contains at least two non-Matroska videos that could form clip-version stacks.
+    var hasVersionableVideoPair: Bool {
+        if let cachedVersionablePair, cachedVersionablePair.media == mediaRevision { return cachedVersionablePair.value }
+        var videos = media.lazy.filter { MediaFormats.isVideo($0) && !MediaFormats.isMatroska($0) }.makeIterator()
+        let value = videos.next() != nil && videos.next() != nil
+        cachedVersionablePair = (mediaRevision, value)
+        return value
+    }
+
+    /// First position of each file in `urls`, for lookups made on every render.
+    func positions(in urls: [URL]) -> [URL: Int] {
+        listPositions.positions(in: urls)
+    }
+
+    /// Whether the library or the bundled examples list the file.
+    func listsMedia(_ url: URL) -> Bool {
+        exampleFiles.contains(url) || positions(in: media)[url] != nil
     }
 
     private func mediaOrderChanged(_ changed: Bool) {
@@ -902,7 +971,7 @@ final class Workspace: ObservableObject {
         if let cachedMedia {
             sorted = cachedMedia
         } else {
-            sorted = filteredMedia(media)
+            sorted = filteredMedia(media, isLibrary: true)
             cachedMedia = sorted
         }
         guard workflow.mediaMarkFilter != nil else { return sorted }
@@ -935,7 +1004,9 @@ final class Workspace: ObservableObject {
 
     /// Selected files that the filters hide. They stay selected and are included when the selection is used.
     var hiddenSelectionCount: Int {
-        batchSelection.isEmpty ? 0 : LibrarySelection.hiddenCount(batchSelection, shown: visibleMedia)
+        guard !batchSelection.isEmpty else { return 0 }
+        let shown = positions(in: visibleMedia)
+        return LibrarySelection.hiddenCount(batchSelection) { shown[$0] != nil }
     }
 
     /// "12 selected (3 hidden by filters)".
@@ -967,7 +1038,35 @@ final class Workspace: ObservableObject {
         return place.localizedCaseInsensitiveContains(search)
     }
 
-    private func filteredMedia(_ urls: [URL]) -> [URL] {
+    /// `media` in the current ungrouped order, or nil when the order depends on the filtered set (groups and
+    /// metadata filters) or on analysis results that change without a list change.
+    private func libraryInOrder() -> [URL]? {
+        let usesCatalog = mediaCatalogNeeded
+        let order = mediaSort.order
+        let readsOnlyScanFacts = !usesCatalog || order == .name || order == .modified
+        guard !usesCatalog || (mediaGroup == .none && mediaFilter.isEmpty),
+              readsOnlyScanFacts || order == .captured || order == .duration || order == .size else { return nil }
+        let direction = mediaSortDirection
+        let catalogRevision = readsOnlyScanFacts ? nil : mediaCatalog.revision
+        if let sortedLibrary, sortedLibrary.sort == mediaSort, sortedLibrary.direction == direction,
+           sortedLibrary.usesCatalog == usesCatalog, sortedLibrary.catalogRevision == catalogRevision {
+            return sortedLibrary.urls
+        }
+        let urls: [URL]
+        if !usesCatalog {
+            urls = LibraryListing.scanOrder(media, modified: mediaSort == .modified ? mediaDates : nil)
+        } else if readsOnlyScanFacts {
+            urls = MediaGrouping.sort(media.map { MediaGrouping.Item(url: $0, modificationDate: mediaDates[$0]) },
+                                      by: order, direction: direction).map(\.url)
+        } else {
+            urls = catalogOrdered(media)
+        }
+        sortedLibrary = SortedLibrary(sort: mediaSort, direction: direction, usesCatalog: usesCatalog,
+                                      catalogRevision: catalogRevision, urls: urls)
+        return urls
+    }
+
+    private func filteredMedia(_ urls: [URL], isLibrary: Bool = false) -> [URL] {
         if semanticLoaded, let anchor = semantic.similarAnchor, !semantic.isFinding || !semantic.rankedMatches.isEmpty {
             let kindFilter = LibraryFilter(search: "", kind: mediaKind.filterKind)
             let available = Set(urls)
@@ -1022,25 +1121,19 @@ final class Workspace: ObservableObject {
         // Mark filtering is cached separately in `visibleMedia`, because marks change without a list change.
         let filter = LibraryFilter(search: "", kind: mediaKind.filterKind)
         let search = mediaSearch
-        let filtered = urls.filter { url in
+        func matches(_ url: URL) -> Bool {
             guard filter.matches(name: url.lastPathComponent, isVideo: GradeEngine.isVideo(url), mark: .unmarked) else {
                 return false
             }
             return filenameOrPlaceMatches(url, search: search)
         }
+        if isLibrary, let ordered = libraryInOrder() {
+            return search.isEmpty && !filter.isActive ? ordered : ordered.filter { matches($0) }
+        }
+        let filtered = urls.filter { matches($0) }
         // Name and Modified without a group or metadata filter keep the immediate scan-based order.
         if mediaCatalogNeeded { return catalogOrdered(filtered) }
-        if mediaSort == .interest || mediaSort == .moments {
-            return MediaGrouping.sort(mediaGroupingItems(filtered), by: mediaSort.order).map(\.url)
-        }
-        return filtered.sorted { left, right in
-            if mediaSort == .modified {
-                let a = mediaDates[left] ?? .distantPast
-                let b = mediaDates[right] ?? .distantPast
-                if a != b { return a > b }
-            }
-            return left.lastPathComponent.localizedStandardCompare(right.lastPathComponent) == .orderedAscending
-        }
+        return LibraryListing.scanOrder(filtered, modified: mediaSort == .modified ? mediaDates : nil)
     }
 
     var visibleExamples: [URL] {
@@ -1054,7 +1147,7 @@ final class Workspace: ObservableObject {
 
     func mediaTitle(_ url: URL) -> String {
         let name = url.deletingPathExtension().lastPathComponent
-        guard examples.contains(url) else { return name }
+        guard exampleFiles.contains(url) else { return name }
         return switch name {
         case "Lavender-Rec709": "Lavender · Rec.709"
         case "Lavender-Stereo-Demo": "Lavender · Stereo"
@@ -1067,7 +1160,21 @@ final class Workspace: ObservableObject {
         }
     }
 
-    @Published var looks: [Cube] = []
+    @Published var looks: [Cube] = [] {
+        didSet {
+            cachedStyleList = nil
+            cachedRepeatedStyleTitles = nil
+        }
+    }
+    private var cachedStyleList: (collection: StyleCollection?, search: String, styles: [Cube], repeated: Set<String>)?
+    private var cachedRepeatedStyleTitles: Set<String>?
+    /// Titles shared by two or more of the built-in and imported styles.
+    var repeatedStyleTitles: Set<String> {
+        if let cachedRepeatedStyleTitles { return cachedRepeatedStyleTitles }
+        let titles = EditorLabels.repeatedTitles((stockStyles + looks).map(\.title))
+        cachedRepeatedStyleTitles = titles
+        return titles
+    }
     @Published var customStyles: [CustomAdjustmentStyle] = []
     @Published var unsupportedStyles: [URL: String] = [:]
     let stockStyles = StockLook.allCases.filter { $0 != .natural }.map { Cube(stock: $0) }
@@ -1119,7 +1226,83 @@ final class Workspace: ObservableObject {
             sliderGesture = nil
         }
         automation.sliderEditing(editing)
+        sliderTickKey = nil
+        if !editing {
+            if hadQuietSliderTicks {
+                hadQuietSliderTicks = false
+                objectWillChange.send()
+            }
+            menuRefresh.sliderEnded()
+        }
     }
+
+    /// What the window outside the Inspector shows about the open file's edits.
+    private struct SliderTickSummary: Equatable {
+        let edited: Bool
+        let line: EditsLineSummary
+        let scopes: Set<EditScope>
+        let brushMask: StyleMaskMode?
+    }
+
+    /// True while `grade` takes a drag's later ticks on one Styles or Picture slider. Those reach only the views
+    /// that read `grade` (`OpenEditStore`). The first tick, the drag's end and every other change publish
+    /// `objectWillChange` as usual.
+    private var quietSliderTick = false
+    private var hadQuietSliderTicks = false
+    private var sliderTickKey: String?
+    private var sliderTickSummary: SliderTickSummary?
+    private var sliderTickTimeline: NLETimelineSnapshot?
+    /// Changes with the timeline's badges during a slider drag, when no `objectWillChange` announces them.
+    var timelineBadgeRevision: Int { editStore.timelineBadgeRevision }
+
+    /// Reads `grade` without redrawing the calling view on a drag's quiet ticks. Only for values that
+    /// `SliderTickSummary` covers or a slider cannot change; the next `objectWillChange` refreshes them.
+    func ignoringSliderTicks<Value>(_ body: () -> Value) -> Value {
+        editStore.ignoringReads(body)
+    }
+
+    /// As `ignoringSliderTicks`, for values from the style layers: a drag on a style's own slider still redraws the
+    /// calling view, and a picture adjustment's does not.
+    func followingStyles<Value>(_ body: () -> Value) -> Value {
+        _ = editStore.styleTickRevision
+        return editStore.ignoringReads(body)
+    }
+
+    private func isQuietSliderTick(from original: Grade, to next: Grade) -> Bool {
+        // The button check keeps a slider that never reports its end from holding the window back.
+        guard sliderGesture != nil, NSEvent.pressedMouseButtons & 1 != 0, editIntent == nil, !switchingMedia,
+              !applyingEditHistory, tutorials.run == nil, !multiPreview.isActive,
+              let key = continuousEditKey(from: original, to: next),
+              !key.hasPrefix("picture.depth."),
+              ["picture.", "shotPicture.", "layerAdj.", "strength.", "glow.", "grain.", "halation."]
+                .contains(where: { key.hasPrefix($0) }) else {
+            sliderTickKey = nil
+            return false
+        }
+        defer { sliderTickKey = key }
+        return sliderTickKey == key
+    }
+
+    private func updateSliderTickSummary(quiet: Bool) {
+        guard let sliderTickKey, let selection else { return }
+        if quiet, !sliderTickKey.hasPrefix("picture."), !sliderTickKey.hasPrefix("shotPicture.") {
+            editStore.styleTickRevision += 1
+        }
+        let regions = columnRegions
+        let timeline = regions.showsLanes && regions.transport == .clip ? nleTimelineSnapshot(playheadTime: 0) : nil
+        if quiet, timeline != sliderTickTimeline { editStore.timelineBadgeRevision += 1 }
+        sliderTickTimeline = timeline
+        let input = editSummaryInput
+        let summary = SliderTickSummary(edited: isEdited(selection), line: EditSummaryGenerator.editsLine(for: input),
+                                        scopes: EditSummaryGenerator.editedScopes(for: input),
+                                        brushMask: activeBrushMask)
+        if quiet {
+            hadQuietSliderTicks = true
+            if summary != sliderTickSummary { objectWillChange.send() }
+        }
+        sliderTickSummary = summary
+    }
+    private(set) lazy var menuRefresh = MenuRefresh(workspace: self)
     @Published var selectedTextOverlay: UUID? {
         didSet { if selectedTextOverlay != nil { selectedMomentID = nil } }
     }
@@ -1146,9 +1329,12 @@ final class Workspace: ObservableObject {
 
     var activeBrushMask: StyleMaskMode? {
         guard page == .looks, styleBrush.enabled, sourceSize.width > 0, sourceSize.height > 0 else { return nil }
-        return grade.styleLayers.first {
-            $0.id == selectedStyleLayer && ($0.mask.usesBrush || $0.mask == .smart) && $0.enabled && $0.hasActiveContent
-        }?.mask
+        return ignoringSliderTicks {
+            grade.styleLayers.first {
+                $0.id == selectedStyleLayer && ($0.mask.usesBrush || $0.mask == .smart)
+                    && $0.enabled && $0.hasActiveContent
+            }?.mask
+        }
     }
 
     var brushEditing: Bool { activeBrushMask != nil }
@@ -1377,7 +1563,8 @@ final class Workspace: ObservableObject {
 
     func tileStyle(_ look: Cube) -> StyleLayerDecision? {
         guard let key = styleToken(look) else { return nil }
-        if let layer = grade.styleLayers.first(where: { $0.styleKey == key && $0.mask == .whole }) { return layer }
+        let layers = followingStyles { grade.styleLayers }
+        if let layer = layers.first(where: { $0.styleKey == key && $0.mask == .whole }) { return layer }
         guard let legacy = legacyStyleLayer, legacy.styleKey == key else { return nil }
         return StyleLayerDecision(id: originalStyleID, name: look.title, styleKey: key, strength: legacy.strength)
     }
@@ -1524,7 +1711,19 @@ final class Workspace: ObservableObject {
             brushTarget: maskedTargetID, in: settings.styleLayers)
     }
 
-    var visibleStyles: [Cube] {
+    /// The Style Library's list for the current collection and search, with the titles that repeat within it.
+    var visibleStyleList: (styles: [Cube], repeated: Set<String>) {
+        let search = styleSearch
+        if let cached = cachedStyleList, cached.collection == styleCollection, cached.search == search {
+            return (cached.styles, cached.repeated)
+        }
+        let styles = visibleStyles
+        let repeated = EditorLabels.repeatedTitles(styles.map(\.title))
+        cachedStyleList = (styleCollection, search, styles, repeated)
+        return (styles, repeated)
+    }
+
+    private var visibleStyles: [Cube] {
         let available = styleCollection.map { collection in
             stockStyles.filter { $0.stockLook?.collection == collection }
         } ?? (stockStyles + looks)
@@ -1672,7 +1871,30 @@ final class Workspace: ObservableObject {
         }
     }
     @Published var batchFrameProcessing = ExportFrameProcessing()
-    @Published var superResolutionAssetStatus: String = SuperResolutionAsset.status()
+    /// VideoToolbox is asked when something first needs the answer, so launch does not wait for it.
+    var superResolutionAssetStatus: String {
+        get {
+            if let loadedSuperResolutionAssetStatus { return loadedSuperResolutionAssetStatus }
+            let status = SuperResolutionAsset.status()
+            loadedSuperResolutionAssetStatus = status
+            return status
+        }
+        set {
+            objectWillChange.send()
+            loadedSuperResolutionAssetStatus = newValue
+        }
+    }
+    private var loadedSuperResolutionAssetStatus: String?
+    /// Asks VideoToolbox off the main thread once launch is over, so the first visit to Export does not wait either.
+    func prepareSuperResolutionAssetStatus() async {
+        guard loadedSuperResolutionAssetStatus == nil else { return }
+        let status = await Task.detached(priority: .utility) {
+            _ = FrameFXSupport.capabilities
+            return SuperResolutionAsset.status()
+        }.value
+        // Nothing has read the status while it is nil, so nothing has to redraw.
+        if loadedSuperResolutionAssetStatus == nil { loadedSuperResolutionAssetStatus = status }
+    }
     @Published var superResolutionDownloadProgress: Double? = nil
     @Published var superResolutionDownloadError: String? = nil
     var superResolutionDownloadTask: Task<Void, Never>? {
@@ -1857,7 +2079,9 @@ final class Workspace: ObservableObject {
     var activeExportStorage: [UUID: ExportFailure.Storage] = [:]
     var activeCoverExportDestinations: Set<URL> = []
     var exportSpaceRetries: [UUID: Set<String>] = [:]
-    @Published var duration = 0.0
+    @Published var duration = 0.0 {
+        didSet { playbackPosition.duration = duration }
+    }
     var sourceDurationTime = CMTime.zero
     @Published var sourceDuration = 0.0 {
         didSet { refreshTimelineSegments() }
@@ -2070,8 +2294,25 @@ final class Workspace: ObservableObject {
             }
         }
     }
-    @Published var grade = Grade() {
-        didSet {
+    private let editStore = OpenEditStore()
+    var grade: Grade {
+        get { editStore.current }
+        set {
+            let oldValue = editStore.untracked
+            let quiet = isQuietSliderTick(from: oldValue, to: newValue)
+            if !quiet { objectWillChange.send() }
+            quietSliderTick = quiet
+            editStore.grade = newValue
+            gradeDidChange(from: oldValue)
+            quietSliderTick = false
+            updateSliderTickSummary(quiet: quiet)
+            // `Viewer` otherwise redraws because the workspace published.
+            if quiet { requestViewerRedraw() }
+        }
+    }
+
+    private func gradeDidChange(from oldValue: Grade) {
+        do {
             if oldValue.timeline != grade.timeline {
                 refreshTimelineSegments()
                 shotPictureTimelineChanged(from: oldValue.timeline, to: grade.timeline)
@@ -2122,7 +2363,7 @@ final class Workspace: ObservableObject {
                 oldValue.reelCover != grade.reelCover {
                 if !switchingMedia, !applyingEditHistory, let selection {
                     let intent = editIntent.map { (label: $0.label, scope: $0.scope) } ?? labelEdit(from: oldValue)
-                    let merge = editIntent == nil ? continuousEditKey(from: oldValue) : nil
+                    let merge = editIntent == nil ? continuousEditKey(from: oldValue, to: grade) : nil
                     let gesture = merge == nil ? nil : sliderGesture
                     if editHistory.record([EditHistoryChange(media: selection, before: oldValue, after: grade)],
                                           label: intent.label, scope: intent.scope, coalescingKey: merge,
@@ -2171,6 +2412,8 @@ final class Workspace: ObservableObject {
             }
         }
     }
+    /// Whether the playhead is where a cut can go. Changes only at the clip's ends, unlike `playhead`.
+    var playheadInsideClip: Bool { playbackPosition.insideClip }
     @Published var sourceSize = CGSize.zero
     @Published var cropEditing = false {
         didSet {
@@ -2831,7 +3074,7 @@ final class Workspace: ObservableObject {
         return ("Edit Style Layers", .styles)
     }
 
-    private func continuousEditKey(from original: Grade) -> String? {
+    private func continuousEditKey(from original: Grade, to grade: Grade) -> String? {
         if let before = original.reelCover, let after = grade.reelCover,
            before.gridOffset != after.gridOffset,
            before.timeSeconds == after.timeSeconds,

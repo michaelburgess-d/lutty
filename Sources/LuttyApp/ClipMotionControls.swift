@@ -66,11 +66,11 @@ struct ClipMotionControls: View {
 
             LuttyDivider()
 
-            keyframedTransformSliders
+            PlayheadScope { keyframedTransformSliders }
 
             LuttyDivider()
 
-            keyframeNavigationAndEasingBar
+            PlayheadScope { keyframeNavigationAndEasingBar }
 
             Toggle(
                 "Keep Inside Frame (Edge Clamp)",

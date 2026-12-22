@@ -94,6 +94,7 @@ final class BackgroundAnalysisGate {
     private var schedulerEventHandlerID: UUID?
     private var workspaceWatch: AnyCancellable?
     private var onStateChange: ((PauseState) -> Void)?
+    private var reportedState: PauseState?
 
     init(workspace: Workspace, respectScheduler: Bool = true) {
         self.workspace = workspace
@@ -162,6 +163,7 @@ final class BackgroundAnalysisGate {
         overridePause = false
         schedulerPauseReason = nil
         onStateChange = nil
+        reportedState = nil
         workspaceWatch?.cancel()
         workspaceWatch = nil
         teardownBag.cancel("resumeRefresh")
@@ -224,11 +226,8 @@ final class BackgroundAnalysisGate {
         while true {
             guard isActive, !Task.isCancelled, isCurrent() else { return false }
             let state = currentState()
-            if !state.isPaused {
-                onStateChange?(state)
-                return true
-            }
-            onStateChange?(state)
+            report(state)
+            if !state.isPaused { return true }
 
             let waiterID = UUID()
             let resumed = await withTaskCancellationHandler {
@@ -257,9 +256,15 @@ final class BackgroundAnalysisGate {
     private func evaluateState() {
         guard isActive else { return }
         let state = currentState()
-        onStateChange?(state)
+        // Export progress triggers this many times a second without changing the state.
+        if state != reportedState { report(state) }
         if !state.isPaused {
             waiters.resumeAll(returning: true)
         }
+    }
+
+    private func report(_ state: PauseState) {
+        reportedState = state
+        onStateChange?(state)
     }
 }

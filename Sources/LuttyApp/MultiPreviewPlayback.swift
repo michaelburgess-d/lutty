@@ -198,12 +198,11 @@ final class MultiPreviewCellModel: ObservableObject {
 @MainActor
 final class MultiPreviewModel: ObservableObject {
     static let maxConcurrentRenders = 3
-    /// Frames a playing or settling cell is polled at.
+    /// How often a playing or settling cell is polled while no display drives it.
     static let pullInterval: Duration = .milliseconds(33)
 
     unowned let workspace: Workspace
     private lazy var engine = GradeEngine()
-    private let rawPreviewCache = PreviewMedia.RawPreviewCache()
     private let renderQueue = DispatchQueue(label: "Lutty.MultiPreview.Render", qos: .userInitiated,
                                             attributes: .concurrent)
 
@@ -218,6 +217,9 @@ final class MultiPreviewModel: ObservableObject {
     private var preparedGrades: [URL: (fingerprint: Data, grade: Grade)] = [:]
     private var inFlight = 0
     private var pullTask: Task<Void, Never>?
+    private var displayLink: CADisplayLink?
+    /// A refresh of the current file's cell is already queued for this turn of the main loop.
+    private var currentRefreshQueued = false
     /// The transport's last time, which new cells start at.
     private var transportTime = 0.0
     private var watches: Set<AnyCancellable> = []
@@ -308,8 +310,7 @@ final class MultiPreviewModel: ObservableObject {
         watches.removeAll()
         if let occlusionObservation { NotificationCenter.default.removeObserver(occlusionObservation) }
         occlusionObservation = nil
-        pullTask?.cancel()
-        pullTask = nil
+        stopPulling()
         for cell in cells.values { cell.tearDown() }
         cells = [:]
         files = []
@@ -340,6 +341,11 @@ final class MultiPreviewModel: ObservableObject {
                     self?.tryCapture()
                 }
             }
+            .store(in: &watches)
+        // The file being edited does not wait for that: its cell follows each edit at the display's rate.
+        workspace.objectWillChange
+            .filter { [weak self] _ in MainActor.assumeIsolated { self?.readingGrades == false } }
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.queueCurrentRefresh() } }
             .store(in: &watches)
         workspace.$selection.removeDuplicates().dropFirst()
             .sink { [weak self] _ in
@@ -393,6 +399,7 @@ final class MultiPreviewModel: ObservableObject {
         guard newWindow !== window else { return }
         if let occlusionObservation { NotificationCenter.default.removeObserver(occlusionObservation) }
         occlusionObservation = nil
+        stopPulling()
         window = newWindow
         guard let newWindow else { return }
         windowVisible = newWindow.occlusionState.contains(.visible)
@@ -404,6 +411,7 @@ final class MultiPreviewModel: ObservableObject {
                 self.windowVisibilityChanged(window.occlusionState.contains(.visible))
             }
         }
+        ensurePulling()
         tryCapture()
     }
 
@@ -430,11 +438,35 @@ final class MultiPreviewModel: ObservableObject {
 
     // MARK: Grades
 
-    /// Recomputes each cell's committed grade and fingerprint, and prepares and renders the ones that changed.
+    /// Refreshes the current file's cell once the change that is being published has landed.
+    private func queueCurrentRefresh() {
+        guard !currentRefreshQueued else { return }
+        currentRefreshQueued = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.currentRefreshQueued = false
+                // A grade still being prepared picks up the newest edit when it finishes. Restarting it on every
+                // step of a drag could keep it from ever finishing. A timeline edit reloads the clip, so it waits for
+                // the throttled refresh.
+                guard let current = self.workspace.selection, let cell = self.cells[current],
+                      cell.requestedFingerprint == cell.fingerprint,
+                      !cell.isVideo || cell.timeline == self.workspace.grade.timeline else { return }
+                // The throttled refresh checks the style files on disk.
+                self.refreshGrades(of: [current], checkStyleFiles: false)
+            }
+        }
+    }
+
     private func refreshGrades() {
+        refreshGrades(of: files, checkStyleFiles: true)
+    }
+
+    /// Recomputes each cell's committed grade and fingerprint, and prepares and renders the ones that changed.
+    private func refreshGrades(of files: [URL], checkStyleFiles: Bool) {
         guard isActive, !files.isEmpty else { return }
         readingGrades = true
-        let entries = workspace.unifyGrades(for: files)
+        let entries = workspace.unifyGrades(for: files, checkStyleFiles: checkStyleFiles)
         readingGrades = false
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
@@ -515,6 +547,7 @@ final class MultiPreviewModel: ObservableObject {
                   cell.requestedFingerprint == fingerprint else { return }
             self.preparedGrades[url] = (fingerprint, prepared)
             self.apply(prepared, fingerprint: fingerprint, to: cell)
+            if url == self.workspace.selection { self.queueCurrentRefresh() }
         }
     }
 
@@ -553,7 +586,7 @@ final class MultiPreviewModel: ObservableObject {
         let url = cell.url
         let input = grade.input
         let lensCorrection = grade.geometry.rawLensCorrection
-        let cache = rawPreviewCache
+        let cache = workspace.rawPreviewCache
         let engine = engine
         cell.stillTask = Task { [weak self, weak cell] in
             let request = Task.detached(priority: .userInitiated) { () throws -> (CIImage, CGFloat) in
@@ -601,10 +634,10 @@ final class MultiPreviewModel: ObservableObject {
                 guard let track = try await asset.loadTracks(withMediaType: .video).first else {
                     throw LuttyError.message("This file has no video track.")
                 }
-                let transform = try await track.load(.preferredTransform)
-                let size = try await track.load(.naturalSize)
-                let descriptions = try await track.load(.formatDescriptions)
-                let sourceLengthTime = try await asset.load(.duration)
+                async let lengthLoad = asset.load(.duration)
+                let (transform, size, descriptions) = try await track.load(
+                    .preferredTransform, .naturalSize, .formatDescriptions)
+                let sourceLengthTime = try await lengthLoad
                 let sourceLength = sourceLengthTime.seconds
                 let sourceDuration = sourceLength.isFinite ? max(0, sourceLength) : 0
                 let carrier: RetimedPlaybackCarrier?
@@ -620,7 +653,11 @@ final class MultiPreviewModel: ObservableObject {
                     resolvedDuration = builtCarrier.duration.seconds
                 } else {
                     carrier = nil
-                    if let frames = try? await VideoFrameTimeline.load(from: url),
+                    if !timeline.hasEdits {
+                        snappedSegments = timeline.segments(sourceDuration: sourceLengthTime)
+                    } else if let known = self?.workspace.knownExactSegments(for: url, timeline: timeline) {
+                        snappedSegments = known
+                    } else if let frames = try? await VideoFrameTimeline.load(from: url),
                        let snapped = try? await frames.snappedSegments(for: timeline) {
                         snappedSegments = snapped
                     } else {
@@ -770,18 +807,57 @@ final class MultiPreviewModel: ObservableObject {
     }
 
     private func ensurePulling() {
-        guard pullTask == nil, needsPulling else { return }
+        guard needsPulling else { return }
+        if let window, window.screen != nil {
+            if displayLink == nil {
+                let link = window.displayLink(target: DisplayLinkTarget(self), selector: #selector(DisplayLinkTarget.fired(_:)))
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 60, preferred: 60)
+                link.add(to: .main, forMode: .common)
+                displayLink = link
+            }
+            displayLink?.isPaused = false
+            return
+        }
+        guard pullTask == nil else { return }
         pullTask = Task { [weak self] in
             while let self, !Task.isCancelled, self.needsPulling {
-                self.pullFrames()
+                self.pullFrames(for: CACurrentMediaTime())
                 try? await Task.sleep(for: Self.pullInterval)
             }
-            self?.pullTask = nil
+            if !Task.isCancelled { self?.pullTask = nil }
         }
     }
 
-    /// Takes each moving or settling cell's newest decoded frame, and moves following cells to the transport.
-    private func pullFrames() {
+    private func stopPulling() {
+        pullTask?.cancel()
+        pullTask = nil
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    /// The display link keeps its target alive, so it must not hold the model itself.
+    private final class DisplayLinkTarget: NSObject {
+        private weak var model: MultiPreviewModel?
+
+        init(_ model: MultiPreviewModel) { self.model = model }
+
+        @MainActor @objc func fired(_ link: CADisplayLink) {
+            guard let model else {
+                link.invalidate()
+                return
+            }
+            guard model.needsPulling else {
+                link.isPaused = true
+                return
+            }
+            // Pull the picture for the moment it reaches the screen, as the viewer does.
+            model.pullFrames(for: link.targetTimestamp)
+        }
+    }
+
+    /// Takes each moving or settling cell's newest decoded frame for `hostTime`, and moves following cells to the
+    /// transport.
+    private func pullFrames(for hostTime: CFTimeInterval) {
         let now = CACurrentMediaTime()
         for url in files {
             guard let cell = cells[url], cell.isVideo, let player = cell.player, let output = cell.output else { continue }
@@ -791,7 +867,7 @@ final class MultiPreviewModel: ObservableObject {
             }
             let moving = cell.isMoving
             guard moving || cell.awaitingFrame else { continue }
-            let mapped = output.itemTime(forHostTime: now)
+            let mapped = output.itemTime(forHostTime: hostTime)
             let playerTime = moving && mapped.isNumeric ? mapped : player.currentTime()
             guard playerTime.isNumeric else { continue }
             let seekPending = cell.seekInFlight || cell.queuedSeek != nil

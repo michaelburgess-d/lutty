@@ -413,6 +413,32 @@ final class RetouchSession: ObservableObject {
     var queuedSpots: [(center: CGPoint, brush: RetouchBrush)] = []
     var overlayPreviewKey: SourceOverlayPreviewKey?
 
+    /// Finished operations that have not reached the grade yet, in stroke order. A Spot Heal stroke waits here for
+    /// its donor search, and anything finished after it waits behind it.
+    var pendingCommits: [PendingCommit] = []
+
+    struct PendingCommit {
+        let operation: RetouchOperation
+        let search: SpotHealSearch?
+        /// What was selected when the stroke ended. The commit selects itself only if this hasn't changed.
+        var selection: Selection
+    }
+
+    struct Selection: Equatable {
+        var spot: UUID?
+        var operation: UUID?
+    }
+
+    var commitTask: Task<Void, Never>?
+    /// The last Next Source search on a Spot Heal stroke; the next press waits for it.
+    var sourceCycleTask: Task<Void, Never>?
+
+    /// The newest cursor preview wanted while an older one renders.
+    private var queuedOverlay: (key: SourceOverlayPreviewKey, side: CGFloat, render: @Sendable () -> CGImage?)?
+    private var requestedOverlayKey: SourceOverlayPreviewKey?
+    private var overlayRendering = false
+    private var overlayGeneration = 0
+
     func syncBrush(_ brush: RetouchBrush, start: Double? = nil, end: Double? = nil) {
         let previousTool = pointerState.config.tool
         let previousAligned = pointerState.sampling.aligned
@@ -427,8 +453,7 @@ final class RetouchSession: ObservableObject {
             pointerState.needsDonorPrompt = false
             clearActiveOperation()
             if !brush.tool.requiresManualDonor {
-                sourceOverlayPreview = nil
-                overlayPreviewKey = nil
+                clearSourceOverlayPreview()
             }
         }
     }
@@ -474,14 +499,63 @@ final class RetouchSession: ObservableObject {
         if searchingDust { searchingDust = false }
     }
 
+    func cancelPendingCommits() {
+        commitTask?.cancel()
+        commitTask = nil
+        guard !pendingCommits.isEmpty else { return }
+        pendingCommits = []
+        liveStrokeRevision &+= 1
+    }
+
+    /// Keeps the cursor preview on screen, which already matches `key`, over any newer one still rendering.
+    func keepSourceOverlay(for key: SourceOverlayPreviewKey) {
+        guard requestedOverlayKey != key else { return }
+        overlayGeneration += 1
+        queuedOverlay = nil
+        requestedOverlayKey = key
+    }
+
     func clearSourceOverlayPreview() {
+        overlayGeneration += 1
+        queuedOverlay = nil
+        requestedOverlayKey = nil
         overlayPreviewKey = nil
         if sourceOverlayPreview != nil { sourceOverlayPreview = nil }
+    }
+
+    /// Renders the cursor preview off the main thread, one at a time. While the pointer moves, only the newest
+    /// request waits.
+    func showSourceOverlay(for key: SourceOverlayPreviewKey, side: CGFloat,
+                           render: @escaping @Sendable () -> CGImage?) {
+        guard requestedOverlayKey != key else { return }
+        requestedOverlayKey = key
+        queuedOverlay = (key, side, render)
+        guard !overlayRendering else { return }
+        overlayRendering = true
+        Task {
+            while let next = queuedOverlay {
+                queuedOverlay = nil
+                let generation = overlayGeneration
+                let render = next.render
+                let image = await Task.detached(priority: .userInitiated) { render() }.value
+                guard generation == overlayGeneration else { continue }
+                if let image {
+                    overlayPreviewKey = next.key
+                    sourceOverlayPreview = NSImage(cgImage: image, size: NSSize(width: next.side, height: next.side))
+                } else if queuedOverlay == nil {
+                    clearSourceOverlayPreview()
+                }
+            }
+            overlayRendering = false
+        }
     }
 
     func reset() {
         cancelSearch()
         cancelDustSearch()
+        cancelPendingCommits()
+        sourceCycleTask?.cancel()
+        sourceCycleTask = nil
         cancelPress()
         candidates = [:]
         hiddenSpotOpacities = [:]
@@ -608,12 +682,14 @@ extension Workspace {
     /// (O-3, UX-059, UX-066): `resumeCrop` is retained for signature compatibility and never auto-enters crop.
     func endRetouch(resumeCrop: Bool = false) {
         _ = resumeCrop
+        finishPendingRetouchCommits()
         let wasComparing = retouchSession.temporaryCompareActive
         retouchSession.reset()
         selectedRetouchSpot = nil
         selectedRetouchOperation = nil
         guard retouchEditing else { return }
         retouchEditing = false
+        RetouchBakeCache.shared.invalidate()
         if wasComparing { requestViewerRedraw() }
     }
 
@@ -700,19 +776,77 @@ extension Workspace {
 
     // MARK: Operations (Strokes & Patches)
 
-    /// Commits a completed stroke or patch as ONE `EditHistory` transaction (`EditScope.picture`).
+    /// Commits a completed stroke or patch as ONE `EditHistory` transaction (`EditScope.picture`). A Spot Heal stroke
+    /// stays on screen as the live operation while its donor search runs, then commits.
     func commitRetouchOperation(_ operation: RetouchOperation) {
-        guard retouchEditing, canRetouch else { return }
-        guard grade.retouchOperations.count < RetouchOperation.maximumCount else {
+        let session = retouchSession
+        guard retouchEditing, canRetouch else {
+            session.clearActiveOperation()
+            return
+        }
+        guard grade.retouchOperations.count + session.pendingCommits.count < RetouchOperation.maximumCount else {
+            session.clearActiveOperation()
             reportRetouch("This item has reached its limit of \(RetouchOperation.maximumCount) retouch edits. Delete one to add another.")
             return
         }
+        var search: SpotHealSearch?
+        if case .stroke(let stroke) = operation, stroke.tool == .spotHeal, stroke.sourceOffset == nil,
+           let image = retouchSourceImage() {
+            search = SpotHealSearch(for: stroke, in: image, engine: previewEngine, avoidingSpots: grade.retouch)
+        }
+        guard search != nil || !session.pendingCommits.isEmpty else {
+            session.clearActiveOperation()
+            applyRetouchOperation(operation, donorOffset: nil)
+            return
+        }
+        session.updateActiveOperation(operation)
+        session.pendingCommits.append(.init(operation: operation, search: search, selection: retouchSelection))
+        guard session.commitTask == nil else { return }
+        session.commitTask = Task { [weak self] in
+            while let next = session.pendingCommits.first {
+                let offset = await next.search?.value()
+                guard !Task.isCancelled, let self else { return }
+                // Read again: an earlier commit may have moved the selection it waits on.
+                let commit = session.pendingCommits.removeFirst()
+                self.apply(commit, donorOffset: offset)
+            }
+            session.commitTask = nil
+        }
+    }
+
+    /// Commits any stroke still waiting for its donor search, before undo, leaving Retouch or changing file.
+    func finishPendingRetouchCommits() {
+        let session = retouchSession
+        guard !session.pendingCommits.isEmpty else { return }
+        session.commitTask?.cancel()
+        session.commitTask = nil
+        while !session.pendingCommits.isEmpty {
+            let commit = session.pendingCommits.removeFirst()
+            apply(commit, donorOffset: commit.search?.wait())
+        }
+    }
+
+    private var retouchSelection: RetouchSession.Selection {
+        .init(spot: selectedRetouchSpot, operation: selectedRetouchOperation)
+    }
+
+    /// Commits a stroke that waited. It is selected unless something else was selected meanwhile.
+    private func apply(_ commit: RetouchSession.PendingCommit, donorOffset: CGPoint?) {
+        let selects = retouchSelection == commit.selection
+        applyRetouchOperation(commit.operation, donorOffset: donorOffset, selects: selects)
+        guard selects else { return }
+        // Strokes behind it must not take this for the user choosing something else.
+        let session = retouchSession
+        for index in session.pendingCommits.indices where session.pendingCommits[index].selection == commit.selection {
+            session.pendingCommits[index].selection = retouchSelection
+        }
+    }
+
+    private func applyRetouchOperation(_ operation: RetouchOperation, donorOffset: CGPoint?, selects: Bool = true) {
+        if retouchSession.activeOperation?.id == operation.id { retouchSession.clearActiveOperation() }
+        guard grade.retouchOperations.count < RetouchOperation.maximumCount else { return }
         var committed = operation
-        if case .stroke(var stroke) = committed, stroke.tool == .spotHeal, stroke.sourceOffset == nil,
-           let image = retouchSourceImage(),
-           let resolvedOffset = RetouchBrushEngine.resolveSpotHealOffset(
-               for: stroke, in: image, engine: previewEngine, avoidingSpots: grade.retouch
-           ) {
+        if case .stroke(var stroke) = committed, let resolvedOffset = donorOffset {
             stroke.sourceOffset = resolvedOffset
             if let first = stroke.points.first {
                 stroke.sourceOrigin = CGPoint(x: first.x + Double(resolvedOffset.x), y: first.y + Double(resolvedOffset.y))
@@ -733,8 +867,10 @@ extension Workspace {
         case .patch: "Apply Retouch Patch"
         }
         edit(label, scope: .picture, grade: next)
-        selectedRetouchSpot = nil
-        selectedRetouchOperation = committed.id
+        if selects {
+            selectedRetouchSpot = nil
+            selectedRetouchOperation = committed.id
+        }
         if isVideo && !retouchSession.videoRangeHintDismissed {
             retouchSession.showVideoRangeHint = true
         }
@@ -1070,6 +1206,7 @@ extension Workspace {
     }
 
     func clearAllRetouch() {
+        finishPendingRetouchCommits()
         guard !grade.retouch.isEmpty || !grade.retouchOperations.isEmpty else { return }
         var next = grade
         next.retouch = []
@@ -1167,35 +1304,67 @@ extension Workspace {
     /// `X` or `/` in Retouch: cycle source candidates on a selected spot or Spot Heal stroke, or reset aligned offset.
     func cycleOrResetRetouchSource() {
         guard retouchEditing else { return }
+        finishPendingRetouchCommits()
         if selectedRetouchSpotValue != nil {
             nextRetouchSource()
             return
         }
-        if let opID = selectedRetouchOperation,
-           let index = grade.retouchOperations.firstIndex(where: { $0.id == opID }),
-           case .stroke(var stroke) = grade.retouchOperations[index],
-           stroke.tool == .spotHeal,
-           let first = stroke.points.first,
-           let image = retouchSourceImage() {
-            let searchRadius = min(RetouchSpot.radiusRange.upperBound, max(RetouchSpot.radiusRange.lowerBound, stroke.radius))
-            if let offsets = try? previewEngine.retouchSourceOffsets(
-                in: image, center: first.cgPoint, radius: searchRadius, mode: .heal, avoiding: grade.retouch
-            ), !offsets.isEmpty {
-                let current = stroke.sourceOffset.flatMap { cur in
-                    offsets.firstIndex { abs($0.x - cur.x) < 1e-6 && abs($0.y - cur.y) < 1e-6 }
-                }
-                let nextOffset = offsets[((current ?? -1) + 1) % offsets.count]
-                stroke.sourceOffset = nextOffset
-                stroke.sourceOrigin = CGPoint(x: first.x + Double(nextOffset.x), y: first.y + Double(nextOffset.y))
-                if (try? stroke.validate()) != nil {
-                    var next = grade
-                    next.retouchOperations[index] = .stroke(stroke)
-                    edit("Next Retouch Source", scope: .picture, grade: next)
-                    reportRetouch("Tried next donor source.")
-                    return
-                }
+        guard selectedSpotHealStroke != nil else {
+            resetOrDescribeRetouchSource()
+            return
+        }
+        let previous = retouchSession.sourceCycleTask
+        retouchSession.sourceCycleTask = Task { [weak self] in
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            await self?.cycleSpotHealSource()
+        }
+    }
+
+    private var selectedSpotHealStroke: RetouchStroke? {
+        guard case .stroke(let stroke) = selectedRetouchOperationValue, stroke.tool == .spotHeal else { return nil }
+        return stroke
+    }
+
+    /// Moves the selected Spot Heal stroke to its next donor. The search runs off the main thread, and its result is
+    /// dropped when the stroke, the spots or the selection changed meanwhile.
+    private func cycleSpotHealSource() async {
+        guard retouchEditing else { return }
+        guard let original = selectedSpotHealStroke, let first = original.points.first,
+              let image = retouchSourceImage() else {
+            resetOrDescribeRetouchSource()
+            return
+        }
+        let searchRadius = min(RetouchSpot.radiusRange.upperBound, max(RetouchSpot.radiusRange.lowerBound, original.radius))
+        let asset = selection
+        let avoiding = grade.retouch
+        let engine = previewEngine
+        let offsets = await Task.detached(priority: .userInitiated) {
+            (try? engine.retouchSourceOffsets(in: image, center: first.cgPoint, radius: searchRadius, mode: .heal,
+                                              avoiding: avoiding)) ?? []
+        }.value
+        guard !Task.isCancelled, retouchEditing, selection == asset, grade.retouch == avoiding,
+              selectedSpotHealStroke == original else { return }
+        if !offsets.isEmpty, let index = grade.retouchOperations.firstIndex(where: { $0.id == original.id }) {
+            var stroke = original
+            let current = stroke.sourceOffset.flatMap { cur in
+                offsets.firstIndex { abs($0.x - cur.x) < 1e-6 && abs($0.y - cur.y) < 1e-6 }
+            }
+            let nextOffset = offsets[((current ?? -1) + 1) % offsets.count]
+            stroke.sourceOffset = nextOffset
+            stroke.sourceOrigin = CGPoint(x: first.x + Double(nextOffset.x), y: first.y + Double(nextOffset.y))
+            if (try? stroke.validate()) != nil {
+                var next = grade
+                next.retouchOperations[index] = .stroke(stroke)
+                edit("Next Retouch Source", scope: .picture, grade: next)
+                reportRetouch("Tried next donor source.")
+                return
             }
         }
+        resetOrDescribeRetouchSource()
+    }
+
+    private func resetOrDescribeRetouchSource() {
         if retouchSession.pointerState.sampling.lockedOffset != nil {
             resetRetouchDonorAlignment()
             return
@@ -1277,22 +1446,15 @@ extension Workspace {
             sourceIsHDR: sourceIsHDR,
             frameRevision: frameRevision
         )
-        if session.overlayPreviewKey == key, session.sourceOverlayPreview != nil { return }
+        if session.overlayPreviewKey == key, session.sourceOverlayPreview != nil {
+            session.keepSourceOverlay(for: key)
+            return
+        }
 
         let donorPx = CGPoint(x: extent.minX + donor.x * extent.width, y: extent.minY + donor.y * extent.height)
         let destPx = CGPoint(x: extent.minX + destination.x * extent.width, y: extent.minY + destination.y * extent.height)
         let previewSide = min(144.0, max(32.0, ceil(radiusPx * 2)))
         let half = previewSide * 0.5
-
-        // Sample through the normalized/graded pre-geometry stage so RAW stills and log videos match the viewer.
-        let gradedSource = previewEngine.preStyleImage(
-            source,
-            with: overlayGrade,
-            at: overlayTime,
-            sourceScale: isVideo ? 1 : stillSourceScale,
-            pictureOwner: pictureOwner,
-            sourceIsHDR: sourceIsHDR
-        )
 
         // Compute the exact local Jacobian of `FrameTransformStack` + viewport fit at `destPx` so stretch,
         // perspective, lens distortion, rotation, flip, straighten, and stabilisation warps all align accurately.
@@ -1324,20 +1486,28 @@ extension Workspace {
         let combinedTransform = sourceToDestDelta.concatenating(jMat)
 
         let renderRect = CGRect(x: -half, y: -half, width: previewSide, height: previewSide)
-        var patch = gradedSource.clampedToExtent().transformed(by: combinedTransform).cropped(to: renderRect)
-        if sourceIsHDR {
-            patch = ViewerSurface.legacy.output(
-                patch, sourceIsHDR: true, exportPlan: nil, headroom: 1, viewing: ViewingTransform.viewerSetting()
-            ).image.cropped(to: renderRect)
+        let engine = previewEngine
+        let time = overlayTime
+        let sourceScale = isVideo ? 1 : stillSourceScale
+        let viewing = ViewingTransform.viewerSetting()
+        session.showSourceOverlay(for: key, side: previewSide) { [overlayGrade] in
+            // Sample through the normalized/graded pre-geometry stage so RAW stills and log videos match the viewer.
+            let gradedSource = engine.preStyleImage(
+                source,
+                with: overlayGrade,
+                at: time,
+                sourceScale: sourceScale,
+                pictureOwner: pictureOwner,
+                sourceIsHDR: sourceIsHDR
+            )
+            var patch = gradedSource.clampedToExtent().transformed(by: combinedTransform).cropped(to: renderRect)
+            if sourceIsHDR {
+                patch = ViewerSurface.legacy.output(
+                    patch, sourceIsHDR: true, exportPlan: nil, headroom: 1, viewing: viewing
+                ).image.cropped(to: renderRect)
+            }
+            return engine.context.createCGImage(patch, from: renderRect, format: .RGBA8, colorSpace: GradeEngine.sRGB)
         }
-        guard let cgImage = previewEngine.context.createCGImage(
-            patch, from: renderRect, format: .RGBA8, colorSpace: GradeEngine.sRGB
-        ) else {
-            session.clearSourceOverlayPreview()
-            return
-        }
-        session.overlayPreviewKey = key
-        session.sourceOverlayPreview = NSImage(cgImage: cgImage, size: NSSize(width: previewSide, height: previewSide))
     }
 
     // MARK: Find Dust (Plan 13 Stage 3 / Plan 14 Stage 3)

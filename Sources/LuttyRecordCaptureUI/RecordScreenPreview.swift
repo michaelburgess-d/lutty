@@ -73,6 +73,12 @@ private struct PreviewUncheckedBox<Value>: @unchecked Sendable {
     init(_ value: Value) { self.value = value }
 }
 
+private struct PreviewFrame: Sendable {
+    let surface: PreviewUncheckedBox<IOSurfaceRef>
+    let width: Int
+    let height: Int
+}
+
 /// Live `SCStream` preview controller for Record › Capture (Plan 89 Stage 1).
 ///
 /// Streams zero-copy `IOSurface` frames from the selected Display, Window, Application, or
@@ -390,15 +396,29 @@ package final class RecordScreenPreview: ObservableObject {
                 )
 
                 let streamBoxRef = self.streamBox
+                // The newest frame the main thread hasn't shown. A busy main thread shows only that one afterwards,
+                // instead of catching up on every frame it missed.
+                let latestFrame = OSAllocatedUnfairLock<PreviewFrame?>(initialState: nil)
                 let bridge = ScreenPreviewStreamBridge(
                     onPixelBuffer: { pixelBuffer in
                         streamBoxRef.currentFrameTap()?(pixelBuffer)
                     },
                     onSurface: { [weak self] surfaceBox, pixelWidth, pixelHeight in
+                        let isScheduled = latestFrame.withLock { latest in
+                            defer { latest = PreviewFrame(surface: surfaceBox, width: pixelWidth, height: pixelHeight) }
+                            return latest != nil
+                        }
+                        guard !isScheduled else { return }
                         DispatchQueue.main.async { [weak self] in
                             MainActor.assumeIsolated {
-                                guard let self, self.streamBox.currentGeneration() == generation else { return }
-                                self.surfaceHub.publish(surfaceBox.value)
+                                let frame = latestFrame.withLock { latest in
+                                    defer { latest = nil }
+                                    return latest
+                                }
+                                guard let frame, let self,
+                                      self.streamBox.currentGeneration() == generation else { return }
+                                let (pixelWidth, pixelHeight) = (frame.width, frame.height)
+                                self.surfaceHub.publish(frame.surface.value)
                                 if pixelWidth > 0, pixelHeight > 0 {
                                     let aspect = CGFloat(pixelWidth) / CGFloat(pixelHeight)
                                     if self.contentAspectRatio == nil || abs((self.contentAspectRatio ?? 0) - aspect) > 0.01 {

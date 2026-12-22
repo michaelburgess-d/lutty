@@ -23,7 +23,8 @@ extension Workspace {
     /// Displayed URLs for `urls` under clip-version stacking (honoring `mediaSections` boundaries when grouped).
     func versionStackedURLs(for urls: [URL]) -> [URL] {
         guard versionStacksActive else { return urls }
-        return versionStackedTiles(for: urls).map(\.url)
+        guard let sections = mediaSections(urls) else { return versions.tileURLs(for: urls) }
+        return sections.flatMap { versions.tileURLs(for: $0.urls) }
     }
 
     func pickVersionKeeper(for url: URL) {

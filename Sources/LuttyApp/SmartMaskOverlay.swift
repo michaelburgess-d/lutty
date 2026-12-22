@@ -96,6 +96,7 @@ struct SmartMaskOverlay: View {
     var body: some View {
         let _ = stabilisationSession.solutionRevision
         let _ = interaction.redrawTick
+        let _ = interaction.drewOverlay = overlayActive
         ZStack(alignment: .bottom) {
             if workspace.clickMaskOverlayActive, let layer = workspace.activeClickMaskLayer, let config = layer.smartMask {
                 clickOverlay(for: layer, config: config)
@@ -112,8 +113,15 @@ struct SmartMaskOverlay: View {
             }
         }
         .onReceive(workspace.viewerRedraw) { _ in
+            // Publishing here makes SwiftUI update the whole window at once, on every scrub and playback tick.
+            guard interaction.drewOverlay || overlayActive else { return }
             interaction.redrawTick &+= 1
         }
+    }
+
+    /// Whether `body` may draw anything. False for most files, which have no smart or drilled-in mask.
+    private var overlayActive: Bool {
+        workspace.clickMaskOverlayActive || workspace.objectMaskOverlayActive || workspace.drilledLocalMaskLayer != nil
     }
 
     private func relockRecoveryChip(for layerID: UUID) -> some View {
@@ -1108,6 +1116,8 @@ struct SmartMaskOverlay: View {
         @Published var hoverLocation: CGPoint?
         @Published var optionHeld: Bool = NSEvent.modifierFlags.contains(.option)
         @Published var redrawTick: UInt64 = 0
+        /// Whether the last `body` drew something that a redraw may need to move or remove.
+        var drewOverlay = false
         var latestViewSize: CGSize = .zero
 
         private var flagsMonitor: Any?

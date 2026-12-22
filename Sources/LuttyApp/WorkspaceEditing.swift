@@ -385,6 +385,7 @@ extension Workspace {
     }
 
     func applyHistory(_ direction: EditDirection, scope: EditScope? = nil, through target: UUID? = nil) {
+        finishPendingRetouchCommits()
         if direction == .undo, scope == nil, target == nil, revertAutoFrameSuggestion() {
             let action = Self.strippingHistoryPrefix(formattedPendingAutoFrameUndoTitle(), direction: .undo)
             setHistoryNotice(.undo, actionTitle: action)
@@ -741,7 +742,8 @@ extension Workspace {
                 graphContexts = await WorkflowMediaContext.inspectBatch(
                     contextInputs,
                     savedPlaceNames: savedPlaceNames,
-                    namedLibraryFilters: [:]
+                    namedLibraryFilters: [:],
+                    facts: workflow.effectiveGraph.requiredFacts
                 )
             } else {
                 graphContexts = [:]

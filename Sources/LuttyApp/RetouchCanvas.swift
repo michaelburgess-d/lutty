@@ -433,8 +433,11 @@ struct RetouchCanvas: View {
                     if let mapping {
                         handleReducerEffect(effect, destination: fraction, mapping: mapping)
                     } else {
-                        session.clearActiveOperation()
-                        if case .committed(let op) = effect { workspace.commitRetouchOperation(op) }
+                        if case .committed(let op) = effect {
+                            workspace.commitRetouchOperation(op)
+                        } else {
+                            session.clearActiveOperation()
+                        }
                     }
                 case .pan, nil:
                     break
@@ -519,7 +522,6 @@ struct RetouchCanvas: View {
                 workspace.reportRetouch("Patch outline ready. Drag onto a clean area to apply.")
             }
         case .committed(let operation):
-            session.clearActiveOperation()
             workspace.commitRetouchOperation(operation)
             session.clearSourceOverlayPreview()
             workspace.updateRetouchSourceOverlayPreview(at: destination, mapping: mapping)

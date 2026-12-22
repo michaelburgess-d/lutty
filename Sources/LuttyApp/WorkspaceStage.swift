@@ -18,7 +18,8 @@ struct WorkspaceStage: View {
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        previewCanvas
+        // The picture itself redraws through `Viewer`; nothing this view chooses depends on a slider's value.
+        workspace.ignoringSliderTicks { previewCanvas }
     }
 
     private var previewCanvas: some View {
@@ -88,7 +89,7 @@ struct WorkspaceStage: View {
                 GeometryReader { proxy in
                     StyleBrushCanvas(pictureFrame: workspace.fittedCanvasFrame(in: proxy.size,
                                                                                displayScale: displayScale),
-                                     framing: workspace.currentFraming,
+                                     framing: workspace.ignoringSliderTicks { workspace.currentFraming },
                                      transformStack: { workspace.currentBrushTransformStack },
                                      viewportMapping: {
                                          workspace.smartMaskTransformStack(in: proxy.size, displayScale: displayScale)

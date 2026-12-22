@@ -208,16 +208,13 @@ final class MomentsController: ObservableObject {
             let worker = Task.detached(priority: .utility) { () -> (hits: [(URL, MomentAnalyzer.Result)], forcedMisses: [URL]) in
                 var hits: [(URL, MomentAnalyzer.Result)] = []
                 var forcedMisses: [URL] = []
-                for spec in specs {
-                    if Task.isCancelled { break }
-                    if let cached = MomentAnalyzer.cachedResult(
-                        for: spec.url,
-                        committed: spec.committed,
-                        timeline: spec.timeline,
-                        inputProfile: spec.inputProfile,
-                        cache: .shared
-                    ) {
-                        hits.append((spec.url, cached))
+                // Throws only when cancelled, and then the caller drops the result.
+                try? MomentAnalyzer.visitCachedSignals(for: specs.map { ($0.url, $0.inputProfile) }) { index, signals in
+                    let spec = specs[index]
+                    if let signals {
+                        hits.append((spec.url, MomentAnalyzer.cachedResult(
+                            signals: signals, committed: spec.committed, timeline: spec.timeline
+                        )))
                     } else if spec.forceReload {
                         forcedMisses.append(spec.url)
                     }
@@ -237,25 +234,32 @@ final class MomentsController: ObservableObject {
                 let retained = self.currentWorkspaceURLs()
                 var changed = false
                 var affectsSelection = false
+                // Each write to a published property notifies its observers, so write each of them once.
+                var suggestedByFile = self.suggestedByFile
+                var interestByFile = self.interestByFile
+                var analyzed = self.analyzed
                 for (url, result) in outcome.hits where retained.contains(url) {
-                    self.suggestedByFile[url] = result.suggested
+                    suggestedByFile[url] = result.suggested
                     let currentCommitted = workspace.clipMoments(for: url)
-                    let resolved = self.resolvedMoments(for: url, committed: currentCommitted)
-                    self.interestByFile[url] = ClipInterest.summarize(moments: resolved, heatBins: result.interest.heatBins)
-                    self.analyzed.insert(url)
+                    let resolved = ClipMoments.resolve(committed: currentCommitted, suggested: result.suggested)
+                    interestByFile[url] = ClipInterest.summarize(moments: resolved, heatBins: result.interest.heatBins)
+                    analyzed.insert(url)
                     changed = true
                     if workspace.selection == url { affectsSelection = true }
                 }
                 for url in outcome.forcedMisses where retained.contains(url) {
-                    let removedSuggested = self.suggestedByFile.removeValue(forKey: url) != nil
-                    let removedInterest = self.interestByFile.removeValue(forKey: url) != nil
-                    let removedAnalyzed = self.analyzed.remove(url) != nil
+                    let removedSuggested = suggestedByFile.removeValue(forKey: url) != nil
+                    let removedInterest = interestByFile.removeValue(forKey: url) != nil
+                    let removedAnalyzed = analyzed.remove(url) != nil
                     if removedSuggested || removedInterest || removedAnalyzed {
                         changed = true
                         if workspace.selection == url { affectsSelection = true }
                     }
                 }
                 if changed {
+                    self.suggestedByFile = suggestedByFile
+                    self.interestByFile = interestByFile
+                    self.analyzed = analyzed
                     self.revision &+= 1
                     self.notifyWorkspaceIfNeeded(affectsCurrentSelection: affectsSelection)
                 }

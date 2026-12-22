@@ -28,7 +28,7 @@ struct VideoFXControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
             effectLibraryGrid
-            freezePopMacroButton
+            PlayheadScope { freezePopMacroButton }
 
             if spans.isEmpty {
                 LuttyRowNote("Choose an effect above to add a time-ranged FX span at the playhead.")
@@ -37,7 +37,7 @@ struct VideoFXControls: View {
                 activeSpansList
                 if let active = selectedSpan {
                     LuttyDivider()
-                    selectedSpanInspector(active)
+                    PlayheadScope { selectedSpanInspector(active) }
                 }
             }
         }

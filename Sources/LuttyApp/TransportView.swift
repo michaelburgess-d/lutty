@@ -2,6 +2,13 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
+/// Draws a control that depends on the playhead. Playback and scrubbing redraw only this, not the view around it.
+struct PlayheadScope<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View { content() }
+}
+
 /// The clip's Playback group (`UX-025`, `UX-027`): Play/Pause, coarse progress/scrubber, single clickable
 /// timecode, and **Preview Speed**. Sits at the leading end of the transport row in `WorkspaceTray`,
 /// separated from the Preview (view-only) and Act-on-file groups by consequence.
@@ -18,14 +25,9 @@ struct TransportView: View {
     static let playWidth: CGFloat = LuttyTheme.playButtonSize.width
 
     var body: some View {
+        let _ = BodyCounts.note("TransportView")
         let isEditedDuration = workspace.sourceDuration > 0 && abs(workspace.duration - workspace.sourceDuration) > 0.05
-        let timeLabel: String = if compact {
-            timecode(workspace.playhead)
-        } else if isEditedDuration {
-            "\(timecode(workspace.playhead)) / \(timecode(workspace.duration)) edited"
-        } else {
-            "\(timecode(workspace.playhead)) / \(timecode(workspace.duration))"
-        }
+        let durationLabel = timecode(workspace.duration)
         let timeTooltip: String = {
             var parts: [String] = []
             if workspace.multiPreviewEffective, let currentName = workspace.selection?.lastPathComponent {
@@ -56,37 +58,41 @@ struct TransportView: View {
             )
             .tutorialTarget(.scrub)
 
-            Button {
-                workspace.scrub(to: 0, precise: true)
-            } label: {
-                Text(timeLabel)
-                    .font(LuttyTheme.captionFont.monospaced())
-                    .monospacedDigit()
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .padding(.horizontal, 3)
-                    .frame(minHeight: TrayIconButton.rowSize.height)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Playhead \(timecode(workspace.playhead)) of \(timecode(workspace.duration))")
-            .accessibilityHint("Click to return to start. Control-click for Go to Time and Find Frames.")
-            .optionTooltip("Timecode", detail: timeTooltip)
-            .contextMenu {
-                Button("Go to Time…", systemImage: "clock.arrow.2.circlepath") {
-                    workspace.openGoToTime()
+            PlayheadScope {
+                let playheadLabel = timecode(workspace.playhead)
+                let timeLabel = compact ? playheadLabel
+                    : "\(playheadLabel) / \(durationLabel)\(isEditedDuration ? " edited" : "")"
+                Button {
+                    workspace.scrub(to: 0, precise: true)
+                } label: {
+                    // The font is monospaced, so the hidden text has the label's width. It changes only when the
+                    // label's length does, so a playback tick does not measure the whole transport row again.
+                    timeText(String(timeLabel.map { $0.isNumber ? "0" : $0 }))
+                        .hidden()
+                        .overlay { timeText(timeLabel) }
+                        .padding(.horizontal, 3)
+                        .frame(minHeight: TrayIconButton.rowSize.height)
+                        .contentShape(Rectangle())
                 }
-                .disabled(!workspace.isVideo || workspace.duration <= 0)
-                Button("Find Frames…", systemImage: "film.stack") {
-                    workspace.openFrameFinder()
+                .buttonStyle(.plain)
+                .accessibilityLabel("Playhead \(playheadLabel) of \(durationLabel)")
+                .accessibilityHint("Click to return to start. Control-click for Go to Time and Find Frames.")
+                .optionTooltip("Timecode", detail: timeTooltip)
+                .contextMenu {
+                    Button("Go to Time…", systemImage: "clock.arrow.2.circlepath") {
+                        workspace.openGoToTime()
+                    }
+                    .disabled(!workspace.isVideo || workspace.duration <= 0)
+                    Button("Find Frames…", systemImage: "film.stack") {
+                        workspace.openFrameFinder()
+                    }
+                    .disabled(!workspace.isVideo || workspace.duration <= 0)
+                    Divider()
+                    Button("Add Moment at Playhead", systemImage: "bookmark") {
+                        workspace.addMoment(at: workspace.playhead)
+                    }
+                    .disabled(!workspace.canAddMoment)
                 }
-                .disabled(!workspace.isVideo || workspace.duration <= 0)
-                Divider()
-                Button("Add Moment at Playhead", systemImage: "bookmark") {
-                    workspace.addMoment(at: workspace.playhead)
-                }
-                .disabled(!workspace.canAddMoment)
             }
             .popover(isPresented: $workspace.goToTimePresented, arrowEdge: .top) {
                 GoToTimePopover(workspace: workspace)
@@ -100,8 +106,28 @@ struct TransportView: View {
         .frame(height: PreviewLayout.transportHeight)
     }
 
+    private func timeText(_ text: String) -> some View {
+        Text(text)
+            .font(LuttyTheme.captionFont.monospaced())
+            .monospacedDigit()
+            .foregroundStyle(LuttyTheme.secondary)
+            .lineLimit(1)
+            .fixedSize()
+    }
+
     private func timecode(_ seconds: Double) -> String {
         LuttyTimeFormat.tenths(seconds, rounding: .down)
+    }
+}
+
+/// Spoken playhead position, applied outside the scrub bar so a tick does not rebuild the bar's other modifiers.
+@MainActor
+private struct PlayheadAccessibilityValue: ViewModifier {
+    let workspace: Workspace
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityValue("\(workspace.playhead.formatted(.number.precision(.fractionLength(2)))) seconds")
     }
 }
 
@@ -148,7 +174,7 @@ struct TimelineControl: View {
         .frame(minWidth: minimumWidth, idealWidth: max(minimumWidth, Self.comfortableWidth), maxWidth: .infinity)
         .frame(height: 25)
         .accessibilityLabel(isDemoted ? "Playback progress" : "Playhead")
-        .accessibilityValue("\(workspace.playhead.formatted(.number.precision(.fractionLength(2)))) seconds")
+        .modifier(PlayheadAccessibilityValue(workspace: workspace))
         .accessibilityAdjustableAction { direction in
             let increment = max(0.1, workspace.duration / 100)
             let next = workspace.playhead + (direction == .increment ? increment : -increment)

@@ -342,14 +342,8 @@ struct StagePreviewTopStrip: View {
             HStack(spacing: compactSpacing ? 2 : PreviewTopStripMetrics.itemSpacing) {
                 // Group A: Edit / Auto
                 if showsEnhance {
-                    EnhanceControl(
-                        model: workspace.enhancePresentation(
-                            stillSteps: EnhancePreferences.encode(Set(settings.enhanceStillSteps)),
-                            videoSteps: EnhancePreferences.encode(Set(settings.enhanceVideoSteps)),
-                            modeLockReason: lockReason
-                        ),
-                        compact: compactEnhance
-                    )
+                    StageEnhanceControl(workspace: workspace, settings: settings, modeLockReason: lockReason,
+                                        compact: compactEnhance)
                 }
 
                 if showsResetEdits {
@@ -438,6 +432,26 @@ struct StagePreviewTopStrip: View {
                     }
             }
         }
+    }
+}
+
+/// Reads the open file's edits for the Enhance button, so a slider drag redraws this and not the whole strip.
+@MainActor
+private struct StageEnhanceControl: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var settings: LuttySettings
+    let modeLockReason: String?
+    let compact: Bool
+
+    var body: some View {
+        EnhanceControl(
+            model: workspace.enhancePresentation(
+                stillSteps: EnhancePreferences.encode(Set(settings.enhanceStillSteps)),
+                videoSteps: EnhancePreferences.encode(Set(settings.enhanceVideoSteps)),
+                modeLockReason: modeLockReason
+            ),
+            compact: compact
+        )
     }
 }
 

@@ -54,6 +54,7 @@ struct VideoEditPanel: View {
     }
 
     var body: some View {
+        let _ = BodyCounts.note("VideoEditPanel")
         if !hasVideoSelection {
             // section-inventory: header
             LuttyEmptyState(
@@ -164,7 +165,7 @@ struct VideoEditPanel: View {
         let sourceText = SingleClipShotNaming.durationSeconds(max(0, workspace.sourceDuration))
         let editedText = SingleClipShotNaming.durationSeconds(max(0, workspace.duration))
         let durationDetail: String? = workspace.grade.timeline.hasEdits ? "\(sourceText) → \(editedText)" : nil
-        let canSplit = workspace.playhead > 0 && workspace.playhead < workspace.duration
+        let canSplit = workspace.playheadInsideClip
         let selectedOverlay = resolvedSelectedTextOverlay
 
         return LuttyDisclosure(
@@ -192,17 +193,19 @@ struct VideoEditPanel: View {
                     .disabled(!canSplit)
                     .accessibilityIdentifier("lutty.video.clip.split")
 
-                    LuttyIconButton(
-                        title: "Insert Freeze",
-                        systemImage: "snowflake",
-                        detail: workspace.freezeUnavailableReason ?? "Hold the current frame at the playhead.",
-                        shortcut: .freezeFrame,
-                        showsTitle: true
-                    ) {
-                        workspace.insertFreezeFrame()
+                    PlayheadScope {
+                        LuttyIconButton(
+                            title: "Insert Freeze",
+                            systemImage: "snowflake",
+                            detail: workspace.freezeUnavailableReason ?? "Hold the current frame at the playhead.",
+                            shortcut: .freezeFrame,
+                            showsTitle: true
+                        ) {
+                            workspace.insertFreezeFrame()
+                        }
+                        .disabled(!workspace.canInsertFreezeFrame)
+                        .accessibilityIdentifier("lutty.video.clip.freeze")
                     }
-                    .disabled(!workspace.canInsertFreezeFrame)
-                    .accessibilityIdentifier("lutty.video.clip.freeze")
                 }
 
                 Toggle(

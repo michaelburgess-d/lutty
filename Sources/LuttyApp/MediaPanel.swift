@@ -3,14 +3,58 @@ import LuttyCore
 import SwiftUI
 import LuttyUnify
 
+/// One file's poster. Views observe the file they show, so a loaded poster redraws one tile, not the grid.
+@Observable @MainActor
+private final class MediaPosterSlot {
+    var image: CGImage?
+}
+
 @Observable @MainActor
 final class MediaPosters {
-    var images: [URL: CGImage] = [:]
+    /// Dictionary-style access to the posters, kept per file.
+    @MainActor
+    struct Images {
+        fileprivate let posters: MediaPosters
+
+        subscript(url: URL) -> CGImage? {
+            get {
+                // A reset replaces the slots, including those that never had an image, so readers must follow it.
+                _ = posters.revision
+                return posters.slot(for: url).image
+            }
+            nonmutating set { posters.set(newValue, for: url) }
+        }
+
+        var count: Int { posters.loadedCount }
+    }
+
+    /// One slot per file shown since the last `reset()`; slots hold no image once the poster cache evicts it.
+    @ObservationIgnored private var slots: [URL: MediaPosterSlot] = [:]
+    private var loadedCount = 0
     private(set) var revision = 0
 
+    var images: Images { Images(posters: self) }
+
     func reset() {
-        images.removeAll()
+        for slot in slots.values where slot.image != nil { slot.image = nil }
+        slots.removeAll()
+        loadedCount = 0
         revision += 1
+    }
+
+    private func set(_ image: CGImage?, for url: URL) {
+        guard image != nil || slots[url] != nil else { return }
+        let slot = slot(for: url)
+        let change = (image == nil ? 0 : 1) - (slot.image == nil ? 0 : 1)
+        slot.image = image
+        if change != 0 { loadedCount += change }
+    }
+
+    private func slot(for url: URL) -> MediaPosterSlot {
+        if let slot = slots[url] { return slot }
+        let slot = MediaPosterSlot()
+        slots[url] = slot
+        return slot
     }
 }
 

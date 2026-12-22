@@ -67,6 +67,8 @@ final class ProjectSessionStore {
     /// Nesting depth of `withProjectTransition` in `WorkspaceProject.swift`; `isTransitioning` stays
     /// true until the outermost transition finishes.
     @ObservationIgnored var transitionDepth = 0
+    /// References made ahead of a save for files the manifest does not list yet, by normalised path.
+    @ObservationIgnored private var preparedMediaRefs: (packageURL: URL, refs: [String: ProjectMediaRef])?
 
     var activeTabPolicy: ProjectTabPolicy {
         activeProject?.tabPolicy ?? ProjectTabPolicy(kind: .mediaEdit)
@@ -121,6 +123,37 @@ final class ProjectSessionStore {
         }
     }
 
+    /// Makes the references that saving `media` will need. Each new file needs a bookmark, which is slow, so this
+    /// runs off the main thread. The result is kept even if the save is superseded, for the next one.
+    func prepareMediaRefs(for media: [URL]) async {
+        guard let project = activeProject else { return }
+        let packageURL = project.packageURL
+        let saved = project.manifest.mediaItems
+        let prepared = preparedMediaRefs.flatMap { $0.packageURL == packageURL ? $0.refs : nil } ?? [:]
+        let made = await Task.detached(priority: .userInitiated) { () -> [String: ProjectMediaRef] in
+            var known = Set(saved.map { LibraryPathKey.normalizedFilePath($0.absolutePath) })
+            known.formUnion(prepared.keys)
+            var added: [(key: String, url: URL)] = []
+            for url in media {
+                let standardized = url.standardizedFileURL
+                let key = LibraryPathKey.normalizedFilePath(standardized.path)
+                if known.insert(key).inserted { added.append((key, standardized)) }
+            }
+            let refs = ProjectPathResolver.makeMediaRefs(for: added.map(\.url), packageURL: packageURL)
+            return Dictionary(uniqueKeysWithValues: zip(added.map(\.key), refs))
+        }.value
+        guard !made.isEmpty, activeProject?.packageURL == packageURL else { return }
+        preparedMediaRefs = (packageURL, prepared.merging(made) { current, _ in current })
+    }
+
+    /// Hands over the prepared references for the active project and forgets them.
+    func takePreparedMediaRefs() -> [String: ProjectMediaRef] {
+        let prepared = preparedMediaRefs
+        preparedMediaRefs = nil
+        guard let prepared, prepared.packageURL == activeProject?.packageURL else { return [:] }
+        return prepared.refs
+    }
+
     /// Clears every mounted-project reference. Callers flush, checkpoint, and release the lock first.
     func clearActiveProject() {
         saveBannerTask?.cancel()
@@ -130,5 +163,6 @@ final class ProjectSessionStore {
         lockHandle = nil
         activeLibraryStore = nil
         activeProject = nil
+        preparedMediaRefs = nil
     }
 }

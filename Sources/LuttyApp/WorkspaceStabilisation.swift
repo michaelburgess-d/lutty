@@ -591,7 +591,15 @@ extension Workspace {
         }
         if let snapped = snappedShotSegments,
            Self.snappedSegmentsTimelineKey(timeline) == Self.snappedSegmentsTimelineKey(grade.timeline) {
-            return TimelineTimeMap(segments: snapped, sourceDuration: resolvedDuration)
+            // This runs on every draw. The segments are the stored array itself, so comparing them is immediate.
+            if let known = snappedShotSegmentsState.timeMap, known.segments == snapped,
+               known.sourceDuration.value == resolvedDuration.value,
+               known.sourceDuration.timescale == resolvedDuration.timescale {
+                return known
+            }
+            let map = TimelineTimeMap(segments: snapped, sourceDuration: resolvedDuration)
+            snappedShotSegmentsState.timeMap = map
+            return map
         }
         return timeline.timeMap(sourceDuration: resolvedDuration)
     }

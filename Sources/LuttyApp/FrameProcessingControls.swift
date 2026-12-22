@@ -102,6 +102,14 @@ extension Workspace {
         }
     }
 
+    /// Reads the asset status off the main thread. A status set meanwhile, such as by a download, is kept.
+    func reloadSuperResolutionAssetStatus() async {
+        let shown = superResolutionAssetStatus
+        let latest = await Task.detached(priority: .userInitiated) { SuperResolutionAsset.status() }.value
+        guard !Task.isCancelled, superResolutionAssetStatus == shown, latest != shown else { return }
+        superResolutionAssetStatus = latest
+    }
+
     func downloadSuperResolutionAsset() {
         guard superResolutionDownloadTask == nil else { return }
         superResolutionDownloadError = nil
@@ -282,7 +290,8 @@ final class FrameFXPreviewSession: ObservableObject {
     }
 
     func handleEditChanged(workspace: Workspace) {
-        let sig = editSignature(for: workspace)
+        // The signature encodes the timeline, and without a frame or loop there is nothing for it to match.
+        let sig = loopSignature != nil || pausedSignature != nil ? editSignature(for: workspace) : nil
         if let loopSignature, loopSignature != sig {
             if isPlayingLoop || !loopFrames.isEmpty {
                 stopLoopPlayback()
@@ -1145,9 +1154,7 @@ struct ExportFrameProcessingControls: View {
             }
         }
         .accessibilityIdentifier("lutty.export.frameProcessing")
-        .onAppear {
-            workspace.refreshSuperResolutionAssetStatus()
-        }
+        .task { await workspace.reloadSuperResolutionAssetStatus() }
     }
 
     @ViewBuilder

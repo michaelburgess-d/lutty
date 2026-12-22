@@ -458,7 +458,7 @@ struct TimelyTipObserver: View {
             .onChange(of: workspace.duration) { _, _ in
                 checkLongClipMilestone()
             }
-            .onReceive(workspace.$editHistory) { history in
+            .onReceive(workspace.editHistoryChanges) { history in
                 handleEditHistoryChange(history)
             }
             .onChange(of: topUndoID) { _, _ in

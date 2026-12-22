@@ -145,7 +145,10 @@ struct WorkspaceTray: View {
         return extra
     }
 
-    var body: some View {
+    var body: some View { workspace.ignoringSliderTicks { rows } }
+
+    @ViewBuilder private var rows: some View {
+        let _ = BodyCounts.note("WorkspaceTray")
         let resolvedWindowHeight = windowHeight ?? (NSApp.mainWindow?.frame.height ?? 900)
         VStack(spacing: 0) {
             switch layout.transport {
@@ -608,6 +611,13 @@ private struct WorkspaceTrayTimelineStack: View {
     }
 
     var body: some View {
+        let _ = BodyCounts.note("WorkspaceTrayTimelineStack")
+        // The shots' badges name their styles' strengths, so a slider tick can change the lanes.
+        let _ = workspace.timelineBadgeRevision
+        workspace.ignoringSliderTicks { lanes }
+    }
+
+    @ViewBuilder private var lanes: some View {
         let ctx = makeTrackContext()
         let totalHeight = ctx.metrics.totalHeight
 
@@ -721,18 +731,9 @@ private struct WorkspaceTrayTimelineStack: View {
             viewportWidth: viewportWidth,
             frameRate: ctx.snapshot.frameRate
         )
-        let window = nleState.visibleXWindow(
-            contentWidth: contentWidth,
-            viewportWidth: viewportWidth,
-            overscanPoints: 256
-        )
-
         return ScrollView(.horizontal, showsIndicators: !nleState.isFitted) {
             ZStack(alignment: .topLeading) {
-                NLEHorizontalScrollBridge(
-                    state: nleState,
-                    pendingScrollOffset: nleState.pendingScrollOffset
-                )
+                NLEPendingScrollBridge(state: nleState)
                 .frame(width: 0, height: 0)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
@@ -776,8 +777,7 @@ private struct WorkspaceTrayTimelineStack: View {
                         ctx: ctx,
                         pps: pps,
                         contentWidth: contentWidth,
-                        viewportWidth: viewportWidth,
-                        window: window
+                        viewportWidth: viewportWidth
                     )
 
                     timelineAudioLane(
@@ -884,8 +884,7 @@ private struct WorkspaceTrayTimelineStack: View {
         ctx: TrackContext,
         pps: Double,
         contentWidth: CGFloat,
-        viewportWidth: CGFloat,
-        window: (startX: CGFloat, width: CGFloat)
+        viewportWidth: CGFloat
     ) -> some View {
         let isCompact = ctx.metrics.isCompact
         let videoHeight = ctx.metrics.videoHeight
@@ -920,7 +919,7 @@ private struct WorkspaceTrayTimelineStack: View {
             itemAccessibilityLabel: { item in
                 if let uuid = item.segmentUUID,
                    let seg = ctx.segments.first(where: { $0.id == uuid }) {
-                    return TimelineEditor.sectionLabel(seg, in: workspace)
+                    return workspace.ignoringSliderTicks { TimelineEditor.sectionLabel(seg, in: workspace) }
                 }
                 return item.title
             },
@@ -969,14 +968,16 @@ private struct WorkspaceTrayTimelineStack: View {
                 EmptyTimelineLaneContextMenuItems.nsMenu(workspace: workspace, nleState: nleState)
             },
             coverageOverlay: {
-                videoCoverageOverlay(
-                    pps: pps,
-                    contentWidth: contentWidth,
-                    videoHeight: videoHeight,
-                    hasVideoBadges: hasVideoBadges,
-                    isCompact: isCompact,
-                    window: window
-                )
+                workspace.ignoringSliderTicks {
+                    videoCoverageOverlay(
+                        pps: pps,
+                        contentWidth: contentWidth,
+                        viewportWidth: viewportWidth,
+                        videoHeight: videoHeight,
+                        hasVideoBadges: hasVideoBadges,
+                        isCompact: isCompact
+                    )
+                }
             },
             suggestedCutsOverlay: {
                 if workspace.duration > 0, !ctx.suggestions.isEmpty {
@@ -996,13 +997,19 @@ private struct WorkspaceTrayTimelineStack: View {
     private func videoCoverageOverlay(
         pps: Double,
         contentWidth: CGFloat,
+        viewportWidth: CGFloat,
         videoHeight: CGFloat,
         hasVideoBadges: Bool,
-        isCompact: Bool,
-        window: (startX: CGFloat, width: CGFloat)
+        isCompact: Bool
     ) -> some View {
         if workspace.duration > 0 {
             let scale = CGFloat(pps)
+            // Read here, in the lane that already follows the scroll offset, so scrolling leaves the stack alone.
+            let window = nleState.visibleXWindow(
+                contentWidth: contentWidth,
+                viewportWidth: viewportWidth,
+                overscanPoints: 256
+            )
             ZStack(alignment: .topLeading) {
                 if let coverage = workspace.smartMaskTimelineCoverage {
                     SmartMaskTimelineCoverageBar(
@@ -1302,7 +1309,12 @@ private struct WorkspaceTrayMomentsTrailing: View {
     let actions: MomentsLaneActions
 
     var body: some View {
+        // Built here, outside the scope, because it resolves every moment and does not depend on the playhead.
         let entries = workspace.momentLaneEntries
+        PlayheadScope { navigation(entries) }
+    }
+
+    @ViewBuilder private func navigation(_ entries: [MomentsLaneEntry]) -> some View {
         let previous = MomentsLaneNavigation.previous(before: workspace.playhead, in: entries)
         let next = MomentsLaneNavigation.next(after: workspace.playhead, in: entries)
         let count = entries.filter(\.isVisible).count
@@ -1366,18 +1378,21 @@ private struct WorkspaceTrayMomentsTrack: View {
     let rowHeight: CGFloat
 
     var body: some View {
-        MomentsLaneTrack(
-            entries: workspace.momentLaneEntries,
-            selectedID: workspace.selectedMomentID,
-            duration: workspace.duration,
-            playhead: workspace.playhead,
-            actions: actions,
-            allowsAdd: workspace.canAddMoment,
-            width: width,
-            height: MomentsLaneLayout.trackHeight,
-            showsPlayhead: false,
-            pixelsPerSecond: pixelsPerSecond
-        )
+        let entries = workspace.momentLaneEntries
+        PlayheadScope {
+            MomentsLaneTrack(
+                entries: entries,
+                selectedID: workspace.selectedMomentID,
+                duration: workspace.duration,
+                playhead: workspace.playhead,
+                actions: actions,
+                allowsAdd: workspace.canAddMoment,
+                width: width,
+                height: MomentsLaneLayout.trackHeight,
+                showsPlayhead: false,
+                pixelsPerSecond: pixelsPerSecond
+            )
+        }
         .frame(width: width, height: rowHeight, alignment: .center)
     }
 }

@@ -13,6 +13,8 @@ actor CustomStyleThumbnailRenderer {
     private lazy var engine = GradeEngine()
     private let cache = NSCache<NSString, CGImage>()
     private var lastGeneration = 0
+    /// The photo as every tile uses it, so a grid of tiles reduces the full picture once.
+    private var reducedPhoto: (key: String, bitmap: CGImage)?
 
     init() {
         cache.totalCostLimit = 6 * 1024 * 1024
@@ -22,6 +24,7 @@ actor CustomStyleThumbnailRenderer {
         guard generation > lastGeneration else { return }
         lastGeneration = generation
         cache.removeAllObjects()
+        reducedPhoto = nil
     }
 
     func image(
@@ -52,13 +55,20 @@ actor CustomStyleThumbnailRenderer {
             guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite else {
                 return fallbackBase
             }
-            let resized = PreviewMedia.scaled(photo.image, longEdge: 220)
-            guard let bitmap = engine.context.createCGImage(
-                resized,
-                from: resized.extent,
-                format: .RGBA8,
-                colorSpace: GradeEngine.sRGB
-            ) else { return fallbackBase }
+            let bitmap: CGImage
+            if let reducedPhoto, reducedPhoto.key == sourceKey {
+                bitmap = reducedPhoto.bitmap
+            } else {
+                let resized = PreviewMedia.scaled(photo.image, longEdge: 220)
+                guard let reduced = engine.context.createCGImage(
+                    resized,
+                    from: resized.extent,
+                    format: .RGBA8,
+                    colorSpace: GradeEngine.sRGB
+                ) else { return fallbackBase }
+                bitmap = reduced
+                reducedPhoto = (sourceKey, reduced)
+            }
             sourceCI = CIImage(cgImage: bitmap)
             sourceScale = min(1, max(sourceCI.extent.width / size.width, sourceCI.extent.height / size.height))
         } else if let fallbackBase {
