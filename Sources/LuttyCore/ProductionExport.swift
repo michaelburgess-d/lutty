@@ -1138,7 +1138,10 @@ public enum ProductionExport {
                     // lowers the ceiling, which changes the normalisation gain.
                     let deliveries = try await video.audioDeliveries(for: plan, edits: exportGrade.audio)
                     if loudness.map({ !$0.matches(video.asset, edits: exportGrade.audio, deliveries: deliveries) }) ?? true {
-                        for track in video.audio { _ = try await audioCalibration.boundaries(for: track) }
+                        let transitions = video.resolvedTransitions(for: exportGrade.timeline)
+                        for track in video.audio {
+                            _ = try await audioCalibration.boundaries(for: track, transitions: transitions)
+                        }
                         loudness = try await AudioEditing.measureLoudness(
                             for: video.asset, edits: exportGrade.audio, deliveries: deliveries,
                             boundaryPlans: audioCalibration.boundaryPlans, tracks: video.audio)

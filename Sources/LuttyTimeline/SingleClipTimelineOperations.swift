@@ -785,6 +785,8 @@ public enum SingleClipTimelineOperations {
         var sections: [Section]
         var rippleDelete: Bool
         var conformedFrameRate: FrameRate?
+        /// Carried through unchanged. Decoding `TimelineEdits` drops any whose cut no longer exists.
+        var transitions: [TimelineTransition]?
 
         static func decode(from timeline: TimelineEdits) -> TimelineDocument? {
             guard let data = try? JSONEncoder().encode(timeline) else { return nil }

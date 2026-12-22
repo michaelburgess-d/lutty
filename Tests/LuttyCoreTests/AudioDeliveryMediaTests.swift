@@ -19,6 +19,36 @@ private func export(_ source: URL, grade: Grade, to destination: URL, preset: St
                                    aspect: "keep", includeLocation: false, settings: settings)
 }
 
+// MARK: - Early and late audio at a cut
+
+/// Normalize measures loudness before the export mixes anything. It once left behind a fade plan with
+/// no transitions, so sound that should start before the picture cut started on it instead.
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1)), arguments: [false, true])
+func exportsKeepEarlyAudioWithAndWithoutNormalize(normalize: Bool) async throws {
+    let directory = try scratchDirectory("LuttySplit")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let source = try await makeAudioClip(in: directory, name: "split", seconds: 2) { frame, _ in
+        tone(frame, amplitude: 0.3, frequency: frame < 33_600 ? 440 : 880)
+    }
+    // Cut 0.6–1.0 s out. The second shot's sound starts 0.2 s before its picture.
+    var grade = Grade()
+    let removed = grade.timeline.split(at: 0.6, sourceDuration: 2)
+    _ = grade.timeline.split(at: 1.0, sourceDuration: 2)
+    try #require(grade.timeline.delete(segmentID: try #require(removed), sourceDuration: 2))
+    let incoming = try #require(grade.timeline.segments(sourceDuration: 2).last)
+    grade.timeline.transitions = [TimelineTransition(
+        incomingSectionID: incoming.sectionID, duration: 0, audioCrossfadeDuration: 0.02, audioSplitOffset: -0.2)]
+    grade.audio.normalizeLoudness = normalize
+
+    let output = directory.appending(path: "split.mov")
+    try await export(source, grade: grade, to: output, preset: "high-def-video", settings: [:])
+    let decoded = try await decodeAudio(output)
+    let window = (22_080..<25_920).map { decoded.samples[$0 * decoded.channels] }
+    let crossings = zip(window, window.dropFirst()).count { ($0 < 0) != ($1 < 0) }
+    let frequency = Double(crossings) / 2 / 0.08
+    #expect(abs(frequency - 880) < 30, "heard \(frequency) Hz just before the cut")
+}
+
 // MARK: - Crossfade crest and neutral transcodes
 
 @Test(.tags(.media), .mediaTest, .timeLimit(.minutes(2))) func crossfadedJoinsAndNeutralTranscodesStayUnderTheCeiling() async throws {

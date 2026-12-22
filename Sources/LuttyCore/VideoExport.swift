@@ -116,6 +116,11 @@ struct ExportVideoSource {
         self.transfer = VideoTransfer.of(try await originalTrack.load(.formatDescriptions))
     }
 
+    /// The cut transitions of `timeline` on this source's own snapped shots.
+    func resolvedTransitions(for timeline: TimelineEdits) -> [ResolvedTransitionSpan] {
+        timeline.resolvedTransitions(segments: ownerSegments, sourceDuration: originalDuration)
+    }
+
     /// How each audio track of this source exports under `plan`, keyed by track.
     func audioPlans(for plan: ProductionExport.Plan, edits: AudioEdits,
                     truncated: Bool = false) async throws -> [CMPersistentTrackID: AudioTrackPlan] {
@@ -250,10 +255,7 @@ struct ExportVideoSource {
         }
         defer { videoReader.cancel() }
 
-        let resolvedTransitions = grade.timeline.resolvedTransitions(
-            segments: ownerSegments,
-            sourceDuration: originalDuration
-        )
+        let resolvedTransitions = self.resolvedTransitions(for: grade.timeline)
         let activeVideoTransitions = resolvedTransitions.filter { $0.effectiveDuration > 0 }
         let transitionTimeMap: TimelineTimeMap? = activeVideoTransitions.isEmpty
             ? nil
