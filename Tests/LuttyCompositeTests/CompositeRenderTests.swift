@@ -16,71 +16,11 @@ private func makeRenderTempDir(_ prefix: String) throws -> URL {
     return dir
 }
 
-private func renderRGBA8(of image: CIImage, canvas: CGRect, engine: GradeEngine) -> [UInt8] {
-    let width = Int(canvas.width)
-    let height = Int(canvas.height)
-    var rgba = [UInt8](repeating: 0, count: width * height * 4)
-    engine.context.render(
-        image,
-        toBitmap: &rgba,
-        rowBytes: width * 4,
-        bounds: canvas,
-        format: .RGBA8,
-        colorSpace: GradeEngine.rec709
-    )
-    return rgba
-}
-
-/// Samples a pixel at **top-left** normalized coordinates `(nx, ny)` in `[0, 1]`.
-private func sampleTopLeftPixel(
-    in rgba: [UInt8],
-    width: Int,
-    height: Int,
-    nx: Double,
-    ny: Double
-) -> (r: UInt8, g: UInt8, b: UInt8) {
-    let x = min(width - 1, max(0, Int((nx * Double(width)).rounded(.down))))
-    // CIContext.render(toBitmap:) writes top-down rows (row 0 = top of image) matching top-left coords.
-    let yRow = min(height - 1, max(0, Int((ny * Double(height)).rounded(.down))))
-    let offset = (yRow * width + x) * 4
-    return (rgba[offset], rgba[offset + 1], rgba[offset + 2])
-}
-
-private func writeSolidPNG(to url: URL, width: Int, height: Int, r: UInt8, g: UInt8, b: UInt8) throws {
-    let colorSpace = GradeEngine.sRGB
-    let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
-    guard let ctx = CGContext(
-        data: nil,
-        width: width,
-        height: height,
-        bitsPerComponent: 8,
-        bytesPerRow: width * 4,
-        space: colorSpace,
-        bitmapInfo: bitmapInfo
-    ), let ptr = ctx.data?.assumingMemoryBound(to: UInt8.self) else {
-        throw LuttyError.message("Could not create CGContext for test PNG.")
-    }
-    for i in 0..<(width * height) {
-        ptr[i * 4 + 0] = r
-        ptr[i * 4 + 1] = g
-        ptr[i * 4 + 2] = b
-        ptr[i * 4 + 3] = 255
-    }
-    guard let cgImage = ctx.makeImage(),
-          let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
-        throw LuttyError.message("Could not create PNG destination.")
-    }
-    CGImageDestinationAddImage(dest, cgImage, nil)
-    guard CGImageDestinationFinalize(dest) else {
-        throw LuttyError.message("Could not finalize test PNG.")
-    }
-}
-
 // MARK: - Fast Pure-CPU Compositor Tests
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct CompositeRenderTests {
-    @Test func focusRegionMirrorBorderAndCrossfadeWorkAccurately() throws {
+    @Test func zoomMirrorBorderFitAndCrossfadeDrawTheRightPixels() throws {
         let engine = GradeEngine()
         let canvas = CGRect(x: 0, y: 0, width: 80, height: 80)
 
@@ -115,12 +55,12 @@ struct CompositeRenderTests {
             canvas: canvas,
             focusRegions: [.focus: CompositeRect(x: 0.5, y: 0, width: 0.5, height: 1.0)]
         )
-        let zoomedPx = renderRGBA8(of: zoomed, canvas: canvas, engine: engine)
-        let centerZoomed = sampleTopLeftPixel(in: zoomedPx, width: 80, height: 80, nx: 0.5, ny: 0.5)
+        let zoomedPx = RenderedPixels(zoomed, canvas: canvas, engine: engine)
+        let centerZoomed = zoomedPx[0.5, 0.5]
         #expect(centerZoomed.g > 180 && centerZoomed.r < 70)
 
         // Border is pure blue on the outer edge (nx: 0.01, ny: 0.5)
-        let borderPx = sampleTopLeftPixel(in: zoomedPx, width: 80, height: 80, nx: 0.01, ny: 0.5)
+        let borderPx = zoomedPx[0.01, 0.5]
         #expect(borderPx.b > 180 && borderPx.r < 70 && borderPx.g < 70)
 
         // 2. isMirrored flips left/right: left side becomes green, right side becomes red
@@ -128,9 +68,9 @@ struct CompositeRenderTests {
         mirroredLayout.slots[0].isMirrored = true
         mirroredLayout.slots[0].border = nil
         let mirrored = CompositeRenderer.compose(layout: mirroredLayout, sources: [.focus: splitSource], canvas: canvas)
-        let mirroredPx = renderRGBA8(of: mirrored, canvas: canvas, engine: engine)
-        let leftSample = sampleTopLeftPixel(in: mirroredPx, width: 80, height: 80, nx: 0.25, ny: 0.5)
-        let rightSample = sampleTopLeftPixel(in: mirroredPx, width: 80, height: 80, nx: 0.75, ny: 0.5)
+        let mirroredPx = RenderedPixels(mirrored, canvas: canvas, engine: engine)
+        let leftSample = mirroredPx[0.25, 0.5]
+        let rightSample = mirroredPx[0.75, 0.5]
         #expect(leftSample.g > 180 && leftSample.r < 70)
         #expect(rightSample.r > 180 && rightSample.g < 70)
 
@@ -138,12 +78,34 @@ struct CompositeRenderTests {
         let pureRed = CIImage(color: CIColor(red: 0.8, green: 0.0, blue: 0.0)).cropped(to: canvas)
         let pureBlue = CIImage(color: CIColor(red: 0.0, green: 0.0, blue: 0.8)).cropped(to: canvas)
         let blended = CompositeRenderer.crossfade(from: pureRed, to: pureBlue, progress: 0.5, canvas: canvas)
-        let blendedPx = renderRGBA8(of: blended, canvas: canvas, engine: engine)
-        let midPx = sampleTopLeftPixel(in: blendedPx, width: 80, height: 80, nx: 0.5, ny: 0.5)
+        let blendedPx = RenderedPixels(blended, canvas: canvas, engine: engine)
+        let midPx = blendedPx[0.5, 0.5]
         #expect(midPx.r > 60 && midPx.b > 60 && midPx.g < 30)
+
+        // 4. Fit letterboxes a 4:1 picture, but the slot's backdrop and border still fill the whole slot.
+        let white = CIImage(color: CIColor(red: 0.95, green: 0.95, blue: 0.95)).cropped(to: canvas)
+        let wideGreen = CIImage(color: CIColor(red: 0.05, green: 0.90, blue: 0.10))
+            .cropped(to: CGRect(x: 0, y: 0, width: 160, height: 40))
+        let fitted = CompositeRenderer.compose(
+            layout: CompositeLayout(id: "fit", name: "Fit", number: 2, slots: [
+                CompositeSlot(id: "bg", role: .background, frame: .full, zOrder: 0),
+                CompositeSlot(
+                    id: "camera", role: .camera, frame: CompositeRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8),
+                    shape: .rectangle, fit: .fit, zOrder: 1,
+                    border: CompositeSlotBorder(widthFraction: 0.04, colorHex: "#FF0000"), backdropStyle: .darkCard
+                ),
+            ]),
+            sources: [.background: white, .camera: wideGreen], canvas: canvas, drawShadows: false, engine: engine
+        )
+        let fittedPx = RenderedPixels(fitted, canvas: canvas, engine: engine)
+        let (picture, bar, rim, outside) = (fittedPx[0.5, 0.5], fittedPx[0.5, 0.22], fittedPx[0.5, 0.115], fittedPx[0.02, 0.02])
+        #expect(picture.g > 180 && picture.r < 60)
+        #expect(bar.r < 90 && bar.g < 90 && bar.b < 100)
+        #expect(rim.r > 180 && rim.g < 80)
+        #expect(outside.r > 210 && outside.g > 210 && outside.b > 210)
     }
 
-    @Test func titleCardRendersBackgroundAndResolvedTokens() throws {
+    @Test func titleCardDrawsItsBackgroundTokensAndAlignment() throws {
         let engine = GradeEngine()
         let canvas = CGRect(x: 0, y: 0, width: 320, height: 180)
         let titleLayout = try #require(CompositeLayout.builtIn(id: "title-card"))
@@ -173,20 +135,40 @@ struct CompositeRenderTests {
             titleCard: card,
             tokenContext: tokenContext
         )
-        let pixels = renderRGBA8(of: rendered, canvas: canvas, engine: engine)
+        let pixels = RenderedPixels(rendered, canvas: canvas, engine: engine)
 
         // Corner should reflect dark solid background
-        let corner = sampleTopLeftPixel(in: pixels, width: 320, height: 180, nx: 0.02, ny: 0.02)
+        let corner = pixels[0.02, 0.02]
         #expect(corner.r < 30 && corner.g < 40 && corner.b < 60)
 
-        // Bright white text pixels should appear in the frame
-        var brightPixels = 0
-        for i in stride(from: 0, to: pixels.count, by: 4) {
-            if pixels[i] > 200 && pixels[i + 1] > 200 && pixels[i + 2] > 200 {
-                brightPixels += 1
-            }
+        let brightPixels = pixels.all.count { $0.r > 200 && $0.g > 200 && $0.b > 200 }
+        #expect(brightPixels > 50, "Expected the card's text, found \(brightPixels) bright pixels")
+
+        // The tokens draw as the words they stand for, not as themselves.
+        func text(_ title: String, _ subtitle: String, _ date: String) -> RenderedPixels {
+            var other = card
+            (other.title, other.subtitle, other.date) = (title, subtitle, date)
+            let image = CompositeRenderer.compose(layout: titleLayout, sources: [:], canvas: canvas, titleCard: other,
+                                                  tokenContext: tokenContext)
+            return RenderedPixels(image, canvas: canvas, engine: engine)
         }
-        #expect(brightPixels > 50, "Expected crisp rendered title card typography pixels, found \(brightPixels)")
+        #expect(pixels == text("LaunchDemo", TextTokens.resolve("Recorded {date}", in: tokenContext).text, "2026"))
+        #expect(pixels != text("LaunchDemo", "Recorded", "2026"))
+
+        // One short line sits at the side it is aligned to.
+        func meanBrightX(_ alignment: TextOverlay.Alignment) throws -> Double {
+            let line = CompositeTitleCard(title: "Hi", background: .solid(hex: "#000000"), textColorHex: "#FFFFFF",
+                                          alignment: alignment)
+            let image = CompositeRenderer.compose(layout: titleLayout, sources: [:], canvas: canvas, titleCard: line,
+                                                  engine: engine)
+            let bright = RenderedPixels(image, canvas: canvas, engine: engine).all.enumerated()
+                .filter { $0.element.r > 180 && $0.element.g > 180 && $0.element.b > 180 }.map { Double($0.offset % 320) }
+            try #require(!bright.isEmpty, "\(alignment)")
+            return bright.reduce(0, +) / Double(bright.count)
+        }
+        #expect(try meanBrightX(.left) < 100)
+        #expect(try abs(meanBrightX(.center) - 160) < 20)
+        #expect(try meanBrightX(.right) > 220)
     }
 
     @Test func loadNormalizedStillMatchesUntaggedPNGToWorkingSpaceWithoutInverseTransfer() throws {
@@ -195,7 +177,7 @@ struct CompositeRenderTests {
 
         let taggedURL = dir.appendingPathComponent("tagged.png")
         let untaggedURL = dir.appendingPathComponent("untagged.png")
-        try writeSolidPNG(to: taggedURL, width: 16, height: 16, r: 180, g: 110, b: 60)
+        try ImageTestFixture.writeSolidPNG(to: taggedURL, width: 16, height: 16, rgba: (180, 110, 60, 255))
 
         // Strip color-profile PNG ancillary chunks so Core Image decodes the file as untagged (`colorSpace == nil`).
         let taggedData = try Data(contentsOf: taggedURL)
@@ -222,57 +204,14 @@ struct CompositeRenderTests {
         let taggedCI = try #require(CompositeRender.loadNormalizedStill(url: taggedURL, engine: engine))
         let untaggedCI = try #require(CompositeRender.loadNormalizedStill(url: untaggedURL, engine: engine))
 
-        let taggedRGBA = renderRGBA8(of: taggedCI, canvas: canvas, engine: engine)
-        let untaggedRGBA = renderRGBA8(of: untaggedCI, canvas: canvas, engine: engine)
+        let taggedRGBA = RenderedPixels(taggedCI, canvas: canvas, engine: engine)
+        let untaggedRGBA = RenderedPixels(untaggedCI, canvas: canvas, engine: engine)
 
-        let taggedPx = sampleTopLeftPixel(in: taggedRGBA, width: 16, height: 16, nx: 0.5, ny: 0.5)
-        let untaggedPx = sampleTopLeftPixel(in: untaggedRGBA, width: 16, height: 16, nx: 0.5, ny: 0.5)
+        let taggedPx = taggedRGBA[0.5, 0.5]
+        let untaggedPx = untaggedRGBA[0.5, 0.5]
         #expect(abs(Int(taggedPx.r) - Int(untaggedPx.r)) <= 2)
         #expect(abs(Int(taggedPx.g) - Int(untaggedPx.g)) <= 2)
         #expect(abs(Int(taggedPx.b) - Int(untaggedPx.b)) <= 2)
-    }
-
-    @Test func titleCardSingleLineLeftAndRightAlignmentPositionsTextNearEdges() throws {
-        let engine = GradeEngine()
-        let canvas = CGRect(x: 0, y: 0, width: 320, height: 180)
-        let titleLayout = try #require(CompositeLayout.builtIn(id: "title-card"))
-
-        func meanBrightX(alignment: TextOverlay.Alignment) -> Double {
-            let card = CompositeTitleCard(
-                title: "Hi",
-                background: .solid(hex: "#000000"),
-                textColorHex: "#FFFFFF",
-                alignment: alignment
-            )
-            let rendered = CompositeRenderer.compose(
-                layout: titleLayout,
-                sources: [:],
-                canvas: canvas,
-                titleCard: card,
-                engine: engine
-            )
-            let pixels = renderRGBA8(of: rendered, canvas: canvas, engine: engine)
-            var sumX = 0.0
-            var count = 0.0
-            for y in 0..<180 {
-                for x in 0..<320 {
-                    let i = (y * 320 + x) * 4
-                    if pixels[i] > 180 && pixels[i + 1] > 180 && pixels[i + 2] > 180 {
-                        sumX += Double(x)
-                        count += 1
-                    }
-                }
-            }
-            return count > 0 ? (sumX / count) : 160.0
-        }
-
-        let leftX = meanBrightX(alignment: .left)
-        let centerX = meanBrightX(alignment: .center)
-        let rightX = meanBrightX(alignment: .right)
-
-        #expect(leftX < 100, "Expected left-aligned title near left margin, got meanX=\(leftX)")
-        #expect(abs(centerX - 160) < 20, "Expected centered title near center, got meanX=\(centerX)")
-        #expect(rightX > 220, "Expected right-aligned title near right margin, got meanX=\(rightX)")
     }
 }
 
@@ -295,7 +234,7 @@ struct CompositeRenderTestsMedia {
         try await writeTestVideo(to: screenURL, width: 64, height: 36, frameRate: .rate30, frameCount: 18) { _ in
             (30, 210, 50) // green screen
         }
-        try writeSolidPNG(to: bgURL, width: 64, height: 36, r: 25, g: 55, b: 225) // blue background
+        try ImageTestFixture.writeSolidPNG(to: bgURL, width: 64, height: 36, rgba: (25, 55, 225, 255)) // blue background
 
         // Primary voice (0.4s starting at master 0.2s) + steady background music (0.6s) + duplicate camera audio
         let voiceURL = try await makeAudioClip(in: dir, name: "voice", channels: 1, seconds: 0.4) { frame, _ in
@@ -354,7 +293,7 @@ struct CompositeRenderTestsMedia {
         let sampleTime = CMTime(value: 3, timescale: 30)
         let offlineFrame = try await CompositeRender.renderFrame(plan: plan, at: sampleTime, engine: engine)
         let canvas = CGRect(x: 0, y: 0, width: 64, height: 36)
-        let offlinePixels = renderRGBA8(of: offlineFrame, canvas: canvas, engine: engine)
+        let offlinePixels = RenderedPixels(offlineFrame, canvas: canvas, engine: engine)
 
         // Compare directly against `CompositeRenderer.compose` fed by `CompositionSourceReaderPool`
         let pool = try await CompositionSourceReaderPool.open(sources: [
@@ -371,13 +310,13 @@ struct CompositeRenderTestsMedia {
             sources: [.camera: camCI, .focus: scrCI, .background: bgCI],
             canvas: canvas
         )
-        let livePixels = renderRGBA8(of: liveFrame, canvas: canvas, engine: engine)
+        let livePixels = RenderedPixels(liveFrame, canvas: canvas, engine: engine)
         #expect(offlinePixels == livePixels, "Live preview and offline CompositeRender.renderFrame must produce identical pixels")
 
         // Verify Presenter spatial color regions on the rendered 64x36 frame
-        let camCenter = sampleTopLeftPixel(in: offlinePixels, width: 64, height: 36, nx: 0.13, ny: 0.215)
-        let focusCenter = sampleTopLeftPixel(in: offlinePixels, width: 64, height: 36, nx: 0.54, ny: 0.50)
-        let bgCorner = sampleTopLeftPixel(in: offlinePixels, width: 64, height: 36, nx: 0.04, ny: 0.94)
+        let camCenter = offlinePixels[0.13, 0.215]
+        let focusCenter = offlinePixels[0.54, 0.50]
+        let bgCorner = offlinePixels[0.04, 0.94]
         #expect(camCenter.r > 150 && camCenter.g < 80 && camCenter.b < 80)
         #expect(focusCenter.g > 140 && focusCenter.r < 80 && focusCenter.b < 90)
         #expect(bgCorner.b > 140 && bgCorner.r < 80 && bgCorner.g < 90)
@@ -387,8 +326,8 @@ struct CompositeRenderTestsMedia {
         hlgProject.sources[0].inputProfile = .hlg
         let hlgPlan = try CompositePlanner.plan(hlgProject, sourceDurations: durations)
         let hlgFrame = try await CompositeRender.renderFrame(plan: hlgPlan, at: sampleTime, engine: engine)
-        let hlgPixels = renderRGBA8(of: hlgFrame, canvas: canvas, engine: engine)
-        let hlgCamCenter = sampleTopLeftPixel(in: hlgPixels, width: 64, height: 36, nx: 0.13, ny: 0.215)
+        let hlgPixels = RenderedPixels(hlgFrame, canvas: canvas, engine: engine)
+        let hlgCamCenter = hlgPixels[0.13, 0.215]
         #expect(hlgCamCenter.r > 100 && hlgCamCenter != camCenter)
 
         // 3. Full export via CompositionExportPipeline + decode verification
@@ -406,10 +345,10 @@ struct CompositeRenderTestsMedia {
         )
         defer { exportedPool.close() }
         let decodedOut = try #require(try exportedPool.frame(for: "out", at: sampleTime))
-        let outPixels = renderRGBA8(of: decodedOut, canvas: canvas, engine: engine)
-        let outCam = sampleTopLeftPixel(in: outPixels, width: 64, height: 36, nx: 0.13, ny: 0.215)
-        let outFocus = sampleTopLeftPixel(in: outPixels, width: 64, height: 36, nx: 0.54, ny: 0.50)
-        let outBG = sampleTopLeftPixel(in: outPixels, width: 64, height: 36, nx: 0.04, ny: 0.94)
+        let outPixels = RenderedPixels(decodedOut, canvas: canvas, engine: engine)
+        let outCam = outPixels[0.13, 0.215]
+        let outFocus = outPixels[0.54, 0.50]
+        let outBG = outPixels[0.04, 0.94]
         #expect(outCam.r > outCam.g + 50 && outCam.r > outCam.b + 50)
         #expect(outFocus.g > outFocus.r + 50 && outFocus.g > outFocus.b + 50)
         #expect(outBG.b > outBG.r + 50 && outBG.b > outBG.g + 40)
@@ -422,5 +361,19 @@ struct CompositeRenderTestsMedia {
         #expect(peak > 0.05)
         let dbtp = AudioTruePeak.measureDBTP(interleaved: decodedAudio.samples, channels: 2)
         #expect(dbtp <= AudioTruePeak.defaultCeilingDB + 0.6)
+
+        // The 220 Hz music drops by 12 dB under the 440 Hz voice, which starts at 0.2 s.
+        func level(_ frequency: Double, _ range: Range<Int>) -> Double {
+            let left = decodedAudio.channel(0)
+            let sum = range.reduce(into: (0.0, 0.0)) { sum, frame in
+                let angle = 2 * .pi * frequency * Double(frame) / 48_000
+                sum.0 += Double(left[frame]) * cos(angle)
+                sum.1 += Double(left[frame]) * sin(angle)
+            }
+            return 2 * hypot(sum.0, sum.1) / Double(range.count)
+        }
+        let (before, during) = (2_400..<4_800, 16_800..<26_400)
+        #expect(level(440, before) < 0.02 && level(440, during) > 0.2)
+        #expect(abs(20 * log10(level(220, during) / level(220, before)) + 12) < 1.5)
     }
 }

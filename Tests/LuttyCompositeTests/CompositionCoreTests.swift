@@ -3,7 +3,6 @@ import CoreGraphics
 @preconcurrency import CoreImage
 import CoreMedia
 import Foundation
-import os
 import LuttyTestSupport
 import Testing
 @testable import LuttyCore
@@ -40,7 +39,8 @@ private func interleaveStereo(_ left: [Float], _ right: [Float]) -> [Float] {
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct CompositionCoreTests {
-    @Test func multiSourceClockHandlesOffsetsEndPoliciesAndNaturalDuration() throws {
+    @Test func clockFindsTheSourceTimeThroughOffsetsEndsTrimsFreezesGapsAndSpeed() throws {
+        // Three recordings that start and end at different times.
         let bg = CompositionSourceTimeline(
             slotID: "background",
             sourceDuration: CMTime(value: 10, timescale: 1),
@@ -92,9 +92,7 @@ struct CompositionCoreTests {
         // Negative / invalid master times return empty.
         #expect(clock.activeSources(at: CMTime(value: -1, timescale: 1)).isEmpty)
         #expect(clock.activeSources(at: .invalid).isEmpty)
-    }
 
-    @Test func multiSourceClockEvaluatesTrimFreezeGapAndRetimeViaTimelineTimeMap() throws {
         // Build an edited TimelineTimeMap:
         // [0, 1): clip at 2x speed covering source [1, 3)
         // [1, 2): freeze frame holding source 3.0
@@ -135,37 +133,36 @@ struct CompositionCoreTests {
             ),
         ]
         let map = TimelineTimeMap(segments: segments, sourceDuration: CMTime(value: 6, timescale: 1))
-        let timeline = CompositionSourceTimeline(
+        let edited = MultiSourceTimelineClock(sources: [CompositionSourceTimeline(
             slotID: "focus",
             timeMap: map,
             masterOffset: CMTime(value: 2, timescale: 1),
             endPolicy: .holdLastFrame
-        )
-        let clock = MultiSourceTimelineClock(sources: [timeline])
+        )])
 
         // Master t = 2.5 -> local 0.5 in 2x clip -> source 1 + 0.5*2 = 2.0
-        let inFast = try #require(clock.sampleTime(for: "focus", at: CMTime(value: 5, timescale: 2)))
+        let inFast = try #require(edited.sampleTime(for: "focus", at: CMTime(value: 5, timescale: 2)))
         #expect(inFast.sourceTime == CMTime(value: 2, timescale: 1))
         #expect(inFast.instantaneousRate == 2.0)
         #expect(!inFast.isFrozen && !inFast.isHeld)
 
         // Master t = 3.5 -> local 1.5 in freeze -> source 3.0, rate 0, isFrozen = true
-        let inFreeze = try #require(clock.sampleTime(for: "focus", at: CMTime(value: 7, timescale: 2)))
+        let inFreeze = try #require(edited.sampleTime(for: "focus", at: CMTime(value: 7, timescale: 2)))
         #expect(inFreeze.sourceTime == CMTime(value: 3, timescale: 1))
         #expect(inFreeze.instantaneousRate == 0)
         #expect(inFreeze.isFrozen == true)
         #expect(inFreeze.isHeld == false)
 
         // Master t = 4.5 -> local 2.5 in gap -> nil
-        #expect(clock.sampleTime(for: "focus", at: CMTime(value: 9, timescale: 2)) == nil)
+        #expect(edited.sampleTime(for: "focus", at: CMTime(value: 9, timescale: 2)) == nil)
 
         // Master t = 6.0 -> local 4.0 in 0.5x clip -> source 4 + 1.0*0.5 = 4.5
-        let inSlow = try #require(clock.sampleTime(for: "focus", at: CMTime(value: 6, timescale: 1)))
+        let inSlow = try #require(edited.sampleTime(for: "focus", at: CMTime(value: 6, timescale: 1)))
         #expect(inSlow.sourceTime == CMTime(value: 9, timescale: 2))
         #expect(inSlow.instantaneousRate == 0.5)
 
         // Master t = 8.0 -> past local 5.0 -> held at terminal sourceTime 5.0
-        let afterEnd = try #require(clock.sampleTime(for: "focus", at: CMTime(value: 8, timescale: 1)))
+        let afterEnd = try #require(edited.sampleTime(for: "focus", at: CMTime(value: 8, timescale: 1)))
         #expect(afterEnd.sourceTime == CMTime(value: 5, timescale: 1))
         #expect(afterEnd.isHeld == true)
         #expect(afterEnd.instantaneousRate == 0)
@@ -175,7 +172,8 @@ struct CompositionCoreTests {
         #expect(MultiSourceTimelineClock.masterTime(forFrameIndex: 15, frameRate: .rate30) == CMTime(value: 15, timescale: 30))
     }
 
-    @Test func gainEnvelopeDuckingAndVoiceFadesEvaluateAccurately() {
+    @Test func mixSumsDuckedAndFadedVoicesTheSameHoweverItIsChunked() throws {
+        // A voice's gain is its level times its fades times the envelope, whatever order the keyframes came in.
         let envelope = CompositionGainEnvelope(keyframes: [
             CompositionGainKeyframe(timeSeconds: 3.0, gain: 1.0),
             CompositionGainKeyframe(timeSeconds: 1.0, gain: 1.0),
@@ -211,9 +209,8 @@ struct CompositionCoreTests {
         // t = 4.5: fadeOut = 0.5, envelope = 1.0, baseGain = 0.5 -> 0.25
         #expect(abs(voice.effectiveGain(atMasterTime: 4.5, editedDurationSeconds: 4.0) - 0.25) < 1e-9)
         #expect(voice.effectiveGain(atMasterTime: 5.0, editedDurationSeconds: 4.0) == 0)
-    }
 
-    @Test func audioMixerSumsMultipleVoicesWithDuckingFadesAndExactChunking() throws {
+        // The mix of two such voices.
         let sampleRate = 48_000.0
         let duration = CMTime(value: 1, timescale: 2) // 0.5 s = 24,000 frames
 
@@ -322,17 +319,22 @@ struct CompositionCoreTestsMedia {
 
         let destination = dir.appending(path: "cancelled.mp4")
 
-        struct SlowCancellableRenderer: CompositionFrameRenderer {
-            let onFrame: @Sendable (Int) -> Void
+        /// Says when it has drawn a frame, and holds the next one until the export has been cancelled.
+        struct HeldRenderer: CompositionFrameRenderer {
+            let started: AsyncStream<Void>.Continuation
+            let cancelled: DispatchSemaphore
 
             func renderFrame(at masterTime: CMTime, frameIndex: Int) throws -> CIImage {
-                onFrame(frameIndex)
-                Thread.sleep(forTimeInterval: 0.03)
+                if frameIndex == 1 {
+                    started.finish()
+                    _ = cancelled.wait(timeout: .now() + 10)
+                }
                 return CIImage(color: .green).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 36))
             }
         }
 
-        let startedFrame = OSAllocatedUnfairLock(initialState: false)
+        let (started, continuation) = AsyncStream<Void>.makeStream()
+        let cancelled = DispatchSemaphore(value: 0)
         let exportTask = Task {
             try await CompositionExportPipeline.export(
                 duration: CMTime(value: 1, timescale: 1),
@@ -343,22 +345,14 @@ struct CompositionCoreTestsMedia {
                     codec: .h264,
                     videoBitrate: 1_000_000
                 ),
-                video: SlowCancellableRenderer { index in
-                    if index >= 1 {
-                        startedFrame.withLock { $0 = true }
-                    }
-                },
+                video: HeldRenderer(started: continuation, cancelled: cancelled),
                 audio: nil,
                 to: destination
             )
         }
-
-        // Wait until rendering has actually started, then cancel.
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !startedFrame.withLock({ $0 }), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        for await _ in started {}
         exportTask.cancel()
+        cancelled.signal()
 
         do {
             _ = try await exportTask.value

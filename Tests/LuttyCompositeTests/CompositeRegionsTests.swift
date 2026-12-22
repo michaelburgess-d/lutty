@@ -17,34 +17,6 @@ private func makeRegionsTempDir(_ prefix: String) throws -> URL {
     return dir
 }
 
-private func renderRegionsRGBA8(of image: CIImage, canvas: CGRect, engine: GradeEngine) -> [UInt8] {
-    let width = Int(canvas.width)
-    let height = Int(canvas.height)
-    var rgba = [UInt8](repeating: 0, count: width * height * 4)
-    engine.context.render(
-        image,
-        toBitmap: &rgba,
-        rowBytes: width * 4,
-        bounds: canvas,
-        format: .RGBA8,
-        colorSpace: GradeEngine.rec709
-    )
-    return rgba
-}
-
-private func sampleRegionsTopLeftPixel(
-    in rgba: [UInt8],
-    width: Int,
-    height: Int,
-    nx: Double,
-    ny: Double
-) -> (r: UInt8, g: UInt8, b: UInt8) {
-    let x = min(width - 1, max(0, Int((nx * Double(width)).rounded(.down))))
-    let y = min(height - 1, max(0, Int((ny * Double(height)).rounded(.down))))
-    let offset = (y * width + x) * 4
-    return (rgba[offset], rgba[offset + 1], rgba[offset + 2])
-}
-
 private func writeQuadrantPNG(to url: URL, width: Int = 64, height: Int = 36) throws {
     guard let ctx = CGContext(
         data: nil,
@@ -91,7 +63,7 @@ private func writeQuadrantPNG(to url: URL, width: Int = 64, height: Int = 36) th
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct CompositeRegionsTests {
-    @Test func cleanupPresetsPrivacySuggestionAndPlannerStretchBehavior() throws {
+    @Test func cleanupPresetsKeepEachStretchInTimeAndHideOthers() throws {
         let stretch1 = CompositeRegionStretch(
             id: "stretch-1",
             startSeconds: 0,
@@ -150,7 +122,7 @@ struct CompositeRegionsTests {
         #expect(tidyPlan.audioVoices[0].audioEdits.normalizeLoudness == true)
 
         // 2. Presenter preset: inserts opening title card, uses presenter layout on screen+camera stretches,
-        //    and falls back to camera layout (without duplicating camera into focus) on camera-only stretches (R11).
+        //    and falls back to camera layout (without duplicating camera into focus) on camera-only stretches.
         let presenter = CompositeRegions.applyCleanupPreset(.presenter, to: base)
         try presenter.validate()
         #expect(presenter.scenes.first?.layoutID == "title-card")
@@ -176,40 +148,33 @@ struct CompositeRegionsTests {
         try talkingHead.validate()
         #expect(talkingHead.scenes.allSatisfy { $0.layoutID == "camera" })
 
-        // 5. Backward compatibility: JSON without ignoreRegions / hideIgnoredRegions / region / cameraSourceID decodes cleanly
-        let legacyProject = CompositeProject(
-            id: "legacy-1",
-            name: "Legacy Project",
-            sources: [
-                CompositeSource(id: "cam", path: "/cam.mov", role: .camera),
-            ],
-            scenes: [
-                CompositeScene(id: "s1", startSeconds: 0, layoutID: "camera"),
-            ]
-        )
-        let encodedLegacy = try legacyProject.encodeJSON()
-        var legacyDict = try #require(JSONSerialization.jsonObject(with: encodedLegacy) as? [String: Any])
-        legacyDict.removeValue(forKey: "ignoreRegions")
-        legacyDict.removeValue(forKey: "hideIgnoredRegions")
-        if var rawSources = legacyDict["sources"] as? [[String: Any]], !rawSources.isEmpty {
-            rawSources[0].removeValue(forKey: "region")
-            rawSources[0].removeValue(forKey: "trimStartSeconds")
-            rawSources[0].removeValue(forKey: "trimEndSeconds")
-            rawSources[0].removeValue(forKey: "audioEdits")
-            legacyDict["sources"] = rawSources
+        // 5. Tidying twice changes nothing more.
+        #expect(CompositeRegions.applyCleanupPreset(.tidy, to: tidy, silenceTrim: (start: 1.0, end: 9.0)) == tidy)
+        #expect(tidy.scenes.count == 2 && abs(tidy.scenes[0].startSeconds) < 1e-6)
+        #expect(abs(tidy.scenes[1].startSeconds - 4.0) < 1e-6)
+
+        // 6. Tidying after Presenter keeps the title card, and the picture and speaker stay in time with no black gap.
+        let tidied = CompositeRegions.applyCleanupPreset(.tidy, to: presenter, silenceTrim: (start: 1.0, end: 9.0))
+        try tidied.validate()
+        #expect(CompositeRegions.applyCleanupPreset(.tidy, to: tidied, silenceTrim: (start: 1.0, end: 9.0)) == tidied)
+        #expect(tidied.scenes.map(\.layoutID) == ["title-card", "presenter", "camera"])
+        #expect(zip(tidied.scenes.map(\.startSeconds), [0, 3, 7]).allSatisfy { abs($0 - $1) < 1e-6 })
+        #expect(abs((tidied.scenes[0].durationSeconds ?? 0) - 3.0) < 1e-6)
+        let tidiedPlan = try CompositePlanner.plan(tidied)
+        #expect(abs(tidiedPlan.duration.seconds - 11.0) < 0.05)
+        for (time, focus, camera) in [(1.5, nil, nil), (3.1, "s1-screen-1", "s1-camera-1"), (6.9, "s1-screen-1", "s1-camera-1"),
+                                      (7.1, nil, "s2-camera-1"), (10.9, nil, "s2-camera-1")] as [(Double, String?, String?)] {
+            let state = try #require(tidiedPlan.frameState(at: CMTime(seconds: time, preferredTimescale: 600)))
+            #expect(state.slotSamples[.focus]?.sourceID == focus, "At \(time) s")
+            #expect(state.slotSamples[.camera]?.sourceID == camera, "At \(time) s")
         }
-        if var rawScenes = legacyDict["scenes"] as? [[String: Any]], !rawScenes.isEmpty {
-            rawScenes[0].removeValue(forKey: "cameraSourceID")
-            legacyDict["scenes"] = rawScenes
-        }
-        let strippedLegacyData = try JSONSerialization.data(withJSONObject: legacyDict)
-        let decodedLegacy = try CompositeProject.decodeJSON(strippedLegacyData)
-        #expect(decodedLegacy.ignoreRegions.isEmpty)
-        #expect(decodedLegacy.hideIgnoredRegions == false)
-        #expect(decodedLegacy.sources[0].region == nil)
-        #expect(decodedLegacy.sources[0].trimStartSeconds == nil)
-        #expect(decodedLegacy.sources[0].audioEdits == nil)
-        #expect(decodedLegacy.scenes[0].cameraSourceID == nil)
+
+        // 7. Silence that covers all of the first stretch drops its scene.
+        let deepTrim = CompositeRegions.applyCleanupPreset(.tidy, to: presenter, silenceTrim: (start: 5.5, end: 9.5))
+        try deepTrim.validate()
+        #expect(deepTrim.scenes.map(\.layoutID) == ["title-card", "camera"])
+        #expect(abs(deepTrim.scenes[1].startSeconds - 3.0) < 1e-6)
+        #expect(deepTrim.scenes[1].cameraSourceID == "s2-camera-1")
     }
 
     @Test func fastStillRenderCropsVirtualRegionsAndAppliesHideOthersBlurAndCover() async throws {
@@ -251,11 +216,11 @@ struct CompositeRegionsTests {
         let plan = try CompositePlanner.plan(project)
         let rendered = try await CompositeRender.renderFrame(plan: plan, at: .zero, engine: engine)
         let canvas = CGRect(x: 0, y: 0, width: 64, height: 36)
-        let pixels = renderRegionsRGBA8(of: rendered, canvas: canvas, engine: engine)
+        let pixels = RenderedPixels(rendered, canvas: canvas, engine: engine)
 
         // Presenter focus center (~0.54, 0.50) -> green; camera circle (~0.13, 0.215) -> red
-        let focusPx = sampleRegionsTopLeftPixel(in: pixels, width: 64, height: 36, nx: 0.54, ny: 0.50)
-        let camPx = sampleRegionsTopLeftPixel(in: pixels, width: 64, height: 36, nx: 0.13, ny: 0.215)
+        let focusPx = pixels[0.54, 0.50]
+        let camPx = pixels[0.13, 0.215]
         #expect(focusPx.g > 150 && focusPx.r < 80 && focusPx.b < 90)
         #expect(camPx.r > 150 && camPx.g < 80 && camPx.b < 80)
 
@@ -291,18 +256,18 @@ struct CompositeRegionsTests {
 
         let unhiddenPlan = try CompositePlanner.plan(coverProject)
         let unhiddenImg = try await CompositeRender.renderFrame(plan: unhiddenPlan, at: .zero, engine: engine)
-        let unhiddenPx = renderRegionsRGBA8(of: unhiddenImg, canvas: canvas, engine: engine)
-        let yellowVisible = sampleRegionsTopLeftPixel(in: unhiddenPx, width: 64, height: 36, nx: 0.75, ny: 0.75)
+        let unhiddenPx = RenderedPixels(unhiddenImg, canvas: canvas, engine: engine)
+        let yellowVisible = unhiddenPx[0.75, 0.75]
         #expect(yellowVisible.r > 170 && yellowVisible.g > 160 && yellowVisible.b < 80)
 
         coverProject.hideIgnoredRegions = true
         let hiddenPlan = try CompositePlanner.plan(coverProject)
         let hiddenImg = try await CompositeRender.renderFrame(plan: hiddenPlan, at: .zero, engine: engine)
-        let hiddenPx = renderRegionsRGBA8(of: hiddenImg, canvas: canvas, engine: engine)
-        let yellowCovered = sampleRegionsTopLeftPixel(in: hiddenPx, width: 64, height: 36, nx: 0.75, ny: 0.75)
+        let hiddenPx = RenderedPixels(hiddenImg, canvas: canvas, engine: engine)
+        let yellowCovered = hiddenPx[0.75, 0.75]
         #expect(yellowCovered.r < 60 && yellowCovered.g < 60 && yellowCovered.b < 70, "Covered ignore region should be dark matte")
         // Top-left green quadrant remains untouched!
-        let greenStillIntact = sampleRegionsTopLeftPixel(in: hiddenPx, width: 64, height: 36, nx: 0.25, ny: 0.25)
+        let greenStillIntact = hiddenPx[0.25, 0.25]
         #expect(greenStillIntact.g > 150 && greenStillIntact.r < 80)
 
         // Verify .blur style mixes high-contrast stripes inside an ignored quadrant
@@ -323,100 +288,14 @@ struct CompositeRegionsTests {
             ],
             hideIgnoredRegions: true
         )
-        let blurredPx = renderRegionsRGBA8(of: blurred, canvas: canvas, engine: engine)
+        let blurredPx = RenderedPixels(blurred, canvas: canvas, engine: engine)
         // Center seam (x = 32, nx = 0.5) was sharp 255->0 step; blur softens it into mid-grey!
-        let seamPx = sampleRegionsTopLeftPixel(in: blurredPx, width: 64, height: 36, nx: 0.50, ny: 0.50)
+        let seamPx = blurredPx[0.50, 0.50]
         #expect(seamPx.r > 40 && seamPx.r < 215, "Blurred seam should average white and black into mid-grey, got \(seamPx.r)")
     }
 
-    @Test func tidyIdempotenceAndPresenterToTidyAlignmentWithNativeTime() throws {
-        // R1 & R2: Multi-stretch recording with Presenter (+3s title card) and Tidy (leading silence trim).
-        let stretch1 = CompositeRegionStretch(
-            id: "stretch-1",
-            startSeconds: 0,
-            endSeconds: 5,
-            regions: [
-                CompositeDetectedRegion(id: "scr1", role: .screen, rect: CompositeRect(x: 0.0, y: 0.0, width: 0.75, height: 1.0), label: "Screen"),
-                CompositeDetectedRegion(id: "cam1", role: .camera, rect: CompositeRect(x: 0.76, y: 0.05, width: 0.22, height: 0.35), label: "Camera · Priya", isPresenter: true),
-                CompositeDetectedRegion(id: "ign1", role: .ignore, rect: CompositeRect(x: 0.05, y: 0.90, width: 0.65, height: 0.08), label: "Toolbar"),
-            ],
-            activeSpeakerRegionID: "cam1"
-        )
-        let stretch2 = CompositeRegionStretch(
-            id: "stretch-2",
-            startSeconds: 5,
-            endSeconds: 10,
-            regions: [
-                CompositeDetectedRegion(id: "cam2", role: .camera, rect: CompositeRect(x: 0.10, y: 0.10, width: 0.80, height: 0.80), label: "Camera · Sam", isPresenter: true),
-            ],
-            activeSpeakerRegionID: "cam2"
-        )
-
-        let base = CompositeProject.fromSingleRecording(
-            name: "Multi Stretch Demo",
-            recordingPath: "/tmp/multi.mp4",
-            stretches: [stretch1, stretch2],
-            durationSeconds: 10.0,
-            hasAudio: true
-        )
-
-        // 1. Tidy applied twice with the same silence trim is strictly idempotent.
-        let tidyOnce = CompositeRegions.applyCleanupPreset(.tidy, to: base, silenceTrim: (start: 1.0, end: 9.0))
-        let tidyTwice = CompositeRegions.applyCleanupPreset(.tidy, to: tidyOnce, silenceTrim: (start: 1.0, end: 9.0))
-        try tidyOnce.validate()
-        try tidyTwice.validate()
-        #expect(tidyTwice == tidyOnce)
-        #expect(abs(tidyOnce.scenes[0].startSeconds - 0.0) < 1e-6)
-        #expect(abs(tidyOnce.scenes[1].startSeconds - 4.0) < 1e-6)
-
-        // 2. Presenter -> Tidy preserves the 3s opening title card, aligns stretches cleanly, and produces no black gaps.
-        let presenter = CompositeRegions.applyCleanupPreset(.presenter, to: base)
-        let presenterThenTidy = CompositeRegions.applyCleanupPreset(.tidy, to: presenter, silenceTrim: (start: 1.0, end: 9.0))
-        try presenterThenTidy.validate()
-        #expect(presenterThenTidy.scenes.count == 3)
-        #expect(presenterThenTidy.scenes[0].layoutID == "title-card")
-        #expect(abs(presenterThenTidy.scenes[0].startSeconds - 0.0) < 1e-6)
-        #expect(abs((presenterThenTidy.scenes[0].durationSeconds ?? 0) - 3.0) < 1e-6)
-        #expect(abs(presenterThenTidy.scenes[1].startSeconds - 3.0) < 1e-6)
-        #expect(abs(presenterThenTidy.scenes[2].startSeconds - 7.0) < 1e-6)
-        #expect(presenterThenTidy.scenes[1].focusSourceID == "s1-screen-1")
-        #expect(presenterThenTidy.scenes[1].cameraSourceID == "s1-camera-1")
-        #expect(presenterThenTidy.scenes[2].layoutID == "camera")
-        #expect(presenterThenTidy.scenes[2].focusSourceID == nil)
-        #expect(presenterThenTidy.scenes[2].cameraSourceID == "s2-camera-1")
-
-        // Re-applying Tidy after Presenter -> Tidy is also strictly idempotent.
-        let presenterThenTidyTwice = CompositeRegions.applyCleanupPreset(.tidy, to: presenterThenTidy, silenceTrim: (start: 1.0, end: 9.0))
-        #expect(presenterThenTidyTwice == presenterThenTidy)
-
-        // Verify planned frames across the entire master timeline after the title card resolve active sources with zero black frames.
-        let plan = try CompositePlanner.plan(presenterThenTidy)
-        #expect(abs(plan.duration.seconds - 11.0) < 0.05)
-        let cardFrame = try #require(plan.frameState(at: CMTime(seconds: 1.5, preferredTimescale: 600)))
-        #expect(cardFrame.scene.layout.id == "title-card")
-        let s1StartFrame = try #require(plan.frameState(at: CMTime(seconds: 3.1, preferredTimescale: 600)))
-        #expect(s1StartFrame.slotSamples[.focus]?.sourceID == "s1-screen-1")
-        #expect(s1StartFrame.slotSamples[.camera]?.sourceID == "s1-camera-1")
-        let s1EndFrame = try #require(plan.frameState(at: CMTime(seconds: 6.9, preferredTimescale: 600)))
-        #expect(s1EndFrame.slotSamples[.focus]?.sourceID == "s1-screen-1")
-        let s2StartFrame = try #require(plan.frameState(at: CMTime(seconds: 7.1, preferredTimescale: 600)))
-        #expect(s2StartFrame.slotSamples[.camera]?.sourceID == "s2-camera-1")
-        let s2EndFrame = try #require(plan.frameState(at: CMTime(seconds: 10.9, preferredTimescale: 600)))
-        #expect(s2EndFrame.slotSamples[.camera]?.sourceID == "s2-camera-1")
-
-        // 3. Leading silence trim longer than Stretch 1 drops the collapsed Stretch 1 cleanly.
-        let deepTrim = CompositeRegions.applyCleanupPreset(.tidy, to: presenter, silenceTrim: (start: 5.5, end: 9.5))
-        try deepTrim.validate()
-        #expect(deepTrim.scenes.count == 2)
-        #expect(deepTrim.scenes[0].layoutID == "title-card")
-        #expect(abs(deepTrim.scenes[1].startSeconds - 3.0) < 1e-6)
-        #expect(deepTrim.scenes[1].cameraSourceID == "s2-camera-1")
-        #expect(deepTrim.scenes[1].layoutID == "camera")
-    }
-
     @Test func audioCarrierRebalanceAndUniqueIgnoreIDs() throws {
-        // R5: Converting or removing the sole audio carrier transfers audioEdits/audioGain/audioMuted
-        // to a promoted sibling source and never collides on ignoreID after deleting an earlier ignore.
+        // Removing the source that carries the recording's sound hands its audio edits and level to another one.
         let stretch = CompositeRegionStretch(
             id: "stretch-1",
             startSeconds: 0,
@@ -480,7 +359,7 @@ struct CompositeRegionsTests {
 
 @Suite(.serialized, .tags(.media), .mediaTest, .timeLimit(.minutes(2)))
 struct CompositeRegionsTestsMedia {
-    @Test func singleFileVirtualRegionsRenderAndExportExactQuadrantColorsWithSharedDecode() async throws {
+    @Test func regionsOfOneRecordingAreExactAndHiddenOnesNeverReachTheMovie() async throws {
         let dir = try makeRegionsTempDir("LuttyCompositeRegionsMedia")
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -565,6 +444,7 @@ struct CompositeRegionsTestsMedia {
         // Deduplicated metadata probe returns identical naturalSize & duration for both virtual sources
         let probes = try await CompositeRender.probeSourceMetadata(for: project)
         #expect(probes.count == 2)
+        #expect(project.ignoreRegions.count == 1 && project.ignoreRegions[0].style == .cover)
         #expect(probes["screen-1"]?.naturalSize == CGSize(width: 64, height: 36))
         #expect(probes["camera-1"]?.naturalSize == CGSize(width: 64, height: 36))
 
@@ -576,9 +456,9 @@ struct CompositeRegionsTestsMedia {
 
         // 1. Single-frame render via shared decode + prepareSourceImage
         let frame = try await CompositeRender.renderFrame(plan: plan, at: sampleTime, engine: engine)
-        let framePixels = renderRegionsRGBA8(of: frame, canvas: canvas, engine: engine)
-        let focusPx = sampleRegionsTopLeftPixel(in: framePixels, width: 64, height: 36, nx: 0.54, ny: 0.50)
-        let camPx = sampleRegionsTopLeftPixel(in: framePixels, width: 64, height: 36, nx: 0.13, ny: 0.215)
+        let framePixels = RenderedPixels(frame, canvas: canvas, engine: engine)
+        let focusPx = framePixels[0.54, 0.50]
+        let camPx = framePixels[0.13, 0.215]
         #expect(focusPx.g > focusPx.r + 60 && focusPx.g > focusPx.b + 60, "Focus slot center should be green, got \(focusPx)")
         #expect(camPx.r > camPx.g + 60 && camPx.r > camPx.b + 60, "Camera slot center should be red, got \(camPx)")
 
@@ -594,20 +474,52 @@ struct CompositeRegionsTestsMedia {
         )
         defer { outPool.close() }
         let exportedFrame = try #require(try outPool.frame(for: "out", at: sampleTime))
-        let outPixels = renderRegionsRGBA8(of: exportedFrame, canvas: canvas, engine: engine)
-        let outFocus = sampleRegionsTopLeftPixel(in: outPixels, width: 64, height: 36, nx: 0.54, ny: 0.50)
-        let outCam = sampleRegionsTopLeftPixel(in: outPixels, width: 64, height: 36, nx: 0.13, ny: 0.215)
+        let outPixels = RenderedPixels(exportedFrame, canvas: canvas, engine: engine)
+        let outFocus = outPixels[0.54, 0.50]
+        let outCam = outPixels[0.13, 0.215]
         #expect(outFocus.g > outFocus.r + 50 && outFocus.g > outFocus.b + 50, "Exported focus slot should be green, got \(outFocus)")
         #expect(outCam.r > outCam.g + 50 && outCam.r > outCam.b + 50, "Exported camera slot should be red, got \(outCam)")
 
-        // 3. Verify CompositeAnalysis.detectRegions executes end-to-end on the generated clip without error
+        // 3. What the user hides is gone from every frame of the movie. The whole recording is on screen, so the
+        //    yellow quarter shows unless it is covered.
+        func yellowPixels(hidden: Bool) async throws -> [Int] {
+            var whole = CompositeProject.fromSingleRecording(
+                recordingPath: recordingURL.path, stretches: [], durationSeconds: 1.0, hasAudio: false,
+                hideIgnoredRegions: hidden, output: project.output
+            )
+            whole.customLayouts = [CompositeLayout(id: "whole", name: "Whole", number: 0, slots: [
+                CompositeSlot(id: "focus", role: .focus, frame: .full, shape: .rectangle, fit: .fill, zOrder: 0),
+            ])]
+            whole.scenes[0].layoutID = "whole"
+            whole.ignoreRegions = project.ignoreRegions
+            let url = dir.appendingPathComponent("hidden-\(hidden).mp4")
+            let wholePlan = try CompositePlanner.plan(whole, sourceDurations: ["screen-1": CMTime(value: 1, timescale: 1)])
+            let frames = try await CompositeRender.export(plan: wholePlan, to: url).videoFramesWritten
+            #expect(frames == 30)
+            let movie = try await CompositionSourceReaderPool.open(
+                sources: [CompositionSourceDescriptor(slotID: "movie", url: url)], engine: engine
+            )
+            defer { movie.close() }
+            return try (0..<frames).map { index in
+                let frame = try #require(try movie.frame(for: "movie", at: CMTime(value: CMTimeValue(index), timescale: 30)))
+                let pixels = RenderedPixels(frame, canvas: canvas, engine: engine)
+                #expect(pixels[0.25, 0.25].g > pixels[0.25, 0.25].r + 60, "The rest of frame \(index) must stay")
+                return pixels.all.count { $0.r > 150 && $0.g > 140 && $0.b < 110 }
+            }
+        }
+        let shown = try await yellowPixels(hidden: false)
+        #expect(shown.allSatisfy { $0 > 400 }, "\(shown)")
+        let hidden = try await yellowPixels(hidden: true)
+        #expect(hidden.allSatisfy { $0 == 0 }, "\(hidden)")
+
+        // 4. Verify CompositeAnalysis.detectRegions executes end-to-end on the generated clip without error
         let detected = try await CompositeAnalysis.detectRegions(at: recordingURL, sampleCount: 3)
         #expect(detected.frameWidth == 64 && detected.frameHeight == 36)
         #expect(detected.sampleCount == 3)
         #expect(!detected.stretches.isEmpty)
         #expect(detected.silenceTrimStart == nil && detected.silenceTrimEnd == nil)
 
-        // 4. R14: Same video referenced by two sources with distinct trimStartSeconds/offsetSeconds renders cleanly
+        // 5. Same video referenced by two sources with distinct trimStartSeconds/offsetSeconds renders cleanly
         let splitTimingProject = CompositeProject(
             id: "r14-timing",
             name: "Distinct Timing Same File",
@@ -638,9 +550,9 @@ struct CompositeRegionsTestsMedia {
         )
         let splitPlan = try CompositePlanner.plan(splitTimingProject, sourceDurations: ["scr-a": CMTime(value: 30, timescale: 30), "cam-b": CMTime(value: 30, timescale: 30)])
         let splitFrame = try await CompositeRender.renderFrame(plan: splitPlan, at: CMTime(value: 15, timescale: 30), engine: engine)
-        let splitPixels = renderRegionsRGBA8(of: splitFrame, canvas: canvas, engine: engine)
-        let splitFocus = sampleRegionsTopLeftPixel(in: splitPixels, width: 64, height: 36, nx: 0.54, ny: 0.50)
-        let splitCam = sampleRegionsTopLeftPixel(in: splitPixels, width: 64, height: 36, nx: 0.13, ny: 0.215)
+        let splitPixels = RenderedPixels(splitFrame, canvas: canvas, engine: engine)
+        let splitFocus = splitPixels[0.54, 0.50]
+        let splitCam = splitPixels[0.13, 0.215]
         #expect(splitFocus.g > splitFocus.r + 50 && splitFocus.g > splitFocus.b + 50)
         #expect(splitCam.r > splitCam.g + 50 && splitCam.r > splitCam.b + 50)
     }

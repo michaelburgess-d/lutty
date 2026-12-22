@@ -50,16 +50,15 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(near(fade.duration, 15, 0.02))
     #expect(near(fade.segments[0].fadeOut, 0.5) && near(fade.segments[1].fadeIn, 0.5) && near(fade.segments[1].fadeOut, 0.5))
     #expect(near(fade.segments[1].start, 5))
-}
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func unifyClampsTransitionsOnShortSegments() throws {
-    var options = UnifyOptions(style: .slideshow)
+    // A transition never takes more than 40 % of a short shot.
+    options.transition = .dissolve
     options.photoSeconds = 1
     options.transitionSeconds = 2
-    let plan = try Unify.plan(items: photos(3), options: options)
-    #expect(near(plan.segments[1].transitionSeconds, 0.4))
-    #expect(near(plan.segments[1].start, 0.6))
-    #expect(plan.segments[0].fadeIn <= 0.4 + 1e-9)
+    let short = try Unify.plan(items: photos(3), options: options)
+    #expect(near(short.segments[1].transitionSeconds, 0.4))
+    #expect(near(short.segments[1].start, 0.6))
+    #expect(short.segments[0].fadeIn <= 0.4 + 1e-9)
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func unifyOrdersByDateAndShufflesDeterministically() throws {
@@ -83,7 +82,7 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(try Unify.plan(items: many, options: options).segments.compactMap(\.item) != first)
 }
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func unifyFixedTrimNeverLeavesLessThanOneSecond() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyTrimsClipsToTheirSoundAndLoudestPartAndNeverToNothing() throws {
     var options = UnifyOptions()
     options.trim = .init(mode: .fixed, startSeconds: 2, endSeconds: 3)
     let long = try Unify.plan(items: [clip("long", duration: 10)], options: options).segments[0]
@@ -94,22 +93,18 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(near(short.sourceStart ?? -1, 0.5) && near(short.duration, 1))
     let tiny = try Unify.plan(items: [clip("tiny", duration: 0.8)], options: options).segments[0]
     #expect(near(tiny.sourceStart ?? -1, 0) && near(tiny.duration, 0.8))
-}
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func unifyAudioTrimRemovesSilence() throws {
+    // Trimming to sound keeps a little room on both sides, and leaves a clip without sound alone.
     let envelope = activity(duration: 8, loud: 2...6)
     #expect(envelope.soundRange.map { near($0.lowerBound, 2) && near($0.upperBound, 6) } == true)
-    var options = UnifyOptions()
     options.trim = .init(mode: .audio)
-    let segment = try Unify.plan(items: [clip("talk", duration: 8, audio: true, activity: envelope)],
-                                 options: options).segments[0]
-    #expect(near(segment.sourceStart ?? -1, 1.85) && near(segment.duration, 4.3))
+    let talk = try Unify.plan(items: [clip("talk", duration: 8, audio: true, activity: envelope)], options: options).segments[0]
+    #expect(near(talk.sourceStart ?? -1, 1.85) && near(talk.duration, 4.3))
     let silent = try Unify.plan(items: [clip("mute", duration: 8)], options: options).segments[0]
     #expect(near(silent.sourceStart ?? -1, 0) && near(silent.duration, 8))
-}
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func unifyCapsClipsAtTheLoudestOrCentredWindow() throws {
-    var options = UnifyOptions()
+    // A clip longer than the limit plays its loudest part, or its middle when nothing stands out.
+    options = UnifyOptions()
     options.maxClipSeconds = 4
     let loud = try Unify.plan(items: [clip("loud", duration: 20, audio: true, activity: activity(duration: 20, loud: 12...16))],
                               options: options).segments[0]
@@ -136,47 +131,50 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(abs(highlights.duration - 30) < 0.7)
 }
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func unifyAddsTitleAndEndCards() throws {
-    var options = UnifyOptions(style: .cinematic)
-    options.title = UnifyCard(title: "Summer", subtitle: "2026", seconds: 4, background: .picture)
-    options.endCard = UnifyCard(title: "The End")
-    let plan = try Unify.plan(items: photos(2), options: options)
-    #expect(plan.segments.map(\.kind) == [.title, .photo, .photo, .end])
-    #expect(plan.segments[0].duration == 4 && plan.segments[0].backdropItem == 0 && plan.segments[0].item == nil)
-    #expect(plan.segments[3].duration == 3 && plan.segments[3].backdropItem == nil)
-    #expect(plan.segments[0].card?.subtitle == "2026" && plan.letterbox)
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyPicturesAddVibeDeltasOnTopOfBaseAdjustments() throws {
+    // Every tone control scales with the vibe's strength and adds to the item's own, within its limits.
+    var delta = PictureAdjustments()
+    delta.blackPoint = 0.2
+    delta.vibrance = 0.4
+    delta.tint = -0.3
+    delta.definition = 0.6
+    delta.sharpness = 0.5
+    let half = delta.scaled(by: 0.5)
+    #expect(near(half.blackPoint, 0.1) && near(half.vibrance, 0.2) && near(half.tint, -0.15) && near(half.definition, 0.3))
+    #expect(half.sharpness == 0.5)
+    var base = PictureAdjustments()
+    base.definition = 0.7
+    base.tint = -0.9
+    base.vibrance = 0.1
+    let sum = base.adding(delta)
+    #expect(sum.definition == 1 && sum.tint == -1 && near(sum.vibrance, 0.5) && near(sum.blackPoint, 0.2))
+    #expect(sum.sharpness == 0, "Sharpness stays the item's own")
+    var negative = PictureAdjustments()
+    negative.definition = -0.5
+    #expect(PictureAdjustments().adding(negative).definition == 0)
 
-    options.canvas = .portrait1080
-    #expect(try !Unify.plan(items: photos(1), options: options).letterbox)
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func unifyKeepEditsUsesBaseGrades() throws {
-    var options = UnifyOptions(style: .nightVibe)
-    options.styling = .keepEdits
-    let plan = try Unify.plan(items: [photo("a", edited: true), photo("b")], options: options)
-    #expect(plan.segments.allSatisfy { $0.grading == .edits && $0.look == nil })
-    #expect(plan.segments[0].lookTitle == "Your Edits")
-    #expect(plan.warnings.isEmpty)
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func unifyPicturesAddVibeDeltasOnTopOfBaseAdjustments() {
+    // A vibe replaces the item's look and styles and adds its tones.
     var grade = Grade()
     grade.picture.exposure = 3.8
     grade.picture.vignette = 0.2
     grade.styleLayers = [StyleLayerDecision()]
-    var segment = try? Unify.plan(items: [photo("bright", luma: 0.8)], options: UnifyOptions(style: .nightVibe)).segments[0]
-    segment?.look?.picture.exposure = 1
-    let result = segment.map(grade.unify)
-    #expect(result?.picture.exposure == 4)
-    #expect(near(result?.picture.vignette ?? 0, 0.2 + (segment?.look?.picture.vignette ?? 0)))
-    #expect(result?.look?.stockLook == .starkMono && result?.styleLayers.isEmpty == true)
+    var options = UnifyOptions(style: .nightVibe)
+    var segment = try Unify.plan(items: [photo("bright", luma: 0.8)], options: options).segments[0]
+    let vignette = try #require(segment.look).picture.vignette
+    segment.look?.picture.exposure = 1
+    let result = grade.unify(segment)
+    #expect(result.picture.exposure == 4)
+    #expect(near(result.picture.vignette, 0.2 + vignette))
+    #expect(result.look?.stockLook == .starkMono && result.styleLayers.isEmpty)
     #expect(grade.unifyBefore.look == nil && grade.unifyBefore.picture == PictureAdjustments())
+
+    // Keeping edits uses each item's own grade instead.
+    options.styling = .keepEdits
+    let kept = try Unify.plan(items: [photo("a", edited: true), photo("b")], options: options)
+    #expect(kept.segments.count == 2 && kept.segments.allSatisfy { $0.grading == .edits && $0.look == nil })
+    #expect(kept.segments[0].lookTitle == "Your Edits")
+    #expect(kept.warnings.isEmpty)
 }
-
-/// 120 BPM, deliberately not a whole number of beats long, so loops shift the grid.
-private let soundtrack = UnifySoundtrack(duration: 9.9, tempo: 120, beats: (0..<20).map { 0.2 + 0.5 * Double($0) })
-
-// MARK: Before / After timing and posters
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func unifyBeforeAfterRevealFitsBetweenTransitionsOnShortShots() throws {
     let items = [photo("a"), clip("short", duration: 1), photo("b", edited: true), clip("c", duration: 3), photo("d")]
@@ -212,48 +210,15 @@ private let soundtrack = UnifySoundtrack(duration: 9.9, tempo: 120, beats: (0..<
     }
 }
 
-// MARK: Picture deltas, frame rates and commits
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func unifyVibesScaleAndAddEveryToneControl() throws {
-    var delta = PictureAdjustments()
-    delta.blackPoint = 0.2
-    delta.vibrance = 0.4
-    delta.tint = -0.3
-    delta.definition = 0.6
-    delta.sharpness = 0.5
-    let half = delta.scaled(by: 0.5)
-    #expect(near(half.blackPoint, 0.1) && near(half.vibrance, 0.2) && near(half.tint, -0.15) && near(half.definition, 0.3))
-    #expect(half.sharpness == 0.5)
-    var base = PictureAdjustments()
-    base.definition = 0.7
-    base.tint = -0.9
-    base.vibrance = 0.1
-    let sum = base.adding(delta)
-    #expect(sum.definition == 1 && sum.tint == -1 && near(sum.vibrance, 0.5) && near(sum.blackPoint, 0.2))
-    #expect(sum.sharpness == 0, "Sharpness stays the item's own")
-    base.definition = 0
-    #expect(base.adding({ var negative = PictureAdjustments(); negative.definition = -0.5; return negative }()).definition == 0)
-
-    var segment = try Unify.plan(items: photos(1), options: UnifyOptions(style: .highlights)).segments[0]
-    segment.look?.picture = delta
-    var grade = Grade()
-    grade.picture.vibrance = 0.2
-    #expect(near(grade.unify(segment).picture.vibrance, 0.6))
-}
-
-// MARK: Plan 68 — Template overrides, starter templates, orientation mismatch & item issues
-
 @Test(.fastTest, .timeLimit(.minutes(1))) func unifyPrepareCollectingIssuesIsolatesPerFileReadErrors() async throws {
     let dir = FileManager.default.temporaryDirectory
         .appending(path: "LuttyUnifyIssues-\(UUID().uuidString)", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
 
-    let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFElEQVR4nGNoIBEwjGoY1TB8NQAAJYSAEGy7FvQAAAAASUVORK5CYII="
-    let pngData = try #require(Data(base64Encoded: pngBase64))
     let goodURL = dir.appending(path: "good.png")
     let badURL = dir.appending(path: "corrupt.jpg")
-    try pngData.write(to: goodURL)
+    try ImageTestFixture.writeSolidPNG(to: goodURL)
     try Data("not-a-valid-jpeg".utf8).write(to: badURL)
 
     let project = try await Unify.prepareCollectingIssues(

@@ -10,43 +10,20 @@ import Testing
 
 @Suite(.timeLimit(.minutes(2)))
 struct ReelCoverTests {
-    // MARK: - Fast-tier tests
-
-    @Test(.fastTest) func resolvedTimeTracksUpstreamCutsAndDeletedSegmentWarning() {
-        // 10s source clip: split at 2s and 5s -> segments [0..2], [2..5], [5..10]
+    @Test(.fastTest) func resolvedTimeFollowsTheChosenFrameThroughCutsGapsAndFreezes() {
+        // Deleting an earlier part moves the cover with its frame. Deleting the frame itself warns.
         var timeline = TimelineEdits()
-        let split1 = timeline.split(at: 2.0, sourceDuration: 10.0)
-        #expect(split1 != nil)
-        let split2 = timeline.split(at: 5.0, sourceDuration: 10.0)
-        #expect(split2 != nil)
-
-        // Cover chosen at source 7.0s (edited 7.0s before deletion)
+        for time in [2.0, 5.0] {
+            let split = timeline.split(at: time, sourceDuration: 10.0)
+            #expect(split != nil)
+        }
         let cover = ReelCover(timeSeconds: 7.0, sourceTimeSeconds: 7.0, gridOffset: 0.25)
-
-        // Delete the first segment [0..2] (ripple delete shifts 7.0s -> 5.0s)
-        let firstSeg = timeline.segments(sourceDuration: 10.0)[0]
-        let deletedFirst = timeline.delete(segmentID: firstSeg.id, sourceDuration: 10.0)
+        let deletedFirst = timeline.delete(segmentID: timeline.segments(sourceDuration: 10.0)[0].id, sourceDuration: 10.0)
         #expect(deletedFirst)
-
         let shifted = cover.resolvedTime(in: timeline, sourceDuration: 10.0)
-        #expect(!shifted.sourceSegmentDeleted)
-        #expect(shifted.warning == nil)
+        #expect(!shifted.sourceSegmentDeleted && shifted.warning == nil)
         #expect(abs(shifted.editedSeconds - 5.0) < 1e-3)
 
-        // Now delete the segment containing source 7.0s ([5..10])
-        let remaining = timeline.segments(sourceDuration: 10.0)
-        let tailSeg = remaining.last!
-        let deletedTail = timeline.delete(segmentID: tailSeg.id, sourceDuration: 10.0)
-        #expect(deletedTail)
-
-        let deleted = cover.resolvedTime(in: timeline, sourceDuration: 10.0)
-        #expect(deleted.sourceSegmentDeleted)
-        #expect(deleted.warning != nil)
-        let editedDuration = timeline.duration(sourceDuration: 10.0)
-        #expect(deleted.editedSeconds >= 0 && deleted.editedSeconds <= editedDuration)
-    }
-
-    @Test(.fastTest) func resolvedTimeHandlesZeroDurationKeepGapMultiCutAndFreezeFrame() {
         // sourceDuration == 0 or non-finite must not emit a false deleted-segment warning
         let coverAt2 = ReelCover(timeSeconds: 2.0, sourceTimeSeconds: 2.0, gridOffset: 0)
         let zeroDur = coverAt2.resolvedTime(in: TimelineEdits(), sourceDuration: 0)
@@ -123,17 +100,17 @@ struct ReelCoverTests {
         #expect(abs(freezeResolved.editedSeconds - 3.0) < 1e-4)
     }
 
-    // MARK: - Media-tier test
-
     @Test(.mediaTest) func exportCoverMatchesFrameCaptureAndWrites1080x1920SRGB() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "lutty-reel-cover-media-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        // 64x114 (9:16) 2-second clip: red for 0..1s, blue for 1..2s
+        // A 9:16 clip that is red for its first second and blue for its second.
         let clipURL = dir.appending(path: "reel-sample.mp4")
-        try await writeTwoColorVerticalMP4(to: clipURL, width: 64, height: 114)
+        try await writeTestVideo(to: clipURL, width: 64, height: 114, frameCount: 60, colorForFrame: { frame in
+            frame < 30 ? (220, 40, 40) : (40, 80, 220)
+        })
 
         var grade = Grade()
         grade.look = Cube(stock: .warm)
@@ -245,56 +222,6 @@ struct ReelCoverTests {
     }
 
     // MARK: - Helpers
-
-    private func writeTwoColorVerticalMP4(to url: URL, width: Int, height: Int) async throws {
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: width,
-            AVVideoHeightKey: height,
-        ])
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
-            assetWriterInput: input,
-            sourcePixelBufferAttributes: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                kCVPixelBufferWidthKey as String: width,
-                kCVPixelBufferHeightKey as String: height,
-            ]
-        )
-        writer.add(input)
-        #expect(writer.startWriting())
-        writer.startSession(atSourceTime: .zero)
-
-        // 30 frames at 15 fps = 2.0 seconds: frames 0..<15 red, frames 15..<30 blue
-        for frame in 0..<30 {
-            while !input.isReadyForMoreMediaData {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            var pixelBuffer: CVPixelBuffer?
-            CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &pixelBuffer)
-            let buffer = try #require(pixelBuffer)
-            CVPixelBufferLockBaseAddress(buffer, [])
-            if let base = CVPixelBufferGetBaseAddress(buffer) {
-                let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
-                let ptr = base.assumingMemoryBound(to: UInt8.self)
-                let rgb: (UInt8, UInt8, UInt8) = frame < 15 ? (220, 40, 40) : (40, 80, 220)
-                for y in 0..<height {
-                    for x in 0..<width {
-                        let off = y * bytesPerRow + x * 4
-                        ptr[off] = rgb.2
-                        ptr[off + 1] = rgb.1
-                        ptr[off + 2] = rgb.0
-                        ptr[off + 3] = 255
-                    }
-                }
-            }
-            CVPixelBufferUnlockBaseAddress(buffer, [])
-            #expect(adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: 15)))
-        }
-        input.markAsFinished()
-        await writer.finishWriting()
-        #expect(writer.status == .completed)
-    }
 
     private func loadCGImage(at url: URL) throws -> CGImage {
         let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
