@@ -14,6 +14,7 @@ These are the owner's standing decisions for Lutty. Read this file before planni
   - an **engineering expert**
 
   They look for features built without expert technique, inferior implementations and missing big-picture issues. Feed the findings back to the owning workstreams as work items, and record any left unaddressed in `Docs/OPEN_ISSUES.md`. Batch these at milestones, not per merge.
+- **No backwards compatibility yet (2026-12-22).** Lutty is in development and has no users. Saved projects, libraries, settings and CLI output from earlier versions don't need to keep working. Choose the simplest correct design, and don't write migrations, compatibility shims or upgrade warnings.
 - **Releases go only to the network share.** Publish to `~/Shared/lutty`, the SMB share named `Shared` (`smb://<dev-mac>/Shared` → `lutty`; check with `sharing -l`), using `Scripts/dev release shared vX.Y.Z`. Never publish to `/Users/Shared/Lutty` or to `~mjburgess/Public`. GitHub releases go through `Scripts/dev release github`.
 - **Release toolchain (2026-12-22).** The owner doesn't want to move the dev Mac to Command Line Tools 27.2 for releases. Releases can use 27.0 or 27.2, matched exactly against `release_toolchains` in `Scripts/lutty-dev.toml`. The earlier 27.2-only pin followed the Mac mini's installed version. If a release can't be built on the dev Mac, use another linked Mac such as mac01-mjb.
 
