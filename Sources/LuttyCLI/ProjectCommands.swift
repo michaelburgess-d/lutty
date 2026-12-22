@@ -434,8 +434,11 @@ enum ProjectCommands {
             }
 
             if !addedURLs.isEmpty {
-                let refs = ProjectPathResolver.makeMediaRefs(for: newURLs, packageURL: opened.packageURL)
+                var refs = ProjectPathResolver.makeMediaRefs(for: newURLs, packageURL: opened.packageURL)
+                for index in refs.indices { refs[index].addedIndividually = true }
                 opened.manifest.mediaItems += refs
+                let added = Set(addedPaths)
+                opened.manifest.removedMedia.removeAll { added.contains($0.path) }
                 if opened.manifest.viewState.selectedMediaID == nil {
                     opened.manifest.viewState.selectedMediaID = refs.first?.id
                 }
@@ -484,6 +487,7 @@ enum ProjectCommands {
     private static func mediaRemove(_ command: Invocation, projectPath: String) async throws -> [String: Any] {
         return try await ProjectWorkspaceBridge.withLockedProject(at: projectPath, exclusive: true) { opened in
             var removedPaths: [String] = []
+            var removed: [RemovedProjectMedia] = []
             var removedIDs: Set<UUID> = []
             var notFound: [String] = []
 
@@ -513,11 +517,23 @@ enum ProjectCommands {
                     let path = (idx < opened.resolvedMedia.count ? opened.resolvedMedia[idx].resolvedURL?.path : nil)
                         ?? ref.absolutePath
                     removedPaths.append(LibraryPathKey.normalizedFilePath(path))
+                    removed.append(RemovedProjectMedia(path: path, addedIndividually: ref.addedIndividually))
                 }
             }
 
             if !removedIDs.isEmpty {
+                let fromReel = command["from-reel"] != nil
+                if let problem = RemovedProjectMedia.problem(
+                    removing: removedPaths.map { URL(fileURLWithPath: $0) },
+                    reel: opened.manifest.kind == .reel && !fromReel ? opened.unifyState?.commit.files ?? [] : [],
+                    composite: opened.manifest.kind == .composite
+                        ? (opened.compositeProject?.sources ?? []).map { $0.resolvedURL(relativeTo: nil) } : []) {
+                    throw CLIError.failed("E_MEDIA", opened.manifest.kind == .reel
+                        ? problem + " Add --from-reel to do both." : problem)
+                }
                 opened.manifest.mediaItems.removeAll { removedIDs.contains($0.id) }
+                // The linked folder would bring them back. Their edits stay saved, for when they are added again.
+                opened.manifest.removedMedia += removed
                 if let currentID = opened.manifest.viewState.selectedMediaID, removedIDs.contains(currentID) {
                     opened.manifest.viewState.selectedMediaID = opened.manifest.mediaItems.first?.id
                 }
@@ -692,6 +708,7 @@ enum ProjectCommands {
                 "missingCount": missingCount,
                 "countsByTier": countsByTier,
                 "items": items,
+                "removed": opened.manifest.removedMedia.map(\.path),
             ]
         }
     }

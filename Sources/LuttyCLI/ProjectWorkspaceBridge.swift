@@ -205,6 +205,16 @@ enum ProjectWorkspaceBridge {
             }
         }
         state.files = files
+        state.dropped = opened.resolvedMedia.compactMap { item in
+            guard let path = idToPath[item.ref.id] else { return nil }
+            let isLoose = item.ref.addedIndividually == true || state.folder.map {
+                !LinkedFolderMedia.isInReach(
+                    URL(fileURLWithPath: path), of: URL(fileURLWithPath: $0, isDirectory: true),
+                    recursive: opened.manifest.linkedFolder?.includeSubfolders ?? false)
+            } ?? false
+            return isLoose ? path : nil
+        }
+        state.removed = opened.manifest.removedMedia.isEmpty ? nil : opened.manifest.removedMedia.map(\.path)
 
         var selected: [String] = []
         if let selectedIDs = opened.batchState?.selectedMediaIDs, !selectedIDs.isEmpty {
@@ -544,14 +554,21 @@ enum ProjectWorkspaceBridge {
         let newRefs = ProjectPathResolver.makeMediaRefs(
             for: newPaths.map { URL(fileURLWithPath: $0) }, packageURL: opened.packageURL)
         for (path, ref) in zip(newPaths, newRefs) { existingByPath[path] = ref }
+        let previousFiles = Set(previous.files)
+        let individual = Set((updated.folder == nil ? updated.files.filter { !previousFiles.contains($0) } : updated.dropped)
+            .map(LibraryPathKey.normalizedFilePath))
         for path in nextPaths {
-            guard let ref = existingByPath[path] else { continue }
+            guard var ref = existingByPath[path] else { continue }
+            if individual.contains(path) { ref.addedIndividually = true }
             nextMediaItems.append(ref)
             pathToID[path] = ref.id
         }
 
         var nextManifest = opened.manifest
         nextManifest.mediaItems = nextMediaItems
+        let removed = Set(updated.removed ?? [])
+        nextManifest.removedMedia = RemovedProjectMedia.list(
+            opened.manifest.removedMedia.filter { removed.contains($0.path) }, without: updated.files)
 
         if updated.folder != previous.folder {
             if let folderPath = updated.folder {

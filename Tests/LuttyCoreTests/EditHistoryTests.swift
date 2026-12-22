@@ -225,6 +225,38 @@ struct EditHistoryTests {
         #expect(undo.grades[asset]?.layerStyles["imported"]?.title == "Cool")
     }
 
+    @Test func removingFilesUndoesAndRedoesWithoutTouchingTheirEdits() throws {
+        var edited = Grade()
+        edited.crop = .square
+        var history = EditHistory()
+        history.record([.init(media: asset, before: Grade(), after: edited)], label: "Square Crop", scope: .picture)
+        history.record([
+            .init(media: other, isAdded: false, position: 4), .init(media: asset, isAdded: false, position: 1),
+        ], label: "Remove from Project")
+
+        let undo = try #require(history.perform(.undo, current: { _ in edited }) { _ in .unmarked })
+        #expect(undo.membership == [
+            .init(media: asset, isAdded: true, position: 1), .init(media: other, isAdded: true, position: 4),
+        ])
+        #expect(undo.grades.isEmpty && undo.marks.isEmpty)
+        let redo = try #require(history.perform(.redo, current: { _ in edited }) { _ in .unmarked })
+        #expect(redo.membership.map(\.isAdded) == [false, false])
+
+        // Going back past both puts the file back and undoes its edit.
+        let first = try #require(history.entries.first?.id)
+        let both = try #require(history.perform(.undo, through: first, current: { _ in edited }) { _ in .unmarked })
+        #expect(both.grades[asset]?.crop == Grade().crop)
+        #expect(both.membership.count == 2)
+    }
+
+    @Test func aRelinkedFileCanStillBePutBack() throws {
+        var history = EditHistory()
+        history.record([.init(media: asset, isAdded: false, position: 0)], label: "Remove from Project")
+        history.relink(from: asset, to: other)
+        let undo = try #require(history.perform(.undo, current: { _ in nil }) { _ in nil })
+        #expect(undo.membership == [.init(media: other, isAdded: true, position: 0)])
+    }
+
     @Test func momentEditsUndoAndRedoThroughTheSameHistory() throws {
         let grade = Grade()
         let empty = ClipMoments()

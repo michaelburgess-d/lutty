@@ -1,8 +1,41 @@
 import Foundation
 import LuttyFoundation
 
-/// What scanning the linked folder again does to the Media Tray.
+/// What reading a folder does to the files already in the Media Tray.
 public enum LinkedFolderMedia {
+    /// Whether scanning `folder` can find `file`.
+    public static func isInReach(_ file: URL, of folder: URL, recursive: Bool) -> Bool {
+        let folderPath = LibraryPathKey.normalizedFolderPath(folder.path)
+        return recursive
+            ? LibraryPathKey.isDescendant(filePath: file.path, ofFolderPath: folderPath)
+            : LibraryPathKey.parentDirectoryPath(forFilePath: file.path) == folderPath
+    }
+
+    /// The files in `tray` to keep when a different folder is opened. It takes the place of the previous folder's own
+    /// files, and never of a file the person added themselves, wherever that file is.
+    ///
+    /// - Parameters:
+    ///   - addedIndividually: files known to have been added by the person.
+    ///   - foundBefore: what the last scan of the previous folder found.
+    ///   - previous: the folder being replaced. Without one, every file was added some other way.
+    ///   - examples: Lutty's own samples, which make way for the person's files.
+    public static func filesToKeep(
+        in tray: [URL],
+        addedIndividually: Set<URL>,
+        foundBefore: Set<URL>,
+        previous: URL?,
+        recursive: Bool,
+        examples: Set<URL> = []
+    ) -> [URL] {
+        var seen = examples
+        return tray.filter { file in
+            guard seen.insert(file).inserted else { return false }
+            if addedIndividually.contains(file) { return true }
+            guard !foundBefore.contains(file) else { return false }
+            return previous.map { !isInReach(file, of: $0, recursive: recursive) } ?? true
+        }
+    }
+
     /// The files in `tray` that didn't come from the folder, so scanning it again must not remove them. The folder only
     /// has a say over what its last scan found, and over files directly in its reach that have since been deleted.
     ///
@@ -14,15 +47,50 @@ public enum LinkedFolderMedia {
         recursive: Bool,
         exists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }
     ) -> [URL] {
-        let folderPath = LibraryPathKey.normalizedFolderPath(folder.path)
         var seen = foundBefore
         return tray.filter { file in
             guard seen.insert(file).inserted else { return false }
-            let isInReach = recursive
-                ? LibraryPathKey.isDescendant(filePath: file.path, ofFolderPath: folderPath)
-                : LibraryPathKey.parentDirectoryPath(forFilePath: file.path) == folderPath
-            return !isInReach || exists(file)
+            return !isInReach(file, of: folder, recursive: recursive) || exists(file)
         }
+    }
+}
+
+/// A file the person removed from a project. Removing only takes it out of the project: the file on disk and its saved
+/// edits are left alone, so adding it again brings the edits back.
+public struct RemovedProjectMedia: Codable, Equatable, Sendable {
+    /// Its normalised path.
+    public var path: String
+    /// As on `ProjectMediaRef`, for when it is put back.
+    public var addedIndividually: Bool?
+
+    public init(path: String, addedIndividually: Bool? = nil) {
+        self.path = LibraryPathKey.normalizedFilePath(path)
+        self.addedIndividually = addedIndividually == true ? true : nil
+    }
+
+    func following(_ remap: ProjectPathRemap) -> Self {
+        Self(path: remap.newPath(for: path) ?? path, addedIndividually: addedIndividually)
+    }
+
+    /// `removed`, each file once, without the files that are in the project.
+    public static func list(_ removed: [Self], without present: [String]) -> [Self] {
+        var seen = Set(present.map(LibraryPathKey.normalizedFilePath))
+        return removed.filter { !$0.path.isEmpty && seen.insert($0.path).inserted }
+    }
+
+    /// Why `files` can't be removed yet, or nil. A file the Reel or Composite plays has to be taken out there first, so
+    /// that removing a file never changes the finished piece.
+    public static func problem(removing files: [URL], reel: [URL] = [], composite: [URL] = []) -> String? {
+        let names = Dictionary(files.map { (LibraryPathKey.normalizedFilePath($0.path), $0.lastPathComponent) },
+                               uniquingKeysWith: { first, _ in first })
+        for (place, used) in [("Reel", reel), ("Composite", composite)] {
+            let inUse = Set(used.map { LibraryPathKey.normalizedFilePath($0.path) }).intersection(names.keys)
+            guard let first = inUse.min(), let name = names[first] else { continue }
+            return inUse.count == 1
+                ? "\(name) is in the \(place). Take it out there first."
+                : "\(inUse.count) of these files are in the \(place). Take them out there first."
+        }
+        return nil
     }
 }
 
@@ -33,6 +101,9 @@ public struct UnresolvedProjectMedia: Equatable, Sendable {
     private var missing: [String] = []
     private var loading: Set<String> = []
     private var folder: String?
+
+    /// The linked folder the project was opened with, or the one that replaced it.
+    public var folderURL: URL? { folder.map { URL(fileURLWithPath: $0, isDirectory: true) } }
 
     /// A project with nothing outstanding.
     public init() {}

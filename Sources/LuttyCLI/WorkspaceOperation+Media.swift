@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyProject
 
 extension WorkspaceOperation {
     func mediaInfo(_ file: String) throws -> [String: Any] {
@@ -331,7 +332,9 @@ extension WorkspaceOperation {
         // New media lists the input the app would open it with.
         if ["media open", "media add", "media drop"].contains(id) { await state.refreshCameraLogTags() }
         if id == "media open", let folder = state.folder, state.folderDefaults?[folder]?.enhance == true {
-            let (_, updated) = try await runEnhance(state.files, steps: EnhanceStep.defaultSteps, unedited: true, dryRun: false)
+            // Files from elsewhere stay in the workspace, but this is the folder's setting.
+            let folderFiles = state.files.filter { LibraryPathKey.isDescendant(filePath: $0, ofFolderPath: folder) }
+            let (_, updated) = try await runEnhance(folderFiles, steps: EnhanceStep.defaultSteps, unedited: true, dryRun: false)
             if let updated { state = updated }
         }
         return (try listing(), state)
@@ -362,10 +365,7 @@ extension WorkspaceOperation {
             let url = URL(fileURLWithPath: WorkspaceState.path(arg))
             return (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
         }
-        if id == "media open" {
-            return after.files
-        }
-        if droppedDirectory {
+        if id == "media open" || droppedDirectory {
             return after.files.filter(isInOpenFolder)
         }
         let previousFiles = Set(before.files)

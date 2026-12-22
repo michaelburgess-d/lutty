@@ -345,21 +345,25 @@ extension Workspace {
     /// Opening a folder. It takes the place of one still being read, which starts again if this one can't be read.
     final class FolderOpening {
         let folder: URL
+        let opensProject: Bool
         let completion: (() -> Void)?
         let interrupted: FolderOpening?
 
-        init(folder: URL, completion: (() -> Void)?, interrupted: FolderOpening?) {
+        init(folder: URL, opensProject: Bool, completion: (() -> Void)?, interrupted: FolderOpening?) {
             self.folder = folder
+            self.opensProject = opensProject
             self.completion = completion
             self.interrupted = interrupted
         }
     }
 
-    func openFolder(_ url: URL, completion: (() -> Void)? = nil) {
-        openFolder(url, completion: completion, interrupted: nil)
+    /// - Parameter opensProject: this is a project's own folder, read while the project opens. Its other files are then
+    ///   added by `completion`, in their own order.
+    func openFolder(_ url: URL, opensProject: Bool = false, completion: (() -> Void)? = nil) {
+        openFolder(url, opensProject: opensProject, completion: completion, interrupted: nil)
     }
 
-    private func openFolder(_ url: URL, completion: (() -> Void)?, interrupted: FolderOpening?) {
+    private func openFolder(_ url: URL, opensProject: Bool, completion: (() -> Void)?, interrupted: FolderOpening?) {
         if !hasActiveProject {
             let kind = projectSession.selectedHubKind
             Task { @MainActor [weak self] in
@@ -370,7 +374,7 @@ extension Workspace {
         }
         if cropDraftNeedsConfirmation {
             leaveCropOrConfirm { [weak self] in
-                self?.openFolder(url, completion: completion, interrupted: interrupted)
+                self?.openFolder(url, opensProject: opensProject, completion: completion, interrupted: interrupted)
             }
             return
         }
@@ -384,14 +388,12 @@ extension Workspace {
         let revision = folderScanRequest
         let folder = url.standardizedFileURL
         let recursive = includeSubfolders
-        // Scanning the same folder again only brings its own files up to date.
-        let isRescan = folder == (requestedFolder ?? currentFolder)
         requestedFolder = folder
         // Reading the same folder again takes the first try's place, so only what that one interrupted is left to go
         // back to.
         let current = folderOpening
         let opening = FolderOpening(
-            folder: folder, completion: completion,
+            folder: folder, opensProject: opensProject, completion: completion,
             interrupted: interrupted ?? (current?.folder == folder ? current?.interrupted : current))
         folderOpening = opening
         let scan = Task.detached(priority: .utility) {
@@ -418,8 +420,6 @@ extension Workspace {
                 let found = try await scan.value
                 guard let self, self.folderScanRequest == revision else { return }
                 let foundMedia = found.urls.filter { GradeEngine.isStill($0) || GradeEngine.isVideo($0) }
-                // Opening a project brings in its other files itself, in their own order, from `completion`.
-                let addsWaitingFiles = completion == nil
                 var preparedSlice: PreparedFolderLibrarySlice?
                 var loose: [URL] = []
                 // Files added while the edits are read have to stay as well, with their edits.
@@ -428,8 +428,7 @@ extension Workspace {
                         await adding.value
                         guard self.folderScanRequest == revision else { return }
                     }
-                    loose = isRescan
-                        ? self.looseFiles(in: folder, recursive: recursive, includingWaiting: addsWaitingFiles) : []
+                    loose = self.looseFiles(opening: folder, recursive: recursive, includingWaiting: !opensProject)
                     if self.saveEnabled {
                         preparedSlice = await self.fetchLibrarySlice(
                             forFolder: folder,
@@ -439,9 +438,13 @@ extension Workspace {
                             revision: revision
                         )
                         guard self.folderScanRequest == revision else { return }
+                        // Shown without their edits, files would look unedited, and the next save would keep them so.
+                        if preparedSlice == nil, self.libraryRecoveryMessage == nil {
+                            throw LuttyError.message("The saved edits for its files couldn’t be read.")
+                        }
                     }
-                } while isRescan && (self.styleImportTask != nil
-                    || self.looseFiles(in: folder, recursive: recursive, includingWaiting: addsWaitingFiles) != loose)
+                } while self.styleImportTask != nil
+                    || self.looseFiles(opening: folder, recursive: recursive, includingWaiting: !opensProject) != loose
                 var dates = found.dates
                 for file in loose { dates[file] = self.mediaDates[file] }
                 let slice = preparedSlice
@@ -474,7 +477,7 @@ extension Workspace {
                     resetTextTokenMetadata()
                 }, completion: { [self] in
                     succeeded(doing: "open the folder")
-                    if addsWaitingFiles, projectSession.unresolvedMedia.isLoading {
+                    if !opensProject, projectSession.unresolvedMedia.isLoading {
                         projectSession.unresolvedMedia.finishLoading(present: media)
                         missingFiles = missingIncludingUnresolved(missingFiles)
                     }
@@ -522,18 +525,28 @@ extension Workspace {
                 self.updateFolderWatcher()
                 completion?()
                 if let before = opening.interrupted {
-                    self.openFolder(before.folder, completion: before.completion, interrupted: before.interrupted)
+                    self.openFolder(before.folder, opensProject: before.opensProject, completion: before.completion,
+                                    interrupted: before.interrupted)
                 }
             }
         }
     }
 
-    /// The files in the tray that scanning `folder` again must leave there. `includingWaiting` adds the project's files
-    /// that were still on their way when an earlier scan was replaced by this one.
-    private func looseFiles(in folder: URL, recursive: Bool, includingWaiting: Bool) -> [URL] {
-        let waiting = includingWaiting ? projectSession.unresolvedMedia.loadingURLs : []
-        return LinkedFolderMedia.looseFiles(
-            in: media + waiting, foundBefore: folderFiles, folder: folder, recursive: recursive)
+    /// The files in the tray that opening `folder` must leave there: those it didn't bring, or the folder it replaces.
+    /// `includingWaiting` adds the project's files that were still on their way when an earlier scan was replaced by
+    /// this one.
+    private func looseFiles(opening folder: URL, recursive: Bool, includingWaiting: Bool) -> [URL] {
+        let tray = media + (includingWaiting ? projectSession.unresolvedMedia.loadingURLs : [])
+        let previous = currentFolder ?? projectSession.unresolvedMedia.folderURL
+        // Scanning the same folder again only brings its own files up to date.
+        if let previous, LibraryPathKey.normalizedFolderPath(previous.path) == LibraryPathKey.normalizedFolderPath(folder.path) {
+            return LinkedFolderMedia.looseFiles(
+                in: tray, foundBefore: folderFiles.subtracting(individuallyAddedFiles), folder: folder,
+                recursive: recursive)
+        }
+        return LinkedFolderMedia.filesToKeep(
+            in: tray, addedIndividually: individuallyAddedFiles, foundBefore: folderFiles, previous: previous,
+            recursive: recursive, examples: Set(examples))
     }
 
     func rescanFolder() {
@@ -779,8 +792,9 @@ extension Workspace {
         }
     }
 
+    /// - Parameter individually: the person added these files themselves, so opening another folder keeps them.
     func add(_ urls: [URL], replaceMedia: Bool = false, styleOnly: Bool = false, preservingOrder: Bool = false,
-             prepareMedia: (() -> Void)? = nil, completion: (() -> Void)? = nil) {
+             individually: Bool = true, prepareMedia: (() -> Void)? = nil, completion: (() -> Void)? = nil) {
         var additions: [URL] = []
         var messages: [FailureText] = []
         for url in urls {
@@ -801,11 +815,12 @@ extension Workspace {
             }
         }
         addFiles(additions, replaceMedia: replaceMedia, styleOnly: styleOnly, preservingOrder: preservingOrder,
-                 messages: messages, prepareMedia: prepareMedia, completion: completion)
+                 individually: individually, messages: messages, prepareMedia: prepareMedia, completion: completion)
     }
 
     private func addFiles(_ additions: [URL], replaceMedia: Bool = false, styleOnly: Bool = false,
-                          preservingOrder: Bool = false, messages: [FailureText] = [], mediaDates: [URL: Date]? = nil,
+                          preservingOrder: Bool = false, individually: Bool = false, messages: [FailureText] = [],
+                          mediaDates: [URL: Date]? = nil,
                           isCurrent: (() -> Bool)? = nil, prepareMedia: (() -> Void)? = nil,
                           completion: (() -> Void)? = nil) {
         let canonical = additions.map(\.standardizedFileURL)
@@ -826,7 +841,7 @@ extension Workspace {
             guard isCurrent?() != false else { return }
             prepareMedia?()
             workspace.finishAdd(ordered, styles: styles, parsed: parsed, messages: messages, replaceMedia: replaceMedia,
-                                styleOnly: styleOnly, dates: mediaDates)
+                                styleOnly: styleOnly, individually: individually, dates: mediaDates)
             completion?()
         }
 
@@ -865,7 +880,7 @@ extension Workspace {
     }
 
     private func finishAdd(_ ordered: [URL], styles: [URL], parsed: [StyleFileLoader.Outcome], messages: [FailureText],
-                           replaceMedia: Bool, styleOnly: Bool, dates: [URL: Date]?) {
+                           replaceMedia: Bool, styleOnly: Bool, individually: Bool, dates: [URL: Date]?) {
         var messages = messages
         // Published once each, however many styles arrive.
         var newLooks: [Cube] = []
@@ -894,7 +909,8 @@ extension Workspace {
             mediaDates[selection] = try? selection.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             mediaInfoRevision &+= 1
         }
-        var known = Set(replaceMedia ? [] : media)
+        // Reading a folder doesn't bring back what the person took out of the project. Adding a file does.
+        var known = Set(replaceMedia ? removedMedia : media)
         let imported = ordered.filter {
             !styleOnly && (GradeEngine.isStill($0) || GradeEngine.isVideo($0)) && known.insert($0).inserted
         }
@@ -921,6 +937,8 @@ extension Workspace {
             for url in ordered where !styles.contains(url) { succeeded(doing: "add \(url.lastPathComponent)") }
         }
         media = (replaceMedia ? [] : media) + imported
+        if individually { individuallyAddedFiles.formUnion(imported) }
+        if !replaceMedia { recordReturnOfRemovedFiles(imported) }
         forgetMissing(imported)
         inspectCameraTags(imported, refresh: true)
         batchSelection.formIntersection(media)

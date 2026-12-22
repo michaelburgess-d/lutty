@@ -1,0 +1,132 @@
+import Foundation
+import LuttyCore
+import LuttyFoundation
+import LuttyProject
+
+/// Taking files out of the project and putting them back. Only the project's list of files changes: originals on disk
+/// and saved edits, marks and moments are left alone, so a file that is added again has them all.
+@MainActor
+extension Workspace {
+    static let removeFromProjectLabel = "Remove from Project"
+
+    /// Why `files` can't be removed now, or nil.
+    func removeFromProjectProblem(_ files: Set<URL>) -> String? {
+        guard let project = activeProject else { return "Open or create a project first." }
+        guard !files.isEmpty else { return "Select a file first." }
+        guard files.contains(where: media.contains) else { return "This isn’t in the project." }
+        if project.isReadOnly { return "This project is open read-only." }
+        return projectUseProblem(files)
+    }
+
+    /// Set when the Reel or Composite plays one of `files`.
+    private func projectUseProblem(_ files: Set<URL>) -> String? {
+        RemovedProjectMedia.problem(
+            removing: files.sorted { $0.path < $1.path },
+            reel: activeProject?.kind == .reel && unifyLoaded ? unify.selection : [],
+            composite: activeProject?.kind == .composite
+                ? (loadedRecord?.composite.project).map { compositeSourceURLs(from: [$0]) } ?? [] : [])
+    }
+
+    func removeFromProject(_ files: Set<URL>) {
+        guard removeFromProjectProblem(files) == nil else { return }
+        if cropDraftNeedsConfirmation, let selection, files.contains(selection) {
+            leaveCropOrConfirm { [weak self] in self?.removeFromProject(files) }
+            return
+        }
+        LuttyOpenEdits.finish()
+        let changes = media.enumerated().filter { files.contains($0.element) }.map {
+            EditHistoryMembershipChange(media: $0.element, isAdded: false, position: $0.offset)
+        }
+        takeOutOfProject(Set(changes.map(\.media)))
+        editHistory.record(changes, label: Self.removeFromProjectLabel)
+        scheduleProjectSidecarSave()
+        let name = changes.count == 1 ? changes[0].media.lastPathComponent : "\(changes.count) files"
+        status = "Removed \(name) from the project. The \(changes.count == 1 ? "original and its" : "originals and their") "
+            + "edits are kept."
+        luttyAnnounce(status)
+    }
+
+    /// Adds every removed file again. One that isn't on disk any more stays on the list, and the status bar says so.
+    func putBackRemovedFiles() {
+        guard !removedMedia.isEmpty else { return }
+        add(removedMedia, preservingOrder: true, individually: false)
+    }
+
+    /// Files just added that had been removed are in the project again. Undo takes them out.
+    func recordReturnOfRemovedFiles(_ added: [URL]) {
+        guard !removedMedia.isEmpty else { return }
+        let returned = Set(added).intersection(removedMedia)
+        guard !returned.isEmpty else { return }
+        removedMedia.removeAll(where: returned.contains)
+        editHistory.record(media.enumerated().filter { returned.contains($0.element) }.map {
+            EditHistoryMembershipChange(media: $0.element, isAdded: true, position: $0.offset)
+        }, label: "Add to Project")
+        scheduleProjectSidecarSave()
+    }
+
+    /// Why Undo or Redo can't change which files are in the project, or nil.
+    func historyMembershipProblem(_ changes: [EditHistoryMembershipChange]) -> String? {
+        projectUseProblem(Set(changes.filter { !$0.isAdded }.map(\.media)))
+    }
+
+    /// Whether a file going back into the project hasn't had its saved edits read. Shown without them, it would look
+    /// unedited, and the next save would write that over them.
+    func needsSavedEdits(_ files: [URL]) -> Bool {
+        files.contains { !loadedLibraryFiles.contains(LibraryPathKey.normalizedFilePath($0.path)) }
+    }
+
+    /// Reads the saved edits of `files`, then runs `then`. Nothing changes when they can't be read.
+    func loadSavedEdits(_ files: [URL], then: @escaping @MainActor () -> Void) {
+        let store = activeLibraryStore
+        Task { @MainActor [weak self] in
+            await self?.loadLibrarySlice(forFiles: files)
+            guard let self, activeLibraryStore === store else { return }
+            if needsSavedEdits(files) {
+                status = "Their saved edits couldn’t be read, so no files were put back. Try Undo again."
+                luttyAnnounce(status)
+            } else {
+                then()
+            }
+        }
+    }
+
+    /// Applies what Undo or Redo changed. Returns the files that couldn't go back because they aren't on disk any more.
+    func applyHistoryMembership(_ changes: [EditHistoryMembershipChange]) -> [URL] {
+        guard !changes.isEmpty else { return [] }
+        let present = Set(media)
+        takeOutOfProject(Set(changes.filter { !$0.isAdded }.map(\.media)).intersection(present))
+        var files = media
+        var returned: Set<URL> = []
+        var lost: [URL] = []
+        for change in changes where change.isAdded && !present.contains(change.media) {
+            guard let values = try? change.media.resourceValues(forKeys: [.contentModificationDateKey]) else {
+                lost.append(change.media)
+                continue
+            }
+            mediaDates[change.media] = values.contentModificationDate
+            files.insert(change.media, at: min(change.position, files.count))
+            returned.insert(change.media)
+        }
+        if !returned.isEmpty {
+            removedMedia.removeAll(where: returned.contains)
+            media = files
+            if selection == nil { select(files.first(where: returned.contains)) }
+        }
+        scheduleProjectSidecarSave()
+        return lost
+    }
+
+    private func takeOutOfProject(_ files: Set<URL>) {
+        guard !files.isEmpty else { return }
+        if let selection, files.contains(selection) {
+            let shown = shownMedia
+            let after = shown.firstIndex(of: selection).map { shown[$0...] } ?? []
+            select(after.first { !files.contains($0) } ?? shown.last { !files.contains($0) }
+                ?? media.first { !files.contains($0) })
+        }
+        batchSelection.subtract(files)
+        removedMedia += media.filter { files.contains($0) && !removedMedia.contains($0) }
+        media.removeAll(where: files.contains)
+        for file in files { projectSession.unresolvedMedia.forget(file) }
+    }
+}

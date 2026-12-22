@@ -108,6 +108,98 @@ struct ProjectWorkSafetyTests {
         #expect(kept([elsewhere, elsewhere], found: [], recursive: false) == [elsewhere])
     }
 
+    @Test func openingAnotherFolderKeepsFilesAddedOneByOne() {
+        func url(_ path: String) -> URL { URL(fileURLWithPath: path) }
+        let fromFolder = url("/shoot/a.png")
+        let picked = url("/shoot/picked.png")
+        let arrived = url("/shoot/arrived.png")
+        let subfolder = url("/shoot/day 2/b.png")
+        let elsewhere = url("/music/cover.png")
+        let example = url("/Lutty.app/Samples/lavender.mov")
+        let tray = [fromFolder, picked, example, arrived, subfolder, elsewhere, elsewhere]
+        func kept(_ added: Set<URL>, found: Set<URL>, previous: URL?, recursive: Bool = false) -> [URL] {
+            LinkedFolderMedia.filesToKeep(in: tray, addedIndividually: added, foundBefore: found, previous: previous,
+                                          recursive: recursive, examples: [example])
+        }
+
+        // The person added `picked` before opening the folder it is in, and an example, which makes way.
+        #expect(kept([picked, example], found: [fromFolder, picked], previous: url("/shoot"))
+                == [picked, subfolder, elsewhere])
+        #expect(kept([picked], found: [fromFolder, picked, subfolder], previous: url("/shoot"), recursive: true)
+                == [picked, elsewhere])
+        // A second folder chosen before the project's own was read: what is in reach of that one belongs to it.
+        #expect(kept([picked], found: [], previous: url("/shoot"), recursive: true) == [picked, elsewhere])
+        // Without a folder, every file was added some other way.
+        #expect(kept([], found: [], previous: nil) == [fromFolder, picked, arrived, subfolder, elsewhere])
+    }
+
+    @Test func removedFilesStayRemovedAndKeepTheirEdits() async throws {
+        try await TempDirectory.withTemporaryDirectory(prefix: "lutty-removed-media") { root in
+            let shoot = root.appending(path: "Shoot", directoryHint: .isDirectory)
+            let kept = shoot.appending(path: "kept.png")
+            let removed = shoot.appending(path: "removed.png")
+            for file in [kept, removed] { try Self.writeFile(file) }
+            let package = root.appending(path: "Project.luttyproj", directoryHint: .isDirectory)
+            var ref = ProjectPathResolver.makeMediaRef(for: kept, packageURL: package, createBookmark: false)
+            ref.addedIndividually = true
+            let inside = package.appending(path: "media/inside.png")
+            let made = try await ProjectPackageStore.create(at: package, manifest: ProjectManifest(
+                name: "Project", kind: .mediaEdit,
+                linkedFolder: ProjectPathResolver.makeFolderRef(for: shoot, packageURL: package, includeSubfolders: false),
+                mediaItems: [ref],
+                // One that is back in the project, and one listed twice, are tidied away.
+                removedMedia: [
+                    .init(path: removed.path, addedIndividually: true), .init(path: kept.path),
+                    .init(path: removed.path), .init(path: inside.path),
+                ]))
+            try await made.libraryStore.saveMutations(Self.edit("kept", for: removed))
+            await made.libraryStore.checkpointAndClose()
+
+            let opened = try await ProjectPackageStore.open(at: package)
+            #expect(opened.manifest.removedMedia == [
+                .init(path: removed.path, addedIndividually: true), .init(path: inside.path),
+            ])
+            #expect(opened.manifest.mediaItems.map(\.addedIndividually) == [true])
+            #expect(try await Self.look(of: removed, in: opened.libraryStore) == "kept")
+
+            // Removed while Save As was copying the project.
+            var copy = try await ProjectPackageStore.saveAs(
+                from: package, sourceLibraryStore: opened.libraryStore,
+                to: root.appending(path: "Copy.luttyproj", directoryHint: .isDirectory))
+            var live = opened.sidecars
+            live.manifest.mediaItems = []
+            live.manifest.removedMedia.append(.init(path: kept.path))
+            _ = try copy.carry(live, edits: LibraryMutationBatch())
+            let insideCopy = copy.packageURL.appending(path: "media/inside.png")
+            #expect(copy.manifest.removedMedia.map(\.path) == [Self.key(removed), Self.key(insideCopy), Self.key(kept)])
+            await copy.libraryStore.close()
+            await opened.libraryStore.checkpointAndClose()
+
+            // The project and its folder are moved together: what was removed is still removed.
+            let elsewhere = root.appending(path: "Elsewhere", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+            for name in ["Shoot", "Project.luttyproj"] {
+                try FileManager.default.moveItem(at: root.appending(path: name), to: elsewhere.appending(path: name))
+            }
+            let moved = try await ProjectPackageStore.open(at: elsewhere.appending(path: "Project.luttyproj"))
+            #expect(moved.manifest.removedMedia == [
+                .init(path: elsewhere.appending(path: "Shoot/removed.png").path, addedIndividually: true),
+                .init(path: elsewhere.appending(path: "Project.luttyproj/media/inside.png").path),
+            ])
+            await moved.libraryStore.close()
+        }
+    }
+
+    @Test func aFileInUseIsNotRemoved() {
+        let files = ["/shoot/a.mov", "/shoot/b.mov"].map { URL(fileURLWithPath: $0) }
+        #expect(RemovedProjectMedia.problem(removing: files) == nil)
+        #expect(RemovedProjectMedia.problem(removing: [files[0]], reel: [files[1]], composite: [files[1]]) == nil)
+        #expect(RemovedProjectMedia.problem(removing: files, reel: [files[1], files[1]])
+                == "b.mov is in the Reel. Take it out there first.")
+        #expect(RemovedProjectMedia.problem(removing: files, composite: files)
+                == "2 of these files are in the Composite. Take them out there first.")
+    }
+
     /// Reading the folder alone misses the edits of a file that isn't in it, so a scan asks for those by name.
     @Test func scanningAFolderKeepsTheEditsOfLooseFiles() async throws {
         try await TempDirectory.withTemporaryDirectory(prefix: "lutty-loose-edits") { root in

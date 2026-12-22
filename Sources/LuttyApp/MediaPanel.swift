@@ -299,6 +299,19 @@ struct MediaPanel: View {
                 .disabled(workspace.checkingMissingFiles || !workspace.saveEnabled)
                 .accessibilityIdentifier("lutty.media.missing.checkAll")
 
+                if !workspace.removedMedia.isEmpty {
+                    let removed = workspace.removedMedia.count
+                    LuttyIconButton(
+                        title: "Put Back \(removed) Removed \(removed == 1 ? "File" : "Files")",
+                        systemImage: "arrow.uturn.backward",
+                        detail: "Adds what you removed from this project again, with its edits.",
+                        showsTitle: true,
+                        action: workspace.putBackRemovedFiles
+                    )
+                    .disabled(!workspace.saveEnabled)
+                    .accessibilityIdentifier("lutty.media.library.putBack")
+                }
+
                 if !isStreamProject {
                     LuttyIconButton(
                         title: "Find Moments in Videos",
@@ -648,6 +661,18 @@ struct MediaPanel: View {
                             detail: "Add every file shown to the selection.",
                             shortcut: .selectVisible, showsTitle: true, action: workspace.selectShown)
                 .disabled(workspace.shownMedia.isEmpty)
+            let removable = workspace.editPasteTargets
+            let removeProblem = workspace.removeFromProjectProblem(removable)
+            LuttyIconButton(
+                title: removable.count > 1 ? "Remove \(removable.count) Files from Project" : Workspace.removeFromProjectLabel,
+                systemImage: "minus.circle",
+                detail: removeProblem ?? "Originals and edits are kept, so adding a file again brings its edits back.",
+                showsTitle: true
+            ) {
+                workspace.removeFromProject(removable)
+            }
+            .disabled(removeProblem != nil)
+            .accessibilityIdentifier("lutty.media.selection.removeFromProject")
         }
         .accessibilityIdentifier("lutty.media.selection")
         .accessibilityValue(workspace.selectionSummary)
