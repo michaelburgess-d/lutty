@@ -48,6 +48,7 @@ final class DeskShoot: ObservableObject {
     /// What the look tiles show: the scene in front of the camera, then each new photo.
     @Published private(set) var lookPhoto: StyleThumbnailRenderer.Photo?
     @Published private(set) var isTaking = false
+    private var waitingPhotos = 0
     @Published private(set) var isBusyWithVideo = false
     @Published private(set) var isSendingLook = false
     @Published private(set) var focusMark: FocusMark?
@@ -146,6 +147,7 @@ final class DeskShoot: ObservableObject {
         pending = [:]
         locked = []
         isTaking = false
+        waitingPhotos = 0
         isBusyWithVideo = false
         isSendingLook = false
         hasSaidChangesGoBack = false
@@ -262,7 +264,12 @@ final class DeskShoot: ObservableObject {
     // MARK: Photos
 
     func takePhoto() {
-        guard let session, !isTaking else { return }
+        guard let session else { return }
+        // Every press is a photo. One that comes while the camera is busy with the last waits its turn.
+        guard !isTaking else {
+            waitingPhotos += 1
+            return
+        }
         guard !isRecording else {
             message = .problem("Stop recording first. Then Space takes a photo.")
             return
@@ -275,9 +282,15 @@ final class DeskShoot: ObservableObject {
                 self?.desk?.workspace.succeeded(doing: "take the photo")
             } catch {
                 guard let self, self.session === session else { return }
+                waitingPhotos = 0
                 fail(error, doing: "take the photo")
             }
-            self?.isTaking = false
+            // A session that ended meanwhile has already been cleared.
+            guard let self, self.session === session else { return }
+            isTaking = false
+            guard waitingPhotos > 0 else { return }
+            waitingPhotos -= 1
+            takePhoto()
         }
     }
 

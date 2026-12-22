@@ -497,7 +497,7 @@ Lutty puts every setting it changed back when a command ends. The exceptions say
 
 Errors specific to these commands: `E_NO_CAMERA`, `E_CAMERA_BUSY`, `E_DISCONNECTED`, `E_CAMERA_SETTING`, `E_CAMERA_IGNORED`, `E_SHUTTER`, `E_RECORDING`, `E_CARD`, `E_LOOK`, `E_CAMERA`, `E_NO_PHOTO`, `E_NOT_SET_UP`, `E_NETWORK` and `E_PORT`.
 
-For tests without a camera, set `LUTTY_CAMERA` to `simulated`, `simulated:/folder`, `simulated-storage:/path`, `simulated-streaming`, `simulated-transfer` or `simulated-none`. Any other value means that no camera is connected.
+For tests without a camera, set `LUTTY_CAMERA` to `simulated`, `simulated:/folder`, `simulated-storage:/path`, `simulated-streaming`, `simulated-transfer`, `simulated-blocked` or `simulated-none`. Any other value means that no camera is connected.
 
 ### Saved automation workflows
 

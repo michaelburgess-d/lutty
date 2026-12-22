@@ -53,22 +53,22 @@ Plans and evidence are in `Plans/sony-a7c2/`. How to run the camera checks: `Pla
 - Lutty's own receiver over a real network. The camera's side was tested with a separate test receiver, and Lutty's own setup and removal were tested on the camera by USB. The receiver itself has only had connections from this Mac.
 - A phone that is locked, a hotspot that has gone to sleep, and a pause between photos longer than 4 minutes.
 - `camera detect` with the camera in Mass Storage, USB Streaming and MTP.
-- The app asking macOS for access to the card as a removable disk.
+- macOS's question about removable volumes, answered in the real app with Allow and with Don't Allow, and whether it is asked when no camera is connected. The real camera ran in an app started from T3 Code, which already had that access.
 - Pulling the cable during a copy, ejecting while the card is being read, and sleep and wake.
 - One photo having the same ID by USB, on the card and over Wi-Fi when the camera and Mac are in different time zones.
 - Protected photos, and any clip with a real Shot Mark.
-- A few copies were far slower than the rest: a first photo at 4 to 5 seconds, one RAW at 29 seconds. The Mac was busy. Repeat with a release build on a quiet Mac.
 
 **Built, but seen only with a simulated camera**
 
-- Everything on the Camera screen. The receiving screens ran with a pretend receiver, and the real one passed its own tests, but the two have not run together with a camera.
-- Pasting into WhatsApp, Save to Photos, Share, Import and Open in Lutty, started from the Camera screen. Try Open in Lutty from the Project Hub and with a Composite open.
-- Putting the camera's settings back, and closing the receiver, on quit, on sleep and when the window closes. The code that holds back sleep for up to 10 seconds has only been compiled.
+- Receiving on the Camera screen, touch focus, clips and sending a look from Shoot. The receiving screens ran with a pretend receiver, and the real one passed its own tests, but the two have not run together with a camera.
+- Pasting into WhatsApp, Save to Photos, Share and Import, started from the Camera screen.
+- Putting the camera's settings back on sleep and when the window closes, and closing the receiver on quit. The code that holds back sleep for up to 10 seconds has only been compiled.
 - A real `.HIF` photo, above all one shot in HLG, whose colours are not tested.
 - The notice when a camera is connected while a project is open, and the ⇧⌘K shortcut.
 
 **Limits**
 
+- If Lutty is killed or crashes while it holds the camera, the settings it changed stay changed. Seen on the camera with a forced stop. Quitting and leaving the Camera screen put them back.
 - `Scripts/ui-capture/lutty_ui.py` separates files but not preferences, so a captured Lutty can change the real app's preferences. A pretend camera no longer does. Other features may.
 - The crop shown on a proof in Shoot can differ slightly from the delivered file, which places it again on the full picture.
 - Receiving is tied to one address of the Mac. When that changes, set it up again by USB.

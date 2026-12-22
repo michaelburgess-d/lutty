@@ -180,6 +180,29 @@ final class CameraDesk: ObservableObject {
         }
     }
 
+    /// A camera that is plugged in while macOS lists none, which happens until the person allows removable volumes.
+    @Published private(set) var blockedCamera: String?
+
+    /// Runs while the desk waits for a camera.
+    func watchForBlockedCamera() async {
+        defer { blockedCamera = nil }
+        // Finding a camera takes a moment, and its card up to ten seconds to mount.
+        var looks = 0
+        while !Task.isCancelled {
+            let name = await Task.detached { CameraHardware.current.cameraOnUSB() }.value
+            looks = name == nil ? 0 : looks + 1
+            let blocked = looks > 5 ? name : nil
+            if blocked != blockedCamera { blockedCamera = blocked }
+            try? await Task.sleep(for: .seconds(2))
+        }
+    }
+
+    func openPrivacySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     private func changed(to list: [CameraPresence]) {
         let gone = Set(presences.map(\.id)).subtracting(list.map(\.id))
         presences = list
@@ -1004,7 +1027,8 @@ final class CameraDesk: ObservableObject {
             }
         case .webcam(let deviceID): openRecord(deviceID)
         case .needsRemote: show(shooting: false)
-        case .connect: if receiver.isSetUp { startReceiving() }
+        case .connect:
+            if blockedCamera != nil { openPrivacySettings() } else if receiver.isSetUp { startReceiving() }
         case .transferOnly: break
         }
     }

@@ -21,8 +21,14 @@ extension CameraCommands {
         let found = await CameraHardware.current.watcher.found(within: .seconds(try timeout(c)))
         var result: [String: Any] = ["count": found.count, "connections": found.map(presenceJSON)]
         if found.isEmpty {
-            result["next"] = "Connect the camera by USB and switch it on, or put its card in a reader. "
-                + "On the camera, USB Connection Mode decides what Lutty can do."
+            if let name = CameraHardware.current.cameraOnUSB() {
+                result["next"] = "\(name) is on USB, but macOS does not let this program use it. If macOS asks about files on a "
+                    + "removable volume, allow it. Otherwise turn on Removable Volumes for your terminal app in System Settings › "
+                    + "Privacy & Security › Files & Folders, and open that app again."
+            } else {
+                result["next"] = "Connect the camera by USB and switch it on, or put its card in a reader. "
+                    + "On the camera, USB Connection Mode decides what Lutty can do."
+            }
         }
         return result
     }

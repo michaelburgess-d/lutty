@@ -105,3 +105,21 @@ Run with `lutty-cli camera receive` on 2026-12-22, after the hotspot was gone. C
 - Look slots and the other eight server entries were unchanged afterwards.
 - `off` left D199 (clips to send) at Lutty's value instead of the owner's. Fixed, then confirmed: setup run twice and switched off once left every setting as the owner had it.
 - After a change to movie mode with log on, both frames `camera live` saved were 1024 × 576, the movie size. The stale photo-mode frame seen earlier did not come back.
+
+## The merged code and the real app, by USB
+
+Run on 2026-12-22 with nobody at the camera. The app was built from `fix/camera-checks` and driven through its accessibility labels.
+
+| Topic | Observed |
+|---|---|
+| A press soon after the last one | Ignored without a word. In single drive, 0 seconds after letting go failed and 0.25 seconds worked. In continuous Hi+, 0.25 seconds failed on the third press and 0.4 seconds worked. Lutty waits 0.5 |
+| Proof that a frame was taken | Only event C206 for that frame. D215 and the card events can still belong to the photo before. C206 comes 0.13 to 0.26 seconds after the press, or 0.4 when the button is held until the camera is ready |
+| Autofocus that cannot lock | The camera does not fire, whether or not the half press came first. Manual focus always fires |
+| Self-timer | C206 comes after the timer. Until then the drive mode cannot be changed |
+| Copies | JPEG 0.2 to 0.3 seconds, RAW 1.1 to 1.2 seconds, in every run. The 29 seconds seen earlier did not return |
+| 1,240 pictures on the card | Pick listed them within the 2 to 3 seconds the script waited |
+| **macOS permission** | `ptpcamerad` asks for `kTCCServiceSystemPolicyRemovableVolumes` before it hands over the camera, in Remote Shoot too. Until the question is answered it lists no camera to any program, `lutty-cli` included. A program started from a terminal uses that terminal's permission |
+| A camera that macOS keeps back | IOKit still shows it as an `IOUSBHostDevice` with `idVendor` and `USB Product Name` |
+| Final photo test | 16 of 16 from the command line, and 4 of 4 quick presses in the app, with no extra frames |
+
+Found and fixed: photos lost in quick succession, a self-timer photo reported as failed, `--no-focus` in autofocus, quick presses dropped by the app, Import and Open in Lutty failing when the import folder did not exist, and no hint when macOS keeps the camera back.

@@ -84,7 +84,7 @@ def render_info_plist(version: str, build_number: str) -> str:
         "    <key>NSCameraUsageDescription</key><string>Record camera video and preview your layout in Lutty’s Record tab.</string>\n"
         "    <key>NSMicrophoneUsageDescription</key><string>Record microphone audio in Lutty’s Record tab.</string>\n"
         "    <key>NSLocalNetworkUsageDescription</key><string>Receive the photos your camera sends over Wi-Fi.</string>\n"
-        "    <key>NSRemovableVolumesUsageDescription</key><string>Import photos and clips from your camera’s memory card.</string>\n"
+        "    <key>NSRemovableVolumesUsageDescription</key><string>Use your camera over USB, and import photos and clips from its memory card.</string>\n"
         "    <key>CFBundleDocumentTypes</key>\n"
         "    <array>\n"
         "        <dict>\n"

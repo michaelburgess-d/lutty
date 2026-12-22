@@ -119,6 +119,8 @@ def camera_desk(cli, root):
         assert camera(cli, "detect", kind=kind)["connections"][0]["mode"] == mode, kind
     nothing = camera(cli, "detect", "--timeout", "0.2", kind="simulated-none")
     assert nothing["count"] == 0 and "USB" in nothing["next"], nothing
+    blocked = camera(cli, "detect", "--timeout", "0.2", kind="simulated-blocked")
+    assert blocked["count"] == 0 and "Privacy & Security" in blocked["next"], blocked
 
     # From the camera to a finished file: five stars first, then only what is new.
     share = root / "share"
