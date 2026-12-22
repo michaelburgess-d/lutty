@@ -65,3 +65,11 @@ Work passed to a later wave. Delete a line when it is done.
 - Brighten Face lightens whole people unless the photo has a camera skin mask. A real face mask is new engine work: `Docs/OPEN_ISSUES.md`.
 - Retouched files now count as edited, so old projects will show more edited marks. Changelog.
 
+## From 2B's wave 2 report (coordinator)
+
+- Closed: workflow node focus (2B half of F5), both 2B lines under 1C, both 2B lines under 1F.
+- Doc updates: CLI.md (a carousel needs two files; "Library order"; relink-folder is done), DESIGN and DESIGN-GUIDE (selection rule, one-page Export, export run), README (Locate Folder…), CHANGELOG (2B's ten lines).
+- Owner: should "Remove from Library" forget a file's edits, or only hide the file? Not built. Should Info in Media start open?
+- Relinking can't be undone, for one file or a folder. The summary beforehand is the safeguard: `Docs/OPEN_ISSUES.md`.
+- Check on screen: Cull bar at narrow widths, stack count on the picture, the edge column at 112 pt, retrying and cancelling part of an export run.
+
