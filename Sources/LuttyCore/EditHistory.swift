@@ -686,12 +686,20 @@ public struct EditHistory: Sendable {
     private func merge(_ earlier: [MediaPatch], with later: [MediaPatch]) -> [MediaPatch]? {
         var result: [MediaPatch] = []
         for (a, b) in zip(earlier, later) {
-            guard a.media == b.media, a.deltas.count == b.deltas.count else { return nil }
+            guard a.media == b.media else { return nil }
             var merged: [FieldDelta] = []
-            for (first, second) in zip(a.deltas, b.deltas) {
-                guard first.field == second.field, first.after == second.before else { return nil }
-                if first.before != second.after {
-                    merged.append(FieldDelta(field: first.field, before: first.before, after: second.after))
+            // One step of a drag can change a field the last one left alone, such as a trim that reaches a title.
+            for field in Field.allCases {
+                switch (a.deltas.first { $0.field == field }, b.deltas.first { $0.field == field }) {
+                case (nil, nil):
+                    break
+                case let (only?, nil), let (nil, only?):
+                    merged.append(only)
+                case let (first?, second?):
+                    guard first.after == second.before else { return nil }
+                    if first.before != second.after {
+                        merged.append(FieldDelta(field: field, before: first.before, after: second.after))
+                    }
                 }
             }
             let moments: MomentsDelta?
@@ -852,7 +860,9 @@ private struct FieldDelta: Sendable {
         case let (.text(old), .text(new)):
             old.filter { $0.start != nil || $0.end != nil } != new.filter { $0.start != nil || $0.end != nil }
         case let (.videoFX(old), .videoFX(new)):
-            old.filter { $0.startTime != nil || $0.endTime != nil } != new.filter { $0.startTime != nil || $0.endTime != nil }
+            old.filter(\.movesWithFootage) != new.filter(\.movesWithFootage)
+        case let (.reelCover(old), .reelCover(new)):
+            [old, new].contains { $0.map { $0.sourceTimeSeconds == nil } ?? false }
         case let (.clipMotion(old), .clipMotion(new)):
             old.hasKeyframes || new.hasKeyframes
         case let (.styles(_, _, _, old), .styles(_, _, _, new)):

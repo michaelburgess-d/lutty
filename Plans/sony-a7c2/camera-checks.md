@@ -51,6 +51,7 @@ Scripts/camera_check.py hotspot
 | Press **Camera** on the start page | It finds the camera |
 | Pick a five-star photo, choose a look, press Return, paste into WhatsApp | The finished picture |
 | Shoot: click in the picture, take a photo, record a clip, change the look | Focus moves there. The photo appears with the look. The clip is saved |
+| Go back to the start page, open Camera, pick a photo and press ⌘O. Repeat with a Composite project open | A new project opens with the photo, its look and its crop |
 | Leave the camera screen | The camera's settings are back |
 | Change ISO in Lutty, pull the cable, connect again, then leave | The ISO from before Lutty is back |
 | Pull the cable while a clip is copied, then connect it again | A clear message, no broken file, and the copy works again |

@@ -855,8 +855,14 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
             }
             .store(in: &quickShareCancellables)
 
+        workspace.quickExport()
+        quickShareWatch?.settle(on: Self.quickShareJobs(workspace.jobs.entries))
+        // It can have finished already.
+        guard isExportingForShare else { return }
+
         quickShareTimeoutTask = Task { @MainActor [weak self, weak workspace] in
-            // Quick Export can decline, or the person can cancel its save panel, without starting anything.
+            // Quick Export can decline, or the person can cancel its save panel, without starting anything. The panel
+            // is closed by now, so time spent in it doesn't count.
             try? await Task.sleep(for: .seconds(2.5))
             guard !Task.isCancelled, let self, self.isExportingForShare, let workspace else { return }
             if self.quickShareWatch?.answer(for: Self.quickShareJobs(workspace.jobs.entries)) == .notStarted {
@@ -869,9 +875,6 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
             guard !Task.isCancelled, self.isExportingForShare else { return }
             self.endQuickShare(saying: "Still exporting in Activity")
         }
-
-        workspace.quickExport()
-        quickShareWatch?.settle(on: Self.quickShareJobs(workspace.jobs.entries))
     }
 
     /// Opens the share menu once everything this press exported is finished.
@@ -1208,12 +1211,9 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
             : quickExport ? MenuBarDropAction.quickExport.displayTitle : MenuBarDropAction.enhance.displayTitle
         Task { @MainActor [weak workspace] in
             guard let workspace else { return }
-            for _ in 0..<40 {
-                if !workspace.projectSession.isTransitioning, workspace.hasActiveProject,
-                   !DroppedMedia.loaded(standardized, in: workspace.media).isEmpty {
-                    break
-                }
-                try? await Task.sleep(for: .milliseconds(75))
+            // The import takes as long as it takes. A file that was already open says nothing about the others.
+            while workspace.projectSession.isTransitioning || workspace.isAddingFiles {
+                do { try await Task.sleep(for: .milliseconds(75)) } catch { return }
             }
 
             // Only the dropped files are changed or exported, never whatever else happens to be open.
@@ -1224,6 +1224,12 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
                 }?.lastPathComponent
                 workspace.status = DroppedMedia.nothingLoadedMessage(folder: folder, action: actionName)
                 return
+            }
+            let missing = DroppedMedia.missing(standardized.filter(MediaFiles.isMedia), in: workspace.media)
+            defer {
+                if let message = DroppedMedia.missingMessage(missing, action: actionName) {
+                    workspace.lastCommandNotice = message
+                }
             }
             if dropped.count > 1 {
                 workspace.batchSelection = Set(dropped)
@@ -1238,20 +1244,17 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
 
             if enhance {
                 if dropped.count > 1 {
-                    let batchChoice = workspace.batchTargetScope
-                    workspace.batchTargetScope = .selected
-                    workspace.enhanceBatch()
-                    workspace.batchTargetScope = batchChoice
-                    if quickExport {
-                        await workspace.batchEnhanceTask?.value
+                    guard await workspace.enhanceBatchAndWait(files: dropped) else {
+                        if quickExport { workspace.status = Self.notExportedMessage }
+                        return
                     }
                 } else if let reason = workspace.enhanceUnavailableReason {
                     workspace.status = quickExport ? "\(reason) Nothing was exported." : reason
                     return
                 } else {
-                    workspace.enhanceCurrent()
-                    if quickExport {
-                        await workspace.enhanceTask?.value
+                    guard await workspace.enhanceCurrentAndWait() else {
+                        if quickExport { workspace.status = Self.notExportedMessage }
+                        return
                     }
                 }
             }
@@ -1275,6 +1278,8 @@ final class MenuBarCompanion: NSObject, ObservableObject, NSMenuDelegate, NSPopo
             workspace.quickExport()
         }
     }
+
+    private static let notExportedMessage = "Enhance didn’t finish, so nothing was exported."
 
     // MARK: - Clipboard Image Import & Enhance
 

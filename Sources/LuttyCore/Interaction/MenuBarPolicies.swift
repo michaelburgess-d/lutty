@@ -13,6 +13,21 @@ public enum DroppedMedia {
         }
     }
 
+    /// The dropped files that aren't in the project, in the order they were dropped.
+    public static func missing(_ dropped: [URL], in media: [URL]) -> [URL] {
+        let library = Set(media.map(\.standardizedFileURL))
+        var seen = Set<URL>()
+        return dropped.filter { !library.contains($0.standardizedFileURL) && seen.insert($0.standardizedFileURL).inserted }
+    }
+
+    /// What to say when only some of the dropped files could be worked on. Nil when all of them were.
+    public static func missingMessage(_ missing: [URL], action: String) -> String? {
+        guard let first = missing.first?.lastPathComponent else { return nil }
+        let others = missing.count - 1
+        let names = others == 0 ? first : "\(first) and \(others) other \(others == 1 ? "file" : "files")"
+        return "\(action) left out \(names), because Lutty couldn’t open \(others == 0 ? "it" : "them")."
+    }
+
     /// What to say when none of the dropped items became a file to work on.
     public static func nothingLoadedMessage(folder: String?, action: String) -> String {
         guard let folder else { return "Lutty couldn’t open the dropped files, so \(action) didn’t run." }

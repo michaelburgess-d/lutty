@@ -158,15 +158,16 @@ final class PhotosWorkspace: ObservableObject {
         saves[exportID] = .saving
         let normalizedAlbum = Self.normalizedAlbumName(albumName)
         let job = jobs.start("Save to Photos", kind: .photos, detail: url.lastPathComponent)
+        let action = "save ‘\(url.lastPathComponent)’ to Photos"
         enqueueSave { [weak self] in
             guard let self else { return }
             do {
                 let message = try await Self.performSave(urls: [(url, resource)], albumName: normalizedAlbum)
                 self.saves[exportID] = .saved
                 jobs.finish(job, detail: message)
-                jobs.settleFailure(doing: "save to Photos")
+                jobs.settleFailure(doing: action)
             } catch {
-                let failure = FailureText(doing: "save to Photos", unaffected: "The exported file is unchanged.", error: error)
+                let failure = FailureText(doing: action, unaffected: "The exported file is unchanged.", error: error)
                 self.saves[exportID] = .failed(failure.text)
                 jobs.fail(job, with: failure)
             }
@@ -188,15 +189,17 @@ final class PhotosWorkspace: ObservableObject {
         let normalizedAlbum = Self.normalizedAlbumName(albumName)
         let job = jobs.start("Save All to Photos", kind: .photos,
                              detail: "\(items.count) \(items.count == 1 ? "item" : "items")")
+        let others = items.count > 1 ? " and \(items.count - 1) more" : ""
+        let action = "save ‘\(items[0].0.lastPathComponent)’\(others) to Photos"
         enqueueSave { [weak self] in
             guard let self else { return }
             do {
                 let message = try await Self.performSave(urls: items, albumName: normalizedAlbum)
                 self.saves[groupID] = .saved
                 jobs.finish(job, detail: message)
-                jobs.settleFailure(doing: "save to Photos")
+                jobs.settleFailure(doing: action)
             } catch {
-                let failure = FailureText(doing: "save to Photos", unaffected: "The exported files are unchanged.", error: error)
+                let failure = FailureText(doing: action, unaffected: "The exported files are unchanged.", error: error)
                 self.saves[groupID] = .failed(failure.text)
                 jobs.fail(job, with: failure)
             }

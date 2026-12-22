@@ -38,7 +38,8 @@ _DETAILS_RE = re.compile(r"\bdetails:\s*[\w.?()]*$")
 _WORDS = r'("(?:[^"\\]|\\.)*"|[A-Za-z_][\w.]*)'
 _DOING_RE = re.compile(r"(?<!_ )\bdoing:\s*" + _WORDS)
 # Calls that take the words first, as in `failure("start recording", …)`.
-_FIRST_ARGUMENT_RE = re.compile(r'\b(failure|showFailure|onSuccess)\??\(\s*("(?:[^"\\]|\\.)*")')
+_FIRST_ARGUMENT_RE = re.compile(r'\b(failure|showFailure)\??\(\s*("(?:[^"\\]|\\.)*")')
+_SUCCESS_RE = re.compile(r"\b(onSuccess)\??\(\s*" + _WORDS)
 _CALLEE_RE = re.compile(r"(\w+)[?!]?\s*$")
 _FUNC_RE = re.compile(r"\b(?:func\s+\w+|init)[?!]?\s*$")
 _SUCCESS_CALLS = {"succeeded", "onSuccess", "settleFailure", "clearError"}
@@ -141,7 +142,7 @@ def _actions(snap: SwiftFileSnapshot) -> tuple[list[tuple[str, int, bool]], list
             callee = _CALLEE_RE.search(before)
             add(words, m.start(), opening, callee.group(1) if callee else "")
     if "ailure(" in text or "onSuccess?(" in text:
-        for m in _FIRST_ARGUMENT_RE.finditer(text):
+        for m in (*_FIRST_ARGUMENT_RE.finditer(text), *_SUCCESS_RE.finditer(text)):
             if masked[m.start()] != " " and not _FUNC_RE.search(masked[max(0, m.start() - 80):m.end(1)]):
                 add(m.group(2), m.start(), text.index("(", m.end(1)), m.group(1))
     return failures, successes
@@ -184,6 +185,8 @@ SELF_TEST_CASES: list[tuple[str, str, list[str]]] = [
      'func f() { onFailure?(Self.failure("add the font", error)) }', ["missing-success"]),
     ("a helper and its success",
      'func f() { onFailure?(Self.failure("add the font", error)); onSuccess?("add the font") }', []),
+    ("a success named by the thing that ran",
+     "func f() { onFailure?(FailureText(doing: export.action, reason: r)); onSuccess?(export.action) }", []),
     ("words in a constant", "func f() { report(error, doing: Self.saving) }", ["missing-success"]),
     ("a constant and its success",
      "func f() { report(error, doing: Self.saving); succeeded(doing: Self.saving) }", []),

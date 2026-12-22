@@ -322,21 +322,21 @@ extension Workspace {
         // The playhead follows each cut, unless it was moved after the click.
         var ownRevision = 0
         while let cut = timelineCuts.next() {
-            guard selection == cut.file else {
+            guard await make(cut, ownRevision: &ownRevision) else {
                 let count = timelineCuts.clear() + 1
                 status = "\(count == 1 ? "A cut was" : "\(count) cuts were") not made because you opened another clip."
                 continue
             }
-            await make(cut, ownRevision: &ownRevision)
         }
     }
 
-    private func make(_ cut: TimelineCutQueue.Cut, ownRevision: inout Int) async {
+    /// False when another clip was opened first, so the cut was not made. Anything else that stops it is reported here.
+    private func make(_ cut: TimelineCutQueue.Cut, ownRevision: inout Int) async -> Bool {
         while selection == cut.file {
             let cuts = grade.timeline
             guard let seconds = cut.time(on: cuts, sourceDuration: sourceDurationTime) else {
                 status = "Nothing cut. That part of the shot has gone."
-                return
+                return true
             }
             var updatedCuts = cuts
             let split: (id: UUID, time: CMTime)?
@@ -351,22 +351,24 @@ extension Workspace {
                     await Task.yield()
                     continue
                 }
+                guard selection == cut.file else { return false }
                 timelineCuts.clear()
-                if selection == cut.file { reportTimelineReadFailure(error) }
-                return
+                reportTimelineReadFailure(error)
+                return true
             }
             // Another edit was made while the frames were read, so work this cut out again on the new timeline.
             guard selection == cut.file, grade.timeline == cuts else { continue }
             guard let split else {
                 status = "Nothing cut. " + cutUnavailableReason(at: seconds)
-                return
+                return true
             }
             let movesPlayhead = navigationRevision == max(cut.revision, ownRevision)
             commit(split, of: updatedCuts, from: cuts, snapped: snapped, trimming: cut.trimming, in: cut.file,
                    movesPlayhead: movesPlayhead)
             ownRevision = movesPlayhead ? navigationRevision : ownRevision
-            return
+            return true
         }
+        return false
     }
 
     private func cutUnavailableReason(at seconds: Double) -> String {

@@ -64,6 +64,10 @@ final class UnifyWorkspace: ObservableObject {
         /// For a failed export: an item that may remain on disk and needs the user's attention.
         var remaining: URL?
 
+        /// What this export does, in the words of its failure. Two reels exported to different files are two actions, so
+        /// one that works says nothing about the other.
+        var action: String { "export ‘\(destination.lastPathComponent)’" }
+
         /// The file the finished movie is in.
         var output: URL { savedTo ?? destination }
     }
@@ -2092,6 +2096,7 @@ final class UnifyWorkspace: ObservableObject {
             self?.exportTasks[id]?.cancel()
         }
         let queued = Export(id: id, job: job, destination: target)
+        let action = queued.action
         exports.insert(queued, at: 0)
         trimExportHistory()
         if let observer {
@@ -2141,7 +2146,7 @@ final class UnifyWorkspace: ObservableObject {
                         attachment: ActivityAttachment(),
                         actions: ActivityRowActions(onDismiss: { [weak self] in self?.dismissExport(id) }),
                         namesReason: false,
-                        failedAction: "export the reel"
+                        failedAction: action
                     )
                 case let .needsAttention(message, url):
                     let remainingURL = url.standardizedFileURL
@@ -2161,7 +2166,7 @@ final class UnifyWorkspace: ObservableObject {
                             },
                             onDismiss: { [weak self] in self?.dismissExport(id) }
                         ),
-                        failedAction: "export the reel"
+                        failedAction: action
                     )
                 }
                 return
@@ -2247,7 +2252,7 @@ final class UnifyWorkspace: ObservableObject {
     }
 
     func dismissExport(_ id: UUID) {
-        if case .failed? = exports.first(where: { $0.id == id })?.state { onSuccess?("export the reel") }
+        if let export = exports.first(where: { $0.id == id }), case .failed = export.state { onSuccess?(export.action) }
         exports.removeAll { $0.id == id && !$0.state.isActive }
     }
 
@@ -2271,14 +2276,14 @@ final class UnifyWorkspace: ObservableObject {
     }
 
     /// The failure is now shown beside Export, so the status bar no longer needs to.
-    func exportFailureShown() { onFailureShown?("export the reel") }
+    func exportFailureShown(_ export: Export) { onFailureShown?(export.action) }
 
     private func noteOutcome(_ export: Export) {
         switch export.state {
         case let .failed(message):
             guard showsExportResult?() != true else { return }
-            onFailure?(FailureText(doing: "export the reel", unaffected: "Your reel is unchanged.", reason: message))
-        case .completed: onSuccess?("export the reel")
+            onFailure?(FailureText(doing: export.action, unaffected: "Your reel is unchanged.", reason: message))
+        case .completed: onSuccess?(export.action)
         case .preparing, .rendering, .cancelled: break
         }
     }
@@ -2297,12 +2302,14 @@ extension UnifyWorkspace {
     /// sidecar-save notification. Planning refreshes immediately against the new selection and options.
     func loadFromProject(_ state: ProjectUnifyState) {
         pausePlayback()
-        startedEmpty = false
-        offersCanvasChoice = false
+        // Closed before its first media set the shape, so it still does.
+        startedEmpty = state.canvasFollowsMedia
+        offersCanvasChoice = state.canvasFollowsMedia && state.commit.files.isEmpty
         clearHoverPreview()
         applyingCommit = true
         defer { applyingCommit = false }
         history = UnifyHistory()
+        if state.canvasFollowsMedia { history.beginNewReel() }
         selection = state.commit.files
         options = state.commit.options
         issues = [:]
@@ -2312,6 +2319,8 @@ extension UnifyWorkspace {
         inspectTime = 0
         scheduleRefresh(after: .zero)
     }
+
+    var canvasFollowsMedia: Bool { history.canvasFollowsMedia }
 
     /// Starts a new Reel project upright. Its first media sets the shape unless someone picks one before that.
     /// Projects that already exist keep theirs.

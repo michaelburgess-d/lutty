@@ -2464,11 +2464,18 @@ extension ProductionExport {
             if let target = delivery.targetBytes {
                 let sourceBytes = try ProductionExport.outputSize(source.resolvingSymlinksInPath())
                 if isVideo, let outputDuration, let rate = outputRate {
-                    let result = try delivery.video(size: size, frameRate: rate, duration: outputDuration,
-                                                    audioTrackCount: audioTrackCount, sourceBytes: sourceBytes,
-                                                    targetBytes: target, planningBytes: planningBytes ?? target,
-                                                    efficientCodec: videoCodec.flatMap(MediaFormats.VideoCodec.init(rawValue:))?.isHEVC == true,
-                                                    complexity: contentComplexity)
+                    func planned(efficientCodec: Bool) throws -> DeliveryBudget.VideoPlan {
+                        try delivery.video(size: size, frameRate: rate, duration: outputDuration,
+                                           audioTrackCount: audioTrackCount, sourceBytes: sourceBytes,
+                                           targetBytes: target, planningBytes: planningBytes ?? target,
+                                           efficientCodec: efficientCodec, complexity: contentComplexity)
+                    }
+                    let codec = videoCodec.flatMap(MediaFormats.VideoCodec.init(rawValue:))
+                    var result = try planned(efficientCodec: codec?.isHEVC == true)
+                    // A picture still too large for H.264 exports as HEVC, so plan the size and rate for that.
+                    if codec == .h264, !Self.fitsH264(width: Int(result.size.width), height: Int(result.size.height)) {
+                        result = try planned(efficientCodec: true)
+                    }
                     size = result.size
                     if result.frameRate != rate {
                         outputRate = result.frameRate

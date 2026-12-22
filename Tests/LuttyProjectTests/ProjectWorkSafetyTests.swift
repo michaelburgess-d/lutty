@@ -60,6 +60,11 @@ struct ProjectWorkSafetyTests {
         // The tray decides the order; a missing file follows the one it came after.
         #expect(saved(state, tray: ["b", "a"]) == [refs[2], refs[3], refs[0], refs[1]])
 
+        // Back in the tray, it isn't missing any more: listed as both, Remove would delete the edits of a file that is there.
+        var returned = state
+        returned.found([URL(fileURLWithPath: "/shoot/gone.png"), URL(fileURLWithPath: "/shoot/a.png")])
+        #expect(returned.missingURLs == [URL(fileURLWithPath: "/shoot/late.png")])
+
         // Removing it, or relinking it, is what takes it out.
         state.forget(URL(fileURLWithPath: "/shoot/gone.png"))
         #expect(saved(state, tray: ["a", "b"]) == [refs[0], refs[2], refs[3]])
@@ -103,17 +108,17 @@ struct ProjectWorkSafetyTests {
         #expect(kept([elsewhere, elsewhere], found: [], recursive: false) == [elsewhere])
     }
 
-    /// Reading the folder alone misses the edits of a file that isn't in it, so a scan has to ask for those by name.
-    @Test func aFolderReadDoesNotIncludeEditsOfLooseFiles() async throws {
+    /// Reading the folder alone misses the edits of a file that isn't in it, so a scan asks for those by name.
+    @Test func scanningAFolderKeepsTheEditsOfLooseFiles() async throws {
         try await TempDirectory.withTemporaryDirectory(prefix: "lutty-loose-edits") { root in
             let folder = root.appending(path: "Shoot", directoryHint: .isDirectory)
             let loose = root.appending(path: "Other/loose.png")
             let store = LibraryStore(file: root.appending(path: "edits.sqlite"))
             try await store.saveMutations(Self.edit("kept", for: loose))
-            let slice = try await store.loadFolder(folder.path, recursive: true)
-            #expect(slice.edits.isEmpty)
-            let look = try await Self.look(of: loose, in: store)
-            #expect(look == "kept")
+            let alone = try await store.loadFolder(folder.path, recursive: true)
+            #expect(alone.edits.isEmpty)
+            let slice = try await store.loadFolder(folder.path, recursive: true, keeping: [loose.path])
+            #expect(slice.edits[Self.key(loose)]?.look == "kept")
             await store.close()
         }
     }
@@ -208,6 +213,88 @@ struct ProjectWorkSafetyTests {
             try Self.expectPathsInside(copy, opened)
             let look = try await Self.look(of: copy.appending(path: "media/clip.mov"), in: opened.libraryStore)
             #expect(look == "film")
+            await opened.libraryStore.close()
+        }
+    }
+
+    @Test func aProjectThatIsReplacedStaysUntilTheCopyIsInUse() async throws {
+        try await TempDirectory.withTemporaryDirectory(prefix: "lutty-replace") { root in
+            let photo = root.appending(path: "a.png")
+            try Self.writeFile(photo)
+            func make(_ name: String, look: String, media: [ProjectMediaRef] = []) async throws -> URL {
+                let package = root.appending(path: "\(name).luttyproj", directoryHint: .isDirectory)
+                let made = try await ProjectPackageStore.create(
+                    at: package, manifest: ProjectManifest(name: name, kind: .mediaEdit, mediaItems: media))
+                try await made.libraryStore.saveMutations(Self.edit(look, for: photo))
+                await made.libraryStore.checkpointAndClose()
+                return package
+            }
+            func look(at package: URL) async throws -> String? {
+                let opened = try await ProjectPackageStore.open(at: package)
+                let look = try await Self.look(of: photo, in: opened.libraryStore)
+                await opened.libraryStore.checkpointAndClose()
+                return look
+            }
+            func names() throws -> [String] {
+                try FileManager.default.contentsOfDirectory(atPath: root.path).sorted()
+            }
+            let old = try await make("Old", look: "old")
+            let new = try await make("New", look: "new")
+            let before = try names()
+
+            // Something went wrong before the copy took over: the old project is back, and nothing else is left.
+            let unused = try await ProjectPackageStore.saveAs(
+                from: new, sourceLibraryStore: nil, to: old, overwrite: true, keepsReplaced: true)
+            await ProjectPackageStore.discardCopy(unused)
+            let kept = try await look(at: old)
+            #expect(kept == "old")
+            #expect(try names() == before)
+
+            var used = try await ProjectPackageStore.saveAs(
+                from: new, sourceLibraryStore: nil, to: old, overwrite: true, keepsReplaced: true)
+            await used.libraryStore.checkpointAndClose()
+            ProjectPackageStore.finishReplacing(&used)
+            let replaced = try await look(at: old)
+            #expect(replaced == "new")
+            #expect(try names() == before)
+
+            // The same when copying the media in is what fails.
+            let unreadable = root.appending(path: "unreadable.mov")
+            try Self.writeFile(unreadable)
+            let full = try await make("Full", look: "full", media: [photo, unreadable].map {
+                ProjectPathResolver.makeMediaRef(for: $0, packageURL: root, createBookmark: false)
+            })
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: unreadable.path)
+            let beforeFailure = try names()
+            await #expect(throws: (any Error).self) {
+                try await ProjectPackageStore.saveAs(
+                    from: full, sourceLibraryStore: nil, to: old, consolidateMedia: true, overwrite: true)
+            }
+            let afterFailure = try await look(at: old)
+            #expect(afterFailure == "new")
+            #expect(try names() == beforeFailure)
+        }
+    }
+
+    @Test func aFailedCopyInLeavesNoCopiesBehind() async throws {
+        try await TempDirectory.withTemporaryDirectory(prefix: "lutty-partial-copy") { root in
+            let files = ["first.mov", "unreadable.mov"].map { root.appending(path: $0) }
+            for file in files { try Self.writeFile(file) }
+            let package = root.appending(path: "Project.luttyproj", directoryHint: .isDirectory)
+            let opened = try await ProjectPackageStore.create(at: package, manifest: ProjectManifest(
+                name: "Project", kind: .mediaEdit, mediaItems: files.map {
+                    ProjectPathResolver.makeMediaRef(for: $0, packageURL: package, createBookmark: false)
+                }))
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: files[1].path)
+            await #expect(throws: (any Error).self) {
+                try await ProjectPackageStore.consolidateMedia(in: package, libraryStore: opened.libraryStore)
+            }
+            let media = package.appending(path: ProjectPackageLayout.mediaDirectoryName).path
+            #expect((try? FileManager.default.contentsOfDirectory(atPath: media)) ?? [] == [])
+            // With the file readable again, one set is made.
+            try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: files[1].path)
+            _ = try await ProjectPackageStore.consolidateMedia(in: package, libraryStore: opened.libraryStore)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: media).sorted() == ["first.mov", "unreadable.mov"])
             await opened.libraryStore.close()
         }
     }
@@ -427,33 +514,52 @@ struct ProjectWorkSafetyTests {
 
     // MARK: - Read-only projects
 
-    @Test func aReadOnlyProjectIsNeverWrittenTo() async throws {
+    /// Moved in Finder and then read without being opened for editing, as `project export` does. Its edits still name the
+    /// old paths, and nothing may be written to correct that.
+    @Test func aReadOnlyProjectFindsItsEditsAndIsNeverWrittenTo() async throws {
         try await TempDirectory.withTemporaryDirectory(prefix: "lutty-read-only") { root in
-            let photo = root.appending(path: "a.png")
-            try Self.writeFile(photo)
-            let package = root.appending(path: "Shared.luttyproj", directoryHint: .isDirectory)
-            let created = try await ProjectPackageStore.create(at: package, manifest: ProjectManifest(
-                name: "Shared", kind: .mediaEdit,
-                mediaItems: [ProjectPathResolver.makeMediaRef(for: photo, packageURL: package, createBookmark: false)]))
-            try await created.libraryStore.saveMutations(Self.edit("theirs", for: photo))
-            await created.libraryStore.checkpointAndClose()
-            let manifestURL = package.appending(path: ProjectPackageLayout.manifestFileName)
-            let before = try Data(contentsOf: manifestURL)
+            let package = root.appending(path: "Old.luttyproj", directoryHint: .isDirectory)
+            try await Self.makePackagedProject(at: package)
+            let moved = root.appending(path: "Moved.luttyproj", directoryHint: .isDirectory)
+            try FileManager.default.moveItem(at: package, to: moved)
+            /// Every file but the ones the database makes to be read.
+            func contents() throws -> [String: Data] {
+                var found: [String: Data] = [:]
+                for name in try FileManager.default.subpathsOfDirectory(atPath: moved.path)
+                where !name.hasSuffix("-wal") && !name.hasSuffix("-shm") {
+                    found[name] = try? Data(contentsOf: moved.appending(path: name))
+                }
+                return found
+            }
+            let before = try contents()
 
-            let opened = try await ProjectPackageStore.open(at: package, readOnly: true)
-            #expect(opened.isReadOnly)
+            let opened = try await ProjectPackageStore.open(at: moved, readOnly: true)
+            #expect(opened.isReadOnly && !opened.pathRemap.isEmpty)
+            try Self.expectPathsInside(moved, opened)
             let store = opened.libraryStore
+            let clip = moved.appending(path: "media/clip.mov")
+            let look = try await Self.look(of: clip, in: store)
+            #expect(look == "film")
+            let snapshot = try await store.loadSnapshot()
+            #expect(Array(snapshot.edits.keys) == [Self.key(clip)])
+            let folder = try await store.loadFolder(clip.deletingLastPathComponent().path)
+            #expect(Array(folder.edits.keys) == [Self.key(clip)])
+
+            // A project made from it takes the edits along.
+            let spawned = try await ProjectPackageStore.spawn(
+                from: moved, sourceLibraryStore: store,
+                to: root.appending(path: "Spawned.luttyproj", directoryHint: .isDirectory),
+                kind: .mediaEdit, name: "Spawned", selectedURLs: [clip])
+            let spawnedLook = try await Self.look(of: clip, in: spawned.libraryStore)
+            #expect(spawnedLook == "film")
+            await spawned.libraryStore.close()
+
             var refused = false
-            do { try await store.saveMutations(Self.edit("mine", for: photo)) } catch { refused = true }
+            do { try await store.saveMutations(Self.edit("mine", for: clip)) } catch { refused = true }
             #expect(refused)
             await store.checkpointAndClose()
-            let after = try Data(contentsOf: manifestURL)
+            let after = try contents()
             #expect(after == before)
-
-            let reopened = try await ProjectPackageStore.open(at: package)
-            let look = try await Self.look(of: photo, in: reopened.libraryStore)
-            #expect(look == "theirs")
-            await reopened.libraryStore.close()
         }
     }
 
@@ -515,6 +621,27 @@ struct ProjectWorkSafetyTests {
         #expect(log.events == ["save starts", "inner", "save ends", "close"])
     }
 
+    /// Double-clicking a project in Finder while "Save before closing?" is on screen starts a task from inside that
+    /// question. It isn't part of the transition, so it waits.
+    @MainActor
+    @Test func aTaskStartedInsideATransitionWaitsForIt() async {
+        let gate = ProjectTransitionGate()
+        let log = EventLog()
+        var other: Task<Void, Never>?
+        await gate.run {
+            log.add("save starts")
+            other = Task { @MainActor in
+                #expect(!gate.isInside)
+                await gate.run { log.add("open") }
+            }
+            for _ in 0..<20 { await Task.yield() }
+            #expect(gate.isInside)
+            log.add("save ends")
+        }
+        await other?.value
+        #expect(log.events == ["save starts", "save ends", "open"])
+    }
+
     @Test func workThatUsesTheProjectSaysWhatToDoFirst() {
         let all: [ProjectRunningWork] = [.recording, .finishingRecording, .onAir, .exporting]
         let reasons = Set(all.map { $0.reasonToWait })
@@ -528,6 +655,10 @@ struct ProjectWorkSafetyTests {
         let library = LostChangesQuestion(projectName: nil, quitting: true)
         #expect(library.title.contains("library") && !library.message.contains("project"))
         #expect(library.keepTitle == "Don’t Quit" && library.loseTitle == "Quit Without Saving")
+        // Opening a project from the Hub: nothing quits and nothing closes.
+        let hub = LostChangesQuestion(projectName: nil, quitting: false)
+        #expect(!hub.message.contains("quit") && !hub.message.contains("close"))
+        #expect(hub.keepTitle == "Cancel" && hub.loseTitle == "Go On Without Saving")
     }
 
     @Test func aTutorialClosesOnlyItsOwnProject() {
@@ -600,10 +731,10 @@ struct ProjectWorkSafetyTests {
             let package = root.appending(path: "Project.luttyproj", directoryHint: .isDirectory)
             let opened = try await ProjectPackageStore.create(
                 at: package, manifest: ProjectManifest(name: "Project", kind: .reel))
-            // What the app writes when the type changes: the new type with the reel as it is now.
             var sidecars = opened.sidecars
-            sidecars.manifest.kind = .mediaEdit
             sidecars.unify = ProjectUnifyState(commit: UnifyCommit(files: [clip], options: UnifyOptions()))
+            sidecars.changeKind(to: .mediaEdit)
+            #expect(sidecars.manifest.viewState.lastPage == ProjectKind.mediaEdit.startingPageName)
             try sidecars.write(to: package)
             await opened.libraryStore.checkpointAndClose()
 

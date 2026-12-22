@@ -63,6 +63,10 @@ extension Workspace {
             case .shown: return "No shown files to enhance."
             }
         }
+        return batchEnhanceBlockedReason
+    }
+
+    private var batchEnhanceBlockedReason: String? {
         if automation.running { return "Wait for the running workflow to finish." }
         if EnhancePreferences.steps(video: false).isEmpty && EnhancePreferences.steps(video: true).isEmpty {
             return "Choose at least one correction in Settings › Editing › Enhance."
@@ -71,15 +75,17 @@ extension Workspace {
     }
 
     /// Runs the ticked Enhance steps on every file in the active Batch target scope and commits the result as one edit.
-    func enhanceBatch() {
-        if let reason = batchEnhanceUnavailableReason {
+    /// With `files`, runs on those instead, whatever the scope and selection are now or become.
+    func enhanceBatch(files: [URL]? = nil) {
+        if let reason = files == nil ? batchEnhanceUnavailableReason : batchEnhanceBlockedReason {
             batchEnhance.summary = reason
             status = reason
             return
         }
         stopBatchEnhance(announce: false)
         let request = batchEnhanceRequest
-        let ordered = batchTargetURLs
+        batchEnhanceFiles = files
+        let ordered = batchEnhanceRunFiles
         let members = Set(ordered)
         let stillSteps = EnhancePreferences.steps(video: false)
         let videoSteps = EnhancePreferences.steps(video: true)
@@ -119,6 +125,22 @@ extension Workspace {
         if whenCameraTagsKnown(selected.map(\.0), begin) { begin() }
     }
 
+    /// Enhances `files` and waits for it. True once the result is applied, so an export can follow it.
+    func enhanceBatchAndWait(files: [URL]) async -> Bool {
+        let earlier = batchEnhanceRequest
+        enhanceBatch(files: files)
+        let request = batchEnhanceRequest
+        // It said why it couldn't start.
+        guard request != earlier else { return false }
+        while batchEnhance.running, batchEnhanceRequest == request {
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
+        }
+        return batchEnhanceAppliedRequest == request
+    }
+
+    /// What the run started with, which must still be its files when it finishes.
+    private var batchEnhanceRunFiles: [URL] { batchEnhanceFiles ?? batchTargetURLs }
+
     private func analyseBatchEnhance(_ targets: [BatchEnhanceTarget], request: Int, members: Set<URL>,
                                      noSteps: Int, outsideFolder: Int) {
         let engine = previewEngine
@@ -141,7 +163,7 @@ extension Workspace {
                     return
                 }
                 guard let self, self.batchEnhanceRequest == request, !Task.isCancelled else { return }
-                guard Set(self.batchTargetURLs) == members else {
+                guard Set(self.batchEnhanceRunFiles) == members else {
                     self.finishBatchEnhance("The target files changed, so Enhance stopped. Nothing was changed.")
                     return
                 }
@@ -157,6 +179,8 @@ extension Workspace {
     func cancelBatchEnhance() { stopBatchEnhance(announce: true) }
 
     func batchEnhanceMembershipChanged() {
+        // A run on files of its own doesn't follow the selection.
+        guard batchEnhanceFiles == nil else { return }
         stopBatchEnhance(announce: false)
         finishBatchEnhance("The selection changed. Enhance stopped before applying any edits.")
     }
@@ -188,7 +212,7 @@ extension Workspace {
     }
 
     private func commitBatchEnhance(_ items: [BatchEnhanceItem], members: Set<URL>, noSteps: Int, outsideFolder: Int) {
-        guard Set(batchTargetURLs) == members else {
+        guard Set(batchEnhanceRunFiles) == members else {
             finishBatchEnhance("The target files changed, so Enhance stopped. Nothing was changed.")
             return
         }
@@ -316,6 +340,7 @@ extension Workspace {
         if noSteps > 0 { parts.append("\(noSteps) skipped with no steps ticked for that kind of file.") }
         if outsideFolder > 0 { parts.append("\(outsideFolder) not in the open folder.") }
         if !unavailable.isEmpty { parts.append("Unavailable: \(Self.listing(unavailable)).") }
+        batchEnhanceAppliedRequest = batchEnhanceRequest
         finishBatchEnhance(parts.joined(separator: " "))
         // The Batch tutorial's Apply step. A run that finds the samples already enhanced still counts, so a
         // repeated tutorial is never stuck.

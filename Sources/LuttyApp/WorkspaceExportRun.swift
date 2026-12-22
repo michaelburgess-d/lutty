@@ -51,13 +51,21 @@ extension Workspace {
         job.notes = postNotes(for: job.source)
         let usesTokens = job.grade?.textOverlays.contains { TextTokens.containsTokens($0.content) } ?? false
         job.missingFacts = ExportFacts(
-            needsCameraTag: !videosAwaitingCameraTags([job.source]).isEmpty,
+            needsCameraTag: !videosAwaitingCameraTags([job.source]).isEmpty || openClipAwaitsCameraTag(job),
             needsCaptureDetails: usesTokens && cachedTextTokenMetadata(for: job.source) == nil
                 && !textTokenMetadata.failed.contains(job.source),
             savedPlaces: placeNames.savedNames,
             index: textTokenIndex(for: job.source)
         )
         return job
+    }
+
+    /// The viewer reads the open clip's tag as it loads, so an export asked for before that has to read it too. An input
+    /// the person has already picked is theirs.
+    private func openClipAwaitsCameraTag(_ job: AppExportJob) -> Bool {
+        job.source == selection && inputFollowsCameraTag(job.source)
+            && PreviewMedia.CameraLogTags.shared.profile(for: job.source) == nil
+            && job.grade?.input == PreviewMedia.defaultInput(for: job.source, inherited: nil, detected: .some(nil))
     }
 
     /// Reads what `run` is missing, then starts it. A cancelled export is filled in too, so Retry has what it needs.

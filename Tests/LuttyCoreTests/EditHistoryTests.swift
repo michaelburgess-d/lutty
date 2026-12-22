@@ -113,6 +113,51 @@ struct EditHistoryTests {
         #expect(history.entries.map(\.label) == ["Crop", "Title"])
     }
 
+    @Test func aDragThatReachesATitleIsStillOneStep() throws {
+        let initial = Grade()
+        var trimmed = initial
+        #expect(trimmed.timeline.split(at: 1, sourceDuration: 4) != nil)
+        var reached = trimmed
+        #expect(reached.timeline.split(at: 2, sourceDuration: 4) != nil)
+        reached.textOverlays = [TextOverlay(kind: .title)]
+        var past = reached
+        #expect(past.timeline.split(at: 3, sourceDuration: 4) != nil)
+
+        var history = EditHistory()
+        let start = ContinuousClock.now
+        for (step, change) in [(initial, trimmed), (trimmed, reached), (reached, past)].enumerated() {
+            history.record([.init(media: asset, before: change.0, after: change.1)], label: "Trim Shot", scope: .timeline,
+                           coalescingKey: "trim", gesture: 1, at: start.advanced(by: .milliseconds(step * 40)))
+        }
+        #expect(history.entries.count == 1)
+        let undo = try #require(history.perform(.undo, current: { _ in past }) { _ in .unmarked })
+        #expect(undo.grades[asset]?.timeline == initial.timeline && undo.grades[asset]?.textOverlays.isEmpty == true)
+        let redo = try #require(history.perform(.redo, current: { undo.grades[$0] }) { _ in .unmarked })
+        #expect(redo.grades[asset]?.timeline == past.timeline && redo.grades[asset]?.textOverlays == past.textOverlays)
+    }
+
+    @Test func aCutWaitsForLaterKeyframesAndCoversItMoves() throws {
+        let initial = Grade()
+        var cut = initial
+        #expect(cut.timeline.split(at: 1, sourceDuration: 4) != nil)
+        /// Whether the cut can't be undone before `change`.
+        func holdsBackTheCut(_ change: (inout Grade) -> Void) -> Bool {
+            var next = cut
+            change(&next)
+            var history = EditHistory()
+            history.record([.init(media: asset, before: initial, after: cut)], label: "Split", scope: .timeline)
+            history.record([.init(media: asset, before: cut, after: next)], label: "Later", scope: .text)
+            return !history.availability(.undo, scope: .timeline).canApply
+        }
+        // Keyframes move even when the effect has no start or end of its own.
+        #expect(holdsBackTheCut {
+            $0.videoFX = [VideoFXSpan(kind: .zoomPulse, intensityTrack: KeyframedTrack(keyframes: [Keyframe(time: 2, value: 1)]))]
+        })
+        #expect(!holdsBackTheCut { $0.videoFX = [VideoFXSpan(kind: .zoomPulse)] })
+        #expect(holdsBackTheCut { $0.reelCover = ReelCover(timeSeconds: 2) })
+        #expect(!holdsBackTheCut { $0.reelCover = ReelCover(timeSeconds: 2, sourceTimeSeconds: 2) })
+    }
+
     @Test func sliderGesturesBoundUndoEntriesWhateverTheirTiming() throws {
         var history = EditHistory()
         var grade = Grade()

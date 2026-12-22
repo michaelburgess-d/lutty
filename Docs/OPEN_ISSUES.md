@@ -9,6 +9,8 @@ Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md), and the audits and plan in `Pl
 **Known gaps**
 - **Reels refuse retimed clips** — A clip with a speed change, freeze frame, Silent shot or changed frame rate can't join a Reel, in the export too. The app and CLI say why.
 - **Relinking can't be undone** — This applies to one file and to Locate Folder…. The summary beforehand is the safeguard.
+- **Slow motion looks less smooth in the viewer** — With Automatic, Frame Blending or Optical Flow, the viewer repeats source frames where Save Frame and the export make new ones between them. Nearest Frame matches everywhere.
+- **Quitting during a camera import** doesn't ask first. The files already copied are complete, and the rest are still on the card.
 - **Automation doesn't record Composite scene edits**, including title card edits.
 - **Composite previews** play a clip's equaliser and noise edits only where the clip has a dissolve. For other clips the preview leaves out equaliser, limiter and gain above the file's own level; the export includes them. Composite exports ignore Normalise.
 - **Composite can't relink a missing file** — Its message says to open the sources again.
@@ -19,9 +21,16 @@ Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md), and the audits and plan in `Pl
 - **An empty Reel's shape in the CLI** — `project media add` can't tell a shape someone chose from the starting one, so wide media still switches an untouched, empty Reel to 16:9.
 - **The CLI can't read an open project** — The app locks a project while editing, so read-only commands such as `media missing relink-folder --dry-run` get `E_PROJECT_LOCKED`. Shared reads need a change to the lock design.
 - **A moved project opened read-only** shows the right links, but edits to files inside the package appear only once it is opened normally. SQLite may still make its own lock files beside it.
+- **Save As with media while a new Reel's folder is still loading** can start the Reel without its clips.
+- **Relinking a missing file in the app** moves its edits and marks, but nothing found updates a Reel or Composite that uses it. Not tested; the CLI does it.
 - **Quitting during a long media copy** waits for the copy to finish.
 - **Volume for each shot** is planned separately ([Plan 140](../Plans/140-volume-for-each-shot-NEXT.md)).
 - **Dead code** to remove after the performance branch is merged: `TimelineEditor`, `TimelineEditorLeadingControls`, `AudioTimeline`, `centreStatusText` and the progress slot in `InfoTray`.
+
+**Not checked**
+- Nobody has clicked through the finished app. The list is in [FOLLOWUPS.md](../Plans/ux-overhaul/FOLLOWUPS.md).
+- The media tests and the full CLI tier have not run on the final commits together.
+- How fast a draft Reel renders.
 
 **Owner questions**
 - Should Remove from Library forget a file's edits, or only hide the file?
@@ -53,7 +62,7 @@ Plans and evidence are in `Plans/sony-a7c2/`. How to run the camera checks: `Pla
 **Built, but seen only with a simulated camera**
 
 - Everything on the Camera screen. The receiving screens ran with a pretend receiver, and the real one passed its own tests, but the two have not run together with a camera.
-- Pasting into WhatsApp, Save to Photos, Share, Import and Open in Lutty, started from the Camera screen.
+- Pasting into WhatsApp, Save to Photos, Share, Import and Open in Lutty, started from the Camera screen. Try Open in Lutty from the Project Hub and with a Composite open.
 - Putting the camera's settings back, and closing the receiver, on quit, on sleep and when the window closes. The code that holds back sleep for up to 10 seconds has only been compiled.
 - A real `.HIF` photo, above all one shot in HLG, whose colours are not tested.
 - The notice when a camera is connected while a project is open, and the ⇧⌘K shortcut.

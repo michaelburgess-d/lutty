@@ -71,8 +71,16 @@ public struct UnresolvedProjectMedia: Equatable, Sendable {
         for path in left.sorted() { addMissing(path) }
     }
 
-    /// The person opened a folder. Another folder replaces the one being scanned, so its files are no longer on
-    /// their way. Missing files stay until they are removed or relinked.
+    /// Files that are in the tray, so they aren't missing any more: a disk was connected, or a file was put back.
+    public mutating func found(_ files: [URL]) {
+        guard !missing.isEmpty else { return }
+        let present = Set(files.map { LibraryPathKey.normalizedFilePath($0.path) })
+        missing.removeAll(where: present.contains)
+    }
+
+    /// A folder's files are about to fill the tray. Another folder replaces the one the project was loading, so that
+    /// one's files are no longer on their way. Call it once the folder has been read: until then the project still has
+    /// them. Missing files stay until they are removed or relinked.
     public mutating func folderOpened(_ url: URL) {
         let path = LibraryPathKey.normalizedFolderPath(url.path)
         guard path != folder else { return }

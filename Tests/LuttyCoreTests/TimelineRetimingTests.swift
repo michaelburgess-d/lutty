@@ -95,6 +95,83 @@ struct TimelineRetimingTests {
         #expect(near(moved.evaluate(at: 3, defaultValue: 0), 1.4))
     }
 
+    /// Every sampled frame that is left has the value it had before the edit.
+    private func looksTheSame(_ moved: KeyframedTrack, as track: KeyframedTrack, within tolerance: Double,
+                              _ places: [(new: Double, old: Double)]) -> Bool {
+        places.allSatisfy {
+            abs(moved.evaluate(at: $0.new, defaultValue: 0) - track.evaluate(at: $0.old, defaultValue: 0)) <= tolerance
+        }
+    }
+
+    @Test func aMoveAcrossADeletedShotKeepsItsPaceEitherSide() throws {
+        var grade = try threeShots()
+        let track = KeyframedTrack(keyframes: [
+            Keyframe(time: 1, value: 0, easing: .linear), Keyframe(time: 5, value: 1, easing: .linear),
+        ])
+        grade.clipMotion.scale = track
+        let deleted = grade.deleteTimelineSegment(id: try shot(1, in: grade), sourceDuration: 6)
+        #expect(deleted)
+        let moved = grade.clipMotion.scale
+        // Neither keyframe was on the deleted shot, but the join is no longer halfway between them.
+        #expect(near(moved.evaluate(at: 1.9, defaultValue: 0), 0.225))
+        #expect(near(moved.evaluate(at: 2, defaultValue: 0), 0.75))
+        #expect(near(moved.evaluate(at: 2.5, defaultValue: 0), 0.875))
+        // The two that were there, and one each side of the join.
+        #expect(moved.keyframes.count == 4)
+        #expect(Set(moved.keyframes.map { $0.id }).isSuperset(of: track.keyframes.map { $0.id }))
+    }
+
+    @Test(arguments: KeyframeEasing.allCases) func everyCurveKeepsItsShapeAcrossACut(_ easing: KeyframeEasing) throws {
+        var grade = try threeShots()
+        let track = KeyframedTrack(keyframes: [
+            Keyframe(time: 0.5, value: 1, easing: easing), Keyframe(time: 1.2, value: 1.8, easing: easing),
+            Keyframe(time: 5, value: 1.1, easing: easing), Keyframe(time: 5.8, value: 1.5, easing: easing),
+        ])
+        grade.clipMotion.scale = track
+        let deleted = grade.deleteTimelineSegment(id: try shot(1, in: grade), sourceDuration: 6)
+        #expect(deleted)
+        let first = stride(from: 0.05, to: 1.99, by: 0.05).map { (new: $0, old: $0) }
+        let second = stride(from: 2.01, to: 3.99, by: 0.05).map { (new: $0, old: $0 + 2) }
+        #expect(looksTheSame(grade.clipMotion.scale, as: track, within: 0.012, first + second))
+        #expect(grade.clipMotion.scale.keyframes.count < 30)
+    }
+
+    @Test func aFreezeHoldsTheMoveAndThenCarriesOn() throws {
+        var grade = try threeShots()
+        let track = KeyframedTrack(keyframes: [
+            Keyframe(time: 1, value: 0, easing: .linear), Keyframe(time: 5, value: 1, easing: .linear),
+        ])
+        grade.clipMotion.scale = track
+        let hold = grade.insertTimelineFreezeFrame(at: CMTime(value: 3, timescale: 1),
+                                                   duration: CMTime(value: 2, timescale: 1), sourceDuration: source)
+        _ = try #require(hold)
+        #expect(looksTheSame(grade.clipMotion.scale, as: track, within: 1e-3,
+                             [(2, 2), (2.9, 2.9), (3.1, 3), (4, 3), (4.9, 3), (6, 4), (7, 5)]))
+    }
+
+    @Test func aFasterShotLeavesTheMoveAroundItAlone() throws {
+        var grade = try threeShots()
+        let track = KeyframedTrack(keyframes: [
+            Keyframe(time: 1, value: 0, easing: .linear), Keyframe(time: 5, value: 1, easing: .linear),
+        ])
+        grade.clipMotion.scale = track
+        let old = grade.timeline
+        let double = try #require(RationalRate(numerator: 2, denominator: 1))
+        let changed = grade.timeline.setSpeed(segmentID: try shot(1, in: grade), rate: double, sourceDuration: source)
+        #expect(changed)
+        grade.keepTimedItemsInStep(from: old, sourceDuration: source)
+        #expect(looksTheSame(grade.clipMotion.scale, as: track, within: 1e-3, [(1.5, 1.5), (2.5, 3), (3.5, 4.5), (4, 5)]))
+    }
+
+    @Test func aCurveNothingMovedUnderIsNotTouched() throws {
+        var grade = try threeShots()
+        let track = KeyframedTrack(keyframes: [Keyframe(time: 0.5, value: 1), Keyframe(time: 1.5, value: 2)])
+        grade.clipMotion.scale = track
+        let deleted = grade.deleteTimelineSegment(id: try shot(1, in: grade), sourceDuration: 6)
+        #expect(deleted)
+        #expect(grade.clipMotion.scale == track)
+    }
+
     @Test func aGapKeepsEverythingUntilItIsClosed() throws {
         let before = try threeShots(ripple: false)
         var gapped = before

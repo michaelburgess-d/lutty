@@ -24,7 +24,7 @@ public struct GenerationNotice: Sendable, Equatable {
 
     /// What Lutty was doing when the message came up. It decides what can honestly be said about sending and charging.
     public enum Stage: Sendable, Equatable {
-        case loadingModels, connectingKey, checkingPrice, submitting, checkingJob, downloading, readingJobs, savingLimit
+        case loadingModels, connectingKey, checkingPrice, submitting, checkingJob, downloading, readingJobs, readingLimit, savingLimit
     }
 
     public let severity: Severity
@@ -116,7 +116,7 @@ public struct GenerationNotice: Sendable, Equatable {
             return notice("There’s already something in the folder for this result.",
                           "Move \(folder) somewhere else, then download again.", .tryAgain)
         case .storage:
-            return notice(stage == .savingLimit ? "Couldn’t save your spending limit." : "Couldn’t open Lutty’s record of Cloud AI jobs.",
+            return notice(stage == .savingLimit || stage == .readingLimit ? failedTitle(stage) : "Couldn’t open Lutty’s record of Cloud AI jobs.",
                           "Check that your disk isn’t full, then try again.", retries(stage) ? .tryAgain : nil)
         }
     }
@@ -131,6 +131,7 @@ public struct GenerationNotice: Sendable, Equatable {
         case .checkingJob: "Couldn’t check this job."
         case .downloading: "Couldn’t download the result."
         case .readingJobs: "Couldn’t open Lutty’s record of Cloud AI jobs."
+        case .readingLimit: "Couldn’t read your spending limits."
         case .savingLimit: "Couldn’t save your spending limit."
         }
     }
@@ -139,7 +140,7 @@ public struct GenerationNotice: Sendable, Equatable {
     private static func retries(_ stage: Stage) -> Bool {
         switch stage {
         case .loadingModels, .connectingKey, .checkingPrice, .checkingJob, .downloading, .readingJobs: true
-        case .submitting, .savingLimit: false
+        case .submitting, .readingLimit, .savingLimit: false
         }
     }
 
@@ -150,7 +151,7 @@ public struct GenerationNotice: Sendable, Equatable {
         case .loadingModels, .checkingPrice: return nothingSent
         case .connectingKey: return nothingCharged
         case .checkingJob, .downloading: return "You won’t be charged again."
-        case .readingJobs, .savingLimit: return nil
+        case .readingJobs, .readingLimit, .savingLimit: return nil
         case .submitting:
             // The service stores a job for anything that goes wrong once the request has left this Mac, so these errors
             // come from the checks before it. Storage can fail on either side of sending; so could an unknown error.

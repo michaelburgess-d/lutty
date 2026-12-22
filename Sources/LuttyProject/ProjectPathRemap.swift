@@ -216,6 +216,53 @@ extension ProjectPathRemap {
         return movedCount
     }
 
+    /// Saved edits as they would read if the project could be written to and its rows had moved.
+    func updated(_ saved: LibrarySnapshot) throws -> LibrarySnapshot {
+        guard !isEmpty else { return saved }
+        var next = saved
+        next.edits = try movedRows(saved.edits)
+        next.momentsByFile = try saved.momentsByFile.map(movedRows)
+        next.marks = try saved.marks.map(movedRows)
+        next.enhanceByFile = try saved.enhanceByFile.map(movedRows)
+        next.inheritedDefaults = try saved.inheritedDefaults.map(movedRows)
+        next.postNotes = try saved.postNotes.map(movedRows)
+        next.defaults = try movedRows(saved.defaults)
+        next.recentFolders = try updated(saved.recentFolders) ?? saved.recentFolders
+        next.styles = try updated(saved.styles) ?? saved.styles
+        next.pendingMarkRelinks = try saved.pendingMarkRelinks.map { try updated($0) ?? $0 }
+        next.customStyles = try saved.customStyles.map { try updated($0) ?? $0 }
+        next.compositeProjects = try saved.compositeProjects.map { try updated($0) ?? $0 }
+        next.profileGridOrder = try saved.profileGridOrder.map { try updated($0) ?? $0 }
+        return next
+    }
+
+    /// The same for what belongs to the whole project.
+    func updated(_ saved: LibraryGlobalState) throws -> LibraryGlobalState {
+        guard !isEmpty else { return saved }
+        var next = saved
+        next.defaults = try movedRows(saved.defaults)
+        next.recentFolders = try updated(saved.recentFolders) ?? saved.recentFolders
+        next.styles = try updated(saved.styles) ?? saved.styles
+        next.pendingMarkRelinks = try saved.pendingMarkRelinks.map { try updated($0) ?? $0 }
+        next.customStyles = try saved.customStyles.map { try updated($0) ?? $0 }
+        next.compositeProjects = try saved.compositeProjects.map { try updated($0) ?? $0 }
+        next.profileGridOrder = try saved.profileGridOrder.map { try updated($0) ?? $0 }
+        return next
+    }
+
+    /// Every row under its new path. One already there is newer, so it wins.
+    private func movedRows<Value: Codable>(_ values: [String: Value]) throws -> [String: Value] {
+        var next: [String: Value] = [:]
+        next.reserveCapacity(values.count)
+        var moved: [(path: String, value: Value)] = []
+        for (path, value) in values {
+            let changed = try updated(value) ?? value
+            if let target = newPath(for: path) { moved.append((target, changed)) } else { next[path] = changed }
+        }
+        for row in moved where next[row.path] == nil { next[row.path] = row.value }
+        return next
+    }
+
     private func paths(_ set: Set<String>) -> Set<String> {
         Set(set.map { newPath(for: $0) ?? $0 })
     }

@@ -945,7 +945,7 @@ extension Workspace {
     ///
     /// - If a saved `.luttyproj` is open, its URL and display name are remembered on `tutorials` and it is
     ///   flushed and closed cleanly.
-    /// - If an unsaved scratch project has user edits, `closeCurrentProject(confirmUnsaved: true)` asks
+    /// - If an unsaved scratch project has user edits, `createProject` asks
     ///   `Save / Don’t Save / Cancel`; returning `false` when cancelled so the tutorial does not start.
     @discardableResult
     func prepareTutorialProjectIfNeeded(for guide: TutorialGuide) async -> Bool {
@@ -963,10 +963,10 @@ extension Workspace {
                 displayName: current.displayName
             )
         }
-        guard await closeCurrentProject(confirmUnsaved: true) else { return false }
-        await createProject(kind: targetKind, name: "Tutorial · \(guide.title)")
-        guard let practice = projectSession.activeProject, practice.isScratch else { return false }
-        tutorials.markTutorialScratchProjectActive(true, projectID: practice.manifest.id)
+        // It closes the open project itself, so nothing else can open in between and be taken for the practice one.
+        guard let practice = await createProject(kind: targetKind, name: "Tutorial · \(guide.title)"),
+              projectSession.activeProject?.manifest.id == practice else { return false }
+        tutorials.markTutorialScratchProjectActive(true, projectID: practice)
         return true
     }
 
