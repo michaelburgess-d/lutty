@@ -147,12 +147,10 @@ struct CarouselSplitControls: View {
                         )
                     }
                     HStack(spacing: 6) {
-                        LuttyIconButton(
-                            title: "All Slides",
-                            systemImage: "rectangle.split.3x1",
+                        LuttyChip(
+                            "All Slides",
                             detail: "Show all carousel slides equally in the seam preview.",
-                            prominent: workspace.carouselSplitFocusSlide == nil,
-                            showsTitle: true
+                            isSelected: workspace.carouselSplitFocusSlide == nil
                         ) {
                             workspace.carouselSplitFocusSlide = nil
                         }

@@ -123,7 +123,7 @@ struct SettingsInterfaceSection: View {
                 layoutControls
             }
             .resetAction(title: "Reset Workspace Layout",
-                         detail: "Restore the default selector, lanes, inspector, preview, overlays, opening zoom and Expand Preview.",
+                         detail: "Restore the default Media Tray, lanes, inspector, preview, overlays, opening zoom and Expand Preview.",
                          disabled: layout.current == LayoutPreferences.defaults && layoutOverrides == 0) {
                 onRequestSectionReset("Workspace Layout", layoutOverrides) {
                     layout.change { $0.reset() }
@@ -136,7 +136,7 @@ struct SettingsInterfaceSection: View {
                 interfaceAdvancedControls(extraDescriptors: extraAdvanced)
             }
             .resetAction(title: "Reset Advanced Interface Settings",
-                         detail: "Restore default viewer surface, SDR viewing transform, and disk cache budgets.",
+                         detail: "Restore the default preview colour depth, SDR viewing and cache sizes.",
                          disabled: interfaceAdvancedOverrides == 0) {
                 onRequestSectionReset("Interface Advanced", interfaceAdvancedOverrides) {
                     _ = try? settings.reset(keys: allInterfaceAdvancedKeys)
@@ -293,7 +293,7 @@ struct SettingsInterfaceSection: View {
             LuttySettingPickerRow(key: "appearance.layout.selector",
                                   selection: layout.binding({ $0.selector.resolvedAppSize }, { $0.setSelector($1) }),
                                   choices: SelectorSize.appCases.map { .init($0, MediaSelector.title($0)) },
-                                  title: "Media selector",
+                                  title: "Media Tray",
                                   isOverriddenOverride: preferences.selector.resolvedAppSize != LayoutPreferences.defaults.selector,
                                   onReset: { layout.change { $0.setSelector(LayoutPreferences.defaults.selector) } })
             LuttySettingToggleRow(key: "appearance.layout.fullStripForVideo",
@@ -312,7 +312,7 @@ struct SettingsInterfaceSection: View {
                 $0.formatted(.percent.precision(.fractionLength(0)))
             }
             .luttyDisabled(reason: preferences.selector == .grid
-                ? nil : "Choose the Grid media selector to set its share.")
+                ? nil : "Choose the Grid Media Tray to set its share.")
             if preferences.selector == .grid {
                 LuttyRowNote("The grid takes " + preferences.gridFraction.formatted(.percent.precision(.fractionLength(0)))
                              + " of the column. The preview keeps at least 120 points.")
@@ -407,9 +407,9 @@ struct SettingsInterfaceSection: View {
             LuttyChoice($0.value, $0.title)
         } ?? [
             .init("auto", "Automatic"),
-            .init("sdr", "Half-Float SDR"),
+            .init("sdr", "16-Bit SDR"),
             .init("10bit", "10-Bit SDR"),
-            .init("8bit", "8-Bit Dithered"),
+            .init("8bit", "8-Bit SDR"),
         ]
         let sdrLabel = settings.sdrViewingTransform == .bt1886 ? "BT.1886" : "Standard"
 
@@ -425,7 +425,7 @@ struct SettingsInterfaceSection: View {
                 key: "appearance.viewer.surface",
                 selection: $settings.viewerSurface,
                 choices: viewerSurfaceChoices,
-                title: "Viewer drawable surface"
+                title: "Preview colour depth"
             )
             LuttySettingIntRow(
                 key: "cache.preview.maxMB",

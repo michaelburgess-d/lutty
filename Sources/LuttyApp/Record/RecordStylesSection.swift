@@ -281,7 +281,7 @@ struct RecordLayoutStudioAdapter {
             case .focus: return "display"
             case .secondary: return "rectangle.stack"
             case .camera: return "video"
-            case .card: return "text.rectangle"
+            case .card: return "note.text"
             }
         }
         return "square"

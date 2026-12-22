@@ -93,7 +93,7 @@ struct RecordLayoutStudioToolbar: View {
             } else {
                 PreviewTopStripButton(
                     "Snap",
-                    systemImage: "magnet",
+                    systemImage: "arrow.right.and.line.vertical.and.arrow.left",
                     isSelected: studio.snapEnabled,
                     accessibilityLabel: "Snap"
                 ) {
@@ -182,7 +182,7 @@ struct RecordLayoutStudioToolbar: View {
                     Button {
                         studio.onSwitchPresetLayout(option.id)
                     } label: {
-                        let label = "\(option.number)  \(option.name)"
+                        let label = "\(option.name) (\(option.number))"
                         if studio.layout.id == option.id {
                             Label(label, systemImage: "checkmark")
                         } else {

@@ -60,6 +60,8 @@ struct StyleStackUXTests {
         #expect(StyleStackEditing.tilePill(for: "cool", layers: stack) == "Hidden · Layer 2")
         #expect(StyleStackEditing.tilePill(for: "mono", layers: stack) == "Brush · Layer 1")
         #expect(StyleStackEditing.tilePill(for: "absent", layers: stack) == nil)
+        // The only layer needs no number.
+        #expect(StyleStackEditing.tilePill(for: "warm", layers: stack.filter { $0.styleKey == "warm" }) == "75%")
     }
 
     @Test func brushInStyleCreatesContentBasedNameAndPreservesExistingNames() {

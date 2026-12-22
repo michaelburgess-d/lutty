@@ -39,7 +39,7 @@ private enum BatchApplyHelper {
 
     static func emptyScopeReason(for scope: BatchTargetScope) -> String {
         switch scope {
-        case .selected: "Select files in the tray first."
+        case .selected: "Select files in the Media Tray first."
         case .picked: "Mark files as Pick first."
         case .shown: "No shown files match your filters."
         }
@@ -326,52 +326,55 @@ struct BatchPrimaryActionHeader: View {
                 .optionTooltip("Target Scope", detail: "The files that Batch’s actions change.")
                 .accessibilityIdentifier("lutty.batch.targetScope")
 
-                LuttyTitleMenu(
-                    "Select…",
-                    detail: "Quickly select shown files, picks, all files, toggle current, clear selection, or show the media tray.",
-                    accessibilityLabel: "Select files"
-                ) {
-                    Button("Select Shown (\(counts.shown))") {
-                        workspace.batchTargetScope = .selected
-                        workspace.selectShown()
-                    }
-                    .disabled(workspace.visibleMedia.isEmpty)
-
-                    Button("Select Picks (\(counts.picked))") {
-                        workspace.batchTargetScope = .selected
-                        workspace.selectPicks()
-                    }
-                    .disabled(counts.picked == 0)
-
-                    Button("Select All (\(counts.total))") {
-                        workspace.batchTargetScope = .selected
-                        workspace.batchSelection = Set(workspace.media)
-                    }
-                    .disabled(workspace.media.isEmpty || counts.selected == counts.total)
-
-                    if let current = workspace.selection {
-                        let member = workspace.batchSelection.contains(current)
-                        Button(member ? "Remove Current from Selection" : "Add Current to Selection") {
+                // With nothing selected, the files menu and Select Shown are the way in.
+                if !BatchApplyHelper.targets(in: workspace).isEmpty {
+                    LuttyTitleMenu(
+                        "Select…",
+                        detail: "Quickly select shown files, picks, all files, toggle current, clear selection, or show the Media Tray.",
+                        accessibilityLabel: "Select files"
+                    ) {
+                        Button("Select Shown (\(counts.shown))") {
                             workspace.batchTargetScope = .selected
-                            workspace.toggleSelection(current, extends: false)
+                            workspace.selectShown()
                         }
-                    }
+                        .disabled(workspace.visibleMedia.isEmpty)
 
-                    Divider()
+                        Button("Select Picks (\(counts.picked))") {
+                            workspace.batchTargetScope = .selected
+                            workspace.selectPicks()
+                        }
+                        .disabled(counts.picked == 0)
 
-                    Button("Clear Selection", action: workspace.clearSelection)
-                        .disabled(counts.selected == 0)
+                        Button("Select All (\(counts.total))") {
+                            workspace.batchTargetScope = .selected
+                            workspace.batchSelection = Set(workspace.media)
+                        }
+                        .disabled(workspace.media.isEmpty || counts.selected == counts.total)
 
-                    if workspace.columnRegions.selectorCollapsed {
+                        if let current = workspace.selection {
+                            let member = workspace.batchSelection.contains(current)
+                            Button(member ? "Remove Current from Selection" : "Add Current to Selection") {
+                                workspace.batchTargetScope = .selected
+                                workspace.toggleSelection(current, extends: false)
+                            }
+                        }
+
                         Divider()
-                        Button("Show Media Tray") {
-                            workspace.showLayoutRegion(.selector)
+
+                        Button("Clear Selection", action: workspace.clearSelection)
+                            .disabled(counts.selected == 0)
+
+                        if workspace.columnRegions.selectorCollapsed {
+                            Divider()
+                            Button("Show Media Tray") {
+                                workspace.showLayoutRegion(.selector)
+                            }
                         }
                     }
+                    .fixedSize()
+                    .disabled(disabled)
+                    .accessibilityIdentifier("lutty.batch.selectMenu")
                 }
-                .fixedSize()
-                .disabled(disabled)
-                .accessibilityIdentifier("lutty.batch.selectMenu")
             }
 
             if !disabled, BatchApplyHelper.targets(in: workspace).isEmpty {
@@ -407,18 +410,8 @@ private extension BatchPrimaryActionHeader {
             case .selected:
                 if counts.shown > 0 {
                     LuttyIconButton(title: "Select Shown (\(counts.shown))", systemImage: "checklist",
-                                    detail: "Select the \(counts.shown) files shown in the tray.", showsTitle: true,
+                                    detail: "Select the \(counts.shown) files shown in the Media Tray.", showsTitle: true,
                                     action: workspace.selectShown)
-                    LuttyIconButton(title: "Use Shown Files", systemImage: "rectangle.grid.2x2",
-                                    detail: "Work on whatever the tray shows, without selecting.", showsTitle: true) {
-                        workspace.batchTargetScope = .shown
-                    }
-                }
-                if workspace.columnRegions.selectorCollapsed {
-                    LuttyIconButton(title: "Show Media Tray", systemImage: "rectangle.bottomthird.inset.filled",
-                                    detail: "Show the tray to choose files in it.", showsTitle: true) {
-                        workspace.showLayoutRegion(.selector)
-                    }
                 }
             case .picked:
                 LuttyIconButton(title: "Open Cull", systemImage: "flag",

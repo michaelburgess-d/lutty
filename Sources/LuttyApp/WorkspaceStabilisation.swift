@@ -272,7 +272,7 @@ extension Workspace {
             stabilisationSession.state = .ready(cached: currentStabilisationCachedFlag)
             stabilisationSession.solutionRevision &+= 1
             stabilisationSession.solvingSynchronously = true
-            edit("Enable Stabilisation", scope: .picture, grade: next)
+            edit("Enable Stabilisation", scope: .timeline, grade: next)
             stabilisationSession.solvingSynchronously = false
             updateStabilisationCropPreview()
             requestViewerRedraw()
@@ -304,7 +304,7 @@ extension Workspace {
                 self.stabilisationSession.pendingRollingShutterLevel = nil
                 self.stabilisationSession.solutionRevision &+= 1
                 self.stabilisationSession.solvingSynchronously = true
-                self.edit("Disable Stabilisation", scope: .picture, grade: next)
+                self.edit("Disable Stabilisation", scope: .timeline, grade: next)
                 self.stabilisationSession.solvingSynchronously = false
                 self.requestViewerRedraw()
             }
@@ -362,7 +362,7 @@ extension Workspace {
             next.stabilisation.enabled = false
             next.stabilisationSolution = nil
             stabilisationSession.solvingSynchronously = true
-            edit("Disable Stabilisation", scope: .picture, grade: next)
+            edit("Disable Stabilisation", scope: .timeline, grade: next)
             stabilisationSession.solvingSynchronously = false
         }
         stabilisationSession.previewSolution = nil
@@ -984,7 +984,7 @@ extension Workspace {
             next.stabilisationSolution = solution
             stabilisationSession.solutionRevision &+= 1
             stabilisationSession.solvingSynchronously = true
-            edit("Enable Stabilisation", scope: .picture, grade: next)
+            edit("Enable Stabilisation", scope: .timeline, grade: next)
             stabilisationSession.solvingSynchronously = false
             updateStabilisationCropPreview()
             requestViewerRedraw()
@@ -996,7 +996,7 @@ extension Workspace {
             next.stabilisationSolution = solution
             stabilisationSession.solutionRevision &+= 1
             stabilisationSession.solvingSynchronously = true
-            edit("Adjust Stabilisation", scope: .picture, grade: next)
+            edit("Adjust Stabilisation", scope: .timeline, grade: next)
             stabilisationSession.solvingSynchronously = false
             updateStabilisationCropPreview()
             requestViewerRedraw()

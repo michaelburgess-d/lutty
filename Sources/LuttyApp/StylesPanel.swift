@@ -537,30 +537,23 @@ private struct StylesLibrarySectionView: View {
             .disabled(workspace.selection == nil)
         }
 
-        LuttyDisclosure(
-            "Thumbnail View",
-            id: "styles.library.display",
-            detail: libraryDisplayDetail,
-            level: .group
-        ) {
-            LuttyPicker(
-                "Tile Preview",
-                selection: tilePreviewMode,
-                choices: StyleTilePreviewMode.allCases.map { .init($0, $0.title) }
-            )
-            .optionTooltip(
-                "Tile Preview",
-                detail: "Shows styles on this picture by default, or switches to the shared sample scene as a cross-file reference."
-            )
-            if workspace.canResetStyleLibraryFilters {
-                Button("Clear Search & Collection") {
-                    workspace.resetStyleLibraryFilters()
-                }
-                .font(LuttyTheme.captionFont.weight(.medium))
-                .buttonStyle(LuttyButtonStyle(compact: true))
-                .fixedSize(horizontal: true, vertical: false)
-                .optionTooltip("Clear Search & Collection", detail: "Clears the search box and shows every collection.")
+        LuttyPicker(
+            "Tile Preview",
+            selection: tilePreviewMode,
+            choices: StyleTilePreviewMode.allCases.map { .init($0, $0.title) }
+        )
+        .optionTooltip(
+            "Tile Preview",
+            detail: "Shows styles on this picture by default, or switches to the shared sample scene as a cross-file reference."
+        )
+        if workspace.canResetStyleLibraryFilters {
+            Button("Clear Search & Collection") {
+                workspace.resetStyleLibraryFilters()
             }
+            .font(LuttyTheme.captionFont.weight(.medium))
+            .buttonStyle(LuttyButtonStyle(compact: true))
+            .fixedSize(horizontal: true, vertical: false)
+            .optionTooltip("Clear Search & Collection", detail: "Clears the search box and shows every collection.")
         }
     }
 
@@ -592,30 +585,20 @@ private struct StylesLibrarySectionView: View {
         }
     }
 
-    private var libraryDisplayDetail: String {
-        let mode = tilePreviewMode.wrappedValue.title
-        return workspace.canResetStyleLibraryFilters ? "\(mode) · Filtered" : mode
-    }
-
     private func maskStyleDetail(for layer: StyleLayerDecision) -> String? {
         guard let key = layer.styleKey else { return "None" }
         return workspace.titleForStyleKey(key) ?? URL(fileURLWithPath: key).deletingPathExtension().lastPathComponent
     }
 
+    /// One fact, so the header has room for it: the style in use, or how many you imported.
     private var libraryDetail: String? {
-        var parts: [String] = []
         let baseLooks = workspace.baseLookLayers
-        if baseLooks.count == 1, let only = baseLooks.first {
-            let pct = only.enabled ? StyleStackEditing.percent(only.strength) : "Hidden"
-            parts.append("\(only.name) \(pct)")
-        } else if baseLooks.count >= 2 {
-            parts.append("\(baseLooks.count) looks stacked")
+        if baseLooks.count >= 2 { return "\(baseLooks.count) looks stacked" }
+        if let only = baseLooks.first {
+            return "\(only.name) \(only.enabled ? StyleStackEditing.percent(only.strength) : "Hidden")"
         }
-        let importedCount = workspace.looks.count
-        if importedCount > 0 {
-            parts.append(importedCount == 1 ? "1 imported" : "\(importedCount) imported")
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        let imported = workspace.looks.count
+        return imported > 0 ? "\(imported) imported" : nil
     }
 
     private func collectionTooltip(_ collection: StyleCollection?) -> String {
@@ -742,7 +725,7 @@ private struct StylesWholeImageAdjustmentsSectionView: View {
         }
         .compareAction(
             active: workspace.activeSectionCompare == .adjustments,
-            disabled: workspace.selection == nil || !hasAdjustmentsSectionEdits(workspace.grade),
+            disabled: workspace.selection == nil || !EditState.hasAdjustmentsEdits(workspace.grade),
             help: "Toggle Before/After for Adjustments.",
             tutorialTarget: .sectionCompare // PICTURE tutorials (round 2)
         ) {
@@ -764,7 +747,7 @@ private struct StylesWholeImageAdjustmentsSectionView: View {
             let items = AdjustmentSummaryFormatter.summaryItems(for: workspace.shotPictureAdjustmentsBinding.wrappedValue, includeVignette: true)
             return items.isEmpty ? shotLabel : "\(shotLabel) · \(items.count) adjusted"
         }
-        return workspace.headerSummary(for: .adjustments)
+        return workspace.headerSummary(for: .adjustments, maxLength: 20)
     }
 
     private var wholeImageAdjustmentsResetTitle: String {

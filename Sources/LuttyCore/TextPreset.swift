@@ -186,6 +186,27 @@ public enum TextPreset: String, CaseIterable, Sendable, Identifiable {
 }
 
 public extension TextOverlay {
+    /// The same watermark, moved up or down until it clears the layers already there. Several watermark presets start
+    /// in the same corner, where two would print over each other. Other kinds of text stay where they are.
+    func placed(clearOf others: [TextOverlay]) -> TextOverlay {
+        guard kind == .watermark else { return self }
+        var next = self
+        let direction = position.y < 0.5 ? 1.0 : -1.0
+        func gap(_ other: TextOverlay) -> Double { (fontScale + other.fontScale) * 0.6 }
+        func overlapped() -> TextOverlay? {
+            others.first {
+                $0.enabled && abs($0.position.x - next.position.x) < 0.3
+                    && abs($0.position.y - next.position.y) < gap($0) - 0.001
+            }
+        }
+        for _ in others {
+            guard let other = overlapped() else { break }
+            next.position.y = other.position.y + direction * gap(other)
+        }
+        // No room left on that side of the picture.
+        return overlapped() == nil && (0.04 ... 0.96).contains(next.position.y) ? next : self
+    }
+
     /// True when this layer came from a built-in preset and its words still equal that preset's unedited
     /// default text (`UX-078`, `UX-107`). Derived read-only check; never persisted in recipes.
     var isPlaceholderText: Bool {

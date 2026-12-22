@@ -21,7 +21,7 @@ enum TextCommands {
                     throw CLIError.usage("Unknown text preset. Run text presets to list them.")
                 }
                 selectedPreset = preset
-                overlay = preset.overlay()
+                overlay = preset.overlay().placed(clearOf: decision.textOverlays ?? [])
             } else {
                 overlay = TextOverlay()
             }

@@ -1968,9 +1968,9 @@
       "cli": [],
       "status": "none",
       "history": "n/a",
-      "missing": "Switches Media Selector scope between Library and Session Takes on Record.",
+      "missing": "Switches the Media Tray between Library and Session Takes on Record.",
       "decision": "exempt",
-      "reason": "GUI-only Media Selector scope toggle between Library and Session Takes; CLI inspects session takes directly via record session show."
+      "reason": "GUI-only Media Tray toggle between Library and Session Takes; CLI inspects session takes directly via record session show."
     },
     {
       "kind": "shortcutAction",

@@ -65,7 +65,8 @@ public struct GenerationNotice: Sendable, Equatable {
                   action: action, details: details(error))
         }
         if let failure = error as? GopassCredential.Failure {
-            return notice("Couldn’t read your key from gopass.", failure.localizedDescription, .replaceKey)
+            return notice("Couldn’t read your key from gopass.", failure.localizedDescription,
+                          failure != .invalid && retries(stage) ? .tryAgain : .replaceKey)
         }
         guard let error = error as? GenerationError else {
             return notice(failedTitle(stage), "", retries(stage) ? .tryAgain : nil)

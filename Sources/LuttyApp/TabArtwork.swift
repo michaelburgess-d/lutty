@@ -436,7 +436,7 @@ struct LuttyPaneMasthead: View {
 }
 
 /// Observes `GenerationWorkspace.section` directly so switching between Cloud AI's `Generate` and `Edit` sub-tabs
-/// (from the masthead or from TouchUp › Use AI) updates the active underline without forcing `Workspace` to forward
+/// (from the masthead or from TouchUp › Cloud AI) updates the active underline without forcing `Workspace` to forward
 /// every generation property change.
 private struct CloudAIMastheadSwitcher: View {
     @ObservedObject var generation: GenerationWorkspace
@@ -709,7 +709,8 @@ struct LuttySectionsChevron: View {
             }
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: action.expands ? "chevron.up.chevron.down" : "chevron.down.chevron.up")
+                Image(systemName: action.expands ? "arrow.up.and.line.horizontal.and.arrow.down"
+                      : "arrow.down.and.line.horizontal.and.arrow.up")
                     .font(LuttyTheme.microFont.weight(.semibold))
                     .accessibilityHidden(true)
                 Text(label)

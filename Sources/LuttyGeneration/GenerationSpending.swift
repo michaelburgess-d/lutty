@@ -109,6 +109,13 @@ public struct GenerationLimitChoice: Equatable, Sendable {
         return result
     }
 
+    /// What a save sends for the limit. Nil leaves a setup that was already connected as it is, so an untouched limit is
+    /// never rewritten. A first connection always sends what the sheet showed. `alreadyConnected` is how things stood
+    /// when the sheet opened: a failed attempt since then doesn't count.
+    public func toSave(openedWith original: GenerationLimitChoice?, alreadyConnected: Bool) -> GenerationLimitChoice? {
+        alreadyConnected && original == self ? nil : self
+    }
+
     private static var style: Decimal.FormatStyle { .number.grouping(.never).precision(.fractionLength(0 ... 8)) }
 }
 

@@ -115,7 +115,7 @@ struct GenerationReviewSheet: View {
                 .multilineTextAlignment(.trailing)
                 .textSelection(.enabled)
             }
-            LabeledContent("Made by", value: quote.provider ?? "Unavailable")
+            LabeledContent("Runs on", value: quote.provider ?? "Unavailable")
             if let estimate = quote.estimatedUSD {
                 LabeledContent("Expected cost", value: GenerationMoney.text(estimate))
                     .optionTooltip("Expected Cost", detail: "Exactly \(GenerationMoney.exact(estimate)) at the published price.")
@@ -131,7 +131,7 @@ struct GenerationReviewSheet: View {
                 .accessibilityIdentifier("lutty.generation.review.periodSpend")
             if budget.periodUSD == nil {
                 HStack(spacing: 8) {
-                    Text("No monthly limit set.").foregroundStyle(LuttyTheme.secondary)
+                    Text("No spending limit set.").foregroundStyle(LuttyTheme.secondary)
                     Button("Set Limit…") { settingLimit.value = true }
                         .buttonStyle(LuttyLinkButtonStyle())
                         .optionTooltip("Set Limit…", detail: "Choose the most Lutty may spend in 30 days. This request isn’t sent yet.")
@@ -235,7 +235,10 @@ struct GenerationKeySheet: View {
         @Published var limit = GenerationLimitChoice(budget: .init(), alreadyConnected: false)
         @Published var cloudAIOn = false
         @Published var showsOtherWays = false
+        @Published var confirmingDisconnect = false
         @Published var loaded = false
+        /// Whether a key was already in use when the sheet opened. A failed attempt from here doesn't change it.
+        var alreadyConnected = false
         /// What the sheet opened with, so Save is offered only for a real change.
         var original: (limit: GenerationLimitChoice, cloudAIOn: Bool)?
     }
@@ -245,9 +248,8 @@ struct GenerationKeySheet: View {
     private var typedKey: String { draft.key.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var choices: GenerationWorkspace.ConnectionChoices {
-        // An existing setup's limit is sent only when it was changed here, so it can never be rewritten by accident.
-        let unchanged = connected && draft.original?.limit == draft.limit
-        return .init(limit: unchanged ? nil : draft.limit, cloudAIOn: draft.cloudAIOn)
+        .init(limit: draft.limit.toSave(openedWith: draft.original?.limit, alreadyConnected: draft.alreadyConnected),
+              cloudAIOn: draft.cloudAIOn)
     }
 
     private var changed: Bool {
@@ -334,7 +336,7 @@ struct GenerationKeySheet: View {
     private var limitControls: some View {
         VStack(alignment: .leading, spacing: 6) {
             LuttySegments(
-                title: "Monthly limit",
+                title: "Spending limit",
                 selection: $draft.limit.limited,
                 choices: [.init(true, "Limit"), .init(false, "No Limit")],
                 showsTitle: true,
@@ -343,10 +345,10 @@ struct GenerationKeySheet: View {
             )
             if draft.limit.limited {
                 HStack(spacing: 6) {
-                    TextField("Monthly limit in US dollars", text: $draft.limit.amount)
+                    TextField("Spending limit in US dollars", text: $draft.limit.amount)
                         .labelsHidden()
                         .frame(width: 90)
-                        .accessibilityLabel("Monthly limit in US dollars")
+                        .accessibilityLabel("Spending limit in US dollars")
                         .accessibilityIdentifier("lutty.generation.key.limit")
                     Text("US dollars").foregroundStyle(LuttyTheme.secondary)
                 }
@@ -400,14 +402,14 @@ struct GenerationKeySheet: View {
         HStack {
             if model.credentialSource != .disconnected {
                 LuttyIconButton(
-                    title: model.credentialSource == .gopass ? "Stop Using gopass" : "Forget Key",
+                    title: GenerationDisconnect.title,
                     systemImage: "trash",
-                    detail: model.credentialSource == .gopass
-                        ? "Lutty stops reading your key from gopass. gopass keeps it."
-                        : "Remove the key from your Mac’s keychain. It keeps working on OpenRouter until you delete it there.",
+                    detail: GenerationDisconnect.detail(model.credentialSource),
                     role: .destructive
-                ) { forgetKey() }
+                ) { draft.confirmingDisconnect = true }
                     .disabled(busy)
+                    .generationDisconnectConfirmation(isPresented: $draft.confirmingDisconnect,
+                                                      source: model.credentialSource, perform: disconnect)
             }
             if model.hasCredential {
                 LuttyIconButton(
@@ -444,7 +446,8 @@ struct GenerationKeySheet: View {
         guard !draft.loaded else { return }
         draft.cloudAIOn = settings.cloudAIEnabled
         await model.readBudget()
-        draft.limit = GenerationLimitChoice(budget: model.budget, alreadyConnected: connected)
+        draft.alreadyConnected = connected
+        draft.limit = GenerationLimitChoice(budget: model.budget, alreadyConnected: draft.alreadyConnected)
         draft.original = (draft.limit, draft.cloudAIOn)
         draft.loaded = true
     }
@@ -469,7 +472,7 @@ struct GenerationKeySheet: View {
         finish { await key.isEmpty ? model.updateConnection($0) : model.updateKey(key, $0) }
     }
 
-    private func forgetKey() {
+    private func disconnect() {
         draft.saving = true
         Task {
             let updated = await model.updateKey(nil)
@@ -493,6 +496,35 @@ struct GenerationKeySheet: View {
     }
 }
 
+/// Disconnect OpenRouter… reads the same in Settings and in the key sheet, and always asks first.
+enum GenerationDisconnect {
+    static let title = "Disconnect OpenRouter…"
+
+    static func detail(_ source: GenerationWorkspace.CredentialSource) -> String {
+        source == .gopass
+            ? "Stop reading the key from gopass. gopass keeps it."
+            : "Delete the key from your Mac’s keychain. It keeps working on OpenRouter until you delete it there."
+    }
+
+    static func message(_ source: GenerationWorkspace.CredentialSource) -> String {
+        source == .gopass
+            ? "Lutty stops reading your key from gopass, and gopass keeps it. Your spending limit and history stay."
+            : "The key is deleted from this Mac. You can’t undo this. Your spending limit and history stay."
+    }
+}
+
+extension View {
+    func generationDisconnectConfirmation(isPresented: Binding<Bool>, source: GenerationWorkspace.CredentialSource,
+                                          perform: @escaping () -> Void) -> some View {
+        confirmationDialog("Disconnect OpenRouter?", isPresented: isPresented, titleVisibility: .visible) {
+            Button("Disconnect OpenRouter", role: .destructive, action: perform)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(GenerationDisconnect.message(source))
+        }
+    }
+}
+
 struct GenerationBudgetSheet: View {
     @ObservedObject var model: GenerationWorkspace
     /// Opened with Set Limit…, so the suggested amount is already typed. Nothing changes until Save.
@@ -504,6 +536,8 @@ struct GenerationBudgetSheet: View {
         @Published var perJob = ""
         @Published var period = ""
         @Published var days = 30
+        /// Until the current limits are read, Save would replace them with empty ones.
+        @Published var loaded = false
     }
 
     var body: some View {
@@ -555,7 +589,7 @@ struct GenerationBudgetSheet: View {
                     let budget = GenerationBudget(perJobUSD: amount(draft.perJob), periodUSD: amount(draft.period), periodDays: draft.days)
                     Task { if await model.updateBudget(budget) { dismiss() } }
                 }
-                .disabled(!valid(draft.perJob) || !valid(draft.period))
+                .disabled(!draft.loaded || !valid(draft.perJob) || !valid(draft.period))
             }
         }
         .padding(20)
@@ -563,11 +597,13 @@ struct GenerationBudgetSheet: View {
         .luttyFormControls()
         .background(LuttyTheme.inspector)
         .task {
-            await model.refreshBudget()
+            guard !draft.loaded else { return }
+            await model.readBudget()
             draft.perJob = model.budget.perJobUSD.map(Self.entry) ?? ""
             draft.period = model.budget.periodUSD.map(Self.entry)
                 ?? (suggestsLimit ? Self.entry(GenerationBudget.suggestedMonthlyUSD) : "")
             draft.days = model.budget.periodDays
+            draft.loaded = true
         }
     }
 

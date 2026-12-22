@@ -50,6 +50,29 @@ func cloudLimitRejectsAnAmountThatIsNotMoney(_ typed: String) {
     #expect(choice.applied(to: .init()).periodUSD == 20)
 }
 
+@Test(.fastTest, .timeLimit(.minutes(1))) func cloudLimitIsSavedOnEveryFirstConnection() {
+    // The sheet showed $20 and nobody touched it. It's still sent, also when an earlier attempt failed.
+    let shown = GenerationLimitChoice(budget: .init(), alreadyConnected: false)
+    #expect(shown.toSave(openedWith: shown, alreadyConnected: false) == shown)
+
+    let existing = GenerationLimitChoice(budget: .init(periodUSD: 7), alreadyConnected: true)
+    #expect(existing.toSave(openedWith: existing, alreadyConnected: true) == nil)
+    var changed = existing
+    changed.amount = "9"
+    #expect(changed.toSave(openedWith: existing, alreadyConnected: true) == changed)
+    changed.limited = false
+    #expect(changed.toSave(openedWith: existing, alreadyConnected: true) == changed)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func gopassFailuresOfferToTryAgainUnlessTheKeyIsWrong() {
+    let unlock = GenerationNotice.describing(GopassCredential.Failure.unlock, during: .connectingKey)
+    #expect(unlock?.action == .tryAgain)
+    let invalid = GenerationNotice.describing(GopassCredential.Failure.invalid, during: .connectingKey)
+    #expect(invalid?.action == .replaceKey)
+    let submitting = GenerationNotice.describing(GopassCredential.Failure.unlock, during: .submitting)
+    #expect(submitting?.action != .tryAgain)
+}
+
 @Test(.fastTest, .timeLimit(.minutes(1))) func cloudLimitSaysWhatIsSpentAndWhatStops() {
     let budget = GenerationBudget(perJobUSD: 5, periodUSD: 20)
     #expect(budget.spentText(usd("3.2"), locale: us) == "$3.20 of $20.00 in the last 30 days")
@@ -124,7 +147,8 @@ private actor QuietRouter: GenerationTransport {
                 """)
         case ("GET", "/api/v1/images/models"):
             return answer("""
-                {"data":[{"id":"test/image","name":"Test Image"},{"id":"test/tokens","name":"Tokens"}]}
+                {"data":[{"id":"test/image","name":"Test Image"},{"id":"test/tokens","name":"Tokens"},
+                 {"id":"test/shared","name":"Shared"}]}
                 """)
         case ("GET", "/api/v1/images/models/test/image/endpoints"):
             return answer("""
@@ -137,6 +161,12 @@ private actor QuietRouter: GenerationTransport {
             return answer("""
                 {"id":"test/tokens","endpoints":[{"provider_tag":"one",
                  "pricing":[{"billable":"output_image","unit":"token","cost_usd":"0.00003"}]}]}
+                """)
+        case ("GET", "/api/v1/images/models/test/shared/endpoints"):
+            return answer("""
+                {"id":"test/shared","endpoints":[
+                 {"provider_tag":"one","pricing":[{"billable":"output_image","unit":"image","cost_usd":"0.04"}]},
+                 {"provider_tag":"one","pricing":[{"billable":"output_image","unit":"image","cost_usd":"0.09"}]}]}
                 """)
         case ("POST", "/api/v1/videos"):
             return answer("""
@@ -186,6 +216,11 @@ private func scratch() throws -> URL {
     // A price per token has no published maximum, so no figure is shown.
     let tokens = try #require(images.first { $0.id == "test/tokens" })
     #expect(try await service.priceHint(for: tokens) == nil)
+    // Two endpoints under one provider name can't be told apart, so Lutty won't send this and shows no price.
+    let shared = try #require(images.first { $0.id == "test/shared" })
+    #expect(try await service.priceHint(for: shared) == nil)
+    let quote = try await service.plan(.init(modelID: "test/shared", kind: .image, prompt: "Waves"))
+    #expect(!quote.canSubmit)
 
     let hints = ["test/image": GenerationPriceHint(amountUSD: 1, basis: .about, unit: .image)]
     #expect(GenerationPriceHint.sorted([tokens, image], by: hints).map(\.id) == ["test/image", "test/tokens"])

@@ -149,9 +149,9 @@ struct WorkspaceStage: View {
                 "Open a folder or add photos and videos, then select the files to apply edits to and export."
             }
         case (false, false):
-            "Choose a photo or video in the media selector below."
+            "Choose a photo or video in the Media Tray below."
         case (false, true):
-            "Click a file in the media selector below to preview it. Command-click or its check adds it "
+            "Click a file in the Media Tray below to preview it. Command-click or its check adds it "
                 + "to the selection that Batch applies edits to and exports."
         }
         let emptySymbol = batch ? Page.batch.icon : (project?.kind.symbolName ?? "photo.on.rectangle.angled")
@@ -245,9 +245,9 @@ struct WorkspaceStage: View {
                 }
                 if workspace.columnRegions.selectorCollapsed {
                     LuttyIconButton(
-                        title: "Show Media Selector",
+                        title: "Show Media Tray",
                         systemImage: MediaSelector.symbol(.strip),
-                        detail: "Show the media selector in the tray, as Show Media in the status line "
+                        detail: "Show the Media Tray, as Show Media in the status line "
                             + "does. Applies on every tab.",
                         shortcut: .toggleMediaSelector,
                         showsTitle: true

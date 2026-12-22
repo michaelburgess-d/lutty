@@ -13,6 +13,8 @@ public struct ShortcutContext: Equatable, Sendable {
     public var selectedTimelineSegment: Bool
     /// A cut, transition, effect or keyframe is selected on the timeline, or a title away from the Text tab.
     public var selectedTimelineItem: Bool
+    /// False when the timeline and its controls are off screen, so Delete never acts on something hidden.
+    public var timelineInView: Bool
     public var selectedTextOverlay: Bool
     public var hasSelectedMoment: Bool
     public var hasSelectedSuggestedMoment: Bool
@@ -52,6 +54,7 @@ public struct ShortcutContext: Equatable, Sendable {
         retouchEditing: Bool = false,
         selectedTimelineSegment: Bool = false,
         selectedTimelineItem: Bool = false,
+        timelineInView: Bool = true,
         selectedTextOverlay: Bool = false,
         hasSelectedMoment: Bool = false,
         hasSelectedSuggestedMoment: Bool = false,
@@ -90,6 +93,7 @@ public struct ShortcutContext: Equatable, Sendable {
         self.retouchEditing = retouchEditing
         self.selectedTimelineSegment = selectedTimelineSegment
         self.selectedTimelineItem = selectedTimelineItem
+        self.timelineInView = timelineInView
         self.selectedTextOverlay = selectedTextOverlay
         self.hasSelectedMoment = hasSelectedMoment
         self.hasSelectedSuggestedMoment = hasSelectedSuggestedMoment
@@ -271,7 +275,7 @@ public struct ShortcutContext: Equatable, Sendable {
             scopes.insert(.video)
             if page != "media", !cropEditing { scopes.insert(.videoArrows) }
             // On the Text tab a selected title belongs to the overlay commands, so Delete has one target.
-            if selectedTextOverlay ? page != "text" : selectedTimelineSegment || selectedTimelineItem {
+            if timelineInView, selectedTextOverlay ? page != "text" : selectedTimelineSegment || selectedTimelineItem {
                 scopes.insert(.timelineSelection)
             }
         }
@@ -581,7 +585,9 @@ public struct ShortcutContext: Equatable, Sendable {
             hasSelection && hasCaption
         case .shareLastExport:
             hasLastShareableExport
-        case .focusSearch, .deleteSection, .freezeFrame, .openSegmentSpeed, .resetSegmentSpeed, .detectShots, .addMoment,
+        case .deleteSection:
+            timelineInView ? nil : false
+        case .focusSearch, .freezeFrame, .openSegmentSpeed, .resetSegmentSpeed, .detectShots, .addMoment,
              .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown,
              .toggleMaskOverlay, .invertMask,
              .findObjects, .toggleStickyBrush, .correctObjectTrack,

@@ -107,11 +107,10 @@ struct TextPanel: View {
                 } ?? [:]
                 let safeZoneOverlaps = workspace.safeZoneTextOverlaps(names: names)
 
+                overlayRows(names: names, issuesByID: issuesByID)
                 if let selected {
                     inlineEditor(selected, tokenContext: tokenContext)
                 }
-
-                overlayRows(names: names, issuesByID: issuesByID)
                 if !safeZoneOverlaps.isEmpty {
                     safeZoneOverlapCallout(overlaps: safeZoneOverlaps)
                 }
@@ -366,16 +365,18 @@ struct TextPanel: View {
                 )
                 .accessibilityIdentifier("lutty.text.backingOpacity")
 
-                ColorPicker("Backing colour", selection: backingColorBinding, supportsOpacity: false)
-                    .font(LuttyTheme.secondaryFont)
-                    .accessibilityLabel("Backing colour")
-                    .accessibilityIdentifier("lutty.text.backingColor")
+                LuttyFormRow("Backing Colour") {
+                    ColorPicker("Backing Colour", selection: backingColorBinding, supportsOpacity: false).labelsHidden()
+                }
+                .font(LuttyTheme.secondaryFont)
+                .accessibilityIdentifier("lutty.text.backingColor")
 
                 if current.backingStyle == .lowerThirdBar {
-                    ColorPicker("Accent colour", selection: accentColorBinding, supportsOpacity: false)
-                        .font(LuttyTheme.secondaryFont)
-                        .accessibilityLabel("Accent stripe colour")
-                        .accessibilityIdentifier("lutty.text.accentColor")
+                    LuttyFormRow("Accent Colour") {
+                        ColorPicker("Accent Colour", selection: accentColorBinding, supportsOpacity: false).labelsHidden()
+                    }
+                    .font(LuttyTheme.secondaryFont)
+                    .accessibilityIdentifier("lutty.text.accentColor")
                 }
             }
         }
@@ -429,8 +430,8 @@ struct TextPanel: View {
             LuttyGroupLabel("Video Timing & Animation", detail: hasRange ? nil : "Whole clip")
 
             HStack(spacing: 10) {
-                timingReadoutItem("In", value: Self.formatPreciseTime(effectiveStart))
-                timingReadoutItem("Out", value: Self.formatPreciseTime(effectiveEnd))
+                timingReadoutItem("In", value: LuttyTimeFormat.tenths(effectiveStart))
+                timingReadoutItem("Out", value: LuttyTimeFormat.tenths(effectiveEnd))
                 timingReadoutItem(
                     "Duration",
                     value: String(format: "%.1f s", locale: Locale(identifier: "en_US_POSIX"), spanDuration)
@@ -439,7 +440,7 @@ struct TextPanel: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel(
-                "In \(Self.formatPreciseTime(effectiveStart)), Out \(Self.formatPreciseTime(effectiveEnd)), Duration \(String(format: "%.1f", spanDuration)) seconds"
+                "In \(LuttyTimeFormat.tenths(effectiveStart)), Out \(LuttyTimeFormat.tenths(effectiveEnd)), Duration \(String(format: "%.1f", spanDuration)) seconds"
             )
             .accessibilityIdentifier("lutty.text.timingReadout")
 
@@ -512,7 +513,7 @@ struct TextPanel: View {
                         ),
                         range: 0...maxIn,
                         step: 0.1,
-                        readout: Self.formatPreciseTime(effectiveStart),
+                        readout: LuttyTimeFormat.tenths(effectiveStart),
                         accessibilityTitle: "Text In time"
                     )
                     .accessibilityIdentifier("lutty.text.inSlider")
@@ -533,7 +534,7 @@ struct TextPanel: View {
                         ),
                         range: minOut...clipDuration,
                         step: 0.1,
-                        readout: Self.formatPreciseTime(effectiveEnd),
+                        readout: LuttyTimeFormat.tenths(effectiveEnd),
                         accessibilityTitle: "Text Out time"
                     )
                     .accessibilityIdentifier("lutty.text.outSlider")
@@ -595,13 +596,6 @@ struct TextPanel: View {
                 .font(LuttyTheme.captionFont.monospacedDigit().weight(.medium))
                 .foregroundStyle(LuttyTheme.primary)
         }
-    }
-
-    private static func formatPreciseTime(_ seconds: Double) -> String {
-        let clamped = max(0, seconds.isFinite ? seconds : 0)
-        let mins = Int(clamped) / 60
-        let secs = clamped - Double(mins * 60)
-        return String(format: "%d:%04.1f", locale: Locale(identifier: "en_US_POSIX"), mins, secs)
     }
 
     private static func hexString(from color: Color) -> String {

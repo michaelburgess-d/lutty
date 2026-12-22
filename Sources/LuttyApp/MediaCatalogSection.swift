@@ -1299,7 +1299,7 @@ struct MediaSortPicker: View {
         let menu = LuttyTitleMenu(
             buttonTitle,
             fillsWidth: showsTitle,
-            detail: "Order files in the catalogue and media tray. Toggle direction in the menu.",
+            detail: "Order files in the catalogue and Media Tray. Toggle direction in the menu.",
             accessibilityLabel: "Sort"
         ) {
             ForEach(MediaSort.allCases.filter { $0 != .relevance || workspace.mediaSort == .relevance }, id: \.self) { choice in

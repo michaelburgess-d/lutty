@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The looks on the whole picture, at the top of Style Library so Strength is in view as soon as a style is on.
 ///
-/// One look takes one row. That row's height is held even with no look, so the tiles below don't move between the
+/// One look is one short row: its name, with Strength under it. That height is held even with no look, so the tiles below don't move between the
 /// two clicks of a double-click. Two or more looks list top first, as they apply.
 struct LookBaseStackView: View {
     @ObservedObject var workspace: Workspace
@@ -47,10 +47,10 @@ private struct LookBaseStackRow: View {
     let layer: StyleLayerDecision
     let canMoveUp: Bool
     let canMoveDown: Bool
-    /// The only look on the picture, which needs no order and fits its name and Strength on one line.
+    /// The only look on the picture, which needs no order and fits its name and Strength in one short row.
     let isOnly: Bool
 
-    static let singleRowHeight: CGFloat = 32
+    static let singleRowHeight: CGFloat = 46
 
     @StateObject private var rowState = RowState()
 
@@ -175,12 +175,13 @@ private struct LookBaseStackRow: View {
             if isOnly && !hasAdjustments {
                 HStack(spacing: 4) {
                     eyeButton
-                    // Its own label, because the slider's title would wrap a long name instead of shortening it.
-                    nameLabel
-                        .frame(width: 78, alignment: .leading)
-                        .optionTooltip(layer.name, detail: "The style on this picture. Drag to set its strength.")
-                        .accessibilityHidden(true)
-                    strengthRow(title: "", labelWidth: 0)
+                    // Above the slider, where there is room for a whole style name.
+                    VStack(alignment: .leading, spacing: 0) {
+                        nameLabel
+                            .optionTooltip(layer.name, detail: "The style on this picture. Drag to set its strength.")
+                            .accessibilityHidden(true)
+                        strengthRow(title: "", labelWidth: 0)
+                    }
                     removeButton
                 }
                 .frame(minHeight: Self.singleRowHeight)

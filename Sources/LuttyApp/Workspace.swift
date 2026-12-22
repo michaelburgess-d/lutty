@@ -165,6 +165,7 @@ final class Workspace: ObservableObject {
         model.onStateChanged = { [weak self] in self?.scheduleProjectSidecarSave() }
         model.onFailure = { [weak self] in self?.report($0, isRecorded: true) }
         model.onSuccess = { [weak self] in self?.succeeded(doing: $0) }
+        model.onFailureShown = { [weak self] in self?.notices.resolve($0) }
         model.showsExportResult = { [weak self] in
             guard let self else { return false }
             return self.columnRegions.showsInspector
@@ -874,10 +875,12 @@ final class Workspace: ObservableObject {
     }
     @Published var showEditHistory = false
     var applyingEditHistory = false
-    var editIntent: (label: String, scope: EditScope, resetCuts: Bool, mergeKey: String?)?
+    var editIntent: (label: String, scope: EditScope, resetCuts: Bool, leavesTimedItems: Bool, mergeKey: String?)?
     let posters = MediaPosters()
     var posterCache = PinnedLRUCache<URL>()
     let rawPreviewCache = PreviewMedia.RawPreviewCache()
+    /// What the last scan of `currentFolder` found. Anything else in `media` was added from elsewhere.
+    var folderFiles: Set<URL> = []
     var currentFolder: URL? {
         didSet {
             if let folder = currentFolder, folder != oldValue, !isCaptureSession {
@@ -1896,8 +1899,6 @@ final class Workspace: ObservableObject {
     }
     /// What the last press of Export came to, until the next one starts.
     @Published var lastExportRun: ExportRunResult?
-    /// Exports asked for while another was still preparing, in order.
-    var exportsAwaitingPreparation: [@MainActor () -> Void] = []
     var exportTasks: [UUID: Task<Void, Never>] = [:] {
         didSet {
             let handles = Array(exportTasks.values)
@@ -1909,10 +1910,6 @@ final class Workspace: ObservableObject {
                 }
             }
         }
-    }
-    /// A batch whose recipe runs Auto Frame, while it is analysed and before its exports are queued.
-    @Published var exportPreparation: (id: UUID, task: Task<Void, Never>)? {
-        didSet { teardownBag.track("exportPreparation", task: exportPreparation?.task) }
     }
     var pausedExportVolumes: Set<String> = []
     var activeExportStorage: [UUID: ExportFailure.Storage] = [:]
@@ -2198,6 +2195,12 @@ final class Workspace: ObservableObject {
                !grade.styleLayers.contains(where: { $0.id == drilledID && $0.mask != .whole }) {
                 stylesDrilledMaskID = nil
             }
+            // A shot can take a style layer with a time range with it.
+            if oldValue.timeline != grade.timeline, let selectedStyleLayer,
+               oldValue.styleLayers.contains(where: { $0.id == selectedStyleLayer }),
+               !grade.styleLayers.contains(where: { $0.id == selectedStyleLayer }) {
+                repairStyleSelection()
+            }
             if oldValue.retouch != grade.retouch, let selectedRetouchSpot {
                 selectRetouchSpot(selectedRetouchSpot)
             }
@@ -2246,6 +2249,7 @@ final class Workspace: ObservableObject {
                                            mergeKey: merge.map { key in gesture.map { "\(key)#\($0)" } ?? key },
                                            holdsOpen: gesture != nil,
                                            resetCuts: editIntent?.resetCuts ?? false,
+                                           leavesTimedItems: editIntent?.leavesTimedItems ?? false,
                                            autoFrameMode: editIntent == nil ? nil : recordedAutoFrameMode,
                                            styleAuto: editIntent == nil ? nil : recordedStyleAuto,
                                            enhance: editIntent == nil ? nil : recordedEnhance)
@@ -2361,6 +2365,9 @@ final class Workspace: ObservableObject {
     var shortcutFocusObserver: NSObjectProtocol? {
         didSet { teardownBag.storeNotificationObserver("shortcutFocusObserver", token: shortcutFocusObserver) }
     }
+    var shortcutMenuObserver: NSObjectProtocol? {
+        didSet { teardownBag.storeNotificationObserver("shortcutMenuObserver", token: shortcutMenuObserver) }
+    }
     var viewportSize = CGSize.zero
     let viewerMetrics = ViewerMetrics()
     var scrubbing: Bool {
@@ -2375,6 +2382,7 @@ final class Workspace: ObservableObject {
     var queuedSeek: (time: CMTime, precise: Bool)?
     /// The selected clip's frame timeline. A failed read is not kept, so the next split or step reads again.
     let timelineLoad = SharedAsyncLoad<VideoFrameTimeline>()
+    var timelineCuts = TimelineCutQueue()
     var stepTask: Task<Void, Never>? {
         didSet { teardownBag.track("stepTask", task: stepTask) }
     }
@@ -2480,6 +2488,9 @@ final class Workspace: ObservableObject {
     @Published var missingFiles: [URL] = []
     /// What Locate Folder… found, waiting for the person to relink or cancel.
     @Published var missingFolderSearch: MissingFolderSearch?
+    var missingFolderSearchTask: Task<Void, Never>? {
+        didSet { teardownBag.track("missingFolderSearchTask", task: missingFolderSearchTask) }
+    }
     var sampleMissingFiles: [URL] = []
     struct PendingBookmarkCapture {
         let id: UUID
@@ -2489,8 +2500,13 @@ final class Workspace: ObservableObject {
     }
     var libraryGlobal = LibraryGlobalState()
     var librarySlice = LibraryFolderSlice()
-    var pendingLibraryMutations = LibraryMutationBatch()
-    var inFlightLibraryMutations: LibraryMutationBatch? = nil
+    /// Edits waiting to be written, and the write in progress.
+    let libraryWrites = LibraryWriteQueue()
+    var pendingLibraryMutations: LibraryMutationBatch {
+        get { libraryWrites.pending }
+        // Changes the batch in place, so recording one edit doesn't copy all the others.
+        _modify { yield &libraryWrites.pending }
+    }
     var loadedLibraryFiles: Set<String> = []
     var libraryBookmarkTasks: [String: PendingBookmarkCapture] = [:] {
         didSet {
@@ -2514,6 +2530,8 @@ final class Workspace: ObservableObject {
         didSet { teardownBag.track("writeLibraryTask", task: writeLibraryTask) }
     }
     var flushingLibrary = false
+    /// The project's files are being rewritten by something else, so autosave waits.
+    var holdsProjectSidecarSaves = false
     var libraryRevision = 0
     var savedLibraryRevision = 0
     @Published var libraryRecoveryMessage: String?

@@ -64,7 +64,8 @@ public actor GenerationService {
     }
 
     /// Roughly what one model would cost with these settings, from the published prices alone. Settings the model
-    /// doesn't offer are left out. Nil when it publishes no usable price. The review still shows the exact quote.
+    /// doesn't offer are left out. Nil when it publishes no usable price, or when Lutty would refuse to send the
+    /// request. The review still shows the exact quote.
     public func priceHint(for model: GenerationModel, like settings: GenerationRequest? = nil) async throws -> GenerationPriceHint? {
         guard let match = try await catalog(model.kind).first(where: { $0.id == model.id }) else { return nil }
         // The length of a clip to edit decides its price, so there is nothing to show before one is chosen.
@@ -84,6 +85,7 @@ public actor GenerationService {
             request.references = Array(usable.prefix(shown.maximumReferences))
             guard (try? normalizeVideo(&request, match)) != nil, let seconds = request.duration else { return nil }
             let price = match.videoPrice(request)
+            guard price.cap != nil, try await videoProvider(match, force: false) != nil else { return nil }
             if let estimate = price.estimate { return .init(amountUSD: estimate, basis: .about, unit: .clip(seconds: seconds)) }
             return price.cap.map { .init(amountUSD: $0, basis: .upTo, unit: .clip(seconds: seconds)) }
         }
@@ -91,7 +93,7 @@ public actor GenerationService {
         let endpoints = try await imageEndpoints(match, force: false)
         let chosen = endpoints.filter { settings?.provider == $0.providerTag }
         var prices: [Decimal] = []
-        for endpoint in chosen.isEmpty ? endpoints : chosen {
+        for endpoint in chosen.isEmpty ? endpoints : chosen where Self.isUniquelyPinned(endpoint, among: endpoints) {
             func values(_ field: String) -> [String] { endpoint.parameters[field]?.strings ?? [] }
             var candidate = request
             candidate.references = Array(references.prefix(endpoint.maximumReferences))
@@ -102,7 +104,7 @@ public actor GenerationService {
                 for resolution in resolutions.isEmpty ? [nil] : resolutions {
                     candidate.quality = quality
                     candidate.resolution = resolution
-                    if let cap = endpoint.quote(candidate).cap { prices.append(cap) }
+                    if endpoint.accepts(candidate), let cap = endpoint.quote(candidate).cap { prices.append(cap) }
                 }
             }
         }
@@ -298,13 +300,10 @@ public actor GenerationService {
                 (request.provider == nil || request.provider == $0.providerTag) && $0.accepts(request)
             }
             guard !compatible.isEmpty else { throw GenerationError.invalidRequest("This model can’t use these settings together. Set some back to Automatic, or choose another model.") }
-            // Routing pins a tag, not an individual endpoint. A shared tag cannot
-            // authorize one endpoint's price while another may serve the request.
-            let byProvider = Dictionary(grouping: endpoints, by: \.providerTag)
             let candidates = compatible.map { endpoint in
-                let uniquelyPinned = endpoint.providerTag?.isEmpty == false && byProvider[endpoint.providerTag]?.count == 1
+                let pinned = Self.isUniquelyPinned(endpoint, among: endpoints)
                 let prices = endpoint.quote(request)
-                return (endpoint: endpoint, prices: (estimate: prices.estimate, cap: uniquelyPinned ? prices.cap : nil))
+                return (endpoint: endpoint, prices: (estimate: prices.estimate, cap: pinned ? prices.cap : nil))
             }
             let bounded = candidates.filter { $0.prices.cap != nil }
             let cheapest = bounded.min { left, right in
@@ -326,6 +325,13 @@ public actor GenerationService {
         }
         return .init(request: request, provider: provider, estimatedUSD: prices.estimate, upperBoundUSD: cap,
                      expiresAt: Date().addingTimeInterval(quoteAge), warnings: warnings)
+    }
+
+    /// Routing pins a tag, not an individual endpoint. A shared tag cannot authorize one endpoint's price while
+    /// another may serve the request.
+    private static func isUniquelyPinned(_ endpoint: ImageEndpoint, among endpoints: [ImageEndpoint]) -> Bool {
+        guard let tag = endpoint.providerTag, !tag.isEmpty else { return false }
+        return endpoints.filter { $0.providerTag == tag }.count == 1
     }
 
     private func validate(_ request: GenerationRequest) throws {

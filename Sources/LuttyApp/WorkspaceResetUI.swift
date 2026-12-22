@@ -16,7 +16,7 @@ enum LayoutUndoNotices {
 extension Workspace {
     /// Static fallback tooltip and accessibility hint (e.g. menu bar `View ▸ Reset UI` before a workspace
     /// snapshot is read). Names everything Reset UI changes so it needs no confirmation.
-    nonisolated static let resetUIDetail = "Shows Timeline, Media Strip, and Inspector; restores default layout, "
+    nonisolated static let resetUIDetail = "Shows Timeline, Media Tray, and Inspector; restores default layout, "
         + "preview overlays, and each tab’s starting section. Does not change your edits."
 
     /// Dynamic tooltip and accessibility hint (`UX-021`, `O-1`, `O-10`): lists the regions currently hidden
@@ -36,7 +36,7 @@ extension Workspace {
         let normalized = preferences.normalized()
         var hidden: [String] = []
         if !normalized.lanes { hidden.append("Timeline") }
-        if normalized.selector == .hidden { hidden.append("Media Strip") }
+        if normalized.selector == .hidden { hidden.append("Media Tray") }
         if !normalized.inspector { hidden.append("Inspector") }
         return resetUIDetail(hiddenRegions: hidden)
     }

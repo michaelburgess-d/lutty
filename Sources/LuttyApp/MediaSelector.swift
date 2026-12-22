@@ -322,7 +322,7 @@ struct MediaSelector: View {
         }
         .buttonStyle(.plain)
         .disabled(revealTarget == nil)
-        .optionTooltip("Reveal Current", detail: "Scroll the current file into view in the media selector.")
+        .optionTooltip("Reveal Current", detail: "Scroll the current file into view in the Media Tray.")
         .accessibilityLabel("Reveal Current")
         .accessibilityValue(labelText)
         .accessibilityIdentifier("lutty.tray.revealCurrent")
@@ -646,7 +646,7 @@ struct MediaSelector: View {
     /// What each choice of the size toggle does, for its tooltip. The same choice applies on every tab.
     static func detail(_ size: SelectorSize) -> String {
         switch size {
-        case .hidden: "Hide the media selector on every tab, so the preview grows. The Media toggle in the status "
+        case .hidden: "Hide the Media Tray on every tab, so the preview grows. The Media toggle in the status "
             + "line brings it back."
         case .strip: "One row of thumbnails with file names. Applies on every tab."
         case .rows: "Two compact rows of thumbnails. Applies on every tab."
@@ -686,7 +686,7 @@ private struct MediaSelectorEdgeColumn: View {
                 ForEach([SelectorSize.strip, .grid], id: \.self) { sizeButton($0, current: current) }
             }
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Media Selector Size")
+            .accessibilityLabel("Media Tray Size")
             .accessibilityValue(MediaSelector.title(current))
             .accessibilityIdentifier("lutty.tray.selectorSize")
             filterButton
@@ -698,7 +698,7 @@ private struct MediaSelectorEdgeColumn: View {
     }
 
     private var rowButton: some View {
-        TrayIconButton(title: "Media Selector: Row", systemImage: "rectangle.compress.vertical",
+        TrayIconButton(title: "Media Tray: Row", systemImage: "rectangle.compress.vertical",
                        detail: "One slim row without file names while a video is open, so its picture can be larger.",
                        size: WorkspaceTray.edgeCellSize) {
             workspace.setVideoStrip(full: false)
@@ -708,7 +708,7 @@ private struct MediaSelectorEdgeColumn: View {
 
     private func sizeButton(_ size: SelectorSize, current: SelectorSize) -> some View {
         let selected = size == current
-        return TrayIconButton(title: size == .hidden ? "Hide Media Selector" : "Media Selector: \(MediaSelector.title(size))",
+        return TrayIconButton(title: size == .hidden ? "Hide Media Tray" : "Media Tray: \(MediaSelector.title(size))",
                               systemImage: MediaSelector.symbol(size), detail: MediaSelector.detail(size),
                               shortcut: size == .hidden ? .toggleMediaSelector : nil, active: selected,
                               size: WorkspaceTray.edgeCellSize) {
@@ -719,7 +719,7 @@ private struct MediaSelectorEdgeColumn: View {
                 workspace.setSelectorSize(size)
             }
         }
-        .accessibilityLabel(size == .hidden ? "Hide Media Selector" : MediaSelector.title(size))
+        .accessibilityLabel(size == .hidden ? "Hide Media Tray" : MediaSelector.title(size))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -2096,9 +2096,9 @@ private enum MediaSelectorHelpers {
     static func accessibilityLabel(_ role: TraySelectorRole, workspace: Workspace) -> String {
         let size = MediaSelector.title(workspace.columnRegions.selector).lowercased()
         return switch role {
-        case .choose, .recordAttachments: "Media selector, \(size)"
-        case .storyboardMembership: "Media selector, Reel sources, \(size)"
-        case .compositeSources: "Media selector, Composite sources, \(size)"
+        case .choose, .recordAttachments: "Media Tray, \(size)"
+        case .storyboardMembership: "Media Tray, Reel sources, \(size)"
+        case .compositeSources: "Media Tray, Composite sources, \(size)"
         }
     }
 
@@ -2484,6 +2484,8 @@ private struct SelectorFilterFields: View {
     var expands = false
     /// Show shared Sort and Group pickers (enabled for `.choose` tabs such as Media and Batch, never Unify).
     var showOrderControls = false
+    /// Name each menu. Without a name "All" and "All Marks" say little on their own.
+    var showsTitles = false
     /// Omit the inline search box when invoked from the grid header, which already shows `LuttySearchField`.
     var includeSearch = true
 
@@ -2504,9 +2506,9 @@ private struct SelectorFilterFields: View {
             selection: $workspace.mediaKind,
             choices: MediaKind.allCases.map { .init($0, $0.rawValue) },
             isActive: workspace.mediaKind != .all,
-            showsTitle: false
+            showsTitle: showsTitles
         )
-        .fixedSize()
+        .fixedSize(horizontal: !showsTitles, vertical: false)
         if !workspace.cullActive {
             MediaHighlightedPicker(
                 title: "Mark",
@@ -2516,15 +2518,15 @@ private struct SelectorFilterFields: View {
                 ),
                 choices: [.init(nil, "All Marks")] + MediaMark.allCases.map { .init($0, $0.title) },
                 isActive: workspace.workflow.mediaMarkFilter != nil,
-                showsTitle: false
+                showsTitle: showsTitles
             )
-            .fixedSize()
+            .fixedSize(horizontal: !showsTitles, vertical: false)
         }
         if showOrderControls {
-            MediaSortPicker(workspace: workspace, showsTitle: false)
-                .fixedSize()
-            MediaGroupPicker(workspace: workspace, showsTitle: false)
-                .fixedSize()
+            MediaSortPicker(workspace: workspace, showsTitle: showsTitles)
+                .fixedSize(horizontal: !showsTitles, vertical: false)
+            MediaGroupPicker(workspace: workspace, showsTitle: showsTitles)
+                .fixedSize(horizontal: !showsTitles, vertical: false)
         }
     }
 }
@@ -2564,7 +2566,7 @@ struct SelectorFilterPopover: View {
                             ),
                             choices: TrayMediaScope.allCases.map { LuttyChoice($0, $0.rawValue) },
                             showsTitle: true,
-                            detail: { "Show \($0.rawValue.lowercased()) media in the tray." }
+                            detail: { "Show \($0.rawValue.lowercased()) media in the Media Tray." }
                         )
                         Toggle("In Composite only", isOn: Binding(
                             get: { workspace.recordTrayState.filterInCompositeOnly },
@@ -2574,7 +2576,7 @@ struct SelectorFilterPopover: View {
                     }
                     SelectorFilterFields(workspace: workspace, searchFocus: $searchFocused,
                                          expands: true, showOrderControls: workspace.traySelectorRole == .choose,
-                                         includeSearch: includeSearch)
+                                         showsTitles: true, includeSearch: includeSearch)
                     if workspace.traySelectorRole == .choose,
                        workspace.mediaGroup == .place || workspace.mediaFilter.hasLocation {
                         if !settings.lookUpPlaceNames {

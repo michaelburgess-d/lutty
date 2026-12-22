@@ -505,7 +505,7 @@ struct StreamPanel: View {
         let nextRate = stream.pendingOnAirFrameRate ?? stream.frameRate
         let warningDetail: String = switch stream.activeRoute {
         case .virtualDisplay:
-            "Changing to \(nextSize.formatted) · \(nextRate.title) while on air will recreate the virtual display and briefly interrupt screen sharing."
+            "Changing to \(nextSize.formatted) · \(nextRate.title) while on air restarts the display Lutty adds, so sharing stops for a moment."
         case .realDisplay:
             "Changing to \(nextSize.formatted) · \(nextRate.title) while on air will update the composition canvas (secondary display stays at its native resolution)."
         case .outputWindow:
@@ -744,7 +744,7 @@ struct StreamPanel: View {
             if !stream.virtualDisplaySupported {
                 LuttyBanner(
                     severity: .info,
-                    message: "macOS virtual display runtime is unavailable on this Mac. Automatic mode will use a secondary display or Output Window.",
+                    message: "Lutty can’t add its own display on this Mac. Automatic uses a second display or the Output Window instead.",
                     dismissal: .whileTrue("Shown on every Mac without virtual displays.")
                 )
             }

@@ -155,4 +155,45 @@ struct AudioAndTextUXTests {
         emptied.content = "   "
         #expect(!emptied.isPlaceholderText)
     }
+
+    // MARK: - Watermarks that start in the same corner
+
+    private func watermark(x: Double = 0.82, y: Double = 0.93) -> TextOverlay {
+        var overlay = TextOverlay(kind: .watermark)
+        overlay.fontScale = 0.04
+        overlay.position = CGPoint(x: x, y: y)
+        return overlay
+    }
+
+    @Test func secondWatermarkIsPlacedClearOfTheFirst() {
+        let first = watermark()
+        let second = watermark().placed(clearOf: [first])
+        let third = watermark().placed(clearOf: [first, second])
+
+        #expect(second.position.x == first.position.x)
+        #expect(second.position.y < first.position.y)
+        #expect(first.position.y - second.position.y >= 0.047)
+        #expect(second.position.y - third.position.y >= 0.047)
+
+        // At the top of the picture the next one goes down instead.
+        let top = watermark(y: 0.07)
+        #expect(watermark(y: 0.07).placed(clearOf: [top]).position.y > top.position.y)
+    }
+
+    @Test func textStaysWhereItIsWhenNothingIsInTheWay() {
+        let first = watermark()
+        #expect(watermark(x: 0.18).placed(clearOf: [first]).position == CGPoint(x: 0.18, y: 0.93))
+
+        var hidden = first
+        hidden.enabled = false
+        #expect(watermark().placed(clearOf: [hidden]).position == first.position)
+
+        var title = watermark()
+        title.kind = .title
+        #expect(title.placed(clearOf: [first]).position == first.position)
+
+        // A full column leaves it where the preset puts it.
+        let column = stride(from: 0.02, through: 0.98, by: 0.02).map { watermark(y: $0) }
+        #expect(watermark().placed(clearOf: column).position == first.position)
+    }
 }

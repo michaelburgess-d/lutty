@@ -160,7 +160,7 @@ struct MultiNeedsSelectionView: View {
                     .font(LuttyTheme.sectionFont)
                     .foregroundStyle(LuttyTheme.primary)
 
-                Text("Select 2 or more items in the Media Strip (⌘-click or ⇧-click) to compare them side by side.")
+                Text("Select 2 or more items in the Media Tray (⌘-click or ⇧-click) to compare them side by side.")
                     .font(LuttyTheme.bodyFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .multilineTextAlignment(.center)
@@ -173,7 +173,7 @@ struct MultiNeedsSelectionView: View {
                     LuttyIconButton(
                         title: "Select Shown",
                         systemImage: "checkmark.square",
-                        detail: "Select the shown items in the Media Strip and open them side by side in Multi Preview.",
+                        detail: "Select the shown items in the Media Tray and open them side by side in Multi Preview.",
                         shortcut: .selectVisible,
                         prominent: true,
                         showsTitle: true

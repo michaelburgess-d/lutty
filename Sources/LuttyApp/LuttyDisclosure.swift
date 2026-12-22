@@ -199,6 +199,8 @@ struct LuttyDisclosure<Content: View, Accessory: View>: View {
                         if let systemImage {
                             Image(systemName: systemImage)
                                 .foregroundStyle(headingTint)
+                                // Symbols differ in width; one width keeps the titles in line.
+                                .frame(width: 20)
                         }
                         Text(title)
                             .font(section ? LuttyTheme.sectionFont : LuttyTheme.secondaryFont.weight(.semibold))

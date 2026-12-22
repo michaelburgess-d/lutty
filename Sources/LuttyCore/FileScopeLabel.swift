@@ -119,7 +119,7 @@ public enum FileScopeLabel {
         case .current:
             return .disabled(item: item, requirement: "open or select a file first")
         case .selected:
-            return .disabled(item: item, requirement: "select files in the tray or open Batch")
+            return .disabled(item: item, requirement: "select files in the Media Tray or open Batch")
         case .shown:
             if counts.total == 0 {
                 return .disabled(item: item, requirement: "open a folder or add files first")

@@ -190,7 +190,7 @@ struct ApplyEditsToPopover: View {
         let counts = workspace.fileScopeCounts
         switch form.scope {
         case .selected:
-            return "Select files in the tray, or choose another group."
+            return "Select files in the Media Tray, or choose another group."
         case .shown:
             return counts.total <= 1 ? "Add more files to the folder first." : "Clear filters to show other files."
         case .picked:

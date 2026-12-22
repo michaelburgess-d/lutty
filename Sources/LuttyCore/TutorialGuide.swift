@@ -168,9 +168,9 @@ public struct TutorialAction: Hashable, Sendable {
         case duplicateInvertedMask = "duplicate-inverted-mask"
         /// Picked a focus point in Styles › TouchUp › Depth Effects (`UX-218`).
         case depthPickFocus = "depth-pick-focus"
-        /// Raised Depth Blur in Styles › TouchUp › Depth Effects (`UX-218`).
+        /// Raised Background Blur in Styles › TouchUp › Depth Effects (`UX-218`).
         case depthBlur = "depth-blur"
-        /// Raised Atmospheric Haze in Styles › TouchUp › Depth Effects (`UX-218`).
+        /// Raised Haze in Styles › TouchUp › Depth Effects (`UX-218`).
         case depthHaze = "depth-haze"
         /// Chose Object mask or ran Find Objects on the active style layer (Plan 15).
         case maskObjects = "mask-objects"
@@ -388,7 +388,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .stabilise: "Stabilise Handheld Video"
         case .speed: "Slow Motion & Freeze Frames"
         case .smartMasks: "Mask a Subject"
-        case .depth: "Depth Blur & Haze"
+        case .depth: "Background Blur & Haze"
         case .objectTracking: "Follow an Object"
         case .frameFX: "Smooth & Enhance Video"
         // MEDIA, PROJECTS & EXPORT tutorials
@@ -465,7 +465,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .stabilise: "Smooth handheld shake on-device"
         case .speed: "Change clip speed and hold a frame"
         case .smartMasks: "Isolate a subject from its background"
-        case .depth: "Pick focus and add lens blur and haze"
+        case .depth: "Pick focus, blur the background and add haze"
         case .objectTracking: "Detect, bind, and follow one object"
         case .frameFX: "Add motion blur, preview 2 s, and upscale to 4K"
         // MEDIA, PROJECTS & EXPORT tutorials
@@ -578,22 +578,22 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .workflows: "You recorded the Warm style as a step on one clip in a Tutorial Workflow draft, saved the workflow, and applied it to two more clips at once. Next, switch to Graph view to branch by media properties, or add steps with Record Steps After Step."
         case .unify: "You added a photo and two clips to a reel, gave it the Memories Template, played a draft, and exported one MP4. Next, try another Template, reorder the shots in the reel, or add a soundtrack."
         case .cull: "You opened Media, switched to Cull mode, marked a Pick, and sent your picks to Batch. Next, try Auto-Pick Best in Groups, press X to reject, or click Export Picks."
-        case .shotMatch: "You matched a clip’s exposure and colour to a photo, compared them side by side, and eased the match with Strength. The Match Layer stays editable: Recompute, Remove or Undo it at any time, or right-click files in the media selector to match many at once."
+        case .shotMatch: "You matched a clip’s exposure and colour to a photo, compared them side by side, and eased the match with Strength. The Match Layer stays editable: Recompute, Remove or Undo it at any time, or right-click files in the Media Tray to match many at once."
         case .stabilise: "You analysed a handheld clip on-device, smoothed camera shake without black borders, and exported a steady copy. Next, try Tripod mode to lock a static shot, or trim shaky intros on the timeline to lower the zoom immediately."
         case .speed: "You split a clip into shots, slowed a shot to half speed with pitch preserved, inserted a freeze frame, and exported the retimed video. Next, expand Speed Ramp in the Speed popover or conform 120 fps clips 1:1."
         case .smartMasks: "You loaded the Sony RAW sample, added a style layer, isolated the subject on-device, inspected the matte with Mask Overlay, duplicated the layer with an inverted mask for the background, and exported your photo. Next, try Person or Brush masks or refine Feather and Expand."
-        case .depth: "You loaded the Sony RAW sample, picked focus on the flower with on-device depth estimation, raised Depth Blur, added Atmospheric Haze, and exported your photo. Next, try another aperture shape or press D to preview the depth map."
+        case .depth: "You loaded the Sony RAW sample, picked focus on the flower with on-device depth estimation, softened the background, added haze, and exported your photo. Next, try another aperture shape or press D to preview the depth map."
         case .objectTracking: "You loaded the Sony RAW sample, added a style layer, ran Find Objects on-device, bound the layer to the flower, tried the Sticky Object brush, duplicated the layer with an inverted mask for the background, and exported your photo. On video clips with a moving subject, turn on Follow Motion to follow the bound object until the next cut and use Correct Here… if the track drifts or reappears after an occlusion."
         case .frameFX: "You opened a video sample, added on-device motion blur, previewed a 2-second loop, chose YouTube 4K with Enhance Resolution, and exported an upscaled copy. Next, try Temporal Noise Reduction under Motion & Noise, or Optical Flow for smoother frame rates."
         // MEDIA, PROJECTS & EXPORT tutorials
         case .projects: "You went to the Project Hub, started a Photo & Video project, added the Sony RAW sample, styled it, saved the project, closed it, and reopened it from the Project Hub with your edits intact. Next, try Consolidate Media into Project… to keep copies of your media inside the project, or Project Settings… to rename it or show more tabs."
         case .copyEdits: "You styled one clip, copied its edits, selected two more clips and pasted the style onto both in one undoable step. Next, try Paste Edits Special… to choose which groups to paste, or Adjustments › More › Apply Edits to… to send edits to every shown or picked file."
         case .findSimilar: "You opened a clip and asked Apple Vision, on this Mac, to rank every file in the library by how alike it looks, then cleared the ranking to return to your previous sort. Next, right-click any tile and choose Find Similar, or combine it with Cull to pick the best of each look-alike group."
-        case .enhance: "You opened the Sony RAW sample, ran Enhance to correct it in one undoable step, switched one of its results off and on, and exported your photo. Next, open Enhance’s Steps… to choose which corrections it runs, or press E to enhance the current file from any editing tab."
+        case .enhance: "You opened the Sony RAW sample, ran Enhance to correct it in one undoable step, switched one of its results off and on, and exported your photo. Next, untick a step in the Enhance popover to leave it out, or press E to enhance the current file from any editing tab."
         case .exportSets: "You opened a clip, switched Export to Sets, and rendered the Video + Vertical + Poster set — a YouTube video, an Instagram Reel and a poster frame — in one run. Next, click Copy & Edit… to make your own set, or Export Selected on Batch to run a set on many files."
         case .audioCleanup: "You opened a clip with a real surf recording, calmed its steady background noise with Denoise, cut low rumble, normalised its loudness for your export preset, and exported a copy with the cleaned-up sound. Next, try Voice › Isolate on a clip with speech, an Equaliser curve, or Match Audio to make one clip sound like another."
         case .addTitle: "You added an Opening title to a clip, wrote your own words, moved it in the frame, set when it shows, and exported the titled video. Next, try an Enter or Exit Animation, a Backing, or Insert Token to fill in each file’s date or place."
-        case .videoFX: "You added a Light Leak to a clip, set its intensity, and exported the video with the effect. Next, click ◇ beside Intensity to keyframe it over time, try Glitch or VHS Retro, or insert a Freeze + Pop at the playhead."
+        case .videoFX: "You added a Light Leak to a clip, set its intensity, and exported the video with the effect. Next, click ◇ beside Intensity to keyframe it over time, try Glitch or VHS Retro, or insert a Freeze Frame with Pop at the playhead."
         // VIDEO tutorials (round 2)
         case .transitions: "You split a clip into two shots, blended the cut with a Cross Dissolve, set how long it lasts, and exported the video. Next, try Dip to Black or Whip Blur, or drag Audio Split under J / L Cut Audio Split to let the sound lead or trail the picture."
         case .clipMotion: "You gave a clip a slow Ken Burns push-in, fine-tuned it with a keyframe, and exported the moving shot. Next, try Drift Left or Punch In, change a keyframe’s Easing, or use Follow Subject to reframe around a tracked subject."
@@ -679,7 +679,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
 
     private static let batchSteps: [TutorialStep] = [
         .init(.init(.tab, "batch"), "Open Batch", "Click the Batch icon to work on several files at once."),
-        .init(.init(.select, "2"), on: "batch", samples: ["Lavender-Rec709", "Pacific-Arena-Cove-Stereo"], "Select two samples", "One of the two highlighted samples is on screen. Command-click the other one, in the grid or the tray, and both are selected. You can also click the check badge on each. A plain click only shows a file in the preview."),
+        .init(.init(.select, "2"), on: "batch", samples: ["Lavender-Rec709", "Pacific-Arena-Cove-Stereo"], "Select two samples", "One of the two highlighted samples is on screen. Command-click the other one, in the grid or the Media Tray, and both are selected. You can also click the check badge on each. A plain click only shows a file in the preview."),
         .init(.init(.applyKind, "Enhance"), on: "batch", "Choose Enhance", "Under Apply, click Enhance. It analyses and corrects each selected file on its own."),
         .init(.init(.apply), on: "batch", "Apply to the selection", "Click Enhance 2 selected files and wait while each sample is analysed. Both are enhanced, and one Undo restores them."),
         .init(.init(.tab, "export"), on: "batch", "Open Export", "Click Export Selected at the bottom of Batch. Export opens with your selected files."),
@@ -697,13 +697,13 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.pause), "Pause recording", "Click the highlighted pause button at the bottom right of the window. It shows on every tab while recording."),
         .init(.init(.tab, "automation"), "Open Workflows", "Click Workflows in the Batch | Workflows switcher to see the recorded step. If the switcher isn’t shown, click Batch in the rail first."),
         .init(.init(.saveWorkflow), on: "automation", "Save the workflow", "Under Save, click Save to keep the workflow in your library."),
-        .init(.init(.select, "2"), on: "automation", samples: ["Lavender-Stereo-Demo", "Pacific-Arena-Cove-Stereo"], "Select two more clips", "In the tray, command-click the highlighted Lavender · Stereo and Pacific Ocean · Stereo. The clip on screen is selected with them. A plain click only shows a file."),
+        .init(.init(.select, "2"), on: "automation", samples: ["Lavender-Stereo-Demo", "Pacific-Arena-Cove-Stereo"], "Select two more clips", "In the Media Tray, command-click the highlighted Lavender · Stereo and Pacific Ocean · Stereo. The clip on screen is selected with them. A plain click only shows a file."),
         .init(.init(.runWorkflow), on: "automation", "Apply to the selection", "Choose Selected files in Run Scope and click Apply. Both new clips get the Warm style, and one Undo restores them.")
     ]
 
     private static let unifySteps: [TutorialStep] = [
         .init(.init(.tab, "unify"), "Open Reel", "Click Compose in the rail, or Reel in a reel project, to build one reel from several files."),
-        .init(.init(.reelAdd, "3"), on: "unify", samples: ["Sony-RX100V-Flower", "Lavender-Rec709", "Pacific-Arena-Cove-Stereo"], "Add three samples", "In the tray, click the highlighted Sony RX100 V · RAW, Lavender · Rec.709 and Pacific Ocean · Stereo. Each click adds the shot to the end of the reel; clicking it again removes it."),
+        .init(.init(.reelAdd, "3"), on: "unify", samples: ["Sony-RX100V-Flower", "Lavender-Rec709", "Pacific-Arena-Cove-Stereo"], "Add three samples", "In the Media Tray, click the highlighted Sony RX100 V · RAW, Lavender · Rec.709 and Pacific Ocean · Stereo. Each click adds the shot to the end of the reel; clicking it again removes it."),
         .init(.init(.reelStyle, "memories"), on: "unify", "Choose Memories", "Under Template, click Memories for warm tones, soft vignettes and slow dissolves."),
         .init(.init(.reelDraft), on: "unify", "Play the reel", "Click Play to watch your reel. It plays straight from your shots, with the template’s cuts and styles."),
         .init(.init(.reelExport), on: "unify", "Export the reel", "Watch the preview, then click Export Reel at the top of the inspector and choose where to save. The tutorial finishes when the MP4 is ready.")
@@ -887,7 +887,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.style, StockLook.warm.rawValue), on: "looks", "Apply Warm", "Click Warm once to give the clip warmer colours."),
         .init(.init(.tab, "media"), "Open Media", "Click the Media icon to copy and paste edits."),
         .init(.init(.copyEdits), on: "media", "Copy the edits", "Under Selection, click Copy Edits (or press ⇧⌘C) to copy this clip’s edits."),
-        .init(.init(.select, "3"), on: "media", samples: ["Lavender-Rec709", "Lavender-Stereo-Demo", "Pacific-Arena-Cove-Stereo"], "Select the clips", "In the tray, command-click the highlighted Lavender · Stereo and Pacific Ocean · Stereo. Lavender · Rec.709 is on screen, so it is selected with them. A plain click only shows a file."),
+        .init(.init(.select, "3"), on: "media", samples: ["Lavender-Rec709", "Lavender-Stereo-Demo", "Pacific-Arena-Cove-Stereo"], "Select the clips", "In the Media Tray, command-click the highlighted Lavender · Stereo and Pacific Ocean · Stereo. Lavender · Rec.709 is on screen, so it is selected with them. A plain click only shows a file."),
         .init(.init(.pasteEdits), on: "media", "Paste onto the others", "Under Selection, click Paste Edits (or press ⇧⌘V). Warm is pasted onto both other clips in one step, and one Undo restores them.")
     ]
 
@@ -895,14 +895,14 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.tab, "media"), "Open Media", "Click the Media icon to search your library."),
         .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Load the sample video", "Click the highlighted sample to open it in the viewer."),
         .init(.init(.findSimilar), on: "media", samples: ["Lavender-SLog3-Cine-Derived", "Lavender-Stereo-Demo", "Pacific-Arena-Cove-Stereo", "Sony-RX100V-Flower"], "Find Similar", "Under Search & Filter, click Find Similar. Apple Vision compares the clip with every file in the library on this Mac and sorts the closest matches first."),
-        .init(.init(.clearSimilar), on: "media", "Clear the ranking", "See the other Lavender clips rise to the front of the tray. Then click × on the Similar to… chip to return to your previous sort.")
+        .init(.init(.clearSimilar), on: "media", "Clear the ranking", "See the other Lavender clips rise to the front of the Media Tray. Then click × on the Similar to… chip to return to your previous sort.")
     ]
 
     private static let enhanceSteps: [TutorialStep] = [
         .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a camera RAW sample."),
         .init(.init(.example, TutorialExampleKind.photo.rawValue), on: "media", samples: ["Sony-RX100V-Flower"], "Load the RAW sample", "Click the highlighted photo to open it in the viewer."),
         .init(.init(.enhance), on: "media", "Click Enhance", "Click Enhance above the preview (or press E). The first time, a card lists what it will do: click Enhance in the card. It analyses the photo on this Mac and corrects it in one undoable step."),
-        .init(.init(.enhanceResult), on: "media", "Fine-tune a result", "In the Enhance results (click the arrow beside Enhance if they’re closed), click one result to switch that correction off. Click it again to switch it back on."),
+        .init(.init(.enhanceResult), on: "media", "Fine-tune a result", "In the Enhance popover (click the arrow beside Enhance if it’s closed), untick one correction to switch it off. Tick it again to switch it back on."),
         .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose how to save your copy."),
         .init(.init(.preset, "instagram-feed"), on: "export", "Choose a photo preset", "Click Feed 4:5 for a shareable JPEG."),
         .init(.init(.exportScope), on: "export", "Export only the sample", "Open Files at the top of Export and choose Current file."),

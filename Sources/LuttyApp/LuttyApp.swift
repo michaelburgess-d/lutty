@@ -57,7 +57,7 @@ struct LuttyApp: App {
             CommandGroup(after: .toolbar) {
                 ViewingTransformMenu()
                 Divider()
-                // View ▸ Media Selector (Hidden, Strip, Grid; retired Rows omitted per UX-037).
+                // View ▸ Media Tray (Hidden, Strip, Grid; retired Rows omitted per UX-037).
                 AppMediaSelectorCommands(workspace: workspace)
                 Divider()
                 SafeZoneGuideCommands(workspace: workspace)
@@ -796,14 +796,14 @@ private struct LoadedRecordingMenuCommand: View {
     }
 }
 
-/// View ▸ Media Selector (`UX-019`, `UX-023`, `UX-037`): checkmarked selector size choices (`Hidden`, `Strip`,
+/// View ▸ Media Tray (`UX-019`, `UX-023`, `UX-037`): checkmarked selector size choices (`Hidden`, `Strip`,
 /// `Grid`). Retired `Rows` is omitted from the menu and migrates to `Strip`.
 private struct AppMediaSelectorCommands: View {
     let workspace: Workspace
 
     var body: some View {
         let selectorSize = workspace.layout.selector.resolvedAppSize
-        Picker("Media Selector", selection: Binding(
+        Picker("Media Tray", selection: Binding(
             get: { selectorSize },
             set: { workspace.setSelectorSize($0) }
         )) {
@@ -920,7 +920,7 @@ private struct GoMenuCommands: View {
     }
 }
 
-/// Media menu (`UX-023`): triage marks, Cull Mode (`⌥C`), crop/zoom, frame capture, Enhance, and Revert Edits.
+/// Media menu (`UX-023`): triage marks, Cull Mode (`⌥C`), crop/zoom, frame capture and Enhance.
 /// Unmodified single-key shortcuts (`P`, `X`, `U`, `C`, `1`, `2`, `E`) render as trailing label text so they
 /// never hijack `ShortcutRouter` or focused text fields.
 private struct MediaMenuCommands: View {
@@ -1044,10 +1044,6 @@ private struct MediaMenuCommands: View {
                 .disabled(enhanceAvailability.isDisabled)
                 .help(enhanceAvailability.tooltip(whenEnabled: "Run automatic colour and tone enhancement on the current file."))
         }
-
-        Divider()
-
-        RevertEditsMenuButton(workspace: workspace, settings: settings, includeShortcut: false)
     }
 }
 
@@ -1157,12 +1153,10 @@ private struct ClipMenuCommands: View {
     }
 }
 
-/// Shared Revert Edits menu item (`⌥⇧⌘R`) used in both Edit and Media menus (`UX-023`, `UXP-9`).
-/// Only the primary Edit menu item registers `.keyboardShortcut` so AppKit has no duplicate menu-highlight ambiguity.
+/// The Edit menu's Revert Edits (`⌥⇧⌘R`), its only menu item (`UX-023`, `UXP-9`).
 private struct RevertEditsMenuButton: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var settings: LuttySettings
-    var includeShortcut = true
 
     var body: some View {
         let availability = ActionAvailability.firstBlocker([
@@ -1172,7 +1166,7 @@ private struct RevertEditsMenuButton: View {
         ])
         let fileName = workspace.selection?.lastPathComponent ?? "this file"
         Button("Revert Edits", action: workspace.resetCurrentEdits)
-            .menuShortcut(includeShortcut ? .resetEdits : nil, in: settings.shortcuts)
+            .menuShortcut(.resetEdits, in: settings.shortcuts)
             .disabled(availability.isDisabled)
             .help(availability.tooltip(
                 whenEnabled: "Revert edits on \(fileName) to its original look. Undo (⌘Z) restores them."
@@ -1326,7 +1320,7 @@ private final class TextUndoMenuTracker: ObservableObject {
     }
 }
 
-/// The Edit menu's single Undo/Redo pair with `Edit History…` below it (plan 65 UX-009, UXP-7), replacing the
+/// The Edit menu's single Undo/Redo pair with `History…` below it (plan 65 UX-009, UXP-7), replacing the
 /// system `.undoRedo` group. Titles name the next step and its target: media edits use
 /// `EditHistoryLabelFormatter` so the menu matches the preview tray and History, and the reel, Composite,
 /// Capture Layout Studio and Workflows › Graph stacks use their own step titles. While an editable text field
@@ -1342,7 +1336,7 @@ struct UnifiedHistoryMenuCommands: View {
 
     var body: some View {
         pair
-        Button("Edit History…", action: workspace.openHistory)
+        Button("History…", action: workspace.openHistory)
             .menuShortcut(.showHistory, in: settings.shortcuts)
             .disabled(!workspace.loadedExamples)
             .help(workspace.loadedExamples

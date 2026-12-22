@@ -1,6 +1,6 @@
 import Foundation
 
-/// Locale-safe (`en_US_POSIX`), carry-safe timecode, duration, and byte formatters shared across `LuttyApp`.
+/// Locale-safe (`en_US_POSIX`), carry-safe timecode, duration, and byte formatters shared across Lutty.
 ///
 /// Every formatter clamps non-finite or negative values to `0` and rounds integer ticks (seconds, tenths, or
 /// centiseconds) before decomposing minutes/hours so rollover boundaries never produce `"0:60.0"` or `"00:59.00"`.

@@ -20,8 +20,8 @@ struct EditHistoryLabelFormatterTests {
         #expect(EditHistoryLabelFormatter.actionTitle(for: single) == "Change Crop · Lavender-Rec709.mov")
         #expect(EditHistoryLabelFormatter.title(for: .undo, entry: single) == "Undo Change Crop · Lavender-Rec709.mov")
         #expect(EditHistoryLabelFormatter.title(for: .redo, entry: single) == "Redo Change Crop · Lavender-Rec709.mov")
-        #expect(EditHistoryLabelFormatter.nextHeader(for: .undo, entry: single) == "Next Undo: Change Crop · Lavender-Rec709.mov (Picture)")
-        #expect(EditHistoryLabelFormatter.nextHeader(for: .redo, entry: single) == "Next Redo: Change Crop · Lavender-Rec709.mov (Picture)")
+        #expect(EditHistoryLabelFormatter.nextHeader(for: .undo, entry: single) == "Next Undo: Change Crop · Lavender-Rec709.mov (TouchUp & Frame)")
+        #expect(EditHistoryLabelFormatter.nextHeader(for: .redo, entry: single) == "Next Redo: Change Crop · Lavender-Rec709.mov (TouchUp & Frame)")
         #expect(EditHistoryLabelFormatter.lastCommandReadout(for: single) == "Change Crop · Lavender-Rec709.mov")
 
         let twoFiles = entry(label: "Mark Pick", scope: .media, media: [asset, other])

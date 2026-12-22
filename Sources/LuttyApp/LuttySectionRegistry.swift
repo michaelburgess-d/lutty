@@ -169,7 +169,6 @@ enum LuttySectionRegistry {
     private static let styles: [LuttySectionEntry] = [
         .section("styles.library", .page(.looks)),
         .group("styles.library.suggested", .page(.looks)),
-        .group("styles.library.display", .page(.looks)),
         .section("styles.controls", .page(.looks)),
         .section("styles.layers", .page(.looks)),
         // Shot Match sits in Adjustments; its id keeps the saved open state from when it sat in Local Masks.
