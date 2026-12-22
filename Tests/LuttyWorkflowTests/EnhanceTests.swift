@@ -42,6 +42,15 @@ struct EnhanceTests {
         return FrameAdvice(suggestion: suggestion, summary: suggestion.reason, sourceSize: CGSize(width: 64, height: 36))
     }
 
+    private static func analyzers() -> Enhance.Analyzers {
+        Enhance.Analyzers(
+            estimateStyleControls: { _, _, method in sampleEstimate(method: method) },
+            frameAdvice: { _, grade, _ in level(grade) },
+            measureLoudness: { _, _, _ in .measured(-25) },
+            hasAudioTrack: { _, _ in true }
+        )
+    }
+
     private static let unused = Enhance.Analyzers(
         estimateStyleControls: { _, _, method in
             Issue.record("Style control analysis should have been skipped")
@@ -61,17 +70,6 @@ struct EnhanceTests {
             return false
         }
     )
-
-    @Test func allStepsOwnStrictlyDisjointFields() {
-        var seen: Set<String> = []
-        for step in EnhanceStep.allCases {
-            let fields = step.ownedFieldNames
-            #expect(!fields.isEmpty, "Step \(step.rawValue) must own at least one field")
-            for field in fields {
-                #expect(seen.insert(field).inserted, "Field \(field) owned by multiple Enhance steps")
-            }
-        }
-    }
 
     @Test func combinesAllDisjointStepsInOrderWithSingleStyleEstimatePass() async throws {
         var grade = Grade()
@@ -157,6 +155,20 @@ struct EnhanceTests {
         #expect(replayed.cropRectangle == result.after.cropRectangle)
         #expect(replayed.audio == result.after.audio)
         #expect(replayed.stabilisation == result.after.stabilisation)
+
+        // No two steps change the same field, so their order can't matter.
+        let owned = EnhanceStep.allCases.flatMap(\.ownedFieldNames)
+        #expect(EnhanceStep.allCases.allSatisfy { !$0.ownedFieldNames.isEmpty } && Set(owned).count == owned.count)
+
+        // A step that fails is reported and doesn't stop the others.
+        var failing = Self.analyzers()
+        failing.frameAdvice = { _, _, _ in throw LuttyError.message("Frame reader failed.") }
+        let partial = try await Enhance.run(Grade(), source: Self.clip, options: .init(steps: [.tone, .level, .audio]),
+                                            analyzers: failing)
+        #expect(partial.outcomes.map(\.state) == [.applied, .unavailable, .applied])
+        #expect(partial.outcomes[1].summary == "Frame reader failed.")
+        #expect(partial.after.cropRectangle == nil)
+        #expect(partial.after.picture.exposure == 0.35 && partial.after.audio.normalizeLoudness)
     }
 
     @Test func manualEditsSkipOnlyTheirOwningDisjointStep() async throws {
@@ -204,37 +216,30 @@ struct EnhanceTests {
         clarityEdited.picture.sharpness = 0.15
         let clarityStatus = Enhance.status(for: clarityEdited, source: Self.still, options: .init(steps: [.clarity]))
         #expect(clarityStatus.map(\.state) == [.ok])
-    }
 
-    @Test func preservesManualStraightenAndPerspective() async throws {
-        var edits = Grade()
-        edits.geometry.straighten = 0.1
-        let options = Enhance.Options(steps: [.level])
-        let levelled = try await Enhance.run(edits, source: Self.still, options: options, analyzers: Self.unused)
-        #expect(levelled.after.geometry == edits.geometry)
-        #expect(levelled.outcomes.first?.state == .ok)
-        edits.geometry.straighten = 0
-        edits.geometry.vertical = 2
-        let squared = try await Enhance.run(edits, source: Self.still, options: options, analyzers: Self.unused)
-        #expect(squared.after.geometry == edits.geometry)
-        #expect(squared.outcomes.first?.state == .ok)
-    }
+        // A frame levelled or squared by hand is left alone, without measuring it.
+        for (path, value) in [(\PictureGeometry.straighten, 0.1), (\.vertical, 2)] {
+            var framed = Grade()
+            framed.geometry[keyPath: path] = value
+            let result = try await Enhance.run(framed, source: Self.still, options: .init(steps: [.level]), analyzers: Self.unused)
+            #expect(result.after.geometry == framed.geometry && result.outcomes.map(\.state) == [.ok])
+        }
 
-    @Test func preservesAudioOverridesGuardsRetimeAndHandlesAudioCleanAndStabilise() async throws {
-        let options = Enhance.Options(steps: [.audio])
+        // So is sound that was muted, removed, levelled or turned up by hand.
+        let audioOnly = Enhance.Options(steps: [.audio])
         let keyPaths: [WritableKeyPath<AudioEdits, Bool>] = [\.muted, \.removed, \.normalizeLoudness]
         for keyPath in keyPaths {
             var grade = Grade()
             grade.audio[keyPath: keyPath] = true
-            let result = try await Enhance.run(grade, source: Self.clip, options: options, analyzers: Self.unused)
+            let result = try await Enhance.run(grade, source: Self.clip, options: audioOnly, analyzers: Self.unused)
             #expect(result.after.audio == grade.audio)
             let expected: EnhanceOutcome.State = keyPath == \.normalizeLoudness ? .ok : .off
             #expect(result.outcomes.first?.state == expected)
         }
-        var grade = Grade()
-        grade.audio.gainDB = 3
-        let manual = try await Enhance.run(grade, source: Self.clip, options: options, analyzers: Self.unused)
-        #expect(manual.after.audio == grade.audio)
+        var loud = Grade()
+        loud.audio.gainDB = 3
+        let manual = try await Enhance.run(loud, source: Self.clip, options: audioOnly, analyzers: Self.unused)
+        #expect(manual.after.audio == loud.audio)
         #expect(manual.outcomes.first?.state == .ok)
 
         // Audio Clean-Up skips when noiseReduction or highPassHz is already set, or clip has no audio.
@@ -258,33 +263,16 @@ struct EnhanceTests {
         #expect(stabSkipped.outcomes.first?.state == .ok)
 
         // Retime guard on loudness analysis.
-        grade.audio = AudioEdits()
+        loud.audio = AudioEdits()
         let retimed = """
         {"rippleDelete":true,"sections":[{"id":"00000000-0000-0000-0000-000000000000","start":0,
         "disposition":"keep","rateNumerator":2,"rateDenominator":1}]}
         """
-        grade.timeline = try JSONDecoder().decode(TimelineEdits.self, from: Data(retimed.utf8))
-        let guarded = try await Enhance.run(grade, source: Self.clip, options: options, analyzers: Self.unused)
+        loud.timeline = try JSONDecoder().decode(TimelineEdits.self, from: Data(retimed.utf8))
+        let guarded = try await Enhance.run(loud, source: Self.clip, options: audioOnly, analyzers: Self.unused)
         #expect(guarded.outcomes.first?.state == .unavailable)
         #expect(guarded.outcomes.first?.summary.contains("speed changes") == true)
-        #expect(guarded.after.audio == grade.audio)
-    }
-
-    @Test func letsOtherStepsSucceedAfterAnAnalyzerError() async throws {
-        let analyzers = Enhance.Analyzers(
-            estimateStyleControls: { _, _, method in Self.sampleEstimate(method: method) },
-            frameAdvice: { _, _, _ in throw LuttyError.message("Frame reader failed.") },
-            measureLoudness: { _, _, _ in .measured(-22) },
-            hasAudioTrack: { _, _ in true }
-        )
-        let result = try await Enhance.run(Grade(), source: Self.clip,
-                                           options: .init(steps: [.tone, .level, .audio]),
-                                           analyzers: analyzers)
-        #expect(result.outcomes.map(\.state) == [.applied, .unavailable, .applied])
-        #expect(result.outcomes[1].summary == "Frame reader failed.")
-        #expect(result.after.cropRectangle == nil)
-        #expect(result.after.picture.exposure == 0.35)
-        #expect(result.after.audio.normalizeLoudness)
+        #expect(guarded.after.audio == loud.audio)
     }
 
     @Test func cancellationThrowsInsteadOfReturningPartialChanges() async {
@@ -305,19 +293,14 @@ struct EnhanceTests {
     }
 
     @Test func dropsOnlyStaleDisjointStepsAndKeepsUnrelatedEdits() async throws {
-        let analyzers = Enhance.Analyzers(
-            estimateStyleControls: { _, _, method in Self.sampleEstimate(method: method) },
-            frameAdvice: { _, grade, _ in Self.level(grade) },
-            measureLoudness: { _, _, _ in .measured(-25) },
-            hasAudioTrack: { _, _ in true }
-        )
+        let analyzers = Self.analyzers()
         let result = try await Enhance.run(Grade(), source: Self.clip,
                                            options: .init(steps: [.tone, .whiteBalance, .level, .audio]),
                                            analyzers: analyzers)
         var newer = Grade()
-        newer.picture.warmth = 0.25 // invalidates ONLY .whiteBalance!
-        newer.crop = .square        // invalidates ONLY .level!
-        newer.audio.gainDB = 4      // invalidates ONLY .audio!
+        newer.picture.warmth = 0.25 // invalidates only .whiteBalance
+        newer.crop = .square        // invalidates only .level
+        newer.audio.gainDB = 4      // invalidates only .audio
         let rebased = result.applying(to: newer)
         #expect(rebased.outcomes.map(\.step) == [.tone])
         #expect(rebased.grade.picture.exposure == 0.35)
@@ -339,18 +322,8 @@ struct EnhanceTests {
         #expect(excluded.outcomes.map(\.step) == [.tone, .whiteBalance])
         #expect(excluded.grade.cropRectangle == nil)
         #expect(excluded.grade.audio.normalizeLoudness)
-    }
 
-    @Test func revertsOnlyAReceiptsChangedFieldsAndRejectsAnEditedField() async throws {
-        let analyzers = Enhance.Analyzers(
-            estimateStyleControls: { _, _, method in Self.sampleEstimate(method: method) },
-            frameAdvice: { _, grade, _ in Self.level(grade) },
-            measureLoudness: { _, _, _ in .measured(-24) },
-            hasAudioTrack: { _, _ in true }
-        )
-        let result = try await Enhance.run(Grade(), source: Self.clip,
-                                           options: .init(steps: [.tone, .whiteBalance, .level, .audio]),
-                                           analyzers: analyzers)
+        // Undoing one step later leaves the other steps and newer edits, and refuses once its own field was edited.
         var current = result.after
         current.audio.gainDB = 2
         let withoutAudio = try #require(result.reverting(.audio, in: current))
@@ -360,7 +333,6 @@ struct EnhanceTests {
         #expect(withoutAudio.picture.exposure == 0.35)
         #expect(withoutAudio.picture.warmth == -0.14)
 
-        // Reverting whiteBalance leaves tone untouched!
         let withoutWB = try #require(result.reverting(.whiteBalance, in: current))
         #expect(withoutWB.picture.warmth == 0)
         #expect(withoutWB.picture.tint == 0)

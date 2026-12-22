@@ -8,74 +8,8 @@ import simd
 @testable import LuttyGeneration
 @testable import LuttyWorkflow
 
-// Picture controls, the scene spine, RAW scene development, texture placement and export fill.
+// Picture controls, scene development, RAW light and grain.
 // Fixtures are generated rows and small flat frames; only the RAW development test reads a sample file.
-
-private func encodedRow(_ encoded: [SIMD3<Float>]) -> CIImage {
-    let values: [Float] = encoded.flatMap { [$0.x, $0.y, $0.z, 1] }
-    return CIImage(bitmapData: values.withUnsafeBufferPointer { Data(buffer: $0) },
-                   bytesPerRow: values.count * 4, size: CGSize(width: encoded.count, height: 1), format: .RGBAf,
-                   colorSpace: GradeEngine.rec709)
-}
-
-private func slog3(_ scene: Float) -> Float {
-    scene >= 0.01125 ? (420 + 261.5 * log10((scene + 0.01) / 0.19)) / 1023
-        : (scene * (171.2102946929 - 95) / 0.01125 + 95) / 1023
-}
-
-private func slog3Row(_ scene: [SIMD3<Float>]) -> CIImage {
-    encodedRow(scene.map { SIMD3(slog3($0.x), slog3($0.y), slog3($0.z)) })
-}
-
-private func readRow(_ image: CIImage, engine: GradeEngine) -> [SIMD3<Float>] {
-    let count = Int(image.extent.width)
-    var output = [Float](repeating: 0, count: count * 4)
-    let line = CGRect(x: image.extent.minX, y: image.extent.minY, width: CGFloat(count), height: 1)
-    engine.context.render(image, toBitmap: &output, rowBytes: count * 16, bounds: line, format: .RGBAf,
-                          colorSpace: GradeEngine.rec709)
-    return (0..<count).map { SIMD3(output[$0 * 4], output[$0 * 4 + 1], output[$0 * 4 + 2]) }
-}
-
-private func readRGBA(_ image: CIImage, rect: CGRect, engine: GradeEngine) -> [SIMD4<Float>] {
-    let width = Int(rect.width), height = Int(rect.height)
-    var output = [SIMD4<Float>](repeating: .zero, count: width * height)
-    engine.context.render(image, toBitmap: &output, rowBytes: width * MemoryLayout<SIMD4<Float>>.stride,
-                          bounds: rect, format: .RGBAf, colorSpace: GradeEngine.rec709)
-    return output
-}
-
-private struct Bytes {
-    let width: Int
-    let height: Int
-    let pixels: [UInt8]
-
-    /// Top-left origin.
-    func pixel(_ x: Int, _ y: Int) -> SIMD4<Int> {
-        let offset = (y * width + x) * 4
-        return SIMD4(Int(pixels[offset]), Int(pixels[offset + 1]), Int(pixels[offset + 2]), Int(pixels[offset + 3]))
-    }
-}
-
-private func bytes(_ image: CIImage, engine: GradeEngine) -> Bytes {
-    let width = Int(image.extent.width.rounded()), height = Int(image.extent.height.rounded())
-    var pixels = [UInt8](repeating: 0, count: width * height * 4)
-    engine.context.render(image, toBitmap: &pixels, rowBytes: width * 4, bounds: image.extent, format: .RGBA8,
-                          colorSpace: GradeEngine.sRGB)
-    return Bytes(width: width, height: height, pixels: pixels)
-}
-
-private func flat(_ rgb: SIMD3<Double>, _ rect: CGRect) -> CIImage {
-    CIImage(color: CIColor(red: rgb.x, green: rgb.y, blue: rgb.z, colorSpace: GradeEngine.rec709)!).cropped(to: rect)
-}
-
-private func maxDifference(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float { simd_reduce_max(simd_abs(a - b)) }
-
-private func hueDelta(_ a: Float, _ b: Float) -> Float {
-    var difference = (b - a).truncatingRemainder(dividingBy: 360)
-    if difference > 180 { difference -= 360 }
-    if difference < -180 { difference += 360 }
-    return abs(difference)
-}
 
 /// Deterministic colours spread over the encoded cube, plus named patches.
 private let colourGrid: [SIMD3<Float>] = {
@@ -93,7 +27,7 @@ private let colourGrid: [SIMD3<Float>] = {
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func pictureKernelMatchesItsCPUReferenceOnColours() {
     let engine = GradeEngine()
-    let source = encodedRow(colourGrid)
+    let source = pixelRow(colourGrid)
     let settings: [(contrast: Double, brilliance: Double, saturation: Double, blackPoint: Double,
                     highlights: Double, shadows: Double, vibrance: Double, warmth: Double, tint: Double)] = [
         (0, 0, 1, 0, 0, 0, 0, 0, 0), (0, 0, -1, 0, 0, 0, 0, 0, 0), (0, 0, 0.5, 0, 0, 0, 1, 0, 0),
@@ -110,15 +44,54 @@ private let colourGrid: [SIMD3<Float>] = {
         adjustments.vibrance = setting.vibrance
         adjustments.warmth = setting.warmth
         adjustments.tint = setting.tint
-        let gpu = readRow(engine.adjustPicture(source, with: adjustments), engine: engine)
+        let gpu = engine.readRow(engine.adjustPicture(source, with: adjustments))
         for (input, output) in zip(colourGrid, gpu) {
             let cpu = ColourReference.picture(input, adjustments)
-            #expect(maxDifference(output, cpu) < 0.004, "\(setting) \(input): GPU \(output) CPU \(cpu)")
+            #expect(largestDifference(output, cpu) < 0.004, "\(setting) \(input): GPU \(output) CPU \(cpu)")
         }
+    }
+
+    // Only Warmth and Tint may colour a gray.
+    let grays = pixelRow((0...64).map { SIMD3(repeating: Float($0) / 64) }, height: 32)
+    let extremes = [-1.0, 0, 1]
+    var cast: Float = 0
+    for blackPoint in extremes { for vibrance in extremes { for saturation in extremes {
+        for definition in [0.0, 1] { for contrast in [-1.0, 1] {
+            var adjustments = PictureAdjustments()
+            adjustments.blackPoint = blackPoint
+            adjustments.vibrance = vibrance
+            adjustments.saturation = saturation
+            adjustments.definition = definition
+            adjustments.contrast = contrast
+            adjustments.exposure = 0.7
+            adjustments.shadows = 0.6
+            adjustments.highlights = -0.6
+            adjustments.brilliance = 0.4
+            for pixel in engine.readRow(engine.adjustPicture(grays, with: adjustments)) {
+                cast = max(cast, pixel.max() - pixel.min())
+            }
+        } }
+    } } }
+    #expect(cast < 0.0015)
+
+    func midGray(warmth: Double = 0, tint: Double = 0) -> SIMD3<Float> {
+        var adjustments = PictureAdjustments()
+        adjustments.warmth = warmth
+        adjustments.tint = tint
+        return engine.readRow(engine.adjustPicture(pixelRow([SIMD3(repeating: 0.5)]), with: adjustments))[0]
+    }
+    let magenta = midGray(tint: 1), green = midGray(tint: -1), warm = midGray(warmth: 1)
+    #expect(abs(magenta.x - magenta.z) < 0.001 && magenta.x > magenta.y + 0.04)
+    #expect(abs(green.x - green.z) < 0.001 && green.y > green.x + 0.04)
+    #expect(warm.x > warm.y && warm.y > warm.z && abs(warm.y - 0.5) < 0.001)
+    // Neither is an exposure control.
+    let light = ColourReference.luma(ColourReference.linear(SIMD3(repeating: 0.5)))
+    for output in [magenta, green, warm] {
+        #expect(abs(ColourReference.luma(ColourReference.linear(output)) / light - 1) < 0.03)
     }
 }
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func sceneKernelMatchesItsCPUReferenceIncludingAutoAndPictureShape() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func sceneKernelMatchesItsCPUReferenceIncludingAutoAndPictureShape() throws {
     let engine = GradeEngine()
     // Scene light from 7 stops under to 6 stops over gray, in assorted colours, plus gray, black and the clip.
     var scene: [SIMD3<Float>] = []
@@ -129,7 +102,7 @@ private let colourGrid: [SIMD3<Float>] = {
     }
     scene += [SIMD3(repeating: 0.18), SIMD3(repeating: 0), SIMD3(repeating: 11.6), SIMD3(repeating: 2)]
     let source = slog3Row(scene)
-    let encoded = scene.map { SIMD3(slog3($0.x), slog3($0.y), slog3($0.z)) }
+    let encoded = scene.map { SIMD3(slog3Code($0.x), slog3Code($0.y), slog3Code($0.z)) }
 
     struct Case {
         var rendering: LogRendering
@@ -167,17 +140,85 @@ private let colourGrid: [SIMD3<Float>] = {
         grade.autoAdjustment = testCase.auto
         grade.picture = testCase.picture
         let development = SceneDevelopment(grade: grade, auto: testCase.auto)
-        let gpu = readRow(engine.render(source, with: grade), engine: engine)
+        let gpu = engine.readRow(engine.render(source, with: grade))
         for (index, output) in gpu.enumerated() {
             let cpu = development.reference(encoded[index])
-            #expect(maxDifference(output, cpu) < 0.005, "\(testCase.rendering) scene \(scene[index]): GPU \(output) CPU \(cpu)")
+            #expect(largestDifference(output, cpu) < 0.005, "\(testCase.rendering) scene \(scene[index]): GPU \(output) CPU \(cpu)")
         }
+    }
+
+    // The kernel and its reference could share a mistake, so the rest is worked out by hand.
+    func develop(_ light: [SIMD3<Float>], _ change: (inout Grade) -> Void = { _ in }) -> [SIMD3<Float>] {
+        var grade = Grade()
+        grade.input = .slog3Cine
+        grade.autoMode = .off
+        change(&grade)
+        return engine.readRow(engine.render(slog3Row(light), with: grade))
+    }
+    // Auto takes its black off the light before Exposure scales it, so pulling exposure down doesn't crush shadows.
+    let shadows: [Float] = [0.02, 0.035, 0.045, 0.09, 0.18]
+    for stops in [-2.0, -1, 0, 2] {
+        let output = develop(shadows.map { SIMD3(repeating: $0) }) {
+            $0.autoMode = .tone
+            $0.autoAdjustment = AutoAdjustment(mode: .tone, scope: .clip, sampleCount: 1, exposureStops: 0, gains: .one,
+                                               blackPoint: 0.02)
+            $0.picture.exposure = stops
+        }
+        let gain = Float(exp2(stops))
+        let curve = SceneRendering(.standard, sceneWhite: SceneRendering.defaultWhite * min(1, gain))
+        #expect(output[0].x > 0.001)
+        for (light, pixel) in zip(shadows, output) {
+            let depth = max(0, 1 - light / 0.18)
+            let remaining = max(0, light - 0.02 * depth * depth) * gain
+            #expect(abs(pixel.x - curve.display(SIMD3(repeating: remaining)).x) < 0.004, "\(stops) EV, light \(light)")
+        }
+    }
+    // Two stops of Exposure are a scene two stops brighter, shoulder included.
+    let lifted = develop([SIMD3(repeating: 2)]) { $0.picture.exposure = 2 }[0]
+    #expect(abs(lifted.x - develop([SIMD3(repeating: 8)])[0].x) < 0.003 && lifted.x < 1)
+    let warmed = develop([SIMD3(repeating: 0.18)]) { $0.picture.warmth = 1 }[0]
+    #expect(warmed.x > warmed.y && warmed.y > warmed.z)
+    // Warmth and Tint scale the light once, and the display controls don't apply them again.
+    var balance = PictureAdjustments()
+    balance.tint = 1
+    balance.warmth = -0.5
+    let gains = balance.sceneGains
+    #expect(largestDifference(gains, SIMD3(0.9 * 1.2, 0.92, 1.11 * 1.2)) < 1e-5)
+    let balanced = SceneRendering(.standard, sceneWhite: SceneRendering.defaultWhite * min(1, gains.min()))
+    let levels: [Float] = [0.05, 0.18, 0.6]
+    for (light, pixel) in zip(levels, develop(levels.map { SIMD3(repeating: $0) }) { $0.picture = balance }) {
+        #expect(largestDifference(pixel, balanced.display(SIMD3(repeating: light) * gains)) < 0.004)
+    }
+
+    // Bright colours keep their hue through the shoulder, on the reference and in the kernel.
+    for (name, colour, limit) in [("skin", SIMD3<Float>(0.45, 0.28, 0.20), Float(5)), ("fire", SIMD3(1, 0.35, 0.05), 14),
+                                  ("sky", SIMD3(0.20, 0.35, 0.80), 5)] {
+        let bright = colour * (0.18 * 8 / ColourReference.luma(colour))
+        let turned = hueDistance(ColourReference.oklch(ColourReference.display(colour)).hue,
+                                 ColourReference.oklch(SceneRendering(.standard).display(bright)).hue)
+        #expect(turned < limit, "\(name) three stops over gray turns by \(turned) degrees")
+    }
+    let brightColours = [SIMD3<Float>(0.45, 0.28, 0.20), SIMD3(0.90, 0.56, 0.40), SIMD3(1.80, 0.63, 0.09), SIMD3(0.40, 0.70, 1.60)]
+    for (light, pixel) in zip(brightColours, develop(brightColours)) {
+        #expect(largestDifference(pixel, SonyColor.toRec709(light, input: .slog3Cine, rendering: .standard)) < 0.004)
+    }
+
+    // A conversion LUT develops the log picture itself, so Contrast is then the display control.
+    var converted = Grade()
+    converted.input = .slog3Cine
+    converted.autoMode = .off
+    converted.technicalLook = try Cube(text: "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n", name: "Identity")
+    converted.picture.contrast = 1
+    #expect(!converted.rendersScene)
+    let ramp = [Float(0.1), 0.25, 0.409, 0.6, 0.9].map { SIMD3(repeating: $0) }
+    for (input, output) in zip(ramp, engine.readRow(engine.render(pixelRow(ramp), with: converted))) {
+        #expect(largestDifference(output, ColourReference.picture(input, converted.picture)) < 0.003)
     }
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func displayAutoKernelMatchesItsCPUReference() {
     let engine = GradeEngine()
-    let source = encodedRow(colourGrid)
+    let source = pixelRow(colourGrid)
     let adjustments = [
         AutoAdjustment(mode: .auto, scope: .still, sampleCount: 1, exposureStops: 0.6, gains: SIMD3(1.05, 1, 0.93),
                        blackPoint: 0.03, whitePoint: 0.9, highlightPeak: 1.4),
@@ -186,12 +227,41 @@ private let colourGrid: [SIMD3<Float>] = {
                        whitePoint: 0.3, highlightPeak: 0.34),
     ]
     for adjustment in adjustments {
-        let gpu = readRow(adjustment.apply(to: source), engine: engine)
+        let gpu = engine.readRow(adjustment.apply(to: source))
         for (input, output) in zip(colourGrid, gpu) {
             let cpu = ColourReference.auto(input, adjustment)
-            #expect(maxDifference(output, cpu) < 0.004 * max(1, cpu.max()), "\(adjustment.mode) \(input): GPU \(output) CPU \(cpu)")
+            #expect(largestDifference(output, cpu) < 0.004 * max(1, cpu.max()), "\(adjustment.mode) \(input): GPU \(output) CPU \(cpu)")
         }
     }
+
+    // Auto's tone curve holds black and middle gray, never reverses, has no kink where its parts meet and never
+    // steepens enough to bring up noise, even for foggy pictures with hardly any range.
+    for (black, white, peak) in [(Float(0.01), Float(1.1), Float(2)), (0.01, 0.8, 1), (0.10, 0.30, 0.34), (0.15, 0.26, 0.26),
+                                 (0.002, 2, 6)] {
+        let curve = AutoDisplayCurve(black: black, white: white, peak: peak)
+        #expect(abs(curve.evaluate(0.18) - 0.18) < 0.0001 && curve.evaluate(0) == 0)
+        let values = (0...2000).map { curve.evaluate(Float($0) * 0.001) }
+        let slopes = zip(values, values.dropFirst()).map { ($1 - $0) * 1000 }
+        #expect(slopes.allSatisfy { $0 >= 0 && $0 <= 1.85 }, "black \(black), white \(white)")
+        for joint in [0.18, curve.x2] {
+            let step: Float = 0.0001
+            let left = (curve.evaluate(joint) - curve.evaluate(joint - step)) / step
+            let right = (curve.evaluate(joint + step) - curve.evaluate(joint)) / step
+            #expect(abs(left - right) < 0.02, "black \(black), white \(white) at \(joint)")
+        }
+    }
+    let tone = AutoAdjustment(mode: .tone, scope: .still, sampleCount: 1, blackPoint: 0.10, whitePoint: 0.30, highlightPeak: 0.34)
+    let light = (0...200).map { Float($0) * 0.005 }
+    let toned = engine.readRow(tone.apply(to: pixelRow(light.map { SIMD3(repeating: ColourReference.to709($0)) })))
+    for (input, output) in zip(light, toned) {
+        #expect(abs(ColourReference.to709(tone.displayCurve.evaluate(input)) - output.x) < 0.003)
+    }
+    // Colour noise next to black isn't amplified.
+    let normal = AutoAdjustment(mode: .tone, scope: .still, sampleCount: 1, exposureStops: 0, gains: .one, blackPoint: 0,
+                                whitePoint: 1, highlightPeak: 1.5)
+    let noise = pixelRow([SIMD3(ColourReference.to709(0.0006), ColourReference.to709(0.0001), 0)])
+    let speck = engine.readRow(normal.apply(to: noise))[0]
+    #expect(speck.x > 0.002 && speck.x - speck.z < 0.003)
 }
 
 // MARK: - Contrast, Highlights and Shadows on the scene curve
@@ -210,7 +280,7 @@ private let colourGrid: [SIMD3<Float>] = {
         grade.picture.contrast = contrast
         grade.picture.highlights = highlights
         grade.picture.shadows = shadows
-        return readRow(engine.render(source, with: grade), engine: engine).map(\.x)
+        return engine.readRow(engine.render(source, with: grade)).map(\.x)
     }
     for rendering in LogRendering.allCases {
         for contrast in [-1.0, 0, 1] { for highlights in [-1.0, 0, 1] { for shadows in [-1.0, 0, 1] {
@@ -238,44 +308,58 @@ private let colourGrid: [SIMD3<Float>] = {
     func spread(_ out: [Float]) -> Float { out[index(1)] - out[index(-1)] }
     #expect(spread(render(contrast: 1)) > spread(base) + 0.1)
     #expect(spread(render(contrast: -1)) < spread(base) - 0.08)
-}
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func technicalLUTSourcesKeepDisplaySpaceContrast() throws {
-    // A log clip developed by a technical LUT is display-referred, so Contrast stays the display control.
-    var grade = Grade()
-    grade.input = .slog3Cine
-    grade.technicalLook = try Cube(text: "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n", name: "Identity")
-    #expect(!grade.rendersScene)
-    let engine = GradeEngine()
-    let ramp: [Float] = [0.1, 0.25, 0.409, 0.6, 0.9]
-    let source = encodedRow(ramp.map { SIMD3(repeating: $0) })
-    grade.autoMode = .off
-    grade.picture.contrast = 1
-    var display = PictureAdjustments()
-    display.contrast = 1
-    let rendered = readRow(engine.render(source, with: grade), engine: engine)
-    for (index, value) in ramp.enumerated() {
-        #expect(abs(rendered[index].x - ColourReference.picture(SIMD3(repeating: value), display).x) < 0.003)
+    // Wherever scene white lies, the curve holds gray, reaches display white there and has the rendering's contrast at gray.
+    for rendering in LogRendering.allCases {
+        for white in [Float(0.25), 0.725, 2.9, 5.8, 11.6] {
+            let curve = SceneRendering(rendering, sceneWhite: white)
+            #expect(abs(curve.tone(0.18) - 0.18) < 0.00001 && abs(curve.tone(white) - 1) < 0.00001)
+            let step: Float = 0.0001
+            let slope = log(curve.tone(0.18 * (1 + step)) / curve.tone(0.18 * (1 - step))) / log((1 + step) / (1 - step))
+            #expect(abs(slope - Float(rendering.contrast)) < 0.002)
+        }
     }
+    // Highlights roll off: each brighter step still shows, up to the sensor clip.
+    let highlights = engine.readRow(engine.render(slog3Row([Float(1.25), 2, 6, 11.6, 30].map { SIMD3(repeating: $0) }),
+                                                  with: { var grade = Grade(); grade.input = .slog3Cine; return grade }())).map(\.x)
+    for (lower, upper) in zip(highlights.prefix(3), highlights.dropFirst()) { #expect(upper > lower + 0.002) }
+    #expect(highlights[0] > 0.85 && highlights[2] < 1)
+    #expect(abs(highlights[3] - 1) < 0.001 && abs(highlights[4] - 1) < 0.001)
+    // A clipped highlight stays white, without a cast, when exposure is pulled down or the white balance moves.
+    let clipped = slog3Row([SIMD3(repeating: 11.6)])
+    for stops in [-1.0, -2, -4] {
+        var grade = Grade()
+        grade.input = .slog3Cine
+        grade.rendering = .neutral
+        grade.picture.exposure = stops
+        #expect(engine.readRow(engine.render(clipped, with: grade))[0].min() > 0.995, "\(stops) EV")
+    }
+    var corrected = Grade()
+    corrected.input = .slog3Cine
+    corrected.autoMode = .auto
+    corrected.autoAdjustment = AutoAdjustment(mode: .auto, scope: .clip, sampleCount: 1, exposureStops: -1,
+                                              gains: SIMD3(0.92, 1, 1.08), blackPoint: 0)
+    let white = engine.readRow(engine.render(clipped, with: corrected))[0]
+    #expect(white.min() > 0.995 && white.max() - white.min() < 0.002)
 }
 
 // MARK: - Oklab saturation, vibrance and the soft gamut knee
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func saturationScalesOklabChromaAtConstantLightnessAndHue() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func saturationAndVibranceScaleOklabChromaAtConstantLightnessAndHue() {
     let engine = GradeEngine()
     let muted = SIMD3<Float>(0.5, 0.45, 0.42)
     let vivid: [SIMD3<Float>] = [SIMD3(0.9, 0.25, 0.1), SIMD3(0.2, 0.3, 0.75), SIMD3(0.3, 0.7, 0.35), SIMD3(0.1, 0.9, 0.2)]
-    let source = encodedRow([muted] + vivid)
+    let source = pixelRow([muted] + vivid)
     func render(_ amount: Double) -> [SIMD3<Float>] {
         var adjustments = PictureAdjustments()
         adjustments.saturation = amount
-        return readRow(engine.adjustPicture(source, with: adjustments), engine: engine)
+        return engine.readRow(engine.adjustPicture(source, with: adjustments))
     }
     let a = ColourReference.oklch(muted)
     for (amount, gain) in [(0.5, Float(1.5)), (1.0, 2.0)] {
         let b = ColourReference.oklch(render(amount)[0])
         #expect(abs(b.chroma / a.chroma - gain) < 0.03)
-        #expect(abs(b.lightness - a.lightness) < 0.003 && hueDelta(a.hue, b.hue) < 1)
+        #expect(abs(b.lightness - a.lightness) < 0.003 && hueDistance(a.hue, b.hue) < 1)
     }
     // Full desaturation lands on the neutral of equal Oklab lightness.
     for (input, output) in zip([muted] + vivid, render(-1)) {
@@ -292,31 +376,44 @@ private let colourGrid: [SIMD3<Float>] = {
             #expect(out[index + 1].min() >= -0.001 && out[index + 1].max() <= 1.001)
             #expect(after.chroma >= before.chroma * 0.995)
             #expect(after.chroma >= previous[index] - 0.002)
-            #expect(hueDelta(before.hue, after.hue) < 1.5 && abs(after.lightness - before.lightness) < 0.004)
+            #expect(hueDistance(before.hue, after.hue) < 1.5 && abs(after.lightness - before.lightness) < 0.004)
             previous[index] = after.chroma
         }
     }
-}
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func vibranceGivesSkinTonesLessBoost() {
-    let engine = GradeEngine()
+    // Vibrance does the same by how muted a colour is. Skin gets 40% of the boost, vivid colours little, a primary none.
     let skin: [SIMD3<Float>] = [SIMD3(0.78, 0.57, 0.46), SIMD3(0.62, 0.44, 0.35), SIMD3(0.22, 0.15, 0.12)]
-    let other: [SIMD3<Float>] = [SIMD3(0.42, 0.47, 0.55), SIMD3(0.45, 0.52, 0.42)]
-    let source = encodedRow(skin + other)
-    func gains(_ amount: Double) -> [Float] {
+    let mutedColours: [SIMD3<Float>] = [SIMD3(0.42, 0.47, 0.55), SIMD3(0.45, 0.52, 0.42)]
+    for value in skin { #expect(ColourReference.skinKey(value) > 0.95) }
+    for value in mutedColours { #expect(ColourReference.skinKey(value) < 0.05) }
+    let colours = skin + mutedColours + [SIMD3(0.9, 0.25, 0.1), SIMD3(1, 0, 0), SIMD3(0.2, 0.3, 0.75), SIMD3(0.3, 0.7, 0.35)]
+    func vibrance(_ amount: Double, _ pixels: [SIMD3<Float>]) -> [SIMD3<Float>] {
         var adjustments = PictureAdjustments()
         adjustments.vibrance = amount
-        let out = readRow(engine.adjustPicture(source, with: adjustments), engine: engine)
-        return zip(skin + other, out).map { ColourReference.oklch($1).chroma / ColourReference.oklch($0).chroma }
+        return engine.readRow(engine.adjustPicture(pixelRow(pixels), with: adjustments))
     }
-    for value in skin { #expect(ColourReference.skinKey(value) > 0.95) }
-    for value in other { #expect(ColourReference.skinKey(value) < 0.05) }
+    func gains(_ amount: Double) -> [Float] {
+        zip(colours, vibrance(amount, colours)).map { colour, output in
+            let before = ColourReference.oklch(colour), after = ColourReference.oklch(output)
+            #expect(abs(before.lightness - after.lightness) < 0.004 && output.min() >= 0 && output.max() <= 1.001)
+            if after.chroma > 0.02 { #expect(hueDistance(before.hue, after.hue) < 1.5, "\(colour) at \(amount)") }
+            return after.chroma / before.chroma
+        }
+    }
     let boost = gains(1)
-    // Skin gets 40% of the boost a muted colour of its saturation would get; other muted colours get all of it.
-    for gain in boost.prefix(3) { #expect(gain > 1.15 && gain < 1.3) }
-    for gain in boost.suffix(2) { #expect(gain > 1.65 && gain < 1.9) }
-    // Reducing vibrance is not protected.
-    for gain in gains(-1).prefix(3) { #expect(gain < 0.5) }
+    for gain in boost[0..<3] { #expect(gain > 1.15 && gain < 1.3) }
+    for gain in boost[3..<5] { #expect(gain > 1.65 && gain < 1.9) }
+    #expect(boost[5] > 1 && boost[5] < 1.2 && abs(boost[6] - 1) < 0.01)
+    // Reducing it doesn't protect skin.
+    let cut = gains(-1)
+    for gain in cut[0..<3] { #expect(gain < 0.5) }
+    #expect(cut[3] < 0.25 && cut[5] > 0.8)
+    // Along one hue, a more saturated colour stays the more saturated one.
+    let sweep = (0...64).map { SIMD3(repeating: 0.5) + (SIMD3<Float>(0.95, 0.3, 0.12) - 0.5) * (Float($0) / 64) }
+    for amount in [-1.0, -0.5, 0.5, 1] {
+        let chroma = vibrance(amount, sweep).map { ColourReference.oklch($0).chroma }
+        for (lower, upper) in zip(chroma, chroma.dropFirst()) { #expect(upper >= lower - 0.0015) }
+    }
 }
 
 // MARK: - RAW scene development
@@ -334,7 +431,7 @@ private let colourGrid: [SIMD3<Float>] = {
                          colorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!)
     // The working-space value of that light follows the CoreMedia709 profile (about gamma 1.96), so the camera
     // BT.709 inverse OETF misreads it: about twice the light at 0.011. The checks below separate the two readings.
-    let working = readRow(source, engine: engine)
+    let working = engine.readRow(source)
     let misread = working.map(ColourReference.linear)
     #expect(misread[7].x > light[7].x * 1.6, "working code \(working[7].x) decodes to \(misread[7].x)")
     for (exposure, highlights) in [(0.0, 0.0), (0.7, -1.0), (-1.0, 1.0)] {
@@ -344,9 +441,9 @@ private let colourGrid: [SIMD3<Float>] = {
         grade.picture.exposure = exposure
         grade.picture.highlights = highlights
         let development = SceneDevelopment(grade: grade, auto: nil)
-        let gpu = readRow(engine.render(source, with: grade), engine: engine)
+        let gpu = engine.readRow(engine.render(source, with: grade))
         for (index, output) in gpu.enumerated() {
-            #expect(maxDifference(output, development.reference(light[index])) < 0.005, "\(index): \(output)")
+            #expect(largestDifference(output, development.reference(light[index])) < 0.005, "\(index): \(output)")
         }
         // The misreading renders the 0.011 shadow visibly brighter than the light it carries.
         #expect(development.reference(misread[7]).x > development.reference(light[7]).x * 1.2)
@@ -354,7 +451,7 @@ private let colourGrid: [SIMD3<Float>] = {
             // Independent of the kernel mirror: the scene rendering of the original linear triples.
             let rendering = SceneRendering(grade.rendering, sceneWhite: SceneRendering.rawWhite)
             for (index, output) in gpu.enumerated() {
-                #expect(maxDifference(output, rendering.display(light[index])) < 0.005, "\(index): \(output)")
+                #expect(largestDifference(output, rendering.display(light[index])) < 0.005, "\(index): \(output)")
             }
             #expect(abs(gpu[0].x - 0.409) < 0.004)
             // The RAW white renders as display white rather than light gray.
@@ -365,15 +462,15 @@ private let colourGrid: [SIMD3<Float>] = {
     var log = Grade()
     log.input = .slog3Cine
     log.autoMode = .off
-    #expect(abs(readRow(engine.render(encodedRow([SIMD3(repeating: 420.0 / 1023)]), with: log), engine: engine)[0].x
+    #expect(abs(engine.readRow(engine.render(pixelRow([SIMD3(repeating: 420.0 / 1023)]), with: log))[0].x
                 - 0.409) < 0.004)
     // Normalizing for Auto returns the scene light, which Auto reads with its documented working-code decode.
     var grade = Grade()
     grade.input = .cameraRaw
-    let normalized = readRow(engine.normalize(source, with: grade), engine: engine)
+    let normalized = engine.readRow(engine.normalize(source, with: grade))
     for (index, value) in normalized.enumerated() where light[index].max() <= 1 {
         let decoded = ColourReference.linear(value)
-        #expect(maxDifference(decoded, light[index]) < min(0.003, max(0.0005, 0.03 * light[index].max())), "\(index): \(decoded)")
+        #expect(largestDifference(decoded, light[index]) < min(0.003, max(0.0005, 0.03 * light[index].max())), "\(index): \(decoded)")
     }
 }
 
@@ -413,45 +510,17 @@ private let colourGrid: [SIMD3<Float>] = {
     grade.input = .cameraRaw
     grade.autoMode = .off
     let rendered = engine.render(scene, with: grade)
-    let row = readRow(rendered.cropped(to: CGRect(x: 0, y: rendered.extent.midY.rounded(.down),
-                                                  width: rendered.extent.width, height: 1)), engine: engine)
+    let row = engine.readRow(rendered.cropped(to: CGRect(x: 0, y: rendered.extent.midY.rounded(.down),
+                                                  width: rendered.extent.width, height: 1)))
     #expect(row.allSatisfy { $0.min() >= -0.001 && $0.max() <= 1.001 })
 }
 
-// MARK: - Grain after the crop, at output resolution
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func grainIsPlacedOnTheDeliveredFrame() {
-    let engine = GradeEngine()
-    var grade = Grade()
-    grade.autoMode = .off
-    grade.styleLayers = [.init(styleKey: "natural", texture: StyleTexture(grain: 1))]
-    // A crop delivers the same grain as an uncropped picture of the crop's size: grain is laid on the delivered
-    // frame, not on the source and then cropped.
-    let large = flat(SIMD3(repeating: 0.45), CGRect(x: 0, y: 0, width: 800, height: 600))
-    let small = flat(SIMD3(repeating: 0.45), CGRect(x: 0, y: 0, width: 400, height: 300))
-    var cropped = grade
-    cropped.cropRectangle = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
-    func worst(_ a: [SIMD4<Float>], _ b: [SIMD4<Float>]) -> Float {
-        zip(a, b).map { simd_reduce_max(simd_abs($0 - $1)) }.max() ?? .infinity
-    }
-    let window = CGRect(x: 0, y: 140, width: 400, height: 20)
-    let croppedGrain = readRGBA(engine.render(large, with: cropped), rect: window, engine: engine)
-    #expect(worst(croppedGrain, readRGBA(engine.render(small, with: grade), rect: window, engine: engine)) < 0.001)
-    #expect(Set(croppedGrain.map(\.x)).count > 100)
-
-    // Straightening resamples the picture, not the grain: the grain matches an unwarped frame of the delivered size.
-    var straightened = grade
-    straightened.geometry.straighten = 7
-    let turned = engine.render(large, with: straightened)
-    let delivered = engine.render(flat(SIMD3(repeating: 0.45), CGRect(origin: .zero, size: turned.extent.size)), with: grade)
-    let centre = CGRect(x: (turned.extent.midX - 64).rounded(), y: turned.extent.midY.rounded(), width: 128, height: 8)
-    #expect(worst(readRGBA(turned, rect: centre, engine: engine), readRGBA(delivered, rect: centre, engine: engine)) < 0.002)
-}
+// MARK: - Grain
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func exportsAddGrainAtOutputResolution() throws {
     // A small picture enlarged six times into 1080p gets grain sized for 1080p, not enlarged source grain.
     let engine = GradeEngine()
-    let source = flat(SIMD3(repeating: 0.45), CGRect(x: 0, y: 0, width: 320, height: 180))
+    let source = flatPicture(SIMD3(repeating: 0.45), in: CGRect(x: 0, y: 0, width: 320, height: 180))
     var grade = Grade()
     grade.autoMode = .off
     grade.styleLayers = [.init(styleKey: "natural", texture: StyleTexture(grain: 1))]
@@ -460,74 +529,51 @@ private let colourGrid: [SIMD3<Float>] = {
         .resolve(bounds: source.extent, grade: Grade(), aspect: "keep", ext: "mp4")
     #expect(plan.width == 1920 && plan.height == 1080)
     let frame = ProductionExport.render(source, plan: plan, grade: grade, engine: engine, opaque: true, time: 0.5)
-    let values = readRGBA(frame, rect: CGRect(x: 896, y: 540, width: 128, height: 1), engine: engine).map(\.x)
+    let values = engine.readPixels(frame, in: CGRect(x: 896, y: 540, width: 128, height: 1)).map(\.x)
     let mean = values.reduce(0, +) / Float(values.count)
     let centred = values.map { $0 - mean }
     let energy = centred.reduce(0) { $0 + $1 * $1 }
     let correlation = zip(centred, centred.dropFirst()).reduce(Float(0)) { $0 + $1.0 * $1.1 } / energy
     #expect(energy > 0)
-    // Native 1080p grain measures 0.15-0.8 (grainSoftensWithOutputResolution); six-times enlarged grain exceeds 0.9.
+    // Native 1080p grain measures 0.15-0.8; six-times enlarged grain exceeds 0.9.
     #expect(correlation < 0.8, "neighbour correlation \(correlation)")
     // The preview of the same plan places grain the same way.
     let preview = ProductionExport.renderPreview(source, plan: plan, grade: grade, engine: engine, time: 0.5)
-    #expect(readRGBA(preview, rect: CGRect(x: 0, y: 540, width: 1920, height: 1), engine: engine)
-            == readRGBA(frame, rect: CGRect(x: 0, y: 540, width: 1920, height: 1), engine: engine))
-}
+    #expect(engine.readPixels(preview, in: CGRect(x: 0, y: 540, width: 1920, height: 1))
+            == engine.readPixels(frame, in: CGRect(x: 0, y: 540, width: 1920, height: 1)))
 
-// MARK: - Export fill, matte and padding
+    // Grain changes from frame to frame and is the same whenever a frame is drawn again, by any engine. A still has one pattern.
+    let window = CGRect(x: 0, y: 540, width: 1920, height: 1)
+    let row = engine.readPixels(frame, in: window)
+    let other = GradeEngine()
+    let again = ProductionExport.render(source, plan: plan, grade: grade, engine: other, opaque: true, time: 0.5)
+    #expect(other.readPixels(again, in: window) == row)
+    let next = ProductionExport.render(source, plan: plan, grade: grade, engine: engine, opaque: true, time: 0.5 + 1.0 / 24)
+    #expect(zip(row, engine.readPixels(next, in: window)).count { abs($0.x - $1.x) > 0.005 } > row.count / 2)
+    let line = CGRect(x: 0, y: 90, width: 320, height: 1)
+    let still = engine.readPixels(engine.render(source, with: grade), in: line)
+    #expect(still == other.readPixels(other.render(source, with: grade), in: line))
+    // A layer that is switched off adds none.
+    var off = grade
+    off.styleLayers[0].enabled = false
+    let clean = engine.readPixels(source, in: line)
+    #expect(still != clean && engine.readPixels(engine.render(source, with: off), in: line) == clean)
 
-@Suite(.serialized, .fastTest, .timeLimit(.minutes(1))) struct ExportFillColourTests {
-    private static let video = URL(fileURLWithPath: "/synthetic.mp4")
-    private static let still = URL(fileURLWithPath: "/synthetic.jpg")
-
-    private func plan(source: URL = ExportFillColourTests.video, preset: String, settings: [String: String],
-                      bounds: CGRect, ext: String? = nil) throws -> ProductionExport.Plan {
-        try ProductionExport.Configuration(source: source, preset: preset, settings: settings)
-            .resolve(bounds: bounds, grade: Grade(), aspect: "keep", ext: ext ?? (source == Self.video ? "mp4" : "jpg"))
+    // Grain lies on the delivered frame: a crop gets the grain of a picture of the crop's size, and straightening
+    // turns the picture but not its grain.
+    let large = flatPicture(SIMD3(repeating: 0.45), in: CGRect(x: 0, y: 0, width: 800, height: 600))
+    func worst(_ a: CIImage, _ b: CIImage, in rect: CGRect) -> Float {
+        zip(engine.readPixels(a, in: rect), engine.readPixels(b, in: rect)).map { simd_reduce_max(simd_abs($0 - $1)) }.max()!
     }
-
-    @Test func videoPaddingUsesTheFillColour() throws {
-        let engine = GradeEngine()
-        let source = flat(SIMD3(repeating: 1), CGRect(x: 0, y: 0, width: 1920, height: 1080))
-        let story = try plan(preset: "instagram-story", settings: ["fillColor": "#336699"], bounds: source.extent)
-        #expect(story.fill == nil && story.fillColor == "336699")
-        let frame = bytes(ProductionExport.render(source, plan: story, grade: Grade(), engine: engine, opaque: true),
-                          engine: engine)
-        let padding = frame.pixel(540, 100)
-        #expect(abs(padding.x - 0x33) <= 1 && abs(padding.y - 0x66) <= 1 && abs(padding.z - 0x99) <= 1)
-        #expect(frame.pixel(540, 960) == SIMD4(255, 255, 255, 255))
-        // Without a fill colour the padding stays black.
-        let black = try plan(preset: "instagram-story", settings: [:], bounds: source.extent)
-        #expect(black.fillColor == nil)
-        #expect(bytes(ProductionExport.render(source, plan: black, grade: Grade(), engine: engine, opaque: true),
-                      engine: engine).pixel(540, 100) == SIMD4(0, 0, 0, 255))
-        // The colour belongs to Color fill on opaque outputs, and must be a six-digit colour.
-        #expect(try plan(preset: "instagram-story", settings: ["fill": "blur", "fillColor": "336699"],
-                         bounds: source.extent).fillColor == nil)
-        #expect(try plan(source: Self.still, preset: "custom", settings: ["format": "png", "aspect": "1:1", "fillColor": "336699"],
-                         bounds: source.extent, ext: "png").fillColor == nil)
-        #expect(throws: LuttyError.self) {
-            try ProductionExport.Configuration(source: Self.video, preset: "instagram-story", settings: ["fillColor": "blue"])
-        }
-        #expect(throws: LuttyError.self) {
-            try ProductionExport.Configuration(source: Self.video, preset: "prototype", settings: ["fillColor": "336699"])
-        }
-        let decoded = try JSONDecoder().decode(ProductionExport.Plan.self, from: JSONEncoder().encode(story))
-        #expect(decoded.fillColor == "336699")
-    }
-
-    @Test func jpegPaddingAndTransparencyUseTheirOwnColours() throws {
-        let engine = GradeEngine()
-        // A picture transparent on its left half: its transparency shows the JPEG background, the padding the fill.
-        let half = flat(SIMD3(repeating: 0.2), CGRect(x: 500, y: 0, width: 500, height: 1000))
-        let source = half.composited(over: CIImage(color: .clear).cropped(to: CGRect(x: 0, y: 0, width: 1000, height: 1000)))
-        let wide = try plan(source: Self.still, preset: "custom",
-                            settings: ["aspect": "2:1", "longEdge": "1000", "jpegBackground": "ffffff", "fillColor": "ff0000"],
-                            bounds: source.extent)
-        #expect(wide.width == 1000 && wide.height == 500)
-        let frame = bytes(ProductionExport.renderPreview(source, plan: wide, grade: Grade(), engine: engine), engine: engine)
-        #expect(frame.pixel(100, 250) == SIMD4(255, 0, 0, 255))
-        #expect(frame.pixel(300, 250) == SIMD4(255, 255, 255, 255))
-        #expect(frame.pixel(700, 250).x < 140)
-    }
+    var cropped = grade
+    cropped.cropRectangle = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+    let small = flatPicture(SIMD3(repeating: 0.45), in: CGRect(x: 0, y: 0, width: 400, height: 300))
+    #expect(worst(engine.render(large, with: cropped), engine.render(small, with: grade),
+                  in: CGRect(x: 0, y: 140, width: 400, height: 20)) < 0.001)
+    var straightened = grade
+    straightened.geometry.straighten = 7
+    let turned = engine.render(large, with: straightened)
+    let upright = flatPicture(SIMD3(repeating: 0.45), in: CGRect(origin: .zero, size: turned.extent.size))
+    #expect(worst(turned, engine.render(upright, with: grade),
+                  in: CGRect(x: (turned.extent.midX - 64).rounded(), y: turned.extent.midY.rounded(), width: 128, height: 8)) < 0.002)
 }

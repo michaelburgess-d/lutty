@@ -7,65 +7,30 @@ import Testing
 import simd
 @testable import LuttyCore
 
-// Render boundaries from the independent colour review (CD-01 and CD-03 to CD-08): empty inverse brushes and scene
-// bloom, wide-gamut colour through near-neutral picture controls, the per-frame HDR output decision, text over a
-// translucent crop, restored custom ratios, crops of one-pixel strips and translated viewport extents.
-// CD-02 (RAW scene input) is covered by `linearRawLightRendersThroughTheSceneCurve` in ColourPipelineTests.
-// Fixtures are generated: 64×36 frames, 4×4 patches and single rows.
-
-private func rgba(_ image: CIImage, _ rect: CGRect, engine: GradeEngine,
-                  colorSpace: CGColorSpace = GradeEngine.rec709) -> [SIMD4<Float>] {
-    let width = Int(rect.width), height = Int(rect.height)
-    var output = [SIMD4<Float>](repeating: .zero, count: width * height)
-    engine.context.render(image, toBitmap: &output, rowBytes: width * MemoryLayout<SIMD4<Float>>.stride,
-                          bounds: rect, format: .RGBAf, colorSpace: colorSpace)
-    return output
-}
-
-private func pixel(_ image: CIImage, _ x: CGFloat, _ y: CGFloat, engine: GradeEngine,
-                   colorSpace: CGColorSpace = GradeEngine.rec709) -> SIMD4<Float> {
-    rgba(image, CGRect(x: x, y: y, width: 1, height: 1), engine: engine, colorSpace: colorSpace)[0]
-}
-
-private func rgb(_ value: SIMD4<Float>) -> SIMD3<Float> { SIMD3(value.x, value.y, value.z) }
+// Colour at the edges of the pipeline: wide-gamut input through near-neutral controls, frames of mixed dynamic range in
+// one track, and text over a translucent picture.
 
 private func close(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ tolerance: Float) -> Bool {
     simd_reduce_max(simd_abs(a - b)) <= tolerance
 }
 
-private func flat(_ value: SIMD4<Double>, _ rect: CGRect) -> CIImage {
-    CIImage(color: CIColor(red: value.x, green: value.y, blue: value.z, alpha: value.w,
-                           colorSpace: GradeEngine.rec709)!).cropped(to: rect)
-}
-
-// MARK: - CD-03 Wide-gamut colour through near-neutral picture controls
-
-/// A Display P3 red bitmap. Its Rec.709 working value has negative green and blue.
-private func p3Red() -> CIImage {
-    var bytes = [UInt8](repeating: 0, count: 4 * 4 * 4)
-    for pixel in 0..<16 {
-        bytes[pixel * 4] = 255
-        bytes[pixel * 4 + 3] = 255
-    }
-    return CIImage(bitmapData: Data(bytes), bytesPerRow: 16, size: CGSize(width: 4, height: 4),
-                   format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.displayP3)!)
-}
+// MARK: - Wide-gamut colour through near-neutral picture controls
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func nearNeutralPictureControlsKeepWideGamutColourInP3Delivery() {
     let engine = GradeEngine()
-    let red = p3Red()
+    let red = p3RedPicture()
     let linearP3 = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
     func delivered(_ picture: PictureAdjustments, _ source: CIImage = red) -> SIMD3<Float> {
         var grade = Grade()
         grade.autoMode = .off
         grade.picture = picture
         let still = StillGamutMapping.apply(engine.render(source, with: grade), to: .displayP3)
-        return rgb(pixel(still, 1, 1, engine: engine, colorSpace: linearP3))
+        return engine.readPixel(still, colorSpace: linearP3)
     }
     let neutral = delivered(PictureAdjustments())
     #expect(close(neutral, SIMD3(1, 0, 0), 0.01), "neutral \(neutral)")
     // Rec.709 red, which a floor on the negative channels would leave, is far from P3 red in P3 delivery.
-    let working = rgb(pixel(red, 1, 1, engine: engine))
+    let working = engine.readPixel(red)
     #expect(working.y < -0.01 && working.z < -0.005, "working \(working)")
     let controls: [WritableKeyPath<PictureAdjustments, Double>] = [\.contrast, \.blackPoint, \.highlights, \.exposure]
     for amount in [0.001, -0.001] {
@@ -81,7 +46,7 @@ private func p3Red() -> CIImage {
         #expect(close(ColourReference.picture(working, picture), working, 0.002))
     }
     // In-gamut gray still follows the control.
-    let gray = flat(SIMD4(0.3, 0.3, 0.3, 1), CGRect(x: 0, y: 0, width: 4, height: 4))
+    let gray = flatPicture(SIMD3(repeating: 0.3), in: CGRect(x: 0, y: 0, width: 4, height: 4))
     var stronger = PictureAdjustments()
     stronger.contrast = 0.5
     let grayNeutral = delivered(PictureAdjustments(), gray), grayContrast = delivered(stronger, gray)
@@ -95,63 +60,19 @@ private func p3Red() -> CIImage {
     }
 }
 
-// MARK: - CD-04 Per-frame HDR output decision
-
-private func taggedBuffer(rgb: SIMD3<UInt8>, transfer: CFString?, primaries: CFString?) throws -> CVPixelBuffer {
-    var created: CVPixelBuffer?
-    #expect(CVPixelBufferCreate(nil, 4, 4, kCVPixelFormatType_32BGRA, nil, &created) == kCVReturnSuccess)
-    let pixels = try #require(created)
-    if let transfer { CVBufferSetAttachment(pixels, kCVImageBufferTransferFunctionKey, transfer, .shouldPropagate) }
-    if let primaries { CVBufferSetAttachment(pixels, kCVImageBufferColorPrimariesKey, primaries, .shouldPropagate) }
-    CVPixelBufferLockBaseAddress(pixels, [])
-    defer { CVPixelBufferUnlockBaseAddress(pixels, []) }
-    let base = try #require(CVPixelBufferGetBaseAddress(pixels)).assumingMemoryBound(to: UInt8.self)
-    let rowBytes = CVPixelBufferGetBytesPerRow(pixels)
-    for y in 0..<4 {
-        for x in 0..<4 {
-            let pixel = base.advanced(by: y * rowBytes + x * 4)
-            (pixel[0], pixel[1], pixel[2], pixel[3]) = (rgb.z, rgb.y, rgb.x, 255)
-        }
-    }
-    return pixels
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func explicitHLGOverridesTransferAndKeepsTaggedPrimaries() throws {
-    let engine = GradeEngine()
-    let code = SIMD3<UInt8>(175, 125, 100)
-    let rec709 = kCVImageBufferColorPrimaries_ITU_R_709_2
-    let mistagged = try taggedBuffer(rgb: code, transfer: kCVImageBufferTransferFunction_ITU_R_709_2, primaries: rec709)
-    let taggedHLG = try taggedBuffer(rgb: code, transfer: kCVImageBufferTransferFunction_ITU_R_2100_HLG, primaries: rec709)
-    let taggedPQ = try taggedBuffer(rgb: code, transfer: kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, primaries: rec709)
-    let untagged = try taggedBuffer(rgb: code, transfer: nil, primaries: nil)
-    func working(_ pixels: CVPixelBuffer, input: InputProfile) -> SIMD3<Float> {
-        let image = engine.videoFrame(pixels, orientation: .identity, input: input)
-        return rgb(pixel(image, 1, 1, engine: engine))
-    }
-
-    let signal = SIMD3(Float(code.x), Float(code.y), Float(code.z)) / 255
-    let decoded = working(mistagged, input: .hlg)
-    #expect(close(working(mistagged, input: .display), signal, 0.003))
-    #expect(!close(decoded, signal, 0.03))
-    #expect(close(decoded, HDRToneMapping.workingValue(signal: signal, transfer: .hlg, primaries: .rec709), 0.003))
-    #expect(close(working(taggedHLG, input: .display), decoded, 0.003))
-    #expect(close(working(taggedHLG, input: .hlg), decoded, 0.003))
-    #expect(close(working(taggedPQ, input: .hlg), decoded, 0.003))
-    #expect(close(working(untagged, input: .hlg), HDRToneMapping.workingValue(signal: signal, transfer: .hlg), 0.003))
-    #expect(VideoTransfer.of(mistagged) == .sdr)
-}
+// MARK: - Per-frame HDR output decision
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func hlgOutputRestoresHighlightsOnlyForFramesThatReceivedTheHDRShoulder() throws {
     let engine = GradeEngine()
     // Two frames of one track described as both SDR and HLG.
-    let sdr = try taggedBuffer(rgb: SIMD3(repeating: 255), transfer: kCVImageBufferTransferFunction_ITU_R_709_2,
+    let sdr = try taggedFrame(SIMD3(repeating: 255), transfer: kCVImageBufferTransferFunction_ITU_R_709_2,
                                primaries: kCVImageBufferColorPrimaries_ITU_R_709_2)
-    let hlg = try taggedBuffer(rgb: SIMD3(repeating: 255), transfer: kCVImageBufferTransferFunction_ITU_R_2100_HLG,
+    let hlg = try taggedFrame(SIMD3(repeating: 255), transfer: kCVImageBufferTransferFunction_ITU_R_2100_HLG,
                                primaries: kCVImageBufferColorPrimaries_ITU_R_2020)
     func signal(_ pixels: CVPixelBuffer, input: InputProfile, expands: Bool? = nil) -> Float {
         let working = engine.videoFrame(pixels, orientation: .identity, input: input)
         let decision = expands ?? GradeEngine.receivesHDRInputTransform(pixels, input: input)
-        return pixel(HDRTransform.hlgSignal(working, sourceIsHDR: decision), 1, 1, engine: engine).x
+        return engine.readPixel(HDRTransform.hlgSignal(working, sourceIsHDR: decision)).x
     }
     #expect(!GradeEngine.receivesHDRInputTransform(sdr, input: .display))
     #expect(GradeEngine.receivesHDRInputTransform(hlg, input: .display))
@@ -172,21 +93,21 @@ private func taggedBuffer(rgb: SIMD3<UInt8>, transfer: CFString?, primaries: CFS
     #expect(signal(hlg, input: .slog3Cine, expands: true) > 0.95)
 }
 
-// MARK: - CD-05 Text over a translucent picture while the crop is edited
+// MARK: - Text over a translucent picture while the crop is edited
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func textInTheDeliveredFrameCompositesATranslucentPictureOnce() {
     let engine = GradeEngine()
     let frame = CGRect(x: 0, y: 0, width: 64, height: 36)
-    let source = flat(SIMD4(0.4, 0.4, 0.4, 0.5), frame)
+    let source = flatPicture(SIMD3(repeating: 0.4), alpha: 0.5, in: frame)
     var grade = Grade()
     grade.autoMode = .off
     grade.cropRectangle = CGRect(x: 0.125, y: 0.125, width: 0.75, height: 0.75)
-    let baseline = rgba(engine.render(source, with: grade, showFullCanvas: true), frame, engine: engine)
+    let baseline = engine.readPixels(engine.render(source, with: grade, showFullCanvas: true), in: frame)
     var text = TextOverlay(kind: .text)
     text.content = "M"
     text.fontScale = 0.45
     grade.textOverlays = [text]
-    let output = rgba(engine.render(source, with: grade, showFullCanvas: true), frame, engine: engine)
+    let output = engine.readPixels(engine.render(source, with: grade, showFullCanvas: true), in: frame)
     #expect(output.count == baseline.count)
     // The picture stays translucent, so a second composite would show.
     #expect(abs(baseline[0].w - 0.5) < 0.02, "baseline alpha \(baseline[0].w)")

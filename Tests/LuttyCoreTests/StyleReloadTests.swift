@@ -33,28 +33,6 @@ private func overwriteInPlace(_ url: URL, with data: Data) throws {
     try handle.write(contentsOf: data)
 }
 
-private func stillRow(_ pixels: [SIMD3<Float>]) -> CIImage {
-    let values: [Float] = pixels.flatMap { [$0.x, $0.y, $0.z, 1] }
-    return CIImage(bitmapData: values.withUnsafeBufferPointer { Data(buffer: $0) },
-                   bytesPerRow: values.count * 4, size: CGSize(width: pixels.count, height: 1),
-                   format: .RGBAf, colorSpace: GradeEngine.rec709)
-}
-
-private func readStill(_ image: CIImage, engine: GradeEngine) -> [SIMD3<Float>] {
-    let count = Int(image.extent.width)
-    var output = [Float](repeating: 0, count: count * 4)
-    engine.context.render(image, toBitmap: &output, rowBytes: count * 16, bounds: image.extent,
-                          format: .RGBAf, colorSpace: GradeEngine.rec709)
-    return (0..<count).map { SIMD3(output[$0 * 4], output[$0 * 4 + 1], output[$0 * 4 + 2]) }
-}
-
-private func largestDifference(_ a: [SIMD3<Float>], _ b: [SIMD3<Float>]) -> Float {
-    zip(a, b).map { pair -> Float in
-        let d = pair.0 - pair.1
-        return max(abs(d.x), abs(d.y), abs(d.z))
-    }.max() ?? .infinity
-}
-
 private func levels(_ a: SIMD3<Int>, _ b: SIMD3<Int>) -> Int {
     max(abs(a.x - b.x), abs(a.y - b.y), abs(a.z - b.z))
 }
@@ -86,8 +64,8 @@ private let stillPixels: [SIMD3<Float>] = [SIMD3(0.2, 0.3, 0.4), SIMD3(0.5, 0.5,
         grade.styleLayers = [StyleLayerDecision(name: "Layer", styleKey: layerURL.path, strength: 1)]
         grade.layerStyles = [layerURL.path: layer]
         let engine = GradeEngine()
-        let source = stillRow(stillPixels)
-        let before = readStill(engine.render(source, with: grade), engine: engine)
+        let source = pixelRow(stillPixels)
+        let before = engine.readRow(engine.render(source, with: grade))
 
         // Undo history recorded before the reload must still apply afterwards: it matches looks by identity.
         let asset = folder.appending(path: "still.png")
@@ -121,10 +99,10 @@ private let stillPixels: [SIMD3<Float>] = [SIMD3(0.2, 0.3, 0.4), SIMD3(0.5, 0.5,
         let refreshed = grade.refreshingStyles([look.id: reloaded, layer.id: layer])
         #expect(refreshed.look?.id == look.id)
         #expect(refreshed.layerStyles[layerURL.path]?.id == layer.id)
-        let after = readStill(engine.render(source, with: refreshed), engine: engine)
+        let after = engine.readRow(engine.render(source, with: refreshed))
         var fresh = grade
         fresh.look = try Cube(file: lookURL, library: [], cache: nil)
-        let expected = readStill(engine.render(source, with: fresh), engine: engine)
+        let expected = engine.readRow(engine.render(source, with: fresh))
         #expect(largestDifference(after, expected) < 1e-5)
         #expect(largestDifference(after, before) > 0.2)
 
@@ -133,13 +111,13 @@ private let stillPixels: [SIMD3<Float>] = [SIMD3(0.2, 0.3, 0.4), SIMD3(0.5, 0.5,
         #expect(cache.parses == 3)
         var cached = grade
         cached.look = again
-        #expect(largestDifference(readStill(engine.render(source, with: cached), engine: engine), expected) < 1e-5)
+        #expect(largestDifference(engine.readRow(engine.render(source, with: cached)), expected) < 1e-5)
 
         let undo = try #require(history.perform(.undo, current: { _ in refreshed }) { _ in .unmarked })
         #expect(undo.grades[asset]?.look == nil)
         let redo = try #require(history.perform(.redo, current: { _ in undo.grades[asset] }) { _ in .unmarked })
         let redone = try #require(redo.grades[asset]).refreshingStyles([look.id: reloaded, layer.id: layer])
-        #expect(largestDifference(readStill(engine.render(source, with: redone), engine: engine), expected) < 1e-5)
+        #expect(largestDifference(engine.readRow(engine.render(source, with: redone)), expected) < 1e-5)
 
         // A layer style replaced by an atomic save (a new inode at the same path) reloads the same way.
         try gainCube(SIMD3(1, 1, 1), SIMD3(0.2, 0, 0)).write(to: layerURL, options: .atomic)
@@ -148,58 +126,55 @@ private let stillPixels: [SIMD3<Float>] = [SIMD3(0.2, 0.3, 0.4), SIMD3(0.5, 0.5,
         let reloadedLayer = try layer.reloaded(from: layerURL, library: [], cache: cache)
         let relayered = refreshed.refreshingStyles([look.id: reloaded, layer.id: reloadedLayer])
         #expect(relayered.layerStyles[layerURL.path]?.id == layer.id)
-        let layered = readStill(engine.render(source, with: relayered), engine: engine)
+        let layered = engine.readRow(engine.render(source, with: relayered))
         #expect(zip(layered, after).allSatisfy { $0.x > $1.x + 0.05 })
-    }
 
-    @Test func missingOrUnreadableStyleFilesKeepTheLoadedRevision() throws {
-        let folder = try reloadFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
+        // A file that disappears or can't be read keeps the loaded style.
         let url = folder.appending(path: "technical.cube")
         let original = gainCube(SIMD3(0.8, 0.8, 0.8))
         try original.write(to: url)
-        var revisions = StyleFileRevisions()
-        revisions.record(url, revision: UnifyFileFingerprint.resolved(url))
+        var files = StyleFileRevisions()
+        files.record(url, revision: UnifyFileFingerprint.resolved(url))
         let technical = try Cube(file: url, library: [], cache: nil)
 
-        var grade = Grade()
-        grade.input = .slog3Cine
-        grade.technicalLook = technical
-        grade.autoAdjustment = AutoAdjustment(mode: .tone, scope: .clip, sampleCount: 1, exposureStops: 0,
+        var technicalGrade = Grade()
+        technicalGrade.input = .slog3Cine
+        technicalGrade.technicalLook = technical
+        technicalGrade.autoAdjustment = AutoAdjustment(mode: .tone, scope: .clip, sampleCount: 1, exposureStops: 0,
                                               gains: .one, blackPoint: 0, whitePoint: 1, highlightPeak: 1)
 
         // Removal is reported once and changes nothing in memory.
         try FileManager.default.removeItem(at: url)
-        #expect(revisions.changes(in: [url]).map { $0.change } == [.missing])
-        #expect(revisions.changes(in: [url]).isEmpty)
-        #expect(revisions.missing == [url])
-        #expect(revisions.stamp(url) != nil)
-        let untouched = grade.refreshingStyles([technical.id: technical])
+        #expect(files.changes(in: [url]).map { $0.change } == [.missing])
+        #expect(files.changes(in: [url]).isEmpty)
+        #expect(files.missing == [url])
+        #expect(files.stamp(url) != nil)
+        let untouched = technicalGrade.refreshingStyles([technical.id: technical])
         #expect(untouched.autoAdjustment != nil)
 
         // A file that cannot be parsed is reported once; recording its revision stops further attempts.
         try Data("LUT_3D_SIZE 2\nnot a table\n".utf8).write(to: url)
-        let broken = revisions.changes(in: [url])
-        #expect(revisions.missing.isEmpty)
+        let broken = files.changes(in: [url])
+        #expect(files.missing.isEmpty)
         guard case .modified(let brokenRevision) = broken.first?.change else {
             Issue.record("the unreadable replacement was not reported")
             return
         }
         #expect(throws: (any Error).self) { try technical.reloaded(from: url, library: [], cache: nil) }
-        revisions.record(url, revision: brokenRevision)
-        #expect(revisions.changes(in: [url]).isEmpty)
+        files.record(url, revision: brokenRevision)
+        #expect(files.changes(in: [url]).isEmpty)
 
         // A readable file at the path loads again, and drops the Auto result measured through the old table.
         try overwriteInPlace(url, with: gainCube(SIMD3(0.5, 0.5, 0.5)))
-        #expect(revisions.changes(in: [url]).count == 1)
-        let reloaded = try technical.reloaded(from: url, library: [], cache: nil)
-        let refreshed = grade.refreshingStyles([technical.id: reloaded], reloaded: [technical.id])
-        #expect(refreshed.technicalLook?.id == technical.id)
-        #expect(refreshed.autoAdjustment == nil)
+        #expect(files.changes(in: [url]).count == 1)
+        let restored = try technical.reloaded(from: url, library: [], cache: nil)
+        let regraded = technicalGrade.refreshingStyles([technical.id: restored], reloaded: [technical.id])
+        #expect(regraded.technicalLook?.id == technical.id)
+        #expect(regraded.autoAdjustment == nil)
         // Stock styles and looks that are not imported files are left as they are.
         var stock = Grade()
         stock.look = Cube(stock: StockLook.allCases[0])
-        #expect(stock.refreshingStyles([technical.id: reloaded]).look?.id == stock.look?.id)
+        #expect(stock.refreshingStyles([technical.id: restored]).look?.id == stock.look?.id)
     }
 }
 
