@@ -40,7 +40,7 @@ func exportsKeepEarlyAudioWithAndWithoutNormalize(normalize: Bool) async throws 
         incomingSectionID: incoming.sectionID, duration: 0, audioCrossfadeDuration: 0.02, audioSplitOffset: -0.2)]
     grade.audio.normalizeLoudness = normalize
 
-    let output = directory.appending(path: "split.mov")
+    let output = directory.appending(path: "split-export.mov")
     try await export(source, grade: grade, to: output, preset: "high-def-video", settings: [:])
     let decoded = try await decodeAudio(output)
     let window = (22_080..<25_920).map { decoded.samples[$0 * decoded.channels] }
