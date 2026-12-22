@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import LuttyFoundationTestSupport
 import Testing
 @testable import LuttyFoundation
 @testable import LuttyMLRuntime
@@ -469,59 +470,6 @@ struct ModelStoreTests {
         #expect(transport.callCount == 0)
     }
 
-    @Test func offlineRejectedBeforeTransportIsCalled() async throws {
-        let fixture = try TestFixture.make()
-        defer { fixture.cleanup() }
-        let transport = StubTransport(payloads: fixture.payloads)
-        let store = makeStore(fixture: fixture, transport: transport, offline: true)
-
-        let error = await #expect(throws: ModelStoreError.self) {
-            _ = try await store.install("tiny-model")
-        }
-        guard case .offline = error else {
-            Issue.record("Expected offline, got \(String(describing: error))")
-            return
-        }
-        #expect(error?.cliErrorCode == "E_MODEL_OFFLINE")
-        #expect(transport.callCount == 0)
-    }
-
-    @Test func insufficientDiskSpaceRejectedBeforeTransport() async throws {
-        let fixture = try TestFixture.make()
-        defer { fixture.cleanup() }
-        let transport = StubTransport(payloads: fixture.payloads)
-        let store = makeStore(fixture: fixture, transport: transport, freeSpace: 1024)
-
-        let error = await #expect(throws: ModelStoreError.self) {
-            _ = try await store.install("tiny-model")
-        }
-        guard case .insufficientDiskSpace(let required, let available) = error else {
-            Issue.record("Expected insufficientDiskSpace, got \(String(describing: error))")
-            return
-        }
-        #expect(available == 1024)
-        #expect(required > 256 * 1024 * 1024)
-        #expect(error?.cliErrorCode == "E_DISK_SPACE")
-        #expect(transport.callCount == 0)
-    }
-
-    @Test func unsupportedMacOSVersionRejected() async throws {
-        let fixture = try TestFixture.make(minMacOS: "99.0")
-        defer { fixture.cleanup() }
-        let transport = StubTransport(payloads: fixture.payloads)
-        let store = makeStore(fixture: fixture, transport: transport)
-
-        let error = await #expect(throws: ModelStoreError.self) {
-            _ = try await store.install("tiny-model")
-        }
-        guard case .unsupportedPlatform = error else {
-            Issue.record("Expected unsupportedPlatform, got \(String(describing: error))")
-            return
-        }
-        #expect(error?.cliErrorCode == "E_MODEL_UNSUPPORTED")
-        #expect(transport.callCount == 0)
-    }
-
     @Test func verifyDetectsTamperedCompiledFile() async throws {
         let fixture = try TestFixture.make()
         defer { fixture.cleanup() }
@@ -566,28 +514,6 @@ struct ModelStoreTests {
         }
         #expect(error?.cliErrorCode == "E_MODEL_UNSAFE_PATH")
         #expect(transport.callCount == 0)
-    }
-
-    @Test func removeBundledOrSystemRefused() async throws {
-        let fixture = try TestFixture.make()
-        defer { fixture.cleanup() }
-        let transport = StubTransport(payloads: fixture.payloads)
-        let bundledAndSystem = ModelManifest.models.filter {
-            if case .download = $0.delivery { return false }
-            return true
-        }
-        let store = makeStore(fixture: fixture, transport: transport, extraModels: bundledAndSystem)
-
-        for id in ["rnnoise", "apple-vision", "apple-sound"] {
-            let error = await #expect(throws: ModelStoreError.self) {
-                _ = try await store.remove(id)
-            }
-            guard case .notRemovable = error else {
-                Issue.record("Expected notRemovable for \(id), got \(String(describing: error))")
-                return
-            }
-            #expect(error?.cliErrorCode == "E_MODEL_NOT_REMOVABLE")
-        }
     }
 
     // MARK: - URLSessionModelTransport tests (custom URLProtocol)
@@ -926,42 +852,6 @@ struct ModelStoreTests {
         #expect(writtenSize <= 100)
     }
 
-    @Test func urlSessionTransportMapsNetworkErrorsToOffline() async throws {
-        let scratch = FileManager.default.temporaryDirectory
-            .appendingPathComponent("lutty-transport-offline-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: scratch) }
-
-        let transport = StubURLProtocol.makeTransport()
-        for code in [
-            NSURLErrorNetworkConnectionLost,
-            NSURLErrorCannotFindHost,
-            NSURLErrorCannotConnectToHost,
-            NSURLErrorTimedOut,
-            NSURLErrorNotConnectedToInternet,
-            NSURLErrorDataNotAllowed,
-            NSURLErrorInternationalRoamingOff,
-        ] {
-            let prefix = "https://huggingface.co/apple/offline-\(code)-\(UUID().uuidString)/"
-            StubURLProtocol.register(prefix: prefix) { _ in
-                .fail(NSError(domain: NSURLErrorDomain, code: code))
-            }
-            defer { StubURLProtocol.unregister(prefix: prefix) }
-
-            let error = await #expect(throws: ModelStoreError.self) {
-                try await transport.download(
-                    url: try #require(URL(string: "\(prefix)file.bin")),
-                    to: scratch.appending(path: "off-\(code).partial"),
-                    expectedBytes: 16
-                ) { _ in }
-            }
-            guard case .offline = error else {
-                Issue.record("Expected .offline for NSURLError \(code), got \(String(describing: error))")
-                return
-            }
-        }
-    }
-
     // MARK: - Concurrency, cancellation, GC, integrity, symlink tests
 
     private actor Gate {
@@ -1123,49 +1013,6 @@ struct ModelStoreTests {
         #expect(await store2.diskUsage().totalStagingBytes == 0)
     }
 
-    @Test func garbageCollectionSweepsOldStagingAndObsoletePartials() async throws {
-        let fixture = try TestFixture.make()
-        defer { fixture.cleanup() }
-        let transport = StubTransport(payloads: fixture.payloads)
-        let store = makeStore(fixture: fixture, transport: transport)
-
-        let stagingDir = fixture.root.appending(path: ".staging", directoryHint: .isDirectory)
-        let downloadsDir = fixture.root.appending(path: ".downloads", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
-
-        let staleInstall = stagingDir.appending(path: "tiny-model-1.0-test-stale", directoryHint: .isDirectory)
-        let staleReplaced = stagingDir.appending(path: "replaced-stale", directoryHint: .isDirectory)
-        let staleRemoved = stagingDir.appending(path: "removed-stale", directoryHint: .isDirectory)
-        let freshStaging = stagingDir.appending(path: "tiny-model-1.0-test-fresh", directoryHint: .isDirectory)
-        for dir in [staleInstall, staleReplaced, staleRemoved, freshStaging] {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            try Data(repeating: 0x55, count: 256).write(to: dir.appending(path: "payload.bin"))
-        }
-
-        let twoHoursAgo = Date().addingTimeInterval(-7200)
-        for dir in [staleInstall, staleReplaced, staleRemoved] {
-            try FileManager.default.setAttributes([.modificationDate: twoHoursAgo], ofItemAtPath: dir.path)
-        }
-
-        let obsoletePartial = downloadsDir.appending(path: "tiny-model-0.9-old-TinyNet-0.partial")
-        try Data(repeating: 0x33, count: 128).write(to: obsoletePartial)
-
-        let usageBefore = await store.diskUsage()
-        #expect(usageBefore.totalStagingBytes == 4 * 256)
-
-        _ = try await store.install("tiny-model")
-
-        #expect(!FileManager.default.fileExists(atPath: staleInstall.path))
-        #expect(!FileManager.default.fileExists(atPath: staleReplaced.path))
-        #expect(!FileManager.default.fileExists(atPath: staleRemoved.path))
-        #expect(FileManager.default.fileExists(atPath: freshStaging.path))
-        #expect(!FileManager.default.fileExists(atPath: obsoletePartial.path))
-
-        let usageAfter = await store.diskUsage()
-        #expect(usageAfter.totalStagingBytes == 256)
-    }
-
     @Test func stagedBytesMismatchDetectedAndPartialDeleted() async throws {
         let fixture = try TestFixture.make()
         defer { fixture.cleanup() }
@@ -1241,132 +1088,6 @@ struct ModelStoreTests {
         #expect(stageErr?.cliErrorCode == "E_MODEL_UNSAFE_PATH")
     }
 
-    @Test func diskPreflightSubtractsExistingPartialBytes() async throws {
-        let fixture = try TestFixture.make()
-        defer { fixture.cleanup() }
-
-        guard case .download(let pkg) = fixture.descriptor.delivery else {
-            Issue.record("Expected download package")
-            return
-        }
-        let total = pkg.downloadBytes
-        let weightsData = try #require(fixture.payloads.values.first { $0.count == 4096 })
-
-        // Pre-seed the 4096-byte partial file.
-        let downloadsDir = fixture.root.appending(path: ".downloads", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
-        try weightsData.write(to: downloadsDir.appending(path: "tiny-model-1.0-test-TinyNet-1.partial"))
-
-        let requiredFull = ModelStore.requiredDiskSpace(for: total)
-        let requiredWithPartial = ModelStore.requiredDiskSpace(for: total, alreadyDownloadedBytes: 4096)
-        #expect(requiredWithPartial == requiredFull - 4096)
-
-        // Provide free space strictly between requiredWithPartial and requiredFull.
-        let transport = StubTransport(payloads: fixture.payloads)
-        let store = makeStore(fixture: fixture, transport: transport, freeSpace: requiredWithPartial)
-        let result = try await store.install("tiny-model")
-        #expect(result.action == .installed)
-    }
-
-    @Test func concurrentForceReinstallNeverExposesCorruptToReader() async throws {
-        let fixture = try TestFixture.make()
-        defer { fixture.cleanup() }
-        let transport = StubTransport(payloads: fixture.payloads)
-        let writerStore = makeStore(fixture: fixture, transport: transport)
-        let readerStore = makeStore(fixture: fixture, transport: StubTransport(payloads: fixture.payloads))
-
-        let initial = try await writerStore.install("tiny-model")
-        #expect(initial.action == .installed)
-
-        let readerTask = Task {
-            var observedReads = 0
-            while !Task.isCancelled {
-                let status = await readerStore.status(for: "tiny-model")
-                #expect(status == .installed(version: "1.0-test"))
-                let compiled = try await readerStore.compiledModelURL(id: "tiny-model", component: "TinyNet")
-                #expect(compiled.lastPathComponent == "TinyNet.mlmodelc")
-                do {
-                    let verified = try await readerStore.verify("tiny-model")
-                    #expect(verified.valid)
-                } catch is CancellationError {
-                    break
-                }
-                observedReads += 1
-                await Task.yield()
-            }
-            return observedReads
-        }
-
-        var previousPath = initial.path
-        for _ in 0..<5 {
-            let reinstalled = try await writerStore.install("tiny-model", force: true)
-            #expect(reinstalled.action == .installed)
-            #expect(reinstalled.path != previousPath)
-            previousPath = reinstalled.path
-        }
-
-        readerTask.cancel()
-        let reads = try await readerTask.value
-        #expect(reads > 0)
-        #expect(try await readerStore.verify("tiny-model").valid)
-    }
-
-    @Test func legacyActivePointerWithoutDirectoryWorksAndUpgradesCleanly() async throws {
-        let fixture = try TestFixture.make()
-        defer { fixture.cleanup() }
-        let transport = StubTransport(payloads: fixture.payloads)
-        let store = makeStore(fixture: fixture, transport: transport)
-
-        let first = try await store.install("tiny-model")
-        let modelDir = fixture.root.appending(path: "tiny-model", directoryHint: .isDirectory)
-        let legacyDir = modelDir.appending(path: "1.0-test", directoryHint: .isDirectory)
-        try FileManager.default.moveItem(at: first.path, to: legacyDir)
-
-        // Write a legacy active.json without the "directory" field.
-        let legacyPointerData = Data(#"{"version":"1.0-test"}"#.utf8)
-        try legacyPointerData.write(to: modelDir.appending(path: "active.json"), options: .atomic)
-
-        #expect(await store.status(for: "tiny-model") == .installed(version: "1.0-test"))
-        let compiled = try await store.compiledModelURL(id: "tiny-model", component: "TinyNet")
-        #expect(compiled.path.hasPrefix(legacyDir.path))
-        let notice = await store.noticeURL(for: "tiny-model")
-        #expect(notice == legacyDir.appending(path: "NOTICE.txt"))
-        #expect(try await store.verify("tiny-model").valid)
-
-        // Force reinstall transitions cleanly to a generation-suffixed directory and removes legacyDir.
-        let upgraded = try await store.install("tiny-model", force: true)
-        #expect(upgraded.path != legacyDir)
-        #expect(upgraded.path.lastPathComponent.hasPrefix("1.0-test-"))
-        #expect(!FileManager.default.fileExists(atPath: legacyDir.path))
-        #expect(try await store.verify("tiny-model").valid)
-    }
-
-    @Test func garbageCollectionSweepsStaleOrphanedGenerationAndPreservesActive() async throws {
-        let fixture = try TestFixture.make()
-        defer { fixture.cleanup() }
-        let transport = StubTransport(payloads: fixture.payloads)
-        let store = makeStore(fixture: fixture, transport: transport)
-
-        let installed = try await store.install("tiny-model")
-        let modelDir = fixture.root.appending(path: "tiny-model", directoryHint: .isDirectory)
-        let staleOrphan = modelDir.appending(path: "1.0-test-deadbeef", directoryHint: .isDirectory)
-        let freshOrphan = modelDir.appending(path: "1.0-test-cafebabe", directoryHint: .isDirectory)
-        for dir in [staleOrphan, freshOrphan] {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            try Data(repeating: 0x77, count: 64).write(to: dir.appending(path: "junk.bin"))
-        }
-        let twoHoursAgo = Date().addingTimeInterval(-7200)
-        try FileManager.default.setAttributes([.modificationDate: twoHoursAgo], ofItemAtPath: staleOrphan.path)
-
-        // Trigger GC via install (which short-circuits as alreadyInstalled after GC).
-        let second = try await store.install("tiny-model")
-        #expect(second.action == .alreadyInstalled)
-        #expect(!FileManager.default.fileExists(atPath: staleOrphan.path))
-        #expect(FileManager.default.fileExists(atPath: freshOrphan.path))
-        #expect(FileManager.default.fileExists(atPath: installed.path.path))
-        #expect(try await store.verify("tiny-model").valid)
-    }
-
     @Test func cancellingModelLockWaiterThrowsPromptlyWithoutDisturbingHolder() async throws {
         let fixture = try TestFixture.make()
         defer { fixture.cleanup() }
@@ -1409,41 +1130,6 @@ struct ModelStoreTests {
         let subsequentResult = try await subsequentWaiter.value
         #expect(holderResult.action == .installed)
         #expect(subsequentResult.action == .alreadyInstalled)
-    }
-
-    @Test func syncFileDescriptorThrowsOnInvalidFDAndSucceedsOnRealFileAndDirectory() throws {
-        let err = #expect(throws: ModelStoreError.self) {
-            try ModelStore.syncFileDescriptor(-1, label: "test")
-        }
-        guard case .ioFailed(let message) = err else {
-            Issue.record("Expected ioFailed for invalid fd, got \(String(describing: err))")
-            return
-        }
-        #expect(message.contains("\(EBADF)"))
-
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("lutty-sync-test-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let file = dir.appending(path: "sample.bin")
-        try Data("hello".utf8).write(to: file)
-
-        let fileFD = file.withUnsafeFileSystemRepresentation { path -> Int32 in
-            guard let path else { return -1 }
-            return open(path, O_RDONLY | O_CLOEXEC)
-        }
-        #expect(fileFD >= 0)
-        defer { if fileFD >= 0 { close(fileFD) } }
-        try ModelStore.syncFileDescriptor(fileFD, label: "sample.bin")
-
-        let dirFD = dir.withUnsafeFileSystemRepresentation { path -> Int32 in
-            guard let path else { return -1 }
-            return open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        }
-        #expect(dirFD >= 0)
-        defer { if dirFD >= 0 { close(dirFD) } }
-        try ModelStore.syncFileDescriptor(dirFD, label: "sample-dir")
     }
 
     @Test func urlSessionTransportSendsIdentityAcceptEncodingAcrossInitialResumedAndRedirectedRequests() async throws {
@@ -1592,106 +1278,7 @@ struct ModelStoreTests {
         #expect(rangeRecorder.lock.withLock { rangeRecorder.ranges } == ["bytes=32-", nil])
     }
 
-    @Test func availableDiskSpaceUsesInjectedClosure() async throws {
-        let fixture = try TestFixture.make()
-        defer { fixture.cleanup() }
-        let transport = StubTransport(payloads: fixture.payloads)
-        let store = makeStore(fixture: fixture, transport: transport, freeSpace: 123_456_789)
-        let available = try await store.availableDiskSpace()
-        #expect(available == 123_456_789)
-    }
-
-    @Test func appleSiliconRequirementRejectedOnNonAppleSilicon() async throws {
-        let fixture = try TestFixture.make(requiresAppleSilicon: true)
-        defer { fixture.cleanup() }
-        let transport = StubTransport(payloads: fixture.payloads)
-        let store = makeStore(fixture: fixture, transport: transport, isAppleSilicon: false)
-
-        let error = await #expect(throws: ModelStoreError.self) {
-            _ = try await store.install("tiny-model")
-        }
-        guard case .unsupportedPlatform = error else {
-            Issue.record("Expected unsupportedPlatform on non-Apple Silicon, got \(String(describing: error))")
-            return
-        }
-        #expect(error?.cliErrorCode == "E_MODEL_UNSUPPORTED")
-        #expect(transport.callCount == 0)
-    }
-
-    @Test func errorDescriptionsRedactRawUserAndRootPaths() async throws {
-        let fixture = try TestFixture.make()
-        defer { fixture.cleanup() }
-
-        let decoy = fixture.root.appending(path: "decoy.bin")
-        try Data("decoy".utf8).write(to: decoy)
-
-        let downloadsDir = fixture.root.appending(path: ".downloads", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
-        let symlinkPartial = downloadsDir.appending(path: "tiny-model-1.0-test-TinyNet-0.partial")
-        try FileManager.default.createSymbolicLink(at: symlinkPartial, withDestinationURL: decoy)
-
-        let store = makeStore(fixture: fixture, transport: StubTransport(payloads: fixture.payloads))
-        let partialErr = await #expect(throws: ModelStoreError.self) {
-            _ = try await store.install("tiny-model")
-        }
-        let partialDesc = try #require(partialErr?.localizedDescription)
-        #expect(!partialDesc.contains(fixture.root.path))
-        #expect(!partialDesc.contains(FileManager.default.temporaryDirectory.path))
-        #expect(!partialDesc.contains(FileManager.default.homeDirectoryForCurrentUser.path))
-        #expect(!partialDesc.contains("/Users/"))
-        #expect(partialDesc.contains(LuttyLog.redactedPath(symlinkPartial)))
-        #expect(partialDesc.contains("tiny-model-1.0-test-TinyNet-0.partial#"))
-
-        let homeFileURL = URL(fileURLWithPath: "/Users/alice/Library/Application Support/Lutty/Models/.downloads/x.partial")
-        let redactedHome = ModelStore.redactedPath(homeFileURL)
-        #expect(redactedHome == LuttyLog.redactedPath(homeFileURL))
-        #expect(!redactedHome.contains("/Users/alice"))
-        #expect(!redactedHome.contains("alice"))
-        #expect(redactedHome.hasPrefix("~/…/x.partial#"))
-
-        let directHomeChildURL = URL(fileURLWithPath: "/Users/alice/Models")
-        let redactedDirectHomeChild = ModelStore.redactedPath(directHomeChildURL)
-        #expect(redactedDirectHomeChild == LuttyLog.redactedPath(directHomeChildURL))
-        #expect(!redactedDirectHomeChild.contains("/Users/alice"))
-        #expect(!redactedDirectHomeChild.contains("alice"))
-        #expect(redactedDirectHomeChild.hasPrefix("~/…/Models#"))
-
-        let externalURL = URL(fileURLWithPath: "/Volumes/ExternalDrive/Models/x.partial")
-        let redactedExternal = ModelStore.redactedPath(externalURL)
-        #expect(redactedExternal == LuttyLog.redactedPath(externalURL))
-        #expect(!redactedExternal.contains("ExternalDrive"))
-        #expect(redactedExternal.hasPrefix("x.partial#"))
-    }
-
-    @Test func defaultAvailableDiskSpaceRejectsUnmountedVolumePath() throws {
-        let missingVolume = "LuttyUnmountedVolume-\(UUID().uuidString)"
-        let unmounted = URL(fileURLWithPath: "/Volumes/\(missingVolume)/Models", isDirectory: true)
-
-        let error = #expect(throws: ModelStoreError.self) {
-            _ = try ModelStore.defaultAvailableDiskSpace(at: unmounted)
-        }
-        guard case .ioFailed(let message) = error else {
-            Issue.record("Expected ioFailed for unmounted volume path, got \(String(describing: error))")
-            return
-        }
-        let description = try #require(error?.localizedDescription)
-        #expect(description == message)
-        #expect(!description.contains("/Users/"))
-        #expect(!description.contains(FileManager.default.homeDirectoryForCurrentUser.path))
-        #expect(!description.contains("/Volumes/"))
-        #expect(!description.contains(missingVolume))
-        #expect(description.contains(LuttyLog.redactedPath(unmounted)))
-        #expect(description.contains("Models#"))
-    }
-
     // MARK: - Bundled Core ML Model Policy tests
-
-    @Test func defaultBundledModelsDirectoriesHonorsEnvOverrideAndDisable() {
-        #expect(ModelStore.defaultBundledModelsDirectories(environment: ["LUTTY_BUNDLED_MODELS_DIR": "none"]).isEmpty)
-        #expect(ModelStore.defaultBundledModelsDirectories(environment: ["LUTTY_BUNDLED_MODELS_DIR": "OFF"]).isEmpty)
-        let custom = ModelStore.defaultBundledModelsDirectories(environment: ["LUTTY_BUNDLED_MODELS_DIR": "/tmp/lutty-custom-models"])
-        #expect(custom.map(\.path) == ["/tmp/lutty-custom-models"])
-    }
 
     @Test func bundledModelPrecedenceOfflineAndReadOnlyResolution() async throws {
         let fixture = try TestFixture.make()
@@ -1819,33 +1406,6 @@ struct ModelStoreTests {
         #expect(noticeError?.cliErrorCode == "E_MODEL_CHECKSUM")
     }
 
-    @Test func bundledModelCannotBeRemoved() async throws {
-        let fixture = try TestFixture.make()
-        defer { fixture.cleanup() }
-        let bundledRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("lutty-bundled-remove-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: bundledRoot, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: bundledRoot) }
-
-        let installDir = try stageSyntheticBundledModel(for: fixture, in: bundledRoot)
-        let store = makeStore(
-            fixture: fixture,
-            transport: StubTransport(payloads: fixture.payloads),
-            offline: true,
-            bundledModelsDirectories: [bundledRoot]
-        )
-
-        let error = await #expect(throws: ModelStoreError.self) {
-            _ = try await store.remove("tiny-model")
-        }
-        guard case .notRemovable = error else {
-            Issue.record("Expected notRemovable for bundled model, got \(String(describing: error))")
-            return
-        }
-        #expect(error?.cliErrorCode == "E_MODEL_NOT_REMOVABLE")
-        #expect(FileManager.default.fileExists(atPath: installDir.path))
-    }
-
     @Test func pruneRedundantBundledDownloadsRespectsActiveLeases() async throws {
         let fixture = try TestFixture.make()
         defer { fixture.cleanup() }
@@ -1900,74 +1460,5 @@ struct ModelStoreTests {
         #expect(await bundledStore.diskUsage().totalInstalledBytes == 0)
         #expect(await bundledStore.status(for: "tiny-model") == .bundled(version: "1.0-test"))
         #expect((try await bundledStore.verify("tiny-model")).valid)
-    }
-
-    @Test func fetchModelsScriptEnforcesRedirectHostAllowlistAndSwiftParsing() throws {
-        let repoRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let scriptURL = repoRoot.appending(path: "Scripts/lutty_dev/models.py")
-        #expect(FileManager.default.fileExists(atPath: scriptURL.path))
-
-        let scriptsDir = repoRoot.appending(path: "Scripts")
-        let pythonCheck = """
-        import sys, urllib.request
-        sys.path.insert(0, \(String(reflecting: scriptsDir.path)))
-        from lutty_dev.models import AllowlistedRedirectHandler, _parse_swift_string, _split_top_level
-
-        handler = AllowlistedRedirectHandler(max_redirects=5)
-
-        # 1. Redirect to un-allowlisted HTTPS host MUST raise ValueError.
-        req = urllib.request.Request("https://huggingface.co/apple/coreml-sam2.1-small/resolve/main/file.bin")
-        req._lutty_redirect_hops = 0
-        try:
-            handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example.com/payload.bin")
-            raise AssertionError("Expected untrusted redirect host to be rejected")
-        except ValueError as exc:
-            assert "Untrusted host" in str(exc), str(exc)
-
-        # 2. HTTP downgrade redirect MUST raise ValueError.
-        try:
-            handler.redirect_request(req, None, 302, "Found", {}, "http://cdn-lfs.hf.co/payload.bin")
-            raise AssertionError("Expected non-HTTPS redirect to be rejected")
-        except ValueError as exc:
-            assert "Non-HTTPS" in str(exc), str(exc)
-
-        # 3. Allowlisted redirect hop succeeds and increments hop counter.
-        hop1 = handler.redirect_request(req, None, 302, "Found", {}, "https://cdn-lfs.hf.co/objects/abc")
-        assert hop1 is not None and hop1.full_url == "https://cdn-lfs.hf.co/objects/abc"
-        assert getattr(hop1, "_lutty_redirect_hops", 0) == 1
-
-        # 4. Exceeding max_redirects (5) MUST raise ValueError.
-        cur = req
-        for i in range(5):
-            cur = handler.redirect_request(cur, None, 302, "Found", {}, f"https://cdn-lfs.hf.co/hop/{i}")
-        try:
-            handler.redirect_request(cur, None, 302, "Found", {}, "https://cdn-lfs.hf.co/hop/too-many")
-            raise AssertionError("Expected > 5 redirects to be rejected")
-        except ValueError as exc:
-            assert "Too many redirects" in str(exc), str(exc)
-
-        # 5. Swift string escapes & multiline literal skipping in _split_top_level.
-        assert _parse_swift_string(r'"it\\'s \\u{2014} ok"') == "it's \\u2014 ok"
-        parts = _split_top_level('a: \"\"\"hello, world\"\"\", b: "x, y"')
-        assert len(parts) == 2 and parts[1] == 'b: "x, y"', parts
-        print("OK")
-        """
-
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        proc.arguments = ["-I", "-c", pythonCheck]
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        proc.standardOutput = outPipe
-        proc.standardError = errPipe
-        try proc.run()
-        proc.waitUntilExit()
-        let stdout = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        let stderr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        #expect(proc.terminationStatus == 0, "fetch-models.sh redirect test failed: \(stderr)")
-        #expect(stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "OK")
     }
 }

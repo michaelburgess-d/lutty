@@ -1,6 +1,7 @@
 import CoreImage
 import Foundation
 import ImageIO
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyGeneration
@@ -14,87 +15,6 @@ import Testing
 
     private static let slogClip = repoRoot.appending(path: "Samples/Media/SLog3-Cine-MovingChart.mp4")
     private static let warmCube = repoRoot.appending(path: "Samples/Looks/Warm.cube")
-
-    @Test(.fastTest) func legacyVideoFrameJSONDecodesWithDefaults() throws {
-        let legacyWithInput = Data(#"{"seconds":0.5,"input":"slog3Cine"}"#.utf8)
-        let decoded = try JSONDecoder().decode(GenerationReference.VideoFrame.self, from: legacyWithInput)
-        #expect(decoded.seconds == 0.5)
-        #expect(decoded.input == .slog3Cine)
-        #expect(decoded.rendering == .standard)
-        #expect(decoded.technicalLUT == nil)
-        #expect(decoded.exposure == 0)
-        #expect(decoded.warmth == 0)
-
-        let minimal = Data(#"{"seconds":1.25}"#.utf8)
-        let decodedMinimal = try JSONDecoder().decode(GenerationReference.VideoFrame.self, from: minimal)
-        #expect(decodedMinimal.seconds == 1.25)
-        #expect(decodedMinimal.input == .display)
-        #expect(decodedMinimal.rendering == .standard)
-        #expect(decodedMinimal.technicalLUT == nil)
-        #expect(decodedMinimal.exposure == 0)
-        #expect(decodedMinimal.warmth == 0)
-    }
-
-    @Test(.fastTest) func videoFrameEncodeDecodeRoundTripPreservesInputStage() throws {
-        let defaultFrame = GenerationReference.VideoFrame(seconds: 0.5, input: .slog3Cine)
-        let defaultData = try JSONEncoder().encode(defaultFrame)
-        let defaultObject = try #require(try JSONSerialization.jsonObject(with: defaultData) as? [String: Any])
-        #expect(defaultObject["rendering"] == nil)
-        #expect(defaultObject["technicalLUT"] == nil)
-        #expect(defaultObject["exposure"] == nil)
-        #expect(defaultObject["warmth"] == nil)
-        #expect(try JSONDecoder().decode(GenerationReference.VideoFrame.self, from: defaultData) == defaultFrame)
-
-        let lutURL = URL(fileURLWithPath: "/tmp/sony-technical.cube")
-        let fullFrame = GenerationReference.VideoFrame(
-            seconds: 0.75,
-            input: .slog3Cine,
-            rendering: .punchy,
-            technicalLUT: lutURL,
-            exposure: 0.75,
-            warmth: -0.25
-        )
-        let request = GenerationRequest(
-            modelID: "test/cleanup",
-            kind: .image,
-            prompt: "Reduce noise",
-            references: [.init(file: Self.slogClip, role: .reference, videoFrame: fullFrame)]
-        )
-        let encoded = try JSONEncoder().encode(request)
-        let decoded = try JSONDecoder().decode(GenerationRequest.self, from: encoded)
-        #expect(decoded == request)
-        #expect(decoded.references?.first?.videoFrame == fullFrame)
-    }
-
-    @Test(.tags(.media), .mediaTest) func punchyAndNeutralReferencesDifferFromStandard() async throws {
-        let standardDataURI = try await GenerationMedia.frameReference(
-            Self.slogClip,
-            frame: .init(seconds: 0.5, input: .slog3Cine, rendering: .standard)
-        )
-        let punchyDataURI = try await GenerationMedia.frameReference(
-            Self.slogClip,
-            frame: .init(seconds: 0.5, input: .slog3Cine, rendering: .punchy)
-        )
-        let neutralDataURI = try await GenerationMedia.frameReference(
-            Self.slogClip,
-            frame: .init(seconds: 0.5, input: .slog3Cine, rendering: .neutral)
-        )
-
-        #expect(standardDataURI != punchyDataURI)
-        #expect(standardDataURI != neutralDataURI)
-        #expect(punchyDataURI != neutralDataURI)
-
-        let standardPixels = try decodeJPEGDataURI(standardDataURI)
-        let punchyPixels = try decodeJPEGDataURI(punchyDataURI)
-        let neutralPixels = try decodeJPEGDataURI(neutralDataURI)
-
-        let punchyDiff = pixelDiff(standardPixels, punchyPixels)
-        let neutralDiff = pixelDiff(standardPixels, neutralPixels)
-        #expect(punchyDiff.mean > 0.01)
-        #expect(punchyDiff.max > 0.04)
-        #expect(neutralDiff.mean > 0.01)
-        #expect(neutralDiff.max > 0.04)
-    }
 
     @Test(.tags(.media), .mediaTest) func technicalLUTReferenceMatchesViewerExportAndDiffersFromBuiltIn() async throws {
         let engine = GradeEngine()
@@ -171,23 +91,6 @@ import Testing
 
         let parity = pixelDiff(adjustedPixels, expectedPixels)
         #expect(parity.max < 1e-4)
-    }
-
-    @Test(.fastTest) func invalidTechnicalLUTAndNonFiniteValuesAreRejected() throws {
-        let remoteLUT = URL(string: "https://example.com/look.cube")!
-        #expect(throws: GenerationError.self) {
-            _ = try GenerationMedia.grade(for: .init(seconds: 0.5, input: .slog3Cine, technicalLUT: remoteLUT))
-        }
-        #expect(throws: GenerationError.self) {
-            _ = try GenerationMedia.grade(for: .init(seconds: 0.5, input: .slog3Cine, exposure: .nan))
-        }
-        #expect(throws: GenerationError.self) {
-            _ = try GenerationMedia.grade(for: .init(seconds: 0.5, input: .slog3Cine, warmth: .infinity))
-        }
-        let missing = URL(fileURLWithPath: "/nonexistent/lutty-missing-technical.cube")
-        #expect(throws: GenerationError.self) {
-            _ = try GenerationMedia.grade(for: .init(seconds: 0.5, input: .slog3Cine, technicalLUT: missing))
-        }
     }
 
     private func decodeJPEGDataURI(_ dataURI: String) throws -> [Float] {

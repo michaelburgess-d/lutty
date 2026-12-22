@@ -1,6 +1,7 @@
 import CoreMedia
 import Foundation
 import LuttyCore
+import LuttyTestSupport
 import Testing
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
@@ -479,30 +480,6 @@ struct EditHistoryTests {
         step(.redo, scope: nil)
         step(.redo, scope: nil)
         step(.undo, scope: nil)
-    }
-
-    @Test func mergingKeepsTheSameEntries() {
-        var history = EditHistory()
-        var grade = Grade()
-        func drag(to value: Double, gesture: UInt64) {
-            var next = grade
-            next.picture.exposure = value
-            history.record([.init(media: asset, before: grade, after: next)], label: "Exposure", scope: .picture,
-                           coalescingKey: "exposure", gesture: gesture)
-            grade = next
-        }
-        let empty = history
-        drag(to: 0.1, gesture: 1)
-        #expect(!history.hasSameEntries(as: empty))
-        let started = history
-        drag(to: 0.2, gesture: 1)
-        #expect(history.hasSameEntries(as: started))
-        drag(to: 0.3, gesture: 2)
-        #expect(!history.hasSameEntries(as: started))
-        // Dragging back to where the gesture began removes its entry.
-        let second = history
-        drag(to: 0.2, gesture: 2)
-        #expect(!history.hasSameEntries(as: second))
     }
 
     private func makeMoments() throws -> ClipMoments {

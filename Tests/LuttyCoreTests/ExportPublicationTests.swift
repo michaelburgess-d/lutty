@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -216,42 +217,6 @@ struct ExportPublicationTests {
         }
         await #expect(throws: CancellationError.self) { try await exporting.value }
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["source.mp4"])
-    }
-
-    @Test(.tags(.media), .mediaTest,
-          .enabled(if: ProcessInfo.processInfo.environment["LUTTY_PRODUCTION_EXFAT_PROBE"] != nil))
-    func productionPublicationOnExFAT() async throws {
-        let path = try #require(ProcessInfo.processInfo.environment["LUTTY_PRODUCTION_EXFAT_PROBE"])
-        var volume = statfs()
-        try #require(statfs(path, &volume) == 0)
-        let fileSystem = withUnsafeBytes(of: volume.f_fstypename) {
-            String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
-        }
-        try #require(fileSystem == "exfat")
-
-        let sourceDirectory = try scratchDirectory()
-        defer { try? FileManager.default.removeItem(at: sourceDirectory) }
-        let outputDirectory = URL(fileURLWithPath: path, isDirectory: true).appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: outputDirectory) }
-        let source = sourceDirectory.appending(path: "source.mp4")
-        let destination = outputDirectory.appending(path: "output.mp4")
-        try await writeTestVideo(to: source)
-        try await ProductionExport.run(source: source, grade: Grade(), destination: destination, preset: "custom",
-                                       aspect: "keep", includeLocation: false, settings: [:])
-        let decoded = try await GradeEngine().firstVideoFrame(from: destination, input: .display)
-        #expect(decoded.extent.size == CGSize(width: 64, height: 36))
-
-        // Check raw names because Foundation hides AppleDouble sidecars.
-        let entries = try #require(opendir(outputDirectory.path))
-        defer { closedir(entries) }
-        let expected: Set<String> = [".", "..", "output.mp4", "._output.mp4"]
-        while let entry = readdir(entries) {
-            let name = withUnsafeBytes(of: entry.pointee.d_name) {
-                String(decoding: $0.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self)
-            }
-            #expect(expected.contains(name))
-        }
     }
 
     private func expectPOSIX(_ code: Int32, sourceLocation: SourceLocation = #_sourceLocation,

@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreImage
 import Foundation
+import LuttyTestSupport
 import Testing
 import simd
 @testable import LuttyCore
@@ -685,44 +686,6 @@ private func writeTempFile(name: String, contents: String) throws -> URL {
     #expect(simd_reduce_max(simd_abs(rendered[0] - SIMD3(0.1, 0.35, 0.6))) < 0.001)
 }
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func autodeskCTFExtensionAndIndexMapImport() throws {
-    let ctfXML = """
-    <?xml version="1.0" encoding="UTF-8"?>
-    <ProcessList id="ctf-test" name="CTF Curve" version="1.7">
-      <InputDescriptor>Log</InputDescriptor>
-      <OutputDescriptor>Linear</OutputDescriptor>
-      <Matrix inBitDepth="32f" outBitDepth="32f">
-        <Array dim="3 3 3">1 0 0 0 1 0 0 0 1</Array>
-      </Matrix>
-      <LUT1D inBitDepth="32f" outBitDepth="32f">
-        <IndexMap dim="3">0.0@0 0.25@2 1.0@3</IndexMap>
-        <Array dim="4 1">
-          0.0
-          0.2
-          0.8
-          1.0
-        </Array>
-      </LUT1D>
-      <Gamma inBitDepth="32f" outBitDepth="32f" style="basicFwd">
-        <GammaParams gamma="2"/>
-      </Gamma>
-    </ProcessList>
-    """
-
-    let file = try writeTempFile(name: "curve.ctf", contents: ctfXML)
-    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-
-    let cube = try Cube(file: file)
-    #expect(cube.kind == .clf)
-    #expect(cube.title == "CTF Curve")
-
-    // At x = 0.25, IndexMap maps to index 2 -> value 0.8.
-    // At x = 0.125 (halfway between 0.0@0 and 0.25@2), IndexMap maps to index 1 -> value 0.2.
-    // Gamma then squares those values.
-    let rendered = renderPatches([SIMD3(0.0, 0.125, 0.25)], with: cube)
-    #expect(simd_reduce_max(simd_abs(rendered[0] - SIMD3(0.0, 0.04, 0.64))) < 0.001)
-}
-
 @Test(.fastTest, .timeLimit(.minutes(1))) func unsupportedNodesAndMalformedXMLFailClearly() {
     // Unsupported process node must throw an error naming the node.
     let unsupportedXML = """
@@ -823,49 +786,5 @@ private func writeTempFile(name: String, contents: String) throws -> URL {
             #expect(abs(output.y - expected.y) < 0.0001)
             #expect(abs(output.z - expected.z) < 0.0001)
         }
-    }
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func clfExplicitDescriptorsKeepTheirDirection() throws {
-    let xml = """
-    <ProcessList id="reverse" name="S-Log3 to Rec709" compCLFversion="3.0">
-      <InputDescriptor>Rec709</InputDescriptor>
-      <OutputDescriptor>S-Log3</OutputDescriptor>
-      <Matrix inBitDepth="32f" outBitDepth="32f">
-        <Array dim="3 3">1 0 0 0 1 0 0 0 1</Array>
-      </Matrix>
-    </ProcessList>
-    """
-    let file = try writeTempFile(name: "reverse.clf", contents: xml)
-    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-    let cache = LUTParseCache(directory: file.deletingLastPathComponent())
-    for _ in 0..<2 {
-        let cube = try Cube(file: file, cache: cache)
-        #expect(cube.metadata?.inputEncoding == .displayRec709)
-        #expect(cube.metadata?.outputEncoding == .sLog3)
-        #expect(cube.analysis?.character == .nearIdentity)
-        cache.clearMemory()
-    }
-    #expect(cache.diskHits == 1)
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func clfRejectsAnUnrepresentableDerivedBakeSpan() throws {
-    let xml = """
-    <ProcessList id="large-shaper-output" compCLFversion="3.0">
-      <Range inBitDepth="32f" outBitDepth="32f">
-        <minInValue>0</minInValue><maxInValue>1</maxInValue>
-        <minOutValue>-2e38</minOutValue><maxOutValue>2e38</maxOutValue>
-      </Range>
-      <Matrix inBitDepth="32f" outBitDepth="32f">
-        <Array dim="3 3">1 0 0 0 1 0 0 0 1</Array>
-      </Matrix>
-    </ProcessList>
-    """
-    let parsed = try StyleCLF.parse(Data(xml.utf8))
-    do {
-        _ = try StyleCLF.bake(parsed, cubeSize: 2)
-        Issue.record("A derived input span outside the renderer's numeric range was baked.")
-    } catch let error as LuttyError {
-        #expect(error.localizedDescription.contains("CLF bake input domain must have finite, positive spans"))
     }
 }

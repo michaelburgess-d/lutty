@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -56,95 +57,6 @@ struct IsolatedTimePitchTests {
                 #expect(intended > 1 && intended > 10 * competitor,
                         "\(channels) channels, channel \(channel), \(rate.value)×, \(frequency) Hz")
             }
-        }
-    }
-
-    @Test func restartDiscardsPriorSourceAndDSPHistory() throws {
-        let pitch = try IsolatedTimePitch(sampleRate: Self.sampleRate, channels: 1)
-        let halfSpeed = try #require(RationalRate(numerator: 1, denominator: 2))
-        try pitch.begin(rate: halfSpeed) { samples, start in
-            for index in samples.indices {
-                samples[index] = Self.tone(at: start + Int64(index), frequency: 550)
-            }
-        }
-        let first = try Self.render(pitch, frames: 8_193, channels: 1)
-        #expect(first.contains { abs($0) > 0.05 })
-
-        var firstPull: Int64?
-        try pitch.begin(rate: halfSpeed) { _, start in
-            firstPull = firstPull ?? start
-        }
-        let silence = try Self.render(pitch, frames: 8_193, channels: 1)
-        #expect(firstPull == 0)
-        #expect(silence.allSatisfy { $0 == 0 })
-    }
-
-    @Test func propagatesPullFailureAndCanBeginAgain() throws {
-        let pitch = try IsolatedTimePitch(sampleRate: Self.sampleRate, channels: 1)
-        let doubleSpeed = try #require(RationalRate(numerator: 2, denominator: 1))
-        var shouldFail = false
-        var failedPulls = 0
-        try pitch.begin(rate: doubleSpeed) { _, _ in
-            guard shouldFail else { return }
-            failedPulls += 1
-            throw FixtureFailure.pull
-        }
-        shouldFail = true
-        var destination = [Float](repeating: .nan, count: 4_096)
-        #expect(throws: FixtureFailure.pull) {
-            try destination.withUnsafeMutableBufferPointer { try pitch.render(frames: $0.count, into: $0) }
-        }
-        #expect(throws: (any Error).self) {
-            try destination.withUnsafeMutableBufferPointer { try pitch.render(frames: $0.count, into: $0) }
-        }
-        #expect(failedPulls == 1)
-
-        try pitch.begin(rate: doubleSpeed) { _, _ in }
-        let silence = try Self.render(pitch, frames: 513, channels: 1)
-        #expect(silence.allSatisfy { $0 == 0 })
-    }
-
-    @Test func rejectsMismatchedLayoutAndDestination() throws {
-        #expect(throws: (any Error).self) {
-            _ = try IsolatedTimePitch(sampleRate: .max, channels: 2)
-        }
-        #expect(throws: (any Error).self) {
-            _ = try IsolatedTimePitch(sampleRate: Self.sampleRate, channels: 4,
-                                      layout: taggedLayoutData(kAudioChannelLayoutTag_Stereo))
-        }
-        let pitch = try IsolatedTimePitch(sampleRate: Self.sampleRate, channels: 2)
-        let halfSpeed = try #require(RationalRate(numerator: 1, denominator: 2))
-        try pitch.begin(rate: halfSpeed) { _, _ in }
-        var destination = [Float](repeating: .nan, count: 3)
-        #expect(throws: (any Error).self) {
-            try destination.withUnsafeMutableBufferPointer { try pitch.render(frames: 2, into: $0) }
-        }
-        #expect(destination.allSatisfy { $0.isNaN })
-        let samples = try Self.render(pitch, frames: 1, channels: 2)
-        #expect(samples == [0, 0])
-    }
-
-    @Test func reportsRawBurstAlignment() throws {
-        // The generated source contains a 50 ms tone burst preceded and followed by silence.
-        // Measure the unit's raw output at both rates without asserting a fixed latency.
-        let burst: Range<Int64> = 9_600..<12_000
-        let sourceFrames = 24_000
-        let pitch = try IsolatedTimePitch(sampleRate: Self.sampleRate, channels: 1)
-        for rate in try Self.qualificationRates() {
-            try pitch.begin(rate: rate) { samples, start in
-                for index in samples.indices where burst.contains(start + Int64(index)) {
-                    samples[index] = Self.tone(at: start + Int64(index), frequency: 550)
-                }
-            }
-            let frames = sourceFrames * Int(rate.denominator) / Int(rate.numerator)
-            let pcm = try Self.render(pitch, frames: frames, channels: 1)
-            let peak = try #require(pcm.indices.max { abs(pcm[$0]) < abs(pcm[$1]) })
-            let first = try #require(pcm.firstIndex { abs($0) >= 0.01 })
-            let last = try #require(pcm.lastIndex { abs($0) >= 0.01 })
-            let nominalStart = burst.lowerBound * Int64(rate.denominator) / Int64(rate.numerator)
-            let nominalEnd = burst.upperBound * Int64(rate.denominator) / Int64(rate.numerator)
-            print("Time pitch \(rate.value)×, nominal burst \(nominalStart)..<\(nominalEnd), "
-                + "raw first/peak/last frames \(first)/\(peak)/\(last) at 48 kHz (0.01 amplitude threshold)")
         }
     }
 

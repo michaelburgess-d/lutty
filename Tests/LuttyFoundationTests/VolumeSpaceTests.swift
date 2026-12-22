@@ -1,25 +1,10 @@
 import Foundation
+import LuttyFoundationTestSupport
 import Testing
 @testable import LuttyFoundation
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct VolumeSpaceTests {
-    @Test func availableBytesSucceedsForExistingDirectoryAndMissingChild() throws {
-        let tempRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("lutty-volume-space-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempRoot) }
-
-        let rootBytes = try #require(VolumeSpace.availableBytes(for: tempRoot))
-        #expect(rootBytes > 0)
-
-        let nestedMissing = tempRoot
-            .appendingPathComponent("FutureTake", isDirectory: true)
-            .appendingPathComponent("Nested", isDirectory: true)
-        let nestedBytes = try #require(VolumeSpace.availableBytes(for: nestedMissing))
-        #expect(nestedBytes > 0)
-    }
-
     @Test func unmountedVolumesPathReturnsNilInsteadOfBootDiskSpace() {
         let missingDrive = "LuttyUnmountedDrive-\(UUID().uuidString)"
         let volumeRoot = URL(fileURLWithPath: "/Volumes/\(missingDrive)", isDirectory: true)

@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreMedia
 import Foundation
 import simd
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -195,107 +196,5 @@ struct SonyCameraMotionTests {
             let moved = Self.apply(camera[0].homography(to: camera[index]), point)
             #expect(Self.distance(Self.apply(solution.segments[0].warps[index].homography, moved), point) < 0.01)
         }
-    }
-
-    @Test func pictureTracksKeepTheirOwnPath() throws {
-        // The same movement without the camera's data goes through the similarity solver, as before.
-        let measured = try Self.shakenPan()
-        let picture = StabilisationMotionTrack(sourceDimensions: measured.sourceDimensions, frameTimestamps: measured.frameTimestamps, deltas: measured.deltas)
-        let solution = StabilisationSolver.solve(track: picture, settings: .init(enabled: true), grade: Grade())
-        #expect(!picture.includesRollingShutter)
-        #expect(solution.segments[0].warps.allSatisfy { $0.homography.columns.0.z == 0 && $0.homography.columns.1.z == 0 })
-    }
-
-    // MARK: Fallback
-
-    @Test func saysWhyTheDataCannotBeUsed() throws {
-        func failure(_ frame: [UInt8]) -> SonyCameraMotion.Failure? {
-            do {
-                try SonyCameraMotion.Builder().add(SonyFrameMetadata(frame))
-                return nil
-            } catch { return error as? SonyCameraMotion.Failure }
-        }
-        #expect(failure(SonyFixture.motionFrame(0)) == nil)
-        #expect(failure(SonyFixture.motionFrame(0, leaving: [0xE43B])) == .notRecorded)
-        #expect(failure(SonyFixture.motionFrame(0, leaving: [0xE410])) == .noFocalLength)
-        #expect(failure(SonyFixture.motionFrame(0, axes: "0431")) == .unknownFormat)
-        for tag in [0xE405, 0xE407, 0xE409, 0xE40A, 0xE40C, 0xE40E, 0xE40F, 0xE450] as [UInt16] {
-            #expect(failure(SonyFixture.motionFrame(0, leaving: [tag])) == .unknownFormat)
-        }
-        // The rate cannot change within a clip, and every frame needs its data.
-        #expect(throws: SonyCameraMotion.Failure.unknownFormat) { try Self.motion(3) { SonyFixture.motionFrame($0, rate: $0 < 2 ? 25 : 50) } }
-        let motion = try Self.motion(4) { SonyFixture.motionFrame($0) }
-        #expect(throws: SonyCameraMotion.Failure.incomplete) {
-            try StabilisationCameraMotion.track(motion, times: [.zero], duration: .zero, naturalSize: Self.size,
-                                                geometry: VideoFrameGeometry(naturalSize: Self.size, orientation: .identity))
-        }
-    }
-
-    @Test func comparesTheTrackWithThePicture() throws {
-        let track = try Self.shakenPan(), camera = try #require(track.camera)
-        let pairs = StabilisationMotionCheck.pairs(in: track)
-        #expect((3...6).contains(pairs.count) && pairs.allSatisfy { $0.count == 3 && camera.indices.contains($0.upperBound) })
-        #expect(StabilisationMotionCheck.pairs(in: .init(sourceDimensions: Self.size, frameTimestamps: [], deltas: [])).isEmpty)
-
-        // A soft pattern, and the same one as the camera data moves it.
-        let pair = try #require(pairs.first), predicted = camera[pair.lowerBound].homography(to: camera[pair.upperBound])
-        func frame(_ matrix: simd_double3x3) -> StabilisationMotionCheck.Luma {
-            let back = matrix.inverse
-            return .init(width: 320, height: 180, values: (0..<320 * 180).map { index in
-                let point = Self.apply(back, CGPoint(x: (Double(index % 320) + 0.5) * 6, y: 1080 - (Double(index / 320) + 0.5) * 6))
-                return Float(128 + 50 * sin(point.x / 45 + point.y / 90) + 40 * cos(point.y / 60 - point.x / 200))
-            })
-        }
-        func error(_ moved: simd_double3x3, _ told: simd_double3x3) throws -> StabilisationMotionCheck.Misalignment {
-            try #require(StabilisationMotionCheck.misalignment(from: frame(matrix_identity_double3x3), to: frame(moved), by: told, in: Self.size))
-        }
-        let right = try error(predicted, predicted)
-        #expect(right.before > 1 && right.after < 0.1 && right.explained)
-        #expect(try !error(predicted, predicted.inverse).explained)
-        // The picture moves and the camera says it stood still, as when it slides along.
-        #expect(try !error(StabilisationMath.translation(0, 30), matrix_identity_double3x3).explained)
-        let blank = StabilisationMotionCheck.Luma(width: 320, height: 180, values: .init(repeating: 20, count: 320 * 180))
-        #expect(StabilisationMotionCheck.misalignment(from: blank, to: blank, by: predicted, in: Self.size) == nil)
-
-        #expect(StabilisationMotionCheck.accepts([]) && StabilisationMotionCheck.accepts([true, true, false]))
-        #expect(!StabilisationMotionCheck.accepts([false]) && !StabilisationMotionCheck.accepts([true, false, false]))
-    }
-
-    @Test func cacheKeysTellTheSourcesApart() throws {
-        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).mp4")
-        try Data([1, 2, 3]).write(to: file)
-        defer { try? FileManager.default.removeItem(at: file) }
-        let fingerprint = try #require(SourceFingerprint(file))
-        func digest(_ motion: StabilisationCameraMotion.Source) throws -> String {
-            try StabilisationAnalyzer.cacheKey(for: fingerprint, includeRollingShutter: false, motion: motion).digest
-        }
-        #expect(try digest(.none) == digest(.unavailable("No data.")))
-        #expect(try digest(.none) != digest(.available))
-    }
-
-    @Test func readsWhereAClipsMotionComesFrom() async throws {
-        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).mp4")
-        defer { try? FileManager.default.removeItem(at: file) }
-        func source(_ clip: SonyFixture.Clip) async throws -> StabilisationCameraMotion.Source {
-            try Data(clip.bytes).write(to: file)
-            return await StabilisationCameraMotion.source(of: file)
-        }
-        let frames = (0..<3).map { SonyFixture.motionFrame($0) }
-        #expect(try await source(.init(frames: frames)) == .available)
-        #expect(try await source(.init(xml: SonyFixture.xml(gyro: "none"), frames: frames)) == .unavailable("This clip has no camera motion data."))
-        #expect(try await source(.init(xml: SonyFixture.xml(capture: "100.00p"), frames: frames))
-            == .unavailable("Slow & Quick clips have no camera motion data."))
-        #expect(try await source(.init(brand: "isom", xml: nil, frames: [])) == .none)
-    }
-
-    @Test func tracksSurviveTheCache() throws {
-        let track = try Self.shakenPan().noting("Because.")
-        let encoder = PropertyListEncoder()
-        encoder.outputFormat = .binary
-        #expect(try PropertyListDecoder().decode(StabilisationMotionTrack.self, from: encoder.encode(track)) == track)
-        // A track saved before either field existed.
-        let old = StabilisationMotionTrack(sourceDimensions: track.sourceDimensions, frameTimestamps: track.frameTimestamps, deltas: track.deltas)
-        let decoded = try PropertyListDecoder().decode(StabilisationMotionTrack.self, from: encoder.encode(old))
-        #expect(decoded.camera == nil && decoded.motionNote == nil)
     }
 }

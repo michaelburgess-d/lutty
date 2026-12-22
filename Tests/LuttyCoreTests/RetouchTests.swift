@@ -1,5 +1,6 @@
 import CoreImage
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -9,30 +10,6 @@ struct RetouchTests {
     private let engine = GradeEngine(context: CIContext(options: [
         .workingColorSpace: colorSpace, .workingFormat: CIFormat.RGBAf.rawValue, .cacheIntermediates: false,
     ]))
-
-    @Test func recordValidationAndRoundTrip() throws {
-        let center = CGPoint(x: 0.4, y: 0.6)
-        let offset = CGPoint(x: 0.2, y: -0.25)
-        let spot = try RetouchSpot(center: center, radius: 0.04, sourceOffset: offset)
-        let data = try JSONEncoder().encode(spot)
-        #expect(try JSONDecoder().decode(RetouchSpot.self, from: data) == spot)
-        #expect(spot.mode == .heal)
-        #expect(spot.feather == 0.4)
-        #expect(spot.opacity == 1)
-
-        #expect(throws: LuttyError.self) {
-            try RetouchSpot(center: center, radius: 0.0751, sourceOffset: offset)
-        }
-        #expect(throws: LuttyError.self) {
-            try RetouchSpot(center: center, radius: 0.04, feather: .nan, sourceOffset: offset)
-        }
-        #expect(throws: LuttyError.self) {
-            try RetouchSpot(center: center, radius: 0.04, sourceOffset: CGPoint(x: 0.8, y: 0))
-        }
-        #expect(throws: LuttyError.self) {
-            try RetouchSpot(center: center, radius: 0.04, sourceOffset: .zero)
-        }
-    }
 
     @Test func cloneRoundsTheDonorAndFeathersWithoutChangingAlphaOrOutsidePixels() throws {
         let source = image(width: 64, height: 36, origin: CGPoint(x: 11, y: -7)) { x, y in
@@ -142,131 +119,6 @@ struct RetouchTests {
         }
     }
 
-    @Test func searchPrefersMatchingRingAndExcludesOtherTargets() throws {
-        let source = image(width: 64, height: 64, origin: CGPoint(x: 7, y: -13)) { x, y in
-            let target = hypot(Double(x - 20), Double(y - 20))
-            let good = hypot(Double(x - 20), Double(y - 35))
-            return Self.gray(min(target, good) <= 6.5 ? 0.75 : 0.125)
-        }
-        let center = CGPoint(x: 20.5 / 64, y: 20.5 / 64)
-        let choose = try engine.retouchSourceOffsets(in: source, center: center, radius: 4 / 64,
-                                                     mode: .clone, avoiding: [])
-        let best = try #require(choose.first)
-        #expect(best == CGPoint(x: 0, y: 15 / 64.0))
-        #expect(choose.contains(CGPoint(x: 10 / 64.0, y: 0)))
-        #expect(try engine.retouchSourceOffsets(in: source, center: center, radius: 4 / 64,
-                                               mode: .clone, avoiding: []) == choose)
-        let occupied = try spot(in: source, x: 20.5, y: 35.5, radius: 4, dx: -10)
-        let others = try engine.retouchSourceOffsets(in: source, center: center, radius: 4 / 64,
-                                                     mode: .clone, avoiding: [occupied])
-        #expect(!others.isEmpty)
-        for offset in others {
-            #expect(hypot(offset.x * 64, offset.y * 64) >= 8)
-            #expect(hypot(offset.x * 64, offset.y * 64 - 15) >= 8)
-        }
-        let next = try #require(others.first)
-        let candidate = try RetouchSpot(mode: .clone, center: center, radius: 4 / 64, sourceOffset: next)
-        try engine.validateRetouchDonor(candidate, in: source)
-    }
-
-    @Test func cancelledSearchThrowsBeforeSampling() async {
-        let result = await Task {
-            withUnsafeCurrentTask { $0?.cancel() }
-            let source = image(width: 64, height: 36) { _, _ in Self.gray(0.5) }
-            return try engine.retouchSourceOffsets(in: source, center: CGPoint(x: 0.5, y: 0.5),
-                                                    radius: 4 / 64, mode: .heal, avoiding: [])
-        }.result
-        switch result {
-        case .success: Issue.record("A cancelled retouch search returned offsets.")
-        case .failure(let error): #expect(error is CancellationError)
-        }
-    }
-
-    @Test func legacyJSONDecodesWithoutTimeRangeAndTimedSpotRoundTrips() throws {
-        let id = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
-        let legacyJSON = """
-        {
-          "id": "\(id.uuidString)",
-          "mode": "clone",
-          "center": [0.4, 0.6],
-          "radius": 0.04,
-          "feather": 0.35,
-          "opacity": 0.8,
-          "sourceOffset": [0.2, -0.25]
-        }
-        """
-        let decodedLegacy = try JSONDecoder().decode(RetouchSpot.self, from: Data(legacyJSON.utf8))
-        #expect(decodedLegacy.id == id)
-        #expect(decodedLegacy.mode == .clone)
-        #expect(decodedLegacy.center == CGPoint(x: 0.4, y: 0.6))
-        #expect(decodedLegacy.radius == 0.04)
-        #expect(decodedLegacy.feather == 0.35)
-        #expect(decodedLegacy.opacity == 0.8)
-        #expect(decodedLegacy.sourceOffset == CGPoint(x: 0.2, y: -0.25))
-        #expect(decodedLegacy.start == nil)
-        #expect(decodedLegacy.end == nil)
-        #expect(!decodedLegacy.isTimed)
-        try decodedLegacy.validate()
-
-        let timed = try RetouchSpot(
-            id: id,
-            mode: .heal,
-            center: CGPoint(x: 0.4, y: 0.6),
-            radius: 0.04,
-            feather: 0.25,
-            opacity: 0.9,
-            sourceOffset: CGPoint(x: 0.2, y: -0.25),
-            start: 1.25,
-            end: 4.5
-        )
-        #expect(timed.isTimed)
-        let encoded = try JSONEncoder().encode(timed)
-        let decodedTimed = try JSONDecoder().decode(RetouchSpot.self, from: encoded)
-        #expect(decodedTimed == timed)
-        #expect(decodedTimed.start == 1.25)
-        #expect(decodedTimed.end == 4.5)
-    }
-
-    @Test func timedSpotValidationRejectsInvalidTimeRanges() throws {
-        let center = CGPoint(x: 0.4, y: 0.6)
-        let offset = CGPoint(x: 0.2, y: -0.25)
-
-        // Valid one-sided and bounded ranges
-        _ = try RetouchSpot(center: center, radius: 0.04, sourceOffset: offset, start: 0, end: 1.0)
-        _ = try RetouchSpot(center: center, radius: 0.04, sourceOffset: offset, start: 0.5, end: nil)
-        _ = try RetouchSpot(center: center, radius: 0.04, sourceOffset: offset, start: nil, end: 0.5)
-
-        // Negative start
-        #expect(throws: LuttyError.self) {
-            _ = try RetouchSpot(center: center, radius: 0.04, sourceOffset: offset, start: -0.5, end: 1.0)
-        }
-        #expect(throws: LuttyError.self) {
-            _ = try RetouchSpot(center: center, radius: 0.04, sourceOffset: offset, start: -0.01, end: nil)
-        }
-        // end <= start (including implicit start = 0 when start is nil)
-        #expect(throws: LuttyError.self) {
-            _ = try RetouchSpot(center: center, radius: 0.04, sourceOffset: offset, start: 2.0, end: 2.0)
-        }
-        #expect(throws: LuttyError.self) {
-            _ = try RetouchSpot(center: center, radius: 0.04, sourceOffset: offset, start: 3.0, end: 1.0)
-        }
-        #expect(throws: LuttyError.self) {
-            _ = try RetouchSpot(center: center, radius: 0.04, sourceOffset: offset, start: nil, end: 0.0)
-        }
-        #expect(throws: LuttyError.self) {
-            _ = try RetouchSpot(center: center, radius: 0.04, sourceOffset: offset, start: nil, end: -1.0)
-        }
-        // Non-finite start / end
-        for bad in [Double.nan, .infinity, -.infinity] {
-            #expect(throws: LuttyError.self) {
-                _ = try RetouchSpot(center: center, radius: 0.04, sourceOffset: offset, start: bad, end: 1.0)
-            }
-            #expect(throws: LuttyError.self) {
-                _ = try RetouchSpot(center: center, radius: 0.04, sourceOffset: offset, start: 0.0, end: bad)
-            }
-        }
-    }
-
     @Test func timedSpotIsActiveBoundarySemantics() throws {
         let center = CGPoint(x: 0.4, y: 0.6)
         let offset = CGPoint(x: 0.2, y: -0.25)
@@ -332,38 +184,6 @@ struct RetouchTests {
         )
         #expect(keyEmptyBefore != nil && keyEmptyBefore == keyInactiveBefore)
         #expect(keyEmptyInside != nil && keyActiveInside != nil && keyEmptyInside != keyActiveInside)
-    }
-
-    @Test func retouchOperationSpotStartEndRoundTrip() throws {
-        let baseSpot = try RetouchSpot(center: CGPoint(x: 0.4, y: 0.6), radius: 0.04,
-                                       sourceOffset: CGPoint(x: 0.2, y: -0.25))
-        var operation = RetouchOperation.spot(baseSpot)
-        #expect(operation.start == nil)
-        #expect(operation.end == nil)
-        #expect(!operation.isTimed)
-        #expect(operation.isActive(at: 0.5))
-
-        operation.start = 0.25
-        operation.end = 0.75
-        #expect(operation.start == 0.25)
-        #expect(operation.end == 0.75)
-        #expect(operation.isTimed)
-        #expect(!operation.isActive(at: 0.1))
-        #expect(operation.isActive(at: 0.25))
-        #expect(operation.isActive(at: 0.5))
-        #expect(!operation.isActive(at: 0.75))
-        if case .spot(let updated) = operation {
-            #expect(updated.start == 0.25)
-            #expect(updated.end == 0.75)
-        } else {
-            Issue.record("Expected RetouchOperation.spot after setting start/end.")
-        }
-
-        operation.start = nil
-        operation.end = nil
-        #expect(operation.start == nil)
-        #expect(operation.end == nil)
-        #expect(!operation.isTimed)
     }
 
     private func spot(in image: CIImage, mode: RetouchSpot.Mode = .clone, x: CGFloat, y: CGFloat, radius: Double,

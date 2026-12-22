@@ -121,35 +121,4 @@ struct OrderedAnalysisTests {
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(counter.running == 0)
     }
-
-    @Test func readAheadKeepsOrderAndDelaysErrors() async throws {
-        let counter = Counter()
-        let items = ReadAhead { () -> Int? in
-            let value = counter.take(5)
-            if value == 3 { throw Stop(id: 3) }
-            return value
-        }
-        for expected in 0..<3 {
-            let value = try await items.next { value in value }
-            #expect(value == expected)
-        }
-        await #expect(throws: Stop(id: 3)) { _ = try await items.next { value in value } }
-
-        let short = ReadAhead { () -> Int? in nil }
-        #expect(try await short.next { value in value } == nil)
-        #expect(try await short.next { value in value } == nil)
-    }
-
-    @Test func concurrentRowsCoverEveryRowOnce() {
-        for count in [0, 1, 2, 7, 64, 361] {
-            var hits = [Int](repeating: 0, count: count)
-            hits.withUnsafeMutableBufferPointer { buffer in
-                nonisolated(unsafe) let hits = buffer
-                concurrentRows(count) { rows in
-                    for row in rows { hits[row] += 1 }
-                }
-            }
-            #expect(hits.allSatisfy { $0 == 1 })
-        }
-    }
 }

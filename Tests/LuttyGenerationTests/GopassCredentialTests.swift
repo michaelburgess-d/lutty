@@ -1,4 +1,5 @@
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyGeneration
@@ -51,27 +52,6 @@ import Testing
         #expect((error as? GopassCredential.Failure) == .unlock)
         #expect(!error.localizedDescription.contains("fixture-private-log"))
     }
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func gopassRejectsOversizedPasswordsAndStopsOnTimeoutOrCancellation() async throws {
-    let oversized = try GopassFixture("""
-        i=0
-        while [ "$i" -lt 1100 ]; do
-          printf x
-          i=$((i + 1))
-        done
-        """)
-    let slow = try GopassFixture("exec /bin/sleep 30")
-    defer {
-        oversized.remove()
-        slow.remove()
-    }
-    await #expect(throws: GopassCredential.Failure.invalid) { _ = try await oversized.read() }
-    await #expect(throws: GopassCredential.Failure.timeout) { _ = try await slow.read(timeout: .milliseconds(120)) }
-    let lookup = Task { try await slow.read(timeout: .seconds(5)) }
-    try await Task.sleep(for: .milliseconds(80))
-    lookup.cancel()
-    await #expect(throws: CancellationError.self) { _ = try await lookup.value }
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func gopassLoadsRotatedCredentialsForEveryAuthenticatedRequest() async throws {

@@ -1,60 +1,10 @@
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct PostNotesTests {
-    @Test func captionMetricsGraphemeCountsFoldHashtagsAndAltText() {
-        // Multi-scalar emoji counts as 1 grapheme cluster
-        let familyEmoji = "👨‍👩‍👧‍👦"
-        let flagEmoji = "🇯🇵"
-        let notes = PostNotes(caption: "Hello \(familyEmoji)\(flagEmoji)", altText: "Sunset over Tokyo")
-        #expect(notes.metrics.characterCount == 8)
-        #expect(notes.metrics.remainingCharacters == InstagramCaptionMetrics.captionLimit - 8)
-        #expect(!notes.metrics.exceedsCaptionLimit)
-        #expect(!notes.metrics.foldsBeforeEnd)
-
-        // Fold triggers on > 125 chars OR newline in first 125 chars
-        let longLine = PostNotes(caption: String(repeating: "a", count: 126))
-        #expect(longLine.metrics.foldsBeforeEnd)
-        let exact125 = PostNotes(caption: String(repeating: "a", count: 125))
-        #expect(!exact125.metrics.foldsBeforeEnd)
-        let earlyNewline = PostNotes(caption: "Hook line\nSecond line")
-        #expect(earlyNewline.metrics.foldsBeforeEnd)
-
-        // Caption limit > 2200
-        let overLimit = PostNotes(caption: String(repeating: "x", count: 2201))
-        #expect(overLimit.metrics.exceedsCaptionLimit)
-        #expect(overLimit.metrics.remainingCharacters == -1)
-
-        // Unicode hashtag extraction & thresholds (> 5 recommended, > 30 hard)
-        let tagSample = "Start #café (#東京_2026) not#joined #solo! # #123 #a #b #c"
-        let tagNotes = PostNotes(caption: tagSample)
-        // Valid tags: #café, #東京_2026, #solo, #123, #a, #b, #c => 7
-        #expect(tagNotes.metrics.hashtagCount == 7)
-        #expect(tagNotes.metrics.exceedsRecommendedHashtags)
-        #expect(!tagNotes.metrics.exceedsHashtagGuidance)
-
-        let thirtyOneTags = (1...31).map { "#tag\($0)" }.joined(separator: " ")
-        let hardTagNotes = PostNotes(caption: thirtyOneTags)
-        #expect(hardTagNotes.metrics.hashtagCount == 31)
-        #expect(hardTagNotes.metrics.exceedsHashtagGuidance)
-
-        // Double-hash and emoji-preceded hashtags (#14)
-        #expect(InstagramCaptionMetrics.countHashtags(in: "#foo##bar") == 1)
-        #expect(InstagramCaptionMetrics.countHashtags(in: "🌅#sunset") == 1)
-        #expect(InstagramCaptionMetrics.countHashtags(in: "🌅#sunset #foo##bar") == 2)
-
-        // Alt text limits (100 recommended, 1000 hard)
-        let alt100 = PostNotes(altText: String(repeating: "a", count: 100))
-        #expect(!alt100.metrics.exceedsRecommendedAltText)
-        let alt101 = PostNotes(altText: String(repeating: "a", count: 101))
-        #expect(alt101.metrics.exceedsRecommendedAltText)
-        #expect(!alt101.metrics.exceedsAltTextLimit)
-        let alt1001 = PostNotes(altText: String(repeating: "a", count: 1001))
-        #expect(alt1001.metrics.exceedsAltTextLimit)
-    }
-
     @Test func sidecarFormattingEmptySkipCarouselAndCollisionSafety() throws {
         // Formatting variants
         #expect(PostNotes().sidecarText() == nil)

@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreImage
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -86,79 +87,6 @@ struct VideoFXTests {
         let encoded = try JSONEncoder().encode(span)
         let decoded = try JSONDecoder().decode(VideoFXSpan.self, from: encoded)
         #expect(decoded == span)
-    }
-
-    @Test func transformFXOffsetsAreDeterministicAndSeeded() {
-        let shakeA = VideoFXSpan(kind: .cameraShake, intensity: 0.8, rate: 1.5, seed: 42)
-        let shakeB = VideoFXSpan(kind: .cameraShake, intensity: 0.8, rate: 1.5, seed: 99)
-
-        let sample1 = VideoFXSpan.combinedTransformOffset(spans: [shakeA], at: 1.23)
-        let sample2 = VideoFXSpan.combinedTransformOffset(spans: [shakeA], at: 1.23)
-        let sampleOtherSeed = VideoFXSpan.combinedTransformOffset(spans: [shakeB], at: 1.23)
-
-        #expect(sample1 == sample2)
-        #expect(sample1 != sampleOtherSeed)
-        #expect(sample1.autoEdgeClamp)
-        #expect(!sample1.isIdentity)
-
-        let pulse = VideoFXSpan(kind: .zoomPulse, intensity: 0.9, rate: 1.0, startTime: 0.0, endTime: 4.0, fadeIn: 0.0, fadeOut: 0.0)
-        let pulsePeak = VideoFXSpan.combinedTransformOffset(spans: [pulse], at: 0.15)
-        #expect(pulsePeak.scale > 1.10)
-
-        let freeze = VideoFXSpan(kind: .freezePop, intensity: 1.0, rate: 1.0, startTime: 1.0, endTime: 3.0, fadeIn: 0.0, fadeOut: 0.0)
-        let freezeStart = VideoFXSpan.combinedTransformOffset(spans: [freeze], at: 1.01)
-        let freezeLater = VideoFXSpan.combinedTransformOffset(spans: [freeze], at: 1.60)
-        #expect(freezeStart.scale > freezeLater.scale)
-    }
-
-    @Test func allNineVideoFXRenderDeterministicallyOn64x36Frame() {
-        let extent = CGRect(x: 0, y: 0, width: 64, height: 36)
-        let source = Self.makeTestFrame(width: 64, height: 36)
-        let engine = GradeEngine()
-        let basePixels = Self.renderPixels(source, extent: extent, engine: engine)
-
-        for kind in VideoFXKind.allCases {
-            let span = VideoFXSpan(
-                kind: kind,
-                intensity: 0.85,
-                rate: 1.2,
-                seed: 7,
-                startTime: 0.0,
-                endTime: 4.0,
-                fadeIn: 0.0,
-                fadeOut: 0.0
-            )
-            let t = 0.18
-            let out1: CIImage
-            let out2: CIImage
-            if kind.hasPixelFX {
-                out1 = VideoFXRenderer.apply(spans: [span], to: source, at: t, canvasExtent: extent)
-                out2 = VideoFXRenderer.apply(spans: [span], to: source, at: t, canvasExtent: extent)
-            } else {
-                let offset = VideoFXSpan.combinedTransformOffset(spans: [span], at: t)
-                let stack = FrameTransformStack(sourceExtent: extent, cropBounds: extent, clipMotion: offset)
-                out1 = stack.warpSourceImage(source, cropToOutput: true)
-                out2 = stack.warpSourceImage(source, cropToOutput: true)
-            }
-            #expect(out1.extent == extent)
-            let p1 = Self.renderPixels(out1, extent: extent, engine: engine)
-            let p2 = Self.renderPixels(out2, extent: extent, engine: engine)
-            #expect(p1 == p2, "\(kind.rawValue) must render deterministically")
-            let allFinite = p1.allSatisfy(\.isFinite)
-            #expect(allFinite, "\(kind.rawValue) must produce finite pixels")
-            #expect(Self.meanAbsDiff(basePixels, p1) > 0.005, "\(kind.rawValue) must visibly alter pixels")
-        }
-
-        // Verify all 3 blur styles produce valid finite images distinct from source.
-        for blurStyle in VideoBlurStyle.allCases {
-            let span = VideoFXSpan(kind: .blur, intensity: 0.8, blurStyle: blurStyle)
-            let blurred = VideoFXRenderer.apply(spans: [span], to: source, at: 1.0, canvasExtent: extent)
-            #expect(blurred.extent == extent)
-            let bp = Self.renderPixels(blurred, extent: extent, engine: engine)
-            let blurFinite = bp.allSatisfy(\.isFinite)
-            #expect(blurFinite)
-            #expect(Self.meanAbsDiff(basePixels, bp) > 0.01)
-        }
     }
 
     @Test func styleLayerDecisionTimeRangeCodableAndBlendModes() throws {

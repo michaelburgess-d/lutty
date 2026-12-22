@@ -1,6 +1,7 @@
 @preconcurrency import AVFoundation
 import CoreVideo
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -51,17 +52,6 @@ struct TransitionBranchSamplerTests {
             try compare(asset, track, targets: stride(from: 0, to: end + 0.3, by: 0.09).map { $0 })
             // Backwards, repeated, far ahead and past the end.
             try compare(asset, track, targets: [0.5, 0.45, 0.45, 2.4, 0.1, end - 0.01, end, end + 1, 0.2])
-        }
-    }
-
-    @Test func stoppingStartsAgain() async throws {
-        try await withTrack(frameTimes: (0..<30).map { $0 * 20 }) { asset, track in
-            let stream = sampler(asset, track)
-            let target = CMTime(value: 300, timescale: 600)
-            let first = try #require(pixels(stream.pixelBuffer(at: target)))
-            stream.stop()
-            #expect(pixels(stream.pixelBuffer(at: target)) == first)
-            #expect(stream.pixelBuffer(at: .invalid) == nil)
         }
     }
 

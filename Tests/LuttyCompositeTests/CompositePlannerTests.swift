@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreMedia
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyComposite

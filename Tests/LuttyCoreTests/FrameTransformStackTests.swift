@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreImage
 import Foundation
 import simd
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -35,30 +36,6 @@ struct FrameTransformStackTests {
             SIMD3(px, py, 1),
         ])
         return fromOrigin * core * toOrigin
-    }
-
-    @Test func identityWarpAndIdentityStackPreserveCoordinates() throws {
-        let extent = CGRect(x: 0, y: 0, width: 1920, height: 1080)
-        #expect(StabilisationFrameWarp.identity.isIdentity)
-        let movedZoomCenter = StabilisationFrameWarp(
-            homography: matrix_identity_double3x3,
-            rollingShutterShear: 0,
-            zoom: 1,
-            zoomCenter: CGPoint(x: 400, y: 300)
-        )
-        #expect(movedZoomCenter.isIdentity)
-
-        let stack = FrameTransformStack(sourceExtent: extent)
-        #expect(stack.outputExtent == extent)
-        #expect(stack.viewportToNormalizedSource(CGPoint(x: 100, y: 100)) == nil)
-        #expect(stack.normalizedSourceToViewport(CGPoint(x: 0.5, y: 0.5)) == nil)
-
-        let point = CGPoint(x: 734.25, y: 412.75)
-        #expect(stack.sourceToStabilised(point) == point)
-        #expect(stack.stabilisedToSource(point) == point)
-        #expect(stack.sourceToOutput(point) == point)
-        let inverted = try #require(stack.outputToSource(point))
-        #expect(hypot(inverted.x - point.x, inverted.y - point.y) < 1e-10)
     }
 
     @Test func combinedTransformStackRoundTripsSubPixelAcrossAllStages() throws {

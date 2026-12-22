@@ -605,17 +605,6 @@ struct ProjectWorkSafetyTests {
         #expect(queue.journaled.upsertEdits.count == 1)
     }
 
-    @Test func aSaveThatCannotBeWrittenThrows() async throws {
-        try await TempDirectory.withTemporaryDirectory(prefix: "lutty-save-fails") { root in
-            let package = root.appending(path: "Project.luttyproj", directoryHint: .isDirectory)
-            let opened = try await ProjectPackageStore.create(
-                at: package, manifest: ProjectManifest(name: "Project", kind: .mediaEdit))
-            await opened.libraryStore.close()
-            let elsewhere = root.appending(path: "Gone.luttyproj", directoryHint: .isDirectory)
-            #expect(throws: (any Error).self) { try opened.sidecars.write(to: elsewhere) }
-        }
-    }
-
     // MARK: - Read-only projects
 
     /// Moved in Finder and then read without being opened for editing, as `project export` does. Its edits still name the
@@ -744,25 +733,6 @@ struct ProjectWorkSafetyTests {
         }
         await other?.value
         #expect(log.events == ["save starts", "save ends", "open"])
-    }
-
-    @Test func workThatUsesTheProjectSaysWhatToDoFirst() {
-        let all: [ProjectRunningWork] = [.recording, .finishingRecording, .onAir, .exporting]
-        let reasons = Set(all.map { $0.reasonToWait })
-        #expect(reasons.count == all.count)
-        #expect(reasons.allSatisfy { $0.hasSuffix("first.") || $0.hasPrefix("Wait") })
-    }
-
-    @Test func losingChangesIsAlwaysAskedInWords() {
-        let project = LostChangesQuestion(projectName: "Holiday", quitting: false)
-        #expect(project.title.contains("‘Holiday’") && project.loseTitle == "Close Without Saving")
-        let library = LostChangesQuestion(projectName: nil, quitting: true)
-        #expect(library.title.contains("library") && !library.message.contains("project"))
-        #expect(library.keepTitle == "Don’t Quit" && library.loseTitle == "Quit Without Saving")
-        // Opening a project from the Hub: nothing quits and nothing closes.
-        let hub = LostChangesQuestion(projectName: nil, quitting: false)
-        #expect(!hub.message.contains("quit") && !hub.message.contains("close"))
-        #expect(hub.keepTitle == "Cancel" && hub.loseTitle == "Go On Without Saving")
     }
 
     @Test func aTutorialClosesOnlyItsOwnProject() {

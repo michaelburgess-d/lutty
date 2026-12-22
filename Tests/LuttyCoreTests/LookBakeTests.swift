@@ -1,5 +1,6 @@
 import Foundation
 import simd
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -25,28 +26,6 @@ struct LookBakeTests {
                 let greys = try Self.errors(of: look, against: sample.grade, options: options, engine: engine,
                                             codes: Self.greyCodes)
                 #expect(greys.high < (size == .points33 ? 3 : 5), "\(sample.name) \(size) greys: \(greys)")
-            }
-        }
-    }
-
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["LUTTY_LOOKBAKE_REPORT"] != nil))
-    func accuracyReport() throws {
-        let engine = GradeEngine()
-        for sample in Self.grades {
-            for size in LookBake.Size.allCases {
-                let options = LookBake.Options(input: sample.input, size: size)
-                let started = ContinuousClock.now
-                let look = try LookBake.bake(sample.grade, name: sample.name, options: options, engine: engine)
-                let elapsed = ContinuousClock.now - started
-                var line = "LOOKBAKE \(sample.name) \(sample.input) \(size.rawValue) \(look.fileData.count) B \(elapsed)"
-                for (name, codes) in [("scene", Self.sceneCodes(sample.input)), ("grey", Self.greyCodes), ("all", Self.allCodes)] {
-                    for trilinear in [false, true] {
-                        let errors = try Self.errors(of: look, against: sample.grade, options: options, engine: engine,
-                                                     codes: codes, trilinear: trilinear)
-                        line += "\n  \(name) \(trilinear ? "trilinear" : "tetrahedral"): \(errors)"
-                    }
-                }
-                print(line)
             }
         }
     }

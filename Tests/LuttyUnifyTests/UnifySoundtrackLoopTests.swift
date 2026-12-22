@@ -1,6 +1,7 @@
 @preconcurrency import AVFoundation
 import Foundation
 import ImageIO
+import LuttyTestSupport
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore

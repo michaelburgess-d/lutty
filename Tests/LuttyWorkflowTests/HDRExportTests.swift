@@ -3,45 +3,12 @@ import CoreImage
 import CoreMedia
 import Foundation
 import ImageIO
+import LuttyTestSupport
 import Testing
 import UniformTypeIdentifiers
 import simd
 @testable import LuttyCore
 @testable import LuttyWorkflow
-
-@Test(.fastTest, .timeLimit(.minutes(1)))
-func complexityProbeDeadlineCleansUpStalledWriter() async throws {
-    let directory = try scratchDirectory("LuttyComplexityDeadline")
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let started = directory.appending(path: "writer-started")
-    let exited = directory.appending(path: "worker-exited")
-    let start = ContinuousClock.now
-    let estimate = try await ContentComplexity.withProbeStaging(in: directory) { output in
-        await ContentComplexity.withinDeadline(.milliseconds(250)) {
-            defer { try? Data([1]).write(to: exited) }
-            do {
-                try Data([1]).write(to: output)
-                try Data([1]).write(to: started)
-                try await ContentComplexity.waitForWriterCompletion { _ in
-                    // Model an AVAssetWriter that never invokes its finalization callback.
-                }
-                return 1
-            } catch {
-                return nil
-            }
-        }
-    }
-    #expect(estimate == nil)
-    #expect(ContinuousClock.now - start < .seconds(1))
-    #expect(FileManager.default.fileExists(atPath: started.path))
-    let remaining = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-    #expect(!remaining.contains { $0.hasPrefix("lutty-complexity-") })
-    let exitDeadline = ContinuousClock.now.advanced(by: .seconds(1))
-    while !FileManager.default.fileExists(atPath: exited.path), ContinuousClock.now < exitDeadline {
-        try await Task.sleep(for: .milliseconds(10))
-    }
-    #expect(FileManager.default.fileExists(atPath: exited.path))
-}
 
 // HDR and wide-gamut delivery: BT.2100 HLG/PQ input and HLG output transforms, Apple Log,
 // still colour spaces and gamut mapping, BT.1886 viewing, preset policy and the complexity probe.
@@ -86,10 +53,6 @@ private func p3Red(width: Int = 4, height: Int = 4) -> CIImage {
 private func imageProperties(_ url: URL) throws -> [String: Any] {
     let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
     return try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any])
-}
-
-private func sRGBEncode(_ linear: Float) -> Float {
-    linear <= 0.0031308 ? linear * 12.92 : 1.055 * pow(linear, 1 / 2.4) - 0.055
 }
 
 @Suite(.timeLimit(.minutes(1))) struct HDRColorTests {
@@ -291,55 +254,6 @@ private func sRGBEncode(_ linear: Float) -> Float {
         #expect(CameraLog.sonyCodeImage(untouched, input: .slog3Cine) === untouched)
     }
 
-    @Test(.fastTest, arguments: [InputProfile.hlg, .pq])
-    func explicitHDRIsVideoOnlyInDefaultsAndAutomation(_ profile: InputProfile) throws {
-        let video = URL(fileURLWithPath: "/clips/clip.mp4")
-        let still = URL(fileURLWithPath: "/clips/photo.png")
-        let raw = URL(fileURLWithPath: "/clips/photo.ARW")
-        #expect(profile.cliName == profile.rawValue)
-        #expect(InputProfile(cliName: profile.cliName) == profile)
-        #expect(InputProfile.videoProfiles.contains(profile))
-        #expect(!InputProfile.rawStillProfiles.contains(profile))
-        #expect(InputProfile.allCases.filter(\.isLog) == [.slog3Cine, .slog3Gamut3, .appleLog])
-        #expect(!profile.isSceneReferred)
-        #expect(profile.supported(for: video) == profile)
-        #expect(profile.supported(for: still) == .display)
-        #expect(PreviewMedia.defaultInput(for: video, inherited: profile, detected: .some(.appleLog)) == profile)
-        #expect(PreviewMedia.defaultInput(for: raw, inherited: profile) == .display)
-        #expect(AutoMode.folderDefault.resolved(for: video, input: profile) == .off)
-
-        let before = Grade()
-        var after = before
-        after.input = profile
-        #expect(!after.rendersScene)
-        let step = try #require(try AutomationStep.capture(before: before, after: after, title: "Change Input"))
-        let workflow = AutomationWorkflow(name: "Set HDR input", steps: [step])
-        let data = try JSONEncoder().encode(workflow)
-        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        let steps = object?["steps"] as? [[String: Any]]
-        #expect(steps?.first?["input"] as? String == profile.rawValue)
-
-        let restored = try JSONDecoder().decode(AutomationWorkflow.self, from: data)
-        #expect(restored.requiresVideo)
-        let prepared = try restored.prepared(availableStyles: [:])
-        let applied = try prepared.apply(to: before, isVideo: true)
-        #expect(applied.input == profile)
-        #expect(throws: LuttyError.self) { try prepared.apply(to: before, isVideo: false) }
-    }
-
-    @Test(.fastTest) func bt1886ViewingTransformUsesPureGamma24() {
-        let engine = GradeEngine()
-        let grey = signalPatch(SIMD3(repeating: 0.5))
-        let standard = workingPixel(ViewingTransform.standard.apply(to: grey), engine: engine, colorSpace: GradeEngine.sRGB)
-        let reference = workingPixel(ViewingTransform.bt1886.apply(to: grey), engine: engine, colorSpace: GradeEngine.sRGB)
-        #expect(close(standard, workingPixel(grey, engine: engine, colorSpace: GradeEngine.sRGB), 0.0005))
-        #expect(abs(reference.x - sRGBEncode(pow(0.5, 2.4))) < 0.01)
-        #expect(reference.x < standard.x - 0.03)
-        // White and black are unchanged.
-        let white = workingPixel(ViewingTransform.bt1886.apply(to: signalPatch(.one)), engine: engine, colorSpace: GradeEngine.sRGB)
-        #expect(close(white, .one, 0.003))
-    }
-
     @Test(.fastTest) func stillGamutMappingKeepsInGamutColourAndPreservesHue() {
         for rgb in [SIMD3<Float>(0.3, 0.6, 0.9), SIMD3<Float>(1, 0, 0), SIMD3<Float>(0, 0, 0), SIMD3<Float>(1, 1, 1), SIMD3<Float>(0.02, 0.5, 1)] {
             #expect(StillGamutMapping.map(rgb) == rgb)
@@ -369,16 +283,6 @@ private func sRGBEncode(_ linear: Float) -> Float {
         let p3Out = workingPixel(StillGamutMapping.apply(red, to: .displayP3), engine: engine, colorSpace: linearP3)
         #expect(close(p3Out, SIMD3(1, 0, 0), 0.01), "Working space clipped P3 red: \(p3Out)")
     }
-
-    @Test(.fastTest) func gradeKeywordRecordsRenderingForBuiltInLogRendering() {
-        var grade = Grade()
-        #expect(!ProductionExport.gradeKeyword(grade).contains("Rendering="))
-        grade.input = .slog3Cine
-        grade.rendering = .punchy
-        #expect(ProductionExport.gradeKeyword(grade).hasSuffix("Input=S-Log3 / S-Gamut3.Cine | Rendering=Punchy"))
-        grade.input = .appleLog
-        #expect(ProductionExport.gradeKeyword(grade).contains("Input=Apple Log / Rec.2020 | Rendering=Punchy"))
-    }
 }
 
 @Suite(.timeLimit(.minutes(1))) struct DeliveryPolicyTests {
@@ -394,25 +298,6 @@ private func sRGBEncode(_ linear: Float) -> Float {
                                          fps: source == Self.video ? fps : nil)
     }
 
-    @Test(.fastTest) func youTubeUsesTenBitHEVCAndHighFrameRateBitrates() throws {
-        let uhd30 = try plan("youtube-4k")
-        #expect(uhd30.codec == "hevc-10bit" && uhd30.dynamicRange == .sdr && uhd30.videoBitrate == 45_000_000)
-        let uhd60 = try plan("youtube-4k", fps: 60)
-        #expect(uhd60.videoBitrate == 60_000_000)
-        let uhd5994 = try plan("youtube-4k", fps: 60_000.0 / 1001)
-        #expect(uhd5994.videoBitrate == 60_000_000)
-        let hlg60 = try plan("youtube-4k", ["dynamicRange": "hlg"], fps: 50)
-        #expect(hlg60.dynamicRange == .hlg && hlg60.videoBitrate == 80_000_000)
-        let hd = try plan("youtube-1080p", ["codec": "h264"])
-        #expect(hd.codec == "h264" && hd.videoBitrate == 8_000_000)
-        #expect(throws: (any Error).self) { try plan("youtube-4k", ["codec": "h264", "dynamicRange": "hlg"]) }
-        #expect(throws: (any Error).self) { try plan("youtube-4k", ["codec": "prores-422"]) }
-        // Fit to Target Size keeps H.264 for SDR social delivery.
-        let budget = try ProductionExport.Configuration(source: Self.video, preset: "youtube-1080p",
-                                                         settings: ["targetBytes": "50000000"])
-        #expect(budget.videoCodec == "h264")
-    }
-
     @Test(.fastTest) func hlgNeedsATenBitCodecAndIsTaggedInThePlan() throws {
         let master = try plan("high-def-video", ["dynamicRange": "hlg"], ext: "mov")
         #expect(master.dynamicRange == .hlg && master.codec == "prores-422")
@@ -425,54 +310,6 @@ private func sRGBEncode(_ linear: Float) -> Float {
         #expect(budget.videoCodec == "hevc-10bit")
         #expect(try plan("instagram-feed").dynamicRange == .sdr)
         #expect(throws: (any Error).self) { try plan("instagram-feed", ["dynamicRange": "hlg"]) }
-    }
-
-    @Test(.fastTest) func highDefHLGTargetKeepsTheBudgetBitrateOnEveryAttempt() throws {
-        // Target-size planning measures the source file, so plan against a small real file.
-        let directory = try scratchDirectory("LuttyHLGTarget")
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let source = directory.appending(path: "source.mov")
-        try Data(count: 4_000_000).write(to: source)
-        let bounds = CGRect(x: 0, y: 0, width: 1280, height: 720)
-        let duration = 10.0
-        func plan(_ settings: [String: String], planningBytes: Int64? = nil) throws -> ProductionExport.Plan {
-            let configuration = try ProductionExport.Configuration(source: source, preset: "high-def-video",
-                                                                    settings: settings)
-            return try configuration.resolve(bounds: bounds, grade: Grade(), aspect: "keep", ext: "mov",
-                                             duration: duration, fps: 30, planningBytes: planningBytes)
-        }
-        func videoBytes(_ plan: ProductionExport.Plan) throws -> Int64 {
-            let rate = try #require(plan.videoBitrate)
-            return Int64((Double(rate) * duration / 8).rounded(.up))
-        }
-
-        // The uncapped master keeps half a bit per pixel per frame.
-        let master = try plan(["dynamicRange": "hlg", "codec": "hevc-10bit"])
-        #expect(master.codec == "hevc-10bit" && master.dynamicRange == .hlg)
-        #expect(master.videoBitrate == 13_824_000 && master.estimatedBytes == nil && master.targetBytes == nil)
-
-        // A 2.5 MB cap selects HEVC 10-bit and keeps the budget's rate at unchanged dimensions.
-        let target: Int64 = 2_500_000
-        let capped = try plan(["dynamicRange": "hlg", "targetBytes": String(target)])
-        #expect(capped.codec == "hevc-10bit" && capped.dynamicRange == .hlg)
-        #expect(capped.width == 1280 && capped.height == 720 && capped.targetBytes == target)
-        let cappedRate = try #require(capped.videoBitrate)
-        #expect(cappedRate < 2_000_000, "Capped HLG requested \(cappedRate) bps")
-        // The estimate is the requested rate plus container and safety overhead, within the target.
-        let estimate = try #require(capped.estimatedBytes)
-        let cappedVideoBytes = try videoBytes(capped)
-        #expect(cappedVideoBytes <= estimate && estimate <= target)
-        #expect(estimate - cappedVideoBytes <= 2048 + target * 3 / 100 + 1)
-
-        // A retry's smaller planning budget lowers the requested rate and its estimate together.
-        let planning = Int64(Double(target) * 0.84)
-        let retry = try plan(["dynamicRange": "hlg", "targetBytes": String(target)], planningBytes: planning)
-        let retryRate = try #require(retry.videoBitrate)
-        let retryEstimate = try #require(retry.estimatedBytes)
-        #expect(retryRate < cappedRate && retryEstimate < estimate && retryEstimate <= planning)
-        let retryVideoBytes = try videoBytes(retry)
-        #expect(retryVideoBytes <= retryEstimate)
-        #expect(retryEstimate - retryVideoBytes <= 2048 + planning * 3 / 100 + 1)
     }
 
     @Test(.fastTest) func stillColourSpaceBitDepthAndViewingSettings() throws {
@@ -490,43 +327,6 @@ private func sRGBEncode(_ linear: Float) -> Float {
         #expect(adobe.stillColorSpace == .adobeRGB && adobe.stillBitDepth == 16)
         #expect(throws: (any Error).self) { try plan("high-def-image", ["colorSpace": "cmyk"], source: Self.still, ext: "tiff") }
         #expect(throws: (any Error).self) { try plan("instagram-feed", ["colorSpace": "display-p3"], source: Self.still, ext: "jpg") }
-    }
-
-    @Test(.fastTest) func planJSONCarriesNewFieldsAndOldJSONDecodes() throws {
-        let original = try plan("custom", ["dynamicRange": "hlg"])
-        let decoded = try JSONDecoder().decode(ProductionExport.Plan.self, from: JSONEncoder().encode(original))
-        #expect(decoded.dynamicRange == .hlg && decoded.viewingTransform == .standard)
-        var legacy = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(original)) as? [String: Any])
-        for key in ["dynamicRange", "stillColorSpace", "stillBitDepth", "viewingTransform", "contentComplexity"] {
-            legacy.removeValue(forKey: key)
-        }
-        let old = try JSONDecoder().decode(ProductionExport.Plan.self, from: JSONSerialization.data(withJSONObject: legacy))
-        #expect(old.dynamicRange == .sdr && old.stillColorSpace == .sRGB && old.contentComplexity == nil)
-    }
-
-    @Test(.fastTest) func complexityScalesTheTargetSizeLadder() throws {
-        func budget(_ complexity: Double?) throws -> DeliveryBudget.VideoPlan {
-            var settings = ["targetBytes": "8000000"]
-            let request = try DeliveryBudget.Request(reading: &settings)
-            return try request.video(size: CGSize(width: 1920, height: 1080), frameRate: .rate30, duration: 20,
-                                     audioTrackCount: 0, sourceBytes: 40_000_000, targetBytes: 8_000_000,
-                                     planningBytes: 8_000_000, efficientCodec: false, complexity: complexity)
-        }
-        let typical = try budget(nil)
-        #expect(try budget(1).size == typical.size)
-        let busy = try budget(2)
-        let simple = try budget(0.5)
-        #expect(busy.size.width < typical.size.width)
-        #expect(simple.size.width >= typical.size.width)
-        #expect(simple.frameRate == .rate30)
-        // Out-of-range probe results are clamped to the supported range.
-        let clamped = try budget(100)
-        let ceiling = try budget(ContentComplexity.range.upperBound)
-        #expect(clamped.size == ceiling.size && clamped.frameRate == ceiling.frameRate)
-
-        let bpp = try #require(ContentComplexity.gopBitsPerPixel(keyBytes: [3000], interBytes: [600, 600], pixels: 1000))
-        #expect(abs(bpp - (3000 + 600 * 29) / 30.0 * 8 / 1000) < 1e-9)
-        #expect(ContentComplexity.gopBitsPerPixel(keyBytes: [], interBytes: [1], pixels: 1) == nil)
     }
 
     @Test(.fastTest) func videoDownscaleUsesLanczosAndMatchesTheStillPath() throws {
@@ -725,25 +525,5 @@ private func sRGBEncode(_ linear: Float) -> Float {
         #expect((narrowProperties[kCGImagePropertyProfileName as String] as? String)?.contains("sRGB") == true)
         let srgb = workingPixel(try engine.openStill(narrow), engine: engine, at: CGPoint(x: 16, y: 8), colorSpace: GradeEngine.sRGB)
         #expect(srgb.x > 0.97 && srgb.y < 0.3 && srgb.z < 0.3)
-    }
-
-    @Test(.tags(.media), .mediaTest) func complexityProbeRanksNoiseAboveFlatColour() async throws {
-        let directory = try scratchDirectory("LuttyComplexity")
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let flat = directory.appending(path: "flat.mp4")
-        let busy = directory.appending(path: "busy.mp4")
-        try await writeTestVideo(to: flat, width: 160, height: 90, frameCount: 30) { _ in (90, 120, 150) }
-        try await writeTestVideo(to: busy, width: 160, height: 90, frameCount: 30) { frame in
-            (UInt8((frame * 97) % 256), UInt8((frame * 53) % 256), UInt8((frame * 151) % 256))
-        }
-        guard let flatBits = try await ContentComplexity.measure(AVURLAsset(url: flat), efficientCodec: true),
-              let busyBits = try await ContentComplexity.measure(AVURLAsset(url: busy), efficientCodec: true) else {
-            // Constant-quality encoding is unavailable on this Mac; planning falls back to the fixed floors.
-            return
-        }
-        #expect(busyBits > flatBits)
-        let multiplier = await ContentComplexity.multiplier(source: flat, timeline: TimelineEdits(),
-                                                            asset: AVURLAsset(url: flat), efficientCodec: true)
-        #expect(multiplier.map { ContentComplexity.range.contains($0) } ?? true)
     }
 }

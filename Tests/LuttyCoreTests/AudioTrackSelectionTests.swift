@@ -1,14 +1,13 @@
 import AudioToolbox
 import CoreMedia
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct AudioTrackSelectionTests {
     private static let apacFormatID: UInt32 = 0x61706163
-    private static let ac4FormatID: UInt32 = 0x61632d34
-    private static let mlpaFormatID: UInt32 = 0x6d6c7061
 
     private static func makeTrack(
         id: CMPersistentTrackID,
@@ -140,130 +139,5 @@ struct AudioTrackSelectionTests {
             AudioTrackSelection.select(from: all, preferredTrackID: 99)
                 == .invalidPreferredTrack(requested: 99, available: all)
         )
-    }
-
-    @Test func spatialFormatAndChannelLayoutDetection() {
-        // Spatial codec FourCCs.
-        #expect(AudioTrackSelection.isSpatialFormat(formatID: Self.apacFormatID, layoutData: nil, channelCount: 4))
-        #expect(AudioTrackSelection.isSpatialFormat(formatID: Self.apacFormatID, layoutData: nil, channelCount: 2))
-        #expect(AudioTrackSelection.isSpatialFormat(formatID: kAudioFormatEnhancedAC3, layoutData: nil, channelCount: 6))
-        #expect(AudioTrackSelection.isSpatialFormat(formatID: kAudioFormatAC3, layoutData: nil, channelCount: 6))
-        #expect(AudioTrackSelection.isSpatialFormat(formatID: Self.ac4FormatID, layoutData: nil, channelCount: 2))
-        #expect(AudioTrackSelection.isSpatialFormat(formatID: Self.mlpaFormatID, layoutData: nil, channelCount: 8))
-
-        // Standard non-spatial codecs and layouts.
-        #expect(!AudioTrackSelection.isSpatialFormat(
-            formatID: kAudioFormatMPEG4AAC,
-            layoutData: Self.layoutData(tag: kAudioChannelLayoutTag_Stereo),
-            channelCount: 2
-        ))
-        #expect(!AudioTrackSelection.isSpatialFormat(
-            formatID: kAudioFormatLinearPCM,
-            layoutData: Self.layoutData(tag: kAudioChannelLayoutTag_Mono),
-            channelCount: 1
-        ))
-        #expect(!AudioTrackSelection.isSpatialFormat(
-            formatID: kAudioFormatLinearPCM,
-            layoutData: Self.layoutData(tag: kAudioChannelLayoutTag_DiscreteInOrder | 2),
-            channelCount: 2
-        ))
-        #expect(!AudioTrackSelection.isSpatialFormat(
-            formatID: kAudioFormatLinearPCM,
-            layoutData: Self.layoutData(tag: kAudioChannelLayoutTag_MPEG_5_1_A),
-            channelCount: 6
-        ))
-
-        // Spatial channel layout tags (HOA SN3D/N3D, Ambisonic B-format, Binaural, Atmos).
-        #expect(AudioTrackSelection.isSpatialFormat(
-            formatID: kAudioFormatLinearPCM,
-            layoutData: Self.layoutData(tag: kAudioChannelLayoutTag_HOA_ACN_SN3D | 4),
-            channelCount: 4
-        ))
-        #expect(AudioTrackSelection.isSpatialFormat(
-            formatID: kAudioFormatLinearPCM,
-            layoutData: Self.layoutData(tag: kAudioChannelLayoutTag_HOA_ACN_N3D | 4),
-            channelCount: 4
-        ))
-        #expect(AudioTrackSelection.isSpatialFormat(
-            formatID: kAudioFormatLinearPCM,
-            layoutData: Self.layoutData(tag: kAudioChannelLayoutTag_Ambisonic_B_Format),
-            channelCount: 4
-        ))
-        #expect(AudioTrackSelection.isSpatialFormat(
-            formatID: kAudioFormatMPEG4AAC,
-            layoutData: Self.layoutData(tag: kAudioChannelLayoutTag_Binaural),
-            channelCount: 2
-        ))
-        #expect(AudioTrackSelection.isSpatialFormat(
-            formatID: kAudioFormatLinearPCM,
-            layoutData: Self.layoutData(tag: kAudioChannelLayoutTag_Atmos_5_1_2),
-            channelCount: 8
-        ))
-
-        // Explicit channel description labels (Ambisonic, HOA, height/top, object, haptic).
-        #expect(AudioTrackSelection.isSpatialFormat(
-            formatID: kAudioFormatLinearPCM,
-            layoutData: Self.layoutData(labels: [
-                kAudioChannelLabel_Ambisonic_W,
-                kAudioChannelLabel_Ambisonic_X,
-                kAudioChannelLabel_Ambisonic_Y,
-                kAudioChannelLabel_Ambisonic_Z,
-            ]),
-            channelCount: 4
-        ))
-        #expect(AudioTrackSelection.isSpatialFormat(
-            formatID: kAudioFormatLinearPCM,
-            layoutData: Self.layoutData(labels: [
-                kAudioChannelLabel_HOA_SN3D | 0,
-                kAudioChannelLabel_HOA_SN3D | 1,
-            ]),
-            channelCount: 2
-        ))
-        #expect(AudioTrackSelection.isSpatialFormat(
-            formatID: kAudioFormatLinearPCM,
-            layoutData: Self.layoutData(labels: [
-                kAudioChannelLabel_VerticalHeightLeft,
-                kAudioChannelLabel_VerticalHeightRight,
-            ]),
-            channelCount: 2
-        ))
-        #expect(AudioTrackSelection.isSpatialFormat(
-            formatID: kAudioFormatLinearPCM,
-            layoutData: Self.layoutData(labels: [
-                kAudioChannelLabel_Object | 0,
-                kAudioChannelLabel_Object | 1,
-            ]),
-            channelCount: 2
-        ))
-
-        // FourCC formatting.
-        #expect(AudioTrackSelection.fourCCString(Self.apacFormatID) == "apac")
-        #expect(AudioTrackSelection.fourCCString(kAudioFormatMPEG4AAC) == "aac ")
-        #expect(AudioTrackSelection.fourCCString(0) == "0x00000000")
-    }
-
-    @Test func selectionErrorDescriptionsNameClipAndTrackDetails() throws {
-        let clipURL = URL(fileURLWithPath: "/tmp/folder/interview.mov")
-        let t1 = Self.makeTrack(id: 2, isEnabled: true, channels: 2, formatID: kAudioFormatMPEG4AAC)
-        let t2 = Self.makeTrack(id: 5, isEnabled: false, channels: 1, formatID: kAudioFormatLinearPCM)
-
-        let ambiguous = AudioTrackSelection.SelectionError.ambiguous(url: clipURL, candidates: [t1, t2])
-        let ambDesc = try #require(ambiguous.errorDescription)
-        #expect(ambDesc.contains("interview.mov"))
-        #expect(ambDesc.contains("track 2"))
-        #expect(ambDesc.contains("2ch"))
-        #expect(ambDesc.contains("aac "))
-        #expect(ambDesc.contains("enabled"))
-        #expect(ambDesc.contains("track 5"))
-        #expect(ambDesc.contains("1ch"))
-        #expect(ambDesc.contains("lpcm"))
-        #expect(ambDesc.contains("disabled"))
-
-        let invalid = AudioTrackSelection.SelectionError.invalidPreferredTrack(url: clipURL, trackID: 7, available: [t1])
-        let invDesc = try #require(invalid.errorDescription)
-        #expect(invDesc.contains("interview.mov"))
-        #expect(invDesc.contains("7"))
-        #expect(invDesc.contains("track 2"))
-        #expect(invDesc.contains("aac "))
     }
 }

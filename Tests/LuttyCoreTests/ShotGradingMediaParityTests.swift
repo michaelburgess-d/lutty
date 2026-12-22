@@ -2,6 +2,7 @@ import AVFoundation
 import CoreImage
 import CoreMedia
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 

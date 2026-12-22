@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreVideo
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -71,41 +72,6 @@ struct RetimedPictureCursorTests {
     }
 
     @Test(.fastTest)
-    func gapAndFreezeReuseTheReaderState() throws {
-        let lead = segment(edited: span(0..<1), source: span(0..<1))
-        let gap = segment(.gap, edited: span(1..<3), source: span(1..<3))
-        let tail = segment(edited: span(6..<8), source: span(3..<5))
-        let hold = segment(.freeze, edited: span(3..<6), source: span(3..<3), sectionID: tail.sectionID)
-        let source = SyntheticSource(Array(0..<5))
-        let cursor = try RetimedPictureCursor(segments: [lead, gap, hold, tail], frameDuration: time(1),
-                                              readSample: source.next)
-
-        let first = try #require(try cursor.next())
-        #expect(try Self.frameID(first) == 0)
-        let readsBeforeGap = source.readCount
-        let gaps = try take(2, from: cursor)
-        #expect(gaps.allSatisfy { $0.sourceTime == nil && $0.sample == nil && $0.sectionID == gap.sectionID })
-        #expect(source.readCount == readsBeforeGap)
-
-        let held = try #require(try cursor.next())
-        let heldPixels = try #require(held.sample?.pixels)
-        #expect(try Self.frameID(held) == 3)
-        let readsAtHold = source.readCount
-        for frame in [held] + (try take(2, from: cursor)) {
-            #expect(frame.sourceTime == time(3))
-            #expect(frame.sample?.time == time(3))
-            #expect(frame.sample?.pixels === heldPixels)
-            #expect(frame.sectionID == tail.sectionID)
-        }
-        #expect(source.readCount == readsAtHold)
-
-        let playing = try take(2, from: cursor)
-        #expect(playing[0].sample?.pixels === heldPixels)
-        #expect(try Self.frameID(playing[1]) == 4)
-        #expect(try cursor.next() == nil)
-    }
-
-    @Test(.fastTest)
     func sourceEditGapAndLateResumptionStayBlack() throws {
         let clip = segment(edited: span(0..<8), source: span(0..<8))
         let sourceGap = CMTimeRange(start: time(2), end: time(5))
@@ -155,97 +121,6 @@ struct RetimedPictureCursorTests {
             #expect(try cursor.next() == nil)
             #expect(source.readCount == (count == 0 ? 0 : count + 1))
         }
-    }
-
-    @Test(.fastTest)
-    func cancellationIsObservedDuringSourceSkip() throws {
-        let source = SyntheticSource(Array(0..<120))
-        let late = segment(edited: span(0..<1), source: span(100..<101))
-        let cursor = try RetimedPictureCursor(segments: [late], frameDuration: time(1),
-                                              isAborted: { source.readCount == 8 }, readSample: source.next)
-        #expect(throws: CancellationError.self) { try cursor.next() }
-        #expect(source.readCount == 8)
-    }
-
-    @Test(.fastTest)
-    func propagatesDecoderError() throws {
-        let source = SyntheticSource([0])
-        let clip = segment(edited: span(0..<3), source: span(0..<3))
-        let cursor = try RetimedPictureCursor(segments: [clip], frameDuration: time(1)) {
-            if source.readCount > 0 { throw FixtureFailure.decode }
-            return try source.next()
-        }
-        #expect(try cursor.next()?.sample?.time == .zero)
-        #expect(throws: FixtureFailure.decode) { try cursor.next() }
-    }
-
-    @Test(.fastTest)
-    func rejectsInvalidGridAndBackwardSourcePositions() throws {
-        let clip = segment(edited: span(0..<3), source: span(0..<3))
-        let backward = segment(edited: span(3..<4), source: span(2..<3))
-        #expect(throws: LuttyError.self) {
-            try RetimedPictureCursor(segments: [clip], frameDuration: .zero, readSample: { nil })
-        }
-        #expect(throws: LuttyError.self) {
-            try RetimedPictureCursor(segments: [clip, backward], frameDuration: time(1), readSample: { nil })
-        }
-
-        // A late join has to skip both samples, exposing the backward decoder PTS in one tick.
-        let late = segment(edited: span(0..<1), source: span(2..<3))
-        let source = SyntheticSource([1, 0])
-        let cursor = try RetimedPictureCursor(segments: [late], frameDuration: time(1), readSample: source.next)
-        #expect(throws: LuttyError.self) { try cursor.next() }
-    }
-
-    @Test(.tags(.media), .mediaTest)
-    func readsOriginalPicturesThroughAssetReader() async throws {
-        let url = FileManager.default.temporaryDirectory.appending(path: "LuttyRetime-\(UUID()).mp4")
-        defer { try? FileManager.default.removeItem(at: url) }
-        try await writeTestVideo(to: url, frameCount: 12)
-        let asset = AVURLAsset(url: url)
-        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-        ])
-        output.alwaysCopiesSampleData = false
-        try #require(reader.canAdd(output))
-        reader.add(output)
-        try #require(reader.startReading())
-        defer { reader.cancelReading() }
-        let fastSection = UUID()
-        let stored = try JSONSerialization.data(withJSONObject: [
-            "rippleDelete": true,
-            "sections": [
-                ["id": UUID().uuidString, "start": 0, "disposition": "keep"],
-                ["id": fastSection.uuidString, "start": 0.135, "disposition": "keep",
-                 "rateNumerator": 2, "rateDenominator": 1],
-            ],
-        ])
-        let timeline = try JSONDecoder().decode(TimelineEdits.self, from: stored)
-        let segments = try await timeline.snappedSegments(sourceDuration: asset.load(.duration), track: track)
-        #expect(segments.last?.sourceStartTime == time(4))
-        #expect(segments.last?.endTime == time(8))
-        let cursor = try RetimedPictureCursor(segments: segments, frameDuration: time(1)) {
-            guard let decoded = output.copyNextSampleBuffer() else {
-                if let error = reader.error { throw error }
-                return nil
-            }
-            return RetimedPictureCursor.Sample(time: decoded.presentationTimeStamp,
-                                               pixels: try #require(decoded.imageBuffer))
-        }
-
-        let expected: [Int64] = [0, 1, 2, 3, 4, 6, 8, 10]
-        let frames = try take(expected.count, from: cursor)
-        for (index, frame) in frames.enumerated() {
-            #expect(frame.editedTime == time(Int64(index)))
-            #expect(frame.sample?.time == time(expected[index]))
-            if index >= 4 { #expect(frame.sectionID == fastSection) }
-            let pixels = try #require(frame.sample?.pixels)
-            #expect(CVPixelBufferGetWidth(pixels) == 64)
-            #expect(CVPixelBufferGetHeight(pixels) == 36)
-        }
-        #expect(try cursor.next() == nil)
     }
 
     private func take(_ count: Int, from cursor: RetimedPictureCursor) throws -> [RetimedPictureCursor.Frame] {

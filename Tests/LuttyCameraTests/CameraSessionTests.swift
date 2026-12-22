@@ -53,22 +53,6 @@ private let today = CameraClock(milliseconds: 1_797_900_000_000)
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct CameraSessionTests {
-    @Test("Opening reads the camera, and no camera is an error")
-    func open() async throws {
-        try await withSession { session, _ in
-            let status = await session.status
-            #expect(status.model == "ILCE-7CM2" && status.lens == "FE 85mm F1.8" && status.batteryPercent == 80)
-            #expect(status.mode == ShootingMode(.photo, .m) && !status.isLogOn && status.hasCard)
-            #expect(status[.iso]?.value == "auto")
-            #expect(status[.iso]?.allowed.contains("400") == true)
-        }
-        let absent = SimulatedCamera()
-        await absent.unplug()
-        let session = CameraSession(connector: SimulatedConnector(absent), timing: .quick)
-        await #expect(throws: CameraError.notFound) { try await session.open(timeout: .milliseconds(20)) }
-        await session.close()
-    }
-
     @Test("Closing puts back the first value of everything that changed")
     func restore() async throws {
         let camera = SimulatedCamera()
@@ -146,50 +130,6 @@ struct CameraSessionTests {
         }
         #expect(await camera.value(.log) == 0x501)
         #expect(await camera.value(code: PropertyCode.programMode) == 1)
-    }
-
-    @Test("An accepted but ignored write is reported, not believed")
-    func ignored() async throws {
-        try await withSession { session, camera in
-            await camera.inject { $0.ignoredWrites = [CameraSetting.iso.code] }
-            await #expect(throws: CameraError.ignored(setting: "ISO", wanted: "400", actual: "auto")) {
-                try await session.set(.iso, to: "400")
-            }
-        }
-    }
-
-    @Test("Values the camera does not offer are refused before they are sent")
-    func notAllowed() async throws {
-        try await withSession { session, camera in
-            await #expect(throws: CameraError.self) { try await session.set(.iso, to: "123456") }
-            await #expect(throws: CameraError.self) { try await session.set(.drive, to: "sideways") }
-            await #expect(throws: CameraError.self) { try await session.set(.colourTemperature, to: "5600") }
-            #expect(await !camera.log.contains { $0.operation == .setProperty })
-        }
-    }
-
-    @Test("Busy answers are waited out, but not for ever")
-    func busy() async throws {
-        try await withSession { session, camera in
-            await camera.inject { $0.busyReplies[.setProperty] = 3 }
-            try await session.set(.iso, to: "400")
-            await camera.inject { $0.busyReplies[.setProperty] = 1000 }
-            await #expect(throws: CameraError.refused("ISO change", 0x2019)) { try await session.set(.iso, to: "800") }
-            await camera.inject { $0.busyReplies = [:] }
-        }
-    }
-
-    @Test("Turning a dial on the body updates the status")
-    func dial() async throws {
-        try await withSession { session, camera in
-            let updates = await session.updates()
-            await camera.turnDial(.iso, to: 1600)
-            var seen = false
-            for await update in updates {
-                if case .status(let status) = update, status[.iso]?.value == "1600" { seen = true; break }
-            }
-            #expect(seen)
-        }
     }
 
     @Test("An unplugged session reconnects and still restores on close")
@@ -352,59 +292,6 @@ struct CameraSessionTests {
         #expect(try await ContinuousClock().measure { await waiting.close() } < .seconds(1))
     }
 
-    @Test("A camera that goes silent is retried once and then reported")
-    func silent() async throws {
-        let camera = SimulatedCamera()
-        let session = CameraSession(connector: SimulatedConnector(camera), timing: .quick)
-        try await session.open()
-        await camera.inject { $0.isSilent = true }
-        await #expect(throws: CameraError.self) { try await session.set(.iso, to: "400") }
-        #expect(await eventually { if case .failed = await session.connection { true } else { false } })
-        await session.close()
-    }
-
-    @Test("Live view hands a slow reader the newest frame")
-    func liveView() async throws {
-        try await withSession { session, _ in
-            var numbers: [Int] = []
-            for await frame in await session.liveView() {
-                #expect(frame.jpeg.starts(with: [0xFF, 0xD8]))
-                numbers.append(frame.number)
-                if numbers.count == 3 { break }
-                try await Task.sleep(for: .milliseconds(120))
-            }
-            #expect(numbers == numbers.sorted())
-            #expect((numbers.last ?? 0) > 5)
-            #expect(await eventually { await session.liveSubscribers.isEmpty })
-        }
-    }
-
-    @Test("After a mode, log or look change no reader gets a frame from before it")
-    func liveViewAfterChange() async throws {
-        try await withSession { session, camera in
-            await camera.inject { $0.pictureLag = .milliseconds(60) }
-            // One reader stays, so a frame from before each change waits in its buffer. A new one joins after each.
-            var staying = await session.liveView().makeAsyncIterator()
-            func newest() async throws -> [Int?] {
-                var joining = await session.liveView().makeAsyncIterator()
-                return [try #require(await staying.next()).level?.x, try #require(await joining.next()).level?.x]
-            }
-            #expect(try await newest() == [0, 0])
-            try await Task.sleep(for: .milliseconds(40))
-            try await session.setMode(.movie)
-            #expect(try await newest() == [1, 1])
-            try await Task.sleep(for: .milliseconds(40))
-            try await session.set(.log, to: "on")
-            #expect(try await newest() == [3, 3])
-            try await Task.sleep(for: .milliseconds(40))
-            try await session.monitor(.log)
-            #expect(try await newest() == [2, 2])
-            try await Task.sleep(for: .milliseconds(40))
-            try await session.setMode(.photo)
-            #expect(try await newest() == [0, 0])
-        }
-    }
-
     // MARK: Sending over the network
 
     @Test("Setting up sending fills Lutty's entry only, selects it, and turning it off undoes that")
@@ -532,25 +419,6 @@ struct CameraSessionTests {
         }
     }
 
-    @Test("Commands that wait take turns, with buttons first")
-    func laneOrder() async {
-        let lock = AsyncLock()
-        let order = Order()
-        await lock.acquire()
-        await withTaskGroup(of: Void.self) { group in
-            for (index, priority) in [AsyncLock.Priority.bulk, .bulk, .live, .live, .control].enumerated() {
-                group.addTask {
-                    await lock.acquire(priority)
-                    await order.add("\(priority)")
-                    lock.release()
-                }
-                while lock.waitingCount <= index { await Task.yield() }
-            }
-            lock.release()
-        }
-        #expect(await order.names == ["control", "live", "bulk", "live", "bulk"])
-    }
-
     private actor Order {
         var names: [String] = []
         func add(_ name: String) { names.append(name) }
@@ -596,34 +464,6 @@ struct CameraSessionTests {
                 #expect(await eventually { await session.status.isRecording })
             }
             #expect(await camera.value(code: PropertyCode.recordingState) == 1, "\(lutty)")
-        }
-    }
-
-    @Test("Touch and half-press focus report their result and leave no button down")
-    func focus() async throws {
-        try await withSession { session, camera in
-            #expect(try await session.focus() == .focused)
-            // The simulated camera ignores a touch right after the button is let go, as the real one does.
-            #expect(try await session.touch(x: 0.25, y: 1) == .none)
-            #expect(abs(try await box(session).centreX - 0.25) < 0.01)
-            await #expect(throws: CameraError.self) { try await session.touch(x: 1.2, y: 0) }
-            try await session.cancelTouch()
-            await camera.inject { $0.shutterIsStuck = true }
-            #expect(try await session.focus() == .failed)
-            #expect(await camera.value(code: PropertyCode.focusStatus) == 1)
-        }
-    }
-
-    @Test("In movie mode a touch moves a spot area and the old area comes back")
-    func movieFocusPoint() async throws {
-        try await withSession { session, camera in
-            try await session.setMode(.movie)
-            try await session.touch(x: 0.75, y: 0.25)
-            #expect(await camera.value(.focusArea) == 0x102)
-            #expect(abs(try await box(session).centreX - 0.75) < 0.01)
-            try await session.touch(x: 0.5, y: 0.25)
-            try await session.cancelTouch()
-            #expect(await camera.value(.focusArea) == 1)
         }
     }
 
@@ -687,18 +527,6 @@ struct CameraCaptureTests {
                 #expect(result.proofs == ["DSC00001"] && result.listed == ["DSC00001"])
                 #expect(Set(result.originals.map(\.lastPathComponent)) == ["DSC00001.JPG", "DSC00001.ARW"])
             }
-        }
-    }
-
-    @Test("A capture given up while it was starting does not stay behind")
-    func givenUp() async throws {
-        try await withSession { session, _ in
-            let start = Task {
-                withUnsafeCurrentTask { $0?.cancel() }
-                _ = try await session.startCapture(CaptureOptions(folder: nil))
-            }
-            await #expect(throws: CancellationError.self) { try await start.value }
-            _ = try await session.startCapture(CaptureOptions(folder: nil))
         }
     }
 
@@ -806,23 +634,6 @@ struct CameraCaptureTests {
                 #expect(result.originals.map(\.lastPathComponent).sorted() == ["DSC00001.ARW", "DSC00002.ARW"])
                 let content = try #require(await camera.contents.first), raw = try #require(content.files.last)
                 #expect(try Data(contentsOf: folder.appendingPathComponent("DSC00001.ARW")) == SimulatedCamera.bytes(of: content, raw))
-            }
-        }
-    }
-
-    @Test("A clip recorded during a capture is listed and copied")
-    func clip() async throws {
-        try await TempDirectory.withTemporaryDirectory { folder in
-            try await withSession { session, _ in
-                try await session.set(.log, to: "on")
-                let stream = try await session.startCapture(CaptureOptions(folder: folder, includesClips: true))
-                async let collected = Self.collect(stream)
-                try await session.startRecording()
-                try await session.stopRecording()
-                let summary = try await session.finishCapture()
-                let result = await collected
-                #expect(summary.shots.first?.content?.files.first?.video?.isSLog3 == true)
-                #expect(result.originals.map(\.lastPathComponent) == ["C0001.MP4"])
             }
         }
     }

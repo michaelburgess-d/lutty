@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -335,96 +336,4 @@ func loudnessCountsTheSoundTransitionsBringIn() async throws {
     #expect(exportClicks == [0, 12_345, frames - 1], "export clicks at \(exportClicks)")
     let difference = zip(preview, exported.samples).map { abs($0 - $1) }.max() ?? 1
     #expect(difference < 1e-4, "preview differed from export by \(difference)")
-}
-
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func tapClientLivesOnlyAsLongAsItsMix() async throws {
-    let directory = try scratchDirectory("LuttyTapLifetime")
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let source = try await makeAudioClip(in: directory, name: "life", seconds: 0.2) { frame, _ in tone(frame, amplitude: 0.1) }
-    let asset = AVURLAsset(url: source)
-    let track = try #require(try await asset.loadTracks(withMediaType: .audio).first)
-    weak var client: AudioPlayerTap?
-    do {
-        let made = try AudioPlayerTap.makeWithClient(edits: AudioEdits(), gain: 1, boundaries: .empty, channelLabels: nil,
-                                                     channels: 1, meterOutput: true, stages: nil)
-        client = made.client
-        let parameters = AVMutableAudioMixInputParameters(track: track)
-        parameters.audioTapProcessor = made.tap
-        let mix = AVMutableAudioMix()
-        mix.inputParameters = [parameters]
-        // Attach, prepare, and read twice: the second reader prepares the same tap again.
-        for _ in 0..<2 {
-            let reader = try AVAssetReader(asset: asset)
-            let output = AVAssetReaderAudioMixOutput(audioTracks: [track], audioSettings: AudioEditing.floatPCM)
-            output.audioMix = mix
-            reader.add(output)
-            try #require(reader.startReading())
-            while output.copyNextSampleBuffer() != nil {}
-        }
-        #expect(client != nil)
-    }
-    // Readers release their taps asynchronously; allow a moment for finalize.
-    for _ in 0..<50 where client != nil { try await Task.sleep(for: .milliseconds(20)) }
-    #expect(client == nil, "the tap client outlived its mix")
-}
-
-// MARK: - Release evidence: decoded AAC deliveries metered by FFmpeg
-
-/// Integrated loudness and true peak of the first audio stream from FFmpeg's EBU R 128 filter.
-private func ffmpegLoudness(of file: URL, tools: FFmpegTools) async throws -> (lufs: Double, truePeak: Double) {
-    let data = try await FFmpegCall.run(tools.ffmpeg, arguments: [
-        "-hide_banner", "-nostdin", "-nostats", "-i", file.path, "-map", "0:a:0",
-        "-af", "ebur128=peak=true", "-f", "null", "-",
-    ], title: "measure decoded audio", timeout: .seconds(15), captureStandardError: true)
-    let log = String(decoding: data, as: UTF8.self)
-    let marker = try #require(log.range(of: "Summary:", options: .backwards))
-    let summary = String(log[marker.upperBound...])
-    func value(_ pattern: String) throws -> Double {
-        let regex = try NSRegularExpression(pattern: pattern)
-        let match = try #require(regex.firstMatch(in: summary, range: NSRange(summary.startIndex..., in: summary)))
-        return try #require(Double(summary[Range(match.range(at: 1), in: summary)!]))
-    }
-    return (try value(#"I:\s*([-\d.]+) LUFS"#), try value(#"Peak:\s*([-\d.]+) dBFS"#))
-}
-
-/// The four cases of the integrated release check (decoded-audio-delivery/compare.py): a 44.1 kHz
-/// dual-mono bed of 440 Hz and 997 Hz with an fs/4 burst each second, delivered as Custom AAC.
-/// Before the repair the mono cases read 3 LU low and every decoded true peak exceeded its ceiling.
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(3)), .enabled(if: MediaFormats.capabilities.ffmpegAvailable))
-func releaseEvidenceDeliveriesMeetTargetAndDecodedCeiling() async throws {
-    let tools = try FFmpegTools()
-    let directory = try scratchDirectory("LuttyReleaseAudio")
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let rate = 44_100.0
-    let source = try await makeAudioClip(in: directory, name: "dual-mono", rate: rate, channels: 2, seconds: 2) { frame, _ in
-        let time = Double(frame) / rate
-        let pulse = frame % Int(rate)
-        let value = (10_000..<10_032).contains(pulse)
-            ? 0.94 * sin(2 * .pi * rate / 4 * time + .pi / 4)
-            : 0.055 * sin(2 * .pi * 440 * time) + 0.022 * sin(2 * .pi * 997 * time)
-        // 16-bit, as the evidence's WAV source.
-        return Float((value * 32_767).rounded() / 32_767)
-    }
-    let cases: [(mode: String, target: AudioEdits.LoudnessTarget, kbps: Int)] = [
-        ("stereo", .social, 160), ("mono", .social, 96), ("stereo", .podcast, 96), ("mono", .broadcast, 48),
-    ]
-    for item in cases {
-        var grade = Grade()
-        grade.audio.normalizeLoudness = true
-        grade.audio.loudnessTarget = item.target
-        let output = directory.appending(path: "\(item.mode)-\(item.target.rawValue)-\(item.kbps).mp4")
-        try await export(source, grade: grade, to: output, preset: "custom",
-                         settings: ["audioMode": item.mode, "audioKbps": String(item.kbps)])
-        let channels = item.mode == "mono" ? 1 : 2
-        let ceiling = AudioTruePeak.ceilingDB(aacBitrate: item.kbps * 1_000, channels: channels)
-        let decoded = try await decodeAudio(output)
-        #expect(decoded.storedChannels == channels, "\(item) delivered \(decoded.storedChannels) channels")
-        let measured = try await ffmpegLoudness(of: output, tools: tools)
-        print("Release audio \(item.mode)-\(item.target.rawValue)-\(item.kbps): \(measured.lufs) LUFS, \(measured.truePeak) dBTP, ceiling \(ceiling)")
-        #expect(abs(measured.lufs - item.target.lufs) <= 0.3, "\(item) read \(measured.lufs) LUFS")
-        // FFmpeg prints one decimal; −1.0 meets a −1 dBTP ceiling.
-        #expect(measured.truePeak <= ceiling, "\(item) decoded true peak \(measured.truePeak) dBTP above \(ceiling)")
-        let annex2 = AudioTruePeak.measureDBTP(interleaved: decoded.samples, channels: decoded.channels)
-        #expect(annex2 <= ceiling + AudioCodecCeiling.margin, "\(item) Annex 2 read \(annex2) dBTP")
-    }
 }

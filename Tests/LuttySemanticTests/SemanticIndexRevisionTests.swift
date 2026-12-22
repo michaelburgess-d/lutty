@@ -1,4 +1,5 @@
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttySemantic
@@ -41,27 +42,6 @@ struct SemanticIndexRevisionTests {
 
             try store.removeAll()
             #expect(try store.revision() == empty)
-        }
-    }
-
-    @Test func evictionStillHoldsTheLimitOnceTheFileOutgrowsIt() throws {
-        try TempDirectory.withTemporaryDirectory(prefix: "lutty-semantic-evict") { dir in
-            // 512 half floats are 1,024 bytes, so 64 of them fit.
-            let store = SemanticIndexStore(
-                directory: dir.appendingPathComponent("index", isDirectory: true), byteLimit: 65_536
-            )
-            let vector = SemanticRanking.l2Normalize([Float](repeating: 1, count: 512))
-            var files: [URL] = []
-            for index in 0..<70 {
-                let file = dir.appendingPathComponent("\(index).jpg")
-                try Data("\(index)".utf8).write(to: file)
-                files.append(file)
-                try store.upsert(url: file, modelID: "model", modelVersion: "v1", meanEmbedding: vector,
-                                 updatedAt: Double(index + 1))
-                #expect(try store.stats().items == min(index + 1, 64))
-            }
-            #expect(try !store.contains(url: files[5], modelID: "model", modelVersion: "v1"))
-            #expect(try store.contains(url: files[6], modelID: "model", modelVersion: "v1"))
         }
     }
 }

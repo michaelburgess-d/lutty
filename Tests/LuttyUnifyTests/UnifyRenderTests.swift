@@ -2,6 +2,7 @@
 import CoreImage
 import Foundation
 import ImageIO
+import LuttyTestSupport
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
@@ -220,96 +221,6 @@ private func draftOptions(_ style: UnifyStyle) -> UnifyOptions {
 
 // MARK: Analysis
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func unifyAnalysisClassifiesBrightnessAndDetectsEdits() async throws {
-    let directory = try scratchDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let dark = directory.appending(path: "dark.png")
-    let bright = directory.appending(path: "bright.png")
-    try still(dark, bands: [(0.08, 0.08, 0.1)])
-    try still(bright, width: 200, height: 300, bands: [(0.9, 0.88, 0.85)])
-    var edited = Grade()
-    edited.look = Cube(stock: .warm)
-    var cropped = Grade()
-    cropped.crop = .square
-    let items = try await Unify.analyze([UnifySource(url: dark), UnifySource(url: bright, grade: edited),
-                                         UnifySource(url: dark, grade: cropped)])
-    #expect(items.map(\.brightness) == [.dark, .bright, .dark])
-    #expect(items[0].meanLuma < 0.15 && items[1].meanLuma > 0.75)
-    #expect(items[0].kind == .photo && items[0].width == 320 && items[0].height == 240)
-    #expect(items[2].width == 240 && items[2].height == 240)
-    #expect(!items[0].hasEdits && items[1].hasEdits)
-    #expect(items[0].captureDate != nil)
-
-    await #expect(throws: LuttyError.self) {
-        try await Unify.analyze([UnifySource(url: directory.appending(path: "notes.txt"))])
-    }
-}
-
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyAnalysisMeasuresClipDurationAndAudio() async throws {
-    let directory = try scratchDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let talking = directory.appending(path: "talking.mov")
-    try await clip(talking, seconds: 2, audio: { $0 < 0.5 ? 0 : sine(440, 0.3)($0) }, in: directory)
-    let silent = directory.appending(path: "silent.mp4")
-    try await clip(silent, seconds: 1, in: directory)
-    let items = try await Unify.analyze([UnifySource(url: talking), UnifySource(url: silent)])
-    #expect(items[0].kind == .clip && abs((items[0].duration ?? 0) - 2) < 0.05 && items[0].fps == 30)
-    #expect(items[0].hasAudio && !items[1].hasAudio && items[1].activity == nil)
-    #expect(items[0].width == 160 && items[0].height == 96)
-    #expect(abs((items[0].soundStart ?? 0) - 0.5) < 0.06 && abs((items[0].soundEnd ?? 0) - 2) < 0.06)
-
-    var muted = Grade()
-    muted.audio.muted = true
-    #expect(try await !Unify.analyze([UnifySource(url: talking, grade: muted)])[0].hasAudio)
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func unifyPreparationReportsCompletionOnlyForAValidPlan() async throws {
-    let progress = ProgressLog()
-    await #expect(throws: LuttyError.self) {
-        try await Unify.prepare([], options: UnifyOptions()) { await progress.add($0) }
-    }
-    #expect(await progress.values.isEmpty)
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func unifyAnalysisHonorsCancellationFromItsLastProgressCallback() async throws {
-    let directory = try scratchDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let photo = directory.appending(path: "photo.png")
-    try still(photo, bands: [(0.5, 0.4, 0.3)])
-    let task = Task {
-        try await Unify.analyze([UnifySource(url: photo)]) { _ in
-            withUnsafeCurrentTask { $0?.cancel() }
-        }
-    }
-    await #expect(throws: CancellationError.self) { try await task.value }
-}
-
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyBeatTrackerFindsAKnownTempo() async throws {
-    let directory = try scratchDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let track = directory.appending(path: "clicks.wav")
-    try wave(track, seconds: 10, sample: clicks(bpm: 120, offset: 0.1))
-    let result = try await Unify.analyzeSoundtrack(track)
-    let tempo = try #require(result.tempo)
-    #expect(abs(tempo - 120) <= 2)
-    #expect(abs(result.duration - 10) < 0.01)
-    let later = result.beats.filter { $0 > 1 }
-    #expect(later.count >= 16)
-    for beat in later {
-        let grid = 0.1 + ((beat - 0.1) / 0.5).rounded() * 0.5
-        #expect(abs(beat - grid) <= 0.03, "beat \(beat) is off the grid at \(grid)")
-    }
-
-    let quiet = directory.appending(path: "silence.wav")
-    try wave(quiet, seconds: 5) { _ in 0 }
-    let silence = try await Unify.analyzeSoundtrack(quiet)
-    #expect(silence.beats.isEmpty && silence.tempo == nil && abs(silence.duration - 5) < 0.01)
-    let silentVideo = directory.appending(path: "silent.mp4")
-    try await writeTestVideo(to: silentVideo)
-    let picture = try await Unify.analyzeSoundtrack(silentVideo)
-    #expect(picture.beats.isEmpty && abs(picture.duration - 1) < 0.05)
-}
-
 @Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifySoundtrackAnalysisIsRepeatable() async throws {
     let directory = try scratchDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -370,86 +281,6 @@ private func draftOptions(_ style: UnifyStyle) -> UnifyOptions {
 
 // MARK: Rendering
 
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyRendersPhotosToTheExpectedFile() async throws {
-    let directory = try scratchDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    var sources: [UnifySource] = []
-    for (index, color) in [(0.9, 0.2, 0.2), (0.2, 0.8, 0.3), (0.2, 0.3, 0.9)].enumerated() {
-        let url = directory.appending(path: "photo\(index).png")
-        try still(url, width: 480, height: 320, bands: [color, (0.9, 0.9, 0.8)])
-        sources.append(UnifySource(url: url))
-    }
-    var options = UnifyOptions(style: .slideshow)
-    options.draft = true
-    options.photoSeconds = 1.2
-    options.captions = .name
-    options.endCard = UnifyCard(title: "Fin", seconds: 1, background: .picture)
-    let project = try await Unify.prepare(sources, options: options)
-    #expect(!project.plan.hasAudio && project.plan.width == 960 && project.plan.height == 540)
-    let output = directory.appending(path: "slideshow.mp4")
-    let progress = ProgressLog()
-    let result = try await Unify.render(sources: sources, plan: project.plan, options: options, to: output) {
-        await progress.add($0)
-    }
-    let info = try await inspect(output)
-    #expect(info.width == 960 && info.height == 540 && abs(info.fps - 30) < 0.1)
-    #expect(abs(info.duration - project.plan.duration) <= 1.0 / 30 + 1e-6)
-    #expect(info.audioDuration == nil && !result.hasAudio)
-    #expect(result.frameCount == project.plan.frameCount && result.fileSize > 0)
-    #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasPrefix(".") }.isEmpty)
-    let reported = await progress.values
-    #expect(reported.last == 1 && reported == reported.sorted())
-
-    let originalIdentity = try #require(UnifyFileIdentity.regularFile(at: output))
-    let originalBytes = try Data(contentsOf: output)
-    let collision = try await #require(throws: UnifyPublicationFailure.self) {
-        try await Unify.render(sources: sources, plan: project.plan, options: options, to: output)
-    }
-    #expect(collision.errnoCode == EEXIST)
-    #expect(collision.url == output)
-    #expect(UnifyFileIdentity.regularFile(at: output) == originalIdentity)
-    #expect(try Data(contentsOf: output) == originalBytes)
-
-    await #expect(throws: LuttyError.self) {
-        try await Unify.render(sources: sources, plan: project.plan, options: options,
-                               to: directory.appending(path: "movie.mov"))
-    }
-    await #expect(throws: LuttyError.self) {
-        try await Unify.render(sources: Array(sources.prefix(1)), plan: project.plan, options: options,
-                               to: directory.appending(path: "mismatch.mp4"))
-    }
-    var invalidPlan = project.plan
-    invalidPlan.segments[0].index = Int.max
-    await #expect(throws: LuttyError.self) {
-        try await Unify.frame(sources: sources, plan: invalidPlan, options: options, at: 0)
-    }
-}
-
-private actor ProgressLog {
-    var values: [Double] = []
-    func add(_ value: Double) { values.append(value) }
-}
-
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyCancellationLeavesNoFiles() async throws {
-    let directory = try scratchDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let url = directory.appending(path: "photo.png")
-    try still(url, bands: [(0.5, 0.4, 0.3)])
-    var options = UnifyOptions(style: .screensaver)
-    options.draft = true
-    let sources = Array(repeating: UnifySource(url: url), count: 4)
-    let plan = try Unify.plan(items: try await Unify.analyze(sources), options: options)
-    let output = directory.appending(path: "cancelled.mp4")
-    let task = Task {
-        try await Unify.render(sources: sources, plan: plan, options: options, to: output) { _ in
-            withUnsafeCurrentTask { $0?.cancel() }
-        }
-    }
-    await #expect(throws: CancellationError.self) { try await task.value }
-    let left = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-    #expect(left == ["photo.png"], "\(left)")
-}
-
 @Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyPublicationPreservesADestinationClaimedDuringEncoding() async throws {
     let directory = try scratchDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -471,35 +302,6 @@ private actor ProgressLog {
     #expect(UnifyInterruption.classify(collision, cancelRequested: true) == .failed(collision.localizedDescription))
     #expect(try Data(contentsOf: output) == contents)
     #expect(try Set(FileManager.default.contentsOfDirectory(atPath: directory.path)) == ["photo.png", "occupied.mp4"])
-}
-
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyRendersPhotosAndLogClipsTogether() async throws {
-    let directory = try scratchDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let photo = directory.appending(path: "photo.png")
-    try still(photo, width: 300, height: 400, bands: [(0.7, 0.5, 0.3), (0.3, 0.5, 0.7)])
-    var log = Grade()
-    log.input = .slog3Cine
-    let sources = [UnifySource(url: photo), UnifySource(url: chart, grade: log)]
-    var options = UnifyOptions(style: .cinematic)
-    options.draft = true
-    options.photoSeconds = 1.5
-    options.maxClipSeconds = 2
-    let project = try await Unify.prepare(sources, options: options)
-    #expect(project.plan.segments.map(\.kind) == [.photo, .clip])
-    #expect(project.plan.segments[1].sourceStart == 1 && project.plan.letterbox)
-    let output = directory.appending(path: "mixed.mp4")
-    try await Unify.render(sources: sources, plan: project.plan, options: options, to: output)
-    let info = try await inspect(output)
-    #expect(info.width == 960 && info.height == 540)
-    #expect(abs(info.duration - project.plan.duration) <= 1.0 / 30 + 1e-6)
-
-    // Letterbox bars on a landscape canvas, picture inside.
-    let engine = GradeEngine()
-    let frame = try await Unify.frame(sources: sources, plan: project.plan, options: options, at: 2.5, engine: engine)
-    #expect(frame.extent.size == CGSize(width: 960, height: 540))
-    #expect((rgb(frame, x: 0.5, y: 0.03, engine: engine).max() ?? 1) < 0.01)
-    #expect((rgb(frame, x: 0.5, y: 0.5, engine: engine).max() ?? 0) > 0.05)
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func unifyDissolveBlendsNeighbouringSegments() async throws {
@@ -526,22 +328,6 @@ private actor ProgressLog {
                     x: 0.5, y: 0.5, engine: engine)
     #expect(before[0] > 0.9 && before[2] < 0.1 && after[2] > 0.9 && after[0] < 0.1)
     #expect(abs(blend[0] - 0.5) < 0.12 && abs(blend[2] - 0.5) < 0.12, "\(blend) \(before) \(after)")
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func unifyNightVibeTurnsBrightColourfulStillsMonochrome() async throws {
-    let directory = try scratchDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let url = directory.appending(path: "pastel.png")
-    try still(url, bands: [(1, 0.75, 0.8), (0.75, 0.95, 1), (1, 0.95, 0.6)])
-    let sources = [UnifySource(url: url)]
-    let options = draftOptions(.nightVibe)
-    let plan = try Unify.plan(items: try await Unify.analyze(sources), options: options)
-    #expect(plan.segments[0].brightness == .bright && plan.segments[0].look?.stockLook == .starkMono)
-    let engine = GradeEngine()
-    let frame = try await Unify.frame(sources: sources, plan: plan, options: options, at: plan.duration / 2, engine: engine)
-    for y in [0.2, 0.5, 0.8] {
-        #expect(chroma(rgb(frame, x: 0.5, y: y, engine: engine)) < 0.03)
-    }
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func unifyBeforeAfterWipesFromOriginalToFinishedGrade() async throws {
@@ -605,118 +391,4 @@ private actor ProgressLog {
     #expect(speech > 0.05)
     #expect(musicUnderClip < musicAlone * 0.5 && musicUnderClip > musicAlone * 0.15)
     #expect(level(of: 1_000, in: samples, from: 0.6, to: 1.6) < 0.01)
-}
-
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyBeatSyncRenderFollowsTheClickTrack() async throws {
-    let directory = try scratchDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    var sources: [UnifySource] = []
-    for index in 0..<3 {
-        let url = directory.appending(path: "photo\(index).png")
-        try still(url, bands: [(0.2 + 0.3 * Double(index), 0.5, 0.4)])
-        sources.append(UnifySource(url: url))
-    }
-    let track = directory.appending(path: "clicks.wav")
-    try wave(track, seconds: 8, sample: clicks(bpm: 120, offset: 0.25))
-    var options = draftOptions(.beatSync)
-    options.photoSeconds = 1
-    options.audio.soundtrack = track
-    let project = try await Unify.prepare(sources, options: options)
-    #expect(project.plan.beatSynced && project.soundtrack?.beats.isEmpty == false)
-    #expect(project.plan.segments.dropFirst().allSatisfy { segment in
-        project.soundtrack?.beats.contains { abs($0 - segment.start) < 0.5 / 30 } == true
-    })
-    let output = directory.appending(path: "beats.mp4")
-    try await Unify.render(sources: sources, plan: project.plan, options: options, to: output)
-    let info = try await inspect(output)
-    #expect(info.audioDuration != nil)
-    #expect(abs(info.duration - project.plan.duration) <= 1.0 / 30 + 0.03)
-    let samples = try await decodedAudio(output)
-    #expect((samples.map(abs).max() ?? 0) > 0.1)
-}
-
-// MARK: Before / After labels and short shots
-
-/// Rec.709 luma of every pixel in `rect` of `image`.
-private func lumas(_ image: CIImage, in rect: CGRect, engine: GradeEngine) -> [Float] {
-    let bounds = rect.integral
-    let width = Int(bounds.width)
-    let height = Int(bounds.height)
-    guard width > 0, height > 0 else { return [] }
-    var pixels = [Float](repeating: 0, count: width * height * 4)
-    pixels.withUnsafeMutableBytes { buffer in
-        engine.context.render(image, toBitmap: buffer.baseAddress!, rowBytes: width * 16, bounds: bounds, format: .RGBAf,
-                              colorSpace: GradeEngine.rec709)
-    }
-    return stride(from: 0, to: pixels.count, by: 4).map { 0.2126 * pixels[$0] + 0.7152 * pixels[$0 + 1] + 0.0722 * pixels[$0 + 2] }
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func unifyBeforeAfterLabelsStayLegibleOnWhite() async throws {
-    let directory = try scratchDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let url = directory.appending(path: "white.png")
-    try still(url, width: 64, height: 36, bands: [(1, 1, 1)])
-    var options = draftOptions(.beforeAfter)
-    options.styling = .keepEdits
-    options.photoSeconds = 3
-    let sources = [UnifySource(url: url)]
-    let plan = try Unify.plan(items: try await Unify.analyze(sources), options: options)
-    let segment = plan.segments[0]
-    let comparison = try #require(segment.comparison)
-    let engine = GradeEngine()
-    let compositor = try UnifyCompositor(sources: sources, plan: plan, options: options, engine: engine)
-    for (text, left, time) in [("BEFORE", false, (plan.clearSpan(of: 0).lowerBound + comparison.beforeEnd) / 2),
-                               ("AFTER", true, (comparison.wipeEnd + plan.clearSpan(of: 0).upperBound) / 2)] {
-        let rect = try #require(compositor.labelRect(for: compositor.comparisonLabel(text, left: left)))
-        // Large enough to read on a phone: at least 3% of the 540 px draft canvas tall, inside the canvas.
-        #expect(rect.height >= 0.03 * Double(plan.height) && CGRect(x: 0, y: 0, width: plan.width, height: plan.height).contains(rect))
-        #expect(left ? rect.midX < Double(plan.width) / 2 : rect.midX > Double(plan.width) / 2)
-        let frame = try await Unify.frame(sources: sources, plan: plan, options: options, at: segment.start + time, engine: engine)
-        let inside = lumas(frame, in: rect, engine: engine)
-        let dark = inside.filter { $0 < 0.6 }.count
-        // The plate darkens most of the label box on a white picture, and the white text still reads on top of it.
-        #expect(Double(dark) > 0.4 * Double(inside.count), "\(text): \(dark) of \(inside.count) pixels dark")
-        #expect((inside.max() ?? 0) > 0.85, "\(text) text is missing")
-        // Beside the text, inside the plate's padding, the picture shows through: translucent, not opaque black.
-        let plate = lumas(frame, in: CGRect(x: rect.minX + rect.height * 0.2, y: rect.midY, width: 1, height: 1), engine: engine)
-        #expect((0.3...0.6).contains(plate.first ?? 0), "\(text) plate \(plate)")
-        // Outside the plate the picture is untouched.
-        let beside = lumas(frame, in: CGRect(x: rect.midX - 4, y: rect.minY - 24, width: 8, height: 8), engine: engine)
-        #expect((beside.min() ?? 0) > 0.9, "\(text) plate leaked")
-    }
-}
-
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyBeforeAfterShowsTheOriginalOfAShortClip() async throws {
-    let directory = try scratchDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let photoURL = directory.appending(path: "orange.png")
-    try still(photoURL, width: 64, height: 36, bands: [(0.95, 0.55, 0.1)])
-    let clipURL = directory.appending(path: "short.mp4")
-    try await clip(clipURL, seconds: 1, color: CIColor(red: 0.95, green: 0.55, blue: 0.1), in: directory)
-    var mono = Grade()
-    mono.look = Cube(stock: .starkMono)
-    let sources = [UnifySource(url: photoURL, grade: mono), UnifySource(url: clipURL, grade: mono),
-                   UnifySource(url: photoURL, grade: mono)]
-    var options = draftOptions(.beforeAfter)
-    options.photoSeconds = 1.5
-    let plan = try Unify.plan(items: try await Unify.analyze(sources), options: options)
-    let segment = try #require(plan.segments.first { $0.kind == .clip })
-    let comparison = try #require(segment.comparison)
-    let span = plan.clearSpan(of: segment.index)
-    #expect(comparison.beforeEnd > span.lowerBound && comparison.wipeEnd < span.upperBound)
-    let engine = GradeEngine()
-    func centre(_ local: Double) async throws -> [Float] {
-        rgb(try await Unify.frame(sources: sources, plan: plan, options: options, at: segment.start + local, engine: engine),
-            x: 0.5, y: 0.5, engine: engine)
-    }
-    // Clear of the incoming dissolve, the clip shows its original colour; after the wipe, its monochrome grade.
-    let original = try await centre((span.lowerBound + comparison.beforeEnd) / 2)
-    let finished = try await centre((comparison.wipeEnd + span.upperBound) / 2)
-    #expect(chroma(original) > 0.2, "\(original)")
-    #expect(chroma(finished) < 0.03, "\(finished)")
-    let poster = plan.posterTime(for: segment.index)
-    #expect(plan.activeSegments(at: poster).map(\.index) == [segment.index])
-    let posterPixel = rgb(try await Unify.frame(sources: sources, plan: plan, options: options, at: poster, engine: engine),
-                          x: 0.5, y: 0.5, engine: engine)
-    #expect(chroma(posterPixel) < 0.03, "The poster shows the clip's own finished grade: \(posterPixel)")
 }

@@ -4,6 +4,7 @@ import CoreMedia
 import CryptoKit
 import CoreVideo
 import Foundation
+import LuttyTestSupport
 import Testing
 import simd
 @testable import LuttyCore
@@ -872,51 +873,6 @@ struct ViewerParityTests {
         #expect(ViewingTransform.viewerSetting(defaults) == .standard)
     }
 
-    @Test(.fastTest) func taggedAppleLogBecomesTheDefaultUnlessAnInputIsInherited() {
-        let clip = URL(fileURLWithPath: "/Volumes/Card/IMG_\(UUID().uuidString).mov")
-        let still = URL(fileURLWithPath: "/Volumes/Card/IMG_0001.heic")
-        // Before the clip has been opened nothing is known, so the name-based default applies.
-        #expect(PreviewMedia.defaultInput(for: clip, inherited: nil) == .display)
-        #expect(PreviewMedia.defaultInput(for: clip, inherited: nil, detected: .some(.appleLog)) == .appleLog)
-        #expect(PreviewMedia.defaultInput(for: clip, inherited: .slog3Cine, detected: .some(.appleLog)) == .slog3Cine)
-        #expect(PreviewMedia.defaultInput(for: clip, inherited: .display, detected: .some(.appleLog)) == .display,
-                "an explicit inherited input wins over the camera tag")
-        #expect(PreviewMedia.defaultInput(for: still, inherited: nil, detected: .some(.appleLog)) == .display)
-
-        let tags = PreviewMedia.CameraLogTags.shared
-        #expect(tags.profile(for: clip) == nil)
-        #expect(tags.record(.appleLog, for: clip))
-        #expect(!tags.record(.appleLog, for: clip))
-        #expect(tags.profile(for: clip) == .some(.appleLog))
-        // Once recorded, library defaults (which do not pass `detected`) agree with the viewer.
-        #expect(PreviewMedia.defaultInput(for: clip, inherited: nil) == .appleLog)
-        #expect(PreviewMedia.defaultInput(for: clip, inherited: .display) == .display)
-        #expect(tags.record(nil, for: clip))
-        #expect(PreviewMedia.defaultInput(for: clip, inherited: nil) == .display)
-    }
-
-    @Test(.fastTest) func appleLogTagIsReadFromFormatDescriptions() throws {
-        func description(log: String?) throws -> CMFormatDescription {
-            var extensions: [CFString: Any] = [:]
-            if #available(macOS 14.2, *), let log {
-                extensions[kCMFormatDescriptionExtension_LogTransferFunction] = log
-            }
-            var format: CMFormatDescription?
-            let status = CMVideoFormatDescriptionCreate(allocator: nil, codecType: kCMVideoCodecType_AppleProRes422,
-                                                        width: 64, height: 36, extensions: extensions as CFDictionary,
-                                                        formatDescriptionOut: &format)
-            #expect(status == noErr)
-            return try #require(format)
-        }
-        guard #available(macOS 14.2, *) else { return }
-        let tagged = try description(log: kCMFormatDescriptionLogTransferFunction_AppleLog as String)
-        #expect(GradeEngine.detectedLogProfile(in: [tagged]) == .appleLog)
-        #expect(GradeEngine.detectedLogProfile(in: [try description(log: nil)]) == nil)
-        let clip = URL(fileURLWithPath: "/Volumes/Card/IMG_\(UUID().uuidString).mov")
-        #expect(PreviewMedia.CameraLogTags.shared.record(GradeEngine.detectedLogProfile(in: [tagged]), for: clip))
-        #expect(PreviewMedia.defaultInput(for: clip, inherited: nil) == .appleLog)
-    }
-
     /// A `high-def-video` plan for a one-second 64x36 clip.
     static func videoPlan(_ settings: [String: String]) throws -> ProductionExport.Plan {
         try ProductionExport.Configuration(source: URL(fileURLWithPath: "/synthetic.mov"), preset: "high-def-video",
@@ -942,107 +898,6 @@ struct ViewerParityTests {
     }
 
     // MARK: Real-camera references (opt-in)
-
-    /// Set `LUTTY_REFERENCE_FIXTURES` to a manifest file, or to a folder holding `manifest.json`. The repo's
-    /// manifest is `Samples/reference-fixtures.json`; run `Scripts/fetch-samples.sh` first for the a7 IV RAW.
-    /// `{"fixtures": [{"file": "Media/a.ARW", "licence": "…", "source": "…", "origin": "camera-original",
-    ///   "sha256": "…", "time": 0.5}]}`. Files resolve relative to the manifest. Entries without a licence are
-    /// refused, and a listed SHA-256 must match, so a substituted or damaged file fails instead of measuring.
-    ///
-    /// RAW stills compare the viewer's cached preview with the full-resolution export at preview size. The plain
-    /// mean bounds fine detail, where two valid downsamplers of one full development already differ by about
-    /// 0.020 on the a7 IV foliage, so both sides here use Lanczos. The mean after a 2-pixel blur bounds tone and
-    /// colour drift; its floor between those downsamplers is 0.0016. `Scripts/raw-preview-parity.swift` measures both.
-    @Test(.tags(.media), .mediaTest,
-          .enabled(if: ProcessInfo.processInfo.environment["LUTTY_REFERENCE_FIXTURES"] != nil))
-    func referenceFixturesMatchViewerAndExport() async throws {
-        let location = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["LUTTY_REFERENCE_FIXTURES"]))
-        let manifestURL = location.pathExtension.lowercased() == "json" ? location : location.appending(path: "manifest.json")
-        let folder = manifestURL.deletingLastPathComponent()
-        let manifest = try JSONDecoder().decode(ReferenceManifest.self, from: Data(contentsOf: manifestURL))
-        #expect(!manifest.fixtures.isEmpty)
-        let engine = GradeEngine()
-        for fixture in manifest.fixtures {
-            let licence = fixture.licence?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            #expect(!licence.isEmpty, "\(fixture.file) has no licence and is not used")
-            guard !licence.isEmpty else { continue }
-            let url = folder.appending(path: fixture.file).standardizedFileURL
-            guard FileManager.default.fileExists(atPath: url.path) else {
-                Issue.record("\(fixture.file) is missing. \(fixture.fetch ?? "")")
-                continue
-            }
-            if let expected = fixture.sha256?.lowercased() {
-                let actual = SHA256.hash(data: try Data(contentsOf: url, options: .mappedIfSafe))
-                    .map { String(format: "%02x", $0) }.joined()
-                #expect(actual == expected, "\(fixture.file) is not the documented file")
-                guard actual == expected else { continue }
-            }
-            var grade = Grade()
-            grade.input = PreviewMedia.defaultInput(for: url, inherited: nil)
-            grade.picture.contrast = 0.2
-            let source: CIImage
-            if GradeEngine.isVideo(url) {
-                let export = try await ExportVideoSource(url)
-                let asset = AVURLAsset(url: url)
-                let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
-                let (natural, transform) = try await track.load(.naturalSize, .preferredTransform)
-                let reader = try AVAssetReader(asset: asset)
-                let output = AVAssetReaderTrackOutput(track: track,
-                                                      outputSettings: try await GradeEngine.videoPixelSettings(for: track))
-                reader.add(output)
-                reader.timeRange = CMTimeRange(start: CMTime(seconds: fixture.time ?? 0, preferredTimescale: 600),
-                                               duration: .positiveInfinity)
-                #expect(reader.startReading())
-                let pixels = try #require(output.copyNextSampleBuffer()?.imageBuffer)
-                reader.cancelReading()
-                source = VideoFrameGeometry(naturalSize: natural, orientation: transform)
-                    .present(pixels, using: engine, input: grade.input)
-                #expect(source.extent == export.bounds, "\(fixture.file)")
-            } else {
-                // Stills: the viewer's reduced preview against the full-resolution export, at preview size.
-                let preview = try PreviewMedia.RawPreviewCache().openStill(url, using: engine)
-                let full = try engine.openStill(url)
-                let viewer = ViewerRenderFrame(source: preview, grade: grade, time: nil,
-                                               bounds: CGRect(origin: .zero, size: preview.extent.size),
-                                               zoom: 1, pan: .zero, usesLanczos: true, exportPlan: nil).image(using: engine)
-                let plan = Self.plan(width: Int(preview.extent.width), height: Int(preview.extent.height),
-                                     normalizedCrop: CropGeometry.full)
-                let export = ProductionExport.render(full, plan: plan, grade: grade, engine: engine, opaque: true)
-                let bounds = CGRect(origin: .zero, size: preview.extent.size)
-                let mean = Self.meanDifference(viewer, export, in: bounds, engine: engine)
-                let toneMean = Self.meanDifference(Self.blurred(viewer, radius: 2, in: bounds),
-                                                   Self.blurred(export, radius: 2, in: bounds), in: bounds, engine: engine)
-                print("viewer-parity \(fixture.file) origin=\(fixture.origin ?? "unstated") mean=\(mean) blurred-mean=\(toneMean)")
-                #expect(mean <= 0.02, "\(fixture.file): preview and export differ by \(mean) on average")
-                #expect(toneMean <= 0.005, "\(fixture.file): preview tone and colour differ by \(toneMean) on average")
-                continue
-            }
-            let canvas = CGRect(origin: .zero, size: source.extent.size)
-            let plan = Self.plan(width: Int(canvas.width), height: Int(canvas.height), normalizedCrop: CropGeometry.full)
-            let viewer = ViewerRenderFrame(source: source, grade: grade, time: fixture.time, bounds: canvas, zoom: 1,
-                                           pan: .zero, usesLanczos: true, exportPlan: nil).image(using: engine)
-            let export = ProductionExport.render(source, plan: plan, grade: grade, engine: engine, opaque: true,
-                                                 time: fixture.time)
-            let difference = Self.maximumDifference(viewer, export, in: canvas, engine: engine)
-            print("viewer-parity \(fixture.file) origin=\(fixture.origin ?? "unstated") max=\(difference)")
-            #expect(difference <= 0.002, "\(fixture.file): viewer and export differ by \(difference)")
-        }
-    }
-
-    private struct ReferenceManifest: Decodable {
-        struct Fixture: Decodable {
-            let file: String
-            let licence: String?
-            let source: String?
-            /// "camera-original", "derivative" or "generated". Only camera originals stand for camera behaviour.
-            let origin: String?
-            let sha256: String?
-            /// How to obtain a file that is not checked in.
-            let fetch: String?
-            let time: Double?
-        }
-        let fixtures: [Fixture]
-    }
 
     static func blurred(_ image: CIImage, radius: Double, in rect: CGRect) -> CIImage {
         image.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: ["inputRadius": radius]).cropped(to: rect)

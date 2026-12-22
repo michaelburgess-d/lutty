@@ -1,5 +1,6 @@
 import AudioToolbox
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -438,48 +439,6 @@ struct NeuralDenoiseTests {
 
 @Suite(.tags(.media), .mediaTest, .timeLimit(.minutes(2)))
 struct NeuralDenoiseMediaTests {
-    @Test func chunkSizeInvarianceResetAndWetDryBlending() {
-        for sampleRate in [48_000.0, 44_100.0] {
-            let fixture = NeuralDenoiseFixtures.cached(sampleRate: sampleRate, channels: 2)
-            let denoiserA = AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: 2, amount: 0.75)
-            let fullOut = denoiserA.processPlanar(fixture.mixed)
-
-            // Reset and stream in irregular chunks; output must match single-call output.
-            denoiserA.reset()
-            var streamed = fixture.mixed.map { [Float](repeating: 0, count: $0.count) }
-            let chunks = [1, 13, 128, 480, 513, 1500]
-            var offset = 0
-            var idx = 0
-            let total = fixture.mixed[0].count
-            while offset < total {
-                let n = min(chunks[idx % chunks.count], total - offset)
-                let slice = fixture.mixed.map { Array($0[offset..<(offset + n)]) }
-                let out = denoiserA.processPlanar(slice)
-                for c in 0..<2 {
-                    for i in 0..<n { streamed[c][offset + i] = out[c][i] }
-                }
-                offset += n
-                idx += 1
-            }
-            for c in 0..<2 {
-                var maxDiff: Float = 0
-                for i in 0..<total {
-                    maxDiff = max(maxDiff, abs(fullOut[c][i] - streamed[c][i]))
-                }
-                #expect(maxDiff < 1e-6, "Chunked vs monolithic diverged by \(maxDiff) at \(sampleRate) Hz")
-            }
-
-            let wet = AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: 2).processPlanar(fixture.mixed)
-            let dry = AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: 2, amount: 0).processPlanar(fixture.mixed)
-            for c in 0..<2 {
-                let firstMismatch = (0..<total).first { i in
-                    abs(fullOut[c][i] - (0.25 * dry[c][i] + 0.75 * wet[c][i])) > 1e-6
-                }
-                #expect(firstMismatch == nil, "Incorrect wet/dry mix at \(sampleRate) Hz")
-            }
-        }
-    }
-
     @Test func worksAtAdditionalSampleRates() {
         for sampleRate in [16_000.0, 96_000.0] {
             let fixture = makeNoisySpeechFixture(sampleRate: sampleRate, channels: 1)

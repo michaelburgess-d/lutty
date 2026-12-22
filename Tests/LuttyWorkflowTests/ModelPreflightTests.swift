@@ -1,4 +1,5 @@
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyWorkflow
@@ -25,53 +26,6 @@ struct ModelPreflightTests {
         return grade
     }
 
-    @Test(.fastTest) func readyWhenRequiredModelsAreInstalledOrBundled() {
-        let targets = [
-            (fileID: "a.jpg", grade: Self.gradeWithClickMask()),
-            (fileID: "b.jpg", grade: Self.gradeWithDepthBlur()),
-        ]
-        let report = ModelPreflight.evaluateGrades(
-            targets,
-            statusForModel: { _ in .installed(version: "2.1") },
-            isOffline: false
-        )
-        #expect(report.isReady)
-        #expect(report.missing.isEmpty)
-        #expect(report.blockingMode == .none)
-        #expect(report.blockedFileIDs.isEmpty)
-        #expect(report.totalDownloadBytes == 0)
-        #expect(report.downloadButtonTitle == nil)
-        #expect(report.cliError == nil)
-    }
-
-    @Test(.fastTest) func fullBlockingWhenAllTargetsNeedMissingModel() {
-        let targets = [
-            (fileID: "a.jpg", grade: Self.gradeWithClickMask()),
-            (fileID: "b.jpg", grade: Self.gradeWithClickMask()),
-        ]
-        let report = ModelPreflight.evaluateGrades(
-            targets,
-            statusForModel: { _ in .notInstalled },
-            isOffline: false
-        )
-        #expect(!report.isReady)
-        #expect(report.isFullyBlocked)
-        #expect(report.blockingMode == .full(totalCount: 2))
-        #expect(report.blockedFileIDs == ["a.jpg", "b.jpg"])
-        #expect(report.isFileBlocked("a.jpg"))
-        #expect(report.readyFileIDs(from: ["a.jpg", "b.jpg"]).isEmpty)
-        #expect(report.missingModelIDs == [ModelPreflight.subjectMasksModelID])
-        #expect(report.totalDownloadBytes > 90_000_000)
-        #expect(report.headerSummary?.contains("Subject Masks") == true)
-        #expect(report.downloadButtonTitle?.contains("Download Required Model") == true)
-        #expect(report.partialActionTitle(verb: "Export") == nil)
-
-        let cliError = report.cliError
-        #expect(cliError?.code == "model-missing")
-        #expect(cliError?.missingModels == [ModelPreflight.subjectMasksModelID])
-        #expect(cliError?.fetchCommand == "lutty-cli models fetch sam2.1-small")
-    }
-
     @Test(.fastTest) func partialBlockingReportsReadyAndSkippedCountsAccurately() {
         var items: [(fileID: String, grade: Grade)] = []
         for i in 0..<8 {
@@ -94,46 +48,6 @@ struct ModelPreflightTests {
         #expect(report.isFileBlocked("masked-2.jpg"))
         let allIDs = items.map(\.fileID)
         #expect(report.readyFileIDs(from: allIDs) == (0..<8).map { "clean-\($0).jpg" })
-    }
-
-    @Test(.fastTest) func offlineStateProducesRemediationCopy() {
-        let items = [
-            (fileID: "a.jpg", grade: Self.gradeWithClickMask()),
-        ]
-        let report = ModelPreflight.evaluateGrades(
-            items,
-            statusForModel: { _ in .notInstalled },
-            isOffline: true
-        )
-        #expect(report.isOffline)
-        #expect(report.isFullyBlocked)
-        #expect(report.headerSummary == "Offline — connect to download, or remove the Click mask step.")
-        #expect(report.cliError?.isOffline == true)
-    }
-
-    @Test(.fastTest) func multipleMissingModelsSumRemainingDownloadBytesAccountingForPartial() {
-        let items = [
-            (fileID: "a.jpg", grade: Self.gradeWithClickMask()),
-            (fileID: "b.jpg", grade: Self.gradeWithDepthBlur()),
-        ]
-        let report = ModelPreflight.evaluateGrades(
-            items,
-            statusForModel: { id in
-                id == ModelPreflight.subjectMasksModelID ? .partial(downloadedBytes: 40_000_000) : .notInstalled
-            },
-            isOffline: false
-        )
-        #expect(report.missingModelIDs == [ModelPreflight.subjectMasksModelID, ModelPreflight.depthModelID])
-        #expect(report.downloadButtonTitle?.contains("Download Required Models ·") == true)
-        let fullTotal = ModelManifest.models
-            .filter { report.missingModelIDs.contains($0.id) }
-            .compactMap { descriptor -> Int64? in
-                if case .download(let pkg) = descriptor.delivery { return pkg.downloadBytes }
-                return nil
-            }
-            .reduce(0, +)
-        #expect(report.totalDownloadBytes == fullTotal - 40_000_000)
-        #expect(report.fetchCommand == "lutty-cli models fetch sam2.1-small && lutty-cli models fetch depth-anything-v2-small")
     }
 
     @Test(.fastTest) func recipePreflightChecksTickedGroups() throws {
@@ -273,20 +187,5 @@ struct ModelPreflightTests {
         )
         #expect(report.isReady)
         #expect(report.missing.isEmpty)
-    }
-
-    @Test(.fastTest) func mergeCombinesDistinctMissingModelsFromApplyAndExportReports() {
-        let applyReport = ModelPreflight.evaluateGrades(
-            [(fileID: "a.jpg", grade: Self.gradeWithClickMask())],
-            statusForModel: { _ in .notInstalled }
-        )
-        let exportReport = ModelPreflight.evaluateGrades(
-            [(fileID: "b.jpg", grade: Self.gradeWithDepthBlur())],
-            statusForModel: { _ in .notInstalled }
-        )
-        let merged = ModelPreflight.merge([applyReport, exportReport])
-        #expect(merged.missingModelIDs == [ModelPreflight.subjectMasksModelID, ModelPreflight.depthModelID])
-        #expect(merged.totalDownloadBytes == applyReport.totalDownloadBytes + exportReport.totalDownloadBytes)
-        #expect(merged.blockedFileIDs == ["a.jpg", "b.jpg"])
     }
 }

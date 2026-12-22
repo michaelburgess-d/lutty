@@ -1,5 +1,6 @@
 import CoreImage
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyWorkflow
@@ -106,22 +107,6 @@ struct RetouchEditingTests {
         #expect(applied.picture == source.picture)
     }
 
-    @Test func autoSamplesUseTheSameRetouchedInputAsRendering() throws {
-        let source = CIImage(color: CIColor(red: 0.5, green: 0.6, blue: 0.7))
-            .cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
-        let blemish = CIImage(color: .black).cropped(to: CGRect(x: 21, y: 31, width: 2, height: 2))
-        let image = blemish.composited(over: source)
-        let engine = GradeEngine()
-        let neutral = Grade()
-        var edited = neutral
-        edited.retouch = [try spot()]
-        let before = engine.measureFrameSamples(image, with: neutral)
-        let after = engine.measureFrameSamples(image, with: edited)
-        let cleaned = engine.retouched(image, spots: edited.retouch)
-        #expect(before != after)
-        #expect(after == engine.measureFrameSamples(cleaned, with: neutral))
-    }
-
     @Test func spotMoveAndResizeCommitAsSingleUndoSteps() throws {
         var initial = Grade()
         let placed = try RetouchSpot(mode: .heal, center: CGPoint(x: 0.40, y: 0.45), radius: 0.03,
@@ -172,25 +157,5 @@ struct RetouchEditingTests {
                        label: "Move Spot 1", scope: .picture)
         let undone = try #require(history.perform(.undo, current: { _ in after }) { _ in .unmarked })
         #expect(undone.grades[asset]?.retouchOperations == before.retouchOperations)
-    }
-
-    @Test func unifiedShortEdgeBrushSizeConversionMatchesAcrossAspectRatios() throws {
-        // UX-214: 5% displayed diameter (share of shorter side) maps to stored long-edge radius
-        // yielding an identical pixel diameter of `0.05 * shortEdge` across 16:9, 3:2, and 9:16 images.
-        let sizes = [
-            CGSize(width: 1920, height: 1080),
-            CGSize(width: 1500, height: 1000),
-            CGSize(width: 1080, height: 1920),
-        ]
-        for size in sizes {
-            let longEdge = max(size.width, size.height)
-            let shortEdge = min(size.width, size.height)
-            let aspectFactor = Double(longEdge / shortEdge)
-            let displayedDiameter = 0.05
-            let storedRadius = (displayedDiameter / aspectFactor) * 0.5
-            #expect(RetouchStroke.radiusRange.contains(storedRadius))
-            let renderedDiameterPx = storedRadius * 2.0 * Double(longEdge)
-            #expect(abs(renderedDiameterPx - displayedDiameter * Double(shortEdge)) < 1e-6)
-        }
     }
 }

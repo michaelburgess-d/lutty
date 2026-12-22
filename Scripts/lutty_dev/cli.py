@@ -282,7 +282,7 @@ def _cmd_test(args: argparse.Namespace, repo_root: Path, base_config: DevConfig)
     if extra and extra[0] == "--":
         extra = extra[1:]
 
-    if mode in {"fast", "media", "all", "probes"}:
+    if mode in {"fast", "media", "all"}:
         if args.filter:
             extra = ["--filter", args.filter, *extra]
         if args.skip:
@@ -578,11 +578,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_check.add_argument("--summary", action="store_true", help="Emit concise summary output.")
 
     # --- test ---
-    p_test = sub.add_parser("test", help="Run Swift tests (fast/media/all/probes), CLI tests, parity, or UI tests.")
+    p_test = sub.add_parser("test", help="Run Swift tests (fast/media/all), CLI tests, parity, or UI tests.")
     p_test.add_argument(
         "mode",
         nargs="?",
-        choices=("fast", "media", "all", "cli", "parity", "ui", "probes"),
+        choices=("fast", "media", "all", "cli", "parity", "ui"),
         default="fast",
         help="Test mode (default: fast).",
     )

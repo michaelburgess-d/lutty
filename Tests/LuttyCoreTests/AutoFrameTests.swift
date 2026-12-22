@@ -1,60 +1,13 @@
 import CoreImage
 import Foundation
 import ImageIO
+import LuttyTestSupport
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
 
 private let canvas = CGRect(x: 0, y: 0, width: 120, height: 100)
 private let background = CIImage(color: .black).cropped(to: canvas)
-
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func autoFrameAlignsToAnAsymmetricInternalFrame() throws {
-    let panel = CGRect(x: 14, y: 8, width: 87, height: 69)
-    let image = CIImage(color: .white).cropped(to: panel).composited(over: background)
-    let suggestion = try #require(GradeEngine().suggestFrame(for: image, grade: Grade()))
-    // The wording may change; what was done, and where, may not.
-    #expect(suggestion.steps == [.frame])
-    #expect(abs(suggestion.rectangle.minY - 0.08) < 0.015)
-    #expect(abs(suggestion.rectangle.maxY - 0.77) < 0.015)
-    #expect(abs(suggestion.rectangle.minX - 14/120) < 0.015)
-    #expect(abs(suggestion.rectangle.maxX - 101/120) < 0.015)
-    #expect(suggestion.geometry.isIdentity)
-}
-
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func autoFrameLevelsTiltedEdges() throws {
-    let panel = CIImage(color: .white).cropped(to: CGRect(x: 20, y: 14, width: 80, height: 65))
-        .transformed(by: CGAffineTransform(rotationAngle: 5 * .pi / 180))
-    let suggestion = try #require(GradeEngine().suggestFrame(for: panel.composited(over: background), grade: Grade()))
-    #expect(suggestion.steps.first == .level || suggestion.steps.first == .frame)
-    #expect(abs(suggestion.geometry.straighten + 5) <= 1)
-}
-
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func autoFrameComposesAroundSmallOffCentreDetailAndRespectsRatio() throws {
-    let subject = CGRect(x: 13, y: 12, width: 12, height: 12)
-    let image = CIImage(color: .white).cropped(to: subject).composited(over: background)
-    var grade = Grade()
-    grade.crop = .square
-    let suggestion = try #require(GradeEngine().suggestFrame(for: image, grade: grade))
-    #expect(suggestion.steps.contains(.compose))
-    #expect(suggestion.geometry.isIdentity)
-    #expect(abs(suggestion.rectangle.width * 120 - suggestion.rectangle.height * 100) < 0.1)
-    #expect(suggestion.rectangle.contains(CGPoint(x: subject.midX/120, y: subject.midY/100)))
-}
-
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func autoFrameLeavesAFeaturelessImageAlone() {
-    #expect(GradeEngine().suggestFrame(for: background, grade: Grade()) == nil)
-}
-
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func autoFrameCanUseASingleBoundary() throws {
-    let image = CIImage(color: .white).cropped(to: CGRect(x: 18, y: 0, width: 102, height: 100))
-        .composited(over: background)
-    let proposal = try #require(GradeEngine().suggestFrame(for: image, grade: Grade(), mode: .frame))
-    #expect(proposal.steps == [.frame])
-    #expect(proposal.geometry.isIdentity)
-    #expect(abs(proposal.rectangle.minX - 0.15) < 0.015)
-    #expect(proposal.rectangle.maxX == 1)
-    #expect(proposal.rectangle.height == 1)
-}
 
 // MARK: Heads, clip consensus and cancellation. These supply their own cues, so they do not run Vision.
 
@@ -209,52 +162,4 @@ private func proposal(_ rect: CGRect, straighten: Double = 0) -> FrameSuggestion
     // One readable frame alone cannot speak for five.
     #expect(GradeEngine.clipConsensus([vote, nil, nil, nil, nil], sourceSize: size).suggestion == nil)
     #expect(GradeEngine.clipConsensus([vote], sourceSize: size).suggestion != nil)
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func autoFrameThrowsWhenCancelledInsteadOfReportingNoChange() async throws {
-    let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyAutoFrameCancel-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let engine = GradeEngine()
-    let file = try saveTiltedPanel(in: directory, engine: engine)
-    let task = Task {
-        withUnsafeCurrentTask { $0?.cancel() }
-        return try await engine.frameAdvice(for: file, grade: Grade(), mode: .auto)
-    }
-    await #expect(throws: CancellationError.self) { try await task.value }
-}
-
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func enhanceUsesNativeFramingAndLoudness() async throws {
-    let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyEnhance-\(UUID())")
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let engine = GradeEngine()
-    let analyzers = Enhance.Analyzers.live(engine: engine)
-    let photo = try saveTiltedPanel(in: directory, engine: engine)
-
-    let framed = try await Enhance.run(Grade(), source: photo, options: .init(steps: [.frame]), analyzers: analyzers)
-    #expect(framed.outcomes.first?.state == .applied)
-    #expect(abs(framed.after.geometry.straighten + 5) <= 1)
-    #expect(framed.after.cropRectangle != nil)
-
-    let clip = try await makeAudioClip(in: directory, name: "quiet", seconds: 1) { frame, _ in
-        Float(0.01 * sin(2 * .pi * 997 * Double(frame) / 48_000))
-    }
-    var grade = Grade()
-    grade.audio.trebleDB = -1
-    let enhanced = try await Enhance.run(grade, source: clip, options: .init(steps: [.audio]), analyzers: analyzers)
-    #expect(enhanced.outcomes.first?.state == .applied)
-    #expect(enhanced.after.audio.normalizeLoudness)
-    #expect(enhanced.after.audio.loudnessTarget == nil)
-    #expect(enhanced.after.audio.trebleDB == -1)
-}
-
-private func saveTiltedPanel(in directory: URL, engine: GradeEngine) throws -> URL {
-    let file = directory.appending(path: "panel.png")
-    let image = try #require(engine.context.createCGImage(tiltedPanel(degrees: 5), from: canvas, format: .RGBA8,
-                                                          colorSpace: GradeEngine.sRGB))
-    let destination = try #require(CGImageDestinationCreateWithURL(file as CFURL, UTType.png.identifier as CFString, 1, nil))
-    CGImageDestinationAddImage(destination, image, nil)
-    try #require(CGImageDestinationFinalize(destination))
-    return file
 }

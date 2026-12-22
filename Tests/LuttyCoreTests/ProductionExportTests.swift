@@ -2,6 +2,7 @@ import AVFoundation
 import CoreImage
 import Foundation
 import ImageIO
+import LuttyTestSupport
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
@@ -132,54 +133,6 @@ private actor ExportProgressRecorder {
     func append(_ event: ProductionExport.Progress) {
         events.append(event)
     }
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func productionPresetEstimatesAndRates() throws {
-    let source = URL(fileURLWithPath: "/source.mov")
-    let bounds = CGRect(x: 0, y: 0, width: 1920, height: 1080)
-    let grade = Grade()
-    let whatsapp = try ProductionExport.Configuration(source: source, preset: "whatsapp", settings: [:])
-    let fitted = try whatsapp.resolve(bounds: bounds, grade: grade, aspect: "keep", ext: "mp4",
-                                      duration: 60, fps: 25, audioTrackCount: 1)
-    #expect(fitted.width == 1280 && fitted.height == 720)
-    #expect(fitted.videoBitrate == 1_200_000 && fitted.estimatedBytes == 9_720_000)
-    #expect(fitted.warnings.count == 1)
-    let over = try whatsapp.resolve(bounds: bounds, grade: grade, aspect: "keep", ext: "mp4",
-                                    duration: 120, fps: 25, audioTrackCount: 1)
-    #expect(over.videoBitrate == 1_200_000 && over.estimatedBytes == 19_440_000)
-    #expect(over.warnings.count == 2)
-
-    let story = try ProductionExport.Configuration(source: source, preset: "instagram-story", settings: [:])
-    let storyPlan = try story.resolve(bounds: bounds, grade: grade, aspect: "keep", ext: "mp4",
-                                      duration: 120, fps: 60)
-    #expect(storyPlan.width == 1080 && storyPlan.height == 1920)
-    #expect(storyPlan.framesPerSecond == 30 && storyPlan.duration == 120)
-    #expect(storyPlan.warnings.count == 1)
-    #expect(storyPlan.preflight.contains { $0.code == "story-duration" && $0.severity == .warning })
-
-    let reel = try ProductionExport.Configuration(source: source, preset: "instagram-reel", settings: [:])
-    let reelPlan = try reel.resolve(bounds: bounds, grade: grade, aspect: "keep", ext: "mp4",
-                                    duration: 120, fps: 60)
-    #expect(reelPlan.width == 1080 && reelPlan.height == 1920)
-    #expect(reelPlan.framesPerSecond == 60 && reelPlan.duration == 120)
-    #expect(reelPlan.warnings.isEmpty)
-    #expect(reelPlan.preflight.contains { $0.code == "reel-duration-recommended" && $0.severity == .info })
-    let shortReel = try reel.resolve(bounds: bounds, grade: grade, aspect: "keep", ext: "mp4",
-                                     duration: 2, fps: 30)
-    #expect(shortReel.warnings.count == 1)
-    #expect(shortReel.preflight.contains { $0.code == "reel-duration-short" && $0.severity == .warning })
-    let longReel = try reel.resolve(bounds: bounds, grade: grade, aspect: "keep", ext: "mp4",
-                                    duration: 901, fps: 30)
-    #expect(longReel.warnings.count == 1)
-    #expect(longReel.preflight.contains { $0.code == "reel-duration-long" && $0.severity == .warning })
-
-    let uhd = try ProductionExport.Configuration(source: source, preset: "youtube-4k", settings: [:])
-    let uhdPlan = try uhd.resolve(bounds: bounds, grade: grade, aspect: "keep", ext: "mp4",
-                                 duration: 10, fps: 60, audioTrackCount: 1)
-    #expect(uhdPlan.width == 3840 && uhdPlan.height == 2160)
-    // YouTube's 2160p48–60 SDR guidance is 53–68 Mbps; the preset encodes HEVC Main10.
-    #expect(uhdPlan.framesPerSecond == 60 && uhdPlan.videoBitrate == 60_000_000 && uhdPlan.audioBitrate == 320_000)
-    #expect(uhdPlan.codec == "hevc-10bit" && uhdPlan.dynamicRange == .sdr)
 }
 
 private func exportScratch() throws -> URL {

@@ -1,5 +1,6 @@
 import CoreMedia
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyTimeline
@@ -149,39 +150,5 @@ struct NLETrimPreviewTests {
             ))
             #expect(isClose(shown.newDuration, made.newDuration, within: 1e-3), "shot \(index) \(edge.rawValue)")
         }
-    }
-
-    // MARK: - Snapping, handles and the tooltip
-
-    @Test func draggedEdgeSnapsToThePlayheadButNotToWhereItStarted() {
-        let targets = [NLESnapTarget(time: 4, kind: .cut), NLESnapTarget(time: 6, kind: .cut)]
-        func snapped(_ time: Double, playhead: Double? = nil, enabled: Bool = true) -> Double? {
-            NLETimelineGeometry.dragSnap(time: time, from: [4], targets: targets, playhead: playhead,
-                                         pixelsPerSecond: 100, enabled: enabled)?.snappedTime
-        }
-        #expect(snapped(4.02) == nil)
-        #expect(snapped(5.98) == 6)
-        #expect(snapped(5.02, playhead: 5) == 5)
-        #expect(snapped(5.98, enabled: false) == nil)
-        #expect(snapped(4.02, playhead: 4) == nil, "A playhead on the edge is still where the edge started.")
-    }
-
-    @Test func handlesGrowInwardOnlyWhereTheShotIsWideEnough() {
-        #expect(NLETimelineGeometry.trimHandleWidth(itemWidth: 200) == 24)
-        #expect(NLETimelineGeometry.trimHandleWidth(itemWidth: 72) == 24)
-        #expect(NLETimelineGeometry.trimHandleWidth(itemWidth: 60) == 18)
-        #expect(NLETimelineGeometry.trimHandleWidth(itemWidth: 30) == 8)
-        #expect(NLETimelineGeometry.trimHandleWidth(itemWidth: 20) == nil)
-        #expect(NLETimelineGeometry.trimHandleWidth(itemWidth: 72, leadingCover: 12) == 18)
-    }
-
-    @Test func tooltipStaysInView() {
-        func origin(_ center: Double) -> Double {
-            NLETimelineGeometry.tooltipOrigin(center: center, width: 100, visibleStart: 200, visibleEnd: 600)
-        }
-        #expect(origin(400) == 350)
-        #expect(origin(210) == 200)
-        #expect(origin(595) == 500)
-        #expect(origin(-50) == 200)
     }
 }

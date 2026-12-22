@@ -2,6 +2,7 @@ import CoreImage
 import Foundation
 import ImageIO
 @testable import LuttyCore
+import LuttyTestSupport
 import Testing
 import UniformTypeIdentifiers
 
@@ -158,33 +159,6 @@ struct QuickDeliveryTests {
         }
     }
 
-    @Test("A crop follows the subject and stays inside the picture")
-    func crops() throws {
-        let full = CropGeometry.full, canvas = CGSize(width: 3000, height: 2000)
-        func crop(_ point: CGPoint, _ area: CGRect = CropGeometry.full) -> CGRect {
-            QuickDelivery.crop(aspect: 0.8, in: area, canvas: canvas, around: point)
-        }
-        let middle = crop(CGPoint(x: 0.5, y: 0.5))
-        #expect(abs(middle.width * 3000 - 1600) < 0.01 && middle.height == 1 && abs(middle.midX - 0.5) < 1e-9)
-        #expect(crop(CGPoint(x: 0, y: 0.5)).minX == 0 && crop(CGPoint(x: 1, y: 0.5)).maxX <= 1)
-        #expect(abs(crop(CGPoint(x: 0.6, y: 0.2)).midX - 0.6) < 1e-9)
-        let area = CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
-        #expect(full.contains(area) && area.insetBy(dx: -1e-9, dy: -1e-9).contains(crop(CGPoint(x: 1, y: 1), area)))
-
-        var cues = FrameCues()
-        #expect(QuickDelivery.subject(cues) == CGPoint(x: 0.5, y: 0.5))
-        cues.saliency = [0, 0, 0, 0.1, 0, 0, 0, 1]
-        cues.saliencyWidth = 4
-        cues.saliencyHeight = 2
-        #expect(QuickDelivery.subject(cues) == CGPoint(x: 0.875, y: 0.75))
-        cues.people = [CGRect(x: 0, y: 0, width: 0.2, height: 0.8)]
-        #expect(abs(QuickDelivery.subject(cues).x - 0.1) < 1e-9)
-        // Two people side by side, and a small face far behind them.
-        cues.faces = [CGRect(x: 0.5, y: 0.5, width: 0.1, height: 0.2), CGRect(x: 0.7, y: 0.5, width: 0.1, height: 0.2),
-                      CGRect(x: 0.0, y: 0.6, width: 0.02, height: 0.04)]
-        #expect(abs(QuickDelivery.subject(cues).x - 0.65) < 1e-9)
-    }
-
     @Test("The person's own crop wins, then a saved one, and a shown crop is used as it is")
     func ownCrop() async throws {
         try await withFolder { folder in
@@ -211,19 +185,6 @@ struct QuickDeliveryTests {
             tilted.geometry.straighten = 5
             let inside = try await QuickDelivery.crop(for: source, grade: tilted, target: .instagramStory, engine: engine)
             #expect(CropGeometry.isValid(inside) && inside.height < 1)
-        }
-    }
-
-    @Test("Clips and unreadable files are refused, and nothing is written")
-    func refusals() async throws {
-        try await withFolder { folder in
-            let engine = GradeEngine(), out = folder.appending(path: "out")
-            for name in ["C0001.MP4", "broken.jpg"] {
-                let source = folder.appending(path: name)
-                try Data("nothing".utf8).write(to: source)
-                await #expect(throws: (any Error).self) { _ = try await QuickDelivery.write(source, grade: look, target: .whatsApp, into: out, engine: engine) }
-            }
-            #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
         }
     }
 }

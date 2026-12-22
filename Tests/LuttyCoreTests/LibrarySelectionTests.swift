@@ -1,56 +1,10 @@
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct LibrarySelectionTests {
-    @Test func everyTabButUnifyChoosesInTheTray() {
-        #expect(TraySelectorRole.allCases == [.choose, .storyboardMembership, .compositeSources, .recordAttachments])
-        for page in ["media", "looks", "picture", "audio", "text", "export", "batch", "generation", "automation",
-                     "workflows", "settings", "help", "updates"] {
-            #expect(TraySelectorRole(page: page) == .choose, "\(page)")
-        }
-        #expect(TraySelectorRole(page: "unify") == .storyboardMembership)
-        #expect(TraySelectorRole(page: "record") == .recordAttachments)
-        #expect(TraySelectorRole(page: "record", recordSection: .capture) == .recordAttachments)
-        #expect(TraySelectorRole(page: "record", recordSection: .stream) == .recordAttachments)
-        #expect(TraySelectorRole(page: "record", recordSection: .composite) == .compositeSources)
-    }
-
-    @Test func filterMatchesSearchKindAndMark() {
-        let none = LibraryFilter()
-        #expect(!none.isActive)
-        #expect(none.matches(name: "Beach.MOV", isVideo: true, mark: .reject))
-
-        let videos = LibraryFilter(kind: .video)
-        #expect(videos.isActive)
-        #expect(videos.matches(name: "Beach.MOV", isVideo: true, mark: .unmarked))
-        #expect(!videos.matches(name: "Beach.JPG", isVideo: false, mark: .unmarked))
-        #expect(LibraryFilter(kind: .still).matches(name: "Beach.JPG", isVideo: false, mark: .unmarked))
-
-        let search = LibraryFilter(search: "beach")
-        #expect(search.isActive)
-        #expect(search.matches(name: "Big-BEACH-2.jpg", isVideo: false, mark: .unmarked))
-        #expect(!search.matches(name: "Forest.jpg", isVideo: false, mark: .unmarked))
-
-        let picks = LibraryFilter(mark: .pick)
-        #expect(picks.isActive)
-        #expect(picks.matches(name: "a.jpg", isVideo: false, mark: .pick))
-        #expect(!picks.matches(name: "a.jpg", isVideo: false, mark: .unmarked))
-        #expect(LibraryFilter(mark: .unmarked).matches(name: "a.jpg", isVideo: false, mark: .unmarked))
-
-        let all = LibraryFilter(search: "a", kind: .video, mark: .reject)
-        #expect(all.matches(name: "a.mov", isVideo: true, mark: .reject))
-        #expect(!all.matches(name: "a.mov", isVideo: true, mark: .pick))
-    }
-
-    @Test func filterSummaryNamesWhatIsOn() {
-        #expect(LibraryFilter.summary(kind: "Photos", mark: "Pick", searching: false, others: 0, shown: 12, total: 240)
-                == "Photos · Pick · 12 of 240")
-        #expect(LibraryFilter.summary(kind: nil, mark: nil, searching: true, others: 2, shown: 3, total: 9)
-                == "Search · 2 more · 3 of 9")
-    }
-
     @Test func commandTogglesAndShiftAddsTheShownRange() {
         let shown = ["a", "b", "c", "d", "e"]
         #expect(LibrarySelection.toggling("b", in: [], shown: shown, anchor: nil, extends: false) == ["b"])
@@ -99,31 +53,5 @@ struct LibrarySelectionTests {
         #expect(LibrarySelection.markStatus(.unmarked, changed: 2)
                 == "Cleared the marks on 2 files. Press ⌘Z to undo.")
         #expect(LibrarySelection.markStatus(.pick, changed: 1) == "Marked Pick")
-    }
-
-    @Test func titlesNameTheSourceAndTheCount() {
-        #expect(LibrarySelection.title("Reject", count: 1) == "Reject")
-        #expect(LibrarySelection.title("Reject", count: 20) == "Reject 20 Files")
-        #expect(LibrarySelection.title("Reject", count: 1, includesCurrent: false) == "Reject 1 Selected File")
-        #expect(LibrarySelection.pasteTitle(source: "Lavender", count: 3)
-                == "Paste Edits from Lavender onto 3 Files")
-        #expect(LibrarySelection.pasteTitle(source: "Lavender", count: 1) == "Paste Edits from Lavender")
-        #expect(LibrarySelection.pasteTitle(source: nil, count: 3) == "Paste Edits onto 3 Files")
-        #expect(LibrarySelection.pasteTitle(source: nil, count: 1, includesCurrent: false)
-                == "Paste Edits onto 1 Selected File")
-        let long = LibrarySelection.shortened("Lavender fields at sunrise near Valensole 0412")
-        #expect(long.count == 28 && long.hasPrefix("Lavender") && long.hasSuffix("0412"))
-    }
-
-    @Test func orderAndCountsIncludeItemsTheFilterHides() {
-        let library = ["a", "b", "c", "d", "e"]
-        let shown = ["d", "b", "a"]
-        let selection: Set = ["a", "c", "d", "e"]
-        #expect(LibrarySelection.ordered(selection, shown: shown, library: library) == ["d", "a", "c", "e"])
-        #expect(LibrarySelection.hiddenCount(selection, shown: shown) == 2)
-        #expect(LibrarySelection.hiddenCount(selection, shown: library) == 0)
-        #expect(LibrarySelection.summary(selected: 0, hidden: 0) == "None selected")
-        #expect(LibrarySelection.summary(selected: 12, hidden: 0) == "12 selected")
-        #expect(LibrarySelection.summary(selected: 12, hidden: 3) == "12 selected (3 hidden by filters)")
     }
 }

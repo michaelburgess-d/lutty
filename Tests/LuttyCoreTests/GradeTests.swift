@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreImage
 import Foundation
+import LuttyTestSupport
 import Testing
 import simd
 @testable import LuttyCore
@@ -24,17 +25,6 @@ import simd
     #expect(throws: LuttyError.self) {
         _ = try Cube(text: "LUT_3D_SIZE 2\n0 0 0\n", name: "Incomplete")
     }
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func cropHandlesKeepTheSelectedAspectAndAnchor() {
-    let start = CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.3)
-    let crop = CropGeometry.adjust(start, edges: [.top, .right],
-                                  delta: CGSize(width: 0.6, height: 0.6),
-                                  minimum: CGSize(width: 0.02, height: 0.02), lockAspect: true)
-    #expect(CropGeometry.isValid(crop))
-    #expect(abs(crop.minX - start.minX) < 0.0001)
-    #expect(abs(crop.minY - start.minY) < 0.0001)
-    #expect(abs(crop.width / crop.height - start.width / start.height) < 0.0001)
 }
 
 /// Encodes scene-linear S-Gamut values as one row of S-Log3 pixels.
@@ -165,27 +155,4 @@ private func logGrade(_ rendering: LogRendering = .standard) -> Grade {
     grade.autoAdjustment = engine.measureAuto(source, with: grade, mode: .tone, scope: .clip)
     let output = pixels(engine.render(source, with: grade), engine: engine)
     #expect(output[4].x < 1 && output[4].x > output[3].x)
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func previewCacheTracksBytesAndEvictsLeastRecentlyUsedItem() throws {
-    let scratch = FileManager.default.temporaryDirectory.appending(path: "LuttyCacheTest-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
-    defer { try? FileManager.default.removeItem(at: scratch) }
-    let source = scratch.appending(path: "source")
-    try Data([1]).write(to: source)
-    let cache = PreviewCache(directory: scratch.appending(path: "cache"), byteLimit: 24)
-    let first = try PreviewCache.Key(source: source, variant: "first", longEdge: 10)
-    let second = try PreviewCache.Key(source: source, variant: "second", longEdge: 10)
-    let third = try PreviewCache.Key(source: source, variant: "third", longEdge: 10)
-    let pixels = Data(repeating: 1, count: 12)
-    try cache.put(pixels, for: first)
-    try cache.put(pixels, for: second)
-    #expect(try cache.get(first) == pixels)
-    try cache.put(pixels, for: third)
-    #expect(try cache.get(first) == pixels)
-    #expect(try cache.get(second) == nil)
-    #expect(try cache.stats().bytes == 24)
-    try cache.put(Data([1]), for: first)
-    #expect(try cache.stats().bytes == 13)
-    #expect(try cache.clear().bytes == 0)
 }

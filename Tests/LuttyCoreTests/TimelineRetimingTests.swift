@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreMedia
 import Foundation
 import LuttyCore
+import LuttyTestSupport
 import Testing
 
 /// Titles, effects and motion keyframes stay on their footage when an edit moves it.
@@ -226,25 +227,6 @@ struct TimelineRetimingTests {
         #expect(near(grade.videoFX[1].intensityTrack.keyframes.first?.time, 4.5))
     }
 
-    @Test func oneUndoPutsBackTheCutAndEverythingOnIt() throws {
-        let url = URL(fileURLWithPath: "/tmp/keep-in-step.mov")
-        var before = try threeShots()
-        before.clipMotion.scale = KeyframedTrack(keyframes: [Keyframe(time: 3, value: 2)])
-        var after = before
-        let deleted = after.deleteTimelineSegment(id: try shot(1, in: before), sourceDuration: 6)
-        #expect(deleted)
-
-        var history = EditHistory()
-        history.record([EditHistoryChange(media: url, before: before, after: after)], label: "Delete Shot 2", scope: .timeline)
-        let undone = history.perform(.undo, scope: .timeline, current: { _ in after }, currentMark: { _ in .unmarked })
-        let grades = try #require(undone).grades
-        let restored = try #require(grades[url])
-        #expect(restored.timeline == before.timeline)
-        #expect(restored.textOverlays == before.textOverlays)
-        #expect(restored.videoFX == before.videoFX)
-        #expect(restored.clipMotion == before.clipMotion)
-    }
-
     private func layer(_ name: String, _ start: Double?, _ end: Double?) -> StyleLayerDecision {
         StyleLayerDecision(name: name, styleKey: "warm", startTime: start, endTime: end)
     }
@@ -299,23 +281,6 @@ struct TimelineRetimingTests {
         #expect(near(grade.retouchOperations[3].start, 3.5) && near(grade.retouchOperations[3].end, 4.5))
     }
 
-    @Test func oneUndoPutsBackStyleLayersAndRetouching() throws {
-        let url = URL(fileURLWithPath: "/tmp/keep-in-step.mov")
-        let before = try gradedShots()
-        var after = before
-        let deleted = after.deleteTimelineSegment(id: try shot(1, in: before), sourceDuration: 6)
-        #expect(deleted)
-        var history = EditHistory()
-        history.record([EditHistoryChange(media: url, before: before, after: after)], label: "Delete Shot 2", scope: .timeline)
-        let undone = history.perform(.undo, scope: .timeline, current: { _ in after }, currentMark: { _ in .unmarked })
-        let grades = try #require(undone).grades
-        let restored = try #require(grades[url])
-        #expect(restored.timeline == before.timeline)
-        #expect(restored.styleLayers == before.styleLayers)
-        #expect(restored.retouch == before.retouch)
-        #expect(restored.retouchOperations == before.retouchOperations)
-    }
-
     @Test func aReelCoverWithNoSourceFrameMovesWithTheClip() throws {
         var grade = try threeShots()
         let chosen = ReelCover(timeSeconds: 5, sourceTimeSeconds: 5)
@@ -329,38 +294,6 @@ struct TimelineRetimingTests {
         let map = TimelineRetimingMap(from: old, to: grade.timeline, sourceDuration: source)
         #expect(map.remap(chosen) == chosen)
         #expect(near(chosen.resolvedTime(in: grade.timeline, sourceDuration: 6).editedSeconds, 3))
-    }
-
-    /// The edits the CLI's cut and delete actions share with the app.
-    @Test func cutsAndDeletesKeepShotGradesWithTheirShots() throws {
-        var grade = try threeShots()
-        let delta = try ShotPictureDelta(offsets: [.exposure: 0.5])
-        let middle = try shot(1, in: grade)
-        let section = grade.timeline.segments(sourceDuration: source)[1].sectionID
-        try grade.shotGrades.setPictureDelta(delta, for: section)
-        let cut = grade.splitTimeline(at: 3, sourceDuration: 6.0)
-        _ = try #require(cut)
-        let sections = grade.timeline.segments(sourceDuration: source).map { $0.sectionID }
-        #expect(sections.map { grade.shotGrades.pictureDelta(for: $0) } == [nil, delta, delta, nil])
-
-        let deleted = grade.deleteTimelineSegment(id: middle, sourceDuration: 6)
-        #expect(deleted)
-        #expect(grade.shotGrades.count == 1 && grade.shotGrades[section] == nil)
-    }
-
-    @Test func onlyThingsWithTimesCountAsTimed() throws {
-        var grade = Grade()
-        grade.textOverlays = [title("Always", nil, nil)]
-        #expect(!grade.hasTimedItems)
-        grade.clipMotion.opacity = KeyframedTrack(keyframes: [Keyframe(time: 1, value: 0.5)])
-        #expect(grade.hasTimedItems)
-
-        var graded = Grade()
-        graded.styleLayers = [layer("Always", nil, nil)]
-        graded.retouch = [try spot(nil, nil)]
-        #expect(!graded.hasTimedItems)
-        graded.retouch = [try spot(1, nil)]
-        #expect(graded.hasTimedItems)
     }
 }
 
@@ -387,15 +320,6 @@ struct TimelineCutQueueTests {
         #expect(last == 3 && none == nil)
         let restarts = queue.add(.init(file: file, time: 4, timeline: timeline))
         #expect(restarts)
-    }
-
-    @Test func clearingSaysHowManyWereWaiting() {
-        var queue = TimelineCutQueue()
-        for time in [1.0, 2.0, 3.0] { _ = queue.add(.init(file: file, time: time, timeline: TimelineEdits())) }
-        _ = queue.next()
-        let dropped = queue.clear()
-        let next = queue.next()
-        #expect(dropped == 2 && next == nil)
     }
 
     @Test func aWaitingCutFollowsTheFootageThatWasClicked() throws {

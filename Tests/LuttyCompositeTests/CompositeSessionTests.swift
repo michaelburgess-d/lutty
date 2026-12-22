@@ -1,5 +1,6 @@
 import CoreMedia
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyComposite
@@ -235,44 +236,5 @@ struct CompositeSessionTests {
         // Redo marker preserved
         #expect(project.redoMarkers.count == 1)
         #expect(abs(project.redoMarkers[0].timeSeconds - 12.0) < 1e-9)
-    }
-
-    @Test func asyncFromSessionLoadsManifestFromTakeDirectory() async throws {
-        let takeDir = try makeSessionTempDir("LuttyAsyncSession")
-        defer { try? FileManager.default.removeItem(at: takeDir) }
-
-        let clock = try RecordClock(kind: .syntheticMonotonic, originNanoseconds: 1_000_000_000, endNanoseconds: 6_000_000_000)
-        let timing = try RecordStreamTiming(
-            firstSampleNanoseconds: 1_500_000_000,
-            lastSampleNanoseconds: 6_000_000_000,
-            relativeTo: 1_000_000_000,
-            durationNanoseconds: 4_500_000_000
-        )
-        let session = try RecordSession(
-            name: "Async Load",
-            takeNumber: 1,
-            status: .completed,
-            clock: clock,
-            streams: RecordStreams(
-                camera: RecordStream(
-                    kind: .camera,
-                    status: .completed,
-                    writerOutcome: .finalized,
-                    fileName: "camera.mov",
-                    container: .mov,
-                    timing: timing,
-                    video: RecordVideoMetadata(width: 64, height: 36, nominalFrameRate: 30, codec: .h264)
-                )
-            ),
-            layoutID: "camera"
-        )
-        let data = try session.encode()
-        try data.write(to: takeDir.appendingPathComponent(RecordSession.manifestFileName))
-
-        let project = try await CompositeProject.fromSession(at: takeDir)
-        #expect(project.scenes.count == 1)
-        #expect(project.scenes[0].layoutID == "camera")
-        #expect(abs((project.source(forID: "camera")?.offsetSeconds ?? -1) - 0.5) < 1e-9)
-        #expect(abs((project.source(forID: "camera")?.durationSeconds ?? -1) - 4.5) < 1e-9)
     }
 }

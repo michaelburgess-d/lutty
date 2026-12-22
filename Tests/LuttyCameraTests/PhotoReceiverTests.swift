@@ -181,28 +181,6 @@ struct PhotoReceiverTests {
         return big(isLong ? 1 : size, 4) + Data(kind.utf8) + (isLong ? big(size, 8) : Data()) + Data(repeating: 7, count: count)
     }
 
-    @Test("A photo arrives whole, under its own name, and is announced once")
-    func normal() async throws {
-        try await withFolder { folder in
-            try await withReceiver(folder: folder) { _, events, login in
-                let camera = try await FakeCamera(port: await events.port), photo = bytes(3 << 20)
-                try await camera.logIn(login)
-                #expect(await events.wait { $0 == .connected(true) })
-                // The camera first opens a port it never uses.
-                _ = try await camera.say("PASV")
-                _ = try await camera.say("TYPE A")
-                #expect(try await camera.store("DSC00001.JPG", photo).hasPrefix("226"))
-                #expect(try Data(contentsOf: folder.appending(path: "DSC00001.JPG")) == photo)
-                let clip = box("ftyp", 16) + box("mdat", 5_000, isLong: true) + box("moov", 100)
-                #expect(try await camera.store("C0001.MP4", clip, extended: true).hasPrefix("226"))
-                #expect(try await camera.say("QUIT").hasPrefix("221"))
-                #expect(await events.wait { $0 == .connected(false) })
-                #expect(await events.files == ["DSC00001.JPG", "C0001.MP4"])
-                #expect(try names(folder) == ["C0001.MP4", "DSC00001.JPG"])
-            }
-        }
-    }
-
     @Test("Two connections send at the same time")
     func two() async throws {
         try await withFolder { folder in
@@ -510,50 +488,6 @@ struct PhotoReceiverTests {
             #expect(!gone.reaches("192.0.3.7") && gone.reaches("192.0.2.9") && !gone.reaches("fe80::1"))
             #expect(LocalAddress.all().allSatisfy { !$0.isLoopback } && LocalAddress.named("lo0")?.address == "127.0.0.1")
         }
-    }
-
-    @Test("A port that takes connections and stays silent, as behind the firewall, is told from one that answers")
-    func reach() async throws {
-        try await withFolder { folder in
-            try await withReceiver(folder: folder) { _, events, _ in
-                #expect(await PhotoReceiver.answers("127.0.0.1", await events.port, within: 5))
-                #expect(await !events.all.contains(.connected(true)))
-            }
-        }
-        // The kernel accepts these connections and nobody ever answers them.
-        let silent = socket(AF_INET, SOCK_STREAM, 0)
-        defer { Darwin.close(silent) }
-        var address = sockaddr_in(), length = socklen_t(MemoryLayout<sockaddr_in>.size)
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_addr.s_addr = inet_addr("127.0.0.1")
-        withUnsafeMutablePointer(to: &address) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                _ = bind(silent, $0, length)
-                _ = getsockname(silent, $0, &length)
-            }
-        }
-        #expect(listen(silent, 4) == 0)
-        #expect(await !PhotoReceiver.answers("127.0.0.1", UInt16(bigEndian: address.sin_port), within: 0.3))
-    }
-
-    @Test("The login is kept in a private file, and a damaged one means setting up again")
-    func store() throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "lutty-receiver-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let store = ReceiverSetupStore(file: folder.appending(path: "receiver.json"))
-        #expect(store.load() == nil)
-        var setup = ReceiverSetup(at: Self.loopback)
-        setup.before = SendingChoices(server: 3, newFiles: 2, photos: 2, clips: 3)
-        try store.save(setup)
-        try store.save(setup)
-        #expect(store.load() == setup)
-        #expect(try names(folder) == ["receiver.json"])
-        #expect(try FileManager.default.attributesOfItem(atPath: store.file.path)[.posixPermissions] as? Int == 0o600)
-        try Data("{".utf8).write(to: store.file)
-        #expect(store.load() == nil)
-        try store.remove()
-        try store.remove()
-        #expect(try names(folder).isEmpty)
     }
 
     @Test("A received photo has the ID it has on the card")

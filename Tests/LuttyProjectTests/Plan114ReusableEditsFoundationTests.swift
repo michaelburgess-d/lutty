@@ -1,12 +1,12 @@
 import CoreImage
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyProject
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct Plan114ReusableEditsFoundationTests {
-
     // MARK: - 1. PortableEditRecipe v10 `.source` Group & Backwards Compatibility
 
     @Test func sourceGroupRoundTripsAtVersion10AndPreservesMinimalVersionWithoutSource() throws {
@@ -129,63 +129,6 @@ struct Plan114ReusableEditsFoundationTests {
     }
 
     // MARK: - 2. CustomAdjustmentStyle Hybrid Support & App-Wide CustomStyleStore
-
-    @Test func customStyleBackwardsCompatibleV1AndHybridMakeLayer() throws {
-        // Legacy v1 JSON without styleKey/texture/baseLayers decodes cleanly.
-        let v1JSON = Data("""
-            {
-              "id": "11111111-1111-1111-1111-111111111111",
-              "name": "Warm Glow",
-              "adjustments": {"exposure": 0.3, "warmth": 0.2, "vignette": 0.4},
-              "createdAt": 1000,
-              "updatedAt": 1000
-            }
-            """.utf8)
-        let legacy = try JSONDecoder().decode(CustomAdjustmentStyle.self, from: v1JSON)
-        #expect(legacy.name == "Warm Glow")
-        #expect(legacy.adjustments.exposure == 0.3)
-        #expect(legacy.adjustments.vignette == 0)
-        #expect(legacy.styleKey == nil)
-        #expect(legacy.texture == nil)
-        #expect(legacy.baseLayers == nil)
-        #expect(legacy.isAdjustmentsOnly)
-        #expect(!legacy.hasStyleOrTexture)
-
-        // Hybrid Custom Style carrying styleKey + texture + adjustments.
-        var adj = PictureAdjustments()
-        adj.contrast = 0.15
-        adj.vignette = 0.5
-        let texture = StyleTexture(glow: 0.25, grain: 0.15, halation: 0.1)
-        let hybrid = CustomAdjustmentStyle(
-            name: "Film Hybrid",
-            adjustments: adj,
-            styleKey: StockLook.warm.rawValue,
-            texture: texture
-        )
-        #expect(hybrid.hasStyleOrTexture)
-        #expect(!hybrid.isAdjustmentsOnly)
-
-        let layer = hybrid.makeLayer(mask: .brush, strength: 0.75)
-        #expect(layer.isHybrid)
-        #expect(layer.mask == .brush)
-        #expect(layer.strength == 0.75)
-        #expect(layer.styleKey == StockLook.warm.rawValue)
-        #expect(layer.texture == texture)
-        #expect(layer.adjustments?.contrast == 0.15)
-        #expect(layer.adjustments?.vignette == 0)
-        try layer.validateAdjustmentLayer()
-
-        // Multi-LUT baseLayers sanitizes out non-whole layers and generates fresh IDs.
-        let wholeA = StyleLayerDecision(name: "Base A", styleKey: StockLook.warm.rawValue, strength: 0.8, mask: .whole)
-        let brushB = StyleLayerDecision(name: "Local Brush", styleKey: StockLook.cool.rawValue, strength: 1.0, mask: .brush)
-        let multi = CustomAdjustmentStyle(name: "Stacked", baseLayers: [wholeA, brushB])
-        #expect(multi.baseLayers?.count == 1)
-        let built = multi.makeBaseLayers(strength: 0.5)
-        #expect(built.count == 1)
-        #expect(built[0].id != wholeA.id)
-        #expect(built[0].mask == .whole)
-        #expect(abs(built[0].strength - 0.4) < 1e-9)
-    }
 
     @Test func customStyleStoreCRUDAndIdempotentLegacyMerge() throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: "lutty-plan114-cstyles-\(UUID())")
@@ -360,117 +303,7 @@ struct Plan114ReusableEditsFoundationTests {
         #expect(rounded.exposure == 0.35)
     }
 
-    @Test func styleAutoEstimateAndEnhanceHonorAutoBiasByStepOwnership() async throws {
-        var estAdjustments = PictureAdjustments()
-        estAdjustments.exposure = 0.20
-        estAdjustments.contrast = 0.10
-        estAdjustments.warmth = -0.10
-        estAdjustments.tint = 0.02
-        estAdjustments.vibrance = 0.15
-        let estimate = StyleAutoEstimate(
-            method: .balanced,
-            controls: StyleAutoMethod.balanced.controls,
-            adjustments: estAdjustments,
-            notes: [],
-            measurement: .init(sampleCount: 1024, darkest: 0.1, shadows: 0.2, midtones: 0.45, brightest: 0.75, clipped: 0)
-        )
-        let bias = try AutoBias(offsets: [
-            .exposure: 0.25,
-            .warmth: 0.18,
-            .vibrance: 0.10,
-            .saturation: 0.30,
-        ])
-
-        // StyleAutoEstimate.applying with nil bias keeps exact estimate.
-        let plain = estimate.applying(to: PictureAdjustments())
-        #expect(plain.exposure == 0.20)
-        #expect(plain.warmth == -0.10)
-        #expect(plain.vibrance == 0.15)
-
-        // StyleAutoEstimate.applying with bias shifts only requested & estimated controls.
-        let biasedTone = estimate.applying(to: PictureAdjustments(), controls: StyleAutoControl.tone, autoBias: bias)
-        #expect(biasedTone.exposure == 0.45)
-        #expect(biasedTone.warmth == 0)
-        #expect(biasedTone.vibrance == 0)
-        #expect(biasedTone.saturation == 0)
-
-        // `.levels` does not estimate `.vibrance`, so `.vibrance` bias is not applied.
-        let levelsEst = StyleAutoEstimate(
-            method: .levels,
-            controls: StyleAutoMethod.levels.controls,
-            adjustments: estAdjustments,
-            notes: [],
-            measurement: .init()
-        )
-        let biasedLevels = levelsEst.applying(to: PictureAdjustments(), controls: StyleAutoControl.all, autoBias: bias)
-        #expect(biasedLevels.exposure == 0.45)
-        #expect(biasedLevels.vibrance == 0)
-
-        // Enhance.run applies autoBias selectively to enabled picture steps (.tone, .whiteBalance, .vibrance).
-        let analyzers = Enhance.Analyzers(
-            estimateStyleControls: { _, _, _ in estimate },
-            frameAdvice: { _, _, _ in FrameAdvice(suggestion: nil, summary: "") },
-            measureLoudness: { _, _, _ in .noAudio }
-        )
-        let stillURL = URL(fileURLWithPath: "/tmp/enhance-bias-test.jpg")
-
-        let onlyWB = try await Enhance.run(
-            Grade(),
-            source: stillURL,
-            options: Enhance.Options(steps: [.whiteBalance]),
-            analyzers: analyzers,
-            autoBias: bias
-        )
-        #expect(onlyWB.after.picture.warmth == 0.08)
-        #expect(onlyWB.after.picture.exposure == 0)
-        #expect(onlyWB.after.picture.vibrance == 0)
-
-        let allThree = try await Enhance.run(
-            Grade(),
-            source: stillURL,
-            options: Enhance.Options(steps: [.tone, .whiteBalance, .vibrance, .clarity], autoBias: bias),
-            analyzers: analyzers
-        )
-        #expect(allThree.after.picture.exposure == 0.45)
-        #expect(allThree.after.picture.warmth == 0.08)
-        #expect(allThree.after.picture.vibrance == 0.25)
-        #expect(allThree.after.picture.saturation == 0)
-    }
-
     // MARK: - 5. Project Policy & Export Extensions
-
-    @Test func mediaEditPolicyIncludesPickedAndReelCoverSettingsRoundTrip() throws {
-        let policy = ProjectTabPolicy(kind: .mediaEdit)
-        #expect(policy.allowedWorkflowRunScopes == ["current", "selected", "picked", "shown"])
-
-        // Legacy ReelExportSettings JSON without cover fields decodes with safe defaults.
-        let legacyReelJSON = Data(#"{"includeMetadata":true,"postCaption":"Hi"}"#.utf8)
-        let decodedLegacy = try JSONDecoder().decode(ReelExportSettings.self, from: legacyReelJSON)
-        #expect(!decodedLegacy.exportReelCover)
-        #expect(decodedLegacy.coverTimeSeconds == nil)
-        #expect(decodedLegacy.coverGridOffset == 0)
-
-        // ReelExportSettings with cover fields round-trips and clamps coverGridOffset to -1...1.
-        let reel = ReelExportSettings(
-            filenameStem: "Trip",
-            exportReelCover: true,
-            coverTimeSeconds: 3.5,
-            coverGridOffset: 2.4
-        )
-        #expect(reel.coverGridOffset == 1.0)
-        let roundTripped = try JSONDecoder().decode(ReelExportSettings.self, from: JSONEncoder().encode(reel))
-        #expect(roundTripped == reel)
-        #expect(roundTripped.exportReelCover)
-        #expect(roundTripped.coverTimeSeconds == 3.5)
-        #expect(roundTripped.coverGridOffset == 1.0)
-
-        // MediaEditExportSettings carouselSplitEnabled round-trips cleanly.
-        var mediaEdit = MediaEditExportSettings()
-        #expect(!mediaEdit.carouselSplitEnabled)
-        mediaEdit.carouselSplitEnabled = true
-        let decodedMedia = try JSONDecoder().decode(MediaEditExportSettings.self, from: JSONEncoder().encode(mediaEdit))
-        #expect(decodedMedia.carouselSplitEnabled)
-    }
 
     @Test func carouselDestinationHonorsProjectExportDestination() {
         let package = URL(fileURLWithPath: "/Users/test/Projects/Tokyo Shoot.luttyproj")

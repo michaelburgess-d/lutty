@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyWorkflow
@@ -106,23 +107,6 @@ struct TimelineRetimeAuthoringTests {
                                                        from: JSONSerialization.data(withJSONObject: root))
             #expect(throws: LuttyError.self) { try mislabelled.validate() }
         }
-    }
-
-    @Test func workflowsApplyAndClearRetimeOnMatroska() async throws {
-        let before = Grade()
-        var after = before
-        let owner = try #require(before.timeline.segments(sourceDuration: duration).first).id
-        let slow = try #require(RationalRate(numerator: 1, denominator: 2))
-        try #require(after.timeline.setSpeed(segmentID: owner, rate: slow, sourceDuration: duration) == true)
-        let add = AutomationWorkflow(name: "Slow down", steps: [try capture(before, after)])
-        let reset = AutomationWorkflow(name: "Restore speed", steps: [try capture(after, before)])
-        let target = URL(fileURLWithPath: "/example.mkv")
-        let prepared = try add.prepared(availableStyles: [:])
-        let slowed = try await prepared.apply(to: before, source: target, sourceDuration: duration.seconds)
-        #expect(slowed.timeline.hasRetimeEdits)
-        let cleared = try await reset.prepared(availableStyles: [:])
-            .apply(to: slowed, source: target, sourceDuration: duration.seconds)
-        #expect(!cleared.timeline.hasRetimeEdits)
     }
 
     @Test func keepGapPreservesTheSpeedAndHoldDurationThroughAutomation() throws {
@@ -248,48 +232,6 @@ struct TimelineRetimeAuthoringTests {
         let nestedSnapshot = nested
         #expect(throws: LuttyError.self) { try nested.applyAutomationChange(undo, sourceDuration: duration.seconds) }
         #expect(nested == nestedSnapshot)
-    }
-
-    @Test func malformedPatchAndMismatchedIntervalFailAtomically() throws {
-        let data = Data("""
-            {"reset":false,"rippleDelete":false,"addedBoundaries":[],"removedBoundaries":[],"dispositions":[],
-             "retime":{"boundaryTimes":[],"merges":[],"sections":[
-               {"start":{"value":0,"timescale":1},"rate":{"numerator":2,"denominator":1}},
-               {"start":{"value":1,"timescale":29},"hold":{"set":{"duration":{"value":1,"timescale":7}}}}
-             ]}}
-            """.utf8)
-        let decoder = JSONDecoder()
-        let incompatible = try decoder.decode(TimelineEdits.AutomationChange.self, from: data)
-        let original = TimelineEdits()
-        var edits = original
-        #expect(throws: LuttyError.self) { try edits.applyAutomationChange(incompatible, sourceDuration: duration.seconds) }
-        #expect(edits == original)
-
-        let patch = String(decoding: data, as: UTF8.self)
-        for malformed in [
-            patch.replacingOccurrences(of: "\"denominator\":1", with: "\"denominator\":0"),
-            patch.replacingOccurrences(of: "\"value\":1,\"timescale\":7", with: "\"value\":0,\"timescale\":7"),
-            patch.replacingOccurrences(of: "\"value\":1,\"timescale\":29", with: "\"value\":0,\"timescale\":29"),
-        ] {
-            let change = try decoder.decode(TimelineEdits.AutomationChange.self, from: Data(malformed.utf8))
-            #expect(throws: LuttyError.self) { try change.validate() }
-        }
-    }
-
-    @Test func legacyTimelineWorkflowWritesTheSameKeysAndValues() throws {
-        let legacy = """
-            {"id":"00000000-0000-0000-0000-000000000001","name":"Cuts","steps":[{"dependencyNames":{},"id":\
-            "00000000-0000-0000-0000-000000000002","timeline":{"addedBoundaries":[0.5],"dispositions":[],\
-            "removedBoundaries":[],"reset":false},"title":"Split"}],"version":1}
-            """
-        let data = Data(legacy.utf8)
-        let loaded = try JSONDecoder().decode(AutomationWorkflow.self, from: data)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
-        #expect(try encoder.encode(loaded) == data)
-        let grade = try loaded.prepared(availableStyles: [:])
-            .apply(to: Grade(), isVideo: true, sourceDuration: duration.seconds)
-        #expect(grade.timeline.segments(sourceDuration: duration).map(\.sourceStart) == [0, 0.5])
     }
 
     @Test func outputSteppingPinsToTheWritersHalfOpenGrid() throws {

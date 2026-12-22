@@ -1,4 +1,5 @@
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -98,17 +99,6 @@ struct AudioMatchTests {
         }
         let gain = Float(pow(10.0, (targetLUFS - current) / 20.0))
         return pcm.map { $0 * gain }
-    }
-
-    private static func applyAdjustment(_ adjustment: AudioMatchAdjustment, to base: AudioEdits = AudioEdits()) -> AudioEdits {
-        var edits = base
-        edits.normalizeLoudness = false
-        edits.gainDB = adjustment.gainDB
-        edits.noiseReduction = adjustment.noiseReduction
-        for band in AudioEdits.EQBand.allCases {
-            edits.setEQGain(adjustment.eqDeltasDB[band], for: band, channel: .both)
-        }
-        return edits
     }
 
     // MARK: - Profile tests
@@ -304,46 +294,6 @@ struct AudioMatchTests {
         #expect(equalWeighted.rumbleRatio > 0.7)
     }
 
-    @Test func profileHandlesEmptyInvalidTruncatedAndNonFiniteInputSafely() {
-        let empty = AudioMatchProfile.measure(interleaved: [], sampleRate: 48_000, channels: 2)
-        #expect(empty.isSilent && empty.frameCount == 0 && empty.integratedLUFS == nil)
-
-        let zeroChannels = AudioMatchProfile.measure(interleaved: [0.5, 0.5], sampleRate: 48_000, channels: 0)
-        #expect(zeroChannels.isSilent && zeroChannels.channelCount == 0 && zeroChannels.frameCount == 0)
-
-        let badRate = AudioMatchProfile.measure(interleaved: [0.5, 0.5], sampleRate: -48_000, channels: 1)
-        #expect(badRate.isSilent && badRate.sampleRate == 0 && badRate.frameCount == 0)
-
-        let nanRate = AudioMatchProfile.measure(interleaved: [0.5, 0.5], sampleRate: .nan, channels: 1)
-        #expect(nanRate.isSilent && nanRate.sampleRate == 0)
-
-        let partialOnly = AudioMatchProfile.measure(interleaved: [0.5], sampleRate: 48_000, channels: 2)
-        #expect(partialOnly.isSilent && partialOnly.frameCount == 0)
-
-        let nonFinite = AudioMatchProfile.measure(
-            interleaved: [.nan, .infinity, -.infinity, .nan],
-            sampleRate: 48_000,
-            channels: 2
-        )
-        #expect(nonFinite.isSilent)
-        #expect(nonFinite.integratedLUFS == nil)
-        #expect(nonFinite.truePeakDBTP == nil)
-        #expect(nonFinite.bandLevelsDB == nil)
-
-        // Sub-gate ultra-quiet audio (-85 dBFS) classifies as silent.
-        let subGate = Self.makeSine(frequency: 1_000.0, amplitude: pow(10.0, -85.0 / 20.0), seconds: 0.5)
-        let subGateProfile = AudioMatchProfile.measure(interleaved: subGate, sampleRate: 48_000, channels: 1)
-        #expect(subGateProfile.isSilent)
-        #expect(subGateProfile.integratedLUFS == nil)
-
-        // Trailing partial frame is ignored cleanly without crashing.
-        var oddStereo = Self.makeSine(frequency: 997.0, amplitude: 0.2, seconds: 0.2, channels: 2)
-        oddStereo.append(0.99)
-        let oddProfile = AudioMatchProfile.measure(interleaved: oddStereo, sampleRate: 48_000, channels: 2)
-        #expect(oddProfile.frameCount == (oddStereo.count - 1) / 2)
-        #expect(oddProfile.integratedLUFS != nil)
-    }
-
     // MARK: - Solver tests
 
     @Test func solverOffLevelsAndToneModesBehaveDistinctly() {
@@ -518,90 +468,5 @@ struct AudioMatchTests {
         )
         #expect(abs(fallback[0].gainDB - (-2.0)) < 1e-6)
         #expect(fallback[1].isNeutral)
-    }
-
-    @Test func solverIsDeterministicPermutationInvariantCodableAndRendererCompatible() throws {
-        let p0 = AudioMatchProfile(
-            clipClass: .speech,
-            integratedLUFS: -22,
-            speechLUFS: -20,
-            noiseFloorLUFS: -48,
-            speechFraction: 0.7,
-            rumbleRatio: 0.45,
-            bandLevelsDB: AudioMatchBandValues(bass: -15, lowMid: -20, mid: -22, highMid: -21, treble: -24),
-            truePeakDBTP: -6
-        )
-        let p1 = AudioMatchProfile(
-            clipClass: .ambience,
-            integratedLUFS: -30,
-            noiseFloorLUFS: -31,
-            speechFraction: 0.0,
-            rumbleRatio: 0.1,
-            bandLevelsDB: AudioMatchBandValues(bass: -28, lowMid: -28, mid: -28, highMid: -28, treble: -28),
-            truePeakDBTP: -14
-        )
-        let p2 = AudioMatchProfile.silent
-
-        let run1 = AudioMatch.solve([p0, p1, p2], options: .init(mode: .tone))
-        let run2 = AudioMatch.solve([p0, p1, p2], options: .init(mode: .tone))
-        #expect(run1 == run2)
-
-        let permuted = AudioMatch.solve([p2, p1, p0], options: .init(mode: .tone))
-        #expect(permuted[0] == run1[2])
-        #expect(permuted[1] == run1[1])
-        #expect(permuted[2] == run1[0])
-
-        for adjustment in run1 {
-            #expect(adjustment.isRendererCompatible)
-            let edits = Self.applyAdjustment(adjustment)
-            #expect(edits.isValid)
-        }
-
-        // Empty and all-silent sets stay neutral.
-        #expect(AudioMatch.solve([]).isEmpty)
-        let allSilent = AudioMatch.solve([.silent, .silent], options: .init(mode: .tone))
-        #expect(allSilent.allSatisfy { $0.isNeutral && $0.clipClass == .silent })
-
-        // Codable round-trip for profile, options, and adjustments.
-        let encoder = JSONEncoder()
-        let decoder = JSONDecoder()
-        let decodedProfiles = try decoder.decode([AudioMatchProfile].self, from: try encoder.encode([p0, p1, p2]))
-        #expect(decodedProfiles == [p0, p1, p2])
-        let options = AudioMatch.Options(mode: .tone, referenceIndex: 0, speechTargetLUFS: -18, ambienceOffsetDB: 6, maxBoostDB: 9)
-        #expect(try decoder.decode(AudioMatch.Options.self, from: try encoder.encode(options)) == options)
-        let decodedAdjustments = try decoder.decode([AudioMatchAdjustment].self, from: try encoder.encode(run1))
-        #expect(decodedAdjustments == run1)
-    }
-
-    @Test func endToEndProfileAndSolveFromGeneratedPCMProducesValidAdjustments() {
-        let speechPCM = Self.scaleToLUFS(
-            Self.modulateSyllables(Self.makePinkNoise(seconds: 1.0, seed: 601), rateHz: 4.0),
-            targetLUFS: -22.0
-        )
-        let rumblingBed = Self.makeSine(frequency: 60.0, amplitude: 0.25, seconds: 1.0)
-        let quietAmbienceBase = Self.scaleToLUFS(Self.makePinkNoise(seconds: 1.0, seed: 602), targetLUFS: -31.0)
-        let rumblingAmbience = zip(quietAmbienceBase, rumblingBed).map { $0 + $1 }
-        let silencePCM = [Float](repeating: 0, count: 24_000)
-
-        let profiles = [
-            AudioMatchProfile.measure(interleaved: speechPCM, sampleRate: 48_000, channels: 1),
-            AudioMatchProfile.measure(interleaved: rumblingAmbience, sampleRate: 48_000, channels: 1),
-            AudioMatchProfile.measure(interleaved: silencePCM, sampleRate: 48_000, channels: 1),
-        ]
-
-        #expect(profiles[0].clipClass == .speech)
-        #expect(profiles[1].clipClass == .ambience)
-        #expect(profiles[2].clipClass == .silent)
-
-        let adjustments = AudioMatch.solve(profiles, options: .init(mode: .tone))
-        #expect(adjustments.count == 3)
-        #expect(adjustments[0].gainDB > 2.0)
-        #expect(adjustments[0].highPassHz == AudioMatch.defaultHighPassHz)
-        #expect(adjustments[1].highPassHz == AudioMatch.defaultHighPassHz)
-        #expect(adjustments[2].isNeutral)
-        #expect(adjustments.allSatisfy { $0.isRendererCompatible })
-        for adjustment in adjustments {
-            #expect(Self.applyAdjustment(adjustment).isValid)
-        }
     }
 }

@@ -2,6 +2,7 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyRecord
@@ -803,112 +804,6 @@ struct RecordCaptureWriterTests {
             lock.unlock()
             current?()
         }
-    }
-
-    @Test func awaitCallbackWithTimeoutDistinguishesCallbacksTimeoutAndCancellation() async throws {
-        // Stalled callbacks must consistently throw writerTimedOut rather than racing with stream termination.
-        for iteration in 0..<5 {
-            let lateCallback = CallbackBox()
-            do {
-                try await RecordCaptureWriter.awaitCallbackWithTimeout(
-                    .milliseconds(20),
-                    operationName: "stalledCallback-\(iteration)",
-                    stream: .camera
-                ) { completion in
-                    lateCallback.store(completion)
-                }
-                Issue.record("Expected stalled callback iteration \(iteration) to time out.")
-            } catch let error as RecordCaptureWriterError {
-                #expect(error == .writerTimedOut(operation: "stalledCallback-\(iteration)", stream: .camera))
-            } catch {
-                Issue.record("Expected writerTimedOut on iteration \(iteration), got \(error).")
-            }
-            #expect(lateCallback.hasStoredCallback)
-            // Late and duplicate callback deliveries after timeout must remain safe no-ops.
-            lateCallback.invoke()
-            lateCallback.invoke()
-        }
-
-        // Real synchronous callback delivery succeeds immediately and tolerates duplicate invokes.
-        try await RecordCaptureWriter.awaitCallbackWithTimeout(
-            .seconds(5),
-            operationName: "syncCallback",
-            stream: .camera
-        ) { completion in
-            completion()
-            completion()
-        }
-
-        // Real asynchronous callback delivery before the deadline succeeds cleanly.
-        try await RecordCaptureWriter.awaitCallbackWithTimeout(
-            .seconds(5),
-            operationName: "asyncCallback",
-            stream: .screen
-        ) { completion in
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(15)) {
-                completion()
-            }
-        }
-
-        // Cancelling the parent task while awaiting a stalled callback throws CancellationError promptly.
-        let (startedStream, startedContinuation) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let cancelledCallback = CallbackBox()
-        let cancelledTask = Task {
-            try await RecordCaptureWriter.awaitCallbackWithTimeout(
-                .seconds(10),
-                operationName: "cancelledCallback",
-                stream: .camera
-            ) { completion in
-                cancelledCallback.store(completion)
-                startedContinuation.yield(true)
-                startedContinuation.finish()
-            }
-        }
-        var startedIterator = startedStream.makeAsyncIterator()
-        let started = await startedIterator.next()
-        #expect(started == true)
-
-        let clock = ContinuousClock()
-        let cancelStart = clock.now
-        cancelledTask.cancel()
-        do {
-            try await cancelledTask.value
-            Issue.record("Expected parent-cancelled callback wait to throw CancellationError.")
-        } catch is CancellationError {
-            // Expected.
-        } catch {
-            Issue.record("Expected CancellationError, got \(error).")
-        }
-        #expect(cancelStart.duration(to: clock.now) < .seconds(2))
-        // Late callback delivery after parent cancellation must remain a safe no-op.
-        cancelledCallback.invoke()
-
-        // A pre-cancelled parent task throws CancellationError immediately without invoking start.
-        let (gateStream, gateContinuation) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let preCancelledCallback = CallbackBox()
-        let preCancelledTask = Task {
-            var iterator = gateStream.makeAsyncIterator()
-            _ = await iterator.next()
-            try await RecordCaptureWriter.awaitCallbackWithTimeout(
-                .seconds(10),
-                operationName: "preCancelledCallback",
-                stream: .camera
-            ) { completion in
-                preCancelledCallback.store(completion)
-                completion()
-            }
-        }
-        preCancelledTask.cancel()
-        gateContinuation.finish()
-        do {
-            try await preCancelledTask.value
-            Issue.record("Expected pre-cancelled callback wait to throw CancellationError.")
-        } catch is CancellationError {
-            // Expected.
-        } catch {
-            Issue.record("Expected CancellationError for pre-cancelled task, got \(error).")
-        }
-        #expect(!preCancelledCallback.hasStoredCallback)
     }
 
     @Test func videoReadinessWaiterThrowsTimeoutBeforeCleanupAndHonorsCancellationAndRecheck() async throws {

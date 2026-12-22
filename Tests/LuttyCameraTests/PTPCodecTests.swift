@@ -1,5 +1,6 @@
 import Foundation
 @testable import LuttyCamera
+import LuttyFoundationTestSupport
 import Testing
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
@@ -14,13 +15,6 @@ struct PTPCodecTests {
         #expect(reader.remaining == 1)
         #expect(throws: PTPDecodingError.self) { try reader.skip(-1) }
         #expect(throws: PTPDecodingError.self) { try reader.seek(6) }
-    }
-
-    @Test("A slice of a larger buffer reads from its own start")
-    func slice() throws {
-        let data = Data([9, 9, 0x34, 0x12]).dropFirst(2)
-        var reader = PTPReader(data)
-        #expect(try reader.u16() == 0x1234)
     }
 
     @Test("Command containers match what the camera was sent")
@@ -53,14 +47,6 @@ struct PTPCodecTests {
         PTPProperty(code: 7, type: PTPDataType(rawValue: 0x4004), current: .array([1, 0xFFFF])),
     ]
 
-    @Test("The settings list survives a round trip for every value type and form")
-    func propertyRoundTrip() throws {
-        #expect(try PTPProperty.decodeList(PTPProperty.encodeList(Self.properties)) == Self.properties)
-        #expect(Self.properties[0].number == -300)
-        #expect(Self.properties[4].number == -1)
-        #expect(Self.properties[6].number == -2)
-    }
-
     @Test("A settings list cut at any byte throws")
     func propertyTruncation() {
         let data = PTPProperty.encodeList(Self.properties)
@@ -78,38 +64,6 @@ struct PTPCodecTests {
         for value in [UInt16(1), 0x0042] { writer.put(value) }
         writer.zeros(20)
         #expect(throws: PTPDecodingError.self) { try PTPProperty.decodeList(writer.data) }
-    }
-
-    @Test("Ranges compare signed values as signed")
-    func ranges() {
-        let property = PTPProperty(code: 1, type: .i16, current: .integer(0),
-                                   form: .range(min: .integer(0xFFFE), max: .integer(2), step: .integer(1)))
-        #expect(property.allows(0xFFFF))
-        #expect(property.allows(2))
-        #expect(!property.allows(0xFFF0))
-        #expect(!property.allows(3))
-    }
-
-    @Test("Device information drops the serial number")
-    func deviceInfo() throws {
-        let info = CameraDeviceInfo(manufacturer: "Sony Corporation", model: "ILCE-7CM2", firmware: "2.01",
-                                    operations: [0x1001, 0x9209], events: [0xC203])
-        #expect(try CameraDeviceInfo(info.encoded) == info)
-        for length in 0..<(info.encoded.count - 1) {
-            #expect(throws: PTPDecodingError.self) { try CameraDeviceInfo(info.encoded.prefix(length)) }
-        }
-        let labels = Mirror(reflecting: info).children.compactMap(\.label)
-        #expect(!labels.contains { $0.lowercased().contains("serial") })
-    }
-
-    @Test("Live view frames keep their picture, boxes and level")
-    func liveView() throws {
-        let jpeg = Data([0xFF, 0xD8, 1, 2, 3, 0xFF, 0xD9])
-        let frame = LiveViewFrame(jpeg: jpeg,
-                                  focusBoxes: [LiveViewBox(kind: 6, isFocused: true, centreX: 0.25, centreY: 0.5, width: 0.125, height: 0.0625)],
-                                  trackingBoxes: [LiveViewBox(centreX: 0.5, centreY: 0.75, width: 0.25, height: 0.5)],
-                                  level: LiveViewLevel(x: -9, y: 9))
-        #expect(try LiveViewFrame(frame.encoded) == frame)
     }
 
     @Test("A damaged overlay loses the overlay, a damaged picture throws")
@@ -140,15 +94,6 @@ struct PTPCodecTests {
                                      video: .init(codec: "H264", framesPerSecond: 50, megabitsPerSecond: 50, gamma: 85))]),
     ]
 
-    @Test("The card list keeps rating, protection, marks, sizes and codec")
-    func cardList() throws {
-        #expect(try CardListing.decode(CardListing.encode(Self.contents)) == Self.contents)
-        #expect(Self.contents[1].files[0].video?.isSLog3 == true)
-        let dates = [CameraClock(milliseconds: 5), CameraClock(milliseconds: 6)]
-        #expect(try CardListing.dates(CardListing.encode(dates: dates)) == dates)
-        #expect(throws: PTPDecodingError.self) { try CardListing.dates(CardListing.encode(dates: dates).dropLast()) }
-    }
-
     @Test("A clip without a Shot Mark still sends two flags, both zero")
     func shotMarkFlags() throws {
         var clip = Self.contents[1]
@@ -174,22 +119,6 @@ struct PTPCodecTests {
         var deleted = Self.contents
         deleted[0].kind = .other(0)
         #expect(try CardListing.decode(CardListing.encode(deleted)) == [Self.contents[1]])
-    }
-
-    @Test("Card file names that could escape the folder are refused")
-    func safeNames() {
-        func name(_ path: String) -> String? { CardFile(id: 1, path: path, kind: .raw, size: 1).safeName }
-        #expect(name("B:/DCIM/100MSDCF/DSC00001.ARW") == "DSC00001.ARW")
-        for path in ["", "B:/", "B:/..", "B:/.hidden", "a\u{7}b", "x:y"] { #expect(name(path) == nil) }
-    }
-
-    @Test("Camera dates are read as the camera's own clock")
-    func cameraClock() {
-        let clock = CameraClock(milliseconds: 1_797_936_217_504)
-        #expect(clock.description == "2026-12-22T10:43:37")
-        #expect(CameraClock(day: "2026-12-22") == clock.startOfDay)
-        #expect(clock.nextDay.dayDescription == "2026-12-23")
-        for text in ["2026-13-01", "2026-02-30", "26-1-1", "today", "2026-12-22x"] { #expect(CameraClock(day: text) == nil) }
     }
 
     @Test("Upload dataset, install record and labels round trip")

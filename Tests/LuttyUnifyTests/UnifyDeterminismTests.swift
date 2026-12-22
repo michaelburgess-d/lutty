@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyUnify
@@ -37,45 +38,6 @@ private func temporaryDirectory() throws -> URL {
     let truncated = try #require(UnifyFileFingerprint.resolved(file))
     #expect(truncated != replacement)
     #expect(UnifyFileFingerprint.resolved(link) == truncated)
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func unifyLoudestWindowMatchesSequentialReference() {
-    func reference(_ activity: UnifyActivity, length: Double, range: ClosedRange<Double>) -> Double {
-        guard length < range.upperBound - range.lowerBound, !activity.levels.isEmpty else { return range.lowerBound }
-        let step = activity.binSeconds
-        var start = range.lowerBound
-        var best = start
-        var highest = -1.0
-        while start + length <= range.upperBound + 1e-9 {
-            let first = max(0, Int((start / step).rounded()))
-            let end = min(activity.levels.count, Int(((start + length) / step).rounded()))
-            var energy = 0.0
-            if first < end {
-                for bin in first..<end { energy += Double(activity.levels[bin] * activity.levels[bin]) }
-            }
-            if energy > highest + 1e-12 {
-                highest = energy
-                best = start
-            }
-            start += step
-        }
-        return min(best, range.upperBound - length)
-    }
-
-    let envelopes: [[Float]] = [
-        [], [0, 0, 0, 0], [0, 0.5, 0.5, 0, 0.5, 0.5], [0, .nan, 0.5, .infinity],
-        [0, 0.0004, 0.5, 0.35, 0.001, 0.500001, 0, 0.75],
-        (0..<1_000).map { Float(($0 * 17) % 23) / 23 * pow(0.1, Float($0 % 11)) },
-    ]
-    for levels in envelopes {
-        let activity = UnifyActivity(binSeconds: 0.05, levels: levels)
-        for range in [-0.06...0.28, 0.025...0.398, 0.0...50.0] {
-            for length in [0.0, 0.07, 0.10, 0.243, 0.7, 13.35] {
-                let actual = activity.loudestWindow(length: length, in: range)
-                #expect(actual.bitPattern == reference(activity, length: length, range: range).bitPattern)
-            }
-        }
-    }
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func unifyStereoResamplingIgnoresChunkBoundaries() throws {

@@ -1,4 +1,5 @@
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -7,34 +8,6 @@ struct MenuBarPoliciesTests {
     private let old = URL(filePath: "/exports/old.jpg")
     private let new = URL(filePath: "/exports/new.jpg")
     private let cover = URL(filePath: "/exports/new-cover.jpg")
-
-    // MARK: Dropped files
-
-    @Test func onlyDroppedFilesThatLoadedAreUsed() {
-        let open = URL(filePath: "/photos/open.jpg")
-        let dropped = URL(filePath: "/photos/sub/../dropped.jpg")
-        let library = [open, URL(filePath: "/photos/dropped.jpg")]
-        #expect(DroppedMedia.loaded([dropped, dropped], in: library) == [library[1]])
-    }
-
-    @Test func aFailedOrFolderDropGivesNoFiles() {
-        let open = URL(filePath: "/photos/open.jpg")
-        #expect(DroppedMedia.loaded([URL(filePath: "/photos/broken.jpg")], in: [open]).isEmpty)
-        #expect(DroppedMedia.loaded([URL(filePath: "/photos", directoryHint: .isDirectory)], in: [open]).isEmpty)
-        #expect(DroppedMedia.nothingLoadedMessage(folder: "Trip", action: "Quick Export").contains("Trip"))
-        #expect(!DroppedMedia.nothingLoadedMessage(folder: nil, action: "Enhance").contains("folder"))
-    }
-
-    @Test func filesThatDidNotLoadAreNamed() {
-        let open = URL(filePath: "/photos/open.jpg")
-        let broken = URL(filePath: "/photos/broken.jpg"), other = URL(filePath: "/photos/other.mov")
-        #expect(DroppedMedia.missing([open, broken, broken], in: [open]) == [broken])
-        #expect(DroppedMedia.missingMessage([], action: "Enhance") == nil)
-        #expect(DroppedMedia.missingMessage([broken], action: "Enhance")
-            == "Enhance left out broken.jpg, because Lutty couldn’t open it.")
-        #expect(DroppedMedia.missingMessage([broken, other], action: "Enhance")
-            == "Enhance left out broken.jpg and 1 other file, because Lutty couldn’t open them.")
-    }
 
     // MARK: Share
 

@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyTestSupport
 import Testing
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
@@ -207,25 +208,5 @@ struct SectionResetTests {
         #expect(stab.strength == 0.8)
         #expect(stab.maxZoom == 1.35)
         #expect(stab.framing == .keepFullFrame)
-    }
-
-    @Test func shortcutProfileResetGroupResetsOnlyTargetGroupAndResolvesConflicts() {
-        var profile = ShortcutProfile()
-        let pictureAction = ShortcutAction.allCases.first { $0.group == .picture && !$0.defaults.isEmpty }!
-        let otherAction = ShortcutAction.allCases.first {
-            $0.group != .picture && ($0.scope == .global || $0.scope == pictureAction.scope) && !$0.defaults.isEmpty
-        }!
-        let originalDefault = pictureAction.defaults[0]
-        let customChord = ShortcutChord("k", [.command, .option, .shift])
-
-        profile.set(customChord, for: pictureAction)
-        profile.set(originalDefault, for: otherAction)
-        #expect(profile.hasOverrides(in: .picture))
-        #expect(profile.hasOverrides(in: otherAction.group))
-
-        profile.resetGroup(.picture)
-        #expect(!profile.hasOverrides(in: .picture))
-        #expect(profile.bindings(for: pictureAction) == pictureAction.defaults)
-        #expect(profile.validationProblems().isEmpty)
     }
 }

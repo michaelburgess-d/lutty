@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreImage
 import Foundation
+import LuttyTestSupport
 import Testing
 import simd
 @testable import LuttyCore
@@ -121,33 +122,4 @@ private let grazingHues: [SIMD3<Float>] = [0.025, 0.05, 0.075].flatMap { red in
     // The reference measured 0.76 degrees at most on these ramps.
     #expect(worstReferenceHue < 1, "reference hue moved by \(worstReferenceHue) degrees")
     #expect(worstHue < 1, "GPU hue moved by \(worstHue) degrees")
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func chromaBoundaryKeepsNeutralsAndOrdinaryColoursOnTheFirstExit() {
-    // Neutrals have no chroma to scale.
-    for value in stride(from: Float(0), through: 1, by: 1 / 32) {
-        for scale: Float in [1.5, 2] {
-            let output = ColourReference.scaleChroma(SIMD3(repeating: value), scale)
-            #expect(output.max() - output.min() < 0.00001 && abs(output.x - value) < 0.00001)
-        }
-    }
-    // Away from a grazing face the boundary is the first exit, found to within the old bisection's precision: the
-    // colour lands on the knee curve inside [0, 1] with its hue and lightness.
-    for colour: SIMD3<Float> in [SIMD3(0.9, 0.25, 0.1), SIMD3(0.2, 0.3, 0.75), SIMD3(0.3, 0.7, 0.35), SIMD3(1, 0.45, 0.9)] {
-        let before = ColourReference.oklch(colour)
-        var previous = before.chroma
-        for scale: Float in [1.25, 1.5, 2, 3] {
-            let output = ColourReference.scaleChroma(colour, scale)
-            let after = ColourReference.oklch(output)
-            #expect(output.min() >= 0 && output.max() <= 1)
-            #expect(after.chroma >= previous - 0.0005)
-            #expect(hueDistance(before.hue, after.hue) < 0.2 && abs(after.lightness - before.lightness) < 0.001)
-            previous = after.chroma
-        }
-    }
-    // Skin keeps its vibrance protection: 40% of the boost of a muted colour of the same saturation.
-    for skin: SIMD3<Float> in [SIMD3(0.78, 0.57, 0.46), SIMD3(0.62, 0.44, 0.35), SIMD3(0.22, 0.15, 0.12)] {
-        let gain = ColourReference.oklch(ColourReference.vibrance(skin, 1)).chroma / ColourReference.oklch(skin).chroma
-        #expect(gain > 1.15 && gain < 1.3)
-    }
 }

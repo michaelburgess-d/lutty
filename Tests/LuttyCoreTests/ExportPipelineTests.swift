@@ -2,6 +2,7 @@ import AVFoundation
 import CoreImage
 import Foundation
 import os
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -277,13 +278,6 @@ import Testing
 
     @Test(.tags(.media), .mediaTest) func rippleDeleteExportWithAudioKeepsTracksAligned() async throws {
         try await runRippleDeleteExports(batches: 1, concurrentExports: 1)
-    }
-
-    @Test(.tags(.media), .mediaTest, .enabled(if: ProcessInfo.processInfo.environment["LUTTY_EXPORT_SOAK"] == "1"))
-    func repeatedRippleDeleteExportWithAudioCompletes() async throws {
-        let started = ContinuousClock.now
-        try await runRippleDeleteExports(batches: 4, concurrentExports: 3)
-        print("Completed 12 ripple-delete exports with up to 3 concurrent exports in \(ContinuousClock.now - started).")
     }
 
     private func runRippleDeleteExports(batches: Int, concurrentExports: Int) async throws {

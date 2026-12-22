@@ -1,4 +1,5 @@
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyRecord
@@ -6,14 +7,6 @@ import Testing
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct LiveStateTests {
     // MARK: Menu bar
-
-    @Test("Nothing live shows nothing")
-    func idleHasNoStatus() {
-        #expect(LiveState().menuBarStatus == nil)
-        #expect(LiveState().indicators.isEmpty)
-        // A mute set while idle is a notice, not a live state.
-        #expect(LiveState(recordingMicrophoneMuted: true).menuBarStatus == nil)
-    }
 
     @Test("Recording and on air are both shown at once")
     func bothStatesShow() {
@@ -121,12 +114,6 @@ struct LiveStateTests {
     }
 
     // MARK: Rules
-
-    @Test("Record while on air can't be changed on air")
-    func recordWhileOnAir() {
-        #expect(RecordWhileOnAirRule.disabledReason(isOnAir: false) == nil)
-        #expect(RecordWhileOnAirRule.disabledReason(isOnAir: true)?.hasPrefix("Go off air to change this.") == true)
-    }
 
     @Test("The Stop cue ends the recording and keeps the person on air")
     func stopCue() {
@@ -242,15 +229,6 @@ struct StreamReadinessTests {
         #expect(readiness.level == .ready)
     }
 
-    @Test("On air, the message says what people see now")
-    func onAirWording() {
-        let black = StreamReadiness.evaluate(.init(camera: .notChosen, screen: .notChosen, isOnAir: true))
-        #expect(black.message == "People see a black picture. Choose a camera or a screen.")
-        let partial = StreamReadiness.evaluate(.init(camera: .ready(name: "FaceTime HD"), screen: .notChosen,
-                                                     isOnAir: true))
-        #expect(partial.message == "No screen is chosen. People see the camera only.")
-    }
-
     @Test("An output that can't open blocks going on air")
     func outputProblem() {
         let readiness = evaluate(camera: .ready(name: "FaceTime HD"), screen: .ready(name: "Display"),
@@ -298,116 +276,5 @@ struct CaptureNoticesTests {
         #expect(result.deviceID == nil)
         #expect(result.substitution?.message
             == "The camera you chose isn’t connected, and there is no other camera. Recording without one.")
-    }
-
-    @Test("A failed Quick Capture names the cause and the next step")
-    func startFailures() {
-        let denied = CaptureStartFailure.quickCapture(
-            .permissionRequired("Camera permission required"), mode: .last,
-            permissions: QuickCapturePermissions(camera: .denied))
-        #expect(denied.nextStep == .openSystemSettings(.camera))
-        #expect(denied.fullMessage == "Lutty isn’t allowed to use the camera. Nothing was recorded.")
-
-        let desktop = CaptureStartFailure.quickCapture(
-            .permissionRequired("Screen Recording permission required"), mode: .desktop,
-            permissions: QuickCapturePermissions(camera: .denied, screen: .notDetermined))
-        #expect(desktop.nextStep == .openSystemSettings(.screen))
-
-        let window = CaptureStartFailure.quickCapture(
-            .noSourcesAvailable("no shareable window found"), mode: .frontmostWindow,
-            permissions: QuickCapturePermissions())
-        #expect(window.nextStep == .tryAgain)
-        #expect(!window.message.contains("shareable"))
-    }
-
-    @Test("A notification says where to find the next step")
-    func notificationMessage() {
-        #expect(CaptureStartFailure(message: "the disk is full", nextStep: .chooseSaveFolder).notificationMessage
-            == "The disk is full. Nothing was recorded. Click the Lutty icon in the menu bar to choose a folder.")
-        #expect(CaptureStartFailure.permission(.camera).notificationMessage
-            .hasSuffix("Click the Lutty icon in the menu bar to open System Settings."))
-    }
-
-    @Test("Messages end as one sentence")
-    func sentences() {
-        #expect(CaptureStartFailure(message: "the disk is full", nextStep: .chooseSaveFolder).fullMessage
-            == "The disk is full. Nothing was recorded.")
-        #expect(CaptureText.sentence("Done.") == "Done.")
-    }
-
-    @Test("Losing a source says what is still recording")
-    func lostSource() {
-        #expect(LostSourceText.message(lost: .camera, reason: .deviceDisconnected, elapsed: "02:14",
-                                       stillRecording: [.screen, .microphone])
-            == "Camera disconnected at 02:14. Screen and microphone are still recording.")
-        #expect(LostSourceText.message(lost: .screen, reason: .targetClosed, elapsed: "00:30",
-                                       stillRecording: [.microphone])
-            == "Screen stopped at 00:30: the window or app closed. Microphone is still recording.")
-        #expect(LostSourceText.message(lost: .camera, reason: nil, elapsed: "00:30", stillRecording: [])
-            == "Camera stopped at 00:30. Nothing else was recording, so Lutty ended the take.")
-    }
-
-    @Test("Only a playable take counts as recovered")
-    func recovery() {
-        let folder = URL(fileURLWithPath: "/tmp/Take 3", isDirectory: true)
-        let recovered = TakeRecoveryNotice(takeTitle: "Talk, take 3", outcome: .recovered, takeDirectory: folder)
-        #expect(recovered.severity == .info)
-        #expect(recovered.canOpen)
-
-        let empty = TakeRecoveryNotice(takeTitle: "Talk, take 3", outcome: .nothingToPlay, takeDirectory: folder)
-        #expect(empty.severity == .warning)
-        #expect(!empty.canOpen)
-
-        let failed = TakeRecoveryNotice(takeTitle: "Talk, take 3", outcome: .failed("disk is read-only"),
-                                        takeDirectory: folder)
-        #expect(failed.severity == .error)
-        #expect(!failed.canOpen)
-        #expect(failed.message.hasPrefix("Disk is read-only."))
-    }
-
-    @Test("Five seconds of speech while muted is noticed once")
-    func mutedSpeech() {
-        var detector = MutedSpeechDetector()
-        var reports = 0
-        for step in 0..<100 where detector.hear(levelDBFS: -20, at: Int64(step) * 100_000_000) { reports += 1 }
-        #expect(reports == 1)
-
-        var quiet = MutedSpeechDetector()
-        var quietReports = 0
-        for step in 0..<200 where quiet.hear(levelDBFS: -70, at: Int64(step) * 100_000_000) { quietReports += 1 }
-        #expect(quietReports == 0)
-    }
-
-    @Test("A long pause starts the count again")
-    func mutedSpeechForgets() {
-        var detector = MutedSpeechDetector()
-        var time: Int64 = 0
-        func hear(_ level: Float, seconds: Int) -> Bool {
-            var reported = false
-            for _ in 0..<(seconds * 10) {
-                time += 100_000_000
-                if detector.hear(levelDBFS: level, at: time) { reported = true }
-            }
-            return reported
-        }
-        let reports = [hear(-20, seconds: 4), hear(-70, seconds: 11), hear(-20, seconds: 4), hear(-20, seconds: 2)]
-        #expect(reports == [false, false, false, true])
-    }
-
-    @Test("A take that starts with other sources says which")
-    func changedSources() {
-        #expect(ChangedSourcesText.message(substitutions: [], skipped: []) == nil)
-        #expect(ChangedSourcesText.message(substitutions: [], skipped: [.screen, .camera])
-            == "Camera and screen aren’t being recorded: not available or not allowed.")
-        let substitution = DeviceSubstitution(stream: .microphone, wantedID: "shure", wantedName: "Shure MV7",
-                                              usingID: "builtin", usingName: "MacBook Air Microphone")
-        #expect(ChangedSourcesText.message(substitutions: [substitution], skipped: [.microphone])
-            == "Shure MV7 isn’t connected. Using MacBook Air Microphone.")
-    }
-
-    @Test("Failures come before information, in the order they happened")
-    func ordering() {
-        let notices: [(String, CaptureNoticeSeverity)] = [("a", .info), ("b", .error), ("c", .warning), ("d", .error)]
-        #expect(CaptureNoticeOrder.sorted(notices, severity: { $0.1 }).map { $0.0 } == ["b", "d", "c", "a"])
     }
 }

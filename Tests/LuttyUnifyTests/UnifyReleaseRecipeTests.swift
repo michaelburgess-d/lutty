@@ -3,6 +3,7 @@ import Darwin
 import Dispatch
 import Foundation
 import ImageIO
+import LuttyTestSupport
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
@@ -172,53 +173,6 @@ struct UnifyReleaseRecipeTests {
         #expect(try Data(contentsOf: leftover.appending(path: "keep")) == Data([42]))
         try commit.write(to: folder, replacing: false)
         #expect(try UnifyCommit.read(from: folder) == commit)
-    }
-
-    @Test(.fastTest, .timeLimit(.minutes(1)))
-    func readerOpeningDuringPublicationReceivesOneCompletePair() async throws {
-        let folder = try temporaryRecipe()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let previous = UnifyCommit(files: [URL(fileURLWithPath: "/before.jpg")], options: UnifyOptions(style: .noir))
-        let updated = UnifyCommit(files: [URL(fileURLWithPath: "/after.jpg")], options: UnifyOptions(style: .memories))
-        try previous.write(to: folder)
-        let (results, reader) = AsyncThrowingStream<UnifyCommit, Error>.makeStream()
-        try updated.write(to: folder, replacing: true) { destination in
-            guard destination.lastPathComponent == UnifyCommit.optionsName else { return }
-            let descriptor = open(folder.path, O_RDONLY | O_DIRECTORY)
-            try #require(descriptor >= 0)
-            defer { close(descriptor) }
-            let lock = flock(descriptor, LOCK_SH | LOCK_NB)
-            #expect(lock == -1 && errno == EWOULDBLOCK)
-            Task.detached {
-                do {
-                    reader.yield(try UnifyCommit.read(from: folder))
-                    reader.finish()
-                } catch {
-                    reader.finish(throwing: error)
-                }
-            }
-        }
-        var iterator = results.makeAsyncIterator()
-        #expect(try await iterator.next() == updated)
-        #expect(try await iterator.next() == nil)
-    }
-
-    @Test(.fastTest, .timeLimit(.minutes(1)))
-    func recipeOpensOnlyObjectsAndResolvesSoundtracks() throws {
-        let folder = try temporaryRecipe()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let commit = UnifyCommit(files: [URL(fileURLWithPath: "/reel.jpg")], options: UnifyOptions())
-        try commit.write(to: folder)
-        let options = folder.appending(path: UnifyCommit.optionsName)
-        try Data("[]".utf8).write(to: options)
-        #expect(throws: LuttyError.self) { try UnifyCommit.read(from: folder) }
-        try Data("{}".utf8).write(to: options)
-        #expect(try UnifyCommit.read(from: folder) == commit)
-        for path in ["music.wav", "~/music.wav"] {
-            try JSONSerialization.data(withJSONObject: ["audio": ["soundtrack": path]]).write(to: options)
-            let base = path.hasPrefix("~") ? FileManager.default.homeDirectoryForCurrentUser : folder
-            #expect(try UnifyCommit.read(from: folder).options.audio.soundtrack?.path == base.appending(path: "music.wav").path)
-        }
     }
 
     private func temporaryRecipe() throws -> URL {

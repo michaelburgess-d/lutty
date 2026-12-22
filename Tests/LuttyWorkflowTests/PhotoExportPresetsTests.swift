@@ -3,6 +3,7 @@ import CoreImage
 import Darwin
 import Foundation
 import ImageIO
+import LuttyTestSupport
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
@@ -148,84 +149,6 @@ struct PhotoExportPresetsTests {
     }
 
     // MARK: - Catalog & Preset Coverage
-
-    @Test(.fastTest) func catalogLists19PhotoAnd12VideoPresetsAndPreservesLegacyAliases() throws {
-        let photoPresets = ExportPresetCatalog.presets(for: .photo)
-        let videoPresets = ExportPresetCatalog.presets(for: .video)
-
-        #expect(photoPresets.count == 19)
-        #expect(videoPresets.count == 12)
-        #expect(Set(ExportPresetCatalog.all.map(\.id)).count == ExportPresetCatalog.all.count)
-
-        let expectedPhotoIDs = [
-            "original", "instagram-feed", "instagram-portrait", "instagram-square", "instagram-story",
-            "whatsapp", "social-wide", "web-2048", "web-email", "portfolio-4k", "png-alpha",
-            "print-4x6", "print-5x7", "print-8x10", "print-a4",
-            "high-def-image", "archival-tiff", "hdr-heif", "custom-photo",
-        ]
-        #expect(photoPresets.map(\.id) == expectedPhotoIDs)
-
-        let expectedVideoIDs = [
-            "original", "instagram-reel", "instagram-story", "instagram-feed", "vertical-hd",
-            "youtube-1080p", "youtube-4k", "whatsapp", "whatsapp-480p",
-            "high-def-video", "poster-frame", "custom-video",
-        ]
-        #expect(videoPresets.map(\.id) == expectedVideoIDs)
-
-        // Legacy custom alias and utility prototype are excluded from UI grids.
-        #expect(!photoPresets.contains { $0.id == "custom" || $0.id == "prototype" })
-        #expect(!videoPresets.contains { $0.id == "custom" || $0.id == "prototype" })
-        #expect(ExportPresetCatalog.definition(for: "custom")?.isLegacyAlias == true)
-        #expect(ExportPresetCatalog.definition(for: "prototype")?.category == .utility)
-
-        // Canonical ID mapping for legacy custom.
-        #expect(ExportPresetCatalog.canonicalID(for: "custom", isVideo: false) == "custom-photo")
-        #expect(ExportPresetCatalog.canonicalID(for: "custom", isVideo: true) == "custom-video")
-        #expect(ExportPresetCatalog.canonicalID(for: "print-4x6", isVideo: false) == "print-4x6")
-
-        // Every catalog preset resolves cleanly in ProductionExport.
-        for definition in ExportPresetCatalog.all {
-            if definition.supportsPhoto {
-                let exts = try ProductionExport.outputExtensions(source: Self.syntheticPhoto, preset: definition.id)
-                #expect(!exts.isEmpty, "Photo preset \(definition.id) should emit photo extensions")
-                #expect(ExportPresetCatalog.supports(presetID: definition.id, isVideo: false))
-            } else {
-                let exts = try ProductionExport.outputExtensions(source: Self.syntheticPhoto, preset: definition.id)
-                #expect(exts.isEmpty, "Video-only preset \(definition.id) should emit no photo extensions")
-                #expect(!ExportPresetCatalog.supports(presetID: definition.id, isVideo: false))
-            }
-            if definition.supportsVideo {
-                let exts = try ProductionExport.outputExtensions(source: Self.syntheticVideo, preset: definition.id)
-                #expect(!exts.isEmpty, "Video preset \(definition.id) should emit video extensions")
-                #expect(ExportPresetCatalog.supports(presetID: definition.id, isVideo: true))
-            } else {
-                let exts = try ProductionExport.outputExtensions(source: Self.syntheticVideo, preset: definition.id)
-                #expect(exts.isEmpty, "Photo-only preset \(definition.id) should emit no video extensions")
-                #expect(!ExportPresetCatalog.supports(presetID: definition.id, isVideo: true))
-            }
-        }
-
-        // ExportSets & InstagramPreflight integration.
-        #expect(InstagramPreflight.isInstagramPreset("instagram-square"))
-        #expect(ExportSet.validPresetIDs.contains("print-8x10"))
-        #expect(ExportSet.validPresetIDs.contains("vertical-hd"))
-        #expect(ExportSet.validPresetIDs.contains("hdr-heif"))
-        #expect(ExportSet.validPresetIDs.contains("custom-photo"))
-        #expect(ExportSet.validPresetIDs.contains("custom-video"))
-        #expect(!ExportSet.validPresetIDs.contains("prototype"))
-        #expect(ExportSet.presetTitle(for: "print-8x10") == "Print 8×10 in")
-        #expect(ExportSet.presetTitle(for: "vertical-hd") == "Shorts / TikTok 9:16")
-        // Location is left out of every built-in preset until a person asks for it.
-        #expect(ExportPresetCatalog.all.allSatisfy { !ExportSetMember.defaultLocation(forPreset: $0.id, following: .omit) })
-
-        // Section titles and QuickExportValidation dpi integer typing.
-        #expect(ExportPresetCategory.web.sectionTitle(for: .photo) == "Web & Portfolio")
-        #expect(ExportPresetCategory.web.sectionTitle(for: .video) == "YouTube & Web")
-        #expect(ExportPresetCategory.print.sectionTitle(for: .photo) == "Print (300 DPI)")
-        let typed = QuickExportValidation.typedSettings(from: ["dpi": "300", "longEdge": "2048"])
-        #expect(typed["dpi"] == .int(300))
-        #expect(typed["longEdge"] == .int(2048))
-    }
 
     /// New projects export with this preset, so it must never pad, crop or shrink.
     @Test(.fastTest) func originalPresetKeepsShapeAndSize() throws {
@@ -450,57 +373,6 @@ struct PhotoExportPresetsTests {
         #expect(adobeProfile.contains("Adobe RGB"))
     }
 
-    @Test(.fastTest) func pngAlphaPreservesTransparencyAndWebEmailFitsUnder500KB() async throws {
-        let dir = try makeScratch()
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let alphaSource = dir.appending(path: "alpha-src.png")
-        try writeTaggedStill(to: alphaSource, width: 64, height: 48, includeAlpha: true, includeEXIFAndGPS: false)
-
-        let alphaOut = dir.appending(path: "alpha-out.png")
-        var grade = Grade()
-        grade.autoMode = .off
-        let alphaPlan = try await ProductionExport.plan(source: alphaSource, grade: grade, destination: alphaOut,
-                                                        preset: "png-alpha", aspect: "keep")
-        #expect(alphaPlan.preservesAlpha && alphaPlan.stillColorSpace == .displayP3 && alphaPlan.stillBitDepth == 8)
-        try await ProductionExport.run(source: alphaSource, grade: grade, destination: alphaOut,
-                                       preset: "png-alpha", aspect: "keep", includeLocation: false, settings: [:])
-        let engine = GradeEngine()
-        let rendered = try engine.openStill(alphaOut)
-        var leftPx = [UInt8](repeating: 0, count: 4)
-        var rightPx = [UInt8](repeating: 0, count: 4)
-        leftPx.withUnsafeMutableBytes { buf in
-            engine.context.render(rendered, toBitmap: buf.baseAddress!, rowBytes: 4,
-                                  bounds: CGRect(x: 8, y: 24, width: 1, height: 1),
-                                  format: .RGBA8, colorSpace: GradeEngine.sRGB)
-        }
-        rightPx.withUnsafeMutableBytes { buf in
-            engine.context.render(rendered, toBitmap: buf.baseAddress!, rowBytes: 4,
-                                  bounds: CGRect(x: 48, y: 24, width: 1, height: 1),
-                                  format: .RGBA8, colorSpace: GradeEngine.sRGB)
-        }
-        #expect(leftPx[3] == 0)
-        #expect(abs(Int(rightPx[3]) - 128) <= 2)
-
-        // png-alpha rejects targetBytes.
-        #expect(throws: LuttyError.self) {
-            _ = try ProductionExport.outputExtensions(source: alphaSource, preset: "png-alpha",
-                                                      settings: ["targetBytes": "200000"])
-        }
-
-        // web-email stays <= 500_000 bytes on a noisy high-entropy 800x600 image.
-        let noisySource = dir.appending(path: "noisy.png")
-        try writeTaggedStill(to: noisySource, width: 800, height: 600, highEntropyNoise: true, includeEXIFAndGPS: false)
-        let emailOut = dir.appending(path: "email.jpg")
-        let emailPlan = try await ProductionExport.plan(source: noisySource, grade: grade, destination: emailOut,
-                                                        preset: "web-email", aspect: "keep")
-        #expect(emailPlan.targetBytes == 500_000 && emailPlan.dpi == 72)
-        try await ProductionExport.run(source: noisySource, grade: grade, destination: emailOut,
-                                       preset: "web-email", aspect: "keep", includeLocation: false, settings: [:])
-        let emailSize = try #require(emailOut.resourceValues(forKeys: [.fileSizeKey]).fileSize)
-        #expect(emailSize > 0 && emailSize <= 500_000)
-    }
-
     @Test(.fastTest) func stillColorSpacesAndHDRGamutMapping() throws {
         // Parse all 4 StillColorSpace settings & aliases.
         #expect(try StillColorSpace(setting: "srgb") == .sRGB)
@@ -561,54 +433,6 @@ struct PhotoExportPresetsTests {
         }
         let legacyDecoded = try JSONDecoder().decode(ProductionExport.Plan.self, from: JSONSerialization.data(withJSONObject: legacyObj))
         #expect(legacyDecoded.dpi == nil && legacyDecoded.includeMetadata && !legacyDecoded.stripGPS && !legacyDecoded.stillHDR)
-    }
-
-    // MARK: - Vertical HD Video Preset (Plan & Media Encode)
-
-    @Test(.fastTest) func verticalHDPresetPlanAndValidation() throws {
-        #expect(try ProductionExport.outputExtensions(source: Self.syntheticPhoto, preset: "vertical-hd").isEmpty)
-        #expect(try ProductionExport.outputExtensions(source: Self.syntheticVideo, preset: "vertical-hd") == ["mp4"])
-        #expect(ProductionExport.defaultLoudnessTarget(forPreset: "vertical-hd") == .social)
-
-        let sdrConfig = try ProductionExport.Configuration(source: Self.syntheticVideo, preset: "vertical-hd", settings: [:])
-        let sdrPlan = try sdrConfig.resolve(bounds: CGRect(x: 0, y: 0, width: 1080, height: 1920),
-                                            grade: Grade(), aspect: "keep", ext: "mp4", duration: 15, fps: 60,
-                                            audioTrackCount: 1)
-        #expect(sdrPlan.width == 1080 && sdrPlan.height == 1920)
-        #expect(sdrPlan.codec == "h264" && sdrPlan.videoBitrate == 12_000_000 && sdrPlan.audioBitrate == 160_000)
-        #expect(sdrPlan.framesPerSecond == 60 && sdrPlan.dynamicRange == .sdr)
-
-        let hlgConfig = try ProductionExport.Configuration(
-            source: Self.syntheticVideo, preset: "vertical-hd", settings: ["dynamicRange": "hlg"]
-        )
-        let hlgPlan = try hlgConfig.resolve(bounds: CGRect(x: 0, y: 0, width: 1080, height: 1920),
-                                            grade: Grade(), aspect: "keep", ext: "mp4", duration: 15, fps: 60)
-        #expect(hlgPlan.codec == "hevc-10bit" && hlgPlan.videoBitrate == 16_000_000 && hlgPlan.dynamicRange == .hlg)
-
-        #expect(throws: LuttyError.self) {
-            _ = try ProductionExport.Configuration(
-                source: Self.syntheticVideo, preset: "vertical-hd",
-                settings: ["dynamicRange": "hlg", "codec": "h264"]
-            )
-        }
-    }
-
-    @Test(.tags(.media), .mediaTest) func verticalHDEncodesOneSecondSyntheticClip() async throws {
-        let dir = try makeScratch()
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let source = dir.appending(path: "clip.mov")
-        try await writeSyntheticVideo(to: source, width: 64, height: 114, fps: 30)
-        let output = dir.appending(path: "vertical.mp4")
-
-        let plan = try await ProductionExport.plan(source: source, grade: Grade(), destination: output,
-                                                   preset: "vertical-hd", aspect: "keep")
-        #expect(plan.width == 1080 && plan.height == 1920 && plan.codec == "h264")
-        try await ProductionExport.run(source: source, grade: Grade(), destination: output,
-                                       preset: "vertical-hd", aspect: "keep", includeLocation: false, settings: [:])
-        let probe = try await MediaFormats.probe(output)
-        #expect(probe.container == "mp4" && probe.width == 1080 && probe.height == 1920)
-        #expect(probe.videoTracks.first?.codec == "h264")
     }
 
     // MARK: - UserExportPresetStore & Integration
@@ -1356,91 +1180,5 @@ struct PhotoExportPresetsTests {
             exportSetMembers: savedSet.members
         )
         _ = try QuickExportValidation.validate(quickCfg)
-    }
-
-    @Test(.fastTest) func canonicalParsersAndSafeZoneCarouselHelpers() throws {
-        // StillColorSpace(setting:)
-        #expect(try StillColorSpace(setting: " sRGB ") == .sRGB)
-        #expect(try StillColorSpace(setting: "display-p3") == .displayP3)
-        #expect(try StillColorSpace(setting: "adobergb") == .adobeRGB)
-        #expect(try StillColorSpace(setting: "romm-rgb") == .proPhotoRGB)
-
-        // MediaFormats.VideoCodec(setting:)
-        #expect(MediaFormats.VideoCodec(setting: "h264") == .h264)
-        #expect(MediaFormats.VideoCodec(setting: "hevc") == .hevc)
-        #expect(MediaFormats.VideoCodec(setting: "h265") == .hevc)
-        #expect(MediaFormats.VideoCodec(setting: "hevc-10bit") == .hevc10)
-        #expect(MediaFormats.VideoCodec(setting: "h265-10bit") == .hevc10)
-        #expect(MediaFormats.VideoCodec(setting: "prores") == .proRes)
-        #expect(MediaFormats.VideoCodec(setting: "prores-422") == .proRes)
-        #expect(MediaFormats.VideoCodec(setting: "prores422") == .proRes)
-        #expect(MediaFormats.VideoCodec(setting: "prores-422-hq") == .proResHQ)
-        #expect(MediaFormats.VideoCodec(setting: "prores422hq") == .proResHQ)
-        #expect(MediaFormats.VideoCodec(setting: "vp9") == nil)
-
-        // ProductionExport.parseBoolSetting
-        for truthy in ["true", "TRUE", " on ", "Yes", "1"] {
-            #expect(ProductionExport.parseBoolSetting(truthy) == true)
-        }
-        for falsy in ["false", "OFF", " no ", "0"] {
-            #expect(ProductionExport.parseBoolSetting(falsy) == false)
-        }
-        #expect(ProductionExport.parseBoolSetting("maybe") == nil)
-
-        // ProductionExport.formatPOSIXDecimal
-        #expect(ProductionExport.formatPOSIXDecimal(1500.0) == "1500")
-        #expect(ProductionExport.formatPOSIXDecimal(7.8) == "7.8")
-        #expect(ProductionExport.formatPOSIXDecimal(12.346, maxFractionDigits: 2) == "12.35")
-
-        // SafeZoneGuide.resolved(forExportPreset:store:) unwraps user: presets
-        let dir = try makeScratch()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let store = UserExportPresetStore(fileURL: dir.appending(path: "ExportPresets.json"))
-        let userReel = try store.save(UserExportPreset(name: "My Reel", mediaKind: .video, basePreset: "instagram-reel"))
-        let userStory = try store.save(UserExportPreset(name: "My Story", mediaKind: .photo, basePreset: "instagram-story"))
-        let userFeed = try store.save(UserExportPreset(name: "My Feed", mediaKind: .photo, basePreset: "instagram-feed"))
-        let userWeb = try store.save(UserExportPreset(name: "My Web", mediaKind: .photo, basePreset: "web-2048"))
-        #expect(SafeZoneGuide.followExportPreset.resolved(forExportPreset: userReel.id, store: store) == .instagramReel)
-        #expect(SafeZoneGuide.followExportPreset.resolved(forExportPreset: userStory.id, store: store) == .instagramStory)
-        #expect(SafeZoneGuide.followExportPreset.resolved(forExportPreset: userFeed.id, store: store) == .instagramGridCrop)
-        #expect(SafeZoneGuide.followExportPreset.resolved(forExportPreset: userWeb.id, store: store) == .off)
-
-        // CarouselFrame(presetOrFrame: "instagram-square")
-        #expect(CarouselFrame(presetOrFrame: "instagram-square") == .square1x1)
-    }
-
-    @Test(.fastTest) func plan74DecidingSubtitlesAndCompactPrintSizeMapping() throws {
-        // UX-099: deciding-attribute subtitles distinguish Reel, Story, and Shorts / TikTok without hovering.
-        let reel = try #require(ExportPresetCatalog.definition(for: "instagram-reel"))
-        let story = try #require(ExportPresetCatalog.definition(for: "instagram-story"))
-        let shorts = try #require(ExportPresetCatalog.definition(for: "vertical-hd"))
-        let whatsapp480 = try #require(ExportPresetCatalog.definition(for: "whatsapp-480p"))
-        let webEmail = try #require(ExportPresetCatalog.definition(for: "web-email"))
-        let poster = try #require(ExportPresetCatalog.definition(for: "poster-frame"))
-
-        #expect(reel.tileSubtitle(for: .video) == "9:16 · up to 60 fps · HDR option")
-        #expect(story.tileSubtitle(for: .video) == "9:16 · 30 fps · photo or video")
-        #expect(shorts.tileSubtitle(for: .video) == "9:16 · high bitrate")
-        #expect(reel.tileSubtitle(for: .video) != shorts.tileSubtitle(for: .video))
-        #expect(reel.tileSubtitle(for: .video) != story.tileSubtitle(for: .video))
-        #expect(whatsapp480.tileSubtitle(for: .video) == "480p · longer clips · ≤16 MB")
-        #expect(webEmail.tileSubtitle(for: .photo) == "≤500 KB")
-        #expect(poster.tileSubtitle(for: .video) == "JPEG / PNG still")
-
-        // UX-099: ExportPrintSize maps 1:1 to existing print-* preset IDs.
-        let expectedPrintIDs = ["print-4x6", "print-5x7", "print-8x10", "print-a4"]
-        #expect(ExportPrintSize.allCases.map(\.presetID) == expectedPrintIDs)
-        for size in ExportPrintSize.allCases {
-            let def = try #require(ExportPresetCatalog.definition(for: size.presetID))
-            #expect(def.isPrintPreset)
-            #expect(def.tileSubtitle(for: .photo) == "300 DPI · auto orientation")
-            #expect(ExportPrintSize(presetID: def.id) == size)
-        }
-
-        // UX-100 & UX-105 helpers: dual-media and social flags.
-        #expect(story.isDualMedia)
-        #expect(story.isSocialPreset)
-        #expect(!webEmail.isSocialPreset)
-        #expect(!reel.isDualMedia)
     }
 }

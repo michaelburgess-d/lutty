@@ -1,5 +1,6 @@
 import CoreImage
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyWorkflow
@@ -184,7 +185,6 @@ import Testing
     let preparedTiming = try AutomationWorkflow(name: "Later", steps: [try #require(timing)]).prepared(availableStyles: [:])
     #expect(throws: LuttyError.self) { _ = try preparedTiming.apply(to: target, isVideo: true) }
 }
-
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func recordedAutoFrameStoresItsModeAndShapeNotTheNumbers() throws {
     // What the app records when Apply commits an unchanged Auto Frame suggestion.

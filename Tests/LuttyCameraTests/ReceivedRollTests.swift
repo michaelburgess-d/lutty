@@ -1,5 +1,6 @@
 import Foundation
 @testable import LuttyCamera
+import LuttyFoundationTestSupport
 import Testing
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))

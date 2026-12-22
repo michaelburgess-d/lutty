@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyTestSupport
 import Testing
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
@@ -8,114 +9,7 @@ struct MediaMarkHistoryTests {
     private let second = URL(fileURLWithPath: "/shoot/IMG_0002.ARW")
     private let third = URL(fileURLWithPath: "/shoot/IMG_0003.ARW")
 
-    // MARK: - Snapshot Wire Compatibility
-
-    @Test func snapshotMarksRoundTripAndDecodeLegacySnapshotWithoutField() throws {
-        struct LegacySnapshot: Codable {
-            var recentFolders: [String] = ["/shoot"]
-            var page: String? = "Media"
-        }
-        struct ModernSnapshot: Codable, Equatable {
-            var recentFolders: [String] = ["/shoot"]
-            var page: String? = "Media"
-            var marks: [String: MediaMark]? = nil
-        }
-
-        // Legacy library snapshot without `marks` decodes cleanly with `nil`.
-        let legacyData = try JSONEncoder().encode(LegacySnapshot())
-        let decodedLegacy = try JSONDecoder().decode(ModernSnapshot.self, from: legacyData)
-        #expect(decodedLegacy.marks == nil)
-        #expect(MediaMarkTable(decodedLegacy.marks).isEmpty)
-
-        // Modern snapshot with marks round-trips losslessly.
-        var table = MediaMarkTable()
-        table.applyMarks([first: .pick, second: .reject])
-        let modern = ModernSnapshot(marks: table.persistedMarks)
-        let encodedModern = try JSONEncoder().encode(modern)
-        let decodedModern = try JSONDecoder().decode(ModernSnapshot.self, from: encodedModern)
-        #expect(decodedModern == modern)
-        let restored = MediaMarkTable(decodedModern.marks)
-        #expect(restored.mark(for: first) == .pick)
-        #expect(restored.mark(for: second) == .reject)
-        #expect(restored.mark(for: third) == .unmarked)
-
-        // Empty marks normalize to nil so cleared libraries omit the optional field.
-        table.applyMarks([first: .unmarked, second: .unmarked])
-        #expect(table.persistedMarks == nil)
-    }
-
     // MARK: - One-Time Legacy Migration & Relink
-
-    @Test func oneTimeMigrationCopiesLegacyMarksWithoutLossAndNeverResurrectsClearedMarks() {
-        let legacy: [String: MediaMark] = [
-            "/shoot/./IMG_0001.ARW": .pick,
-            second.path: .reject,
-            third.path: .unmarked,
-        ]
-        let pending = [
-            MediaMarkTable.PendingRelink(source: second.path, destination: "/shoot/renamed.ARW", mark: .reject)
-        ]
-
-        // First upgrade: library has no `marks` field yet; legacy marks and pending relinks migrate cleanly.
-        let migrated = MediaMarkTable.loadAndMigrate(
-            libraryMarks: nil,
-            legacyMarks: legacy,
-            legacyAlreadyMigrated: false,
-            pendingRelinks: pending
-        )
-        #expect(migrated.libraryChanged)
-        #expect(migrated.shouldClearLegacyStore)
-        #expect(migrated.table.count == 2)
-        #expect(migrated.table.mark(for: first) == .pick)
-        #expect(migrated.table.mark(for: second) == .unmarked)
-        #expect(migrated.table.mark(for: URL(fileURLWithPath: "/shoot/renamed.ARW")) == .reject)
-        #expect(migrated.table.mark(for: third) == .unmarked)
-
-        // Subsequent launch where library already holds marks and legacy was NOT yet migrated
-        // (e.g. legacy store was unreadable on first launch and became readable later):
-        // library wins on conflicts, while unmigrated legacy paths absent from the library are merged before clearing.
-        let mergedLater = MediaMarkTable.loadAndMigrate(
-            libraryMarks: [first.path: .reject],
-            legacyMarks: [first.path: .pick, third.path: .pick],
-            legacyAlreadyMigrated: false
-        )
-        #expect(mergedLater.libraryChanged)
-        #expect(mergedLater.shouldClearLegacyStore)
-        #expect(mergedLater.table.mark(for: first) == .reject)
-        #expect(mergedLater.table.mark(for: third) == .pick)
-
-        // When legacy store is unreadable (`legacyMarks == nil`) on a library that already has marks,
-        // do not clear legacy so a future readable launch can still merge unmigrated entries.
-        let unreadableLegacy = MediaMarkTable.loadAndMigrate(
-            libraryMarks: [first.path: .reject],
-            legacyMarks: nil,
-            legacyAlreadyMigrated: false
-        )
-        #expect(!unreadableLegacy.libraryChanged)
-        #expect(!unreadableLegacy.shouldClearLegacyStore)
-        #expect(unreadableLegacy.table.mark(for: first) == .reject)
-
-        // Once legacy migration has completed, stale leftover legacy entries are cleared without merging.
-        let alreadyMigrated = MediaMarkTable.loadAndMigrate(
-            libraryMarks: [first.path: .reject],
-            legacyMarks: [first.path: .pick, third.path: .pick],
-            legacyAlreadyMigrated: true
-        )
-        #expect(!alreadyMigrated.libraryChanged)
-        #expect(alreadyMigrated.shouldClearLegacyStore)
-        #expect(alreadyMigrated.table.mark(for: first) == .reject)
-        #expect(alreadyMigrated.table.mark(for: third) == .unmarked)
-
-        // After migration completed and the user clears every mark, a restart with `libraryMarks == nil` stays empty.
-        let clearedAfterMigration = MediaMarkTable.loadAndMigrate(
-            libraryMarks: nil,
-            legacyMarks: [:],
-            legacyAlreadyMigrated: true
-        )
-        #expect(clearedAfterMigration.table.isEmpty)
-        #expect(!clearedAfterMigration.libraryChanged)
-        #expect(!clearedAfterMigration.shouldClearLegacyStore)
-    }
 
     @Test func markRelinkMovesMarksAndRejectsCollisions() {
         var table = MediaMarkTable([first.path: .pick, second.path: .reject])
@@ -241,69 +135,6 @@ struct MediaMarkHistoryTests {
         #expect(table.mark(for: third) == .reject)
     }
 
-    @Test func sameItemMarksWithin650msCoalesceWhileDifferentItemsAndSlowerEditsStaySeparate() throws {
-        var history = EditHistory()
-        let start = ContinuousClock.now
-        let keyA = MediaMarkTable.coalescingKey(for: first)
-        let keyB = MediaMarkTable.coalescingKey(for: second)
-
-        // Rapid P -> X on `first` within 650 ms coalesces into one step (unmarked -> reject) with updated label.
-        let step1 = history.record([.init(media: first, before: .unmarked, after: .pick)],
-                                   label: "Mark Pick", scope: .media, coalescingKey: keyA, at: start)
-        let step2 = history.record([.init(media: first, before: .pick, after: .reject)],
-                                   label: "Mark Reject", scope: .media, coalescingKey: keyA,
-                                   at: start.advanced(by: .milliseconds(250)))
-        #expect(step1)
-        #expect(step2)
-        #expect(history.entries.count == 1)
-        #expect(history.entries.first?.label == "Mark Reject")
-
-        // Marking a DIFFERENT item 100 ms later is a separate step.
-        let step3 = history.record([.init(media: second, before: .unmarked, after: .pick)],
-                                   label: "Mark Pick", scope: .media, coalescingKey: keyB,
-                                   at: start.advanced(by: .milliseconds(350)))
-        #expect(step3)
-        #expect(history.entries.count == 2)
-
-        // Marking `second` again after > 650 ms is also a separate step.
-        let step4 = history.record([.init(media: second, before: .pick, after: .reject)],
-                                   label: "Mark Reject", scope: .media, coalescingKey: keyB,
-                                   at: start.advanced(by: .milliseconds(1100)))
-        #expect(step4)
-        #expect(history.entries.count == 3)
-
-        // Undoing the latest step restores `second` to `.pick`, leaving `first` untouched.
-        var marks: [URL: MediaMark] = [first: .reject, second: .reject]
-        let undo3Result = history.perform(.undo, current: { _ in nil }, currentMoments: { _ in nil },
-                                          currentMark: { marks[$0] ?? .unmarked })
-        let undo3 = try #require(undo3Result)
-        #expect(undo3.marks == [second: .pick])
-        marks.merge(undo3.marks) { _, new in new }
-
-        let undo2Result = history.perform(.undo, current: { _ in nil }, currentMoments: { _ in nil },
-                                          currentMark: { marks[$0] ?? .unmarked })
-        let undo2 = try #require(undo2Result)
-        #expect(undo2.marks == [second: .unmarked])
-        marks.merge(undo2.marks) { _, new in new }
-
-        // Undoing the coalesced step restores `first` all the way to `.unmarked` in one step.
-        let undo1Result = history.perform(.undo, current: { _ in nil }, currentMoments: { _ in nil },
-                                          currentMark: { marks[$0] ?? .unmarked })
-        let undo1 = try #require(undo1Result)
-        #expect(undo1.marks == [first: .unmarked])
-
-        // Rapid P -> U back to the starting mark within 650 ms collapses the no-op entry away.
-        var cancelHistory = EditHistory()
-        let cancel1 = cancelHistory.record([.init(media: first, before: .unmarked, after: .pick)],
-                                           label: "Mark Pick", scope: .media, coalescingKey: keyA, at: start)
-        let cancel2 = cancelHistory.record([.init(media: first, before: .pick, after: .unmarked)],
-                                           label: "Clear Mark", scope: .media, coalescingKey: keyA,
-                                           at: start.advanced(by: .milliseconds(200)))
-        #expect(cancel1)
-        #expect(cancel2)
-        #expect(cancelHistory.entries.isEmpty)
-    }
-
     @Test func markHistoryInteroperatesWithGradesAndSurvivesRelink() throws {
         var history = EditHistory()
         let base = Grade()
@@ -386,72 +217,5 @@ struct MediaMarkHistoryTests {
         #expect(recordedG2)
 
         #expect(bounded.entries.map(\.label) == ["Grade 1", "Mark 2", "Mark 3", "Mark 4", "Grade 2"])
-    }
-
-    @Test func performWithMarkEntryOnTopRequiresValidCurrentMarkAndUndoesCleanly() throws {
-        var history = EditHistory()
-        var currentMarks: [URL: MediaMark] = [first: .unmarked]
-
-        // Simulate P then X (two distinct mark transactions, as in headless UI action sequences).
-        let recordedPick = history.record([.init(media: first, before: .unmarked, after: .pick)],
-                                          label: "Mark Pick", scope: .media)
-        #expect(recordedPick)
-        currentMarks[first] = .pick
-        let recordedReject = history.record([.init(media: first, before: .pick, after: .reject)],
-                                            label: "Mark Reject", scope: .media)
-        #expect(recordedReject)
-        currentMarks[first] = .reject
-
-        // Nil or mismatched currentMark refuses validation without mutating the journal.
-        #expect(history.perform(.undo, current: { _ in nil }, currentMark: { _ in nil }) == nil)
-        #expect(history.perform(.undo, current: { _ in nil }, currentMark: { _ in .unmarked }) == nil)
-        #expect(history.choices(.undo).count == 2)
-
-        // Valid required currentMark undoes X back to Pick, then Pick back to Unmarked.
-        let undoRejectResult = history.perform(.undo, current: { _ in nil },
-                                               currentMark: { currentMarks[$0] ?? .unmarked })
-        let undoReject = try #require(undoRejectResult)
-        #expect(undoReject.marks == [first: .pick])
-        currentMarks[first] = undoReject.marks[first]
-
-        let undoPickResult = history.perform(.undo, current: { _ in nil },
-                                             currentMark: { currentMarks[$0] ?? .unmarked })
-        let undoPick = try #require(undoPickResult)
-        #expect(undoPick.marks == [first: .unmarked])
-    }
-
-    // MARK: - Default Mark Shortcuts & Profile Migration
-
-    @Test func markShortcutsDefaultToPXUOutsideTextEntryAndYieldToUserOverrides() throws {
-        let profile = ShortcutProfile()
-        #expect(profile.validationProblems().isEmpty)
-        #expect(ShortcutAction.markPick.defaults == [ShortcutChord("p")])
-        #expect(ShortcutAction.markReject.defaults == [ShortcutChord("x")])
-        #expect(ShortcutAction.clearMark.defaults == [ShortcutChord("u")])
-
-        for action in [ShortcutAction.markPick, .markReject, .clearMark] {
-            #expect(action.group == .media)
-            #expect(action.scope == .asset)
-            #expect(!action.worksWhileTyping)
-            #expect(!action.repeats)
-            for chord in action.defaults {
-                #expect(chord.isValid && !chord.isReserved)
-                #expect(profile.conflicts(for: chord, assigning: action).isEmpty)
-                #expect(profile.matching(chord, in: [.media, .asset]) == action)
-            }
-        }
-
-        // User override on another overlapping action using P/X/U wins on decode, as does a direct override.
-        var custom = ShortcutProfile()
-        custom.set(ShortcutChord("p"), for: .resetPicture)
-        custom.set(ShortcutChord("x"), for: .quickExport)
-        custom.set(ShortcutChord("y"), for: .clearMark)
-        let decoded = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(custom))
-        #expect(decoded.validationProblems().isEmpty)
-        #expect(decoded.bindings(for: .resetPicture) == [ShortcutChord("p")])
-        #expect(decoded.bindings(for: .quickExport) == [ShortcutChord("x")])
-        #expect(decoded.bindings(for: .markPick).isEmpty)
-        #expect(decoded.bindings(for: .markReject).isEmpty)
-        #expect(decoded.bindings(for: .clearMark) == [ShortcutChord("y")])
     }
 }

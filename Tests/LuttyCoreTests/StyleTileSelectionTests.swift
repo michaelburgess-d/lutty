@@ -1,4 +1,5 @@
 import LuttyCore
+import LuttyTestSupport
 import Testing
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func choosingOneStyleReplacesOnlyWholeFrameLooksAndPreservesLocalMasks() {

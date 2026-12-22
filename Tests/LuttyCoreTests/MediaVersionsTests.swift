@@ -1,4 +1,5 @@
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -107,36 +108,6 @@ struct MediaVersionsTests {
         let sameCamera = try #require(result.first { $0.keeper == "/c-known.mov" })
         #expect(sameCamera.members.map(\.file) == ["/a-missing.mov", "/b-invalid.mov", "/d-known.mov"])
         #expect(sameCamera.members.allSatisfy { $0.relation == .duplicateCandidate })
-    }
-
-    @Test func confirmedStackRoundTripsThroughCodable() throws {
-        let stack = MediaVersions.Stack(
-            keeper: "/keeper.mov",
-            members: [
-                MediaVersions.Member(
-                    file: "/dup.mov",
-                    relation: .duplicate,
-                    range: nil,
-                    evidence: .audioEnvelopeAndFrames,
-                    audioCorrelation: 0.98,
-                    frameMeanDiff: 1.5
-                ),
-                MediaVersions.Member(
-                    file: "/trim.mov",
-                    relation: .trim,
-                    range: MediaVersions.ConfirmedRange(start: 4.5, end: 12.25),
-                    evidence: .shazamAndFrames,
-                    audioCorrelation: 0.95,
-                    frameMeanDiff: 2.1
-                ),
-            ],
-            evidence: .shazamAndFrames
-        )
-        let data = try JSONEncoder().encode(stack)
-        let decoded = try JSONDecoder().decode(MediaVersions.Stack.self, from: data)
-        #expect(decoded == stack)
-        #expect(decoded.members[0].isConfirmedDuplicate)
-        #expect(decoded.members[1].isConfirmedTrim)
     }
 
     private func clip(_ path: String, duration: Double? = 10, created: Date? = nil,

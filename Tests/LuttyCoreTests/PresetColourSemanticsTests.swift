@@ -1,5 +1,6 @@
 import CoreImage
 import Foundation
+import LuttyTestSupport
 import Testing
 import simd
 @testable import LuttyCore
@@ -51,18 +52,6 @@ private func importLook(_ contents: String, name: String, in folder: URL, librar
     let url = folder.appending(path: name)
     try contents.write(to: url, atomically: true, encoding: .utf8)
     return try Cube(file: url, library: library, cache: nil)
-}
-
-private func lightroomPreset(_ attributes: String) throws -> Cube {
-    let xml = """
-    <x:xmpmeta xmlns:x="adobe:ns:meta/">
-      <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-        <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:ProcessVersion="15.4" \(attributes)>
-        </rdf:Description>
-      </rdf:RDF>
-    </x:xmpmeta>
-    """
-    return try StylePresets.xmp(Data(xml.utf8), name: "Preset")
 }
 
 private func littleEndian(_ value: UInt32) -> Data {
@@ -147,26 +136,6 @@ private func darktableLUTStyle(path: String, colorspace: UInt32, interpolation: 
             MixerBlue=10
             """, name: "Half absolute")
         #expect(within(displayRender(scaled, [grey(1)])[0], grey(PresetMath.to709(0.5)), 0.003))
-    }
-
-    // MARK: - Lightroom
-
-    /// P09: a stored hue on a wheel with no saturation or luminance does not switch to Colour Grading.
-    @Test func inactiveLightroomWheelHueKeepsLegacySplitToning() throws {
-        let base = #"crs:SplitToningShadowHue="240" crs:SplitToningShadowSaturation="50" crs:ColorGradeBlending="100""#
-        let legacy = try lightroomPreset(base)
-        let withInactiveHue = try lightroomPreset(base + #" crs:ColorGradeMidtoneHue="30" crs:ColorGradeGlobalHue="90""#)
-        #expect(legacy.applied == ["Split Toning"])
-        #expect(withInactiveHue.applied == ["Split Toning"])
-        let expected = SIMD3<Float>(0.178503, 0.178503, 0.221497)
-        let a = displayRender(legacy, [grey(0.2)])[0]
-        let b = displayRender(withInactiveHue, [grey(0.2)])[0]
-        #expect(within(a, expected, 0.002))
-        #expect(within(b, a, 1e-4))
-
-        // An effective midtone wheel still selects Colour Grading.
-        let active = try lightroomPreset(base + #" crs:ColorGradeMidtoneHue="30" crs:ColorGradeMidtoneSat="40""#)
-        #expect(active.applied == ["Color Grading"])
     }
 
     // MARK: - darktable

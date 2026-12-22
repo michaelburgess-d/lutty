@@ -3,6 +3,7 @@ import CoreMedia
 import Foundation
 import LuttyCore
 import LuttyWorkflow
+import LuttyTestSupport
 import Testing
 
 /// A recorded timeline edit moves each clip's own titles and effects, not the ones it was recorded with.

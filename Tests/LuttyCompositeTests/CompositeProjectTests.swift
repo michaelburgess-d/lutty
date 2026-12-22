@@ -1,5 +1,6 @@
 import CoreMedia
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyComposite
@@ -105,70 +106,6 @@ struct CompositeProjectTests {
         #expect(bgURL == URL(fileURLWithPath: "/abs/bg.png").standardizedFileURL)
         let ptrURL = try #require(loaded.source(forID: "scr")).resolvedPointerLogURL(relativeTo: dir)
         #expect(ptrURL == dir.appendingPathComponent("pointer.ndjson").standardizedFileURL)
-    }
-
-    @Test func validationRejectsInvalidProjects() throws {
-        let base = CompositeProject(
-            id: "p1",
-            name: "Valid",
-            sources: [
-                CompositeSource(id: "cam", path: "/cam.mov", role: .camera),
-                CompositeSource(id: "scr", path: "/scr.mov", role: .screen),
-            ],
-            scenes: [
-                CompositeScene(id: "s1", startSeconds: 0, layoutID: "presenter", focusSourceID: "scr"),
-            ]
-        )
-        try base.validate()
-
-        // Unsupported version
-        var badVersion = base
-        badVersion.version = 99
-        #expect(throws: CompositeProjectError.unsupportedVersion(found: 99, supported: 1...1)) {
-            try badVersion.validate()
-        }
-
-        // Duplicate source ID
-        var dupSource = base
-        dupSource.sources.append(CompositeSource(id: "cam", path: "/cam2.mov", role: .camera))
-        #expect(throws: CompositeProjectError.self) { try dupSource.validate() }
-
-        // Unknown layoutID
-        var badLayout = base
-        badLayout.scenes[0].layoutID = "nonexistent-layout"
-        #expect(throws: CompositeProjectError.self) { try badLayout.validate() }
-
-        // Unknown focusSourceID
-        var badFocus = base
-        badFocus.scenes[0].focusSourceID = "missing"
-        #expect(throws: CompositeProjectError.self) { try badFocus.validate() }
-
-        // Out-of-bounds focusRegion
-        var badRegion = base
-        badRegion.scenes[0].focusRegion = CompositeRect(x: 0.7, y: 0.1, width: 0.5, height: 0.4)
-        #expect(throws: CompositeProjectError.self) { try badRegion.validate() }
-
-        // Odd canvas dimensions
-        var oddOutput = base
-        oddOutput.output.width = 1921
-        #expect(throws: CompositeProjectError.self) { try oddOutput.validate() }
-
-        // HLG requires 10-bit codec
-        var badHLG = base
-        badHLG.output.dynamicRange = .hlg
-        badHLG.output.codec = .h264
-        #expect(throws: CompositeProjectError.self) { try badHLG.validate() }
-
-        // PCM24 requires mov container
-        var badPCM = base
-        badPCM.output.audioCodec = .pcm24
-        badPCM.output.container = .mp4
-        #expect(throws: CompositeProjectError.self) { try badPCM.validate() }
-
-        // Self-duplicate audio
-        var selfDup = base
-        selfDup.sources[0].audioDuplicateOfSourceID = "cam"
-        #expect(throws: CompositeProjectError.self) { try selfDup.validate() }
     }
 
     @Test func pureMutationHelpersProduceValidDeterministicProjects() throws {

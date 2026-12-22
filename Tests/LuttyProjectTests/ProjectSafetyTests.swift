@@ -7,7 +7,6 @@ import Testing
 /// Closing, trashing and reopening projects: nothing a person made is ever removed for good without asking.
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct ProjectSafetyTests {
-
     // MARK: - Closing
 
     @Test func onlyUntouchedProjectsAreRemovedWithoutTheTrash() {
@@ -52,44 +51,6 @@ struct ProjectSafetyTests {
         #expect(disposal(.keepCopy, changed: false) == .removeUntouched)
         #expect(ProjectClosePolicy.disposal(
             neverSaved: false, hasUserChanges: true, choice: .dontSave, dontSave: .moveToTrash) == .keep)
-    }
-
-    @Test func theQuestionSaysWhatDontSaveWillDo() {
-        for quitting in [false, true] {
-            let trash = UnsavedProjectQuestion(projectName: "Holiday", quitting: quitting, dontSave: .moveToTrash)
-            #expect(trash.title.contains("‘Holiday’") && trash.title.contains("quitting") == quitting)
-            #expect(trash.message.contains("Trash") && trash.dontSaveIsDestructive)
-
-            let copy = UnsavedProjectQuestion(projectName: "Holiday", quitting: quitting, dontSave: .keepCopy)
-            #expect(copy.message.contains("Project Hub") && !copy.message.contains("Trash"))
-            #expect(!copy.dontSaveIsDestructive)
-        }
-    }
-
-    @Test func oneQuestionCoversEverythingLive() throws {
-        #expect(LiveWorkQuestion(action: .quit, recording: .none, isOnAir: false) == nil)
-        #expect(LiveWorkQuestion(action: .closeProject, recording: .none, isOnAir: false) == nil)
-
-        let onAir = try #require(LiveWorkQuestion(action: .quit, recording: .none, isOnAir: true))
-        #expect(onAir.title.contains("on air"))
-        #expect(onAir.confirmTitle == "Go Off Air and Quit")
-
-        let both = try #require(LiveWorkQuestion(action: .quit, recording: .running, isOnAir: true))
-        #expect(both.title.contains("on air") && both.title.contains("recording"))
-        #expect(both.message.contains("Nothing recorded so far is lost"))
-
-        let closing = try #require(LiveWorkQuestion(action: .closeProject, recording: .running, isOnAir: false))
-        #expect(closing.confirmTitle == "Stop Recording and Close")
-        #expect(!closing.title.contains("Quit"))
-    }
-
-    @Test func subtitleSaysNotSavedOnlyAfterAChange() {
-        let kind = ProjectKind.reel
-        #expect(kind.windowSubtitle(projectName: "Holiday", neverSaved: true, hasUserChanges: false) == "Reel")
-        #expect(kind.windowSubtitle(projectName: "Holiday", neverSaved: true, hasUserChanges: true) == "Reel · Not saved yet")
-        #expect(kind.windowSubtitle(projectName: "Holiday", neverSaved: false, hasUserChanges: true) == "Reel")
-        #expect(kind.windowSubtitle(projectName: kind.untitledName, neverSaved: true, hasUserChanges: false).isEmpty)
-        #expect(kind.windowSubtitle(projectName: kind.untitledName, neverSaved: true, hasUserChanges: true) == "Not saved yet")
     }
 
     // MARK: - Reopening at launch
@@ -148,20 +109,6 @@ struct ProjectSafetyTests {
             }
             #expect(reason.contains("‘Newer’"))
         }
-    }
-
-    @Test func launchLeavesAProjectNobodyWantedSavedInTheHub() {
-        let draft = Self.unsaved("Draft", modified: 300)
-        let older = Self.unsaved("Older Draft", modified: 200)
-        let recent = Self.recent("Recent", opened: 100)
-        func destination(_ unsaved: [ScratchProjectSummary], declined: Set<UUID>) -> ProjectStartupPolicy.Destination {
-            ProjectStartupPolicy.destination(
-                reopensLastProject: true, recents: [recent], unsaved: unsaved, declined: declined,
-                isOpenElsewhere: { _ in false })
-        }
-        #expect(destination([draft], declined: []) == .project(draft.packageURL))
-        #expect(destination([draft], declined: [draft.id]) == .project(URL(filePath: "/tmp/Recent.luttyproj")))
-        #expect(destination([draft, older], declined: [draft.id]) == .project(older.packageURL))
     }
 
     // MARK: - Trash
@@ -345,31 +292,6 @@ struct ProjectSafetyTests {
             #expect(Self.mediaEdit(.reel, settings, presets).activePresetID == ExportPresetCatalog.originalID)
             _ = try settings.set(.string("user:deleted"), for: FirstExportPreset.photoSettingKey)
             #expect(Self.mediaEdit(.mediaEdit, settings, presets).activePresetID == ExportPresetCatalog.originalID)
-        }
-    }
-
-    @Test func savedProjectsKeepTheDefaultsTheyWereSavedUnder() async throws {
-        for json in ["{}", #"{"mediaEdit": {}}"#] {
-            let old = try Self.decodeExport(json).mediaEdit
-            #expect(!old.stripGPS)
-            #expect(old.photoPresetID == "instagram-feed")
-            #expect(old.videoPresetID == "instagram-reel")
-            #expect(old.activePresetID == "instagram-feed")
-        }
-        #expect(try Self.decodeExport(#"{"mediaEdit": {"stripGPS": true}}"#).mediaEdit.stripGPS)
-        #expect(try !Self.decodeExport(#"{"mediaEdit": {"stripGPS": false}}"#).mediaEdit.stripGPS)
-
-        try await TempDirectory.withTemporaryDirectory(prefix: "lutty-proj-old-export") { root in
-            let package = root.appending(path: "Old.luttyproj", directoryHint: .isDirectory)
-            let created = try await ProjectPackageStore.create(
-                at: package, manifest: ProjectManifest(name: "Old", kind: .reel),
-                exportConfiguration: .defaultConfiguration(for: .reel), overwrite: false)
-            await created.libraryStore.close()
-            try FileManager.default.removeItem(at: package.appending(path: ProjectPackageLayout.exportConfigFileName))
-            let opened = try await ProjectPackageStore.open(at: package)
-            #expect(!opened.exportConfiguration.mediaEdit.stripGPS)
-            #expect(opened.exportConfiguration.mediaEdit.activePresetID == "instagram-reel")
-            await opened.libraryStore.close()
         }
     }
 

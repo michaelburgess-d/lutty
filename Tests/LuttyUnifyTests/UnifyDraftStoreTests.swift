@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyUnify
@@ -304,41 +305,6 @@ struct UnifyDraftStoreTests {
         #expect(try Data(contentsOf: url) == Data(bytes.utf8))
     }
 
-    @Test func unifyDraftCleanupLimitsEarlierVersionsToDraftNames() throws {
-        let root = try draftRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let legacy = root.appending(path: "\(try exitedPID())-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: false)
-        let oldDraft = legacy.appending(path: draftName())
-        try file(oldDraft)
-        let notes = legacy.appending(path: "notes.txt")
-        try file(notes)
-        let nested = legacy.appending(path: ".lutty-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: false)
-        try file(nested.appending(path: "movie.mp4"))
-        // An unrecognized folder at the root, and a link that resolves outside it.
-        let foreign = root.appending(path: "Projects", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: foreign, withIntermediateDirectories: false)
-        let foreignDraft = foreign.appending(path: draftName())
-        try file(foreignDraft)
-        try FileManager.default.createSymbolicLink(at: root.appending(path: "1-\(UUID().uuidString)"),
-                                                   withDestinationURL: foreign)
-        // Loose drafts from earlier versions: removed after an hour, and only with a draft's name.
-        let stale = root.appending(path: draftName())
-        let fresh = root.appending(path: draftName())
-        let named = root.appending(path: "Holiday.mp4")
-        for url in [stale, fresh, named] { try file(url) }
-        let hourAgo = Date().addingTimeInterval(-7200)
-        for url in [stale, named] {
-            try FileManager.default.setAttributes([.modificationDate: hourAgo], ofItemAtPath: url.path)
-        }
-
-        #expect(UnifyDraftStore.removeAbandoned(in: root) == 2)
-        #expect(!exists(oldDraft) && !exists(stale))
-        #expect(exists(notes) && exists(nested.appending(path: "movie.mp4")) && exists(legacy))
-        #expect(exists(foreignDraft) && exists(fresh) && exists(named))
-    }
-
     @Test func unifyDraftStoreRefusesALinkedRoot() throws {
         let target = try draftRoot()
         defer { try? FileManager.default.removeItem(at: target) }
@@ -353,14 +319,6 @@ struct UnifyDraftStoreTests {
         #expect(UnifyDraftStore.removeAbandoned(in: link) == 0)
         #expect(exists(stale))
         #expect(try FileManager.default.contentsOfDirectory(atPath: target.path) == [stale.lastPathComponent])
-    }
-
-    @Test func unifyDraftMessagesHideTemporaryPaths() throws {
-        let root = URL(filePath: "/var/folders/xy/T/Lutty Unify Drafts", directoryHint: .isDirectory)
-        let error = LuttyError.message("Output already exists at /private/var/folders/xy/T/Lutty Unify Drafts/"
-            + "123-\(UUID().uuidString)/\(draftName()).")
-        let message = UnifyDraftStore.userMessage(for: error, root: root)
-        #expect(message == "Output already exists at Lutty’s draft folder.")
     }
 }
 
@@ -386,12 +344,5 @@ struct UnifyInterruptionTests {
                               userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))])
         #expect(UnifyInterruption.classify(wrapped, cancelRequested: false)
             == .failed("Could not save the video: \(String(cString: strerror(EIO)))."))
-    }
-
-    @Test func unifyInterruptionTreatsOtherFailuresAsCancelledOnlyWhenRequested() {
-        #expect(UnifyInterruption.classify(CancellationError(), cancelRequested: false) == .cancelled)
-        let stopped = LuttyError.message("The writer stopped.")
-        #expect(UnifyInterruption.classify(stopped, cancelRequested: true) == .cancelled)
-        #expect(UnifyInterruption.classify(stopped, cancelRequested: false) == .failed("The writer stopped."))
     }
 }

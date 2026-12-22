@@ -3,6 +3,7 @@ import CoreImage
 import CoreMedia
 import Foundation
 import ImageIO
+import LuttyTestSupport
 import Testing
 import UniformTypeIdentifiers
 import simd
@@ -205,81 +206,6 @@ struct SmartMaskTests {
         for camKind in [SmartMaskKind.cameraHair, .cameraSkin, .cameraSky] {
             #expect(camKind.isSupported && camKind.isCameraAuxiliary)
         }
-    }
-
-    // MARK: 2. Enum semantics
-
-    @Test func smartModeSemanticsAndStackHelpers() {
-        #expect(StyleMaskMode.smart.usesBrush == false)
-        #expect(StyleMaskMode.smart.isSmart == true)
-        #expect(StyleMaskMode.brush.usesBrush == true)
-        #expect(StyleMaskMode.inverseBrush.usesBrush == true)
-        #expect(StyleMaskMode.whole.usesBrush == false)
-
-        var smartLayer = StyleLayerDecision(name: "Subject Warm", styleKey: "warm", strength: 0.75)
-        SmartMaskEditing.apply(SmartMaskConfig(kind: .subject), to: &smartLayer)
-
-        // StyleTileMembership ignores smart layers for both whole and brush.
-        let membership = StyleTileMembership(key: "warm", layers: [smartLayer])
-        #expect(membership.whole == .absent)
-        #expect(membership.brush == .absent)
-
-        // StyleTileSelection.toggle does not mistake a smart layer for a whole-frame layer.
-        var stack = [smartLayer]
-        let added = StyleTileSelection.toggle.apply(key: "warm", name: "Warm", to: &stack)
-        #expect(stack.count == 2)
-        #expect(added != smartLayer.id)
-
-        // StyleStackEditing.audition targets a smart-masked LUT layer when refining with brush.
-        let previewID = UUID()
-        let auditioned = StyleStackEditing.audition(key: "cool", name: "Cool", previewID: previewID,
-                                                    brushTarget: smartLayer.id, in: [smartLayer])
-        #expect(auditioned.count == 1)
-        #expect(auditioned[0].id == smartLayer.id && auditioned[0].styleKey == "cool")
-
-        // Summary formatting.
-        #expect(StyleStackEditing.summary(smartLayer) == "75%, Subject")
-        var invertedPerson = StyleLayerDecision(name: "Person", styleKey: "cool", strength: 1.0)
-        SmartMaskEditing.apply(SmartMaskConfig(kind: .person, refinement: SmartMaskRefinement(invert: true)), to: &invertedPerson)
-        #expect(StyleStackEditing.summary(invertedPerson) == "100%, Person, inverted")
-    }
-
-    // MARK: 3. Choice and invert mapping
-
-    @Test func choiceAndInvertMapping() {
-        var layer = StyleLayerDecision(name: "Layer 1", styleKey: "warm")
-        SmartMaskEditing.setChoice(.brush, on: &layer)
-        #expect(layer.mask == .brush && !layer.maskInverted)
-
-        SmartMaskEditing.setInverted(true, on: &layer)
-        #expect(layer.mask == .inverseBrush && layer.maskInverted)
-        SmartMaskEditing.setInverted(false, on: &layer)
-        #expect(layer.mask == .brush && !layer.maskInverted)
-
-        SmartMaskEditing.apply(SmartMaskConfig(kind: .subject), to: &layer)
-        #expect(layer.mask == .smart && !layer.maskInverted)
-        SmartMaskEditing.setInverted(true, on: &layer)
-        #expect(layer.mask == .smart && layer.maskInverted)
-        #expect(layer.smartMask?.refinement.invert == true)
-
-        // Choosing Brush from an inverted smart layer preserves invert as .inverseBrush and clears smartMask.
-        SmartMaskEditing.setChoice(.brush, on: &layer)
-        #expect(layer.mask == .inverseBrush)
-        #expect(layer.smartMask == nil)
-        #expect(layer.maskChoice == .brush && layer.maskInverted)
-
-        // Refinement edit keys.
-        var smartA = StyleLayerDecision(name: "Layer 1", styleKey: "warm")
-        SmartMaskEditing.apply(SmartMaskConfig(kind: .subject), to: &smartA)
-        var smartFeather = smartA
-        smartFeather.smartMask?.refinement.feather = 0.3
-        #expect(SmartMaskEditing.refinementEditKey(from: smartA, to: smartFeather) == "mask-feather.\(smartA.id.uuidString)")
-        var smartExpand = smartA
-        smartExpand.smartMask?.refinement.expand = 0.1
-        #expect(SmartMaskEditing.refinementEditKey(from: smartA, to: smartExpand) == "mask-expand.\(smartA.id.uuidString)")
-        var smartBoth = smartFeather
-        smartBoth.smartMask?.refinement.expand = 0.1
-        #expect(SmartMaskEditing.refinementEditKey(from: smartA, to: smartBoth) == nil)
     }
 
     // MARK: 4. Refinery math
@@ -576,33 +502,6 @@ struct SmartMaskTests {
         #expect(diff <= 0.002, "Smart mask viewer vs export diff \(diff)")
     }
 
-    // MARK: 8. preparedGrade fills smartMattes
-
-    @Test func preparedGradeFillsSmartMattesWithOverride() async throws {
-        let dir = try makeTempDir("lutty-smart-mask-prepared")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appending(path: "still.png")
-        try writeChartPNG(to: file)
-
-        let stub = StubMatteProvider()
-        let resolver = SmartMaskResolver(provider: stub, cache: AnalysisCache(directory: dir.appending(path: "cache")))
-        let config = SmartMaskConfig(kind: .subject)
-        var layer = StyleLayerDecision(name: "Warm", styleKey: "warm", strength: 0.9)
-        SmartMaskEditing.apply(config, to: &layer)
-
-        var grade = Grade()
-        grade.autoMode = .off
-        grade.styleLayers = [layer]
-        #expect(grade.smartMattes.isEmpty)
-
-        let prepared = try await SmartMaskResolver.$override.withValue(resolver) {
-            try await GradeEngine().preparedGrade(for: file, with: grade)
-        }
-        let matte = try #require(prepared.smartMattes.matte(for: config))
-        #expect(!matte.isEmpty)
-        #expect(stub.callCount == 1)
-    }
-
     // MARK: 9. EditHistory labels and conflict-free matte patching
 
     @Test func editHistoryLabelsAndMattePatchHasNoConflict() throws {
@@ -760,120 +659,7 @@ struct SmartMaskTests {
         }
     }
 
-    // MARK: 11. PortableEditRecipe
-
-    @Test func portableRecipeVersion5AndCopyEditsSemantics() throws {
-        var source = Grade()
-        var smartLayer = StyleLayerDecision(name: "Warm Subject", styleKey: "warm", strength: 0.7)
-        SmartMaskEditing.apply(
-            SmartMaskConfig(kind: .person, instances: [1, 2], sourceTime: 3.0,
-                            refinement: SmartMaskRefinement(invert: false, feather: 0.15, expand: 0.05)),
-            to: &smartLayer
-        )
-        let brushLayer = StyleLayerDecision(
-            name: "Cool Brush",
-            styleKey: "cool",
-            strength: 0.5,
-            mask: .brush,
-            strokes: [StyleBrushStroke(points: [StyleMaskPoint(x: 0.5, y: 0.5)], radius: 0.1)]
-        )
-        source.styleLayers = [smartLayer, brushLayer]
-
-        // Saved recipe: version 5, strips instances, sourceTime, and clip-specific brush strokes.
-        let saved = try PortableEditRecipe(name: "Portrait Look", grade: source, groups: [.styles])
-        #expect(saved.version == 5)
-        let roundTripped = try JSONDecoder().decode(PortableEditRecipe.self, from: JSONEncoder().encode(saved))
-        #expect(roundTripped.version == 5)
-        let appliedSaved = try roundTripped.applying(to: Grade(), groups: [.styles], availableStyles: [:])
-        #expect(appliedSaved.styleLayers.count == 2)
-        #expect(appliedSaved.styleLayers[0].mask == .smart)
-        #expect(appliedSaved.styleLayers[0].smartMask?.instances == nil)
-        #expect(appliedSaved.styleLayers[0].smartMask?.sourceTime == nil)
-        #expect(appliedSaved.styleLayers[0].smartMask?.refinement.feather == 0.15)
-        #expect(appliedSaved.styleLayers[1].mask == .brush)
-        #expect(appliedSaved.styleLayers[1].strokes.isEmpty)
-
-        // Mislabelled version 4 recipe with smart mask is rejected.
-        var raw = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as? [String: Any])
-        raw["version"] = 4
-        let mislabelled = try JSONDecoder().decode(PortableEditRecipe.self, from: JSONSerialization.data(withJSONObject: raw))
-        #expect(throws: Error.self) {
-            _ = try mislabelled.prepared(groups: [.styles], availableStyles: [:])
-        }
-
-        // Copy-edits keeps smart masks in portable form, strips hidden brush strokes on smart layers,
-        // and omits static brush layers instead of promoting them to whole-frame grades.
-        var sourceWithHiddenStrokes = source
-        sourceWithHiddenStrokes.styleLayers[0].strokes = [
-            StyleBrushStroke(points: [StyleMaskPoint(x: 0.2, y: 0.2)], radius: 0.1)
-        ]
-        let copied = try PortableEditRecipe(copyingEditsFrom: sourceWithHiddenStrokes, groups: [.styles])
-        #expect(copied.version == 5)
-        let appliedCopy = try copied.applying(to: Grade(), groups: [.styles], availableStyles: [:])
-        #expect(appliedCopy.styleLayers.count == 1)
-        #expect(appliedCopy.styleLayers[0].mask == .smart)
-        #expect(appliedCopy.styleLayers[0].smartMask?.kind == .person)
-        #expect(appliedCopy.styleLayers[0].smartMask?.instances == nil)
-        #expect(appliedCopy.styleLayers[0].strokes.isEmpty)
-
-        // Non-smart layer carrying stray smartMask is rejected by PortableEditRecipe.
-        var strayGrade = Grade()
-        var strayLayer = StyleLayerDecision(name: "Stray", styleKey: "warm", mask: .whole)
-        strayLayer.smartMask = SmartMaskConfig(kind: .subject)
-        strayGrade.styleLayers = [strayLayer]
-        #expect(throws: Error.self) {
-            _ = try PortableEditRecipe(name: "Bad", grade: strayGrade, groups: [.styles])
-        }
-        #expect(throws: Error.self) {
-            _ = try PortableEditRecipe(copyingEditsFrom: strayGrade, groups: [.styles])
-        }
-    }
-
     // MARK: 14. Workstream B Hardening Tests (Pre-Invert, Circular EDT, GPU Fine Edges, Cut Suppression, Overlay, Tracking Brush)
-
-    @Test func refinementAndConfigBackwardCompatibleCodableAndPruning() throws {
-        // Legacy SmartMaskRefinement JSON without new fields decodes with zero defaults.
-        let legacyRefJSON = Data(#"{"invert":true,"feather":0.2,"expand":-0.1}"#.utf8)
-        let decodedRef = try JSONDecoder().decode(SmartMaskRefinement.self, from: legacyRefJSON)
-        #expect(decodedRef.invert == true)
-        #expect(decodedRef.feather == 0.2)
-        #expect(decodedRef.expand == -0.1)
-        #expect(decodedRef.fineEdges == false)
-        #expect(decodedRef.cleanBlack == 0)
-        #expect(decodedRef.cleanWhite == 0)
-        #expect(decodedRef.temporalSmoothing == 0)
-        #expect(decodedRef.cutFadeFrames == 0)
-        #expect(decodedRef.isValid)
-
-        // Full SmartMaskRefinement + excludedSegments round-trip.
-        let fullRef = SmartMaskRefinement(
-            invert: false, feather: 0.15, expand: 0.1, fineEdges: true,
-            cleanBlack: 0.08, cleanWhite: 0.05, temporalSmoothing: 0.4, cutFadeFrames: 6
-        )
-        let segA = UUID()
-        let fullConfig = SmartMaskConfig(
-            kind: .subject, refinement: fullRef, excludedSegments: [segA]
-        )
-        let roundConfig = try JSONDecoder().decode(SmartMaskConfig.self, from: JSONEncoder().encode(fullConfig))
-        #expect(roundConfig == fullConfig)
-        #expect(roundConfig.excludedSegments == [segA])
-
-        // SmartMatteSet.prune drops superseded identities while retaining active ones.
-        var set = SmartMatteSet()
-        let id1 = SmartMaskConfig(kind: .subject).identity
-        let id2 = SmartMaskConfig(kind: .person).identity
-        let id3 = SmartMaskConfig(kind: .click, prompts: [SmartMaskPrompt(kind: .point(x: 0.5, y: 0.5, positive: true))]).identity
-        let m = try syntheticMatte(key: "prune-test")
-        set.insert(m, for: id1)
-        set.insert(m, for: id2)
-        set.insert(m, for: id3)
-        #expect(set.count == 3)
-        set.prune(keeping: [id1, id3])
-        #expect(set.count == 2)
-        #expect(set.matte(for: id1) != nil)
-        #expect(set.matte(for: id2) == nil)
-        #expect(set.matte(for: id3) != nil)
-    }
 
     @Test func preInvertDuplicateComplementarityAndPairedParallelBlending() throws {
         let width = 64
@@ -1141,28 +927,6 @@ struct SmartMaskTests {
         #expect(abs(gpuContrast - cpuContrast) < 35, "GPU and CPU 3-channel guided filter should agree closely")
     }
 
-    @Test func emptyMaskRubyAndAlphaOverlaysRenderBeforeFirstStroke() throws {
-        let engine = GradeEngine()
-        let source = CIImage(color: CIColor(red: 0.25, green: 0.55, blue: 0.30))
-            .cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
-        let emptyBrush = StyleLayerDecision(name: "Empty Brush", styleKey: "warm", strength: 1.0, mask: .brush, strokes: [])
-        var grade = Grade()
-        grade.styleLayers = [emptyBrush]
-
-        let base = engine.render(source, with: grade)
-        let ruby = engine.render(source, with: grade, maskOverlay: StyleMaskOverlay(layerID: emptyBrush.id, mode: .ruby))
-        let alpha = engine.render(source, with: grade, maskOverlay: StyleMaskOverlay(layerID: emptyBrush.id, mode: .alpha))
-
-        let rect = CGRect(x: 12, y: 12, width: 4, height: 4)
-        let basePx = try #require(ViewerParityFixtures.pixels(base, in: rect, engine: engine).first)
-        let rubyPx = try #require(ViewerParityFixtures.pixels(ruby, in: rect, engine: engine).first)
-        let alphaPx = try #require(ViewerParityFixtures.pixels(alpha, in: rect, engine: engine).first)
-
-        #expect(rubyPx.x > basePx.x + 0.20, "Ruby overlay on empty brush mask must tint unmasked frame red")
-        #expect(alphaPx.x < 0.02 && alphaPx.y < 0.02 && alphaPx.z < 0.02,
-                "Alpha overlay on empty brush mask must render solid black (0), got \(alphaPx)")
-    }
-
     @Test func brushMotionTrackInterpolationTrackerAndSmartBrushPromptExtractor() throws {
         // 1. BrushMotionTrack Codable, Hashable, interpolation (including shortest-arc rotation), and coverage.
         let track = BrushMotionTrack(
@@ -1275,26 +1039,6 @@ struct SmartMaskTests {
         // Full-frame subject needs no ROI crop (returns nil).
         let hugePrompts = [SmartMaskPrompt(kind: .box(x: 0.05, y: 0.05, width: 0.90, height: 0.90))]
         #expect(SmartBrushPromptExtractor.roiCropRect(for: hugePrompts, imageSize: CGSize(width: 3840, height: 2160)) == nil)
-    }
-
-    // MARK: 13. Real Vision probe (opt-in)
-
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["LUTTY_VISION_MASK_PROBE"] == "1"))
-    func realVisionPersonOnPortraitFixture() async throws {
-        let repoRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let portrait = repoRoot.appending(path: "Samples/Fixtures/Portrait-PD-Gardner-1863.jpg")
-        #expect(FileManager.default.fileExists(atPath: portrait.path))
-
-        let cacheDir = try makeTempDir("lutty-vision-probe-cache")
-        defer { try? FileManager.default.removeItem(at: cacheDir) }
-        let resolver = SmartMaskResolver(provider: VisionMatteProvider(), cache: AnalysisCache(directory: cacheDir))
-        let matte = try await resolver.matte(for: SmartMaskConfig(kind: .person), source: portrait, grade: Grade())
-        #expect(!matte.isEmpty)
-        #expect((0.05...0.80).contains(matte.coverage), "Expected coverage in 5%..80%, got \(matte.coverage)")
-        #expect(max(matte.image.width, matte.image.height) <= 1024)
     }
 }
 

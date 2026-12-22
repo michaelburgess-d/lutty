@@ -4,6 +4,7 @@ import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -52,89 +53,6 @@ struct TimelineTransitionTests {
         )
         #expect(status == kCVReturnSuccess)
         return try #require(buffer)
-    }
-
-    // MARK: - Model & Codable
-
-    @Test func transitionKindsMetadataClampingAndCodableRoundTrip() throws {
-        #expect(TimelineTransitionKind.allCases.count == 9)
-        for kind in TimelineTransitionKind.allCases {
-            #expect(!kind.displayName.isEmpty)
-        }
-        #expect(TimelineTransitionKind.slide.supportsDirection)
-        #expect(TimelineTransitionKind.wipe.supportsDirection)
-        #expect(TimelineTransitionKind.whipBlur.supportsDirection)
-        #expect(!TimelineTransitionKind.dissolve.supportsDirection)
-        #expect(TimelineTransitionKind.wipe.supportsFeather)
-        #expect(!TimelineTransitionKind.slide.supportsFeather)
-
-        for direction in TransitionDirection.allCases {
-            #expect(!direction.displayName.isEmpty)
-        }
-
-        let sectionID = UUID()
-        let clamped = TimelineTransition(
-            incomingSectionID: sectionID,
-            kind: .wipe,
-            duration: 99.0,
-            direction: .right,
-            feather: -2.0,
-            audioCrossfadeDuration: 10.0,
-            audioSplitOffset: -12.0
-        )
-        #expect(clamped.id == sectionID)
-        #expect(clamped.duration == 3.0)
-        #expect(clamped.feather == 0.0)
-        #expect(clamped.audioCrossfadeDuration == 3.0)
-        #expect(clamped.audioSplitOffset == -3.0)
-        #expect(clamped.isActive)
-
-        let tooShort = TimelineTransition(incomingSectionID: sectionID, kind: .dissolve, duration: 0.01)
-        #expect(tooShort.duration == 0.05)
-        #expect(tooShort.isActive)
-
-        let audioOnlySplit = TimelineTransition(
-            incomingSectionID: sectionID,
-            kind: .dissolve,
-            duration: 0.0,
-            audioSplitOffset: -0.5
-        )
-        #expect(audioOnlySplit.duration == 0.0)
-        #expect(audioOnlySplit.isActive)
-
-        let inactive = TimelineTransition(incomingSectionID: sectionID, kind: .dissolve, duration: 0.0, audioSplitOffset: 0.0)
-        #expect(!inactive.isActive)
-
-        // Codable round-trip on TimelineEdits
-        var edits = TimelineEdits()
-        let split4 = edits.split(at: 4.0, sourceDuration: 10.0)
-        let secondID = try #require(split4)
-        edits.setTransition(TimelineTransition(
-            incomingSectionID: secondID,
-            kind: .filmBurn,
-            duration: 0.65,
-            direction: .up,
-            feather: 0.25,
-            audioCrossfadeDuration: 0.80,
-            audioSplitOffset: -0.35
-        ))
-        #expect(edits.hasTransitions)
-        let encoded = try JSONEncoder().encode(edits)
-        let decoded = try JSONDecoder().decode(TimelineEdits.self, from: encoded)
-        #expect(decoded == edits)
-        #expect(decoded.transition(forIncomingSectionID: secondID)?.kind == .filmBurn)
-
-        // Empty transitions omit the key for backward compatibility.
-        var plain = TimelineEdits()
-        _ = plain.split(at: 4.0, sourceDuration: 10.0)
-        let plainData = try JSONEncoder().encode(plain)
-        let plainJSON = try #require(String(data: plainData, encoding: .utf8))
-        #expect(!plainJSON.contains("\"transitions\""))
-
-        // Legacy payload missing `transitions` key decodes cleanly.
-        let legacyDecoded = try JSONDecoder().decode(TimelineEdits.self, from: plainData)
-        #expect(!legacyDecoded.hasTransitions)
-        #expect(legacyDecoded.transitions.isEmpty)
     }
 
     // MARK: - Handle Clamping
@@ -469,36 +387,6 @@ struct TimelineTransitionTests {
                 #expect(center.r > center.b)
             }
         }
-    }
-
-    // MARK: - TransitionFrameMailbox
-
-    @Test func mailboxStoresRetrievesWithToleranceAndClears() throws {
-        let mailbox = TransitionFrameMailbox()
-        #expect(mailbox.latest() == nil)
-
-        let outBuf = try Self.makePixelBuffer()
-        let inBuf = try Self.makePixelBuffer()
-        let outID = UUID()
-        let inID = UUID()
-        let transition = TimelineTransition(incomingSectionID: inID, kind: .dissolve, duration: 0.4)
-        let payload = TransitionFramePayload(
-            editedTime: 3.0,
-            outgoingPixelBuffer: outBuf,
-            incomingPixelBuffer: inBuf,
-            outgoingSectionID: outID,
-            incomingSectionID: inID,
-            transition: transition,
-            progress: 0.5
-        )
-        mailbox.store(payload)
-
-        #expect(mailbox.latest()?.progress == 0.5)
-        #expect(mailbox.latest(near: 3.02, tolerance: 0.05)?.incomingSectionID == inID)
-        #expect(mailbox.latest(near: 3.50, tolerance: 0.05) == nil)
-
-        mailbox.clear()
-        #expect(mailbox.latest() == nil)
     }
 
     // MARK: - AudioEditing Extended Crossfades & J/L Cuts

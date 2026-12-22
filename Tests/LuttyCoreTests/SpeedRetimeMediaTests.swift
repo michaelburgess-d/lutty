@@ -2,6 +2,7 @@
 import CoreImage
 import CoreVideo
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -500,84 +501,6 @@ struct SpeedRetimeMediaTests {
         try #require(sought.count == expectedTail.count)
         let maxDiff = zip(sought, expectedTail).map { abs($0 - $1) }.max() ?? 0
         #expect(maxDiff < 1e-6, "Seeked ramp audio must match sequential export identically, maxDiff=\(maxDiff)")
-    }
-
-    // MARK: - 5. Retimed Target-Size, FPS Step-Down, Boundary Clicks & MKV Delivery / Input
-
-    @Test func retimedTargetSizeAndMKVDeliveryAndInput() async throws {
-        let dir = FileManager.default.temporaryDirectory.appending(path: "LuttyRetimeDelivery-\(UUID())")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let source = try await makeToneVideo(in: dir, name: "src.mov", durationSeconds: 1.0, fps: 15, frequencyHz: 440.0)
-        let sourceDuration = CMTime(value: 1, timescale: 1)
-
-        var grade = Grade()
-        let owner = try #require(grade.timeline.segments(sourceDuration: sourceDuration).first).id
-        let halfRate = try #require(RationalRate(numerator: 1, denominator: 2))
-        let slowOK = grade.timeline.setSpeed(segmentID: owner, rate: halfRate,
-                                             slowMotionMethod: .nearest, sourceDuration: sourceDuration)
-        try #require(slowOK)
-        let holdID = grade.timeline.insertFreezeFrame(
-            at: CMTime(value: 5, timescale: 15),
-            duration: CMTime(value: 1, timescale: 2),
-            sourceDuration: sourceDuration
-        )
-        try #require(holdID != nil)
-        // Edited duration = 2.0 s (half speed) + 0.5 s (freeze) = 2.5 s.
-
-        // A) Retimed Target-Size export
-        let targetLimit: Int64 = 350_000
-        let sizedOut = dir.appending(path: "retimed-sized.mp4")
-        try await ProductionExport.run(
-            source: source, grade: grade, destination: sizedOut,
-            preset: "custom", aspect: "keep", includeLocation: false,
-            settings: ["container": "mp4", "targetBytes": String(targetLimit)]
-        )
-        let attrs = try FileManager.default.attributesOfItem(atPath: sizedOut.path)
-        let actualSize = (attrs[.size] as? NSNumber)?.int64Value ?? 0
-        #expect(actualSize > 0 && actualSize <= targetLimit,
-                "Retimed target-size output=\(actualSize) bytes, limit=\(targetLimit)")
-        let sizedAsset = AVURLAsset(url: sizedOut, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        let sizedDuration = try await sizedAsset.load(.duration).seconds
-        #expect(abs(sizedDuration - 2.5) < 0.12, "Retimed target-size duration=\(sizedDuration), expected ~2.5 s")
-
-        // B) Retimed MKV output + MKV retimed input (requires ffmpeg in environment)
-        guard (try? FFmpegTools()) != nil else { return }
-
-        let mkvOut = dir.appending(path: "retimed.mkv")
-        try await ProductionExport.run(
-            source: source, grade: grade, destination: mkvOut,
-            preset: "custom", aspect: "keep", includeLocation: false,
-            settings: ["container": "mkv"]
-        )
-        #expect(FileManager.default.fileExists(atPath: mkvOut.path))
-        let preparedMKV = try await MediaFormats.prepareVideoWithWarnings(mkvOut)
-        let mkvAsset = preparedMKV.makeAsset(preciseTiming: true)
-        let mkvDuration = try await mkvAsset.load(.duration).seconds
-        #expect(abs(mkvDuration - 2.5) < 0.15, "Retimed MKV output duration=\(mkvDuration), expected ~2.5 s")
-
-        // Now use that MKV as retimed INPUT -> capture frame & export to MP4 at 2.0x!
-        var mkvInGrade = Grade()
-        let mkvDurTime = try await mkvAsset.load(.duration)
-        let mkvOwner = try #require(mkvInGrade.timeline.segments(sourceDuration: mkvDurTime).first).id
-        let doubleRate = try #require(RationalRate(numerator: 2, denominator: 1))
-        let fastOK = mkvInGrade.timeline.setSpeed(segmentID: mkvOwner, rate: doubleRate,
-                                                  slowMotionMethod: .nearest, sourceDuration: mkvDurTime)
-        try #require(fastOK)
-        let capturedMKV = try await GradeEngine().editedVideoFrame(from: mkvOut, at: 0.5, with: mkvInGrade)
-        #expect(!capturedMKV.isGap && capturedMKV.image.extent.width >= 64)
-
-        let fromMKVOut = dir.appending(path: "from-mkv-retimed.mp4")
-        try await ProductionExport.run(
-            source: mkvOut, grade: mkvInGrade, destination: fromMKVOut,
-            preset: "custom", aspect: "keep", includeLocation: false,
-            settings: ["container": "mp4"]
-        )
-        let fromMKVAsset = AVURLAsset(url: fromMKVOut, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        let fromMKVDuration = try await fromMKVAsset.load(.duration).seconds
-        #expect(abs(fromMKVDuration - (mkvDuration / 2.0)) < 0.15,
-                "Retimed MKV-input export duration=\(fromMKVDuration), expected ~\(mkvDuration / 2.0)")
     }
 
     // MARK: - 5b. Target-Size FPS Step-Down & Audio Boundary Discontinuity (Group 7)

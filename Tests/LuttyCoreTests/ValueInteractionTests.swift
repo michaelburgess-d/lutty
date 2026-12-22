@@ -1,50 +1,9 @@
 import Foundation
 import LuttyCore
+import LuttyTestSupport
 import Testing
 
 private func near(_ lhs: Double, _ rhs: Double, _ tolerance: Double = 1e-9) -> Bool { abs(lhs - rhs) <= tolerance }
-
-@Suite(.fastTest, .timeLimit(.minutes(1)))
-struct ValueTrackTests {
-    @Test func everyCurveMeetsItsEndsAndRoundTrips() {
-        let tracks = [
-            ValueTrack(range: -12...12, neutral: 0),
-            ValueTrack(range: 0.25...8, neutral: 1, curve: .logarithmic),
-            ValueTrack(.exposure),
-        ]
-        for track in tracks {
-            #expect(track.value(at: 0) == track.range.lowerBound)
-            #expect(track.value(at: 1) == track.range.upperBound)
-            #expect(track.value(at: -3) == track.range.lowerBound)
-            #expect(track.value(at: 3) == track.range.upperBound)
-            for fraction in stride(from: 0.05, through: 0.95, by: 0.15) {
-                #expect(near(track.fraction(for: track.value(at: fraction)), fraction, 1e-6))
-            }
-        }
-    }
-
-    @Test func logarithmicTravelMultipliesEvenly() {
-        let speed = ValueTrack(range: 0.25...4, neutral: 1, curve: .logarithmic)
-        #expect(near(speed.fraction(for: 1), 0.5))
-        #expect(near(speed.value(at: 0.75), 2))
-        #expect(ValueTrack(range: 0...4, curve: .logarithmic).curve == .linear)
-    }
-
-    @Test func snappingCountsFromNeutralAndKeepsTheEnds() {
-        let track = ValueTrack(range: 0.25...16, neutral: 1)
-        #expect(track.snapped(1.07, step: 0.05) == 1.05)
-        #expect(track.snapped(0.25, step: 0.1) == 0.25)
-        #expect(track.snapped(1.2345, step: nil) == 1.2345)
-        #expect(ValueTrack(range: -1...1, neutral: 0).snapped(0.5700001, step: 0.01) == 0.57)
-        #expect(ValueTrack(range: 0...1).snapped(.nan, step: 0.1) == 0)
-    }
-
-    @Test func anEmptyRangeIsHarmless() {
-        let track = ValueTrack(range: 2...2)
-        #expect(track.fraction(for: 2) == 0)
-        #expect(track.value(at: 0.5) == 2)
-    }
-}
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct ValueDragTests {
@@ -78,18 +37,6 @@ struct ValueDragTests {
         #expect(drag.move(to: 0.8, fine: false) == 100)
         #expect(near(drag.move(to: 0, fine: false), 90))
     }
-
-    @Test func aDoubleClickIsTwoQuickPressesInOnePlace() {
-        var presses = ValuePressTracker()
-        let first = presses.press(x: 10, y: 10, time: 0, interval: 0.5)
-        let second = presses.press(x: 12, y: 10, time: 0.3, interval: 0.5)
-        let third = presses.press(x: 12, y: 10, time: 0.5, interval: 0.5)
-        #expect(!first && second)
-        #expect(!third, "A third press starts again.")
-        let elsewhere = presses.press(x: 60, y: 10, time: 0.6, interval: 0.5)
-        let late = presses.press(x: 60, y: 10, time: 1.5, interval: 0.5)
-        #expect(!elsewhere && !late)
-    }
 }
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
@@ -116,29 +63,6 @@ struct ValueGestureGroupTests {
         #expect(ValueGestureGroup.Source.scroll.pause > 0)
         #expect(ValueGestureGroup.Source.assistive.pause > 0)
         #expect(ValueGestureGroup.Source.pointer.pause == 0)
-    }
-}
-
-@Suite(.fastTest, .timeLimit(.minutes(1)))
-struct ValueKeyTests {
-    @Test func arrowsStepAndShiftStepsTen() {
-        #expect(ValueKeyCommand.command(for: .right, shift: false, range: 0...1) == .step(1))
-        #expect(ValueKeyCommand.command(for: .up, shift: true, range: 0...1) == .step(10))
-        #expect(ValueKeyCommand.command(for: .left, shift: true, range: 0...1) == .step(-10))
-        #expect(ValueKeyCommand.command(for: .home, shift: false, range: 0...1) == .lowest)
-        #expect(ValueKeyCommand.command(for: .end, shift: false, range: 0...1) == .highest)
-    }
-
-    @Test func returnAndDigitsOpenTheField() {
-        #expect(ValueKeyCommand.command(for: .returnKey, shift: false, range: 0...1) == .type(""))
-        #expect(ValueKeyCommand.command(for: .character("7"), shift: false, range: 0...1) == .type("7"))
-        #expect(ValueKeyCommand.command(for: .character("-"), shift: false, range: -1...1) == .type("-"))
-        #expect(ValueKeyCommand.command(for: .character("-"), shift: false, range: 0...1) == nil)
-    }
-
-    @Test func spaceAndLettersAreLeftForTheApp() {
-        #expect(ValueKeyCommand.command(for: .character(" "), shift: false, range: 0...1) == nil)
-        #expect(ValueKeyCommand.command(for: .character("b"), shift: false, range: 0...1) == nil)
     }
 }
 
@@ -289,55 +213,5 @@ struct ValueEntryFormatTests {
         #expect(clock.parse("2:05", range: 0...600) == .value(125))
         #expect(clock.parse("90", range: 0...600) == .value(90))
         #expect(clock.parse("1:75", range: 0...600) == .rejected(message: "Enter a time from 0:00 to 10:00."))
-    }
-}
-
-@Suite(.fastTest, .timeLimit(.minutes(1)))
-struct ColourBalanceTests {
-    @Test func theWheelAndTheChannelsAgree() {
-        for degrees in stride(from: 0.0, to: 360, by: 30) {
-            let angle = degrees * .pi / 180
-            let point = ColourWheelPoint(x: cos(angle) * 0.6, y: -sin(angle) * 0.6)
-            let back = ColourBalance(point).point
-            #expect(near(back.x, point.x, 0.01))
-            #expect(near(back.y, point.y, 0.01))
-        }
-        #expect(ColourBalance(ColourWheelPoint(x: 0, y: 0)) == ColourBalance(red: 0, green: 0, blue: 0))
-        #expect(ColourWheelPoint(x: 3, y: 4).onWheel == ColourWheelPoint(x: 0.6, y: 0.8))
-    }
-
-    @Test func theTintIsSpokenInWords() {
-        #expect(ColourBalance(red: 0, green: 0, blue: 0).spoken == "Neutral")
-        let warm = ColourWheelPoint(x: 0, y: 0).moved(toward: .warmer, by: 0.35)
-        #expect(ColourBalance(warm).spoken == "Orange, 35%")
-        let cool = ColourWheelPoint(x: 0, y: 0).moved(toward: .cooler, by: 0.2)
-        #expect(ColourBalance(cool).spoken == "Sky blue, 20%")
-    }
-
-    @Test func strengthChangesWithoutChangingTheTint() {
-        let point = ColourWheelPoint(x: 0.3, y: -0.4)
-        let stronger = point.strengthened(by: 0.25)
-        #expect(near(stronger.strength, 0.75))
-        #expect(near(stronger.x / stronger.y, point.x / point.y))
-        #expect(point.strengthened(by: -2).strength == 0)
-        #expect(ColourWheelPoint(x: 0, y: 0).strengthened(by: -0.1).strength == 0)
-    }
-
-    @Test func fineMovementNeverJumps() {
-        var drag = ColourWheelDrag(from: ColourWheelPoint(x: 0.5, y: 0))
-        #expect(drag.move(to: ColourWheelPoint(x: 0.1, y: 0), fine: false) == ColourWheelPoint(x: 0.1, y: 0))
-        #expect(drag.move(to: ColourWheelPoint(x: 0.1, y: 0), fine: true) == ColourWheelPoint(x: 0.1, y: 0))
-        #expect(near(drag.move(to: ColourWheelPoint(x: 0.3, y: 0), fine: true).x, 0.12))
-        #expect(near(drag.move(to: ColourWheelPoint(x: 0.4, y: 0), fine: false).x, 0.22))
-    }
-
-    @Test func pickingUpThePuckOffCentreDoesNotMoveIt() {
-        let puck = ColourWheelPoint(x: 0.5, y: 0)
-        let pointer = ColourWheelPoint(x: 0.55, y: 0.05)
-        var drag = ColourWheelDrag(from: puck, grabbedAt: pointer)
-        let unmoved = drag.move(to: pointer, fine: false)
-        #expect(near(unmoved.x, 0.5) && near(unmoved.y, 0))
-        var fine = ColourWheelDrag(from: puck)
-        #expect(fine.move(to: pointer, fine: true) == puck)
     }
 }

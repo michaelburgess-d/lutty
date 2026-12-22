@@ -269,7 +269,7 @@ class CLI:
 
 def build_cli() -> Path:
     binary = subprocess.check_output(
-        [ROOT / "Scripts/build.sh", "cli", "--print-bin-path"],
+        [ROOT / "Scripts/dev", "build", "--profile", "cli", "--print-bin-path"],
         cwd=ROOT,
         text=True,
     )

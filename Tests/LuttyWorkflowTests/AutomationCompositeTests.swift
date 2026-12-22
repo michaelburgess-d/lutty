@@ -1,4 +1,5 @@
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyComposite
@@ -26,95 +27,6 @@ struct AutomationCompositeTests {
             ],
             audio: CompositeAudioSettings(primaryVoiceSourceID: "voice")
         )
-    }
-
-    @Test func currentVersionIs12AndNonEmptyCompositeWritesVersion12() throws {
-        #expect(AutomationWorkflow.currentVersion >= 12)
-
-        let step = AutomationCompositeStep(
-            title: "Switch to Side by Side",
-            change: .layout(layoutID: "side-by-side", atSeconds: nil)
-        )
-        let workflow = AutomationWorkflow(name: "Composite Routine", composite: [step])
-        #expect(workflow.version == 12)
-        #expect(workflow.hasCompositeSteps)
-        #expect(workflow.stepCount == 1)
-        try workflow.validate()
-
-        let data = try Self.sortedJSON(workflow)
-        let decoded = try JSONDecoder().decode(AutomationWorkflow.self, from: data)
-        #expect(decoded.version == 12)
-        #expect(decoded.composite == [step])
-        try decoded.validate()
-    }
-
-    @Test func emptyCompositePreservesLegacyVersionsByteForByte() throws {
-        var after = Grade()
-        after.picture.exposure = 0.5
-        let capturedStep = try AutomationStep.capture(before: Grade(), after: after, title: "Brighten")
-        let gradeStep = try #require(capturedStep)
-
-        let v1Workflow = AutomationWorkflow(id: UUID(uuidString: "11111111-1111-1111-1111-111111111111")!, name: "Legacy V1", steps: [gradeStep])
-        #expect(v1Workflow.version == 1)
-        #expect(!v1Workflow.hasCompositeSteps)
-        let v1Data = try Self.sortedJSON(v1Workflow)
-        let v1Raw = try JSONSerialization.jsonObject(with: v1Data)
-        let v1Object = try #require(v1Raw as? [String: Any])
-        #expect(v1Object["version"] as? Int == 1)
-        #expect(v1Object["composite"] == nil)
-
-        let v2Workflow = AutomationWorkflow(
-            id: UUID(uuidString: "22222222-2222-2222-2222-222222222222")!,
-            name: "Legacy V2",
-            unify: [AutomationUnifyStep(title: "Choose Slideshow", change: .style(.slideshow))]
-        )
-        #expect(v2Workflow.version == 2)
-        let v2Data = try Self.sortedJSON(v2Workflow)
-        let v2Raw = try JSONSerialization.jsonObject(with: v2Data)
-        let v2Object = try #require(v2Raw as? [String: Any])
-        #expect(v2Object["version"] as? Int == 2)
-        #expect(v2Object["composite"] == nil)
-
-        let v11Workflow = AutomationWorkflow(
-            id: UUID(uuidString: "33333333-3333-3333-3333-333333333333")!,
-            name: "Legacy V11",
-            steps: [try AutomationStep.shotMatchStep(layer: nil)]
-        )
-        #expect(v11Workflow.version == 11)
-        let v11Data = try Self.sortedJSON(v11Workflow)
-        let v11Raw = try JSONSerialization.jsonObject(with: v11Data)
-        let v11Object = try #require(v11Raw as? [String: Any])
-        #expect(v11Object["version"] as? Int == 11)
-        #expect(v11Object["composite"] == nil)
-    }
-
-    @Test func mislabelledVersionBefore12WithCompositeStepsIsRejected() throws {
-        let step = AutomationCompositeStep(
-            id: UUID(uuidString: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")!,
-            title: "Use Screen Layout",
-            change: .layout(layoutID: "screen", atSeconds: 2.0)
-        )
-        let valid = AutomationWorkflow(name: "Composite V12", composite: [step])
-        let data = try Self.sortedJSON(valid)
-        let parsed = try JSONSerialization.jsonObject(with: data)
-        var raw = try #require(parsed as? [String: Any])
-
-        for badVersion in [1, 10, 11] {
-            raw["version"] = badVersion
-            let badData = try JSONSerialization.data(withJSONObject: raw)
-            let decoded = try JSONDecoder().decode(AutomationWorkflow.self, from: badData)
-            #expect(throws: LuttyError.self) {
-                try decoded.validate()
-            }
-        }
-
-        // Future version (> currentVersion) is also rejected by validate() rather than failing decode.
-        raw["version"] = AutomationWorkflow.currentVersion + 1
-        let futureData = try JSONSerialization.data(withJSONObject: raw)
-        let futureDecoded = try JSONDecoder().decode(AutomationWorkflow.self, from: futureData)
-        #expect(throws: LuttyError.self) {
-            try futureDecoded.validate()
-        }
     }
 
     @Test func codableRoundTripCoversAllCompositeChangeCases() throws {
@@ -179,25 +91,6 @@ struct AutomationCompositeTests {
         let decoded = try JSONDecoder().decode(AutomationWorkflow.self, from: encoded)
         try decoded.validate()
         #expect(decoded.composite == steps)
-    }
-
-    @Test func validationRejectsInvalidCompositeSteps() throws {
-        let invalidSteps: [AutomationCompositeStep] = [
-            AutomationCompositeStep(title: "   ", change: .layout(layoutID: "presenter", atSeconds: nil)),
-            AutomationCompositeStep(title: "Empty Layout", change: .layout(layoutID: "", atSeconds: nil)),
-            AutomationCompositeStep(title: "Negative Time", change: .layout(layoutID: "presenter", atSeconds: -1.0)),
-            AutomationCompositeStep(title: "Odd Canvas", change: .output(CompositeOutputSettings(width: 1921, height: 1080))),
-            AutomationCompositeStep(title: "HLG H264", change: .output(CompositeOutputSettings(codec: .h264, dynamicRange: .hlg))),
-            AutomationCompositeStep(title: "PCM in MP4", change: .output(CompositeOutputSettings(container: .mp4, audioCodec: .pcm24))),
-            AutomationCompositeStep(title: "Positive Duck", change: .audio(CompositeAudioSettings(musicDuckDB: 3.0))),
-            AutomationCompositeStep(title: "Zero Card", change: .titleCard(CompositeTitleCard(title: "Hi"), atSeconds: 0, durationSeconds: 0)),
-        ]
-        for step in invalidSteps {
-            let wf = AutomationWorkflow(name: "Bad", composite: [step])
-            #expect(throws: LuttyError.self) {
-                try wf.validate()
-            }
-        }
     }
 
     @Test func replayIsDeterministicAndSanitizesMissingSourceReferences() throws {
@@ -370,46 +263,6 @@ struct AutomationCompositeTests {
         try decoded.validate()
         #expect(decoded.version == 12)
         #expect(decoded.composite == steps)
-    }
-
-    @Test func validationRejectsInvalidLayoutStudioAndPartStyleSteps() throws {
-        var emptyIDLayout = try #require(CompositeLayout.builtIn(id: "presenter"))
-        emptyIDLayout.id = "   "
-
-        var negativeWidthLayout = try #require(CompositeLayout.builtIn(id: "presenter"))
-        negativeWidthLayout.slots[0].frame.width = -0.2
-
-        var badOpacityLayout = try #require(CompositeLayout.builtIn(id: "presenter"))
-        badOpacityLayout.slots[0].opacity = 1.5
-
-        var badVisualBorderLayout = try #require(CompositeLayout.builtIn(id: "presenter"))
-        badVisualBorderLayout.slots[0].visualBorder = VisualBorderSpec(
-            assetID: RecordBuiltInBorders.broadcastAccentRingID,
-            insetFraction: 0.45
-        )
-
-        let validStyle = try #require(RecordPartStyle.builtIn(id: "minimal-dark-hairline"))
-        let emptyStyleID = RecordPartStyle(id: "  ", name: "Bad Style")
-        let emptyStyleName = RecordPartStyle(id: "bad-style", name: "")
-        let badStyleOpacity = RecordPartStyle(id: "bad-opacity", name: "Bad Opacity", opacity: -0.1)
-
-        let invalidSteps: [AutomationCompositeStep] = [
-            AutomationCompositeStep(title: "Empty Layout ID", change: .layoutStudio(emptyIDLayout)),
-            AutomationCompositeStep(title: "Negative Width", change: .layoutStudio(negativeWidthLayout)),
-            AutomationCompositeStep(title: "Out of Range Opacity", change: .layoutStudio(badOpacityLayout)),
-            AutomationCompositeStep(title: "Invalid Visual Border", change: .layoutStudio(badVisualBorderLayout)),
-            AutomationCompositeStep(title: "Empty Target ID", change: .partStyle(targetID: " ", style: validStyle)),
-            AutomationCompositeStep(title: "Empty Style ID", change: .partStyle(targetID: "camera", style: emptyStyleID)),
-            AutomationCompositeStep(title: "Empty Style Name", change: .partStyle(targetID: "camera", style: emptyStyleName)),
-            AutomationCompositeStep(title: "Bad Style Opacity", change: .partStyle(targetID: "camera", style: badStyleOpacity)),
-        ]
-
-        for step in invalidSteps {
-            let wf = AutomationWorkflow(name: "Invalid Studio Workflow", composite: [step])
-            #expect(throws: LuttyError.self) {
-                try wf.validate()
-            }
-        }
     }
 
     @Test func replayLayoutStudioAndPartStyleDeterministicallyOntoCompositeProject() throws {

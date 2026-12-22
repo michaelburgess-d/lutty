@@ -1,5 +1,6 @@
 import CoreImage
 import Foundation
+import LuttyTestSupport
 import Testing
 import simd
 @testable import LuttyCore
@@ -107,53 +108,5 @@ struct StyleSlotEditingTests {
         let redo = try #require(history.perform(.redo, current: { _ in restored }) { _ in .unmarked })
         let redone = try #require(redo.grades[asset])
         #expect(redone.look?.id == style.id && redone.strength == 0.5)
-    }
-
-    @Test func otherSlotChangesPromoteAndOrdinaryLayersAreUnaffected() throws {
-        let style = try plusOneStop()
-        let original = legacyGrade(style)
-        let legacy = slot(of: original)
-        // Nothing changed.
-        #expect(StyleStackEditing.committing([legacy] + original.styleLayers, slot: legacy, promotedID: UUID(),
-                                             to: original) == nil)
-        // Hiding the row, or strength with another change, needs a layer: one grade change promotes the look.
-        var hidden = legacy
-        hidden.enabled = false
-        hidden.strength = 0.4
-        let promotedID = UUID()
-        let promoted = try #require(StyleStackEditing.committing([hidden] + original.styleLayers, slot: legacy,
-                                                                 promotedID: promotedID, to: original))
-        #expect(promoted.look == nil && promoted.styleLayers.count == 2)
-        #expect(promoted.styleLayers[0].id == promotedID && !promoted.styleLayers[0].enabled
-                    && promoted.styleLayers[0].strength == 0.4 && promoted.styleLayers[1] == original.styleLayers[0])
-        // Reordering promotes and keeps the displayed order.
-        let reordered = try #require(StyleStackEditing.committing(original.styleLayers + [legacy], slot: legacy,
-                                                                  promotedID: promotedID, to: original))
-        #expect(reordered.look == nil && reordered.styleLayers.map(\.id) == [original.styleLayers[0].id, promotedID])
-        // Out-of-range strength is clamped.
-        var loud = legacy
-        loud.strength = 3
-        #expect(StyleStackEditing.committing([loud] + original.styleLayers, slot: legacy, promotedID: UUID(),
-                                             to: original)?.strength == 1)
-
-        // The slot's merge key is only for its strength; layer edits keep their own keys, and a new look is a new edit.
-        var layerStrength = original
-        layerStrength.styleLayers[0].strength = 0.9
-        #expect(StyleStackEditing.slotStrengthEditKey(from: original, to: layerStrength) == nil)
-        var noLook = Grade()
-        noLook.strength = 0.5
-        #expect(StyleStackEditing.slotStrengthEditKey(from: Grade(), to: noLook) == nil)
-        var otherLook = original
-        otherLook.look = Cube(stock: .warm)
-        otherLook.strength = 0.5
-        #expect(StyleStackEditing.slotStrengthEditKey(from: original, to: otherLook) == nil)
-        var both = original
-        both.strength = 0.5
-        both.picture.exposure = 0.2
-        #expect(StyleStackEditing.slotStrengthEditKey(from: original, to: both) == nil)
-        var withShotMatch = original
-        withShotMatch.strength = 0.5
-        withShotMatch.shotMatch = ShotMatchLayer(parameters: ShotMatchParameters(exposureEV: 0.2))
-        #expect(StyleStackEditing.slotStrengthEditKey(from: original, to: withShotMatch) == nil)
     }
 }

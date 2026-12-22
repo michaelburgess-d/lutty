@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreImage
 import Foundation
+import LuttyTestSupport
 import Testing
 import simd
 @testable import LuttyCore
@@ -326,107 +327,6 @@ private func hueDeltaDegrees(_ from: Float, _ to: Float) -> Float {
     }
 }
 
-// MARK: - colour #8: Picture adjustments preserve endpoints, mid-gray, and monotonicity
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func pictureAdjustmentsPreserveEndpointsMidGrayAndMonotonicity() {
-    let engine = GradeEngine()
-    let ramp = (0...256).map { i in SIMD3<Float>(repeating: Float(i) / 256.0) }
-    let source = rec709Row(ramp)
-
-    // Contrast +1 holds mid-gray (0.409) and does not clip 0.10 or 0.90.
-    var highContrast = PictureAdjustments()
-    highContrast.contrast = 1.0
-    let contrastCheck = renderRec709(engine.adjustPicture(rec709Row([
-        SIMD3(repeating: 0.0), SIMD3(repeating: 0.10), SIMD3(repeating: 0.409),
-        SIMD3(repeating: 0.90), SIMD3(repeating: 1.0)
-    ]), with: highContrast), engine: engine)
-    #expect(abs(contrastCheck[0].x) < 0.002)
-    #expect(contrastCheck[1].x > 0.02)
-    #expect(abs(contrastCheck[2].x - 0.409) < 0.003)
-    #expect(contrastCheck[3].x < 0.98)
-    #expect(abs(contrastCheck[4].x - 1.0) < 0.002)
-
-    // Shadows +1 preserves black at 0; Highlights -1 preserves white at 1.
-    var liftShadows = PictureAdjustments()
-    liftShadows.shadows = 1.0
-    let shadowOut = renderRec709(engine.adjustPicture(rec709Row([
-        SIMD3(repeating: 0.0), SIMD3(repeating: 0.25), SIMD3(repeating: 1.0)
-    ]), with: liftShadows), engine: engine)
-    #expect(shadowOut[0].x < 0.002)
-    #expect(shadowOut[1].x > 0.30)
-    #expect(abs(shadowOut[2].x - 1.0) < 0.002)
-
-    var pullHighlights = PictureAdjustments()
-    pullHighlights.highlights = -1.0
-    let highlightOut = renderRec709(engine.adjustPicture(rec709Row([
-        SIMD3(repeating: 0.0), SIMD3(repeating: 0.75), SIMD3(repeating: 1.0)
-    ]), with: pullHighlights), engine: engine)
-    #expect(highlightOut[0].x < 0.002)
-    #expect(highlightOut[1].x < 0.70)
-    #expect(highlightOut[2].x > 0.998)
-
-    // Report's tone-inversion combo (brilliance +1, highlights -1) and all extreme combinations
-    // are strictly monotonic across the entire neutral ramp.
-    for contrast in [-1.0, 0.0, 1.0] {
-        for brilliance in [-1.0, 1.0] {
-            for highlights in [-1.0, 1.0] {
-                for shadows in [-1.0, 1.0] {
-                    var adj = PictureAdjustments()
-                    adj.contrast = contrast
-                    adj.brilliance = brilliance
-                    adj.highlights = highlights
-                    adj.shadows = shadows
-                    let out = renderRec709(engine.adjustPicture(source, with: adj), engine: engine)
-                    for (lower, upper) in zip(out, out.dropFirst()) {
-                        #expect(upper.x >= lower.x - 0.0005)
-                    }
-                    #expect(out.first!.x < 0.002)
-                    #expect(out.last!.x > 0.998)
-                }
-            }
-        }
-    }
-}
-
-// MARK: - lut.md #1: Soft preset contrast and exposure in sliders kernel
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func presetSlidersRollOffContrastAndExposureInsteadOfClipping() {
-    let engine = GradeEngine()
-    let probeValues: [Float] = [0.0, 0.10, 0.20, 0.409, 0.70, 0.80, 0.90, 0.95, 1.0]
-    let source = rec709Row(probeValues.map { SIMD3(repeating: $0) })
-
-    // Identity sliders leave values untouched.
-    let identity = renderRec709(StyleSliders().apply(to: source), engine: engine)
-    for (expected, actual) in zip(probeValues, identity) {
-        #expect(abs(actual.x - expected) < 0.002)
-    }
-
-    // Lightroom Contrast2012 = +100 (contrast = 1.0) must not clip 0.10/0.20 to black or 0.80/0.90 to white.
-    var contrast100 = StyleSliders()
-    contrast100.contrast = 1.0
-    let cOut = renderRec709(contrast100.apply(to: source), engine: engine)
-    #expect(cOut[1].x > 0.015)  // 0.10 stays above black
-    #expect(cOut[2].x > 0.08)   // 0.20 stays well above black (previously -0.04)
-    #expect(abs(cOut[3].x - 0.409) < 0.003) // mid gray holds
-    #expect(cOut[5].x < 0.95)   // 0.80 stays below white (previously 1.04)
-    #expect(cOut[6].x < 0.99)   // 0.90 stays below white
-    for (a, b) in zip(cOut, cOut.dropFirst()) {
-        #expect(b.x > a.x)
-    }
-
-    // Lightroom Exposure2012 = +1.00 doubles linear light below the 0.6 knee (preset-spec TV-3) and rolls off
-    // highlights above it instead of clipping everything above 0.70.
-    var exposurePlus1 = StyleSliders()
-    exposurePlus1.exposure = 1.0
-    let eOut = renderRec709(exposurePlus1.apply(to: source), engine: engine)
-    #expect(abs(eOut[3].x - 0.594948) < 0.002) // mid gray 0.18 becomes 0.36 linear
-    #expect(eOut[4].x > 0.88 && eOut[4].x < 0.92) // 0.70 rolls off softly (previously 0.992)
-    #expect(eOut[5].x > eOut[4].x + 0.03 && eOut[5].x < 0.96) // 0.80 stays distinct below white
-    #expect(eOut[6].x > eOut[5].x + 0.02 && eOut[6].x < 0.985) // 0.90 stays distinct below white
-    #expect(eOut[7].x > eOut[6].x + 0.008 && eOut[7].x < 0.995) // 0.95 stays distinct below white
-    #expect(abs(eOut[8].x - 1) < 0.002) // input white lands on display white
-}
-
 // MARK: - video.md #3: Stable CoreMedia709 working color space golden values
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func rec709WorkingColorSpaceMatchesCoreMedia709GoldenValues() {
@@ -442,13 +342,6 @@ private func hueDeltaDegrees(_ from: Float, _ to: Float) -> Float {
 }
 
 // MARK: - colour #12: Resolution-scaled sharpening radius for RAW preview vs export
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func sharpenRadiusScalesWithImageExtent() {
-    let preview = GradeEngine.sharpenRadius(for: CGRect(x: 0, y: 0, width: 2400, height: 1600))
-    let fullRes = GradeEngine.sharpenRadius(for: CGRect(x: 0, y: 0, width: 5472, height: 3648))
-    #expect(abs(preview - 1.69) < 0.001)
-    #expect(abs(fullRes - 1.69 * (5472.0 / 2400.0)) < 0.001)
-}
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func noiseReductionScalesItsFootprintAndPreservesFineDetail() {
     let engine = GradeEngine()

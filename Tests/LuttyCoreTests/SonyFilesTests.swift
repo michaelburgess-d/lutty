@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreMedia
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -150,29 +151,6 @@ struct SonyFilesTests {
 
     // MARK: Damaged and hostile files
 
-    @Test func aLargeFileCostsAFewKilobytes() throws {
-        // A gigabyte of media that must not be touched.
-        let clip = SonyFixture.Clip(look: SonyFixture.look(size: 33)).bytes
-        let header = Array(clip[0..<20])
-        let rest = Array(clip[20...])
-        let gap: Int64 = 1 << 30
-        let padding = SonyFixture.be(1, 4) + Array("free".utf8) + SonyFixture.be(Int(gap), 8)
-        let source = SonyByteSource(size: Int64(clip.count) + gap, limit: 1 << 20) { offset, count in
-            (offset..<offset + Int64(count)).map { position in
-                if position < 20 { return header[Int(position)] }
-                if position < 20 + gap {
-                    let index = Int(position - 20)
-                    return index < padding.count ? padding[index] : { Issue.record("read inside the padding"); return 0 }()
-                }
-                return rest[Int(position - 20 - gap)]
-            }
-        }
-        let movie = try #require(try SonyMP4(source))
-        #expect(SonyClipXML(try #require(try movie.xml()))?.colour?.logProfile == .slog3Cine)
-        #expect(source.bytesRead < 4096)
-        #expect(source.readCount < 24)
-    }
-
     @Test func truncatedClipsNeverTrap() throws {
         let clip = SonyFixture.Clip(frames: [SonyFixture.frame(size: 0)], look: SonyFixture.look(size: 2), videoFrames: 250).bytes
         for length in 0..<clip.count {
@@ -233,33 +211,7 @@ struct SonyFilesTests {
         #expect(SonyClipXML([UInt8](repeating: 0x20, count: SonyClipXML.maximumLength + 1)) == nil)
     }
 
-    @Test func aMissingFileOrFolderIsNotAClip() async throws {
-        let folder = try TemporaryFolder()
-        #expect(try await SonyClipInfo.read(folder.url) == nil)
-        #expect(try await SonyClipInfo.read(folder.url.appending(path: "none.mp4")) == nil)
-        #expect(try await SonyEmbeddedLook.read(folder.url.appending(path: "none.mp4")) == nil)
-    }
-
     // MARK: Look
-
-    @Test func theEmbeddedLookBecomesATechnicalLUT() async throws {
-        let file = try TemporaryFile("mp4", SonyFixture.Clip(look: SonyFixture.look(name: "../Evening Look.cube")).bytes)
-        let look = try #require(try await SonyEmbeddedLook.read(file.url))
-        #expect(look.name == "Evening Look")
-        #expect(look.suggestedFileName == "Evening Look.cube")
-        #expect(look.dimension == 3)
-        #expect(look.cube.title == "Evening Look")
-        #expect(look.cube.canBeTechnical)
-        let value = try #require(look.cube.evaluate(SIMD3(0.25, 0.5, 1)))
-        #expect(value == SIMD3(0.75, 0.5, 0))
-
-        // Saved to the user's library it is the same look.
-        let saved = try TemporaryFile("cube", Array(look.fileData))
-        #expect(try Cube(file: saved.url).contentFingerprint == look.cube.contentFingerprint)
-
-        let plain = try TemporaryFile("mp4", SonyFixture.Clip().bytes)
-        #expect(try await SonyEmbeddedLook.read(plain.url) == nil)
-    }
 
     @Test func aDamagedLookIsRefused() {
         let look = SonyFixture.look(size: 2)
@@ -275,25 +227,6 @@ struct SonyFilesTests {
     }
 
     // MARK: Raw
-
-    @Test func rawFocusAndFullSizeJPEG() async throws {
-        let file = try TemporaryFile("arw", SonyFixture.raw())
-        let raw = try #require(try await SonyRawFile.read(file.url))
-        #expect(raw.focus?.point == CGPoint(x: 0.25, y: 0.25))
-        #expect(raw.focus?.frame == CGSize(width: 64.0 / 7008, height: 73.0 / 4672))
-        #expect(raw.creativeLook == "Standard")
-        #expect(raw.fullSizeJPEGSize == CGSize(width: 7008, height: 4672))
-        #expect(try await SonyRawFile.fullSizeJPEG(of: file.url) == Data(SonyFixture.hex("FFD8 0102 FFD9")))
-    }
-
-    @Test(arguments: [(1, 0.25, 0.9), (2, 0.75, 0.9), (3, 0.75, 0.1), (4, 0.25, 0.1),
-                      (5, 0.1, 0.75), (6, 0.9, 0.75), (7, 0.9, 0.25), (8, 0.1, 0.25)])
-    func focusFollowsOrientation(orientation: Int, x: Double, y: Double) {
-        // A point a quarter across and a tenth down, in Vision's lower-left coordinates.
-        let focus = SonyRawFile.Focus(point: CGPoint(x: 0.25, y: 0.1), frame: nil)
-        let rect = focus.visionRect(orientation: orientation)
-        #expect(abs(rect.midX - x) < 1e-9 && abs(rect.midY - y) < 1e-9)
-    }
 
     @Test func missingOrFalseRawFieldsReadAsNil() throws {
         func raw(_ bytes: [UInt8]) throws -> SonyRawFile? { try SonyRawFile(SonyByteSource(bytes, limit: 1 << 20)) }

@@ -9,25 +9,6 @@ import LuttyTestSupport
 
 @Suite(.serialized, .tags(.media), .mediaTest, .timeLimit(.minutes(1)))
 struct FrameFinderTests {
-    @Test func creditCueBoundariesAndOverlaps() throws {
-        let cues = [
-            FrameCue(id: 1, number: nil, start: 1, end: 2, text: "Second"),
-            FrameCue(id: 2, number: nil, start: 0, end: 1.5, text: "<i>First</i>\n&amp; more"),
-        ]
-        let renderer = FrameCreditRenderer(credit: FrameCredit(subtitleOffset: 0.25, track: 2), cues: cues)
-        #expect(renderer.subtitle(at: 0.249) == "")
-        #expect(renderer.subtitle(at: 0.25) == "First & more")
-        #expect(renderer.subtitle(at: 1.25) == "First & more  •  Second")
-        #expect(renderer.subtitle(at: 1.75) == "Second")
-        #expect(renderer.subtitle(at: 2.25) == "")
-        let shifted = FrameCreditRenderer(credit: FrameCredit(subtitleOffset: 0.2, track: 1), cues: [
-            FrameCue(id: 1, number: nil, start: 0.1, end: 0.4, text: "Shifted"),
-        ])
-        #expect(shifted.subtitle(at: 0.3) == "Shifted")
-        #expect(shifted.subtitle(at: 0.6) == "")
-        #expect(throws: (any Error).self) { try FrameCredit(title: "Title", scale: 10).validate() }
-    }
-
     private func reds(_ image: CIImage, _ context: CIContext, x: Int = 0, y: Int,
                       width: Int? = nil, height: Int = 1) -> [UInt8] {
         let width = width ?? Int(image.extent.width)
@@ -70,113 +51,6 @@ struct FrameFinderTests {
         #expect(try sample(options, match: false) > film)
         options.bookLook = FrameLook(style: "print", strength: 1.01)
         #expect(throws: (any Error).self) { try FrameTreatment(options, matchVideo: true) }
-    }
-
-    @Test func subtitleOnlyPreviewStaysCleanInSilence() async throws {
-        try await TempDirectory.withTemporaryDirectory(prefix: "frame-credit") { dir in
-            let file = dir.appendingPathComponent("short.mp4")
-            let sidecar = dir.appendingPathComponent("short.vtt")
-            try await writeTestVideo(to: file, width: 312, height: 176, frameCount: 6, colorForFrame: { _ in (0, 0, 0) })
-            try "WEBVTT\n\n00:00.000 --> 00:00.100\n<i>Line</i>\n".write(to: sidecar, atomically: true, encoding: .utf8)
-            let options = FrameOptions(count: 1, credit: FrameCredit(sidecar: sidecar))
-            let plan = try await FrameFinder.plan(source: file, grade: nil,
-                                                  targets: [FrameTarget(time: 0), FrameTarget(time: 0.1)], options: options)
-            try #require(plan.picks.count == 2)
-            let session = try await FrameSession(file, grade: nil, plan: plan)
-            let active = CIImage(cgImage: try await session.preview(plan.picks[0], longEdge: 320))
-            let silent = CIImage(cgImage: try await session.preview(plan.picks[1], longEdge: 320))
-            let context = session.engine.context
-            #expect(reds(active, context, x: 140, y: 5, width: 32, height: 18).contains { $0 > 100 })
-            #expect(reds(active, context, y: 160, height: 16).allSatisfy { $0 < 15 })
-            #expect(reds(active, context, y: 0, width: 100, height: 25).allSatisfy { $0 < 15 })
-            #expect(reds(silent, context, y: 0, height: 176).allSatisfy { $0 < 15 })
-        }
-    }
-
-    @Test func creditFitsTitleAndUsesActualClocks() throws {
-        let cues = [FrameCue(id: 1, number: 1, start: 2, end: 3, text: "Dialogue")]
-        let credit = FrameCredit(title: "Title (2026)", track: 1)
-        let renderer = FrameCreditRenderer(credit: credit, cues: cues)
-        var pick = FramePick(id: 1, requested: 0, time: 1, source: 2, value: 1, timescale: 1, groups: [0])
-        // Twice the reference width makes the 10.5-point label exactly 21 pixels high.
-        let frame = CIImage(color: .black).cropped(to: CGRect(x: 4, y: 8, width: 624, height: 352))
-        let context = GradeEngine().context
-        let labelled = try renderer.render(frame, pick: pick)
-        #expect(labelled.extent == frame.extent)
-        let top = reds(labelled, context, y: 351)
-        let start = try #require(top.firstIndex { $0 > 40 })
-        #expect(start > 400 && start < 520)
-        #expect(top[623] > 50 && top[623] < 100)
-        #expect(reds(labelled, context, x: 623, y: 331, width: 1)[0] == top[623])
-        #expect(reds(labelled, context, y: 330).allSatisfy { $0 == 0 })
-        let band = reds(labelled, context, y: 331, height: 21)
-        #expect(band.contains { $0 > 220 })
-        let bottom = reds(labelled, context, y: 0, height: 48)
-        let brightest = try #require(bottom.max())
-        #expect(brightest > 120 && brightest < 230)
-        #expect(reds(labelled, context, y: 0, width: 200, height: 48).allSatisfy { $0 == 0 })
-        #expect(reds(labelled, context, x: 424, y: 0, width: 200, height: 48).allSatisfy { $0 == 0 })
-
-        var longer = credit
-        longer.title = "A considerably longer title (2026)"
-        let wide = try FrameCreditRenderer(credit: longer, cues: cues).render(frame, pick: pick)
-        let wideStart = try #require(reds(wide, context, y: 351).firstIndex { $0 > 40 })
-        #expect(wideStart < start - 60)
-        longer.title = String(repeating: "Long title ", count: 80)
-        let truncated = FrameCreditRenderer(credit: longer, cues: [])
-        let fitted = try truncated.render(frame, pick: pick)
-        #expect(fitted.extent == frame.extent)
-        var later = pick
-        later.time = 9
-        let clock = reds(fitted, context, x: 560, y: 331, width: 64, height: 21)
-        let changed = try truncated.render(frame, pick: later)
-        #expect(reds(changed, context, x: 560, y: 331, width: 64, height: 21) != clock)
-
-        var scaled = credit
-        scaled.scale = 1.5
-        let large = try FrameCreditRenderer(credit: scaled, cues: cues).render(frame, pick: pick)
-        #expect(reds(large, context, x: 623, y: 322, width: 1)[0] > 50)
-
-        pick.time = 1.9999
-        pick.requested = 9
-        #expect(try reds(renderer.render(frame, pick: pick), context, y: 331, height: 21) == band)
-        pick.time = 4
-        #expect(try reds(renderer.render(frame, pick: pick), context, y: 331, height: 21) != band)
-        pick.time = 1
-        pick.source = 3
-        let silent = try renderer.render(frame, pick: pick)
-        #expect(reds(silent, context, y: 331, height: 21) == band)
-        #expect(reds(silent, context, y: 0, height: 48).allSatisfy { $0 == 0 })
-    }
-
-    @Test func outlinedSubtitlesWrapOnWhiteAndFontsReplay() throws {
-        let old = Data(#"{"title":"Film","scale":1,"subtitleOffset":0,"track":1}"#.utf8)
-        var credit = try JSONDecoder().decode(FrameCredit.self, from: old)
-        #expect(credit.creditFont == nil && credit.subtitleFont == nil)
-        let pick = FramePick(id: 1, requested: 0, time: 0, source: 0, value: 0, timescale: 1, groups: [0])
-        let frame = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 624, height: 352))
-        let context = GradeEngine().context
-        let cues = [FrameCue(id: 1, number: nil, start: 0, end: 1, text: String(repeating: "Dialogue ", count: 30))]
-        func render(_ settings: FrameCredit) throws -> CIImage {
-            try FrameCreditRenderer(credit: settings, cues: cues).render(frame, pick: pick)
-        }
-        let labelled = try render(credit)
-        let band = reds(labelled, context, y: 331, height: 21)
-        #expect((140...200).contains(reds(labelled, context, x: 623, y: 351, width: 1)[0]))
-        for y in [12, 40] {
-            #expect(reds(labelled, context, x: 200, y: y, width: 224, height: 24).contains { $0 < 180 })
-        }
-        #expect(reds(labelled, context, y: 0, width: 10, height: 76).allSatisfy { $0 == 255 })
-        #expect(reds(labelled, context, y: 76, height: 24).allSatisfy { $0 == 255 })
-        let dialogue = reds(labelled, context, y: 0, height: 76)
-        credit.creditFont = "Helvetica Neue"
-        let changed = try render(credit)
-        #expect(reds(changed, context, y: 331, height: 21) != band)
-        #expect(reds(changed, context, y: 0, height: 76) == dialogue)
-        credit.subtitleFont = "Menlo"
-        let replay = try JSONDecoder().decode(FrameCredit.self, from: JSONEncoder().encode(credit))
-        #expect(replay == credit)
-        #expect(try reds(render(replay), context, y: 0, height: 76) != dialogue)
     }
 
     @Test func sequencesResolveNearestThenAdvanceWithoutClamping() async throws {

@@ -1,5 +1,6 @@
 import CoreMedia
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -155,105 +156,6 @@ struct TimelineTimeMapTests {
         #expect(fragments[0].end == Self.seconds(3))
         #expect(fragments[1].start == Self.seconds(7))
         #expect(fragments[1].end == Self.seconds(9))
-    }
-
-    @Test func repeatedSegmentsReturnMultipleEditedTimesAndFragments() throws {
-        let copyA = UUID()
-        let copyB = UUID()
-        let segments = [
-            TimelineSegment(
-                id: copyA,
-                kind: .clip,
-                startTime: .zero,
-                endTime: Self.seconds(5),
-                sourceStartTime: .zero,
-                sourceEndTime: Self.seconds(5)
-            ),
-            TimelineSegment(
-                id: copyB,
-                kind: .clip,
-                startTime: Self.seconds(5),
-                endTime: Self.seconds(10),
-                sourceStartTime: .zero,
-                sourceEndTime: Self.seconds(5)
-            ),
-        ]
-        let map = TimelineTimeMap(segments: segments, sourceDuration: Self.seconds(5))
-        #expect(map.editedDuration == Self.seconds(10))
-
-        #expect(map.editedTimes(forSourceTime: Self.seconds(2)) == [Self.seconds(2), Self.seconds(7)])
-
-        let fragments = map.visibleEditedRanges(
-            forSourceRange: CMTimeRange(start: Self.seconds(1), duration: Self.seconds(2))
-        )
-        #expect(fragments.count == 2)
-        #expect(fragments[0].start == Self.seconds(1) && fragments[0].end == Self.seconds(3))
-        #expect(fragments[1].start == Self.seconds(6) && fragments[1].end == Self.seconds(8))
-
-        // Remapping from the second repeated segment stays anchored to `copyB` when `copyA` trims.
-        let updatedSegments = [
-            TimelineSegment(
-                id: copyA,
-                kind: .clip,
-                startTime: .zero,
-                endTime: Self.seconds(4),
-                sourceStartTime: Self.seconds(1),
-                sourceEndTime: Self.seconds(5)
-            ),
-            TimelineSegment(
-                id: copyB,
-                kind: .clip,
-                startTime: Self.seconds(4),
-                endTime: Self.seconds(9),
-                sourceStartTime: .zero,
-                sourceEndTime: Self.seconds(5)
-            ),
-        ]
-        let updatedMap = TimelineTimeMap(segments: updatedSegments, sourceDuration: Self.seconds(5))
-        #expect(map.remapEditedTime(Self.seconds(7), to: updatedMap) == Self.seconds(6))
-    }
-
-    @Test func crossfadeOverlapSplitsWeightsAndIncomingWinsMidpointTie() throws {
-        let outgoingID = UUID()
-        let incomingID = UUID()
-        // Outgoing [0, 6) overlaps incoming [4, 10) across [4, 6).
-        let segments = [
-            TimelineSegment(
-                id: outgoingID,
-                kind: .clip,
-                startTime: .zero,
-                endTime: Self.seconds(6),
-                sourceStartTime: .zero,
-                sourceEndTime: Self.seconds(6)
-            ),
-            TimelineSegment(
-                id: incomingID,
-                kind: .clip,
-                startTime: Self.seconds(4),
-                endTime: Self.seconds(10),
-                sourceStartTime: Self.seconds(10),
-                sourceEndTime: Self.seconds(16)
-            ),
-        ]
-        let map = TimelineTimeMap(segments: segments, sourceDuration: Self.seconds(16))
-
-        // Before midpoint (4.5s -> progress 0.25): outgoing dominates.
-        let early = map.samples(atEditedTime: Self.fraction(9, 2))
-        #expect(early.count == 2)
-        #expect(abs(early[0].weight + early[1].weight - 1.0) < 1e-12)
-        #expect(abs(early[0].weight - 0.75) < 1e-12)
-        #expect(abs(early[1].weight - 0.25) < 1e-12)
-        #expect(map.primarySample(atEditedTime: Self.fraction(9, 2))?.segmentID == outgoingID)
-
-        // Exact midpoint (5s -> progress 0.5): incoming branch wins ties.
-        let mid = map.samples(atEditedTime: Self.seconds(5))
-        #expect(mid.count == 2)
-        #expect(abs(mid[0].weight - 0.5) < 1e-12)
-        #expect(abs(mid[1].weight - 0.5) < 1e-12)
-        #expect(map.primarySample(atEditedTime: Self.seconds(5))?.segmentID == incomingID)
-
-        // After midpoint (5.5s -> progress 0.75): incoming dominates.
-        #expect(map.primarySample(atEditedTime: Self.fraction(11, 2))?.segmentID == incomingID)
     }
 
     @Test func remapEditedTimeTracksSourceAcrossRippleDeleteSpeedAndFreeze() throws {

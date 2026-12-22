@@ -1,6 +1,7 @@
 import AVFoundation
 import Darwin
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -74,27 +75,5 @@ struct StoragePublicationTests {
         } else {
             #expect(ExportFailure.path(forDiskFull: located) == nil)
         }
-    }
-
-    @Test func sharedScratchPausesDependentJobsAndReservesOneWriterForRetry() {
-        let scratch = URL(fileURLWithPath: "/scratch", isDirectory: true)
-        let first = ExportFailure.Storage(destinationVolume: "/first", scratchVolume: "/scratch", scratchParent: scratch)
-        let second = ExportFailure.Storage(destinationVolume: "/second", scratchVolume: "/scratch", scratchParent: scratch)
-        let local = ExportFailure.Storage(destinationVolume: "/local", scratchVolume: "/local", scratchParent: scratch)
-        let paused: Set<String> = ["/scratch", "/unrelated"]
-        #expect(first.isPaused(in: paused, retrying: []))
-        #expect(second.isPaused(in: paused, retrying: []))
-        #expect(!local.isPaused(in: paused, retrying: []))
-        #expect(!second.isPaused(in: ["/first"], retrying: []))
-        let retry = first.pauses(in: paused)
-        #expect(retry == ["/scratch"])
-        #expect(!first.isPaused(in: paused, retrying: retry))
-        #expect(first.isPaused(in: paused.union(["/first"]), retrying: retry))
-        #expect(first.conflicts(with: second, retrying: [], otherRetry: []))
-        #expect(first.conflicts(with: second, retrying: retry, otherRetry: []))
-        #expect(second.conflicts(with: first, retrying: [], otherRetry: retry))
-        #expect(!first.conflicts(with: local, retrying: retry, otherRetry: []))
-        #expect(!local.conflicts(with: local, retrying: [], otherRetry: []))
-        #expect(local.conflicts(with: local, retrying: ["/local"], otherRetry: []))
     }
 }

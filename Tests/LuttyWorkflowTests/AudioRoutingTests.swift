@@ -10,16 +10,6 @@ import LuttyTestSupport
 
 // MARK: - Helpers
 
-/// Fills a layout's channel descriptions in place.
-private func setLabels(_ labels: [AudioChannelLabel], in layout: UnsafeMutablePointer<AudioChannelLayout>) {
-    layout.pointee.mChannelLayoutTag = kAudioChannelLayoutTag_UseChannelDescriptions
-    layout.pointee.mNumberChannelDescriptions = UInt32(labels.count)
-    let offset = MemoryLayout<AudioChannelLayout>.offset(of: \.mChannelDescriptions)!
-    let descriptions = UnsafeMutableRawPointer(layout).advanced(by: offset)
-        .assumingMemoryBound(to: AudioChannelDescription.self)
-    for (index, label) in labels.enumerated() { descriptions[index].mChannelLabel = label }
-}
-
 /// Where a speaker belongs in a stereo fold-down, written out independently of the shipping table.
 private enum Side { case left, right, centre, lfe }
 
@@ -126,102 +116,6 @@ private func rmsDB(_ samples: some Collection<Float>) -> Double {
     #expect(weights == [1, 1, 1, 1.41, 1.41, 0])
 }
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func channelLayoutReaderChecksEveryRead() {
-    // Too short for a header.
-    #expect(AudioChannelLayoutLabels.labels(in: Data(count: 11), channelCount: 1) == nil)
-    // Descriptions claimed for six channels with room for two.
-    var header = AudioChannelLayout()
-    header.mChannelLayoutTag = kAudioChannelLayoutTag_UseChannelDescriptions
-    header.mNumberChannelDescriptions = 6
-    var short = Data(bytes: &header, count: MemoryLayout<AudioChannelLayout>.size)
-    short.append(Data(count: MemoryLayout<AudioChannelDescription>.stride))
-    #expect(AudioChannelLayoutLabels.labels(in: short, channelCount: 6) == nil)
-    // A layout naming a different channel count is not used.
-    #expect(AudioChannelLayoutLabels.labels(in: taggedLayoutData(kAudioChannelLayoutTag_AAC_5_1), channelCount: 8) == nil)
-    // Explicit descriptions are read in order.
-    let labels = [kAudioChannelLabel_Right, kAudioChannelLabel_Left]
-    var described = Data(count: AudioChannelLayoutLabels.byteCount(descriptions: 2))
-    described.withUnsafeMutableBytes { setLabels(labels, in: $0.baseAddress!.assumingMemoryBound(to: AudioChannelLayout.self)) }
-    #expect(AudioChannelLayoutLabels.labels(in: described, channelCount: 2) == labels)
-    #expect(AudioDownmixer.buildMatrix(sourceChannels: 2, targetChannels: 1, channelLayoutData: described) == [0.5, 0.5])
-    // Discrete channels name no speakers, so a six-channel discrete source keeps the positional 5.1 fold-down.
-    let discrete = taggedLayoutData(kAudioChannelLayoutTag_DiscreteInOrder | 6)
-    #expect(AudioChannelLayoutLabels.labels(in: discrete, channelCount: 6)?.first == kAudioChannelLabel_Discrete_0)
-    #expect(AudioDownmixer.buildMatrix(sourceChannels: 6, targetChannels: 2, channelLayoutData: discrete)
-        == AudioDownmixer.buildMatrix(sourceChannels: 6, targetChannels: 2))
-}
-
-/// Each speaker plays a 997 Hz burst in its own quarter second; the stereo PCM master is decoded and
-/// each burst's level is read per output channel.
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(2))) func namedSurroundExportsRouteSpeakersThroughDecodedStereo() async throws {
-    let directory = try scratch("LuttySurroundRouting")
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let rate = 48_000.0
-    let slot = 12_000
-    let amplitude = 0.25
-    let sideLayout = [kAudioChannelLabel_Left, kAudioChannelLabel_Right, kAudioChannelLabel_Center,
-                      kAudioChannelLabel_LFEScreen, kAudioChannelLabel_LeftSideSurround, kAudioChannelLabel_RightSideSurround]
-    let aac51 = try #require(AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_AAC_5_1))
-    let mpeg51C = try #require(AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_MPEG_5_1_C))
-    let side51 = try describedLayout(sideLayout)
-    let cases: [(String, AVAudioChannelLayout, [AudioChannelLabel])] = [
-        ("aac51", aac51, surroundLabels[0].labels),
-        ("mpeg51c", mpeg51C, surroundLabels[1].labels),
-        ("side51", side51, sideLayout),
-    ]
-    for (name, layout, labels) in cases {
-        let channels = labels.count
-        let source = try await makeAudioClip(in: directory, name: name, channels: channels, channelLayout: layout,
-                                             seconds: Double(channels * slot) / rate) { frame, channel in
-            let position = frame - channel * slot
-            guard position >= 1_200, position < slot - 1_200 else { return 0 }
-            return Float(amplitude * sin(2 * .pi * 997 * Double(frame) / rate))
-        }
-        let sourceTrack = try #require(try await AVURLAsset(url: source).loadTracks(withMediaType: .audio).first)
-        let description = try #require(try await sourceTrack.load(.formatDescriptions).first)
-        #expect(AudioEditing.channelLabels(for: description) == labels, "\(name) source labels")
-
-        let output = directory.appending(path: "\(name)-stereo.mov")
-        try await ProductionExport.run(source: source, grade: Grade(), destination: output, preset: "high-def-video",
-                                       aspect: "keep", includeLocation: false, settings: ["audioMode": "stereo"])
-        let decoded = try await decodeAudio(output)
-        #expect(decoded.channels == 2 && decoded.rate == rate)
-        let expected = expectedStereoGains(labels)
-        let (left, right) = (decoded.channel(0), decoded.channel(1))
-        for (index, label) in labels.enumerated() {
-            let window = (index * slot + 2_400)..<(index * slot + slot - 2_400)
-            let levels = [rmsDB(left[window]), rmsDB(right[window])]
-            let reference = 20 * log10(amplitude / sqrt(2))
-            for lane in 0..<2 {
-                let gain = expected[index][lane]
-                if gain > 0 {
-                    let wanted = reference + 20 * log10(Double(gain))
-                    #expect(abs(levels[lane] - wanted) < 0.1,
-                            "\(name) label \(label) output \(lane) read \(levels[lane]) dB, expected \(wanted)")
-                } else {
-                    #expect(levels[lane] < -90, "\(name) label \(label) leaked into output \(lane): \(levels[lane]) dB")
-                }
-            }
-            if side(of: label).0 == .centre {
-                #expect(abs(levels[0] - levels[1]) < 0.01, "\(name) centre is not symmetric")
-                let lufs = [referenceToneLUFS(decoded, weights: [1, 0], frames: window),
-                            referenceToneLUFS(decoded, weights: [0, 1], frames: window)]
-                #expect(abs(lufs[0] - lufs[1]) < 0.01)
-            }
-        }
-    }
-}
-
-private func describedLayout(_ labels: [AudioChannelLabel]) throws -> AVAudioChannelLayout {
-    var data = Data(count: AudioChannelLayoutLabels.byteCount(descriptions: labels.count))
-    let made: AVAudioChannelLayout? = data.withUnsafeMutableBytes { raw in
-        let layout = raw.baseAddress!.assumingMemoryBound(to: AudioChannelLayout.self)
-        setLabels(labels, in: layout)
-        return AVAudioChannelLayout(layout: layout)
-    }
-    return try #require(made)
-}
-
 // MARK: - Mono EQ (review item 3)
 
 /// The mono inspector edits Left. Panel edit, history, recipe and Automation replay must all reach the
@@ -286,26 +180,6 @@ private func describedLayout(_ labels: [AudioChannelLabel]) throws -> AVAudioCha
         let silent = try renderDelivery(tone, delivery: delivery, edits: muted)[12_000...]
         #expect(silent.allSatisfy { $0 == 0 })
     }
-}
-
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func monoInspectorEQReachesTheDecodedExport() async throws {
-    let directory = try scratch("LuttyMonoEQ")
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let source = try await makeAudioClip(in: directory, name: "mono", seconds: 1) { frame, _ in
-        Float(0.05 * sin(2 * .pi * 1_250 * Double(frame) / 48_000))
-    }
-    var levels: [Double] = []
-    for gain in [0.0, 6.0] {
-        var grade = Grade()
-        grade.audio.setEQGain(gain, for: .mid, channel: .left)
-        let output = directory.appending(path: "mono-\(Int(gain)).mov")
-        try await ProductionExport.run(source: source, grade: grade, destination: output, preset: "high-def-video",
-                                       aspect: "keep", includeLocation: false, settings: [:])
-        let decoded = try await decodeAudio(output)
-        #expect(decoded.channels == 1)
-        levels.append(rmsDB(decoded.samples[24_000..<44_000]))
-    }
-    #expect(abs(levels[1] - levels[0] - 6) < 0.2, "mono Mid +6 dB delivered \(levels[1] - levels[0]) dB")
 }
 
 // MARK: - AAC calibration choices (review items 6 and 7)

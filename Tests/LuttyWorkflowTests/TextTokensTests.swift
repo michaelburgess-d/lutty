@@ -3,6 +3,7 @@ import CoreImage
 import CoreMedia
 import Foundation
 import ImageIO
+import LuttyTestSupport
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
@@ -64,68 +65,6 @@ struct TextTokensTests {
         let decoded = try JSONDecoder().decode(TextTokenContext.self, from: encoded)
         #expect(decoded == east)
         #expect(TextTokens.resolve("{date} {time}", in: decoded).text == "2026-07-14 02:30")
-    }
-
-    @Test(.fastTest) func escapesUnclosedBracesAndInvalidTokens() throws {
-        let date = try #require(ISO8601DateFormatter().date(from: "2026-01-23T12:00:00Z"))
-        let context = TextTokenContext(
-            fileName: "IMG_001",
-            captureDate: date,
-            captureUTCOffsetSeconds: 0,
-            fallbackTimeZoneSeconds: 0,
-            savedPlaceName: "Lisbon",
-            camera: "Leica Q3",
-            index: 2
-        )
-
-        // Escapes
-        let escaped = TextTokens.resolve("{{date}} and }} and {{{date}}}", in: context)
-        #expect(!escaped.hasIssues)
-        #expect(escaped.text == "{date} and } and {2026-01-23}")
-
-        // Unclosed `{` and newline inside braces stay literal; later tokens still resolve
-        let unclosed = TextTokens.resolve("Note {draft", in: context)
-        #expect(!unclosed.hasIssues)
-        #expect(unclosed.text == "Note {draft")
-
-        let nestedUnclosed = TextTokens.resolve("Prefix {open {name}", in: context)
-        #expect(!nestedUnclosed.hasIssues)
-        #expect(nestedUnclosed.text == "Prefix {open IMG_001")
-
-        let multiline = TextTokens.resolve("Line {date\nstill} {name}", in: context)
-        #expect(!multiline.hasIssues)
-        #expect(multiline.text == "Line {date\nstill} IMG_001")
-
-        // Empty braces and unknown names
-        let unknown = TextTokens.resolve("A {} B {foo} C {DATE} D {name:upper}", in: context)
-        #expect(unknown.text == "A  B  C  D ")
-        #expect(unknown.issues == [
-            .unknown("{}"),
-            .unknown("{foo}"),
-            .unknown("{DATE}"),
-            .unknown("{name:upper}"),
-        ])
-
-        // Invalid date/time format patterns: empty, > 64 chars, control character
-        let tooLong = String(repeating: "y", count: 65)
-        let maxOk = String(repeating: "y", count: 64)
-        let invalidPatterns = TextTokens.resolve("{date:} {date:\(tooLong)} {time:HH\u{0007}mm} {date:\(maxOk)}", in: context)
-        #expect(invalidPatterns.issues == [
-            .unknown("{date:}"),
-            .unknown("{date:\(tooLong)}"),
-            .unknown("{time:HH\u{0007}mm}"),
-        ])
-        #expect(!invalidPatterns.text.trimmingCharacters(in: .whitespaces).isEmpty)
-
-        // containsTokens detection
-        #expect(!TextTokens.containsTokens("Plain text"))
-        #expect(!TextTokens.containsTokens("{{date}}"))
-        #expect(!TextTokens.containsTokens("unclosed {date"))
-        #expect(!TextTokens.containsTokens("line {date\n}"))
-        #expect(TextTokens.containsTokens("{date}"))
-        #expect(TextTokens.containsTokens("{{{date}}}"))
-        #expect(TextTokens.containsTokens("{}"))
-        #expect(TextTokens.containsTokens("{unknown}"))
     }
 
     @Test(.fastTest) func emptyValuesUndatedAndMKVLikeNilMetadataFlagIssues() throws {
@@ -319,104 +258,6 @@ struct TextTokensTests {
         #expect(prepared.textTokenContext?.captureUTCOffsetSeconds == 9 * 3600)
         let safetyRender = ProductionExport.render(source, plan: plan, grade: prepared, engine: engine, opaque: true)
         #expect(Self.maxChannelDiff(exported, safetyRender, in: bounds, engine: engine) <= 0.002)
-    }
-
-    @Test(.fastTest) func oneDateOverlayProducesThreeDistinctRendersAcrossThreeStills() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lutty-tokens-three-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let dates = [
-            ("day1.jpg", "2025:01:11 10:00:00"),
-            ("day2.jpg", "2025:06:22 10:00:00"),
-            ("day3.jpg", "2026:12:30 10:00:00"),
-        ]
-        let engine = GradeEngine()
-        let bounds = CGRect(x: 0, y: 0, width: 64, height: 36)
-        var overlay = TextOverlay(kind: .watermark)
-        overlay.content = "{date}"
-        overlay.fontName = "Menlo-Regular"
-        overlay.fontScale = 0.25
-        overlay.position = CGPoint(x: 0.5, y: 0.5)
-        overlay.opacity = 1
-
-        var baseGrade = Grade()
-        baseGrade.textOverlays = [overlay]
-
-        var renders: [[UInt8]] = []
-        for (name, exifDate) in dates {
-            let file = dir.appendingPathComponent(name)
-            try Self.writeJPEG(to: file, width: 64, height: 36,
-                               exifDateTimeOriginal: exifDate, exifOffsetTimeOriginal: "+00:00")
-            let prepared = try await engine.preparedGrade(for: file, with: baseGrade)
-            let source = try engine.openStill(file)
-            let rendered = engine.render(source, with: prepared)
-            renders.append(Self.rgbaPixels(rendered, in: bounds, engine: engine))
-        }
-
-        #expect(renders[0] != renders[1])
-        #expect(renders[1] != renders[2])
-        #expect(renders[0] != renders[2])
-    }
-
-    @Test(.fastTest) func validatesUTS35DatePatternsAndQuotedLiterals() throws {
-        // 2026-07-14 01:15:00 +09:00
-        let date = try #require(ISO8601DateFormatter().date(from: "2026-07-13T16:15:00Z"))
-        let context = TextTokenContext(
-            captureDate: date,
-            captureUTCOffsetSeconds: 9 * 3600,
-            fallbackTimeZoneSeconds: 0
-        )
-
-        let invalid = [
-            "{date:yyyy'}",
-            "{date:foo}",
-            "{date:invalid}",
-            "{date:   }",
-            "{date:---}",
-            "{date:'hello'}",
-            "{time:foo}",
-            "{time:''}",
-        ]
-        for token in invalid {
-            let res = TextTokens.resolve(token, in: context)
-            #expect(res.text.isEmpty, "Expected empty output for \(token), got \(res.text)")
-            #expect(res.issues == [.unknown(token)], "Expected .unknown for \(token), got \(res.issues)")
-        }
-
-        // Valid quoted literals with field symbols and escaped apostrophes.
-        let quoted = TextTokens.resolve("{date:yyyy 'at' HH:mm}", in: context)
-        #expect(!quoted.hasIssues)
-        #expect(quoted.text == "2026 at 01:15")
-
-        let escapedQuote = TextTokens.resolve("{date:yyyy''MM}", in: context)
-        #expect(!escapedQuote.hasIssues)
-        #expect(escapedQuote.text == "2026'07")
-
-        let innerEscapedQuote = TextTokens.resolve("{time:HH 'o''clock'}", in: context)
-        #expect(!innerEscapedQuote.hasIssues)
-        #expect(innerEscapedQuote.text == "01 o'clock")
-    }
-
-    @Test(.fastTest) func initializerFallbackTimeZoneAndWhitespaceStemNormalization() throws {
-        let winter = try #require(ISO8601DateFormatter().date(from: "2026-01-15T12:00:00Z"))
-        let summer = try #require(ISO8601DateFormatter().date(from: "2026-07-15T12:00:00Z"))
-
-        let winterContext = TextTokenContext(captureDate: winter)
-        let summerContext = TextTokenContext(captureDate: summer)
-        let undatedContext = TextTokenContext()
-
-        #expect(winterContext.fallbackTimeZoneSeconds == TimeZone.current.secondsFromGMT(for: winter))
-        #expect(summerContext.fallbackTimeZoneSeconds == TimeZone.current.secondsFromGMT(for: summer))
-        #expect(undatedContext.fallbackTimeZoneSeconds == TimeZone.current.secondsFromGMT())
-
-        let explicitOffset = TextTokenContext(captureDate: summer, fallbackTimeZoneSeconds: -7 * 3600)
-        #expect(explicitOffset.fallbackTimeZoneSeconds == -7 * 3600)
-
-        let whitespaceStem = TextTokenContext(source: URL(fileURLWithPath: "/tmp/   .jpg"), metadata: nil)
-        #expect(whitespaceStem.fileName == nil)
-        let paddedStem = TextTokenContext(source: URL(fileURLWithPath: "/tmp/  frame_01  .jpg"), metadata: nil)
-        #expect(paddedStem.fileName == "frame_01")
     }
 
     @Test(.fastTest) func titleTokenResolvesReportsEmptyAndRoundTripsCodable() throws {

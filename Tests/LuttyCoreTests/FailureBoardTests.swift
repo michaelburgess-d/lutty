@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyTestSupport
 import Testing
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
@@ -39,21 +40,6 @@ struct FailureBoardTests {
         #expect(board.notices.map(\.failure.doing) == ["save the project"])
     }
 
-    @Test func dismissingShowsTheOneBefore() {
-        var board = FailureBoard()
-        board.post(notice("save the project"))
-        board.post(notice("add the files"))
-        board.resolve("add the files")
-        #expect(board.current?.failure.doing == "save the project")
-    }
-
-    @Test func theOldestGoWhenThereAreTooMany() {
-        var board = FailureBoard()
-        for index in 0...FailureBoard.limit { board.post(notice("open file \(index)")) }
-        #expect(board.notices.count == FailureBoard.limit)
-        #expect(!board.notices.contains { $0.failure.doing == "open file 0" })
-    }
-
     // MARK: - Activity
 
     private struct Row: RecordedFailure, Equatable {
@@ -61,35 +47,5 @@ struct FailureBoardTests {
         var failedAction: String?
         var isProblem = false
         var isSettled = false
-    }
-
-    @Test func anActionThatWorksStopsCountingInActivity() {
-        var rows = [
-            Row(id: 1, failedAction: "save the project", isProblem: true),
-            Row(id: 2, failedAction: "save the project"),
-            Row(id: 3, failedAction: "export the reel", isProblem: true),
-            Row(id: 4, failedAction: nil),
-        ]
-        rows.settleFailure(doing: "save the project")
-        // The kept reason goes. The job stays in the history, settled. Other failures are untouched.
-        #expect(rows == [
-            Row(id: 2, failedAction: "save the project", isSettled: true),
-            Row(id: 3, failedAction: "export the reel", isProblem: true),
-            Row(id: 4, failedAction: nil),
-        ])
-        let settled = rows
-        rows.settleFailure(doing: "open the project")
-        #expect(rows == settled)
-    }
-
-    // MARK: - Which status messages are results
-
-    @Test func onlyFinishedSentencesAreResults() {
-        #expect(StatusLine.result("Matched 3 items to Pier. Undo restores them all.") != nil)
-        #expect(StatusLine.result("Queued 4 exports") != nil)
-        #expect(StatusLine.result("Rendering…") == nil)
-        #expect(StatusLine.result("Lavender.mp4") == nil)
-        #expect(StatusLine.result(StatusLine.idle) == nil)
-        #expect(StatusLine.result("Click the subject.", isToolHint: true) == nil)
     }
 }

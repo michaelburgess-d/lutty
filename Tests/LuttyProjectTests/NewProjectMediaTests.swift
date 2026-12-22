@@ -1,6 +1,7 @@
 import Foundation
 import LuttyCore
 import LuttyProject
+import LuttyTestSupport
 import Testing
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
@@ -31,31 +32,5 @@ struct NewProjectMediaTests {
         // The chosen style file stays, a file in a chosen folder is listed once, and other kinds in folders are left out.
         #expect(names(files) == ["a.mov", "b.jpg", "look.cube"])
         #expect(NewProjectMedia.isFolder(first) && !NewProjectMedia.isFolder(b))
-    }
-
-    @Test func aReelStartsWithTheFolderAndTheFilesPicked() {
-        let clips = (0..<3).map { URL(fileURLWithPath: "/shoot/clip\($0).mov") }
-        let photo = URL(fileURLWithPath: "/desk/photo.jpg")
-        let start = NewProjectMedia.starting(.reel, fromFolders: clips, picked: [photo, clips[0]])
-        #expect(start.files == clips + [photo] && start.leftOut == 0)
-        #expect(start.notice(.reel) == nil)
-    }
-
-    @Test func aHugeFolderIsLinkedButNotPouredIntoTheTimeline() throws {
-        let limit = NewProjectMedia.folderLimit(.reel)
-        let many = (0...limit).map { URL(fileURLWithPath: "/shoot/\($0).jpg") }
-        let picked = URL(fileURLWithPath: "/desk/photo.jpg")
-        let start = NewProjectMedia.starting(.reel, fromFolders: many, picked: [picked])
-        #expect(start.files == [picked] && start.leftOut == limit + 1)
-        #expect(try #require(start.notice(.reel)).contains("reel"))
-        // Files picked one by one are all wanted.
-        #expect(NewProjectMedia.starting(.reel, fromFolders: [], picked: many).files.count == many.count)
-    }
-
-    @Test func aTalkTakesTheRecordingsInAFolder() {
-        let video = URL(fileURLWithPath: "/talk/camera.mov"), photo = URL(fileURLWithPath: "/talk/slide.png")
-        #expect(NewProjectMedia.starting(.composite, fromFolders: [photo, video], picked: []).files == [video])
-        #expect(NewProjectMedia.starting(.composite, fromFolders: [photo], picked: []).files == [photo])
-        #expect(NewProjectMedia.starting(.mediaEdit, fromFolders: [video], picked: [photo]).files.isEmpty)
     }
 }

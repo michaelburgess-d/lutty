@@ -314,7 +314,7 @@ else
             printf 'screen-preview --check:\n%s\n' "$screen_preview_json"
         fi
     else
-        printf 'CLI binary:        not found (build with LUTTY_NATIVE_DEBUG=1 Scripts/build.sh all)\n'
+        printf 'CLI binary:        not found (build with Scripts/dev build --profile cli)\n'
     fi
 
     printf '\n--- Screen Recording TCC Notes ---\n'

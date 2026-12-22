@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreImage
 import Foundation
 import ImageIO
+import LuttyTestSupport
 import Testing
 import UniformTypeIdentifiers
 import simd
@@ -231,45 +232,6 @@ private func cpuTetrahedral(_ table: [SIMD3<Double>], size: Int, rgb: SIMD3<Doub
         }
     }
 
-    // MARK: - Finding #4: .cube fast byte-level parser & async load
-
-    @Test func cube65PointLoadsAsynchronously() async throws {
-        let n = 65
-        var bytes: [UInt8] = []
-        bytes.reserveCapacity(n * n * n * 28)
-        bytes.append(contentsOf: "TITLE \"Bench65\"\nLUT_3D_SIZE 65\n".utf8)
-        let stepStrings = (0..<n).map { String(format: "%.6f", Float($0) / Float(n - 1)) }
-        let stepBytes = stepStrings.map { Array($0.utf8) }
-        let space: UInt8 = 0x20
-        let newline: UInt8 = 0x0A
-        for b in 0..<n {
-            let bs = stepBytes[b]
-            for g in 0..<n {
-                let gs = stepBytes[g]
-                for r in 0..<n {
-                    bytes.append(contentsOf: stepBytes[r])
-                    bytes.append(space)
-                    bytes.append(contentsOf: gs)
-                    bytes.append(space)
-                    bytes.append(contentsOf: bs)
-                    bytes.append(newline)
-                }
-            }
-        }
-        let data = Data(bytes)
-
-        let tmp = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: tmp) }
-        let file = tmp.appending(path: "bench65.cube")
-        try data.write(to: file)
-        let loaded = try await Cube.load(file: file)
-        #expect(loaded.title == "Bench65")
-        #expect(loaded.metadata?.cubeSize == n)
-        let probe = SIMD3<Float>(0.23, 0.57, 0.89)
-        let out = renderRow(loaded.apply(to: makeRow([probe])))[0]
-        #expect(simd_reduce_max(simd_abs(out - probe)) < 0.0005)
-    }
-
     // MARK: - Finding #5: .cube variants
 
     @Test func cubeSupportsShaperPlus3DVideoRangeUnknownKeywordsAndNonUTF8() throws {
@@ -388,197 +350,7 @@ private func cpuTetrahedral(_ table: [SIMD3<Double>], size: Int, rgb: SIMD3<Doub
         #expect(simd_reduce_max(simd_abs(numberOut - probe)) < 0.002)
     }
 
-    // MARK: - Finding #6: Legacy PV2003 / PV2010 keys
-
-    @Test func xmpLegacyProcessVersionUsesLegacyDefaultsAndMeanings() throws {
-        // PV2010 default values (Contrast=+25, Shadows=5, Brightness=+50) are neutral and rejected as no-op.
-        let pv2010Defaults = writeXMP("", attributes: """
-            crs:ProcessVersion="5.7" crs:Exposure="0.00" crs:Contrast="+25" crs:Shadows="5" crs:Brightness="+50"
-            """)
-        #expect(throws: LuttyError.self) {
-            _ = try StylePresets.xmp(pv2010Defaults, name: "PV2010Defaults")
-        }
-
-        // PV2010 defaults + Exposure=+0.5 must match Exposure=+0.5 alone (no stray contrast/shadow shift).
-        let pv2010PlusExp = writeXMP("", attributes: """
-            crs:ProcessVersion="5.7" crs:Exposure="+0.5" crs:Contrast="+25" crs:Shadows="5" crs:Brightness="+50"
-            """)
-        let pv2010ExpOnly = writeXMP("", attributes: #"crs:ProcessVersion="5.7" crs:Exposure="+0.5""#)
-        let c1 = try StylePresets.xmp(pv2010PlusExp, name: "WithDefaults")
-        let c2 = try StylePresets.xmp(pv2010ExpOnly, name: "ExpOnly")
-        let probe = [SIMD3<Float>(0.1, 0.1, 0.1), SIMD3(0.5, 0.5, 0.5)]
-        let out1 = renderRow(c1.apply(to: makeRow(probe)))
-        let out2 = renderRow(c2.apply(to: makeRow(probe)))
-        #expect(simd_reduce_max(simd_abs(out1[0] - out2[0])) < 0.0005)
-        #expect(simd_reduce_max(simd_abs(out1[1] - out2[1])) < 0.0005)
-
-        // Legacy Shadows > 5 clips/darkens blacks (opposite of PV2012 Shadows2012 which lifts shadows).
-        let legacyBlackClip = try StylePresets.xmp(
-            writeXMP("", attributes: #"crs:ProcessVersion="5.0" crs:Shadows="35""#),
-            name: "LegacyClip"
-        )
-        let dark = renderRow(legacyBlackClip.apply(to: makeRow([SIMD3(repeating: 0.15)])))[0]
-        #expect(abs(dark.x) < 0.001)
-
-        let mixedVersion = try StylePresets.xmp(writeXMP("""
-            <crs:ToneCurve>
-              <rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>128, 200</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq>
-            </crs:ToneCurve>
-            """, attributes: #"crs:Exposure2012="+0.5" crs:Exposure="-2" crs:Shadows="35""#), name: "Mixed")
-        #expect(mixedVersion.applied == ["Exposure2012"])
-        let mixedOut = renderRow(mixedVersion.apply(to: makeRow(probe)))
-        for (actual, expected) in zip(mixedOut, out2) {
-            #expect(simd_reduce_max(simd_abs(actual - expected)) < 0.0005)
-        }
-    }
-
     // MARK: - Finding #7: Honest partial presets, B&W + Mix, and HSL
-
-    @Test func presetsSupportBlackAndWhiteHSLAndRejectNoOpFiles() throws {
-        let patches: [SIMD3<Float>] = [
-            SIMD3(0.85, 0.15, 0.15), // red
-            SIMD3(0.15, 0.25, 0.85), // blue
-            SIMD3(0.50, 0.50, 0.50), // neutral grey
-        ]
-
-        // 1. XMP ConvertToGrayscale renders monochrome.
-        let bw = try StylePresets.xmp(
-            writeXMP("", attributes: #"crs:ProcessVersion="15.4" crs:ConvertToGrayscale="True""#),
-            name: "BW"
-        )
-        let bwOut = renderRow(bw.apply(to: makeRow(patches)))
-        for px in bwOut {
-            #expect(abs(px.x - px.y) < 0.002)
-            #expect(abs(px.y - px.z) < 0.002)
-        }
-        #expect(bw.applied.contains("Black & White"))
-
-        // 2. XMP B&W Mix brightens red and darkens blue while keeping neutral grey untouched.
-        let bwMix = try StylePresets.xmp(
-            writeXMP("", attributes: """
-                crs:ProcessVersion="15.4" crs:ConvertToGrayscale="True"
-                crs:GrayMixerRed="+100" crs:GrayMixerBlue="-80"
-                """),
-            name: "BWMix"
-        )
-        let bwMixOut = renderRow(bwMix.apply(to: makeRow(patches)))
-        #expect(abs(bwMixOut[0].x - bwMixOut[0].y) < 0.002)
-        #expect(bwMixOut[0].x > bwOut[0].x + 0.15) // red brightened
-        #expect(bwMixOut[1].x < bwOut[1].x - 0.10) // blue darkened
-        #expect(abs(bwMixOut[2].x - 0.50) < 0.005) // neutral untouched
-
-        // 3. XMP 8-band HSL-only preset with default linear ToneCurvePV2012 applies HSL and drops identity curve.
-        let hslData = writeXMP("""
-            <crs:ToneCurvePV2012>
-              <rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq>
-            </crs:ToneCurvePV2012>
-            """, attributes: """
-            crs:Version="15.4" crs:ProcessVersion="15.4" crs:HasSettings="True"
-            crs:SaturationAdjustmentRed="-100" crs:LuminanceAdjustmentBlue="-80"
-            """)
-        let hsl = try StylePresets.xmp(hslData, name: "HSL")
-        #expect(hsl.applied.contains("HSL"))
-        #expect(!hsl.applied.contains("ToneCurvePV2012"))
-        #expect(!hsl.skipped.contains("Version"))
-        #expect(!hsl.skipped.contains("ProcessVersion"))
-        let hslOut = renderRow(hsl.apply(to: makeRow(patches)))
-        // Red is desaturated to near-grey.
-        #expect(abs(hslOut[0].x - hslOut[0].y) < 0.02 && abs(hslOut[0].y - hslOut[0].z) < 0.02)
-        // Blue remains blue and is darkened.
-        #expect(hslOut[1].z > hslOut[1].x + 0.25 && hslOut[1].z < patches[1].z - 0.10)
-        // Neutral grey is untouched.
-        #expect(simd_reduce_max(simd_abs(hslOut[2] - patches[2])) < 0.005)
-
-        // 4. Unsupported-only XMP (Presence only + identity curve) is rejected with clear feature name.
-        let presenceOnly = writeXMP("""
-            <crs:ToneCurvePV2012>
-              <rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq>
-            </crs:ToneCurvePV2012>
-            """, attributes: #"crs:ProcessVersion="15.4" crs:Clarity2012="+40""#)
-        do {
-            _ = try StylePresets.xmp(presenceOnly, name: "PresenceOnly")
-            Issue.record("A preset containing only Clarity was accepted.")
-        } catch let error as LuttyError {
-            #expect(error.localizedDescription.contains("Presence"))
-        }
-
-        // 5. Default PP3 (zero sliders, Curve=0;, disabled Lab) is rejected.
-        let defaultPP3 = """
-        [Version]
-        AppVersion=5.10
-        [Exposure]
-        Compensation=0
-        Contrast=0
-        Saturation=0
-        Curve=0;
-        [Lab]
-        Enabled=false
-        Lightness=10
-        """
-        #expect(throws: LuttyError.self) {
-            _ = try StylePresets.pp3(defaultPP3, name: "DefaultPP3")
-        }
-
-        // 6. PP3 [Black & White] Enabled=true renders monochrome.
-        let bwPP3 = try StylePresets.pp3("""
-        [Black & White]
-        Enabled=true
-        Method=Desaturation
-        MixerRed=100
-        MixerGreen=0
-        MixerBlue=0
-        """, name: "PP3BW")
-        let bwPP3Out = renderRow(bwPP3.apply(to: makeRow(patches)))
-        #expect(abs(bwPP3Out[0].x - bwPP3Out[0].y) < 0.002 && abs(bwPP3Out[0].y - bwPP3Out[0].z) < 0.002)
-        #expect(bwPP3.applied.contains("Black & White"))
-        // RawTherapee Desaturation keeps CIELAB L, that is linear Rec.709 luminance.
-        #expect(simd_reduce_max(simd_abs(bwPP3Out[0] - SIMD3(repeating: 0.412172))) < 0.003)
-        #expect(simd_reduce_max(simd_abs(bwPP3Out[2] - patches[2])) < 0.002)
-        let bwWithCurves = try StylePresets.pp3("""
-        [Black & White]
-        Enabled=true
-        [RGB Curves]
-        Enabled=true
-        rcurve=1;0;0;0.5;0.8;1;1;
-        """, name: "Monochrome after RGB curves")
-        let bwMid = renderRow(bwWithCurves.apply(to: makeRow([patches[2]])))[0]
-        #expect(bwWithCurves.applied == ["Black & White", "RGB Curves"])
-        #expect(simd_reduce_max(simd_abs(bwMid - SIMD3(repeating: 0.577741))) < 0.003)
-
-
-        do {
-            _ = try StylePresets.pp3("[HSV Equalizer]\nEnabled=true\nSCurve=1;0;0.75;0.5;0.5;\n",
-                                     name: "HSV")
-            Issue.record("A preset containing only an unsupported HSV Equalizer was accepted.")
-        } catch let error as LuttyError {
-            #expect(error.localizedDescription.contains("HSV Equalizer"))
-        }
-        #expect(throws: LuttyError.self) {
-            _ = try StylePresets.pp3("[Exposure]\nCurve=nan;0;0;1;1;\n", name: "Malformed")
-        }
-    }
-
-    @Test(arguments: ["1e20", "1.5"])
-    func pp3ReportsUnsupportedCurveTags(tag: String) throws {
-        let folder = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let file = folder.appending(path: "curve.pp3")
-        let contents = "[Exposure]\nCurve=\(tag);0;0;1;1;\n"
-        let diagnostic = "Exposure.Curve (unsupported curve type \(tag))"
-
-        try contents.write(to: file, atomically: true, encoding: .utf8)
-        do {
-            _ = try Cube(file: file)
-            Issue.record("An unsupported curve without a usable adjustment imported.")
-        } catch let error as LuttyError {
-            #expect(error.localizedDescription.contains(diagnostic))
-        }
-
-        try (contents + "Compensation=1\n").write(to: file, atomically: true, encoding: .utf8)
-        let partial = try Cube(file: file)
-        #expect(partial.applied == ["Exposure.Compensation"])
-        #expect(partial.skipped.contains(diagnostic))
-    }
 
     @Test func pp3MixerRequiresThreeFieldsAndRendersSignedWeightsInPreviewAndExport() throws {
         let folder = try makeTempDir()
@@ -661,73 +433,6 @@ private func cpuTetrahedral(_ table: [SIMD3<Double>], size: Int, rgb: SIMD3<Doub
         for (output, expected) in zip(samples, [Float(0.25), 0.5, 0.75]) {
             #expect(simd_reduce_max(simd_abs(output - SIMD3(repeating: expected))) < 0.001)
         }
-    }
-
-    // MARK: - Finding #8: Natural cubic spline, per-channel R/G/B, and PP3 control cage
-
-    @Test func toneCurvesUseNaturalCubicSplinesAndSupportPerChannelRGB() throws {
-        // 1. Adobe and RawTherapee type 1 curves are natural cubic splines (preset-spec TV-2).
-        let sPoints: [SIMD2<Float>] = [
-            SIMD2(0, 0),
-            SIMD2(64.0 / 255.0, 38.0 / 255.0),
-            SIMD2(191.0 / 255.0, 217.0 / 255.0),
-            SIMD2(1, 1),
-        ]
-        let samples = try #require(StyleTable.sampleCurve(sPoints, count: 4096))
-        // Passes through interior knots.
-        let knot1Idx = Int(round((64.0 / 255.0) * 4095.0))
-        let knot2Idx = Int(round((191.0 / 255.0) * 4095.0))
-        #expect(abs(samples[knot1Idx] - 38.0 / 255.0) < 0.001)
-        #expect(abs(samples[knot2Idx] - 217.0 / 255.0) < 0.001)
-        // Smooth C1 derivative across knot 1 (no jump from 0.59 to 1.41!).
-        let dx = 1.0 / 4095.0
-        let leftSlope = Double(samples[knot1Idx] - samples[knot1Idx - 1]) / dx
-        let rightSlope = Double(samples[knot1Idx + 1] - samples[knot1Idx]) / dx
-        #expect(abs(leftSlope - rightSlope) < 0.05)
-        let tv2 = try #require(StyleTable.sampleCurve(
-            ([SIMD2(0, 0), SIMD2(64, 48), SIMD2(192, 208), SIMD2(255, 255)] as [SIMD2<Float>]).map { $0 / 255 },
-            count: 256))
-        #expect(abs(tv2[32] - 0.082306) < 1e-5)
-        #expect(abs(tv2[224] - 0.920777) < 1e-5)
-
-        // 2. XMP per-channel R/G/B curves.
-        let rgbCurveXMP = writeXMP("""
-            <crs:ToneCurvePV2012Red>
-              <rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>128, 170</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq>
-            </crs:ToneCurvePV2012Red>
-            <crs:ToneCurvePV2012Green>
-              <rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq>
-            </crs:ToneCurvePV2012Green>
-            <crs:ToneCurvePV2012Blue>
-              <rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>128, 90</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq>
-            </crs:ToneCurvePV2012Blue>
-            """, attributes: #"crs:ProcessVersion="15.4""#)
-        let rgbCurve = try StylePresets.xmp(rgbCurveXMP, name: "RGBCurves")
-        #expect(rgbCurve.applied.contains("ToneCurvePV2012Red"))
-        #expect(rgbCurve.applied.contains("ToneCurvePV2012Blue"))
-        #expect(!rgbCurve.applied.contains("ToneCurvePV2012Green")) // identity dropped
-        let mid = renderRow(rgbCurve.apply(to: makeRow([SIMD3(repeating: 128.0 / 255.0)])))[0]
-        #expect(abs(mid.x - 170.0 / 255.0) < 0.003)
-        #expect(abs(mid.y - 128.0 / 255.0) < 0.003)
-        #expect(abs(mid.z - 90.0 / 255.0) < 0.003)
-
-        // RawTherapee tone curves run in sRGB gamma: sRGB 0.25 is Rec.709 0.188693, and sRGB 0.15 is 0.088318.
-        let pp3Spline = try StylePresets.pp3("[Exposure]\nCurve=1;0;0;0.25;0.15;0.75;0.85;1;1;\n", name: "Spline")
-        let spline = renderRow(pp3Spline.apply(to: makeRow([SIMD3(repeating: 0.188693)])))[0]
-        #expect(abs(spline.x - 0.088318) < 0.003)
-
-        // Type 3 is a control cage: it does not pass through (0.25, 0.15) but reaches 0.2 there
-        // (sRGB 0.2 is Rec.709 0.138109).
-        let pp3ControlCage = try StylePresets.pp3(
-            "[Exposure]\nCurve=3;0;0;0.25;0.15;0.75;0.85;1;1;\n", name: "Control cage")
-        #expect(pp3ControlCage.applied == ["Exposure.Curve"])
-        #expect(pp3ControlCage.skipped.isEmpty)
-        let cage = renderRow(pp3ControlCage.apply(to: makeRow([SIMD3(repeating: 0.188693)])))[0]
-        #expect(abs(cage.x - 0.138109) < 0.003)
-        let withContrast = try StylePresets.pp3(
-            "[Exposure]\nCurve=3;0;0;0.25;0.15;0.75;0.85;1;1;\nContrast=10\n", name: "Cage and contrast")
-        #expect(withContrast.applied == ["Exposure.Contrast", "Exposure.Curve"])
-        #expect(withContrast.approximated.contains { $0.hasPrefix("Exposure.Contrast") })
     }
 
     // MARK: - Finding #9: darktable pipeline order, exposure v3, black clamp, lut3d colorspace/formats
@@ -881,26 +586,6 @@ private func cpuTetrahedral(_ table: [SIMD3<Double>], size: Int, rgb: SIMD3<Doub
         )
         let inv3dlOut = renderRow(style3dl.apply(to: makeRow([SIMD3(0.2, 0.4, 0.8)])))[0]
         #expect(simd_reduce_max(simd_abs(inv3dlOut - SIMD3(0.8, 0.6, 0.2))) < 0.005)
-    }
-
-    @Test func darktableColorBalanceMigratesVersionOneSaturation() throws {
-        let pixel = makeRow([SIMD3(0.3, 0.45, 0.55)])
-        var v1 = Data(count: 96)
-        v1.replaceSubrange(76..<80, with: dtLE(Float(25).bitPattern))
-        var v2 = v1 + Data(count: 16)
-        v2.replaceSubrange(76..<80, with: dtLE(Float(0.25).bitPattern))
-        let styleV1 = try StylePresets.darktable(
-            dtStyle([dtPlugin(num: 0, op: "colorbalancergb", version: 1, params: v1)]),
-            name: "Version 1", library: []
-        )
-        let styleV2 = try StylePresets.darktable(
-            dtStyle([dtPlugin(num: 0, op: "colorbalancergb", version: 2, params: v2)]),
-            name: "Version 2", library: []
-        )
-        let outputV1 = renderRow(styleV1.apply(to: pixel))[0]
-        let outputV2 = renderRow(styleV2.apply(to: pixel))[0]
-        #expect(simd_reduce_max(simd_abs(outputV1 - outputV2)) < 0.001)
-        #expect(outputV1.z - outputV1.x > 0.27)
     }
 
     @Test func darktableSkipsIncompatibleParameterRecordsAndRetainsValidModules() throws {

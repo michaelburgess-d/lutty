@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -25,115 +26,6 @@ struct TimelineRetimeTests {
 
     private func hold(_ duration: CMTime, id: String? = nil) -> [String: Any] {
         ["holdID": id ?? holdID, "holdDurationValue": duration.value, "holdDurationTimeScale": duration.timescale]
-    }
-
-    @Test func legacyKeysAndExplicitUnitRateRoundTrip() throws {
-        let first = section(firstID)
-        let second = section(secondID, at: CMTime(value: 1001, timescale: 30_000), disposition: "gap")
-        let legacy = try decode([first, second], ripple: false)
-        let firstAtUnitRate = first.merging(["rateNumerator": 6, "rateDenominator": 6]) { _, new in new }
-        let cleared = try decode([firstAtUnitRate, second], ripple: false)
-        #expect(cleared == legacy)
-        #expect(cleared.hasEdits && cleared.changesPlayback && !cleared.rippleDelete)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
-        let encoded = try encoder.encode(cleared)
-        #expect(encoded == (try encoder.encode(legacy)))
-        #expect(!String(decoding: encoded, as: UTF8.self).contains("rateNumerator"))
-        #expect(!String(decoding: encoded, as: UTF8.self).contains("holdID"))
-        #expect(try JSONDecoder().decode(TimelineEdits.self, from: encoded) == legacy)
-        #expect(try decode([firstAtUnitRate]) == TimelineEdits())
-    }
-
-    @Test func malformedOptionalRetimesLeaveOtherEditsReadable() throws {
-        struct Snapshot: Codable {
-            let affected: TimelineEdits
-            let healthy: TimelineEdits
-        }
-        let first = section(firstID)
-        let corruptRate: [[String: Any]] = [
-            ["rateNumerator": 2],
-            ["rateDenominator": 2],
-            ["rateNumerator": "two", "rateDenominator": 1],
-            ["rateNumerator": 1, "rateDenominator": 0],
-            ["rateNumerator": 1, "rateDenominator": 11],
-            ["rateNumerator": 17, "rateDenominator": 1],
-            ["rateNumerator": Int64(Int32.max) + 1, "rateDenominator": Int32.max],
-        ]
-        let validHold = hold(CMTime(value: 1, timescale: 2))
-        let held = try decode([first.merging(validHold) { _, new in new }])
-        for fields in corruptRate {
-            let merged = first.merging(validHold) { _, new in new }.merging(fields) { _, new in new }
-            #expect(try decode([merged]) == held)
-        }
-        let corruptHold: [[String: Any]] = [
-            ["holdID": holdID, "holdDurationValue": 2],
-            ["holdDurationValue": 1, "holdDurationTimeScale": 2],
-            ["holdID": "bad-uuid", "holdDurationValue": 1, "holdDurationTimeScale": 2],
-            ["holdID": holdID, "holdDurationValue": 0, "holdDurationTimeScale": 2],
-            ["holdID": holdID, "holdDurationValue": 1, "holdDurationTimeScale": -1],
-            hold(.init(value: 1, timescale: 2), id: firstID),
-        ]
-        let validRate = ["rateNumerator": 2, "rateDenominator": 1]
-        let spedUp = try decode([first.merging(validRate) { _, new in new }])
-        for fields in corruptHold {
-            let merged = first.merging(validRate) { _, new in new }.merging(fields) { _, new in new }
-            #expect(try decode([merged]) == spedUp)
-        }
-        let cut = section(secondID, at: CMTime(value: 1, timescale: 1), disposition: "gap")
-        let data = try JSONSerialization.data(withJSONObject: [
-            "affected": ["sections": [first.merging(corruptRate[0]) { _, new in new }, cut], "rippleDelete": false],
-            "healthy": ["sections": [first.merging(validHold) { _, new in new }], "rippleDelete": true],
-        ])
-        let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
-        #expect(snapshot.affected == (try decode([first, cut], ripple: false)))
-        #expect(snapshot.healthy == held)
-        let recovered = try JSONDecoder().decode(Snapshot.self, from: JSONEncoder().encode(snapshot))
-        #expect(recovered.affected == snapshot.affected && recovered.healthy == snapshot.healthy)
-    }
-
-    @Test func duplicateOwnersKeepDistinctCutsAndHoldsDoNotCollide() throws {
-        let duration = CMTime(value: 2, timescale: 1)
-        let storedHold = hold(CMTime(value: 1, timescale: 2))
-        let first = section(firstID).merging(storedHold) { _, new in new }
-        let second = section(firstID, at: CMTime(value: 1, timescale: 1)).merging(storedHold) { _, new in new }
-        var edits = try decode([first, second])
-        let segments = edits.segments(sourceDuration: duration)
-        #expect(segments.map(\.kind) == [.freeze, .clip, .clip])
-        #expect(Set(segments.map(\.id)).count == 3)
-        let split = edits.split(at: CMTime(value: 2, timescale: 1), sourceDuration: duration)
-        #expect(split != nil)
-        #expect(edits.segments(sourceDuration: duration).map(\.sourceStartTime) == [
-            .zero, .zero, CMTime(value: 1, timescale: 1), CMTime(value: 3, timescale: 2),
-        ])
-    }
-
-    @Test func acceptsOnlyTimelineTimesAndOrderedBoundaries() throws {
-        let cut: [String: Any] = ["id": secondID, "disposition": "keep", "start": 0.6]
-        let first = section(firstID).merging(["rateNumerator": 2, "rateDenominator": 1]) { _, new in new }
-        var edits = try decode([first, cut])
-        let original = edits
-        let duration = CMTime(value: 2, timescale: 1)
-        let split = edits.split(at: CMTime(value: 2, timescale: 5), sourceDuration: duration)
-        #expect(split == nil && edits == original)
-
-        let negativeScale = CMTime(value: 1, timescale: -1, flags: .valid, epoch: 0)
-        let foreignEpoch = CMTime(value: 1, timescale: 2, flags: .valid, epoch: 1)
-        #expect(edits.segments(sourceDuration: negativeScale).isEmpty)
-        #expect(edits.segments(sourceDuration: foreignEpoch).isEmpty)
-        #expect(edits.sourceTime(at: foreignEpoch, sourceDuration: duration) == nil)
-        #expect(edits.editedTime(forSourceTime: negativeScale, sourceDuration: duration) == nil)
-    }
-
-    @Test func automationRejectsAnUnencodableBoundaryWithoutMutation() throws {
-        let data = Data(#"{"reset":false,"addedBoundaries":[100000000000000],"removedBoundaries":[],"dispositions":[]}"#.utf8)
-        let change = try JSONDecoder().decode(TimelineEdits.AutomationChange.self, from: data)
-        var edits = TimelineEdits()
-        let original = edits
-        #expect(throws: LuttyError.self) {
-            try edits.applyAutomationChange(change, sourceDuration: 200_000_000_000_000)
-        }
-        #expect(edits == original)
     }
 
     @Test func rateLimitsAndWideArithmetic() throws {
@@ -256,27 +148,6 @@ struct TimelineRetimeTests {
             target = conflicting
             #expect(throws: LuttyError.self) { try target.applyAutomationChange(merge, sourceDuration: 3) }
             #expect(target == conflicting)
-        }
-    }
-
-    @Test func legacyCompositionAndDirectExportRejectRetime() async throws {
-        let first = section(firstID).merging(hold(CMTime(value: 1, timescale: 3))) { _, new in new }
-        let edits = try decode([first])
-        let url = URL(fileURLWithPath: "/nonexistent/retime-guard.mp4")
-        let expected = "This operation does not support timeline speed changes or holds."
-        var grade = Grade()
-        grade.timeline = edits
-        do {
-            _ = try await edits.asset(from: url)
-            Issue.record("Expected the composition to reject the hold before loading media.")
-        } catch {
-            #expect(error.localizedDescription == expected)
-        }
-        do {
-            _ = try await GradeEngine().exportVideoVerified(from: url, with: grade, to: url)
-            Issue.record("Expected direct video export to reject the hold before loading media.")
-        } catch {
-            #expect(error.localizedDescription == expected)
         }
     }
 }

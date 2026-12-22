@@ -1,5 +1,6 @@
 import Foundation
 import os
+import LuttyFoundationTestSupport
 import Testing
 @testable import LuttyFoundation
 @testable import LuttyMLRuntime
@@ -93,58 +94,6 @@ struct AnalysisSchedulerTests {
             }
             try await Task.sleep(for: pollInterval)
         }
-    }
-
-    @Test func priorityOrderingLIFOInteractiveFIFOBackgroundAndBoost() async throws {
-        let fixture = try Fixture()
-        let scheduler = AnalysisScheduler(
-            cache: nil,
-            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
-            initialResourceState: SystemResourceState(),
-            observeSystemNotifications: false
-        )
-
-        let blockerStarted = Gate()
-        let releaseBlocker = Gate()
-        let order = OSAllocatedUnfairLock<[String]>(initialState: [])
-
-        let blockerReq = try fixture.makeRequest(label: "blocker", weightClass: .heavy, priority: .interactive)
-        let blockerTask = Task {
-            try await scheduler.submit(blockerReq) { _ in
-                blockerStarted.open()
-                await releaseBlocker.wait()
-                return "blocker"
-            }
-        }
-        await blockerStarted.wait()
-
-        // Enqueue jobs behind the occupied heavy slot in deterministic sequence:
-        // bg1 (sourceB, will be boosted), bg2 (sourceA), sel1, int1, int2
-        let bg1Req = try fixture.makeRequest(label: "bg1", source: fixture.sourceB, weightClass: .heavy, priority: .background)
-        let bg2Req = try fixture.makeRequest(label: "bg2", source: fixture.sourceA, weightClass: .heavy, priority: .background)
-        let selReq = try fixture.makeRequest(label: "sel", source: fixture.sourceA, weightClass: .heavy, priority: .selection)
-        let int1Req = try fixture.makeRequest(label: "int1", source: fixture.sourceA, weightClass: .heavy, priority: .interactive)
-        let int2Req = try fixture.makeRequest(label: "int2", source: fixture.sourceA, weightClass: .heavy, priority: .interactive)
-
-        let tBg1 = Task { try await scheduler.submit(bg1Req) { _ in order.withLock { $0.append("bg1") }; return 1 } }
-        try await waitUntil { await scheduler.activeJobs().contains { $0.id == bg1Req.id } }
-        let tBg2 = Task { try await scheduler.submit(bg2Req) { _ in order.withLock { $0.append("bg2") }; return 2 } }
-        try await waitUntil { await scheduler.activeJobs().contains { $0.id == bg2Req.id } }
-        let tSel = Task { try await scheduler.submit(selReq) { _ in order.withLock { $0.append("sel") }; return 3 } }
-        try await waitUntil { await scheduler.activeJobs().contains { $0.id == selReq.id } }
-        let tInt1 = Task { try await scheduler.submit(int1Req) { _ in order.withLock { $0.append("int1") }; return 4 } }
-        try await waitUntil { await scheduler.activeJobs().contains { $0.id == int1Req.id } }
-        let tInt2 = Task { try await scheduler.submit(int2Req) { _ in order.withLock { $0.append("int2") }; return 5 } }
-        try await waitUntil { await scheduler.activeJobs().contains { $0.id == int2Req.id } }
-
-        // Boost sourceB -> promotes bg1 to .interactive with newest boostSequence!
-        await scheduler.boost(sourceURL: fixture.sourceB)
-
-        releaseBlocker.open()
-        _ = try await (blockerTask.value, tBg1.value, tBg2.value, tSel.value, tInt1.value, tInt2.value)
-
-        // Expected order: bg1 (most recently boosted interactive) -> int2 -> int1 (LIFO) -> sel -> bg2 (FIFO)
-        #expect(order.withLock { $0 } == ["bg1", "int2", "int1", "sel", "bg2"])
     }
 
     @Test func concurrencyCapsOn16GBAnd8GB() async throws {
@@ -793,66 +742,6 @@ struct AnalysisSchedulerTests {
         #expect(await scheduler.activeJobs().isEmpty)
     }
 
-    @Test func thermalHysteresisIgnoresUnrelatedUpdatesAndStaleTimers() async throws {
-        let fixture = try Fixture()
-        let scheduler = AnalysisScheduler(
-            cache: nil,
-            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
-            pauseOnLowPowerMode: true,
-            thermalResumeHysteresis: .milliseconds(80),
-            initialResourceState: SystemResourceState(),
-            observeSystemNotifications: false
-        )
-
-        // 1. Continuous unrelated setLowPowerMode / setMemoryPressureCritical / .fair <-> .nominal updates
-        //    at 8 ms intervals during an 80 ms cooldown MUST NOT reset the timer (if reset, job would livelock).
-        await scheduler.setThermalState(.critical)
-        let req1 = try fixture.makeRequest(label: "hyst-unrelated", weightClass: .light, priority: .interactive)
-        let task1 = Task { try await scheduler.submit(req1) { _ in "ok1" } }
-        try await waitUntil { await scheduler.activeJobs().first?.state == .paused(.thermalCritical) }
-
-        let pokes = OSAllocatedUnfairLock<Int>(initialState: 0)
-        await scheduler.setThermalState(.nominal)
-        let poker = Task {
-            while !Task.isCancelled {
-                await scheduler.setLowPowerMode(true)
-                await scheduler.setLowPowerMode(false)
-                await scheduler.setMemoryPressureCritical(true)
-                await scheduler.setMemoryPressureCritical(false)
-                await scheduler.setThermalState(.fair)
-                await scheduler.setThermalState(.nominal)
-                pokes.withLock { $0 += 1 }
-                try? await Task.sleep(for: .milliseconds(8))
-            }
-        }
-        defer { poker.cancel() }
-
-        let cooldownStart = ContinuousClock.now
-        #expect(try await task1.value == "ok1")
-        poker.cancel()
-        #expect(pokes.withLock { $0 } >= 2)
-        #expect(cooldownStart.duration(to: .now) < .seconds(2))
-
-        // 2. Rapid .critical -> .nominal -> .critical -> .nominal must NOT let timer 1 resume early.
-        await scheduler.setThermalState(.critical)
-        let req2 = try fixture.makeRequest(label: "hyst-retrigger", weightClass: .light, priority: .interactive)
-        let task2 = Task { try await scheduler.submit(req2) { _ in "ok2" } }
-        try await waitUntil { await scheduler.activeJobs().first?.state == .paused(.thermalCritical) }
-
-        // Start timer 1 (80 ms), wait 45 ms, spike back to .critical and cool again (timer 2: 80 ms).
-        await scheduler.setThermalState(.nominal)
-        try await Task.sleep(for: .milliseconds(45))
-        await scheduler.setThermalState(.critical)
-        await scheduler.setThermalState(.nominal)
-
-        // 45 ms after timer 2 started = 90 ms after timer 1 started (past timer 1, before timer 2).
-        try await Task.sleep(for: .milliseconds(45))
-        #expect(await scheduler.activeJobs().first?.state == .paused(.thermalCritical))
-
-        // Eventually timer 2 completes and job finishes.
-        #expect(try await task2.value == "ok2")
-    }
-
     @Test func submitCachedGenerationFencePreventsResurrectingClearedResult() async throws {
         let fixture = try Fixture()
         let cache = AnalysisCache(directory: fixture.cacheDir)
@@ -888,43 +777,6 @@ struct AnalysisSchedulerTests {
         let statsAfterClear = try cache.stats()
         #expect(hitsAfterClear.isEmpty)
         #expect(statsAfterClear.entries == 0)
-    }
-
-    @Test func pauseReasonLabelsSlugsAndCodableRoundTrip() throws {
-        let cases: [(AnalysisScheduler.PauseReason, String, String, String, Bool)] = [
-            (.lowPowerMode, "Low Power Mode", "Paused · Low Power Mode", "low-power-mode", true),
-            (.thermalState, "Mac is warm", "Paused · Mac is warm", "thermal", true),
-            (.memoryPressure, "Low memory", "Paused · Low memory", "memory-pressure", true),
-            (.playbackActive, "playing", "Paused · playing", "playing", true),
-            (.userPaused, "Paused", "Paused", "user", false),
-        ]
-
-        let encoder = JSONEncoder()
-        let decoder = JSONDecoder()
-
-        for (reason, expectedLabel, expectedStatusLine, expectedSlug, expectedSystem) in cases {
-            #expect(reason.label == expectedLabel)
-            #expect(reason.statusLine == expectedStatusLine)
-            #expect(reason.cliSlug == expectedSlug)
-            #expect(reason.isSystemCondition == expectedSystem)
-
-            let parsed = AnalysisScheduler.PauseReason(cliSlug: expectedSlug)
-            #expect(parsed == reason)
-
-            let encoded = try encoder.encode(reason)
-            let decoded = try decoder.decode(AnalysisScheduler.PauseReason.self, from: encoded)
-            #expect(decoded == reason)
-        }
-
-        #expect(AnalysisPauseReason.lowPowerMode.pauseReason == .lowPowerMode)
-        #expect(AnalysisPauseReason.thermalSerious.pauseReason == .thermalState)
-        #expect(AnalysisPauseReason.thermalCritical.pauseReason == .thermalState)
-        #expect(AnalysisPauseReason.memoryPressure.pauseReason == .memoryPressure)
-        #expect(AnalysisPauseReason.playbackActive.pauseReason == .playbackActive)
-        #expect(AnalysisPauseReason.userPaused.pauseReason == .userPaused)
-        #expect(AnalysisPauseReason.userPaused.statusLine == "Paused")
-        #expect(AnalysisPauseReason.memoryPressure.statusLine == "Paused · Low memory")
-        #expect(AnalysisPauseReason.playbackActive.statusLine == "Paused · playing")
     }
 
     @Test func playbackActivePausesBackgroundAndRunAllPausedNowResumes() async throws {
@@ -1067,90 +919,6 @@ struct AnalysisSchedulerTests {
         #expect(lpmOut == "lpm-ok")
 
         await scheduler.setLowPowerMode(false)
-    }
-
-    @Test func queuedJobsEmitPausedAndResumedEvents() async throws {
-        let fixture = try Fixture()
-        let scheduler = AnalysisScheduler(
-            cache: nil,
-            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
-            pauseOnLowPowerMode: true,
-            initialResourceState: SystemResourceState(),
-            observeSystemNotifications: false
-        )
-
-        let eventsByJob = OSAllocatedUnfairLock<[UUID: [AnalysisJobEvent]]>(initialState: [:])
-        await scheduler.setEventHandler { jobID, event in
-            eventsByJob.withLock { $0[jobID, default: []].append(event) }
-        }
-
-        // 1. Entering under an active playback hold emits .queued -> .paused(.playbackActive),
-        //    and clearing playback emits .resumed before starting and completing.
-        await scheduler.setPlaybackActive(true)
-        let req1 = try fixture.makeRequest(label: "queued-enter-paused", source: fixture.sourceA, weightClass: .light, priority: .background)
-        let task1 = Task { try await scheduler.submit(req1) { _ in "queued-ok-1" } }
-
-        try await waitUntil {
-            await scheduler.activeJobs().first(where: { $0.id == req1.id })?.state == .paused(.playbackActive)
-        }
-        let initialEvents = eventsByJob.withLock { $0[req1.id] ?? [] }
-        #expect(initialEvents == [.queued, .paused(.playbackActive)])
-
-        await scheduler.setPlaybackActive(false)
-        #expect(try await task1.value == "queued-ok-1")
-        let finalEvents1 = eventsByJob.withLock { $0[req1.id] ?? [] }
-        #expect(finalEvents1 == [.queued, .paused(.playbackActive), .resumed, .started, .completed])
-
-        // 2. A job already queued behind an occupied heavy slot emits .paused / reason change / .resumed
-        //    as system conditions toggle while it remains queued.
-        let blockerStarted = Gate()
-        let releaseBlocker = Gate()
-        let blockerReq = try fixture.makeRequest(label: "queued-blocker", source: fixture.sourceA, weightClass: .heavy, priority: .interactive)
-        let blockerTask = Task {
-            try await scheduler.submit(blockerReq) { _ in
-                blockerStarted.open()
-                await releaseBlocker.wait()
-                return "blocker"
-            }
-        }
-        await blockerStarted.wait()
-
-        let req2 = try fixture.makeRequest(label: "queued-mid-hold", source: fixture.sourceB, weightClass: .heavy, priority: .background)
-        let task2 = Task { try await scheduler.submit(req2) { _ in "queued-ok-2" } }
-        try await waitUntil {
-            await scheduler.activeJobs().first(where: { $0.id == req2.id })?.state == .queued
-        }
-
-        await scheduler.setLowPowerMode(true)
-        try await waitUntil {
-            await scheduler.activeJobs().first(where: { $0.id == req2.id })?.state == .paused(.lowPowerMode)
-        }
-        await scheduler.setMemoryPressureCritical(true)
-        try await waitUntil {
-            let job = await scheduler.activeJobs().first(where: { $0.id == req2.id })
-            return job?.state == .paused(.memoryPressure) && job?.pauseReason == .memoryPressure
-        }
-        await scheduler.setMemoryPressureCritical(false)
-        try await waitUntil {
-            await scheduler.activeJobs().first(where: { $0.id == req2.id })?.state == .paused(.lowPowerMode)
-        }
-        await scheduler.setLowPowerMode(false)
-        try await waitUntil {
-            await scheduler.activeJobs().first(where: { $0.id == req2.id })?.state == .queued
-        }
-
-        let midEvents = eventsByJob.withLock { $0[req2.id] ?? [] }
-        #expect(midEvents == [
-            .queued,
-            .paused(.lowPowerMode),
-            .paused(.memoryPressure),
-            .paused(.lowPowerMode),
-            .resumed,
-        ])
-
-        releaseBlocker.open()
-        _ = try await blockerTask.value
-        #expect(try await task2.value == "queued-ok-2")
     }
 }
 

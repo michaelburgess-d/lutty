@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreMedia
 import Foundation
 import os
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyRecord
@@ -94,37 +95,6 @@ struct QuickCaptureTests {
         isOnScreen: true,
         isActive: false
     )
-
-    // MARK: - Mode & Enum Contracts
-
-    @Test func modeAndMenuBarEnumContracts() {
-        #expect(QuickCaptureMode.last.displayTitle == "Record 'til Stop")
-        #expect(QuickCaptureMode.desktop.displayTitle == "Record Desktop")
-        #expect(QuickCaptureMode.all.displayTitle == "Record All Sources")
-        #expect(QuickCaptureMode.frontmostWindow.displayTitle == "Record Frontmost Window")
-
-        #expect(QuickCaptureMode.last.cliName == "last")
-        #expect(QuickCaptureMode.desktop.cliName == "desktop")
-        #expect(QuickCaptureMode.all.cliName == "all")
-        #expect(QuickCaptureMode.frontmostWindow.cliName == "window")
-
-        #expect(QuickCaptureMode(cliName: "last") == .last)
-        #expect(QuickCaptureMode(cliName: "DESKTOP") == .desktop)
-        #expect(QuickCaptureMode(cliName: "all") == .all)
-        #expect(QuickCaptureMode(cliName: "window") == .frontmostWindow)
-        #expect(QuickCaptureMode(cliName: "frontmostWindow") == .frontmostWindow)
-        #expect(QuickCaptureMode(cliName: "unknown") == nil)
-
-        for action in MenuBarAfterCaptureAction.allCases {
-            #expect(!action.displayTitle.isEmpty)
-        }
-        for action in MenuBarDropAction.allCases {
-            #expect(!action.displayTitle.isEmpty)
-        }
-        for action in MenuBarOptionClickAction.allCases {
-            #expect(!action.displayTitle.isEmpty)
-        }
-    }
 
     // MARK: - .last ("Record 'til Stop")
 
@@ -420,93 +390,6 @@ struct QuickCaptureTests {
             QuickCaptureResolver.resolve(mode: .frontmostWindow, savedSettings: saved, environment: missingWindowEnv)
                 == .failure(.noSourcesAvailable("no shareable window found"))
         )
-    }
-
-    // MARK: - Parity & Overrides
-
-    @Test func quickCaptureProducesIdenticalRecordPlanToRecordPlanner() throws {
-        let saved = RecordPlanSettings(
-            cameraDeviceID: builtInCamera.id,
-            microphoneDeviceID: builtInMic.id,
-            screen: .display(id: 1),
-            systemAudio: true,
-            separateVoiceFile: true,
-            cameraCodec: .hevc,
-            screenCodec: .h264,
-            screenFrameRate: 60,
-            backgroundPath: "/tmp/bg.png",
-            contentPaths: ["/tmp/slide1.png"],
-            sessionsFolder: baseFolder,
-            name: "Parity Session"
-        )
-        let existingPaths: Set<String> = ["/tmp/bg.png", "/tmp/slide1.png"]
-        let env = QuickCaptureEnvironment(
-            cameras: [builtInCamera],
-            microphones: [builtInMic],
-            screenTargets: RecordScreenShareableTargets(displays: [mainDisplay]),
-            existingTakeNumbers: [1, 2, 3],
-            date: fixedDate,
-            timeZone: utc
-        )
-
-        let resolution = try QuickCaptureResolver.resolve(
-            mode: .last,
-            savedSettings: saved,
-            environment: env,
-            fileExists: { existingPaths.contains($0.path) }
-        ).get()
-
-        let directPlan = try RecordPlanner.plan(
-            resolution.settings,
-            camera: resolution.camera,
-            screenPixelSize: mainDisplay.nativePixelSize,
-            existingTakeNumbers: env.existingTakeNumbers,
-            date: env.date,
-            timeZone: env.timeZone,
-            fileExists: { existingPaths.contains($0) }
-        )
-
-        #expect(resolution.plan == directPlan)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        #expect(try encoder.encode(resolution.plan) == encoder.encode(directPlan))
-    }
-
-    @Test func folderAndNameOverridesApplyWithoutMutatingNonEmptyDefaults() throws {
-        let customFolder = URL(fileURLWithPath: "/tmp/CustomQuickCaptures", isDirectory: true)
-        let saved = RecordPlanSettings(
-            sessionsFolder: baseFolder,
-            name: "Original Name"
-        )
-        let env = QuickCaptureEnvironment(
-            microphones: [builtInMic],
-            screenTargets: RecordScreenShareableTargets(displays: [mainDisplay]),
-            date: fixedDate,
-            timeZone: utc
-        )
-
-        let overridden = try QuickCaptureResolver.resolve(
-            mode: .desktop,
-            savedSettings: saved,
-            environment: env,
-            folderOverride: customFolder,
-            nameOverride: "  Live Walkthrough  "
-        ).get()
-
-        #expect(overridden.settings.sessionsFolder == customFolder)
-        #expect(overridden.settings.name == "Live Walkthrough")
-        #expect(overridden.plan.name == "Live Walkthrough")
-        #expect(overridden.plan.sessionFolder.deletingLastPathComponent() == customFolder)
-
-        let whitespaceIgnored = try QuickCaptureResolver.resolve(
-            mode: .desktop,
-            savedSettings: saved,
-            environment: env,
-            folderOverride: nil,
-            nameOverride: "   "
-        ).get()
-        #expect(whitespaceIgnored.settings.name == "Original Name")
-        #expect(whitespaceIgnored.settings.sessionsFolder == baseFolder)
     }
 
     // MARK: - Live Coordinator Microphone Mute

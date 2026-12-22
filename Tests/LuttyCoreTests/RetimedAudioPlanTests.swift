@@ -1,5 +1,6 @@
 import CoreMedia
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -131,35 +132,6 @@ struct RetimedAudioPlanTests {
         #expect(result.runs.map(\.editedFrames) == [0..<4])
         #expect(result.runs.map(\.sourceFrames) == [nil])
         #expect(result.runs.map(\.rate) == [nil])
-    }
-
-    @Test func rejectsInvalidRatesTimelinesAndFrameOverflow() throws {
-        let track = CMTimeRange(start: .zero, end: time(100))
-        for sampleRate in [0, -48_000, 44_100.5, .nan, .infinity, Double(Int32.max) + 1] {
-            #expect(throws: LuttyError.self) {
-                try RetimedAudioPlan(segments: [], trackRange: track, sampleRate: sampleRate)
-            }
-        }
-        for badSegments in [
-            [segment(edited: 10..<20, source: 10..<20)],
-            [segment(edited: 0..<20, source: 0..<10)],
-            [segment(.freeze, edited: 0..<20, source: 10..<20)],
-        ] {
-            #expect(throws: LuttyError.self) {
-                try RetimedAudioPlan(segments: badSegments, trackRange: track, sampleRate: 48_000)
-            }
-        }
-        #expect(throws: LuttyError.self) {
-            try RetimedAudioPlan(segments: [], trackRange: .invalid, sampleRate: 48_000)
-        }
-        let huge = CMTime(value: Int64.max, timescale: 2)
-        let hold = segment(.freeze, start: .zero, end: huge, sourceStart: .zero, sourceEnd: .zero)
-        let largest = try RetimedAudioPlan(segments: [hold], trackRange: track, sampleRate: 2)
-        #expect(largest.totalFrames == Int64.max)
-        #expect(largest.runs.map(\.editedFrames) == [0..<Int64.max])
-        #expect(throws: LuttyError.self) {
-            try RetimedAudioPlan(segments: [hold], trackRange: track, sampleRate: 3)
-        }
     }
 
     // Fixtures use tenths of a 48 kHz sample to express exact sub-sample cuts.

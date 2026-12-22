@@ -342,7 +342,6 @@ enum AudioKernelReference {
     }
 
     struct AudioProcessor {
-
         private struct ChannelEQState {
             var highPass: AudioBiquad
             var bands: [AudioBiquad]

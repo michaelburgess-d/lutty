@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreImage
 import Foundation
 import simd
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -94,49 +95,6 @@ struct KeyframesAndMotionTests {
         #expect(track.keyframes.count == 1)
         track.removeKeyframe(id: track.keyframes[0].id)
         #expect(track.isEmpty)
-    }
-
-    @Test func clipMotionPresetsAndCompactCodableRoundTrip() throws {
-        let neutral = ClipMotion()
-        #expect(neutral.isNeutral)
-        #expect(!neutral.hasKeyframes)
-        #expect(neutral.sample(at: 1.0).isIdentity)
-        let neutralData = try JSONEncoder().encode(neutral)
-        #expect(String(data: neutralData, encoding: .utf8) == "{}")
-
-        let kbIn = ClipMotion.makePreset(.kenBurnsIn, duration: 4.0)
-        #expect(!kbIn.isNeutral)
-        #expect(kbIn.hasKeyframes)
-        #expect(abs(kbIn.sample(at: 0.0).scale - 1.0) < 1e-6)
-        #expect(abs(kbIn.sample(at: 4.0).scale - 1.15) < 1e-6)
-        #expect(kbIn.sample(at: 2.0).scale > 1.05 && kbIn.sample(at: 2.0).scale < 1.10)
-
-        let kbOut = ClipMotion.makePreset(.kenBurnsOut, duration: 4.0)
-        #expect(abs(kbOut.sample(at: 0.0).scale - 1.15) < 1e-6)
-        #expect(abs(kbOut.sample(at: 4.0).scale - 1.0) < 1e-6)
-
-        let driftL = ClipMotion.makePreset(.driftLeft, duration: 3.0)
-        #expect(driftL.sample(at: 0.0).panX > 0 && driftL.sample(at: 3.0).panX < 0)
-
-        let driftR = ClipMotion.makePreset(.driftRight, duration: 3.0)
-        #expect(driftR.sample(at: 0.0).panX < 0 && driftR.sample(at: 3.0).panX > 0)
-
-        let punch = ClipMotion.makePreset(.punchIn, duration: 5.0, playhead: 2.0)
-        #expect(abs(punch.sample(at: 1.9).scale - 1.0) < 1e-6)
-        #expect(abs(punch.sample(at: 2.2).scale - 1.24) < 1e-6)
-
-        let dyn = ClipMotion.makeDynamicZoom(
-            startRect: CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0),
-            endRect: CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5),
-            duration: 2.0
-        )
-        #expect(abs(dyn.sample(at: 0.0).scale - 1.0) < 1e-6)
-        #expect(abs(dyn.sample(at: 2.0).scale - 2.0) < 1e-6)
-
-        let encoded = try JSONEncoder().encode(dyn)
-        let decoded = try JSONDecoder().decode(ClipMotion.self, from: encoded)
-        #expect(decoded == dyn)
-        #expect(decoded.allKeyframeTimes.count == 2)
     }
 
     @Test func subjectFollowSolverProducesSmoothDecimatedTrackingFromObjectTrack() {

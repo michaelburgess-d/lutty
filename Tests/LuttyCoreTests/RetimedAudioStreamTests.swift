@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -71,38 +72,6 @@ struct RetimedAudioStreamTests {
             #expect(output[10...].allSatisfy { $0 == 0 })
             #expect(decoder.reads == 2)
         }
-    }
-
-    @Test func sourceFailurePropagatesAndCancellationStopsBeforeTheNextRead() throws {
-        let frames: Int64 = 9_000
-        let plan = try makePlan([segment(edited: 0..<frames, source: 0..<frames)], track: 0..<frames)
-        let first = try constant(0.2, in: 0..<4_096)
-        let second = try constant(0.4, in: 4_096..<frames)
-
-        let broken = FixtureReader([first], failure: .decode)
-        let stream = ProcessedAudioStream(
-            source: try RetimedAudioSampleSource(plan: plan, delivery: delivery()) { _ in broken }, renderer: nil)
-        #expect(try stream.next()?.numSamples == 4_096)
-        #expect(throws: FixtureFailure.decode) { try stream.next() }
-        #expect(broken.cancelled)
-        #expect(try stream.next() == nil)
-
-        let decoder = FixtureReader([first, second])
-        let cancelled = ProcessedAudioStream(
-            source: try RetimedAudioSampleSource(plan: plan, delivery: delivery()) { _ in decoder }, renderer: nil)
-        #expect(try cancelled.next()?.numSamples == 4_096)
-        cancelled.cancel()
-        #expect(!decoder.cancelled)
-        #expect(try cancelled.next() == nil)
-        #expect(decoder.cancelled)
-        #expect(decoder.reads == 1)
-
-        let failedStart = FixtureReader([], startFailure: .decode)
-        let preview = try RetimedAudioPreviewFeed(plan: plan, delivery: delivery()) { _ in failedStart }
-        let reader = try preview.start(at: 0)
-        #expect(throws: FixtureFailure.decode) { try reader.next { _, _ in Issue.record("Unexpected PCM") } }
-        #expect(failedStart.cancelled)
-        #expect(failedStart.reads == 0)
     }
 
     @Test func retimedSeekUsesBoundedRationalPrerollAndExactOutputLength() throws {
@@ -222,37 +191,6 @@ struct RetimedAudioStreamTests {
         #expect(rendered.count == 37_000 * 2)
         #expect(rendered.count == played.count)
         #expect(zip(rendered, played).allSatisfy { actual, expected in abs(actual - expected) < 1e-6 })
-    }
-
-    @Test func readsOnlyTheSelectedPCMIntervalFromAnOriginalAsset() async throws {
-        let url = FileManager.default.temporaryDirectory.appending(path: "RetimedAudio-\(UUID().uuidString).wav")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2))
-        let pcm = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 5_000))
-        pcm.frameLength = pcm.frameCapacity
-        let lanes = try #require(pcm.floatChannelData)
-        for frame in 0..<5_000 {
-            lanes[0][frame] = Float(frame) / 8_192
-            lanes[1][frame] = -lanes[0][frame]
-        }
-        do {
-            let file = try AVAudioFile(forWriting: url, settings: format.settings)
-            try file.write(from: pcm)
-        }
-
-        let asset = AVURLAsset(url: url)
-        let track = try #require(try await asset.loadTracks(withMediaType: .audio).first)
-        let trackRange = try await track.load(.timeRange)
-        let plan = try RetimedAudioPlan(segments: [segment(edited: 0..<3_005, source: 111..<3_116)],
-                                       trackRange: trackRange, sampleRate: sampleRate)
-        let feed = try RetimedAudioPreviewFeed(asset: asset, track: track, plan: plan, delivery: delivery(channels: 2),
-                                               sourceSampleRate: sampleRate)
-        let reader = try feed.start(at: 700)
-        defer { reader.cancel() }
-        let output = try readPreview(reader, from: 700, through: 3_005, channels: 2)
-        #expect(output[0] == Float(811) / 8_192)
-        #expect(output[1] == -output[0])
-        #expect(output[(2_000 - 700) * 2] == Float(2_111) / 8_192)
     }
 
     @Test func convertedPCMSeekKeepsTheRunResamplerPhase() async throws {

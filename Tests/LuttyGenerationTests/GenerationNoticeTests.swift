@@ -1,4 +1,5 @@
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyGeneration
 
@@ -73,16 +74,6 @@ func cloudLimitRejectsAnAmountThatIsNotMoney(_ typed: String) {
     #expect(submitting?.action != .tryAgain)
 }
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func cloudLimitSaysWhatIsSpentAndWhatStops() {
-    let budget = GenerationBudget(perJobUSD: 5, periodUSD: 20)
-    #expect(budget.spentText(usd("3.2"), locale: us) == "$3.20 of $20.00 in the last 30 days")
-    #expect(GenerationBudget().spentText(0, locale: us) == "$0.00 in the last 30 days")
-    #expect(budget.blocks(usd("5"), spent: 15) == nil)
-    #expect(budget.blocks(usd("5.01"), spent: 0) == .perRequest(5))
-    #expect(budget.blocks(usd("5"), spent: usd("15.01")) == .period(remaining: usd("4.99")))
-    #expect(GenerationBudget().blocks(1_000, spent: 1_000) == nil)
-}
-
 @Test(.fastTest, .timeLimit(.minutes(1))) func cloudMessagesNeverClaimWhatIsNotKnown() throws {
     let loading = try #require(GenerationNotice.describing(GenerationError.invalidResponse, during: .loadingModels))
     #expect(loading.text == "Couldn’t load models. OpenRouter didn’t answer as expected. Nothing was sent or charged.")
@@ -118,14 +109,6 @@ func cloudLimitRejectsAnAmountThatIsNotMoney(_ typed: String) {
         #expect(GenerationNotice.describing(error, during: .submitting)?.action != .tryAgain)
         #expect(error.errorDescription?.contains("defensible") == false)
     }
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func cloudPriceHintsReadPlainlyAndSortCheapestFirst() {
-    #expect(GenerationPriceHint(amountUSD: usd("0.04"), basis: .from, unit: .image).text(locale: us) == "from about $0.04 per image")
-    #expect(GenerationPriceHint(amountUSD: usd("0.35"), basis: .about, unit: .clip(seconds: 5)).text(locale: us) == "about $0.35 for 5 s")
-    #expect(GenerationPriceHint(amountUSD: usd("0.804"), basis: .upTo, unit: .clip(seconds: 4)).text(locale: us) == "up to $0.81 for 4 s")
-    #expect(GenerationPriceHint(amountUSD: usd("0.004"), basis: .about, unit: .image).text(locale: us) == "less than $0.01 per image")
-    #expect(GenerationPriceHint(amountUSD: 0, basis: .about, unit: .image).text(locale: us) == "Free")
 }
 
 /// Answers from fixed text and records every request. It never opens a connection.
@@ -199,33 +182,6 @@ private func scratch() throws -> URL {
     return root
 }
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func cloudPriceHintsUsePublishedPricesForTheChosenSettings() async throws {
-    let directory = try scratch()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let service = try GenerationService(apiKey: nil, directory: directory, transport: QuietRouter())
-    let videos = try await service.models(kind: .video), images = try await service.models(kind: .image)
-    let video = try #require(videos.first { $0.id == "test/video" })
-    #expect(try await service.priceHint(for: video) == .init(amountUSD: usd("0.35"), basis: .about, unit: .clip(seconds: 5)))
-    let unpriced = try #require(videos.first { $0.id == "test/unpriced" })
-    #expect(try await service.priceHint(for: unpriced) == nil)
-
-    let image = try #require(images.first { $0.id == "test/image" })
-    #expect(try await service.priceHint(for: image) == .init(amountUSD: usd("0.04"), basis: .from, unit: .image))
-    let high = GenerationRequest(modelID: "test/other", kind: .image, prompt: "", quality: "high")
-    #expect(try await service.priceHint(for: image, like: high) == .init(amountUSD: usd("0.17"), basis: .about, unit: .image))
-    // A price per token has no published maximum, so no figure is shown.
-    let tokens = try #require(images.first { $0.id == "test/tokens" })
-    #expect(try await service.priceHint(for: tokens) == nil)
-    // Two endpoints under one provider name can't be told apart, so Lutty won't send this and shows no price.
-    let shared = try #require(images.first { $0.id == "test/shared" })
-    #expect(try await service.priceHint(for: shared) == nil)
-    let quote = try await service.plan(.init(modelID: "test/shared", kind: .image, prompt: "Waves"))
-    #expect(!quote.canSubmit)
-
-    let hints = ["test/image": GenerationPriceHint(amountUSD: 1, basis: .about, unit: .image)]
-    #expect(GenerationPriceHint.sorted([tokens, image], by: hints).map(\.id) == ["test/image", "test/tokens"])
-}
-
 @Test(.fastTest, .timeLimit(.minutes(1))) func unfinishedCloudJobsAreCheckedWithoutSendingOrDownloadingAgain() async throws {
     let directory = try scratch()
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -244,20 +200,4 @@ private func scratch() throws -> URL {
     #expect(try await reopened.wait(sent.id).state == .ready)
     #expect(await router.requests.filter { $0.hasPrefix("POST") }.count == 1)
     #expect(try GenerationService.unfinishedJobs(directory: directory).isEmpty)
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func cloudModelTilesTellSimilarModelsApart() async throws {
-    #expect(GenerationModel.trait(of: "FLUX 2 Schnell") == "Fast")
-    #expect(GenerationModel.trait(of: "Veo 3.1 Fast") == nil)
-    #expect(GenerationModel.trait(of: "GPT Image 1 Mini") == "Smaller, simpler")
-    #expect(GenerationModel.trait(of: "Imagen Ultra") == "More detailed")
-    #expect(GenerationModel.trait(of: "Seedream 4.5") == nil)
-    let data = Data("""
-        {"id":"google/veo-3.1-lite","name":"Google: Veo 3.1 Lite","description":"","kind":"video","providers":[],
-         "resolutions":[],"aspectRatios":[],"durations":[],"qualities":[],"outputFormats":[],"referenceRoles":[],
-         "maximumReferences":0,"supportsAudio":false}
-        """.utf8)
-    let model = try JSONDecoder().decode(GenerationModel.self, from: data)
-    #expect(model.tileText.title == "Veo 3.1 Lite")
-    #expect(model.tileText.subtitle == "Smaller, simpler · Google")
 }

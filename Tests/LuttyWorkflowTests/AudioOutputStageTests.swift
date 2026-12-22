@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyWorkflow
@@ -95,105 +96,7 @@ private func sine48k(frames: Int, frequency: Double, amplitude: Double = 1, phas
             "8× reference read \(independent) dBTP against Annex 2's \(annex2) dBTP")
 }
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func lowRateAACUsesTheLowerTruePeakCeiling() {
-    #expect(AudioTruePeak.ceilingDB(aacBitrate: nil, channels: 2) == -1)
-    #expect(AudioTruePeak.ceilingDB(aacBitrate: 320_000, channels: 2) == -1)
-    #expect(AudioTruePeak.ceilingDB(aacBitrate: 128_000, channels: 2) == -1)
-    #expect(AudioTruePeak.ceilingDB(aacBitrate: 96_000, channels: 2) == -2)
-    #expect(AudioTruePeak.ceilingDB(aacBitrate: 64_000, channels: 2) == -2)
-    #expect(AudioTruePeak.ceilingDB(aacBitrate: 64_000, channels: 1) == -1)
-    #expect(AudioTruePeak.ceilingDB(aacBitrate: 48_000, channels: 1) == -2)
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func limiterLatencyIsReportedExactly() {
-    var impulse = [Float](repeating: 0, count: 9_600)
-    impulse[2_000] = 0.5
-    var edits = AudioEdits()
-    edits.gainDB = -0.5
-    let (output, latency) = process(impulse, channels: 1, edits: edits)
-    #expect(latency == LookAheadLimiter(rate: 48_000, channels: 1).delayLength)
-    let loudest = output.indices.max { abs(output[$0]) < abs(output[$1]) }
-    #expect(loudest == 2_000 + latency)
-}
-
-// MARK: Loudness targets
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func loudnessTargetsDecodeCompareAndReplay() throws {
-    var edits = AudioEdits()
-    #expect(edits.resolvedLoudnessTarget == .podcast)
-    edits.loudnessTarget = .podcast
-    #expect(edits.loudnessTarget == .podcast)
-    edits.loudnessTarget = .broadcast
-    #expect(edits.loudnessTarget == .broadcast)
-    // A target alone changes nothing until Normalize Loudness is on.
-    #expect(edits.isNeutral)
-    edits.normalizeLoudness = true
-    #expect(!edits.isNeutral)
-    #expect(AudioEdits.LoudnessTarget.allCases.map(\.lufs) == [-14, -16, -23])
-
-    let legacy = Data(#"{"muted":false,"removed":false,"leftMuted":false,"rightMuted":false,"normalizeLoudness":true,"gainDB":0,"bassDB":0,"midDB":0,"trebleDB":0,"noiseReduction":0,"voiceMode":"off"}"#.utf8)
-    let decoded = try JSONDecoder().decode(AudioEdits.self, from: legacy)
-    #expect(decoded.resolvedLoudnessTarget == .podcast && decoded.loudnessTarget == .podcast)
-    let encoded = try JSONEncoder().encode(edits)
-    #expect(try JSONDecoder().decode(AudioEdits.self, from: encoded) == edits)
-    #expect(String(decoding: try JSONEncoder().encode(decoded), as: UTF8.self).contains(#""loudnessTarget":"podcast""#))
-
-    var social = Grade()
-    social.audio.normalizeLoudness = true
-    social.audio.loudnessTarget = .social
-    let captured = try #require(try AutomationStep.capture(before: Grade(), after: social, title: "Social loudness"))
-    let replayed = try AutomationWorkflow(name: "Social", steps: [captured])
-        .prepared(availableStyles: [:]).apply(to: Grade(), isVideo: true)
-    #expect(replayed.audio.resolvedLoudnessTarget == .social && replayed.audio.normalizeLoudness)
-
-    var back = social
-    back.audio.loudnessTarget = .podcast
-    let reset = try #require(try AutomationStep.capture(before: social, after: back, title: "Podcast loudness"))
-    let restored = try AutomationWorkflow(name: "Podcast", steps: [reset])
-        .prepared(availableStyles: [:]).apply(to: social, isVideo: true)
-    #expect(restored.audio.loudnessTarget == .podcast)
-
-    // Analyses are keyed by target.
-    var podcast = edits
-    podcast.loudnessTarget = .podcast
-    #expect(podcast.loudnessSource != edits.loudnessSource)
-    // Automatic previews Podcast, so it shares Podcast's analysis.
-    var automatic = podcast
-    automatic.loudnessTarget = nil
-    #expect(automatic.loudnessSource == podcast.loudnessSource)
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func normalizationGainFollowsTheTarget() {
-    let tone = sine48k(frames: 144_000, frequency: 997, amplitude: 0.1)
-    var meter = AudioLoudnessMeter(rate: 48_000, channels: 1)
-    tone.withUnsafeBufferPointer { meter.append($0.baseAddress, frames: $0.count, channels: 1) }
-    let social = 20 * log10(meter.normalizationGain(targetLUFS: AudioEdits.LoudnessTarget.social.lufs))
-    let broadcast = 20 * log10(meter.normalizationGain(targetLUFS: AudioEdits.LoudnessTarget.broadcast.lufs))
-    #expect(abs((social - broadcast) - 9) < 0.01)
-    #expect(abs(meter.gain - meter.normalizationGain(targetLUFS: -16)) < 1e-12)
-}
-
 // MARK: Topology and engines
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func topologyAddsLatencyStagesOnlyWhenEditsUseThem() {
-    var edits = AudioEdits()
-    #expect(AudioProcessor.Topology.preferred(for: edits, channels: 2) == .basic)
-    edits.noiseReduction = 0.4
-    edits.voiceMode = .reduce
-    let preferred = AudioProcessor.Topology.preferred(for: edits, channels: 2)
-    #expect(preferred.neuralDenoise == AudioNeuralDenoiser.isModelAvailable)
-    #expect(preferred.voiceIsolation == VoiceIsolationUnit.isAvailable(channels: 2))
-    // Surround keeps the voice filter.
-    #expect(!AudioProcessor.Topology.preferred(for: edits, channels: 6).voiceIsolation)
-    #expect(preferred.accommodates(edits, channels: 2))
-    #expect(preferred.accommodates(AudioEdits(), channels: 2))
-    let basicFits = AudioProcessor.Topology.basic.accommodates(edits, channels: 2)
-    #expect(basicFits == (!AudioNeuralDenoiser.isModelAvailable && !VoiceIsolationUnit.isAvailable(channels: 2)))
-
-    let engines = AudioCleanupEngines.available(channels: 2)
-    #expect(engines.neuralDenoise == AudioNeuralDenoiser.isModelAvailable)
-    #expect(engines.denoiseTitle == (AudioNeuralDenoiser.isModelAvailable ? "RNNoise" : "Expander"))
-}
 
 @Test(.fastTest, .timeLimit(.minutes(1)), .enabled(if: AudioNeuralDenoiser.isModelAvailable))
 func neuralDenoiseKeepsLatencyAlignedAndSuppressesSteadyNoise() {

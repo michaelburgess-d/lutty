@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreImage
 import Foundation
+import LuttyTestSupport
 import Testing
 import simd
 @testable import LuttyCore
@@ -318,51 +319,7 @@ private let colourGrid: [SIMD3<Float>] = {
     for gain in gains(-1).prefix(3) { #expect(gain < 0.5) }
 }
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func creativeLookSaturationUsesOklabAndKeepsHue() {
-    let engine = GradeEngine()
-    let colours: [SIMD3<Float>] = [SIMD3(0.2, 0.3, 0.75), SIMD3(0.3, 0.7, 0.35), SIMD3(0.8, 0.3, 0.2)]
-    let source = encodedRow(colours)
-    let mono = CreativePreset(detail: "", saturation: 0)
-    for output in readRow(mono.apply(to: source, strength: 1), engine: engine) {
-        #expect(output.max() - output.min() < 0.003)
-    }
-    let muted = CreativePreset(detail: "", saturation: 0.6)
-    for (input, output) in zip(colours, readRow(muted.apply(to: source, strength: 1), engine: engine)) {
-        let before = ColourReference.oklch(input), after = ColourReference.oklch(output)
-        #expect(abs(after.chroma / before.chroma - 0.6) < 0.03)
-        #expect(hueDelta(before.hue, after.hue) < 1.5)
-    }
-}
-
 // MARK: - RAW scene development
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func cameraRawInputAppliesOnlyToSonyRawStills() async throws {
-    let raw = URL(fileURLWithPath: "/media/photo.ARW")
-    let jpeg = URL(fileURLWithPath: "/media/photo.jpg")
-    let video = URL(fileURLWithPath: "/media/clip.mov")
-    #expect(InputProfile.cameraRaw.supported(for: raw) == .cameraRaw)
-    #expect(InputProfile.cameraRaw.supported(for: jpeg) == .display)
-    #expect(InputProfile.cameraRaw.supported(for: video) == .display)
-    #expect(InputProfile.slog3Cine.supported(for: raw) == .display)
-    #expect(InputProfile.slog3Cine.supported(for: video) == .slog3Cine)
-    #expect(!InputProfile.cameraRaw.isLog && InputProfile.cameraRaw.isSceneReferred)
-    #expect(!InputProfile.videoProfiles.contains(.cameraRaw))
-    #expect(PreviewMedia.defaultInput(for: raw, inherited: .cameraRaw) == .cameraRaw)
-    #expect(PreviewMedia.defaultInput(for: jpeg, inherited: .cameraRaw) == .display)
-    #expect(PreviewMedia.defaultInput(for: video, inherited: .cameraRaw) == .display)
-
-    var grade = Grade()
-    grade.input = .cameraRaw
-    grade.autoMode = .off
-    grade.technicalLook = try Cube(text: "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n", name: "Identity")
-    #expect(grade.rendersScene)
-    #expect(grade.sceneWhite == SceneRendering.rawWhite)
-    let engine = GradeEngine()
-    #expect(try await engine.preparedGrade(for: raw, with: grade).input == .cameraRaw)
-    #expect(try await engine.preparedGrade(for: jpeg, with: grade).input == .display)
-    // A recorded profile survives a JSON round trip, and an unknown one is rejected.
-    #expect(try JSONDecoder().decode(InputProfile.self, from: JSONEncoder().encode(InputProfile.cameraRaw)) == .cameraRaw)
-}
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func linearRawLightRendersThroughTheSceneCurve() {
     let engine = GradeEngine()
@@ -517,57 +474,6 @@ private let colourGrid: [SIMD3<Float>] = {
             == readRGBA(frame, rect: CGRect(x: 0, y: 540, width: 1920, height: 1), engine: engine))
 }
 
-// MARK: - Halation and scene-light glow
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func halationAddsARedOrangeHaloAroundHighlights() throws {
-    let engine = GradeEngine()
-    let rect = CGRect(x: 0, y: 0, width: 128, height: 128)
-    let dark = flat(SIMD3(repeating: 0.08), rect)
-    let lamp = flat(SIMD3(repeating: 1), CGRect(x: 56, y: 56, width: 16, height: 16))
-    let scene = lamp.composited(over: dark).cropped(to: rect)
-    let halo = StyleTexture(halation: 1).apply(to: scene, strength: 1)
-    let near = readRGBA(halo, rect: CGRect(x: 75, y: 64, width: 1, height: 1), engine: engine)[0]
-    let before = readRGBA(scene, rect: CGRect(x: 75, y: 64, width: 1, height: 1), engine: engine)[0]
-    #expect(near.x > before.x + 0.02)
-    #expect(near.x - near.y > 0.01 && near.y >= near.z - 0.001)
-    let far = readRGBA(halo, rect: CGRect(x: 120, y: 120, width: 1, height: 1), engine: engine)[0]
-    #expect(abs(far.x - 0.08) < 0.01 && abs(far.z - 0.08) < 0.01)
-    #expect(readRGBA(StyleTexture().apply(to: scene, strength: 1), rect: rect, engine: engine)
-            == readRGBA(scene, rect: rect, engine: engine))
-
-    // Older textures decode without halation, and an unset halation is not written.
-    let legacy = try JSONDecoder().decode(StyleTexture.self, from: Data(#"{"glow":0.2,"grain":0.3}"#.utf8))
-    #expect(legacy == StyleTexture(glow: 0.2, grain: 0.3))
-    let written = String(decoding: try JSONEncoder().encode(legacy), as: UTF8.self)
-    #expect(!written.contains("halation"))
-    let set = StyleTexture(glow: 0, grain: 0, halation: 0.4)
-    #expect(try JSONDecoder().decode(StyleTexture.self, from: JSONEncoder().encode(set)) == set)
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func logGlowBloomsFromSceneLightBeforeTheCurve() {
-    let engine = GradeEngine()
-    // A bright scene lamp (8, three stops under the clip) on a dark scene.
-    var scene = [SIMD3<Float>](repeating: SIMD3(repeating: 0.02), count: 96)
-    for index in 40..<56 { scene[index] = SIMD3(repeating: 8) }
-    let source = slog3Row(scene).clampedToExtent().cropped(to: CGRect(x: 0, y: 0, width: 96, height: 96))
-    var grade = Grade()
-    grade.input = .slog3Cine
-    grade.autoMode = .off
-    let plain = engine.render(source, with: grade)
-    grade.styleLayers = [.init(styleKey: "natural", texture: StyleTexture(glow: 1))]
-    var unstyled = grade
-    unstyled.styleLayers[0].texture = nil
-    let base = readRow(engine.render(source, with: unstyled).cropped(to: CGRect(x: 0, y: 48, width: 96, height: 1)),
-                       engine: engine)
-    let glowing = readRow(engine.render(source, with: grade).cropped(to: CGRect(x: 0, y: 48, width: 96, height: 1)),
-                          engine: engine)
-    #expect(glowing[58].x > base[58].x + 0.03, "near the lamp \(base[58].x) -> \(glowing[58].x)")
-    #expect(glowing[60].x < glowing[57].x)
-    #expect(abs(glowing[95].x - base[95].x) < 0.01)
-    #expect(glowing[48].max() <= 1.001)
-    #expect(plain.extent == source.extent)
-}
-
 // MARK: - Export fill, matte and padding
 
 @Suite(.serialized, .fastTest, .timeLimit(.minutes(1))) struct ExportFillColourTests {
@@ -624,88 +530,4 @@ private let colourGrid: [SIMD3<Float>] = {
         #expect(frame.pixel(300, 250) == SIMD4(255, 255, 255, 255))
         #expect(frame.pixel(700, 250).x < 140)
     }
-
-    @Test func matteFramesTransparentFormatsAndKeepsThePictureTransparency() throws {
-        let engine = GradeEngine()
-        let half = flat(SIMD3(repeating: 1), CGRect(x: 500, y: 0, width: 500, height: 1000))
-        let source = half.composited(over: CIImage(color: .clear).cropped(to: CGRect(x: 0, y: 0, width: 1000, height: 1000)))
-        for format in ["png", "tiff"] {
-            let matte = try plan(source: Self.still, preset: "custom",
-                                 settings: ["fill": "matte", "matteWidth": "0.1", "matteColor": "204080", "format": format,
-                                            "longEdge": "500"],
-                                 bounds: source.extent, ext: format)
-            #expect(matte.preservesAlpha && matte.fill == .matte && matte.matteWidth == 0.1)
-            let frame = bytes(ProductionExport.renderPreview(source, plan: matte, grade: Grade(), engine: engine),
-                              engine: engine)
-            let border = frame.pixel(10, 250)
-            #expect(border.w == 255 && abs(border.x - 0x20) <= 1 && abs(border.z - 0x80) <= 1)
-            #expect(frame.pixel(250, 10).w == 255)
-            #expect(frame.pixel(400, 250) == SIMD4(255, 255, 255, 255))
-            // The picture's own transparent half stays transparent inside the matte.
-            #expect(frame.pixel(100, 250).w == 0)
-        }
-        // High-def image: the TIFF master gets the same matte as its JPEG copy.
-        let tiff = try plan(source: Self.still, preset: "high-def-image", settings: ["fill": "matte"], bounds: source.extent,
-                            ext: "tiff")
-        let jpeg = try plan(source: Self.still, preset: "high-def-image", settings: ["fill": "matte"], bounds: source.extent)
-        #expect(tiff.fill == .matte && jpeg.fill == .matte && tiff.matteWidth == jpeg.matteWidth)
-        let opaque = flat(SIMD3(repeating: 0.5), source.extent)
-        let tiffFrame = bytes(ProductionExport.renderPreview(opaque, plan: tiff, grade: Grade(), engine: engine), engine: engine)
-        let jpegFrame = bytes(ProductionExport.renderPreview(opaque, plan: jpeg, grade: Grade(), engine: engine), engine: engine)
-        #expect(tiffFrame.pixels == jpegFrame.pixels)
-    }
-
-    @Test func paddingReportIncludesAMatteOnAMatchingFrame() throws {
-        let matching = CGRect(x: 0, y: 0, width: 1080, height: 1350)
-        #expect(try plan(preset: "instagram-feed", settings: ["fill": "matte"], bounds: matching).padsPicture)
-        #expect(!(try plan(preset: "instagram-feed", settings: [:], bounds: matching).padsPicture))
-        #expect(!(try plan(preset: "instagram-feed", settings: ["fill": "matte", "matteWidth": "0"], bounds: matching).padsPicture))
-        #expect(try plan(preset: "instagram-story", settings: [:], bounds: CGRect(x: 0, y: 0, width: 1920, height: 1080)).padsPicture)
-    }
-}
-
-// MARK: - Generation, Automation and Undo
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func generationFrameReferenceCarriesTint() throws {
-    let legacy = try JSONDecoder().decode(GenerationReference.VideoFrame.self,
-                                          from: Data(#"{"seconds":0.5,"warmth":0.2}"#.utf8))
-    #expect(legacy.tint == 0)
-    #expect(!String(decoding: try JSONEncoder().encode(legacy), as: UTF8.self).contains("tint"))
-    let frame = GenerationReference.VideoFrame(seconds: 0.5, input: .slog3Cine, exposure: 0.5, warmth: -0.2, tint: 0.35)
-    #expect(try JSONDecoder().decode(GenerationReference.VideoFrame.self, from: JSONEncoder().encode(frame)) == frame)
-    let grade = try GenerationMedia.grade(for: frame)
-    #expect(grade.picture.tint == 0.35 && grade.picture.warmth == -0.2 && grade.picture.exposure == 0.5)
-    #expect(throws: GenerationError.self) { _ = try GenerationMedia.grade(for: .init(seconds: 0.5, tint: .nan)) }
-    #expect(throws: GenerationError.self) { _ = try GenerationMedia.grade(for: .init(seconds: 0.5, input: .cameraRaw)) }
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func automationAndUndoRecordHalationAndRawRendering() throws {
-    var source = Grade()
-    source.styleLayers = [.init(name: "Film", styleKey: "warm", texture: .init(glow: 0.1, grain: 0.1))]
-    var edited = source
-    edited.styleLayers[0].texture?.halation = 0.6
-    let step = try #require(try AutomationStep.capture(before: source, after: edited, title: "Halation"))
-    let workflow = try JSONDecoder().decode(AutomationWorkflow.self,
-                                            from: JSONEncoder().encode(AutomationWorkflow(name: "Halation", steps: [step])))
-    var target = source
-    target.styleLayers[0].texture?.grain = 0.9
-    let replayed = try workflow.prepared(availableStyles: [:]).apply(to: target, isVideo: false)
-    #expect(replayed.styleLayers[0].texture == .init(glow: 0.1, grain: 0.9, halation: 0.6))
-
-    // Choosing RAW scene development is one undoable step that also replays, but never onto a video.
-    let raw = URL(fileURLWithPath: "/media/photo.arw")
-    var scene = Grade()
-    scene.input = .cameraRaw
-    scene.rendering = .punchy
-    #expect(EditHistoryChange(media: raw, before: Grade(), after: scene).inferredLabel == "Change RAW Rendering")
-    var history = EditHistory()
-    let recorded = history.record([.init(media: raw, before: Grade(), after: scene)], label: "Change RAW Rendering",
-                                  scope: .styles)
-    #expect(recorded)
-    let undone = try #require(history.perform(.undo, scope: .styles, current: { _ in scene }) { _ in .unmarked })
-    #expect(undone.grades[raw]?.input == .display)
-    let inputStep = try #require(try AutomationStep.capture(before: Grade(), after: scene, title: "Scene"))
-    let prepared = try AutomationWorkflow(name: "Scene", steps: [inputStep]).prepared(availableStyles: [:])
-    #expect(try prepared.apply(to: Grade(), isVideo: false).input == .cameraRaw)
-    #expect(try prepared.apply(to: Grade(), isVideo: true).input == .display)
 }

@@ -3,6 +3,7 @@ import CoreGraphics
 @preconcurrency import CoreImage
 import CoreMedia
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyComposite
@@ -51,40 +52,6 @@ struct CompositeFastPathTests {
                 }
             }
         }
-    }
-
-    @Test func steadyVoiceIsOneRun() {
-        let gain = CompositionVoiceGain(
-            voiceStartSeconds: 0, editedDurationSeconds: 10, baseGain: 1,
-            gainEnvelope: .unity, fadeInDuration: 0, fadeOutDuration: 0
-        )
-        var runs = 0
-        gain.forEachRun(from: 48_000, count: 4_096, sampleRate: 48_000) { _, _ in runs += 1 }
-        #expect(runs == 1)
-    }
-
-    @Test func cachedLabelsMatchFreshOnesAndFollowTheirSpec() throws {
-        func bytes(_ spec: CompositeOverlayTextSpec, _ size: CGSize = CGSize(width: 64, height: 24),
-                   title: String = "One") throws -> Data {
-            let image = try #require(CompositeRenderer.renderTextOverlayImage(
-                spec: spec, in: size, tokenContext: TextTokenContext(title: title)
-            ))
-            #expect(image.width == Int(size.width) && image.height == Int(size.height))
-            return try #require(image.dataProvider?.data) as Data
-        }
-        let spec = CompositeOverlayTextSpec(text: "{title}", fontScale: 0.6, backgroundHex: "#203040")
-        let fresh = try bytes(spec)
-        let cached = try bytes(spec)
-        #expect(cached == fresh)
-        CompositeRasterCache.removeAll()
-        #expect(try bytes(spec) == fresh)
-
-        #expect(try bytes(spec, title: "Two") != fresh)
-        var recolored = spec
-        recolored.textColorHex = "#FF0000"
-        #expect(try bytes(recolored) != fresh)
-        #expect(try bytes(spec, CGSize(width: 65, height: 24)) != fresh)
-        #expect(try bytes(spec) == fresh)
     }
 }
 

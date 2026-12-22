@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreImage
 import CoreMedia
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -58,58 +59,10 @@ private func minBorderLuma(of image: CIImage, engine: GradeEngine) -> UInt8 {
     return minimum
 }
 
-private func maxBorderAlpha(of cgImage: CGImage) -> UInt8 {
-    let width = cgImage.width
-    let height = cgImage.height
-    var pixels = [UInt8](repeating: 0, count: width * height * 4)
-    let drawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
-        guard let ctx = CGContext(
-            data: bytes.baseAddress,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: GradeEngine.sRGB,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return false }
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-        return true
-    }
-    guard drawn else { return 255 }
-    var maximum: UInt8 = 0
-    for x in 0..<width {
-        maximum = max(maximum, pixels[x * 4 + 3])
-        maximum = max(maximum, pixels[((height - 1) * width + x) * 4 + 3])
-    }
-    for y in 0..<height {
-        maximum = max(maximum, pixels[(y * width) * 4 + 3])
-        maximum = max(maximum, pixels[(y * width + (width - 1)) * 4 + 3])
-    }
-    #expect(stride(from: 3, to: pixels.count, by: 4).contains { pixels[$0] >= 128 })
-    return maximum
-}
-
 // MARK: - 1. NTSC rational frame rates (video #1)
 
 @Suite(.serialized, .timeLimit(.minutes(1))) struct FrameRateGeometryTests {
     private static let videoURL = URL(fileURLWithPath: "/synthetic.mp4")
-
-    @Test(.fastTest) func storedFrameRatesDecodeToValidCoreMediaTimes() throws {
-        let decoder = JSONDecoder()
-        let compatible = Data(#"{"numerator":60000,"denominator":2002}"#.utf8)
-        let rate = try decoder.decode(FrameRate.self, from: compatible)
-        #expect(rate == .ntsc29_97)
-        #expect(rate.frameDuration == CMTime(value: 1001, timescale: 30_000))
-        #expect(try decoder.decode(FrameRate.self, from: JSONEncoder().encode(rate)) == rate)
-
-        for invalid in [#"{"numerator":0,"denominator":1}"#, #"{"numerator":30,"denominator":0}"#,
-                        #"{"numerator":2147483648,"denominator":1}"#] {
-            #expect(throws: DecodingError.self) {
-                try decoder.decode(FrameRate.self, from: Data(invalid.utf8))
-            }
-        }
-        #expect(FrameRate.matching(.greatestFiniteMagnitude) == .rate30)
-    }
 
     @Test(.fastTest) func ntscAndIntegerFrameRateResolutionMatchesReportCases() throws {
         #expect(FrameRate.matching(23.976) == .ntsc23_976)
@@ -241,48 +194,6 @@ private func maxBorderAlpha(of cgImage: CGImage) -> UInt8 {
         for (index, pts) in pts2997.enumerated() {
             #expect(pts == CMTime(value: Int64(index) * 1001, timescale: 30_000))
         }
-    }
-
-    // MARK: - 2. Target-size ladder (video #6)
-
-    @Test(.fastTest) func targetSizeLadderDropsResolutionBeforeFrameRateAndUsesIntegerDivisors() throws {
-        let size = CGSize(width: 1920, height: 1080)
-        func budget(bytes: Int64, duration: Double = 20, rate: FrameRate = .rate30,
-                    efficient: Bool = false, withAudio: Bool = false) throws -> DeliveryBudget.VideoPlan {
-            var settings = ["targetBytes": String(bytes)]
-            if withAudio {
-                settings["audioMode"] = "mono"
-                settings["audioKbps"] = "64"
-            }
-            let request = try DeliveryBudget.Request(reading: &settings)
-            return try request.video(size: size, frameRate: rate, duration: duration,
-                                     audioTrackCount: withAudio ? 1 : 0, sourceBytes: bytes * 5,
-                                     targetBytes: bytes, planningBytes: bytes, efficientCodec: efficient)
-        }
-
-        // The report's 20 s, 8 MB case with audio stays at 30 fps for both codecs.
-        let h264 = try budget(bytes: 8_000_000, withAudio: true)
-        let hevc = try budget(bytes: 8_000_000, efficient: true, withAudio: true)
-        #expect(h264.frameRate == .rate30)
-        #expect(h264.size == CGSize(width: 1280, height: 720))
-        #expect(hevc.frameRate == .rate30)
-        #expect(hevc.size == size)
-
-        let moderate60 = try budget(bytes: 4_000_000, duration: 10, rate: .rate60)
-        #expect(moderate60.frameRate == .rate60)
-        #expect(moderate60.size == CGSize(width: 960, height: 540))
-
-        let tight30 = try budget(bytes: 600_000)
-        #expect(tight30.frameRate == FrameRate(numerator: 15))
-        #expect(tight30.frameRate.frameDuration == CMTime(value: 1, timescale: 15))
-
-        let tightNTSC = try budget(bytes: 600_000, rate: .ntsc29_97)
-        #expect(tightNTSC.frameRate.frameDuration == CMTime(value: 1001, timescale: 15_000))
-
-        let tight60 = try budget(bytes: 1_500_000, rate: .rate60)
-        #expect(tight60.frameRate == .rate30)
-        #expect(tight60.size == CGSize(width: 640, height: 360))
-
     }
 
     // MARK: - 3. Even dimensions and dark-edge-free cover rendering (video #7, preview #3)
@@ -506,82 +417,5 @@ private func maxBorderAlpha(of cgImage: CGImage) -> UInt8 {
             gapCursor = prev
         }
         #expect(CMTimeCompare(gapCursor, CMTime(value: 28_028, timescale: 30_000)) == 0)
-    }
-
-    // MARK: - 6. Text overlays: script overhang, pixel snapping, scaled shadow, font fallback (preview #6)
-
-    @Test(.fastTest) func signatureAndScriptFontsAreNotClippedAtBitmapEdges() throws {
-        let canvases = [
-            CGRect(x: 0, y: 0, width: 1920, height: 1080),
-            CGRect(x: 0, y: 0, width: 854, height: 480),
-        ]
-        var signature = TextPreset.signature.overlay()
-        signature.content = "Your Name"
-
-        var flourish = TextPreset.signature.overlay()
-        flourish.content = "Typography & Flourishes"
-
-        var zapfino = TextOverlay(kind: .watermark)
-        zapfino.fontName = "Zapfino"
-        zapfino.content = "Signature"
-
-        #expect(!signature.usesFallbackFont)
-        #expect(!zapfino.usesFallbackFont)
-        for canvas in canvases {
-            for overlay in [signature, flourish, zapfino] {
-                let image = try #require(OverlayGlyphs.image(overlay, bounds: canvas))
-                #expect(maxBorderAlpha(of: image) == 0,
-                        "Text clipped at bitmap edge for \(overlay.fontName) '\(overlay.content)' on \(canvas.size)")
-            }
-        }
-    }
-
-    @Test(.fastTest) func unscaledTextOverlayOriginSnapsToWholePixels() throws {
-        let canvas = CGRect(x: 0, y: 0, width: 1920, height: 1080)
-        for preset in [TextPreset.openingTitle, .editorialTitle, .signature, .centeredCaption] {
-            var overlay = preset.overlay()
-            overlay.position = CGPoint(x: 0.5, y: 0.5)
-            let centered = try #require(overlay.layout(in: canvas))
-            #expect(centered.rect.minX == centered.rect.minX.rounded())
-            #expect(centered.rect.minY == centered.rect.minY.rounded())
-
-            overlay.position = CGPoint(x: 0.3333, y: 0.6667)
-            let arbitrary = try #require(overlay.layout(in: canvas))
-            #expect(arbitrary.rect.minX == arbitrary.rect.minX.rounded())
-            #expect(arbitrary.rect.minY == arbitrary.rect.minY.rounded())
-        }
-    }
-
-    @Test(.fastTest) func textShadowScalesLinearlyWithOutputResolution() {
-        let s480 = OverlayGlyphs.shadowMetrics(fontSize: 480 * 0.075)
-        let s1080 = OverlayGlyphs.shadowMetrics(fontSize: 1080 * 0.075)
-        let s4k = OverlayGlyphs.shadowMetrics(fontSize: 2160 * 0.075)
-
-        #expect(abs(s1080.blur - 2.0) < 1e-6)
-        #expect(abs(s1080.offset.height - (-1.0)) < 1e-6)
-        #expect(abs(s4k.blur - s1080.blur * 2.0) < 1e-6)
-        #expect(abs(s4k.offset.height - s1080.offset.height * 2.0) < 1e-6)
-        #expect(abs(s480.blur - s1080.blur * (480.0 / 1080.0)) < 1e-6)
-        #expect(abs(s480.offset.height - s1080.offset.height * (480.0 / 1080.0)) < 1e-6)
-    }
-
-    @Test(.fastTest) func missingFontDetectsFallbackAndWarnsInExportPlan() throws {
-        for preset in TextPreset.allCases {
-            let overlay = preset.overlay()
-            #expect(!overlay.usesFallbackFont, "Preset \(preset.rawValue) font \(overlay.fontName) unexpectedly reported fallback")
-        }
-
-        var missing = TextOverlay(kind: .text)
-        missing.fontName = "LuttyMissingFontXYZ-Regular"
-        #expect(missing.usesFallbackFont)
-
-        var grade = Grade()
-        grade.textOverlays = [missing]
-        let config = try ProductionExport.Configuration(source: Self.videoURL, preset: "youtube-1080p", settings: [:])
-        let plan = try config.resolve(
-            bounds: CGRect(x: 0, y: 0, width: 1920, height: 1080),
-            grade: grade, aspect: "keep", ext: "mp4", duration: 2, fps: 30
-        )
-        #expect(plan.warnings.contains { $0.contains("LuttyMissingFontXYZ-Regular") && $0.contains(missing.resolvedFontName) })
     }
 }

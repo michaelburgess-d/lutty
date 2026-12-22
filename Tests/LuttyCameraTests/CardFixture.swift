@@ -132,10 +132,3 @@ func all(_ roll: any CameraRoll) async throws -> [RollItem] {
     for try await items in roll.items() { last = items }
     return last ?? []
 }
-
-/// Tags and size of an encoded picture.
-func describe(_ data: Data) -> (width: Int, height: Int, orientation: Int) {
-    let tags = CGImageSourceCreateWithData(data as CFData, nil).flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }
-    return (tags?[kCGImagePropertyPixelWidth] as? Int ?? 0, tags?[kCGImagePropertyPixelHeight] as? Int ?? 0,
-            tags?[kCGImagePropertyOrientation] as? Int ?? 1)
-}

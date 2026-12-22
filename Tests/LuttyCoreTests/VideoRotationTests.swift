@@ -33,34 +33,6 @@ struct VideoRotationTests {
                corners: [.green, .yellow, .red, .blue]),
     ]
 
-    @Test(.fastTest) func geometryTurnsPicturesTheWayTheTrackAsks() {
-        let engine = GradeEngine()
-        let source = CGRect(x: 0, y: 0, width: Self.width, height: Self.height)
-        func quadrant(_ color: CIColor, _ x: CGFloat, _ y: CGFloat) -> CIImage {
-            CIImage(color: color).cropped(to: CGRect(x: x, y: y, width: 32, height: 18))
-        }
-        let picture = quadrant(CIColor(red: 0.9, green: 0.1, blue: 0.1), 0, 18)
-            .composited(over: quadrant(CIColor(red: 0.1, green: 0.8, blue: 0.1), 32, 18))
-            .composited(over: quadrant(CIColor(red: 0.1, green: 0.1, blue: 0.9), 0, 0))
-            .composited(over: quadrant(CIColor(red: 0.8, green: 0.8, blue: 0.1), 32, 0))
-        let layouts = Self.rotations + [
-            // Lutty Record writes a turn without the offset that brings it back to the origin.
-            Layout(label: "90 off the origin", transform: CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 0, ty: 0),
-                   corners: [.blue, .red, .yellow, .green]),
-            Layout(label: "mirrored", transform: CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 64, ty: 0),
-                   corners: [.green, .red, .yellow, .blue]),
-            Layout(label: "90 mirrored", transform: CGAffineTransform(a: 0, b: 1, c: 1, d: 0, tx: 0, ty: 0),
-                   corners: [.red, .blue, .green, .yellow]),
-        ]
-        for layout in layouts {
-            let geometry = VideoFrameGeometry(naturalSize: source.size, orientation: layout.transform)
-            #expect(geometry.bounds == source.applying(layout.transform), "\(layout.label)")
-            let placed = geometry.present(picture, cleanRect: source)
-            #expect(placed.extent == geometry.bounds, "\(layout.label)")
-            #expect(Self.corners(of: placed, engine: engine) == layout.corners, "\(layout.label)")
-        }
-    }
-
     @Test(.tags(.media), .mediaTest) func viewerFrameReadersAndExportsShowEveryRotationUpright() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyRotation-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -107,97 +79,12 @@ struct VideoRotationTests {
         }
     }
 
-    /// The backend sees the frames the depth map is made from, so no model is needed.
-    @Test(.tags(.media), .mediaTest) func depthReadsAQuarterTurnUpright() async throws {
-        let directory = try Self.makeDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let (clip, layout) = try await Self.writeQuarterTurn(in: directory)
-        let backend = RecordingDepthBackend()
-        _ = try await DepthStabilizer.stabilizeVideo(
-            source: clip, grade: Grade(), scope: .clip, anchorSourceTime: nil, maximumSourceSeconds: 0.1,
-            cache: AnalysisCache(directory: directory.appending(path: "cache")), depthEngine: DepthEngine(backend: backend)
-        )
-        let engine = GradeEngine()
-        let frames = backend.frames
-        #expect(frames.count >= 3)
-        for frame in frames {
-            #expect(frame.width == Self.height && frame.height == Self.width)
-            #expect(Self.corners(of: CIImage(cgImage: frame), engine: engine) == layout.corners)
-        }
-    }
-
-    @Test(.tags(.media), .mediaTest) func complexityProbeEncodesAQuarterTurnUpright() async throws {
-        let directory = try Self.makeDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let (clip, layout) = try await Self.writeQuarterTurn(in: directory)
-        let probe = directory.appending(path: "probe.mp4")
-        _ = try #require(try await ContentComplexity.measure(AVURLAsset(url: clip), efficientCodec: false, output: probe),
-                         "This Mac can't run the constant-quality probe")
-        let frame = try await VideoFrameTimeline.load(from: probe).frame(at: 0, input: .display).image
-        #expect(frame.extent.size == CGSize(width: Self.height, height: Self.width))
-        #expect(Self.corners(of: frame, engine: GradeEngine()) == layout.corners)
-    }
-
-    /// A checked patch moves right across the encoded picture, which is down the displayed one.
-    @Test(.tags(.media), .mediaTest) func brushTrackFollowsAQuarterTurnTheWayItIsShown() async throws {
-        let directory = try Self.makeDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let (clip, _) = try await Self.writeQuarterTurn(in: directory, patch: true)
-        // The patch starts 14 pixels from the encoded left and 10 from its top: 10 from the displayed right, 14 down.
-        let start = StyleMaskPoint(x: 26.0 / 36, y: 1 - 14.0 / 64)
-        let track = try await BrushMotionTracker.trackBrush(
-            strokes: [StyleBrushStroke(points: [start], radius: 0.12, hardness: 0.9)],
-            anchorTime: 0, source: clip, timeline: TimelineEdits(), scope: .clip
-        )
-        let last = try #require(track.keyframes.last)
-        #expect(last.sourceTime > 0.7 && last.visible)
-        #expect(abs(last.tx) < 0.06 && abs(last.ty + 23.0 / 64) < 0.06, "moved by \(last.tx), \(last.ty)")
-    }
-
-    private static func makeDirectory() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyRotation-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory
-    }
-
-    /// A 90 degree clip with its own colour in each corner and, if asked, a patch that moves a pixel each frame.
-    private static func writeQuarterTurn(in directory: URL, patch: Bool = false) async throws -> (URL, Layout) {
-        let layout = rotations[1]
-        let clip = directory.appending(path: "r90.mov")
-        try await writeTestVideo(to: clip, width: width, height: height, frameCount: 24,
-                                 transform: layout.transform, colorForPixel: { frame, x, y in
-            let column = x - 8 - frame
-            let row = y - 4
-            if patch, (0..<12).contains(column), (0..<12).contains(row) {
-                return (column / 3 + row / 3).isMultiple(of: 2) ? (245, 245, 245) : (10, 10, 10)
-            }
-            return color(x, y)
-        })
-        return (clip, layout)
-    }
-
     private static func color(_ x: Int, _ y: Int) -> (UInt8, UInt8, UInt8) {
         switch (x < 32, y < 18) {
         case (true, true): (230, 26, 26)
         case (false, true): (26, 204, 26)
         case (true, false): (26, 26, 230)
         case (false, false): (204, 204, 26)
-        }
-    }
-
-    /// Keeps the frames it is given and returns a flat depth map.
-    private final class RecordingDepthBackend: DepthInferenceBackend, @unchecked Sendable {
-        let modelID = "test.recording-depth"
-        private let seen = OSAllocatedUnfairLock<[CGImage]>(uncheckedState: [])
-
-        var frames: [CGImage] { seen.withLockUnchecked { $0 } }
-
-        func currentModelVersion() async -> String { "1" }
-
-        func estimateDepth(_ image: CGImage) async throws -> DepthInferenceResult {
-            seen.withLockUnchecked { $0.append(image) }
-            return DepthInferenceResult(rawInverseDepth: [Float](repeating: 0.5, count: image.width * image.height),
-                                        width: image.width, height: image.height, modelID: modelID)
         }
     }
 

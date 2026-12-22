@@ -4,6 +4,7 @@ import CoreMedia
 import CoreVideo
 import Foundation
 import ScreenCaptureKit
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyRecord
@@ -283,58 +284,6 @@ struct RecordScreenCaptureAdapterTests {
                 }
             }
         }
-    }
-
-    // MARK: - Descriptors & Target Metadata
-
-    @Test func shareableTargetDescriptorsPopulateScreenTargetKindMetadata() {
-        let display = RecordScreenDisplayDescriptor(
-            displayID: 42,
-            widthPoints: 2560,
-            heightPoints: 1440,
-            pointPixelScale: 2.0,
-            isMain: true,
-            name: "Studio Display"
-        )
-        let window = RecordScreenWindowDescriptor(
-            windowID: 777,
-            title: "Slides.key",
-            ownerName: "Keynote",
-            ownerBundleIdentifier: "com.apple.iWork.Keynote",
-            ownerProcessID: 1234,
-            frame: CGRect(x: 0, y: 0, width: 1280, height: 720)
-        )
-        let app = RecordScreenApplicationDescriptor(
-            bundleIdentifier: "com.apple.Safari",
-            name: "Safari",
-            processID: 5678
-        )
-        let targets = RecordScreenShareableTargets(
-            displays: [display],
-            windows: [window],
-            applications: [app]
-        )
-
-        let displayMeta = targets.deviceMetadata(for: .display(displayID: 42, excludeCurrentProcess: true))
-        #expect(displayMeta?.screenTargetKind == .display)
-        #expect(displayMeta?.deviceID == "display:42")
-        #expect(displayMeta?.displayName == "Studio Display")
-        #expect(display.nativePixelSize == RecordScreenPixelSize(width: 5120, height: 2880))
-
-        let windowMeta = targets.deviceMetadata(for: .window(windowID: 777))
-        #expect(windowMeta?.screenTargetKind == .window)
-        #expect(windowMeta?.deviceID == "window:777")
-        #expect(windowMeta?.displayName == "Keynote — Slides.key")
-
-        let appMeta = targets.deviceMetadata(for: .application(bundleIdentifier: "com.apple.Safari", processID: nil, displayID: nil))
-        #expect(appMeta?.screenTargetKind == .application)
-        #expect(appMeta?.deviceID == "application:com.apple.Safari")
-        #expect(appMeta?.displayName == "Safari")
-
-        // Fallback metadata preserves screenTargetKind when target isn't in a pre-fetched snapshot.
-        #expect(RecordScreenCaptureTarget.display(displayID: 99).fallbackDeviceMetadata.screenTargetKind == .display)
-        #expect(RecordScreenCaptureTarget.window(windowID: 101).fallbackDeviceMetadata.screenTargetKind == .window)
-        #expect(RecordScreenCaptureTarget.application(bundleIdentifier: "com.example.App").fallbackDeviceMetadata.screenTargetKind == .application)
     }
 
     // MARK: - Permission Gating Without TCC
@@ -693,103 +642,6 @@ struct RecordScreenCaptureAdapterTests {
         }
     }
 
-    // MARK: - Exhaustive SCStreamError Mapping
-
-    @Test func mapStreamErrorExhaustivelyCoversSCStreamErrorCodesAndUnknownErrors() {
-        let expectedMappings: [(Int, RecordInterruptionReason)] = [
-            (-3801, .permissionRevoked),
-            (-3802, .captureError),
-            (-3803, .permissionRevoked),
-            (-3804, .targetClosed),
-            (-3805, .targetClosed),
-            (-3806, .targetClosed),
-            (-3807, .captureError),
-            (-3808, .captureError),
-            (-3809, .captureError),
-            (-3810, .captureError),
-            (-3811, .captureError),
-            (-3812, .captureError),
-            (-3813, .targetClosed),
-            (-3814, .targetClosed),
-            (-3815, .targetClosed),
-            (-3816, .captureError),
-            (-3817, .userCancelled),
-            (-3818, .captureError),
-            (-3819, .captureError),
-            (-3820, .captureError),
-            (-3821, .captureError), // Raw SCStreamErrorSystemStoppedStream (macOS 15+)
-            (-3822, .diskSpaceLow), // Raw SCStreamErrorInsufficientStorage (macOS 27+)
-            (-3823, .captureError), // Raw SCStreamErrorNotSupported (macOS 27+)
-            (-3999, .captureError), // Unknown future SCStreamError code
-        ]
-
-        for (code, expectedReason) in expectedMappings {
-            let error = NSError(
-                domain: SCStreamErrorDomain,
-                code: code,
-                userInfo: [NSLocalizedDescriptionKey: "Synthetic SCStream error \(code)"]
-            )
-            let (reason, detail) = RecordScreenCaptureHelpers.mapStreamError(error)
-            #expect(reason == expectedReason, "Expected code \(code) to map to \(expectedReason), got \(reason).")
-            #expect(detail.contains("\(code)"))
-        }
-
-        let foreignError = NSError(
-            domain: "com.lutty.synthetic.other",
-            code: -3801,
-            userInfo: [NSLocalizedDescriptionKey: "Foreign error"]
-        )
-        let (foreignReason, foreignDetail) = RecordScreenCaptureHelpers.mapStreamError(foreignError)
-        #expect(foreignReason == .captureError)
-        #expect(foreignDetail == "Foreign error")
-    }
-
-    // MARK: - Stream Configuration (420v / 32BGRA, Capture Resolution, Color Space)
-
-    @Test func makeStreamConfigurationApplies420vForCompressedCodecsBGRAForProResBestResolutionAndOSColorSpace() {
-        let videoConfig = RecordCaptureVideoConfig(
-            width: 3840,
-            height: 2160,
-            codec: .hevc,
-            colorSpace: .sRGB,
-            isVariableFrameRate: true
-        )
-
-        // 1. H.264 / HEVC (preferYCbCrPixelFormat = true) -> 420v + Rec.709 matrix + .best captureResolution.
-        let ycbcrOptions = RecordScreenCaptureOptions(
-            target: .display(displayID: 1),
-            frameRate: 60,
-            colorSpace: .sRGB,
-            preferYCbCrPixelFormat: true
-        )
-        let ycbcrConfig = RecordScreenCaptureHelpers.makeStreamConfiguration(
-            options: ycbcrOptions,
-            videoConfig: videoConfig
-        )
-        #expect(ycbcrConfig.pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
-        #expect(ycbcrConfig.colorMatrix == kCVImageBufferYCbCrMatrix_ITU_R_709_2)
-        #expect(ycbcrConfig.captureResolution == .best)
-        if #available(macOS 15.0, *) {
-            #expect(ycbcrConfig.colorSpaceName == CGColorSpace.sRGB)
-        } else {
-            #expect(ycbcrConfig.colorSpaceName == CGColorSpace.itur_709)
-        }
-
-        // 2. ProRes (preferYCbCrPixelFormat = false) -> 32BGRA + .best captureResolution.
-        let proResOptions = RecordScreenCaptureOptions(
-            target: .display(displayID: 1),
-            frameRate: 30,
-            colorSpace: .sRGB,
-            preferYCbCrPixelFormat: false
-        )
-        let proResConfig = RecordScreenCaptureHelpers.makeStreamConfiguration(
-            options: proResOptions,
-            videoConfig: videoConfig
-        )
-        #expect(proResConfig.pixelFormat == kCVPixelFormatType_32BGRA)
-        #expect(proResConfig.captureResolution == .best)
-    }
-
     // MARK: - Largest-Overlap Display Sizing, Auto-Display App Selection, Excluded Displays & ContentRect Sizing
 
     @Test func largestOverlapDisplayAutoAppSelectionExcludedDisplaysAndContentRectSizing() throws {
@@ -913,81 +765,5 @@ struct RecordScreenCaptureAdapterTests {
             maxLongEdge: nil
         )
         #expect(rectUncapped == RecordScreenPixelSize(width: 2402, height: 1606))
-    }
-
-    // MARK: - Pre-Built SCContentFilter Core Seam Bypasses Legacy TCC Preflight
-
-    @Test func prebuiltFilterBypassesDeniedAndNotDeterminedPermissionAuthorizerAndDerivesSize() async throws {
-        for deniedStatus: RecordCaptureAuthorizationStatus in [.denied, .notDetermined] {
-            let authorizer = StubAuthorizer(screenStatus: deniedStatus)
-            let prebuilt = RecordPrebuiltScreenFilter(
-                contentRectOverride: CGRect(x: 0, y: 0, width: 2560, height: 1440),
-                pointPixelScaleOverride: 2.0,
-                displayName: "Picker Display",
-                targetKind: .display
-            )
-            let options = RecordScreenCaptureOptions(
-                target: .display(displayID: 1),
-                maxLongEdgePixels: 3840,
-                frameRate: 60,
-                preferYCbCrPixelFormat: true,
-                prebuiltFilter: prebuilt
-            )
-            let videoConfig = RecordCaptureVideoConfig(
-                width: 1920,
-                height: 1080,
-                codec: .hevc,
-                isVariableFrameRate: true
-            )
-
-            final class CapturedConfig: @unchecked Sendable {
-                private let lock = NSLock()
-                private var _width = 0
-                private var _height = 0
-                private var _pixelFormat: OSType = 0
-                private var _resolution: SCCaptureResolutionType = .automatic
-
-                func record(_ scConfig: SCStreamConfiguration) {
-                    lock.withLock {
-                        _width = scConfig.width
-                        _height = scConfig.height
-                        _pixelFormat = scConfig.pixelFormat
-                        _resolution = scConfig.captureResolution
-                    }
-                }
-
-                var width: Int { lock.withLock { _width } }
-                var height: Int { lock.withLock { _height } }
-                var pixelFormat: OSType { lock.withLock { _pixelFormat } }
-                var resolution: SCCaptureResolutionType { lock.withLock { _resolution } }
-            }
-
-            let captured = CapturedConfig()
-
-            let backend = ScreenCaptureKitStreamBackend(
-                options: options,
-                config: videoConfig,
-                authorizer: authorizer,
-                prepareStreamObserverForTesting: { _, scConfig, resolvedSize in
-                    captured.record(scConfig)
-                    #expect(resolvedSize == RecordScreenPixelSize(width: 3840, height: 2160))
-                    return true
-                }
-            )
-
-            try await backend.prepare { _ in }
-            #expect(authorizer.statusChecks == 0)
-            #expect(authorizer.requestCalls == 0)
-            #expect(backend.resolvedDeviceMetadata == RecordDeviceMetadata(
-                deviceID: "picker:display",
-                displayName: "Picker Display",
-                screenTargetKind: .display
-            ))
-            #expect(backend.resolvedPixelSize == RecordScreenPixelSize(width: 3840, height: 2160))
-            #expect(captured.width == 3840)
-            #expect(captured.height == 2160)
-            #expect(captured.pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
-            #expect(captured.resolution == .best)
-        }
     }
 }

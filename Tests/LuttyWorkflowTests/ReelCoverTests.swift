@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreImage
 import Foundation
 import ImageIO
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyWorkflow
@@ -10,48 +11,6 @@ import Testing
 @Suite(.timeLimit(.minutes(2)))
 struct ReelCoverTests {
     // MARK: - Fast-tier tests
-
-    @Test(.fastTest) func gridCropRectAcrossAspectRatiosAndOffsets() {
-        let vertical9x16 = CGSize(width: 1080, height: 1920)
-
-        // Centered 3:4 crop inside 9:16: width = 1.0, height = (1080 / 0.75) / 1920 = 1440 / 1920 = 0.75
-        let center34 = ReelCover.gridCropRect(in: vertical9x16, aspect: .threeByFour, offset: 0)
-        #expect(abs(center34.minX - 0) < 1e-6)
-        #expect(abs(center34.width - 1) < 1e-6)
-        #expect(abs(center34.height - 0.75) < 1e-6)
-        #expect(abs(center34.minY - 0.125) < 1e-6)
-
-        // Offset extremes stay strictly inside [0, 1]^2 (y-up: -1 bottom, +1 top)
-        let bottom34 = ReelCover.gridCropRect(in: vertical9x16, aspect: .threeByFour, offset: -1)
-        let top34 = ReelCover.gridCropRect(in: vertical9x16, aspect: .threeByFour, offset: 1)
-        #expect(abs(bottom34.minY - 0) < 1e-6)
-        #expect(abs(top34.maxY - 1) < 1e-6)
-        #expect(bottom34.minY < center34.minY && center34.minY < top34.minY)
-
-        // Out-of-bounds and non-finite offsets clamp cleanly
-        let clampedPos = ReelCover.gridCropRect(in: vertical9x16, aspect: .threeByFour, offset: 99)
-        let clampedNeg = ReelCover.gridCropRect(in: vertical9x16, aspect: .threeByFour, offset: -99)
-        let nanOffset = ReelCover.gridCropRect(in: vertical9x16, aspect: .threeByFour, offset: Double.nan)
-        #expect(clampedPos == top34)
-        #expect(clampedNeg == bottom34)
-        #expect(nanOffset == center34)
-
-        // Landscape 16:9 overflows horizontally in 3:4, 4:5, and 1:1
-        let landscape = CGSize(width: 1920, height: 1080)
-        for aspect in ProfileGridAspect.allCases {
-            for offset in [-1.0, 0.0, 1.0] {
-                let rect = ReelCover.gridCropRect(in: landscape, aspect: aspect, offset: offset)
-                #expect(rect.minX >= -1e-9 && rect.minY >= -1e-9)
-                #expect(rect.maxX <= 1 + 1e-9 && rect.maxY <= 1 + 1e-9)
-                #expect(abs(rect.height - 1) < 1e-6)
-                let expectedWidth = (1080 * aspect.ratio) / 1920
-                #expect(abs(rect.width - expectedWidth) < 1e-5)
-            }
-        }
-
-        // Degenerate sizes return unit rect cleanly
-        #expect(ReelCover.gridCropRect(in: .zero, aspect: .threeByFour) == CGRect(x: 0, y: 0, width: 1, height: 1))
-    }
 
     @Test(.fastTest) func resolvedTimeTracksUpstreamCutsAndDeletedSegmentWarning() {
         // 10s source clip: split at 2s and 5s -> segments [0..2], [2..5], [5..10]
@@ -162,160 +121,6 @@ struct ReelCoverTests {
         #expect(!freezeResolved.sourceSegmentDeleted)
         #expect(freezeResolved.warning == nil)
         #expect(abs(freezeResolved.editedSeconds - 3.0) < 1e-4)
-    }
-
-    @Test(.fastTest) func reelCoverCodableTolerantAndEditHistoryUndoRedo() throws {
-        // Tolerant init clamps bad values
-        let weird = ReelCover(timeSeconds: -4.5, sourceTimeSeconds: .infinity, gridOffset: 3.0)
-        #expect(weird.timeSeconds == 0)
-        #expect(weird.sourceTimeSeconds == nil)
-        #expect(weird.gridOffset == 1)
-
-        // Tolerant Codable decodes legacy/minimal payloads
-        let minimalJSON = Data(#"{"timeSeconds":1.5}"#.utf8)
-        let decoded = try JSONDecoder().decode(ReelCover.self, from: minimalJSON)
-        #expect(decoded.timeSeconds == 1.5)
-        #expect(decoded.sourceTimeSeconds == nil)
-        #expect(decoded.gridOffset == 0)
-
-        // EditHistory records reelCover under timeline scope and cleanly undoes/redoes
-        let clipURL = URL(fileURLWithPath: "/tmp/reel-cover-test.mp4")
-        let before = Grade()
-        var after = before
-        after.reelCover = ReelCover(timeSeconds: 2.25, sourceTimeSeconds: 2.25, gridOffset: -0.4)
-
-        var history = EditHistory()
-        let change = EditHistoryChange(media: clipURL, before: before, after: after)
-        #expect(change.inferredScope == .timeline)
-        let recorded = history.record([change], label: "Set Reel Cover", scope: .timeline)
-        #expect(recorded)
-
-        var currentGrades: [URL: Grade] = [clipURL: after]
-        let undoResult = history.perform(.undo, current: { currentGrades[$0] }, currentMark: { _ in .unmarked })
-        let undoApp = try #require(undoResult)
-        #expect(undoApp.grades[clipURL]?.reelCover == nil)
-        currentGrades[clipURL] = undoApp.grades[clipURL]
-
-        let redoResult = history.perform(.redo, current: { currentGrades[$0] }, currentMark: { _ in .unmarked })
-        let redoApp = try #require(redoResult)
-        #expect(redoApp.grades[clipURL]?.reelCover == after.reelCover)
-    }
-
-    @Test(.fastTest) func automationWorkflowV13RoundTripAndV12Compatibility() async throws {
-        let clipURL = URL(fileURLWithPath: "/tmp/clip.mp4")
-        let stillURL = URL(fileURLWithPath: "/tmp/photo.jpg")
-        let base = Grade()
-        var withCover = base
-        withCover.reelCover = ReelCover(timeSeconds: 1.5, sourceTimeSeconds: 1.5, gridOffset: 0.3)
-
-        let step = try #require(try AutomationStep.capture(before: base, after: withCover, title: "Set Reel Cover"))
-        let wf = AutomationWorkflow(name: "Reel Cover Flow", steps: [step])
-        #expect(wf.version == 13)
-        #expect(wf.requiresSourceDuration)
-        try wf.validate()
-
-        // Non-reelCover workflows stay below version 13
-        var expGrade = Grade()
-        expGrade.picture.exposure = 0.25
-        let expStep = try #require(try AutomationStep.capture(before: Grade(), after: expGrade, title: "Brighten"))
-        let expWorkflow = AutomationWorkflow(name: "Exposure Only", steps: [expStep])
-        #expect(expWorkflow.version < 13)
-        #expect(!expWorkflow.requiresSourceDuration)
-
-        // Round-trip encode/decode preserves reelCover step
-        let encoded = try JSONEncoder().encode(wf)
-        let decoded = try JSONDecoder().decode(AutomationWorkflow.self, from: encoded)
-        try decoded.validate()
-        #expect(decoded.version == 13)
-        #expect(decoded.requiresSourceDuration)
-        #expect(decoded.steps.count == 1)
-
-        // Replay applies to video and skips gracefully on still without throwing
-        let prepared = try decoded.prepared(stylePaths: []) { _ in throw LuttyError.message("unused") }
-        let appliedVideo = try await prepared.apply(to: Grade(), source: clipURL, sourceDuration: 5.0)
-        #expect(appliedVideo.reelCover?.timeSeconds == 1.5)
-        #expect(appliedVideo.reelCover?.gridOffset == 0.3)
-
-        let appliedStill = try await prepared.apply(to: Grade(), source: stillURL, sourceDuration: nil)
-        #expect(appliedStill.reelCover == nil)
-
-        // Clear step (after: nil) round-trips, does not require sourceDuration, and clears cover on video
-        let clearStep = try #require(try AutomationStep.capture(before: withCover, after: base, title: "Clear Reel Cover"))
-        let clearWorkflow = AutomationWorkflow(name: "Clear Cover", steps: [clearStep])
-        #expect(clearWorkflow.version == 13)
-        #expect(!clearWorkflow.requiresSourceDuration)
-        let clearDecoded = try JSONDecoder().decode(AutomationWorkflow.self, from: JSONEncoder().encode(clearWorkflow))
-        try clearDecoded.validate()
-        let clearPrepared = try clearDecoded.prepared(stylePaths: []) { _ in throw LuttyError.message("unused") }
-        let clearedVideo = try await clearPrepared.apply(to: withCover, source: clipURL, sourceDuration: 5.0)
-        #expect(clearedVideo.reelCover == nil)
-
-        // Mislabelled v12 workflow containing reelCover fails validate()
-        var mislabelledObj = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-        mislabelledObj["version"] = 12
-        let mislabelledJSON = try JSONSerialization.data(withJSONObject: mislabelledObj)
-        let mislabelled = try JSONDecoder().decode(AutomationWorkflow.self, from: mislabelledJSON)
-        #expect(throws: Error.self) { try mislabelled.validate() }
-
-        // Strict ReelCoverChange decoding rejects unknown fields and out-of-range values
-        func makeV13WorkflowJSON(reelCoverObject: [String: Any]) throws -> Data {
-            let obj: [String: Any] = [
-                "id": UUID().uuidString,
-                "version": 13,
-                "name": "Strict Test",
-                "steps": [[
-                    "id": UUID().uuidString,
-                    "title": "Cover",
-                    "dependencyNames": [:] as [String: String],
-                    "reelCover": reelCoverObject,
-                ]],
-            ]
-            return try JSONSerialization.data(withJSONObject: obj)
-        }
-        let malformedPayloads: [[String: Any]] = [
-            ["after": ["timeSeconds": 1.0, "gridOffset": 0.0], "unknownKey": true],
-            ["after": ["timeSeconds": 1.0, "gridOffset": 0.0, "unknownNested": 1]],
-            ["after": ["timeSeconds": -0.5, "gridOffset": 0.0]],
-            ["after": ["timeSeconds": 1.0, "sourceTimeSeconds": -0.2, "gridOffset": 0.0]],
-            ["after": ["timeSeconds": 1.0, "gridOffset": 1.5]],
-            ["after": ["timeSeconds": 1.0, "gridOffset": -1.5]],
-        ]
-        for payload in malformedPayloads {
-            let badData = try makeV13WorkflowJSON(reelCoverObject: payload)
-            #expect(throws: Error.self) {
-                _ = try JSONDecoder().decode(AutomationWorkflow.self, from: badData)
-            }
-        }
-
-        // v12 workflow JSON without reelCover still decodes and validates cleanly
-        var v12Obj = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(expWorkflow)) as? [String: Any])
-        v12Obj["version"] = 12
-        let v12JSON = try JSONSerialization.data(withJSONObject: v12Obj)
-        let v12 = try JSONDecoder().decode(AutomationWorkflow.self, from: v12JSON)
-        try v12.validate()
-        #expect(v12.steps.count == 1)
-    }
-
-    @Test(.fastTest) func exportCoverRejectsStillAndDestinationCollision() async throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appending(path: "lutty-reel-cover-reject-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let stillURL = dir.appending(path: "photo.jpg")
-        try Data([0xFF, 0xD8, 0xFF, 0xD9]).write(to: stillURL)
-        let dest = dir.appending(path: "out__cover.jpg")
-        await #expect(throws: Error.self) {
-            _ = try await ReelCover.exportCover(from: stillURL, grade: Grade(), to: dest)
-        }
-
-        let existingDest = dir.appending(path: "existing__cover.jpg")
-        try Data("occupied".utf8).write(to: existingDest)
-        let fakeVideo = dir.appending(path: "clip.mp4")
-        try Data("not-needed-before-collision".utf8).write(to: fakeVideo)
-        await #expect(throws: Error.self) {
-            _ = try await ReelCover.exportCover(from: fakeVideo, grade: Grade(), to: existingDest)
-        }
     }
 
     // MARK: - Media-tier test

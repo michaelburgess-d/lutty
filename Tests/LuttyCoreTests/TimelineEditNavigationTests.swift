@@ -1,6 +1,7 @@
 import CoreMedia
 import Foundation
 import LuttyCore
+import LuttyTestSupport
 import Testing
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
@@ -14,32 +15,6 @@ struct TimelineEditNavigationTests {
             _ = try #require(cut)
         }
         return timeline
-    }
-
-    @Test func movesByCutsAndStopsAtTheEnds() throws {
-        let segments = try threeShots().segments(sourceDuration: 6.0)
-        func target(_ time: Double, _ forward: Bool) -> Double? {
-            TimelineEditNavigation.target(from: time, forward: forward, segments: segments, frameRate: 25)
-        }
-        #expect(target(0, true) == 2)
-        #expect(target(2, true) == 4)
-        #expect(target(4, true) == 6)
-        #expect(target(6, true) == nil)
-        #expect(target(3, false) == 2)
-        #expect(target(2, false) == 0)
-        #expect(target(0, false) == nil)
-        // Less than half a frame from a cut counts as being on it.
-        #expect(target(2.01, false) == 0)
-        #expect(TimelineEditNavigation.target(from: 1, forward: true, segments: [], frameRate: 25) == nil)
-    }
-
-    @Test func transitionsUseTheCutYouAreAt() {
-        let first = UUID(), second = UUID()
-        let cuts = [(sectionID: first, time: 2.0), (sectionID: second, time: 4.0)]
-        #expect(TimelineEditNavigation.nearestCut(to: 0, in: cuts) == first)
-        #expect(TimelineEditNavigation.nearestCut(to: 3.5, in: cuts) == second)
-        #expect(TimelineEditNavigation.nearestCut(to: 3, in: cuts) == first)
-        #expect(TimelineEditNavigation.nearestCut(to: 3, in: []) == nil)
     }
 
     @Test func trimToPlayheadDropsOneSideOfTheShot() throws {
@@ -92,23 +67,5 @@ struct TimelineEditNavigationTests {
                 #expect(moved == nil, "A gap has no cut for a transition to play on.")
             }
         }
-    }
-
-    @Test func aShotsLastFrameIsNotTheNextShotsFirst() throws {
-        let shot = try #require(threeShots().segments(sourceDuration: 6.0).first)
-        #expect(shot.end == 2)
-        #expect(abs(shot.lastFrameTime(frameRate: 25) - 1.98) < 1e-9)
-        #expect(shot.lastFrameTime(frameRate: 0.1) == 0)
-    }
-
-    @Test func trimToPlayheadRefusesAnythingThatIsNotACut() throws {
-        var timeline = try threeShots()
-        let before = timeline
-        let unknownCut = timeline.dropShotPart(.start, atCut: UUID(), sourceDuration: 6.0)
-        #expect(unknownCut == nil)
-        let first = try #require(timeline.segments(sourceDuration: 6.0).first)
-        let firstShot = timeline.dropShotPart(.end, atCut: first.id, sourceDuration: 6.0)
-        #expect(firstShot == nil)
-        #expect(timeline == before)
     }
 }

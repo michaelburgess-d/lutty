@@ -3,6 +3,7 @@ import CoreImage
 import CoreVideo
 import Foundation
 import ImageIO
+import LuttyTestSupport
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
@@ -215,35 +216,5 @@ struct ImageIOMatteTests {
         }
         #expect(Double(topSum) / Double(topCount) > 220)
         #expect(Double(bottomSum) / Double(bottomCount) < 35)
-    }
-
-    @Test func absentAuxiliaryMatteFallsBackCleanly() async throws {
-        let dir = try makeTempDir("lutty-imageio-fallback")
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let plainURL = dir.appending(path: "plain.png")
-        let engine = GradeEngine()
-        try engine.context.writePNGRepresentation(
-            of: ViewerParityFixtures.chart(width: 64, height: 36),
-            to: plainURL, format: .RGBA8, colorSpace: GradeEngine.sRGB
-        )
-
-        let provider = ImageIOMatteProvider()
-        #expect(provider.availableMattes(for: plainURL).isEmpty)
-        #expect(try provider.matte(kind: .person, source: plainURL, targetSize: CGSize(width: 64, height: 36)) == nil)
-
-        let fallback = CountingFallbackProvider()
-        let resolver = SmartMaskResolver(
-            provider: fallback,
-            cache: AnalysisCache(directory: dir.appending(path: "cache"))
-        )
-        let person = try await resolver.matte(for: SmartMaskConfig(kind: .person), source: plainURL, grade: Grade())
-        #expect(person.origin == .model)
-        #expect(fallback.calls == 1)
-
-        // Camera-only kind (`hair`) on a plain PNG returns an empty matte rather than throwing.
-        let hair = try await resolver.matte(for: SmartMaskConfig(kind: .cameraHair), source: plainURL, grade: Grade())
-        #expect(hair.origin == .cameraAuxiliary)
-        #expect(hair.isEmpty)
     }
 }

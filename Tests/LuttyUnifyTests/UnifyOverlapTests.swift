@@ -2,6 +2,7 @@
 import CoreImage
 import Foundation
 import os
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyUnify
@@ -31,36 +32,6 @@ struct UnifyOverlapTests {
             try ImageTestFixture.writeSolidPNG(to: url, width: 48 + index * 8, height: 36,
                                                rgba: (UInt8(40 + index * 40), 128, UInt8(220 - index * 40), 255))
             return UnifySource(url: url)
-        }
-    }
-
-    // MARK: Analysis
-
-    @Test(.fastTest, .timeLimit(.minutes(1))) func analysisSideBySideMatchesOneAtATime() async throws {
-        try await Self.withFolder { folder in
-            let sources = try Self.photos(5, in: folder)
-            var expected: [UnifyItem] = []
-            for source in sources { expected += try await Unify.analyze([source]) }
-            let progress = OSAllocatedUnfairLock(initialState: [Double]())
-            let items = try await Unify.analyze(sources) { value in progress.withLock { $0.append(value) } }
-            #expect(items == expected)
-            #expect(progress.withLock { $0 } == (1...5).map { Double($0) / 5 })
-        }
-    }
-
-    @Test(.fastTest, .timeLimit(.minutes(1))) func analysisReportsBrokenFilesInOrder() async throws {
-        try await Self.withFolder { folder in
-            let sources = try Self.photos(5, in: folder)
-            for index in [1, 3] { try Data("not a picture".utf8).write(to: sources[index].url) }
-            do {
-                _ = try await Unify.analyze(sources)
-                Issue.record("Broken photos were accepted.")
-            } catch {
-                #expect(error.localizedDescription.hasPrefix("Could not use 1.png in the reel."))
-            }
-            let project = try await Unify.prepareCollectingIssues(sources, options: Self.options())
-            #expect(project.plan.itemIssues.map(\.file) == ["1.png", "3.png"])
-            #expect(project.items.map { $0.url.lastPathComponent } == ["0.png", "2.png", "4.png"])
         }
     }
 

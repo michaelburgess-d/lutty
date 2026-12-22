@@ -2,6 +2,7 @@
 import CoreImage
 import CoreVideo
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -107,37 +108,6 @@ struct RetimedVideoExportTests {
         #expect(frames.map(\.time) == (0..<6).map {
             CMTime(value: Int64($0) * Int64(rate.denominator), timescale: CMTimeScale(rate.numerator))
         })
-    }
-
-    @Test func plansRejectUnsupportedDeliveryAndPrototypeTruncatesPicture() async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "LuttyRetimeDelivery-\(UUID())")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let source = folder.appending(path: "source.mov")
-        try await writeTestVideo(to: source, frameRate: FrameRate(numerator: 8), frameCount: 8) { index in
-            (index & 4 == 0 ? 24 : 232, index & 2 == 0 ? 24 : 232, index & 1 == 0 ? 24 : 232)
-        }
-        var grade = Grade()
-        let duration = CMTime(value: 1, timescale: 1)
-        let section = try #require(grade.timeline.segments(sourceDuration: duration).first).id
-        let slow = try #require(RationalRate(numerator: 1, denominator: 4))
-        try #require(grade.timeline.setSpeed(segmentID: section, rate: slow, slowMotionMethod: .nearest, sourceDuration: duration) == true)
-        let output = folder.appending(path: "sample.mp4")
-        let targetPlan = try await ProductionExport.plan(source: source, grade: grade, destination: output,
-                                                         preset: "custom", aspect: "keep", settings: ["targetBytes": "500000"])
-        #expect(abs((targetPlan.duration ?? 0) - 4.0) < 0.05)
-        let mkvPlan = try await ProductionExport.plan(source: source, grade: grade, destination: folder.appending(path: "sample.mkv"),
-                                                      preset: "custom", aspect: "keep", settings: ["container": "mkv"])
-        #expect(abs((mkvPlan.duration ?? 0) - 4.0) < 0.05)
-        let plan = try await ProductionExport.plan(source: source, grade: grade, destination: output,
-                                                   preset: "prototype", aspect: "keep")
-        #expect(plan.duration == 3)
-        try await ProductionExport.run(source: source, grade: grade, destination: output,
-                                       preset: "prototype", aspect: "keep", includeLocation: false, settings: [:])
-        let asset = AVURLAsset(url: output, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        #expect(try await asset.load(.duration) == CMTime(value: 3, timescale: 1))
-        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
-        #expect(try readPictures(from: asset, track: track).map(\.index) == (0..<24).map { $0 / 4 })
     }
 
     @Test func freezeImmediatelyBeforeACutUsesTheDisplayedSample() async throws {

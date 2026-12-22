@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import os
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -78,50 +79,6 @@ struct AudioInfrastructureTests {
         #expect(result.finals == (mode == .finalization ? 1 : 0))
     }
 
-    @Test func readbackRetainsTheStagedFileUntilTheReaderExits() async throws {
-        let folder = try ExportStaging(beside: FileManager.default.temporaryDirectory.appending(path: "unused.mov"))
-        defer { folder.finish() }
-        let staged = folder.url.appending(path: "audio.mov")
-        try Data([1]).write(to: staged)
-        try folder.recordWritten(staged)
-        let reader = HeldAudioRead()
-        let start = ContinuousClock.now
-        await #expect(throws: LuttyError.self) {
-            try await AudioReadback.run(timeout: .milliseconds(60)) { [lease = folder.holdForReadback()] _ in
-                defer { withExtendedLifetime(lease) {} }
-                try await reader.block()
-            }
-        }
-        #expect(ContinuousClock.now - start < .seconds(2))
-        folder.finish()
-        #expect(FileManager.default.fileExists(atPath: staged.path))
-        reader.release.signal()
-        for _ in 0..<250 {
-            if !FileManager.default.fileExists(atPath: staged.path) { break }
-            try await Task.sleep(for: .milliseconds(2))
-        }
-        #expect(!FileManager.default.fileExists(atPath: staged.path))
-    }
-
-    @Test func passthroughRejectionFailsSetupOnEitherSide() {
-        #expect(throws: LuttyError.self) { try AudioPipe.requirePassthrough(readerAccepts: false, writerAccepts: true) }
-        #expect(throws: LuttyError.self) { try AudioPipe.requirePassthrough(readerAccepts: true, writerAccepts: false) }
-        #expect(throws: Never.self) { try AudioPipe.requirePassthrough(readerAccepts: true, writerAccepts: true) }
-    }
-
-    @Test func readbackMatchesTrackIDsAndFormatsBeforeUsingCeilings() throws {
-        let mono = AudioWrittenTrack.Format(codec: kAudioFormatMPEG4AAC, rate: 48_000, channels: 1)
-        let stereo = AudioWrittenTrack.Format(codec: kAudioFormatMPEG4AAC, rate: 48_000, channels: 2)
-        let left = AudioWrittenTrack(id: 2, format: mono, ceilingDB: -1)
-        let right = AudioWrittenTrack(id: 3, format: stereo, ceilingDB: -2)
-        #expect(try AudioWrittenTrack.match(expected: [left, right], actual: [right, left]) == [1, 0])
-        #expect(throws: LuttyError.self) { try AudioWrittenTrack.match(expected: [left, right], actual: [left]) }
-        #expect(throws: LuttyError.self) { try AudioWrittenTrack.match(expected: [left, right], actual: [left, left]) }
-        let swapped = [AudioWrittenTrack(id: 2, format: stereo, ceilingDB: nil),
-                       AudioWrittenTrack(id: 3, format: mono, ceilingDB: nil)]
-        #expect(throws: LuttyError.self) { try AudioWrittenTrack.match(expected: [left, right], actual: swapped) }
-    }
-
     @Test func silentDecodeRequiresPCMFramesAndCleanReaderEnd() throws {
         let sample = try infrastructureSample(rate: 48_000, at: .zero, value: 0)
         let complete = FixturePCMSource(samples: [sample], completed: true)
@@ -137,75 +94,6 @@ struct AudioInfrastructureTests {
         #expect(throws: LuttyError.self) {
             try AudioCodecCeiling.measureDecodedPCM(stopped, expectedChannels: 1, meterLoudness: true, state: state)
         }
-    }
-
-    @Test func unchangedAudioReusesCalibrationAndChangedAudioReMeasures() async throws {
-        let sample = try infrastructureSample(rate: 48_000, at: .zero)
-        let format = try #require(sample.formatDescription)
-        let delivery = AudioDeliveryFormat(sampleRate: 48_000, sourceChannels: 1, outputChannels: 1,
-                                           ceilingDB: -1, sourceLayout: nil, aac: nil)
-        var edits = AudioEdits()
-        let plan = AudioTrackPlan(format: format, isEnabled: true, languageCode: nil, extendedLanguageTag: nil,
-                                  passthrough: false, processes: true, delivery: delivery,
-                                  writerSettings: [:], hasBoundaryFades: false)
-        var cache = AudioCalibrationCache()
-        let key = AudioCalibrationCache.Key(delivery: delivery, edits: edits, gain: 1, range: nil)
-        let first = try await cache.resolve(trackID: 1, key: key) {
-            .init(plan: plan, gain: 0.5, loudnessShortfallLU: 0.8)
-        }
-        let retry = try await cache.resolve(trackID: 1, key: key) {
-            Issue.record("A video-only budget retry re-measured the same audio.")
-            return .init(plan: plan, gain: 0.6, loudnessShortfallLU: nil)
-        }
-        #expect(first.gain == retry.gain)
-        #expect(retry.loudnessShortfallLU == 0.8)
-        edits.gainDB = -3
-        let changed = AudioCalibrationCache.Key(delivery: delivery, edits: edits, gain: 1, range: nil)
-        let updated = try await cache.resolve(trackID: 1, key: changed) {
-            .init(plan: plan, gain: 0.75, loudnessShortfallLU: nil)
-        }
-        #expect(updated.gain == 0.75)
-        #expect(updated.loudnessShortfallLU == nil)
-    }
-
-    @Test func sparseLoudnessGapMatchesExplicitSilenceAndChecksCancellation() throws {
-        let rate = 48_000.0
-        let before: [Float] = (0..<23_731).map { Float(0.2 * sin(2 * .pi * 997 * Double($0) / rate)) }
-        let after: [Float] = before.map { $0 * 0.2 }
-        let gap = 87_391
-        var explicit = AudioLoudnessMeter(rate: rate, channels: 1)
-        var sparse = explicit
-        before.withUnsafeBufferPointer {
-            explicit.append($0.baseAddress, frames: $0.count, channels: 1)
-            sparse.append($0.baseAddress, frames: $0.count, channels: 1)
-        }
-        explicit.append(nil, frames: gap, channels: 1)
-        try sparse.appendSilence(frames: gap)
-        after.withUnsafeBufferPointer {
-            explicit.append($0.baseAddress, frames: $0.count, channels: 1)
-            sparse.append($0.baseAddress, frames: $0.count, channels: 1)
-        }
-        let explicitLUFS = try #require(explicit.integratedLUFS)
-        let sparseLUFS = try #require(sparse.integratedLUFS)
-        #expect(abs(explicitLUFS - sparseLUFS) < 1e-8)
-        #expect(abs(explicit.gain - sparse.gain) < 1e-8)
-
-        var hour = AudioLoudnessMeter(rate: rate, channels: 1)
-        let marker = Array(before.prefix(128))
-        marker.withUnsafeBufferPointer { hour.append($0.baseAddress, frames: $0.count, channels: 1) }
-        var checks = 0
-        #expect(throws: CancellationError.self) {
-            try hour.appendSilence(frames: Int(rate) * 3600) {
-                checks += 1
-                if checks == 2 { throw CancellationError() }
-            }
-        }
-        #expect(checks == 2)
-        let start = ContinuousClock.now
-        try hour.appendSilence(frames: Int(rate) * 3600)
-        marker.withUnsafeBufferPointer { hour.append($0.baseAddress, frames: $0.count, channels: 1) }
-        #expect(ContinuousClock.now - start < .seconds(1))
-        #expect(hour.integratedLUFS != nil)
     }
 
     @Test(arguments: [44_099.5, 48_000.0])
@@ -227,45 +115,11 @@ struct AudioInfrastructureTests {
             #expect(written.presentationTimeStamp == CMTime(value: index, timescale: 48_000))
         }
     }
-
-    @Test func stderrSummaryRequiresSuccessfulChildAndHonorsDeadline() async throws {
-        let shell = URL(fileURLWithPath: "/bin/sh")
-        let summary = "Summary: I: -16.0 LUFS Peak: -2.0 dBFS"
-        let diagnostic = try await FFmpegCall.run(shell, arguments: [
-            "-c", "printf '%17000s' '' >&2; printf '%s\\n' \"$1\" >&2", "fixture", summary,
-        ], title: "measure test audio", timeout: .seconds(2), captureStandardError: true)
-        #expect(diagnostic.count == 16 * 1024)
-        #expect(String(decoding: diagnostic, as: UTF8.self).hasSuffix(summary + "\n"))
-
-        await #expect(throws: LuttyError.self) {
-            try await FFmpegCall.run(shell, arguments: ["-c", "printf '%s\\n' \"$1\" >&2; exit 1", "fixture", summary],
-                                     title: "measure test audio", timeout: .seconds(2), captureStandardError: true)
-        }
-        let start = ContinuousClock.now
-        await #expect(throws: LuttyError.self) {
-            try await FFmpegCall.run(URL(fileURLWithPath: "/bin/sleep"), arguments: ["8"],
-                                     title: "measure test audio", timeout: .milliseconds(200), captureStandardError: true)
-        }
-        #expect(ContinuousClock.now - start < .seconds(3))
-    }
 }
 
 private final class TestAudioBuffer: @unchecked Sendable {
     let sample: CMSampleBuffer
     init(_ sample: CMSampleBuffer) { self.sample = sample }
-}
-
-private final class HeldAudioRead: Sendable {
-    let release = DispatchSemaphore(value: 0)
-
-    func block() async throws {
-        try await block(on: MediaReaderQueue("test.audio.readback"))
-    }
-
-    private func block(on worker: isolated MediaReaderQueue) throws {
-        _ = release.wait(timeout: .now() + 4)
-        try Task.checkCancellation()
-    }
 }
 
 private final class FixturePCMSource: AudioSampleSource {

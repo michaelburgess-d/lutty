@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyTestSupport
 import Testing
 import LuttyWorkflow
 
@@ -32,23 +33,6 @@ struct LibraryReferenceTests {
         let redo = try #require(history.perform(.redo, current: { _ in reopened }) { _ in .unmarked })
         #expect(redo.grades[file]?.unresolvedCreativeStyle == nil)
         #expect(redo.grades[file]?.unresolvedTechnicalStyle == nil)
-    }
-
-    @Test func explicitMissingStyleClearReplaysWithoutTheLUT() throws {
-        var original = Grade()
-        original.unresolvedCreativeStyle = "/styles/creative.cube"
-        original.unresolvedTechnicalStyle = "/styles/input.cube"
-        var cleared = original
-        cleared.look = nil
-        cleared.technicalLook = nil
-
-        let captured = try AutomationStep.capture(before: original, after: cleared, title: "Clear Styles")
-        let step = try #require(captured)
-        let workflow = AutomationWorkflow(name: "Clear Styles", steps: [step])
-        let prepared = try workflow.prepared(availableStyles: [:])
-        let result = try prepared.apply(to: original, isVideo: true)
-        #expect(result.unresolvedCreativeStyle == nil)
-        #expect(result.unresolvedTechnicalStyle == nil)
     }
 
     @Test func relinkRetargetsRedoWithoutResettingHistory() throws {

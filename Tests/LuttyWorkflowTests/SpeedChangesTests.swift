@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreImage
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyWorkflow
@@ -274,45 +275,6 @@ struct SpeedChangesTests {
         #expect(abs(pixel[1] - 0.5) < 1e-4, "G=\(pixel[1])")
         #expect(abs(pixel[2] - 0.5) < 1e-4, "B=\(pixel[2])")
         #expect(abs(pixel[3] - 1.0) < 1e-4, "A=\(pixel[3])")
-    }
-
-    // MARK: - RetimedAudioPlan Modes & Ramps
-
-    @Test func retimedAudioPlanHonorsMuteVarispeedAndRamps() throws {
-        let sourceDuration = CMTime(value: 3, timescale: 1)
-        var edits = TimelineEdits()
-        let s1 = try #require(edits.segments(sourceDuration: sourceDuration).first).id
-        let s2Opt = edits.split(at: CMTime(value: 1, timescale: 1), sourceDuration: sourceDuration)
-        let s2 = try #require(s2Opt)
-        let s3Opt = edits.split(at: CMTime(value: 2, timescale: 1), sourceDuration: sourceDuration)
-        let s3 = try #require(s3Opt)
-        let half = try #require(RationalRate(numerator: 1, denominator: 2))
-        let ok1 = edits.setSpeed(segmentID: s1, rate: half, audioMode: .mute, sourceDuration: sourceDuration)
-        let ok2 = edits.setSpeed(segmentID: s2, rate: half, audioMode: .varispeed, sourceDuration: sourceDuration)
-        let ok3 = edits.setSpeedRamp(segmentID: s3, ramp: .easeIn(), audioMode: .keepPitch, sourceDuration: sourceDuration)
-        #expect(ok1 && ok2 && ok3)
-
-        let segments = edits.segments(sourceDuration: sourceDuration)
-        let plan = try RetimedAudioPlan(
-            segments: segments,
-            trackRange: CMTimeRange(start: .zero, duration: sourceDuration),
-            sampleRate: 48_000
-        )
-        try #require(plan.runs.count == 3)
-        #expect(plan.runs[0].sourceFrames == nil)
-        #expect(plan.runs[0].audioMode == .mute)
-        #expect(plan.runs[1].sourceFrames != nil && plan.runs[1].audioMode == .varispeed && plan.runs[1].ramp == nil)
-        #expect(plan.runs[2].sourceFrames != nil && plan.runs[2].audioMode == .keepPitch && plan.runs[2].ramp != nil)
-        // Verify ramped run source frame mapping stays strictly bounded inside [2s, 3s] = [96000, 144000].
-        let run2 = plan.runs[2]
-        let srcRange = try #require(run2.sourceFrames)
-        let startSrc = try run2.sourceFrame(at: run2.editedFrames.lowerBound, sampleRate: 48_000, in: srcRange)
-        let midSrc = try run2.sourceFrame(at: (run2.editedFrames.lowerBound + run2.editedFrames.upperBound) / 2,
-                                          sampleRate: 48_000, in: srcRange)
-        let endSrc = try run2.sourceFrame(at: run2.editedFrames.upperBound, sampleRate: 48_000, in: srcRange)
-        #expect(startSrc >= 95_998 && startSrc <= 96_002)
-        #expect(midSrc > startSrc && midSrc < endSrc)
-        #expect(endSrc >= 143_998 && endSrc <= 144_002)
     }
 
     // MARK: - Automation v15 Round-Trip & Version Validation

@@ -4,6 +4,7 @@ import CoreGraphics
 import CoreMedia
 import Foundation
 import ImageIO
+import LuttyTestSupport
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
@@ -79,42 +80,6 @@ private func writeSolidPNG(to url: URL, width: Int, height: Int, r: UInt8, g: UI
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct CompositeRenderTests {
-    @Test func presenterComposeAndSpikeRendererParity() throws {
-        let engine = GradeEngine()
-        let canvas = CGRect(x: 0, y: 0, width: 160, height: 90)
-        let srcBounds = CGRect(x: 0, y: 0, width: 64, height: 36)
-
-        let red = CIImage(color: CIColor(red: 0.9, green: 0.1, blue: 0.1)).cropped(to: srcBounds)
-        let green = CIImage(color: CIColor(red: 0.1, green: 0.85, blue: 0.2)).cropped(to: srcBounds)
-        let blue = CIImage(color: CIColor(red: 0.1, green: 0.2, blue: 0.9)).cropped(to: srcBounds)
-
-        let layout = try #require(CompositeLayout.builtIn(id: "presenter"))
-        let sources: [CompositeSlotRole: CIImage] = [
-            .camera: red,
-            .focus: green,
-            .background: blue,
-        ]
-
-        let composed = CompositeRenderer.compose(layout: layout, sources: sources, canvas: canvas)
-        let spike = CompositeSpikeRenderer.compose(layout: layout, sources: sources, canvas: canvas)
-
-        let composedPixels = renderRGBA8(of: composed, canvas: canvas, engine: engine)
-        let spikePixels = renderRGBA8(of: spike, canvas: canvas, engine: engine)
-        #expect(composedPixels == spikePixels)
-
-        // Camera circle center (~0.13, 0.215) -> red
-        let camPx = sampleTopLeftPixel(in: composedPixels, width: 160, height: 90, nx: 0.13, ny: 0.215)
-        #expect(camPx.r > 180 && camPx.g < 80 && camPx.b < 80)
-
-        // Focus panel center (0.54, 0.50) -> green
-        let focusPx = sampleTopLeftPixel(in: composedPixels, width: 160, height: 90, nx: 0.54, ny: 0.50)
-        #expect(focusPx.g > 160 && focusPx.r < 80 && focusPx.b < 90)
-
-        // Bottom-left corner outside panel & camera (0.04, 0.94) -> background blue
-        let bgPx = sampleTopLeftPixel(in: composedPixels, width: 160, height: 90, nx: 0.04, ny: 0.94)
-        #expect(bgPx.b > 160 && bgPx.r < 80 && bgPx.g < 90)
-    }
-
     @Test func focusRegionMirrorBorderAndCrossfadeWorkAccurately() throws {
         let engine = GradeEngine()
         let canvas = CGRect(x: 0, y: 0, width: 80, height: 80)

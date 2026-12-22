@@ -1,5 +1,6 @@
 import CoreImage
 import Foundation
+import LuttyTestSupport
 import Testing
 import simd
 @testable import LuttyCore
@@ -55,52 +56,6 @@ private func sCurve(_ x: Float) -> Float {
 @Suite(.fastTest, .timeLimit(.minutes(1))) struct LUTModelTests {
     // MARK: - Neutral ramp analysis and role suggestion
 
-    @Test func neutralRampClassifiesLogCreativeAndIdentityTables() throws {
-        let technical = try Cube(text: cubeText(size: 33, title: "Camera Technical", sLog3ToDisplay), name: "t")
-        let analysis = try #require(technical.analysis)
-        #expect(analysis.character == .logToDisplay)
-        #expect(analysis.consistentWithSLog3)
-        #expect(technical.suggestedRole == "input")
-        #expect(technical.metadata?.inputEncoding == .log)
-        #expect(technical.metadata?.outputEncoding == .displayRec709)
-        #expect(technical.importNotice?.contains("under Conversion") == true)
-        #expect(analysis.warnings.isEmpty)
-
-        let creative = try Cube(text: cubeText(size: 17) { SIMD3(sCurve($0.x), sCurve($0.y), sCurve($0.z)) },
-                                name: "Contrast")
-        #expect(creative.analysis?.character == .creative)
-        #expect(creative.suggestedRole == "creative")
-        #expect(creative.metadata?.inputEncoding == .unknown)
-
-        let identity = try Cube(text: cubeText(size: 2) { $0 }, name: "Identity")
-        #expect(identity.analysis?.character == .nearIdentity)
-        #expect(identity.importNotice == nil)
-
-        // Names declare encodings without changing the ramp classification.
-        let named = try Cube(text: cubeText(size: 2, title: "S-Log3 to Rec709") { $0 }, name: "x")
-        #expect(named.metadata?.inputEncoding == .sLog3)
-        #expect(named.metadata?.outputEncoding == .displayRec709)
-        #expect(named.analysis?.character == .nearIdentity)
-    }
-
-    @Test func neutralRampFlagsReversalsAndClipping() throws {
-        let reversing = try Cube(text: "LUT_1D_SIZE 4\n0 0 0\n0.5 0.5 0.5\n0.3 0.3 0.3\n1 1 1\n", name: "Dip")
-        let reversal = try #require(reversing.analysis)
-        #expect(reversal.nonMonotonic)
-        #expect(reversal.warnings.contains { $0.contains("reverses") })
-
-        let rows = (0..<256).map { index -> String in
-            let y = min(1, max(0, (Float(index) / 255 - 0.1) * 1.5))
-            return String(format: "%.6f %.6f %.6f", y, y, y)
-        }
-        let clipping = try Cube(text: "LUT_1D_SIZE 256\n" + rows.joined(separator: "\n"), name: "Clip")
-        let clip = try #require(clipping.analysis)
-        #expect(clip.character == .creative)
-        #expect(clip.clipsShadows && clip.clipsHighlights)
-        #expect(!clip.nonMonotonic)
-        #expect(clipping.importNotice?.contains("clip") == true)
-    }
-
     @Test func gradeWarnsAboutDoubledAndMismatchedLogTransforms() throws {
         let technical = try Cube(text: cubeText(size: 33, sLog3ToDisplay), name: "Technical")
         let identity = try Cube(text: cubeText(size: 2) { $0 }, name: "Identity")
@@ -125,51 +80,6 @@ private func sCurve(_ x: Float) -> Float {
         let warning = try #require(display.lutWarnings.first)
         #expect(warning.contains("set Input Profile to the camera’s log format"))
         #expect(warning.contains("choose this LUT under Conversion"))
-    }
-
-    // MARK: - Technical .3dl and Hald, metadata
-
-    @Test func threeDLAndHaldCanBeTechnicalAndCarryMetadata() throws {
-        let folder = try temporaryFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        var lines = ["0 1023"]
-        for r in 0...1 {
-            for g in 0...1 {
-                for b in 0...1 { lines.append("\(r * 1023) \(g * 1023) \(b * 1023)") }
-            }
-        }
-        let url = folder.appending(path: "identity.3dl")
-        try lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
-        let threeDL = try Cube(file: url, library: [], cache: nil)
-        #expect(threeDL.canBeTechnical)
-        #expect(threeDL.metadata?.outputBitDepth == 10)
-        #expect(threeDL.metadata?.outsideDomain == .extrapolate)
-        #expect(threeDL.analysis?.character == .nearIdentity)
-
-        var grade = Grade()
-        grade.input = .slog3Cine
-        grade.technicalLook = threeDL
-        #expect(!grade.rendersScene)
-
-        let shaper = try Cube(text: """
-            LUT_1D_SIZE 2
-            LUT_1D_INPUT_RANGE 0 2
-            LUT_3D_SIZE 2
-            LUT_3D_INPUT_RANGE 0 1
-            0 0 0
-            1 1 1
-            0 0 0
-            1 0 0
-            0 1 0
-            1 1 0
-            0 0 1
-            1 0 1
-            0 1 1
-            1 1 1
-            """, name: "Shaper")
-        #expect(shaper.metadata?.domainMax == SIMD3(repeating: 2))
-        #expect(shaper.metadata?.cubeDomainMax == SIMD3(repeating: 1))
-        #expect(shaper.metadata?.shaperSize == 2)
     }
 
     // MARK: - Outside the domain

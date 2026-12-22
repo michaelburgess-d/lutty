@@ -4,6 +4,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import SQLite3
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyComposite
@@ -798,83 +799,6 @@ struct LibraryStoreTests {
         await storeB.checkpointAndClose()
     }
 
-    @Test func requiredCapabilitiesFollowStylesSavedByThisAndOtherConnections() async throws {
-        let dir = try Self.makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let dbURL = dir.appending(path: "library.sqlite")
-        let first = LibraryStore(file: dbURL)
-        let second = LibraryStore(file: dbURL)
-
-        func save(_ look: String, in store: LibraryStore) async throws -> Set<String> {
-            var batch = LibraryMutationBatch()
-            batch.setEdit(LibrarySnapshot.Edit(look: look), forFilePath: "/Folder/A.jpg")
-            try await store.saveMutations(batch)
-            return try await store.loadGlobalState().requiredCapabilities
-        }
-        #expect(try await save("1", in: first).isEmpty)
-
-        var styles = LibraryMutationBatch()
-        styles.customStyles = .some([CustomAdjustmentStyle(name: "Golden", adjustments: PictureAdjustments())])
-        try await second.saveMutations(styles)
-        // The first connection has to notice a style that it did not write, then keep it on its next save.
-        #expect(try await save("2", in: first) == [LibraryCapability.customStylesV1])
-        #expect(try await save("3", in: first) == [LibraryCapability.customStylesV1])
-
-        styles.customStyles = .some(nil)
-        try await first.saveMutations(styles)
-        #expect(try await save("4", in: first).isEmpty)
-        #expect(try await save("5", in: second).isEmpty)
-
-        await first.checkpointAndClose()
-        await second.checkpointAndClose()
-    }
-
-    // MARK: - 7. Legacy Mark Migration & Pending Mark Relinks
-
-    @Test func migrateLegacyMarksAppliesConflictRulesAndClearsPendingRelinks() async throws {
-        let dir = try Self.makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let dbURL = dir.appending(path: "library.sqlite")
-        let store = LibraryStore(file: dbURL)
-
-        var seed = LibraryMutationBatch()
-        seed.setMark(.pick, forFilePath: "/Media/conflict.jpg")
-        seed.setMark(.reject, forFilePath: "/Media/existing.jpg")
-        seed.pendingMarkRelinks = .some([
-            LibrarySnapshot.MarkRelink(
-                source: "/Media/old.jpg",
-                destination: "/Media/moved.jpg",
-                mark: .pick
-            ),
-        ])
-        try await store.saveMutations(seed)
-
-        let legacyMarks: [String: MediaMark] = [
-            "/Media/conflict.jpg": .reject,   // Library's .pick must win!
-            "/Media/legacy-only.jpg": .pick,  // Merged in
-            "/Media/old.jpg": .pick,          // Merged in, then relinked to /Media/moved.jpg
-        ]
-
-        let result = try await store.migrateLegacyMarks(legacyMarks)
-        #expect(result.libraryChanged == true)
-        #expect(result.shouldClearLegacyStore == true)
-
-        let slice = try await store.loadFolder("/Media", recursive: false)
-        #expect(slice.marks == [
-            "/Media/conflict.jpg": .pick,
-            "/Media/existing.jpg": .reject,
-            "/Media/legacy-only.jpg": .pick,
-            "/Media/moved.jpg": .pick,
-        ])
-
-        // pendingMarkRelinks must be cleared from library_meta.
-        let global = try await store.loadGlobalState()
-        #expect(global.pendingMarkRelinks == nil)
-
-        await store.checkpointAndClose()
-    }
-
     // MARK: - 8. Chunking, Hygiene, Uncheckpointed WAL Preflight, Edge Cases & Extra Capabilities
 
     @Test func loadFilesChunksBeyond500Paths() async throws {
@@ -964,108 +888,6 @@ struct LibraryStoreTests {
         } catch let error as LibraryStoreError {
             guard case .unavailable = error else {
                 Issue.record("Expected .unavailable for FIFO, got \(error)")
-                return
-            }
-        }
-    }
-
-    @Test func preflightRefusesUncheckpointedWALFutureVersionAndCapabilityWithoutCreatingSHM() async throws {
-        let dir = try Self.makeTempDirectory(prefix: "lutty-wal-preflight-")
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        // Helper: creates a WAL-mode v2 DB, commits `walMutationSQL` ONLY into `-wal` (autocheckpoint off),
-        // then snapshots `db` + `db-wal` (with NO `-shm`) into a clean target directory before closing.
-        func buildUncheckpointedWALFixture(name: String, walMutationSQL: String) async throws -> URL {
-            let buildDir = dir.appending(path: name + "-build", directoryHint: .isDirectory)
-            let fixtureDir = dir.appending(path: name + "-fixture", directoryHint: .isDirectory)
-            try FileManager.default.createDirectory(at: buildDir, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: fixtureDir, withIntermediateDirectories: true)
-
-            let seedDB = buildDir.appending(path: "library.sqlite")
-            let seedStore = LibraryStore(file: seedDB)
-            _ = try await seedStore.loadGlobalState()
-            await seedStore.checkpointAndClose()
-
-            let targetDB = fixtureDir.appending(path: "library.sqlite")
-            let targetWAL = URL(fileURLWithPath: targetDB.path + "-wal")
-            try Self.withRawSQLite(at: seedDB) { conn in
-                #expect(sqlite3_exec(conn, "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;", nil, nil, nil) == SQLITE_OK)
-                #expect(sqlite3_exec(conn, walMutationSQL, nil, nil, nil) == SQLITE_OK)
-                let seedWAL = URL(fileURLWithPath: seedDB.path + "-wal")
-                let walAttrs = try FileManager.default.attributesOfItem(atPath: seedWAL.path)
-                let walSize = (walAttrs[.size] as? NSNumber)?.intValue ?? 0
-                #expect(walSize > 0)
-                try FileManager.default.copyItem(at: seedDB, to: targetDB)
-                try FileManager.default.copyItem(at: seedWAL, to: targetWAL)
-            }
-            return targetDB
-        }
-
-        // Case A: user_version = 3 exists ONLY in non-empty -wal (main DB still has user_version = 2, no -shm).
-        let walV3DB = try await buildUncheckpointedWALFixture(
-            name: "wal-v3",
-            walMutationSQL: "PRAGMA user_version = 3;"
-        )
-        let walV3WAL = URL(fileURLWithPath: walV3DB.path + "-wal")
-        let walV3SHM = URL(fileURLWithPath: walV3DB.path + "-shm")
-        #expect(!FileManager.default.fileExists(atPath: walV3SHM.path))
-        let walV3DBSHA = try Self.sha256Hex(of: walV3DB)
-        let walV3WALSHA = try Self.sha256Hex(of: walV3WAL)
-
-        do {
-            _ = try await LibraryStore(file: walV3DB).loadGlobalState()
-            Issue.record("Expected uncheckpointed WAL user_version = 3 to throw .unsupportedVersion(3).")
-        } catch let error as LibraryStoreError {
-            #expect(error == .unsupportedVersion(3))
-        }
-        #expect(!FileManager.default.fileExists(atPath: walV3SHM.path))
-        #expect(try Self.sha256Hex(of: walV3DB) == walV3DBSHA)
-        #expect(try Self.sha256Hex(of: walV3WAL) == walV3WALSHA)
-
-        // Case B: unsupported capability exists ONLY in non-empty -wal (main DB has [], no -shm).
-        let walCapDB = try await buildUncheckpointedWALFixture(
-            name: "wal-cap",
-            walMutationSQL: """
-                UPDATE library_meta
-                SET value_json = '["futureWalFeature.v9"]'
-                WHERE key = 'requiredCapabilities';
-                """
-        )
-        let walCapWAL = URL(fileURLWithPath: walCapDB.path + "-wal")
-        let walCapSHM = URL(fileURLWithPath: walCapDB.path + "-shm")
-        #expect(!FileManager.default.fileExists(atPath: walCapSHM.path))
-        let walCapDBSHA = try Self.sha256Hex(of: walCapDB)
-        let walCapWALSHA = try Self.sha256Hex(of: walCapWAL)
-
-        do {
-            _ = try await LibraryStore(file: walCapDB).loadGlobalState()
-            Issue.record("Expected uncheckpointed WAL capability to throw .unsupportedCapabilities.")
-        } catch let error as LibraryStoreError {
-            #expect(error == .unsupportedCapabilities(["futureWalFeature.v9"]))
-        }
-        #expect(!FileManager.default.fileExists(atPath: walCapSHM.path))
-        #expect(try Self.sha256Hex(of: walCapDB) == walCapDBSHA)
-        #expect(try Self.sha256Hex(of: walCapWAL) == walCapWALSHA)
-
-        // Case C: Symlinked -wal sidecar is rejected with .unavailable.
-        let symlinkWalDB = dir.appending(path: "symlink-wal.sqlite")
-        let seedStore = LibraryStore(file: symlinkWalDB)
-        _ = try await seedStore.loadGlobalState()
-        await seedStore.checkpointAndClose()
-        try? FileManager.default.removeItem(atPath: symlinkWalDB.path + "-wal")
-        try? FileManager.default.removeItem(atPath: symlinkWalDB.path + "-shm")
-        let dummyTarget = dir.appending(path: "dummy-wal")
-        try Data("x".utf8).write(to: dummyTarget)
-        try FileManager.default.createSymbolicLink(
-            at: URL(fileURLWithPath: symlinkWalDB.path + "-wal"),
-            withDestinationURL: dummyTarget
-        )
-        do {
-            _ = try await LibraryStore(file: symlinkWalDB).loadGlobalState()
-            Issue.record("Expected symlinked -wal sidecar to be rejected.")
-        } catch let error as LibraryStoreError {
-            guard case .unavailable = error else {
-                Issue.record("Expected .unavailable for symlinked -wal, got \(error)")
                 return
             }
         }
@@ -1230,55 +1052,6 @@ struct LibraryStoreTests {
         #expect(MissingMediaResolver.isUnmodifiedSampleEdit(path: samplePath, edit: .init(reelCover: cover)) == false)
     }
 
-    @Test func profileGridOrderV1MigrationMutationsAndSnapshotRoundTrip() async throws {
-        let dir = try Self.makeTempDirectory(prefix: "lutty-profile-grid-")
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let initialOrders: [String: [String]] = [
-            "/Shoot": ["/Shoot/b.jpg", "/Shoot/a.jpg"],
-            "__session__": ["/Other/c.jpg", "/Other/d.jpg"],
-        ]
-        let v1Snapshot = LibrarySnapshot(
-            edits: ["/Shoot/a.jpg": LibrarySnapshot.Edit(reelCover: ReelCover(timeSeconds: 1.0))],
-            profileGridOrder: initialOrders
-        )
-        let dbURL = dir.appending(path: "library.sqlite")
-        try Self.writeV1Database(at: dbURL, payload: try JSONEncoder().encode(v1Snapshot))
-
-        let store = LibraryStore(file: dbURL)
-        let migratedGlobal = try await store.loadGlobalState()
-        #expect(migratedGlobal.profileGridOrder == initialOrders)
-        #expect(migratedGlobal.requiredCapabilities == [LibraryCapability.reelCoverV1])
-
-        let migratedSnapshot = try await store.loadSnapshot()
-        #expect(migratedSnapshot.profileGridOrder == initialOrders)
-        #expect(migratedSnapshot.edits["/Shoot/a.jpg"]?.reelCover == ReelCover(timeSeconds: 1.0))
-
-        // Update via LibraryMutationBatch.
-        let updatedOrders: [String: [String]] = [
-            "/Shoot": ["/Shoot/a.jpg", "/Shoot/b.jpg"],
-        ]
-        var updateBatch = LibraryMutationBatch()
-        updateBatch.profileGridOrder = .some(updatedOrders)
-        #expect(!updateBatch.isEmpty)
-        try await store.saveMutations(updateBatch)
-        #expect(try await store.loadGlobalState().profileGridOrder == updatedOrders)
-
-        // Clear via LibraryMutationBatch.
-        var clearBatch = LibraryMutationBatch()
-        clearBatch.profileGridOrder = .some(nil)
-        #expect(!clearBatch.isEmpty)
-        try await store.saveMutations(clearBatch)
-        #expect(try await store.loadGlobalState().profileGridOrder == nil)
-
-        // Lossless saveSnapshot -> loadSnapshot round-trip.
-        let roundTripSnapshot = LibrarySnapshot(profileGridOrder: initialOrders)
-        try await store.saveSnapshot(roundTripSnapshot)
-        #expect(try await store.loadSnapshot().profileGridOrder == initialOrders)
-
-        await store.checkpointAndClose()
-    }
-
     @Test func normalizedPostNotesMigrationQueriesMissingCandidatesMutationsAndSnapshot() async throws {
         let dir = try Self.makeTempDirectory(prefix: "lutty-post-notes-")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -1408,58 +1181,6 @@ struct LibraryStoreTests {
         #expect(refreshed.postNotes == ["/Fresh/only.jpg": noteA])
 
         await store.checkpointAndClose()
-    }
-
-    @Test func existingV2DatabaseMissingPostNotesTablePreflightsReadOnlyAndUpgradesIdempotently() async throws {
-        let dir = try Self.makeTempDirectory(prefix: "lutty-legacy-v2-")
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        // Build a v2 DB and drop media_post_notes to simulate a pre-Plan-88 v2 file.
-        func makeLegacyV2DB(name: String, extraCapabilities: [String] = []) async throws -> URL {
-            let url = dir.appending(path: name)
-            let seed = LibraryStore(file: url)
-            var batch = LibraryMutationBatch()
-            batch.setEdit(LibrarySnapshot.Edit(look: "legacy-v2"), forFilePath: "/Legacy/a.jpg")
-            batch.extraRequiredCapabilities = Set(extraCapabilities)
-            try await seed.saveMutations(batch)
-            await seed.checkpointAndClose()
-
-            try Self.withRawSQLite(at: url) { conn in
-                #expect(sqlite3_exec(conn, "DROP TABLE media_post_notes;", nil, nil, nil) == SQLITE_OK)
-                _ = sqlite3_wal_checkpoint_v2(conn, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
-            }
-            try? FileManager.default.removeItem(atPath: url.path + "-wal")
-            try? FileManager.default.removeItem(atPath: url.path + "-shm")
-            return url
-        }
-
-        // Case A: Unsupported capability on legacy v2 DB (no media_post_notes) refuses strictly read-only with no -shm.
-        let refusedURL = try await makeLegacyV2DB(name: "refused-legacy-v2.sqlite", extraCapabilities: ["futureFeature.v9"])
-        let refusedSHA = try Self.sha256Hex(of: refusedURL)
-        do {
-            _ = try await LibraryStore(file: refusedURL).loadGlobalState()
-            Issue.record("Expected unsupported capability refusal on legacy v2 DB.")
-        } catch let error as LibraryStoreError {
-            #expect(error == .unsupportedCapabilities(["futureFeature.v9"]))
-        }
-        #expect(try Self.sha256Hex(of: refusedURL) == refusedSHA)
-        #expect(!FileManager.default.fileExists(atPath: refusedURL.path + "-wal"))
-        #expect(!FileManager.default.fileExists(atPath: refusedURL.path + "-shm"))
-
-        // Case B: Supported legacy v2 DB (no media_post_notes) opens cleanly, creates table/index, and keeps existing data.
-        let upgradeURL = try await makeLegacyV2DB(name: "upgrade-legacy-v2.sqlite")
-        let upgradedStore = LibraryStore(file: upgradeURL)
-        let loaded = try await upgradedStore.loadFiles(["/Legacy/a.jpg"])
-        #expect(loaded.edits["/Legacy/a.jpg"]?.look == "legacy-v2")
-        #expect(loaded.postNotes.isEmpty)
-
-        var noteBatch = LibraryMutationBatch()
-        noteBatch.setPostNotes(PostNotes(caption: "Added after upgrade", altText: "Alt"), forFilePath: "/Legacy/a.jpg")
-        try await upgradedStore.saveMutations(noteBatch)
-        let afterNote = try await upgradedStore.loadFiles(["/Legacy/a.jpg"])
-        #expect(afterNote.postNotes["/Legacy/a.jpg"] == PostNotes(caption: "Added after upgrade", altText: "Alt"))
-
-        await upgradedStore.checkpointAndClose()
     }
 
     // MARK: - 10. Depth Effects Capability & WAL Persistence

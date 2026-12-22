@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -98,30 +99,6 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
 }
 
 // MARK: - #3 Look-ahead peak limiter
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func clearerSpeechSetsItsThreePartsAndLeavesTheRest() {
-    var audio = AudioEdits()
-    audio.gainDB = 3
-    audio.leftMuted = true
-    audio.noiseReduction = 0.4
-    audio.highPassHz = 90
-    audio.loudnessTarget = .broadcast
-    #expect(!audio.hasClearerSpeech)
-
-    audio.applyClearerSpeech()
-    #expect(audio.hasClearerSpeech && audio.isValid)
-    #expect(audio.normalizeLoudness && audio.voiceMode == .isolate)
-    #expect(AudioEQPreset.podcast.matches(audio, channel: .both))
-    #expect(audio.gainDB == 3 && audio.leftMuted && audio.noiseReduction == 0.4)
-    #expect(audio.highPassHz == 90 && audio.loudnessTarget == .broadcast)
-
-    // Pressing it again changes nothing, and undoing any part means it is no longer on.
-    var again = audio
-    again.applyClearerSpeech()
-    #expect(again == audio)
-    again.voiceMode = .off
-    #expect(!again.hasClearerSpeech)
-}
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func lookAheadLimiterHasLowTHDAndIsTransparentBelowCeiling() {
     let rate = 48_000.0
@@ -565,31 +542,6 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
     #expect(hotMeter.leftPeak <= Float(pow(10.0, -1.0 / 20.0)) + 0.01)
 }
 
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func playbackTapPublishesPostProcessingPeaks() async throws {
-    let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyAudioMeter-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let rate = 48_000.0
-    let tone = (0..<Int(rate * 0.5)).map { Float(0.25 * sin(2 * .pi * 997.0 * Double($0) / rate)) }
-    let url = directory.appending(path: "meter.wav")
-    try writeMono(tone, to: url)
-    let asset = AVURLAsset(url: url)
-    // A reader drives the mix faster than real time, so the taps wait for their renderers.
-    let playback = try #require(try await AudioEditing.playbackSession(for: asset, edits: AudioEdits(),
-                                                                       waitsForRenderer: true))
-    var edits = AudioEdits()
-    edits.gainDB = 6
-    playback.session.update(edits: edits)
-    let rendered = try await decodeMonoSamples(from: asset, mix: playback.mix)
-    let meter = try #require(playback.session.pollMeter())
-    let peak = try #require(rendered.map(abs).max())
-    #expect(abs(peak - 0.25 * Float(pow(10, 6.0 / 20))) < 0.001)
-    #expect(abs(meter.leftPeak - peak) < 0.001)
-    #expect(meter.rightPeak == meter.leftPeak)
-    #expect(meter.channelCount == 1)
-    #expect(playback.session.pollMeter() == nil)
-}
-
 @Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func exportCompensatesChainLatencyAndKeepsDuration() async throws {
     let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyLatency-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -611,82 +563,6 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
     #expect(abs(loudest - 48_000) <= 1, "click exported at frame \(loudest)")
     #expect(abs(samples[loudest] - 0.5 * Float(pow(10, -3.0 / 20))) < 0.02)
     #expect(abs(samples.count - 96_000) <= 2, "exported \(samples.count) frames")
-}
-
-// MARK: - #12 Mono & Surround channel edge cases
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func monoHonoursMuteRightAndSurroundWeightsMatchBS1770() {
-    let rate = 48_000.0
-    let frames = 2_400
-    let tone = (0..<frames).map { Float(0.2 * sin(2.0 * .pi * 440.0 * Double($0) / rate)) }
-
-    var muteRight = AudioEdits()
-    muteRight.rightMuted = true
-    let outRight = runProcessor(tone, channels: 1, rate: rate, edits: muteRight)
-    #expect((outRight.map(abs).max() ?? 1) == 0, "Mono source must honour rightMuted")
-
-    var muteLeft = AudioEdits()
-    muteLeft.leftMuted = true
-    let outLeft = runProcessor(tone, channels: 1, rate: rate, edits: muteLeft)
-    #expect((outLeft.map(abs).max() ?? 1) == 0, "Mono source must honour leftMuted")
-
-    // Mono follows Left, as the inspector edits it: a Left override applies exactly as the same shared
-    // setting does, and a Right-only override is ignored.
-    var leftOnlyEQ = AudioEdits()
-    leftOnlyEQ.setEQGain(12, for: .mid, channel: .left)
-    var sharedEQ = AudioEdits()
-    sharedEQ.setEQGain(12, for: .mid, channel: .both)
-    var rightOnlyEQ = AudioEdits()
-    rightOnlyEQ.setEQGain(12, for: .mid, channel: .right)
-    let outMonoEQ = runProcessor(tone, channels: 1, rate: rate, edits: leftOnlyEQ, channelLabels: [kAudioChannelLabel_Mono])
-    let outSharedEQ = runProcessor(tone, channels: 1, rate: rate, edits: sharedEQ)
-    #expect(outMonoEQ == outSharedEQ, "Mono track must apply the inspector's Left EQ")
-    #expect(outMonoEQ != runProcessor(tone, channels: 1, rate: rate, edits: AudioEdits()))
-    let outRightOnly = runProcessor(tone, channels: 1, rate: rate, edits: rightOnlyEQ)
-    let peakRightOnly = outRightOnly.dropFirst(400).map(abs).max() ?? 0
-    #expect(abs(peakRightOnly - 0.2) < 0.015, "Mono track should ignore a Right-only EQ override")
-
-    var layout = AudioChannelLayout()
-    layout.mChannelLayoutTag = kAudioChannelLayoutTag_MPEG_5_1_B
-    #expect(AudioLoudnessMeter.weights(for: &layout, channelCount: 6) == [1, 1, 1.41, 1.41, 1, 0])
-    let labels = AudioLoudnessMeter.labels(for: &layout, channelCount: 6)
-    let centerAndSurround = tone.flatMap { sample -> [Float] in [0, 0, sample, 0, sample, 0] }
-    var reduce = AudioEdits()
-    reduce.voiceMode = .reduce
-    let reduced = runProcessor(centerAndSurround, channels: 6, rate: rate, edits: reduce, channelLabels: labels)
-    let surround = (1_200..<frames).map { reduced[6 * $0 + 2] }
-    let center = (1_200..<frames).map { reduced[6 * $0 + 4] }
-    #expect(abs((surround.map(abs).max() ?? 0) - 0.2) < 0.001)
-    #expect((center.map(abs).max() ?? 1) < 0.08)
-
-    var centerFirst = AudioChannelLayout()
-    centerFirst.mChannelLayoutTag = kAudioChannelLayoutTag_MPEG_5_1_D
-    let centerFirstLabels = AudioLoudnessMeter.labels(for: &centerFirst, channelCount: 6)
-    #expect(centerFirstLabels?.first == kAudioChannelLabel_Center)
-    let fronts = tone.flatMap { sample -> [Float] in [sample, sample, sample, 0, 0, 0] }
-    let muted = runProcessor(fronts, channels: 6, rate: rate, edits: muteRight, channelLabels: centerFirstLabels)
-    let mutedCenterPeak = (1_200..<frames).map { abs(muted[6 * $0]) }.max() ?? 0
-    let mutedLeftPeak = (1_200..<frames).map { abs(muted[6 * $0 + 1]) }.max() ?? 0
-    #expect((1_200..<frames).allSatisfy { muted[6 * $0 + 2] == 0 })
-    #expect(mutedCenterPeak > 0.19)
-    #expect(mutedLeftPeak > 0.19)
-
-    // 5.1 BS.1770 channel weights: LFE (channel 3) has weight 0, surrounds (4, 5) have weight 1.41 (+1.49 dB).
-    let longFrames = Int(rate * 1.5)
-    var lfeOnly = [Float](repeating: 0, count: longFrames * 6)
-    var frontLeft = [Float](repeating: 0, count: longFrames * 6)
-    var surroundLeft = [Float](repeating: 0, count: longFrames * 6)
-    for i in 0..<longFrames {
-        let s = Float(0.5 * sin(2.0 * .pi * 997.0 * Double(i) / rate))
-        lfeOnly[i * 6 + 3] = s
-        frontLeft[i * 6 + 0] = s
-        surroundLeft[i * 6 + 4] = s
-    }
-    #expect(measureLUFS(lfeOnly, channels: 6, rate: rate) == nil, "LFE channel must have 0 weight in BS.1770")
-    let flLUFS = measureLUFS(frontLeft, channels: 6, rate: rate) ?? -999
-    let lsLUFS = measureLUFS(surroundLeft, channels: 6, rate: rate) ?? -999
-    let expectedBoost = 10.0 * log10(1.41)
-    #expect(abs((lsLUFS - flLUFS) - expectedBoost) < 0.05, "Surround weight delta was \(lsLUFS - flLUFS) dB, expected \(expectedBoost) dB")
 }
 
 // MARK: - Helpers

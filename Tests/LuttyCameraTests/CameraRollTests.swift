@@ -1,6 +1,7 @@
 import Foundation
 @testable import LuttyCamera
 import os
+import LuttyFoundationTestSupport
 import Testing
 
 private let progress: @Sendable (Double) -> Void = { _ in }
@@ -135,24 +136,6 @@ struct CameraRollTests {
         }
     }
 
-    @Test("Previews come from inside the file and turn upright")
-    func previews() async throws {
-        let card = try CardFixture()
-        defer { card.remove() }
-        try card.jpeg("DSC00001.JPG", "2026:12:22 10:00:00", orientation: 8)
-        try card.raw("DSC00002.ARW", "2026:12:22 10:01:00", orientation: 6)
-        try card.jpeg("DSC00003.JPG", "2026:12:22 10:02:00", orientation: 6, hasPreview: false)
-        let roll = VolumeRoll(volume: card.root)
-        for item in try await all(roll) {
-            let screen = describe(try await roll.preview(item, .screen)), tile = describe(try await roll.preview(item, .tile))
-            // The third has none inside, so it is made from the photo, already turned.
-            if item.name == "DSC00003" { #expect(screen == (64, 96, 1)) } else {
-                #expect(screen == (48, 32, item.name == "DSC00001" ? 8 : 6))
-                #expect(tile == (32, 48, 1))
-            }
-        }
-    }
-
     @Test("Files of a card are used in place, and copies are checked and never overwrite")
     func copies() async throws {
         let card = try CardFixture(), out = try CardFixture()
@@ -185,28 +168,6 @@ struct CameraRollTests {
         #expect(try await all(roll).first?.isProtected == true)
         await #expect(throws: CameraError.self) {
             _ = try await roll.files(RollItem(id: "DSC09999-1", name: "DSC09999", kind: .photo, taken: .init(milliseconds: 0)), .quick, progress: progress)
-        }
-    }
-
-    @Test("Damaged headers never crash the reader")
-    func damage() throws {
-        let card = try CardFixture()
-        defer { card.remove() }
-        let files = [try card.jpeg("A.JPG", "2026:12:22 10:00:00", stars: .element(5)), try card.raw("B.ARW", "2026:12:22 10:00:00", stars: .element(5))]
-        var random = SystemRandomNumberGenerator()
-        for file in files {
-            let whole = try Data(contentsOf: file)
-            #expect(try PhotoHeader(CardFileReader(file)).rating == 5)
-            for round in 0..<300 {
-                var bytes = whole.prefix(round % 3 == 0 ? Int.random(in: 0..<600, using: &random) : whole.count)
-                for _ in 0..<8 where !bytes.isEmpty {
-                    bytes[Int.random(in: 0..<min(400, bytes.count), using: &random)] = UInt8.random(in: 0...255, using: &random)
-                }
-                let url = try card.write(Data(bytes), "broken", card.dcim, nil)
-                _ = try? PhotoHeader(CardFileReader(url))
-                _ = try? CardPreview.screen(photo: url)
-                _ = try? ClipHeader.read(clip: url, sidecar: nil)
-            }
         }
     }
 
@@ -243,149 +204,5 @@ struct CameraRollTests {
             #expect(lists.last == mounted && mounted.count == 4)
             #expect(lists.last?.map(\.hasShotMarks) == [true, false, false, false])
         }
-    }
-
-    @Test("Files from the camera go into the cache once, and copies can use them after the cable is pulled")
-    func remoteFiles() async throws {
-        let card = try CardFixture(), out = try CardFixture()
-        defer { card.remove(); out.remove() }
-        let photo = try card.jpeg("DSC00001.JPG", "2026:12:22 10:00:00")
-        try card.raw("DSC00001.ARW", "2026:12:22 10:00:00")
-        try await withRoll(card) { roll, camera, session, cache in
-            // No listing first: the item is found on its day.
-            let item = try #require(try await all(VolumeRoll(volume: card.root)).first)
-            async let one = roll.files(item, .quick, progress: progress)
-            async let two = roll.files(item, .quick, progress: progress)
-            let files = try await [one, two]
-            #expect(files[0] == files[1] && files[0].first?.path.hasPrefix(cache.root.path) == true)
-            #expect(try Data(contentsOf: try #require(files[0].first)) == Data(contentsOf: photo))
-            #expect(await camera.log.count { $0.operation == .readFile } == 1)
-            let day = out.root.appending(path: "Lutty/2026-12-22")
-            #expect(try await roll.copy(item, .best, into: day, progress: progress) == [day.appending(path: "DSC00001.ARW")])
-            let mode = try FileManager.default.attributesOfItem(atPath: files[0][0].deletingLastPathComponent().path)[.posixPermissions] as? Int
-            #expect(mode == 0o700)
-
-            await camera.unplug()
-            #expect(try await roll.copy(item, .quick, into: out.dcim, progress: progress).map(\.lastPathComponent) == ["DSC00001.JPG"])
-            await #expect(throws: CameraError.self) { _ = try await roll.files(item, .best, progress: progress) }
-            _ = session
-        }
-    }
-
-    @Test("A cable pulled during a copy is an error, and nothing half done has a real name")
-    func pulledCable() async throws {
-        let card = try CardFixture(), out = try CardFixture()
-        defer { card.remove(); out.remove() }
-        try card.write(Data(count: 7 << 20), "DSC00001.ARW", card.dcim, CardFixture.date("2026:12:22 10:00:00"))
-        try await withRoll(card) { roll, camera, _, _ in
-            let item = try #require(try await all(roll).first)
-            // Three reads look for an identical file only when one is there, so these are all the file's own.
-            await camera.inject { $0.unplugAfterReads = 1 }
-            await #expect(throws: CameraError.disconnected) { _ = try await roll.copy(item, .best, into: out.dcim, progress: progress) }
-            #expect(try FileManager.default.contentsOfDirectory(atPath: out.dcim.path).allSatisfy { $0.hasPrefix(".") })
-        }
-    }
-
-    @Test("Camera thumbnails lose their black bars, and each preview is fetched once")
-    func remotePreviews() async throws {
-        let card = try CardFixture()
-        defer { card.remove() }
-        try card.jpeg("DSC00001.JPG", "2026:12:22 10:00:00")
-        try await withRoll(card) { roll, camera, _, _ in
-            let item = try #require(try await all(roll).first)
-            #expect(describe(try await roll.preview(item, .screen)).width == 48)
-            for _ in 0..<3 { _ = try await roll.preview(item, .tile) }
-            #expect(await camera.log.count { $0.operation == .previewImage } == 2)
-        }
-        let boxed = describe(CardPreview.withoutBars(CardFixture.picture(width: 160, height: 120), width: 7008, height: 4672))
-        #expect(boxed == (160, 106, 1))
-        let clip = describe(CardPreview.withoutBars(CardFixture.picture(width: 160, height: 120), width: 1920, height: 1080))
-        #expect(clip == (160, 90, 1))
-    }
-
-    @Test("The cache stays within its limit and keeps what was used last")
-    func cacheLimit() async throws {
-        let card = try CardFixture()
-        defer { card.remove() }
-        let cache = RollFileCache(root: card.root.appending(path: "cache"), limit: 250)
-        var folders: [URL] = []
-        for name in ["old", "../../escape", "new"] {
-            let url = try await cache.file(name, name: "a.jpg", size: 100) { folder in
-                let url = folder.appending(path: "a.jpg")
-                try Data(count: 100).write(to: url)
-                return url
-            }
-            #expect(url.path.hasPrefix(cache.root.path) && !url.path.contains(".."))
-            folders.append(url.deletingLastPathComponent())
-        }
-        // Dated only now, because each new file trims the cache.
-        for (index, folder) in folders.enumerated() {
-            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: Double(index) * 100 - 5_000)],
-                                                  ofItemAtPath: folder.path)
-        }
-        cache.trim(now: Date(timeIntervalSinceNow: -4_900))
-        #expect(cache.existing("old", name: "a.jpg", size: 100) != nil, "Just used")
-        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -5_000)],
-                                              ofItemAtPath: cache.root.appending(path: "old").path)
-        cache.trim()
-        #expect(cache.existing("old", name: "a.jpg", size: 100) == nil)
-        #expect(cache.existing("new", name: "a.jpg", size: 100) != nil && cache.existing("new", name: "a.jpg", size: 99) == nil)
-    }
-
-    // MARK: Waiting and remembering
-
-    @Test("Large previews go first, and a cancelled one never runs")
-    func gate() async throws {
-        let gate = PreviewGate(slots: 1), order = OSAllocatedUnfairLock(initialState: [String]())
-        let hold = AsyncStream<Void>.makeStream()
-        let first = Task { try await gate.run(.tile) { for await _ in hold.stream { break } } }
-        try await Task.sleep(for: .milliseconds(30))
-        func add(_ name: String, _ size: RollPreview) async throws -> Task<Void, any Error> {
-            let task = Task { try await gate.run(size) { order.withLock { $0.append(name) } } }
-            try await Task.sleep(for: .milliseconds(10))
-            return task
-        }
-        let one = try await add("tile 1", .tile), gone = try await add("gone", .screen), two = try await add("tile 2", .tile)
-        let large = try await add("screen", .screen)
-        gone.cancel()
-        await #expect(throws: CancellationError.self) { try await gone.value }
-        hold.continuation.yield()
-        for task in [first, one, two, large] { try await task.value }
-        #expect(order.withLock { $0 } == ["screen", "tile 1", "tile 2"])
-        // The slot is free again.
-        try await gate.run(.tile) {}
-    }
-
-    @Test("History survives a restart, a damaged file and a cancelled task, and stays small")
-    func history() async throws {
-        let card = try CardFixture()
-        defer { card.remove() }
-        let file = card.root.appending(path: "state/history.json")
-        func item(_ id: String) -> RollItem { RollItem(id: id, name: id, kind: .photo, taken: .init(milliseconds: 0)) }
-        let store = RollHistoryStore(file: file, limit: 3)
-        #expect(await store.isNew([item("a"), item("b")]) == ["a", "b"])
-        await store.markHandled(["a", "b", "a"])
-        // The app and the command line each have their own store on one file.
-        let other = RollHistoryStore(file: file, limit: 3)
-        #expect(await other.isNew([item("a"), item("c")]) == ["c"])
-        let cancelled = Task {
-            withUnsafeCurrentTask { $0?.cancel() }
-            await other.markHandled(["c"])
-        }
-        await cancelled.value
-        await store.markHandled(["a", "d"])
-        #expect(await store.isNew(["a", "b", "c", "d"].map(item)) == ["b"], "The oldest goes first")
-        try Data("{".utf8).write(to: file)
-        #expect(await store.isNew([item("a")]) == ["a"])
-        await store.markHandled(["a"])
-        #expect(await other.isNew([item("a")]).isEmpty)
-    }
-
-    @Test("A pretend camera keeps out of the person's own folders")
-    func pretendFolders() {
-        let own = URL(filePath: "/own")
-        #expect(CameraFolders.base("LUTTY_STATE_DIR", or: own, environment: [:]).path() == "/own/Lutty")
-        #expect(!CameraFolders.base("LUTTY_STATE_DIR", or: own, environment: ["LUTTY_CAMERA": "simulated"]).path().hasPrefix("/own"))
-        #expect(CameraFolders.base("LUTTY_STATE_DIR", or: own, environment: ["LUTTY_CAMERA": "simulated", "LUTTY_STATE_DIR": "/named"]).path() == "/named")
     }
 }

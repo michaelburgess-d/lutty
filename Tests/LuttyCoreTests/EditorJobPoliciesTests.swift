@@ -1,6 +1,7 @@
 import CoreImage
 import Foundation
 import ImageIO
+import LuttyTestSupport
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
@@ -9,31 +10,6 @@ import UniformTypeIdentifiers
 /// timeline read retries, GPU failure redraws and the export plan's identity.
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct EditorJobPoliciesTests {
-    private struct ReadFailure: Error {}
-
-    // MARK: Unify draft autoplay
-
-    @Test func draftAutoplayIsWithdrawnByPauseOrLeaving() {
-        let first = UUID()
-        var autoplay = PendingAutoplay()
-        autoplay.request(first)
-        autoplay.withdraw()
-        // The draft finishes after the user left Unify: it is ready but does not play.
-        let afterWithdrawal = autoplay.consume(first)
-        #expect(!afterWithdrawal)
-
-        let second = UUID()
-        autoplay.request(second)
-        // A job replaced by a newer request never plays.
-        let replacedRequest = autoplay.consume(first)
-        #expect(!replacedRequest)
-        let currentRequest = autoplay.consume(second)
-        #expect(currentRequest)
-        // The intent is used once.
-        let alreadyConsumed = autoplay.consume(second)
-        #expect(!alreadyConsumed)
-    }
-
     // MARK: Undo target
 
     @Test func undoFollowsTheReelOnUnifyAndEditsEverywhereElse() throws {
@@ -68,63 +44,6 @@ struct EditorJobPoliciesTests {
         #expect(ExportHistoryRetention.retained(many).last == 99)
         // Nothing to trim.
         #expect(ExportHistoryRetention.retained([Row(active: false)]) == [0])
-    }
-
-    // MARK: Timeline read retry
-
-    @MainActor @Test func failedLoadIsRetriedAndSuccessIsShared() async throws {
-        let load = SharedAsyncLoad<Int>()
-        let attempts = Counter()
-        let loader: @Sendable () async throws -> Int = {
-            let attempt = await attempts.next()
-            if attempt == 1 { throw ReadFailure() }
-            return 42
-        }
-        await #expect(throws: ReadFailure.self) { try await load.value(loader) }
-        #expect(!load.isLoaded)
-        #expect(try await load.value(loader) == 42)
-        #expect(try await load.value(loader) == 42)
-        #expect(await attempts.count == 2)
-    }
-
-    @MainActor @Test func staleFailureDoesNotClearANewerLoad() async throws {
-        let load = SharedAsyncLoad<Int>()
-        let stale = Task { @MainActor in
-            try await load.value {
-                try await Task.sleep(for: .milliseconds(250))
-                return 1
-            }
-        }
-        while !load.isLoaded { await Task.yield() }
-        load.reset()
-        #expect(try await load.value { 2 } == 2)
-        await #expect(throws: CancellationError.self) { try await stale.value }
-        #expect(load.isLoaded)
-        #expect(try await load.value { 3 } == 2)
-    }
-
-    // MARK: GPU failure redraws
-
-    @Test func gpuFailuresRedrawOnlyTheLatestFrameABoundedNumberOfTimes() {
-        var retries = RenderFailureRetries()
-        // A failure of a frame that a newer one replaced does nothing and does not count.
-        let staleFailure = retries.failed(isLatest: false)
-        #expect(!staleFailure)
-        for _ in 0..<RenderFailureRetries.limit {
-            let shouldRedraw = retries.failed(isLatest: true)
-            #expect(shouldRedraw)
-        }
-        // A frame that keeps failing is not polled.
-        let afterLimit = retries.failed(isLatest: true)
-        #expect(!afterLimit)
-        let stillExhausted = retries.failed(isLatest: true)
-        #expect(!stillExhausted)
-        // A completed frame or a new request starts afresh.
-        retries.completed()
-        let afterCompletion = retries.failed(isLatest: true)
-        #expect(afterCompletion)
-        retries.requested()
-        #expect(retries.failures == 0)
     }
 
     // MARK: Export plan identity

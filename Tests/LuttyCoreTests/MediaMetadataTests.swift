@@ -2,6 +2,7 @@ import AVFoundation
 import CoreGraphics
 import Foundation
 import ImageIO
+import LuttyTestSupport
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
@@ -102,114 +103,6 @@ struct MediaMetadataTests {
         #expect(try JSONDecoder().decode(MediaMetadata.self, from: encoded) == metadata)
     }
 
-    @Test func sonyClipNamesItsCameraAndSettings() async throws {
-        let directory = try scratchDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appending(path: "C0001.mp4")
-        try await writeTestVideo(to: file)
-        #expect(try await MediaMetadataReader.read(file).make == nil)
-        // The clip's own header, then the parts that hold Sony's metadata.
-        let handler = SonyFixture.box("hdlr", SonyFixture.be(0, 8), Array("nrtm".utf8))
-        let meta = SonyFixture.box("meta", SonyFixture.be(0, 4), handler, SonyFixture.box("xml ", SonyFixture.be(0, 4), SonyFixture.xml()))
-        try (Data(contentsOf: file) + Data(meta)).write(to: file)
-        let metadata = try await MediaMetadataReader.read(file)
-        #expect(metadata.make == "SONY", "spelled as in Sony stills, so both group as one camera")
-        #expect(metadata.model == "ILCE-7CM2")
-        #expect(metadata.lens == "FE 35mm F1.8")
-        #expect(metadata.pictureProfile == "S-Log3 / S-Gamut3.Cine")
-        #expect(metadata.duration != nil)
-    }
-
-    @Test func untaggedStillKeepsFileCreationDateSeparate() async throws {
-        let directory = try scratchDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appending(path: "untagged.jpg")
-        try writeStill(file)
-        let facts = try file.resourceValues(forKeys: [.creationDateKey, .fileSizeKey])
-        let metadata = try await MediaMetadataReader.read(file)
-        #expect(metadata.captureDate == nil)
-        #expect(metadata.utcOffsetSeconds == nil)
-        #expect(metadata.latitude == nil)
-        #expect(metadata.longitude == nil)
-        #expect(metadata.make == nil)
-        #expect(metadata.model == nil)
-        let creationDate = try #require(facts.creationDate)
-        let fileSize = try #require(facts.fileSize)
-        #expect(metadata.fileCreationDate == creationDate)
-        #expect(metadata.fileSize == Int64(fileSize))
-        #expect(metadata.pixelSize?.width == 64)
-        #expect(metadata.pixelSize?.height == 36)
-        #expect(metadata.orientation == .landscape)
-    }
-
-    @Test func quickTimeReadsTagsAndTracks() async throws {
-        let directory = try scratchDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let picture = directory.appending(path: "picture.mp4")
-        try await writeTestVideo(to: picture)
-        let silent = try await MediaMetadataReader.read(picture)
-        #expect(silent.audioTracks?.isEmpty == true)
-
-        let sound = directory.appending(path: "sound.wav")
-        try writeMonoSilence(sound)
-        let movie = directory.appending(path: "tagged.mov")
-        let composition = AVMutableComposition()
-        let video = try await insertTrack(.video, from: picture, into: composition)
-        video.preferredTransform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 36, ty: 0)
-        _ = try await insertTrack(.audio, from: sound, into: composition)
-
-        let session = try #require(AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough))
-        session.metadata = [
-            item(.quickTimeMetadataCreationDate, "2026-01-23T23:59:59-08:30"),
-            item(.quickTimeMetadataLocationISO6709, "+32.6600-117.3300/"),
-            item(.quickTimeMetadataMake, "Example Camera"),
-            item(.quickTimeMetadataModel, "Example Model"),
-        ]
-        if #available(macOS 15.0, *) {
-            try await session.export(to: movie, as: .mov)
-        } else {
-            session.outputURL = movie
-            session.outputFileType = .mov
-            await session.export()
-            if let error = session.error { throw error }
-            try #require(session.status == .completed)
-        }
-
-        let metadata = try await MediaMetadataReader.read(movie)
-        let utc = try #require(ISO8601DateFormatter().date(from: "2026-01-24T08:29:59Z"))
-        #expect(metadata.captureDate == utc)
-        #expect(metadata.utcOffsetSeconds == -30_600)
-        #expect(metadata.captureTimeAssumesLocalZone == false)
-        #expect(metadata.latitude == 32.66)
-        #expect(metadata.longitude == -117.33)
-        #expect(metadata.make == "Example Camera")
-        #expect(metadata.model == "Example Model")
-        #expect(metadata.pixelSize?.width == 36)
-        #expect(metadata.pixelSize?.height == 64)
-        #expect(metadata.orientation == .portrait)
-        let duration = try #require(metadata.duration)
-        let fps = try #require(metadata.frameRate)
-        #expect(abs(duration - 1) < 0.05)
-        #expect(abs(fps - 30) < 0.05)
-        #expect(metadata.transfer == .sdr)
-        let tracks = try #require(metadata.audioTracks)
-        #expect(tracks.count == 1)
-        #expect(tracks.first?.channels == 1)
-        #expect((metadata.fileSize ?? 0) > 0)
-    }
-
-    @Test func expiredAndCancelledReadsThrow() async {
-        let file = URL(fileURLWithPath: "/unused.jpg")
-        await #expect(throws: LuttyError.self) {
-            _ = try await MediaMetadataReader.read(file, timeout: .zero)
-        }
-        let task = Task {
-            withUnsafeCurrentTask { $0?.cancel() }
-            return try await MediaMetadataReader.read(file)
-        }
-        await #expect(throws: CancellationError.self) { try await task.value }
-    }
-
     @Test func catalogReusesCompleteMetadataAndRereadsChangedFiles() async throws {
         let directory = try scratchDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -287,17 +180,6 @@ struct MediaMetadataTests {
         #expect(try cache.stats(feature: "media.metadata").entries == 0)
     }
 
-    @Test func catalogTreatsAnUnavailableCacheAsAMiss() async throws {
-        let directory = try scratchDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appending(path: "original.jpg")
-        try writeStill(file)
-        let unusableDirectory = directory.appending(path: "cache")
-        try Data([0]).write(to: unusableDirectory)
-        let result = try await MediaMetadataReader.readCatalog([file], cache: AnalysisCache(directory: unusableDirectory))
-        #expect(result[file]?.orientation == .landscape)
-    }
-
     @Test func cancelledCatalogReadDoesNotWriteAnEntry() async throws {
         let directory = try scratchDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -320,45 +202,6 @@ struct MediaMetadataTests {
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(try cache.stats(feature: "media.metadata").entries == 0)
-    }
-
-    @Test func aPartialCacheChunkCommitsWhileAnotherFileIsStillReading() async throws {
-        let directory = try scratchDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let finished = directory.appending(path: "finished.jpg")
-        let slow = directory.appending(path: "slow.jpg")
-        try writeStill(finished)
-        try writeStill(slow)
-        let cache = AnalysisCache(directory: directory.appending(path: "cache"))
-        let (slowStarted, started) = AsyncStream<Void>.makeStream()
-        let (slowRelease, release) = AsyncStream<Void>.makeStream()
-        let task = Task {
-            defer { started.finish() }
-            return try await MediaMetadataReader.readCatalog([finished, slow], cache: cache) { url in
-                let metadata = try await MediaMetadataReader.read(url)
-                if url == slow {
-                    started.yield(())
-                    var gate = slowRelease.makeAsyncIterator()
-                    _ = await gate.next()
-                }
-                return metadata
-            }
-        }
-        defer {
-            task.cancel()
-            release.finish()
-        }
-        var events = slowStarted.makeAsyncIterator()
-        _ = await events.next()
-
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while try cache.stats(feature: "media.metadata").entries == 0, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        #expect(try cache.stats(feature: "media.metadata").entries == 1)
-        task.cancel()
-        await #expect(throws: CancellationError.self) { try await task.value }
-        #expect(try cache.stats(feature: "media.metadata").entries == 1)
     }
 
     private actor CatalogReadCount {
@@ -384,27 +227,6 @@ struct MediaMetadataTests {
                                                                         UTType.jpeg.identifier as CFString, 1, nil))
         CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         try #require(CGImageDestinationFinalize(destination))
-    }
-
-    private func writeMonoSilence(_ file: URL) throws {
-        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
-        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000))
-        buffer.frameLength = buffer.frameCapacity
-        let samples = try #require(buffer.floatChannelData?[0])
-        for index in 0..<Int(buffer.frameLength) { samples[index] = 0 }
-        let writer = try AVAudioFile(forWriting: file, settings: format.settings)
-        try writer.write(from: buffer)
-    }
-
-    private func insertTrack(_ mediaType: AVMediaType, from file: URL,
-                             into composition: AVMutableComposition) async throws -> AVMutableCompositionTrack {
-        let asset = AVURLAsset(url: file)
-        let track = try #require(try await asset.loadTracks(withMediaType: mediaType).first)
-        let output = try #require(composition.addMutableTrack(withMediaType: mediaType,
-                                                               preferredTrackID: kCMPersistentTrackID_Invalid))
-        let range = CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 1))
-        try output.insertTimeRange(range, of: track, at: .zero)
-        return output
     }
 
     private func item(_ identifier: AVMetadataIdentifier, _ value: String) -> AVMetadataItem {

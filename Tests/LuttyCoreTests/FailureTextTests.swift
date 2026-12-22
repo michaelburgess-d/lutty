@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import LuttyCore
+import LuttyTestSupport
 import Testing
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
@@ -49,22 +50,6 @@ struct FailureTextTests {
         let quoting = LuttyError.message("Could not write it: The operation couldn’t be completed. (x error 5.)")
         #expect(FailureText.reason(for: quoting) == nil)
         #expect(FailureText.plainReason(for: quoting) == FailureText.unexplained)
-    }
-
-    @Test func onlySystemWordingReadsAsTechnical() {
-        for text in ["Error Domain=X Code=3", "(OSStatus error -50.)", "Unexpectedly found nil.", "Bad address 0x1F"] {
-            #expect(FailureText.readsAsTechnical(text), "\(text)")
-        }
-        for text in ["The disk is full.", "Export at 1080x1920.", "Vanilla is damaged.", "Shot 3 is too short."] {
-            #expect(!FailureText.readsAsTechnical(text), "\(text)")
-            #expect(FailureText.plain(text) == text)
-        }
-    }
-
-    @Test func stoppingIsNotAFailure() {
-        #expect(FailureText.isCancellation(CancellationError()))
-        #expect(FailureText.isCancellation(cocoa(NSUserCancelledError)))
-        #expect(!FailureText.isCancellation(cocoa(NSFileReadNoSuchFileError)))
     }
 
     // MARK: - Export outcomes

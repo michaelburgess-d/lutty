@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import ImageIO
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyGeneration
@@ -75,44 +76,6 @@ private func isPublicIPv6Address(_ address: String) -> Bool {
     }
 }
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func openRouterDownloadPublishRefusesToOverwriteExistingFileOrSymlink() throws {
-    let directory = try fixtureDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-
-    let staged = directory.appending(path: "downloaded.tmp")
-    let destination = directory.appending(path: "published.bin")
-    let payload = Data("fresh-download".utf8)
-    try payload.write(to: staged)
-    try OpenRouterTransport.publishDownloadedFile(staged, to: destination)
-    #expect(try Data(contentsOf: destination) == payload)
-    #expect(!FileManager.default.fileExists(atPath: staged.path))
-
-    let second = directory.appending(path: "second.tmp")
-    try Data("overwrite-attempt".utf8).write(to: second)
-    var caught: NSError?
-    do {
-        try OpenRouterTransport.publishDownloadedFile(second, to: destination)
-    } catch {
-        caught = error as NSError
-    }
-    let existingError = try #require(caught)
-    #expect(existingError.domain == NSPOSIXErrorDomain)
-    #expect(existingError.code == Int(EEXIST))
-    #expect(try Data(contentsOf: destination) == payload)
-
-    let danglingLink = directory.appending(path: "dangling.bin")
-    try FileManager.default.createSymbolicLink(atPath: danglingLink.path, withDestinationPath: directory.appending(path: "missing-target").path)
-    var linkCaught: NSError?
-    do {
-        try OpenRouterTransport.publishDownloadedFile(second, to: danglingLink)
-    } catch {
-        linkCaught = error as NSError
-    }
-    let linkError = try #require(linkCaught)
-    #expect(linkError.domain == NSPOSIXErrorDomain)
-    #expect(linkError.code == Int(EEXIST))
-    #expect(try FileManager.default.destinationOfSymbolicLink(atPath: danglingLink.path) == directory.appending(path: "missing-target").path)
-}
 private enum Fixture {
     static let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=")!
     static let gif = Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")!

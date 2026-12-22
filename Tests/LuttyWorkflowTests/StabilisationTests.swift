@@ -6,13 +6,13 @@ import CoreVideo
 import Foundation
 import os
 import simd
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyWorkflow
 
 @Suite(.timeLimit(.minutes(2)))
 struct StabilisationTests {
-
     // MARK: - Helpers
 
     private static func makeTrack(
@@ -318,41 +318,6 @@ struct StabilisationTests {
             if width > 1, isBorderBlank(x: width - 1, y: y) { blackCount += 1 }
         }
         return blackCount
-    }
-
-    // MARK: - 1. Settings & Validation
-
-    @Test(.fastTest) func settingsDefaultsValidationAndTolerantDecoding() throws {
-        let defaults = StabilisationSettings()
-        #expect(defaults.isDefault)
-        #expect(defaults.isValid)
-        #expect(defaults.mode == .smooth)
-        #expect(defaults.strength == 0.5)
-        #expect(defaults.maxZoom == 1.25)
-        #expect(defaults.framing == .cropToFill)
-        #expect(defaults.rollingShutter == .off)
-        #expect(defaults.tripodReferenceSourceTime == nil)
-
-        // Tolerant decode fills omitted keys.
-        let partial = try JSONDecoder().decode(StabilisationSettings.self, from: Data(#"{"enabled":true,"mode":"tripod"}"#.utf8))
-        #expect(partial.enabled == true)
-        #expect(partial.mode == .tripod)
-        #expect(partial.strength == 0.5)
-        #expect(partial.maxZoom == 1.25)
-        #expect(partial.isValid)
-
-        // Out-of-range numeric values survive decode so strict validation rejects them.
-        let badStrength = try JSONDecoder().decode(StabilisationSettings.self, from: Data(#"{"enabled":true,"strength":1.5}"#.utf8))
-        #expect(!badStrength.isValid)
-        #expect(badStrength.clamped.strength == 1.0)
-
-        let badZoom = try JSONDecoder().decode(StabilisationSettings.self, from: Data(#"{"enabled":true,"maxZoom":1.02}"#.utf8))
-        #expect(!badZoom.isValid)
-        #expect(badZoom.clamped.maxZoom == 1.05)
-
-        let badRef = try JSONDecoder().decode(StabilisationSettings.self, from: Data(#"{"enabled":true,"tripodReferenceSourceTime":-1.0}"#.utf8))
-        #expect(!badRef.isValid)
-        #expect(badRef.clamped.tripodReferenceSourceTime == nil)
     }
 
     // MARK: - 2. Coordinate Closure (Rotation + Translation + Inverse)
@@ -795,91 +760,6 @@ struct StabilisationTests {
         )
         let zoomDrop = fullSolution.minimumZoom - trimmedSolution.minimumZoom
         #expect(zoomDrop >= 0.05, "Expected pure-CPU solver zoom drop >= 0.05; full=\(fullSolution.minimumZoom), trimmed=\(trimmedSolution.minimumZoom)")
-    }
-
-    @Test(.tags(.media), .mediaTest)
-    func timelineCutDropsMinimumZoomWithoutReanalysis() async throws {
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "lutty-stab-cut-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let clipURL = tempDir.appending(path: "bump.mp4")
-        let width = 128, height = 72
-        let fps: Int32 = 24
-        let frameCount = 24 // 1.0 second
-        // Violent bump in first 0.35s (frames 0..8), calm afterwards (frames 9..23).
-        try await Self.writeSyntheticVideo(to: clipURL, width: width, height: height, fps: fps, frameCount: frameCount) { i in
-            let bumpX: Double = i < 8 ? (i % 2 == 0 ? 11.0 : -11.0) : 0.8 * sin(Double(i) * 0.7)
-            let bumpY: Double = i < 8 ? (i % 2 == 0 ? 6.0 : -6.0) : 0.4 * cos(Double(i) * 0.6)
-            return try Self.makeTexturedBuffer(width: width, height: height, tx: bumpX, ty: bumpY)
-        }
-
-        let cache = AnalysisCache(directory: tempDir.appending(path: "cache"))
-        let analyzer = StabilisationAnalyzer(cache: cache)
-
-        let first = try await analyzer.analyze(source: clipURL, includeRollingShutter: false)
-        #expect(!first.cached)
-
-        var grade = Grade()
-        grade.stabilisation = StabilisationSettings(enabled: true, mode: .smooth, strength: 0.75, maxZoom: 1.50)
-        let fullSolution = StabilisationSolver.solve(track: first.track, settings: grade.stabilisation, grade: grade)
-
-        // Delete the violent intro [0s .. 0.4s] on the timeline.
-        var timeline = TimelineEdits()
-        let duration = first.track.sourceDuration.cmTime
-        _ = timeline.split(at: CMTime(value: 10, timescale: fps), sourceDuration: duration)
-        if let firstSeg = timeline.segments(sourceDuration: duration).first {
-            _ = timeline.delete(segmentID: firstSeg.id, sourceDuration: duration.seconds)
-        }
-        let timeMap = timeline.timeMap(sourceDuration: duration)
-
-        // Re-fetching from analyzer must hit cache (zero second Vision run).
-        let second = try await analyzer.analyze(source: clipURL, includeRollingShutter: false)
-        #expect(second.cached)
-
-        let trimmedSolution = StabilisationSolver.solve(
-            track: second.track,
-            settings: grade.stabilisation,
-            grade: grade,
-            timeMap: timeMap
-        )
-        let zoomDrop = fullSolution.minimumZoom - trimmedSolution.minimumZoom
-        #expect(zoomDrop >= 0.08, "Expected minimumZoom drop >= 0.08 after trimming bump; full=\(fullSolution.minimumZoom), trimmed=\(trimmedSolution.minimumZoom)")
-    }
-
-    // MARK: - 10. 18,000-Frame Solver Performance
-
-    @Test(.fastTest) func solverPerformanceAt18000Frames() {
-        let frameCount = 18_000 // 10 minutes @ 30 fps
-        let track = Self.makeTrack(size: CGSize(width: 1920, height: 1080), fps: 30, frameCount: frameCount, poseAt: { i in
-            let t = Double(i) / 30.0
-            return (
-                tx: 0.5 * Double(i) + 12.0 * sin(2.0 * .pi * 3.0 * t),
-                ty: 8.0 * cos(2.0 * .pi * 2.5 * t),
-                angle: 0.015 * sin(2.0 * .pi * 2.2 * t),
-                logScale: 0
-            )
-        })
-
-        var grade = Grade()
-        grade.stabilisation = StabilisationSettings(enabled: true, mode: .smooth, strength: 0.6, maxZoom: 1.25)
-
-        let start = ContinuousClock.now
-        let solution = StabilisationSolver.solve(track: track, settings: grade.stabilisation, grade: grade)
-        let elapsed = start.duration(to: .now)
-        let elapsedMs = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
-
-        #expect(solution.frameCount == frameCount)
-        #expect(solution.segmentCount == 1)
-        #expect(solution.minimumZoom >= 1.0 && solution.minimumZoom <= 1.25 + 1e-6)
-        // Debug builds are unoptimized and run in parallel with ~95 other test suites;
-        // enforce a tight budget in optimized builds and a non-quadratic ceiling in debug.
-        print("StabilisationSolver 18,000-frame solve time: \(String(format: "%.2f", elapsedMs)) ms")
-        #if DEBUG
-        #expect(elapsedMs < 5000.0, "18k-frame solve took \(elapsedMs) ms in debug")
-        #else
-        #expect(elapsedMs < 50.0, "18k-frame solve took \(elapsedMs) ms in release")
-        #endif
     }
 
     // MARK: - 11. End-to-End Vision + Cache + Preview/Export Parity
@@ -1362,51 +1242,6 @@ struct StabilisationTests {
         }
     }
 
-    // MARK: - 15. ProductionExport.plan < 85% Effective-Resolution Warning
-
-    @Test(.tags(.media), .mediaTest)
-    func exportPlanWarnsWhenEffectiveResolutionDropsBelow85Percent() async throws {
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "lutty-stab-warn-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let clipURL = try await CachedClipStore.shared.jitter128Clip()
-
-        var grade = Grade()
-        grade.stabilisation = StabilisationSettings(enabled: true, mode: .smooth, strength: 0.8, maxZoom: 1.35)
-        let seg = StabilisationSolution.Segment(
-            sourceStart: .zero,
-            sourceEnd: CMTime(value: 6, timescale: 24),
-            frameTimes: [.zero],
-            warps: [StabilisationFrameWarp(zoom: 1.30, zoomCenter: CGPoint(x: 64, y: 36))],
-            minimumZoom: 1.30,
-            clampedFrameCount: 0
-        )
-        grade.stabilisationSolution = StabilisationSolution(
-            settings: grade.stabilisation,
-            sourceExtent: CGRect(x: 0, y: 0, width: 128, height: 72),
-            segments: [seg],
-            frameCount: 6,
-            segmentCount: 1,
-            minimumZoom: 1.30,
-            effectiveSize: CGSize(width: 128.0 / 1.30, height: 72.0 / 1.30),
-            clampedFrameCount: 0,
-            clampedRanges: [],
-            safeAreaNormalizedRect: CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8),
-            usesCropMargin: false
-        )
-
-        let plan = try await ProductionExport.plan(
-            source: clipURL,
-            grade: grade,
-            destination: tempDir.appending(path: "out.mp4"),
-            preset: "custom",
-            aspect: "keep",
-            settings: [:]
-        )
-        #expect(plan.warnings.contains { $0.contains("Stabilisation zooms to 130%") && $0.contains("Enhance Resolution") })
-    }
-
     // MARK: - 16. ProductionExport Aspect "set" Re-Solves Stabilisation & Zero Black Borders
 
     @Test(.tags(.media), .mediaTest)
@@ -1528,44 +1363,6 @@ struct StabilisationTests {
         #expect(weirdSmoothed.count == weirdVals.count)
         let allFinite = weirdSmoothed.allSatisfy(\.isFinite)
         #expect(allFinite)
-    }
-
-    // MARK: - 18. Safe Area Normalized Rect Pre-Zoom Inset & Margin Crop Visibility
-
-    @Test(.fastTest) func safeAreaNormalizedRectIsStrictlyInsetAndEnclosesMarginCrop() {
-        let size = CGSize(width: 1280, height: 720)
-        // Shaky uncropped clip (both horizontal & vertical shake + slight roll).
-        let shakyTrack = Self.makeTrack(size: size, fps: 30, frameCount: 60, poseAt: { i in
-            let t = Double(i) / 30.0
-            return (
-                tx: 28.0 * sin(2.0 * .pi * 3.0 * t),
-                ty: 18.0 * cos(2.0 * .pi * 3.5 * t),
-                angle: (1.5 * .pi / 180.0) * sin(2.0 * .pi * 2.5 * t),
-                logScale: 0
-            )
-        })
-        var fullGrade = Grade()
-        fullGrade.stabilisation = StabilisationSettings(enabled: true, mode: .smooth, strength: 0.75, maxZoom: 1.35)
-        let fullSol = StabilisationSolver.solve(track: shakyTrack, settings: fullGrade.stabilisation, grade: fullGrade)
-        let safe = fullSol.safeAreaNormalizedRect
-        #expect(safe.minX > 0.005 && safe.maxX < 0.995, "Expected strictly inset horizontal safe area, got \(safe)")
-        #expect(safe.minY > 0.005 && safe.maxY < 0.995, "Expected strictly inset vertical safe area, got \(safe)")
-        #expect(safe.width < 0.99 && safe.height < 0.99)
-
-        // Pure horizontal shake with 1:1 square crop on 16:9 -> safe area visibly encloses the 1:1 crop!
-        let horizTrack = Self.makeTrack(size: size, fps: 30, frameCount: 60, poseAt: { i in
-            let t = Double(i) / 30.0
-            return (tx: 24.0 * sin(2.0 * .pi * 3.0 * t), ty: 0, angle: 0, logScale: 0)
-        })
-        var squareGrade = fullGrade
-        squareGrade.crop = .square
-        let squareSol = StabilisationSolver.solve(track: horizTrack, settings: squareGrade.stabilisation, grade: squareGrade)
-        let squareCropNorm = squareGrade.normalizedCrop(for: size)
-        let squareSafe = squareSol.safeAreaNormalizedRect
-        #expect(squareSafe.minX <= squareCropNorm.minX + 1e-4)
-        #expect(squareSafe.maxX >= squareCropNorm.maxX - 1e-4)
-        #expect(squareSafe.minY <= squareCropNorm.minY + 1e-4)
-        #expect(squareSafe.maxY >= squareCropNorm.maxY - 1e-4)
     }
 
     // MARK: - 19. Scene Cuts Isolation & Tripod Reference Scoped to Containing Segment
@@ -1758,89 +1555,6 @@ struct StabilisationTests {
         #expect(Self.psnr(rawBMP.pixels, gapBMP.pixels) >= 60.0)
     }
 
-    // MARK: - 22. PortableEditRecipe v7 Explicit JSON Downgrade Without Stabilisation
-
-    @Test(.fastTest) func portableRecipeV7DowngradesWithoutStabilisation() throws {
-        // Plain v7 JSON without `stabilisation` downgrades to v1.
-        let plainV7: [String: Any] = [
-            "id": UUID().uuidString,
-            "name": "Plain V7",
-            "version": 7,
-            "picture": ["exposure": 0.4],
-        ]
-        let plainData = try JSONSerialization.data(withJSONObject: plainV7)
-        let decodedPlain = try JSONDecoder().decode(PortableEditRecipe.self, from: plainData)
-        #expect(decodedPlain.version == 1)
-
-        // v7 JSON with adjustment layer and without `stabilisation` downgrades to v6.
-        var adjGrade = Grade()
-        var adj = PictureAdjustments()
-        adj.exposure = 0.5
-        adjGrade.styleLayers = [StyleLayerDecision.adjustmentBrush(name: "Lift", adjustments: adj, mask: .whole)]
-        let v6Recipe = try PortableEditRecipe(name: "Adj", grade: adjGrade, groups: [.styles])
-        var v7Obj = try #require(try JSONSerialization.jsonObject(with: try JSONEncoder().encode(v6Recipe)) as? [String: Any])
-        v7Obj["version"] = 7
-        let decodedAdj = try JSONDecoder().decode(PortableEditRecipe.self, from: try JSONSerialization.data(withJSONObject: v7Obj))
-        #expect(decodedAdj.version == 6)
-    }
-
-    // MARK: - 23. Translational Registration Fallback
-
-    @Test(.tags(.media), .mediaTest) func translationalRegistrationFallbackHandlesUniformGradientWithoutCorners() throws {
-        // Two frames with strong large-scale 2D shift + strong non-rigid / local mismatch where
-        // VNHomographicImageRegistrationRequest fails or produces an ill-conditioned homography,
-        // exercising VNTranslationalImageRegistrationRequest fallback cleanly.
-        let w = 160, h = 90
-        func makePeriodicWaveBuffer(shiftX: Double, shiftY: Double, flipTopHalf: Bool) throws -> CVPixelBuffer {
-            var pb: CVPixelBuffer?
-            let status = CVPixelBufferCreate(
-                kCFAllocatorDefault, w, h, kCVPixelFormatType_32BGRA,
-                [kCVPixelBufferMetalCompatibilityKey as String: true] as CFDictionary,
-                &pb
-            )
-            guard status == kCVReturnSuccess, let buf = pb else {
-                throw LuttyError.message("Could not create wave buffer")
-            }
-            CVPixelBufferLockBaseAddress(buf, [])
-            defer { CVPixelBufferUnlockBaseAddress(buf, []) }
-            let base = CVPixelBufferGetBaseAddress(buf)!
-            let bpr = CVPixelBufferGetBytesPerRow(buf)
-            for row in 0..<h {
-                let y = Double(h - 1 - row) - shiftY
-                let ptr = base.advanced(by: row * bpr).assumingMemoryBound(to: UInt8.self)
-                for col in 0..<w {
-                    let x = Double(col) - shiftX
-                    // Pure smooth low-frequency blob with zero sharp corners plus mild opposite-half perturbation
-                    // to make homographic fitting fail while phase correlation (translational) locks cleanly.
-                    let dx = (x - Double(w) * 0.5) / 28.0
-                    let dy = (y - Double(h) * 0.5) / 20.0
-                    var v = 100.0 + 110.0 * exp(-(dx * dx + dy * dy))
-                    if flipTopHalf && row < h / 4 {
-                        v = 128.0 + 40.0 * sin(Double(col) * 0.9 + Double(row) * 0.7)
-                    }
-                    let u8 = UInt8(clamping: Int(v.rounded()))
-                    let off = col * 4
-                    ptr[off] = u8
-                    ptr[off + 1] = u8
-                    ptr[off + 2] = u8
-                    ptr[off + 3] = 255
-                }
-            }
-            return buf
-        }
-        let a = try makePeriodicWaveBuffer(shiftX: 0, shiftY: 0, flipTopHalf: false)
-        let b = try makePeriodicWaveBuffer(shiftX: 10.0, shiftY: 4.0, flipTopHalf: true)
-        let delta = StabilisationAnalyzer.registerPair(
-            previous: a,
-            current: b,
-            sourceDimensions: CGSize(width: w, height: h)
-        )
-        print("Translational fallback test: confidence=\(delta.confidence), fallback=\(delta.isTranslationalFallback), dx=\(delta.dx), dy=\(delta.dy)")
-        #expect(delta.confidence > 0)
-        #expect(delta.isTranslationalFallback, "Expected VNTranslationalImageRegistrationRequest fallback")
-        #expect(abs(delta.dx - 10.0) < 3.0, "Expected translational dx ~ 10.0, got \(delta.dx)")
-    }
-
     // MARK: - 24. Unreliable Motion (< 40%) Throws & Stays Uncached
 
     @Test(.tags(.media), .mediaTest)
@@ -1900,73 +1614,5 @@ struct StabilisationTests {
             }
         }
         #expect(await analyzer.cachedTrack(for: clipURL) == nil)
-    }
-
-    // MARK: - 25. Concurrent Analyze: Caller 1 Cancels, Caller 2 Succeeds & Persists Cache
-
-    @Test(.tags(.media), .mediaTest)
-    func concurrentAnalyzeCancellingFirstWaiterStillPersistsCacheForSecond() async throws {
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "lutty-stab-conc-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let clipURL = try await CachedClipStore.shared.jitter128Clip()
-        let frameCount = 24
-
-        let cache = AnalysisCache(directory: tempDir.appending(path: "cache"))
-        let analyzer = StabilisationAnalyzer(cache: cache)
-
-        let startedGate = OSAllocatedUnfairLock(initialState: false)
-        let caller1 = Task {
-            try await analyzer.analyze(
-                source: clipURL,
-                checkpoint: {
-                    startedGate.withLock { $0 = true }
-                    try Task.checkCancellation()
-                    try await Task.sleep(for: .milliseconds(15))
-                }
-            )
-        }
-        // Wait until Caller 1 has registered and entered analysis before starting Caller 2.
-        for _ in 0..<200 {
-            if startedGate.withLock({ $0 }) { break }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        let caller2 = Task {
-            try await analyzer.analyze(source: clipURL)
-        }
-        // Let Caller 2 join the in-flight entry, then cancel Caller 1 mid-flight.
-        try await Task.sleep(for: .milliseconds(25))
-        caller1.cancel()
-
-        do {
-            _ = try await caller1.value
-        } catch is CancellationError {
-            // Expected when Caller 1 cancels mid-flight.
-        }
-
-        let res2 = try await caller2.value
-        #expect(res2.track.frameCount == frameCount)
-
-        // Fresh analyzer instance must hit persistent disk cache even though Caller 1 cancelled!
-        let freshAnalyzer = StabilisationAnalyzer(cache: cache)
-        let cachedHit = try await freshAnalyzer.analyze(source: clipURL)
-        #expect(cachedHit.cached)
-        #expect(cachedHit.track == res2.track)
-    }
-
-    @Test(.fastTest) func defaultMaxCropInConstantAndSummaryContract() {
-        // UX-060 / UX-069: idle feedforward copy derives directly from defaultMaxZoom (1.25 -> 125%).
-        #expect(abs(StabilisationSettings.defaultMaxZoom - 1.25) < 1e-9)
-        #expect(Int((StabilisationSettings.defaultMaxZoom * 100).rounded()) == 125)
-
-        let neutral = EditSummaryInput(grade: Grade())
-        #expect(EditSummaryGenerator.sectionSummary(for: .stabilisation, in: neutral) == nil)
-
-        var active = Grade()
-        active.stabilisation.enabled = true
-        active.stabilisation.mode = .smooth
-        active.stabilisation.strength = 0.5
-        #expect(EditSummaryGenerator.sectionSummary(for: .stabilisation, in: EditSummaryInput(grade: active)) == "Smooth · 50%")
     }
 }

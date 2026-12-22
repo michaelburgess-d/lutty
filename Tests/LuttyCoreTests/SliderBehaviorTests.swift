@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyTestSupport
 import Testing
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
@@ -96,91 +97,5 @@ struct SliderBehaviorTests {
             extraFractionDigits: 1
         )
         #expect(fineValue == "42.5%")
-    }
-
-    // MARK: - Rule 3: Unit inference (typed entry is in ValueInteractionTests)
-
-    @Test func unitInferenceRecognisesCommonSliderUnits() {
-        #expect(SliderValueUnit.infer(fromSampleReadout: "4.5%", range: 0.005...0.2) == .percent(displayScale: 100))
-        #expect(SliderValueUnit.infer(fromSampleReadout: "50%", range: 0...100) == .percent(displayScale: 1))
-        #expect(SliderValueUnit.infer(fromSampleReadout: "0.0 dB", range: -12...12) == .decibels)
-        #expect(SliderValueUnit.infer(fromSampleReadout: "15°", range: -45...45) == .degrees)
-        #expect(SliderValueUnit.infer(fromSampleReadout: "2.0 s", range: 0...10) == .seconds)
-        #expect(SliderValueUnit.infer(fromSampleReadout: "+0.5 EV", range: -4...4) == .ev)
-        #expect(SliderValueUnit.infer(fromSampleReadout: "12 px", range: 0...100) == .pixels)
-        #expect(SliderValueUnit.infer(fromSampleReadout: "2.0×", range: 0.25...8) == .multiplier)
-        #expect(SliderValueUnit.infer(fromSampleReadout: "Mixed", range: -12...12) == .plain)
-    }
-
-    // MARK: - Rule 2: Step resolution, keyboard nudging, and scroll accumulation
-
-    @Test func stepResolutionHonoursExplicitQuantizeAndLinearFallback() {
-        #expect(SliderBehavior.resolveStep(explicit: 0.005, range: 0.005...0.2, resetTo: 0.05) == 0.005)
-
-        let eqStep = SliderBehavior.resolveStep(explicit: nil, range: -12...12, resetTo: 0) { ($0 * 2.0).rounded() / 2.0 }
-        #expect(eqStep == 0.5)
-
-        let denoiseStep = SliderBehavior.resolveStep(explicit: nil, range: 0...1, resetTo: 0) { ($0 * 100.0).rounded() / 100.0 }
-        #expect(denoiseStep == 0.01)
-
-        // Identity quantizer must fall back to a sensible linear step instead of 0.0005.
-        let identityFallback = SliderBehavior.resolveStep(explicit: nil, range: 0...1, resetTo: 0) { $0 }
-        #expect(identityFallback == 0.01)
-    }
-
-    @Test func nudgeStepsAccuratelyWithoutDriftAndClampsAtBounds() {
-        let range = 0.005...0.2
-        let step = 0.005
-        let anchor = 0.045
-
-        #expect(SliderBehavior.nudge(0.045, by: 1, step: step, in: range, anchor: anchor) == 0.05)
-        #expect(SliderBehavior.nudge(0.045, by: -1, step: step, in: range, anchor: anchor) == 0.04)
-        #expect(SliderBehavior.nudge(0.045, by: 10, step: step, in: range, anchor: anchor) == 0.095)
-        #expect(SliderBehavior.nudge(0.045, by: -10, step: step, in: range, anchor: anchor) == 0.005)
-        #expect(SliderBehavior.nudge(0.19, by: 10, step: step, in: range, anchor: anchor) == 0.2)
-
-        // Value slightly above anchor snaps back onto the exact configured default when nudged down.
-        #expect(SliderBehavior.nudge(0.047, by: -1, step: step, in: range, anchor: anchor) == 0.045)
-    }
-
-    @Test func scrollAccumulatorSupportsWheelShiftAxisSwapAndTrackpadDeltas() {
-        var accumulator = SliderScrollAccumulator(preciseThreshold: 10.0)
-
-        // Discrete mouse wheel: 1 notch = 1 step, Shift = 10 steps (including macOS Shift+wheel deltaX swap).
-        #expect(accumulator.consume(deltaX: 0, deltaY: 1, isPrecise: false, shiftHeld: false) == 1)
-        #expect(accumulator.consume(deltaX: 0, deltaY: -1, isPrecise: false, shiftHeld: false) == -1)
-        #expect(accumulator.consume(deltaX: 1, deltaY: 0, isPrecise: false, shiftHeld: true) == 10)
-        #expect(accumulator.consume(deltaX: -1, deltaY: 0, isPrecise: false, shiftHeld: true) == -10)
-
-        // Precise trackpad accumulates smoothly across sub-threshold events.
-        #expect(accumulator.consume(deltaX: 0, deltaY: 4, isPrecise: true, shiftHeld: false) == 0)
-        #expect(accumulator.consume(deltaX: 0, deltaY: 4, isPrecise: true, shiftHeld: false) == 0)
-        #expect(accumulator.consume(deltaX: 0, deltaY: 4, isPrecise: true, shiftHeld: false) == 1) // 12 -> 1 step, 2 remainder
-
-        // Reversing direction clears positive remainder immediately.
-        #expect(accumulator.consume(deltaX: 0, deltaY: -10, isPrecise: true, shiftHeld: true) == -10)
-    }
-
-    // MARK: - Rule 6: Option-drag fine precision
-
-    @Test func dragMapperAppliesTenXFinePrecisionWithoutMidDragJump() {
-        var mapper = SliderDragMapper(range: 0...1, fineFactor: 0.1)
-        mapper.begin(currentValue: 0.5)
-
-        // Option held from start: initial press does not jump; dragging +0.20 moves +0.02.
-        let initial = mapper.update(proposed: 0.5, currentValue: 0.5, optionHeld: true)
-        #expect(abs(initial - 0.5) < 1e-12)
-        let fineMoved = mapper.update(proposed: 0.7, currentValue: initial, optionHeld: true)
-        #expect(abs(fineMoved - 0.52) < 1e-12)
-
-        // Releasing Option mid-drag continues 1:1 from 0.52 without jumping to 0.75.
-        let released = mapper.update(proposed: 0.75, currentValue: fineMoved, optionHeld: false)
-        #expect(abs(released - 0.57) < 1e-12)
-
-        mapper.end()
-
-        // Normal drag without Option tracks pointer 1:1.
-        mapper.begin(currentValue: 0.2)
-        #expect(mapper.update(proposed: 0.8, currentValue: 0.2, optionHeld: false) == 0.8)
     }
 }

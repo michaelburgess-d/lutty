@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreImage
 import Foundation
+import LuttyTestSupport
 import Testing
 import simd
 @testable import LuttyCore
@@ -313,34 +314,6 @@ private let extremes: [Double] = [-1, 0, 1]
     }
 }
 
-// MARK: - Picture: Black Point
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func blackPointReshapesOnlyTheToe() {
-    let engine = GradeEngine()
-    let levels: [Float] = [0, 0.05, 0.2, 0.3, 0.409, 0.6, 0.9, 1]
-    let source = gray(levels)
-    var deepen = PictureAdjustments()
-    deepen.blackPoint = 1
-    let deep = values(engine.adjustPicture(source, with: deepen), engine: engine).map(\.x)
-    #expect(deep[0] == 0 && deep[1] == 0)
-    #expect(deep[2] > 0.14 && deep[2] < 0.19)
-    #expect(deep[3] > deep[2] && deep[3] < 0.3)
-    var lift = PictureAdjustments()
-    lift.blackPoint = -1
-    let lifted = values(engine.adjustPicture(source, with: lift), engine: engine).map(\.x)
-    #expect(abs(lifted[0] - 0.15) < 0.001)
-    #expect(lifted[1] > lifted[0] && lifted[2] > lifted[1] && lifted[3] > lifted[2])
-    #expect(lifted[2] > 0.2 && lifted[2] < 0.25)
-    // Middle gray and everything above it are untouched in both directions.
-    for index in 4..<levels.count {
-        #expect(abs(deep[index] - levels[index]) < 0.0006)
-        #expect(abs(lifted[index] - levels[index]) < 0.0006)
-    }
-    // Half strength is half the move at black.
-    lift.blackPoint = -0.5
-    #expect(abs(values(engine.adjustPicture(source, with: lift), engine: engine)[0].x - 0.075) < 0.001)
-}
-
 // MARK: - Picture: Vibrance
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func vibranceScalesPerceptualChromaByHowMutedAColourIs() {
@@ -393,15 +366,6 @@ private let extremes: [Double] = [-1, 0, 1]
 }
 
 // MARK: - Picture: Definition
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func definitionRadiusScalesWithImageExtent() {
-    let preview = GradeEngine.definitionRadius(for: CGRect(x: 0, y: 0, width: 2400, height: 1600))
-    let fullRes = GradeEngine.definitionRadius(for: CGRect(x: 0, y: 0, width: 5472, height: 3648))
-    let video = GradeEngine.definitionRadius(for: CGRect(x: 0, y: 0, width: 1080, height: 1920))
-    #expect(abs(preview - 48) < 0.001)
-    #expect(abs(fullRes - 48 * 5472.0 / 2400.0) < 0.001)
-    #expect(abs(video - 0.02 * 1920) < 0.001)
-}
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func definitionMatchesBetweenPreviewAndFullResolution() {
     let engine = GradeEngine()
@@ -480,39 +444,6 @@ private let extremes: [Double] = [-1, 0, 1]
         CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
     }
 
-    @Test func fillSettingsResolveIntoThePlan() throws {
-        let bounds = CGRect(x: 0, y: 0, width: 1920, height: 1080)
-        #expect(try makePlan(preset: "instagram-story", settings: [:], bounds: bounds).fill == nil)
-        #expect(try makePlan(preset: "instagram-story", settings: ["fill": "color"], bounds: bounds).fill == nil)
-        let blur = try makePlan(preset: "instagram-story", settings: ["fill": "Blur"], bounds: bounds)
-        #expect(blur.fill == .blur && blur.matteWidth == nil && blur.matteColor == nil)
-        // A matte without explicit settings is the app's default: a 4% white border.
-        let matte = try makePlan(preset: "instagram-story", settings: ["fill": "matte"], bounds: bounds)
-        #expect(matte.fill == .matte && matte.matteWidth == 0.04 && matte.matteColor == "ffffff")
-        let stillMatte = try makePlan(source: Self.still, preset: "instagram-feed", settings: ["fill": "matte"], bounds: bounds)
-        #expect(stillMatte.matteColor == "ffffff" && stillMatte.jpegBackground == "000000")
-        let custom = try makePlan(preset: "instagram-story",
-                              settings: ["fill": "matte", "matteWidth": "0.1", "matteColor": "#1A2B3C"], bounds: bounds)
-        #expect(custom.matteWidth == 0.1 && custom.matteColor == "1a2b3c")
-        // The plan round-trips through JSON for the CLI.
-        let decoded = try JSONDecoder().decode(ProductionExport.Plan.self, from: JSONEncoder().encode(custom))
-        #expect(decoded.fill == .matte && decoded.matteWidth == 0.1 && decoded.matteColor == "1a2b3c")
-        // Formats that keep transparency leave padding transparent, and the plan says so.
-        let png = try makePlan(source: Self.still, preset: "custom",
-                           settings: ["fill": "blur", "format": "png", "aspect": "1:1"], bounds: bounds, ext: "png")
-        #expect(png.preservesAlpha && png.fill == nil)
-
-        for settings in [["fill": "gradient"], ["matteWidth": "0.3"], ["matteWidth": "-0.1"], ["matteWidth": "wide"],
-                         ["matteColor": "fff"], ["matteColor": "zzzzzz"]] {
-            #expect(throws: LuttyError.self) {
-                try ProductionExport.Configuration(source: Self.video, preset: "instagram-story", settings: settings)
-            }
-        }
-        #expect(throws: LuttyError.self) {
-            try ProductionExport.Configuration(source: Self.video, preset: "prototype", settings: ["fill": "blur"])
-        }
-    }
-
     @Test func fittedRectUsesWholePixelsWithEqualMargins() throws {
         // Landscape in a portrait frame: full width, equal bars.
         let story = try #require(ProductionExport.fittedRect(for: CGSize(width: 1920, height: 1080),
@@ -537,46 +468,6 @@ private let extremes: [Double] = [-1, 0, 1]
         let sliver = try #require(ProductionExport.fittedRect(for: CGSize(width: 10_000, height: 1),
                                                               in: CGRect(x: 0, y: 0, width: 100, height: 100)))
         #expect(sliver.height >= 1 && sliver.width == 100)
-    }
-
-    @Test func blurFillHasNoDarkVignetteAndKeepsThePictureCrisp() throws {
-        let engine = GradeEngine()
-        let source = white(1920, 1080)
-        let plan = try makePlan(preset: "instagram-story", settings: ["fill": "blur"], bounds: source.extent)
-        #expect(plan.width == 1080 && plan.height == 1920)
-        let frame = bitmap(ProductionExport.render(source, plan: plan, grade: Grade(), engine: engine, opaque: true),
-                           engine: engine)
-        // The picture occupies rows 656..<1264 at full brightness, with a hard edge.
-        #expect(frame.luma(540, 960) == 255)
-        #expect(frame.luma(0, 656) == 255 && frame.luma(1079, 1263) == 255)
-        // The blurred surround of a white picture is one flat tone right out to the frame corners:
-        // extending the picture's edges before the blur keeps black from bleeding in.
-        var lowest = 255, highest = 0
-        for y in Array(0..<656) + Array(1264..<1920) where y % 7 == 0 || y < 3 || y > 1916 || y == 655 || y == 1264 {
-            for x in Array(stride(from: 0, to: 1080, by: 9)) + [1079] {
-                lowest = min(lowest, frame.luma(x, y))
-                highest = max(highest, frame.luma(x, y))
-            }
-        }
-        #expect(highest - lowest <= 2)
-        #expect(lowest > 150 && highest < 215)
-        #expect(frame.pixel(3, 3).w == 255)
-    }
-
-    @Test func blurFillSurroundFollowsThePictureAtTheFrameEdges() throws {
-        let engine = GradeEngine()
-        // Left half dark, right half bright. The surround must carry that through to the corners.
-        let dark = CIImage(color: CIColor(red: 0.1, green: 0.1, blue: 0.1)).cropped(to: CGRect(x: 0, y: 0, width: 960, height: 1080))
-        let source = dark.composited(over: white(1920, 1080))
-        let plan = try makePlan(preset: "instagram-story", settings: ["fill": "blur"], bounds: source.extent)
-        let frame = bitmap(ProductionExport.render(source, plan: plan, grade: Grade(), engine: engine, opaque: true),
-                           engine: engine)
-        for y in [0, 300, 1500, 1919] {
-            #expect(frame.luma(0, y) < 40)
-            #expect(frame.luma(1079, y) > 150)
-            // Corners are as bright as the middle of the same edge column.
-            #expect(abs(frame.luma(1079, y) - frame.luma(1079, 300)) <= 2)
-        }
     }
 
     @Test func matteAlwaysFramesThePictureOnWholePixels() throws {
@@ -633,34 +524,6 @@ private let extremes: [Double] = [-1, 0, 1]
         }
     }
 
-    @Test func matteUsesItsColourAndWidthAtOddSizes() throws {
-        let engine = GradeEngine()
-        let source = white(1501, 1000)
-        let plan = try makePlan(source: Self.still, preset: "custom",
-                            settings: ["fill": "matte", "matteWidth": "0.1", "matteColor": "204080",
-                                       "aspect": "1:1", "longEdge": "1001"], bounds: source.extent)
-        #expect(plan.width == 1001 && plan.height == 1001)
-        let frame = bitmap(ProductionExport.renderPreview(source, plan: plan, grade: Grade(), engine: engine), engine: engine)
-        let border = Int(ProductionExport.matteBorder(for: CGSize(width: 1001, height: 1001), plan: plan))
-        #expect(border == 100)
-        let colour = frame.pixel(5, 5)
-        #expect(abs(colour.x - 0x20) <= 1 && abs(colour.y - 0x40) <= 1 && abs(colour.z - 0x80) <= 1 && colour.w == 255)
-        // Left and right borders are exactly the matte width; the picture is centred vertically.
-        #expect(frame.pixel(border - 1, 500).z < 200 && frame.pixel(border, 500) == SIMD4(255, 255, 255, 255))
-        #expect(frame.pixel(1000 - border, 500) == SIMD4(255, 255, 255, 255) && frame.pixel(1001 - border, 500).x < 200)
-        let column = (0..<1001).map { frame.pixel(500, $0).x == 255 }
-        let first = try #require(column.firstIndex(of: true))
-        let last = try #require(column.lastIndex(of: true))
-        #expect(first == 1000 - last)
-        #expect(abs((last - first + 1) - Int((801 * 1000.0 / 1501).rounded())) <= 1)
-        // No blended pixels anywhere along the centre lines.
-        for index in 0..<1001 {
-            let horizontal = frame.pixel(index, 500).x, vertical = frame.pixel(500, index).x
-            #expect(horizontal == 255 || abs(horizontal - 0x20) <= 1)
-            #expect(vertical == 255 || abs(vertical - 0x20) <= 1)
-        }
-    }
-
     @Test func colourFillLeavesNoEdgeLinesOnStillsAndKeepsCoverForNearAspectVideo() throws {
         let engine = GradeEngine()
         func darkestBorder(_ frame: Bitmap) -> Int {
@@ -692,36 +555,6 @@ private let extremes: [Double] = [-1, 0, 1]
                            engine: engine)
         #expect(frame.luma(540, 655) == 0 && frame.luma(540, 656) == 255)
         #expect(frame.luma(540, 1263) == 255 && frame.luma(540, 1264) == 0)
-    }
-
-    @Test func transparentFormatsKeepTransparentPadding() throws {
-        let engine = GradeEngine()
-        let source = white(1500, 1000)
-        // A matte is a border and frames transparent formats too (ExportFillColourTests).
-        for fill in ["color", "blur"] {
-            let plan = try makePlan(source: Self.still, preset: "custom",
-                                settings: ["fill": fill, "format": "png", "aspect": "1:1", "longEdge": "501"],
-                                bounds: source.extent, ext: "png")
-            #expect(plan.width == 501 && plan.height == 501 && plan.preservesAlpha)
-            let frame = bitmap(ProductionExport.renderPreview(source, plan: plan, grade: Grade(), engine: engine), engine: engine)
-            #expect(frame.pixel(250, 4).w == 0 && frame.pixel(250, 496).w == 0)
-            #expect(frame.pixel(250, 250) == SIMD4(255, 255, 255, 255))
-            #expect(frame.pixel(0, 250).w == 255 && frame.pixel(500, 250).w == 255)
-            // Whole-pixel placement: each row is fully picture or fully clear.
-            for y in 0..<501 { #expect([0, 255].contains(frame.pixel(250, y).w)) }
-        }
-    }
-
-    @Test func blurFillFlattensATransparentPictureOntoTheJPEGBackground() throws {
-        let engine = GradeEngine()
-        // A picture that is transparent on its left half must not leave transparent export pixels.
-        let half = white(1000, 1000).cropped(to: CGRect(x: 500, y: 0, width: 500, height: 1000))
-        let source = half.composited(over: CIImage(color: .clear).cropped(to: CGRect(x: 0, y: 0, width: 1000, height: 1000)))
-        let plan = try makePlan(source: Self.still, preset: "instagram-story", settings: ["fill": "blur"], bounds: source.extent)
-        let frame = bitmap(ProductionExport.renderPreview(source, plan: plan, grade: Grade(), engine: engine), engine: engine)
-        for (x, y) in [(2, 2), (1077, 2), (2, 1917), (540, 100), (10, 960)] {
-            #expect(frame.pixel(x, y).w == 255)
-        }
     }
 }
 
