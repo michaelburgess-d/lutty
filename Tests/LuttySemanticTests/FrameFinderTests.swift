@@ -53,36 +53,6 @@ struct FrameFinderTests {
         #expect(throws: (any Error).self) { try FrameTreatment(options, matchVideo: true) }
     }
 
-    @Test func sequencesResolveNearestThenAdvanceWithoutClamping() async throws {
-        try await TempDirectory.withTemporaryDirectory(prefix: "frame-sequence") { dir in
-            let file = dir.appendingPathComponent("sequence.mov")
-            try await writeTestVideo(to: file, frameCount: 10)
-            let targets = [FrameTarget(time: 0.055), FrameTarget(time: 0.1)]
-            let run = try await FrameFinder.plan(source: file, grade: nil, targets: targets,
-                                                options: FrameOptions(count: 3, stepFrames: 1))
-            #expect(run.picks.map { $0.time } == [2, 3, 4, 5].map { Double($0) / 30 })
-            #expect(run.picks[1].groups == [0, 1])
-            #expect(run.picks.first?.requested == 0.055)
-            #expect(run.warnings.isEmpty)
-            let spaced = try await FrameFinder.plan(source: file, grade: nil, targets: [targets[0]],
-                                                   options: FrameOptions(count: 4, stepFrames: 3))
-            // Samples 2, 5 and 8. Sample 9 is only a partial stride, so it stays out.
-            #expect(spaced.picks.map { $0.time } == [2, 5, 8].map { Double($0) / 30 })
-            #expect(spaced.warnings.count == 1)
-            let replay = try JSONDecoder().decode(FramePlan.self, from: JSONEncoder().encode(spaced))
-            #expect(replay.options.stepFrames == 3)
-            #expect(replay.picks == spaced.picks)
-            for options in [FrameOptions(count: 201, stepFrames: 1), FrameOptions(stepFrames: 0),
-                            FrameOptions(pick: "best", stepFrames: 1), FrameOptions(edited: true, stepFrames: 1)] {
-                #expect(throws: (any Error).self) { try FrameFinder.validate(options) }
-            }
-            await #expect(throws: (any Error).self) {
-                _ = try await FrameFinder.plan(source: file, grade: nil,
-                    targets: [FrameTarget(time: 0.1, start: 0, end: 0.2)], options: FrameOptions(stepFrames: 1))
-            }
-        }
-    }
-
     @Test func clippedVaryingPicksAndReplay() async throws {
         try await TempDirectory.withTemporaryDirectory(prefix: "frame-finder") { dir in
             let file = dir.appendingPathComponent("short.mp4")
@@ -139,72 +109,58 @@ struct FrameFinderTests {
             await #expect(throws: (any Error).self) {
                 _ = try await FrameFinder.export(source: file, grade: nil, plan: replay, directory: output, sheet: sheet)
             }
-        }
-    }
 
-    @Test func aSheetAloneIsNumberedAndAgreedReplacementsKeepTheirNames() async throws {
-        try await TempDirectory.withTemporaryDirectory(prefix: "frame-replace") { dir in
-            let file = dir.appendingPathComponent("short.mp4")
-            try await writeTestVideo(to: file, frameCount: 6, colorForFrame: { (UInt8($0 * 40), 40, 80) })
-            let plan = try await FrameFinder.plan(source: file, grade: nil, targets: [FrameTarget(time: 0.1)],
-                                                  options: FrameOptions(count: 1))
-            let sheet = dir.appendingPathComponent("sheet.jpg")
-            let first = try await FrameFinder.export(source: file, grade: nil, plan: plan, directory: nil,
-                                                     sheet: sheet, numbersSheet: true)
-            #expect(first.setNumber == nil)
-            let firstBytes = try Data(contentsOf: sheet)
-            let second = try await FrameFinder.export(source: file, grade: nil, plan: plan, directory: nil,
-                                                      sheet: sheet, numbersSheet: true)
-            #expect(second.setNumber == 2)
-            #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("sheet-2.jpg").path))
-            #expect(try Data(contentsOf: sheet) == firstBytes)
+            // A sheet on its own is numbered too.
+            let replacing = dir.appendingPathComponent("replacing", isDirectory: true)
+            try FileManager.default.createDirectory(at: replacing, withIntermediateDirectories: false)
+            let alone = replacing.appendingPathComponent("sheet.jpg")
+            func exportSheet(replacing old: URL? = nil) async throws -> Int? {
+                try await FrameFinder.export(source: file, grade: nil, plan: plan, directory: nil, sheet: alone,
+                                             numbersSheet: true, replacing: old).setNumber
+            }
+            #expect(try await exportSheet() == nil)
+            let aloneBytes = try Data(contentsOf: alone)
+            #expect(try await exportSheet() == 2)
+            #expect(FileManager.default.fileExists(atPath: replacing.appendingPathComponent("sheet-2.jpg").path))
+            #expect(try Data(contentsOf: alone) == aloneBytes)
 
             // Agreeing to replace the sheet keeps its name.
-            try Data("old".utf8).write(to: sheet)
-            let replaced = try await FrameFinder.export(source: file, grade: nil, plan: plan, directory: nil,
-                                                        sheet: sheet, numbersSheet: true, replacing: sheet)
-            #expect(replaced.setNumber == nil)
-            #expect(try Data(contentsOf: sheet).count > 3)
-            #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("sheet-3.jpg").path))
+            try Data("old".utf8).write(to: alone)
+            #expect(try await exportSheet(replacing: alone) == nil)
+            #expect(try Data(contentsOf: alone).count > 3)
 
-            let saved = dir.appendingPathComponent("plan.json")
-            try Data("old".utf8).write(to: saved)
-            await #expect(throws: (any Error).self) {
-                _ = try await FrameFinder.export(source: file, grade: nil, plan: plan, directory: nil, savePlan: saved)
+            // A plan is only replaced when that was agreed.
+            let oldPlan = replacing.appendingPathComponent("plan.json")
+            func exportPlan(to url: URL, replacing old: URL? = nil) async throws {
+                _ = try await FrameFinder.export(source: file, grade: nil, plan: plan, directory: nil, savePlan: url,
+                                                 replacing: old)
             }
-            #expect(try Data(contentsOf: saved) == Data("old".utf8))
-            _ = try await FrameFinder.export(source: file, grade: nil, plan: plan, directory: nil, savePlan: saved,
-                                             replacing: saved)
-            let replay = try JSONDecoder().decode(FramePlan.self, from: Data(contentsOf: saved))
-            #expect(replay.picks.count == plan.picks.count)
+            try Data("old".utf8).write(to: oldPlan)
+            await #expect(throws: (any Error).self) { try await exportPlan(to: oldPlan) }
+            #expect(try Data(contentsOf: oldPlan) == Data("old".utf8))
+            try await exportPlan(to: oldPlan, replacing: oldPlan)
+            #expect(try JSONDecoder().decode(FramePlan.self, from: Data(contentsOf: oldPlan)).picks.count == plan.picks.count)
 
             // Only a file can be replaced, and nothing is left behind.
-            let folder = dir.appendingPathComponent("folder.json")
+            let folder = replacing.appendingPathComponent("folder.json")
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-            await #expect(throws: (any Error).self) {
-                _ = try await FrameFinder.export(source: file, grade: nil, plan: plan, directory: nil, savePlan: folder,
-                                                 replacing: folder)
-            }
-            #expect(try Set(FileManager.default.contentsOfDirectory(atPath: dir.path))
-                == ["short.mp4", "sheet.jpg", "sheet-2.jpg", "plan.json", "folder.json"])
-        }
-    }
+            await #expect(throws: (any Error).self) { try await exportPlan(to: folder, replacing: folder) }
+            #expect(try Set(FileManager.default.contentsOfDirectory(atPath: replacing.path))
+                == ["sheet.jpg", "sheet-2.jpg", "plan.json", "folder.json"])
 
-    @Test func sourceAndGradeRevision() async throws {
-        try await TempDirectory.withTemporaryDirectory(prefix: "frame-revision") { dir in
-            let file = dir.appendingPathComponent("revision.mov")
-            try await writeTestVideo(to: file, frameCount: 9)
-            let first = Grade()
-            let plan = try await FrameFinder.plan(source: file, grade: first,
-                                                 targets: [FrameTarget(time: 0.1)], options: FrameOptions(count: 1, edited: true))
-            var next = first
+            // A plan is no longer good once the edit or the file has changed.
+            let grade = Grade()
+            let edited = try await FrameFinder.plan(source: file, grade: grade, targets: [FrameTarget(time: 0.1)],
+                                                    options: FrameOptions(count: 1, edited: true))
+            var next = grade
             next.strength = 0.3
-            #expect(try FrameFinder.identity(file, grade: next) != plan.identity)
+            #expect(try FrameFinder.identity(file, grade: next) != edited.identity)
             await #expect(throws: (any Error).self) {
-                _ = try await FrameFinder.export(source: file, grade: next, plan: plan, directory: dir, dryRun: true)
+                _ = try await FrameFinder.export(source: file, grade: next, plan: edited, directory: dir, dryRun: true)
             }
+            #expect(try FrameFinder.identity(file, grade: grade) == edited.identity)
             try Data([1]).write(to: file)
-            #expect(try FrameFinder.identity(file, grade: first) != plan.identity)
+            #expect(try FrameFinder.identity(file, grade: grade) != edited.identity)
         }
     }
 
@@ -233,25 +189,44 @@ struct FrameFinderTests {
                 #expect(rendered.sourceTime?.seconds == pick.source)
                 #expect(abs(pick.source - 2 * tick.seconds) < 1e-7)
             }
-        }
-    }
 
-    @Test func offGridCutsUseVisibleSamples() async throws {
-        try await TempDirectory.withTemporaryDirectory(prefix: "frame-cut") { dir in
-            let file = dir.appendingPathComponent("cuts.mov")
-            try await writeTestVideo(to: file)
-            var grade = Grade()
-            let start = CMTime(value: 601, timescale: 1000)
-            let end = CMTime(value: 799, timescale: 1000)
-            let changed = grade.timeline.keepOnly(sourceRanges: [start..<end], sourceDuration: CMTime(value: 1, timescale: 1))
-            try #require(changed)
-            let plan = try await FrameFinder.plan(source: file, grade: grade, targets: [],
-                options: FrameOptions(count: 1, pick: "best", edited: true, limit: 4))
-            let pick = try #require(plan.picks.first)
-            let time = CMTime(value: pick.value, timescale: pick.timescale)
-            let frame = try await GradeEngine().editedVideoFrameWithSourceTime(from: file, at: time, with: grade)
-            #expect(frame.sourceTime?.seconds == pick.source)
+            // A cut between two source frames only offers the frames that are left.
+            var cut = Grade()
+            let kept = CMTime(value: 601, timescale: 1000)..<CMTime(value: 799, timescale: 1000)
+            let didCut = cut.timeline.keepOnly(sourceRanges: [kept], sourceDuration: duration)
+            try #require(didCut)
+            let best = try await FrameFinder.plan(source: file, grade: cut, targets: [],
+                                                  options: FrameOptions(count: 1, pick: "best", edited: true, limit: 4))
+            let pick = try #require(best.picks.first)
+            let shown = try await GradeEngine().editedVideoFrameWithSourceTime(
+                from: file, at: CMTime(value: pick.value, timescale: pick.timescale), with: cut)
+            #expect(shown.sourceTime?.seconds == pick.source)
             #expect(pick.source >= 0.6 && pick.source < 0.8)
+
+            // Steps of whole frames start at the nearest one and leave out what lies past the end.
+            func steps(_ targets: [FrameTarget], count: Int, by step: Int) async throws -> FramePlan {
+                try await FrameFinder.plan(source: file, grade: nil, targets: targets,
+                                           options: FrameOptions(count: count, stepFrames: step))
+            }
+            let run = try await steps([FrameTarget(time: 0.055), FrameTarget(time: 0.1)], count: 3, by: 1)
+            #expect(run.picks.map(\.time) == [2, 3, 4, 5].map { Double($0) / 30 })
+            #expect(run.picks[1].groups == [0, 1])
+            #expect(run.picks.first?.requested == 0.055)
+            #expect(run.warnings.isEmpty)
+            // Frame 29 is only a partial step after frame 28.
+            let spaced = try await steps([FrameTarget(time: 22.0 / 30)], count: 4, by: 3)
+            #expect(spaced.picks.map(\.time) == [22, 25, 28].map { Double($0) / 30 })
+            #expect(spaced.warnings.count == 1)
+            let replay = try JSONDecoder().decode(FramePlan.self, from: JSONEncoder().encode(spaced))
+            #expect(replay.options.stepFrames == 3)
+            #expect(replay.picks == spaced.picks)
+            for options in [FrameOptions(count: 201, stepFrames: 1), FrameOptions(stepFrames: 0),
+                            FrameOptions(pick: "best", stepFrames: 1), FrameOptions(edited: true, stepFrames: 1)] {
+                #expect(throws: (any Error).self) { try FrameFinder.validate(options) }
+            }
+            await #expect(throws: (any Error).self) {
+                _ = try await steps([FrameTarget(time: 0.1, start: 0, end: 0.2)], count: 1, by: 1)
+            }
         }
     }
 

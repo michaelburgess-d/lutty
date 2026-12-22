@@ -1,10 +1,6 @@
-import CoreGraphics
-import Darwin
 import Foundation
-import ImageIO
 import LuttyTestSupport
 import Testing
-import UniformTypeIdentifiers
 @testable import LuttyCore
 @testable import LuttySemantic
 
@@ -95,176 +91,95 @@ struct SemanticSearchTests {
         return SemanticRanking.l2Normalize(raw)
     }
 
-    @Test func semanticIndexStoreRoundTripPermissionsAndRemoveAll() throws {
-        try TempDirectory.withTemporaryDirectory(prefix: "lutty-semantic-store-rt") { dir in
-            let storeDir = dir.appendingPathComponent("semantic-index", isDirectory: true)
-            let store = SemanticIndexStore(directory: storeDir)
+    @Test func semanticIndexStoreInvalidatesOnFingerprintChange() throws {
+        try TempDirectory.withTemporaryDirectory(prefix: "lutty-semantic-store") { dir in
+            let folder = dir.appendingPathComponent("semantic-index", isDirectory: true)
+            let store = SemanticIndexStore(directory: folder)
+            let model = "openclip-vit-b32"
+            func alike(_ a: [Float], _ b: [Float]) -> Bool { SemanticRanking.cosineSimilarity(a, b) > 0.9999 }
 
-            // Inert before first write: read operations do not create directory or SQLite file.
-            #expect(try store.fetchAll(modelID: "openclip-vit-b32", modelVersion: "v1").isEmpty)
+            // Looking creates nothing.
+            #expect(try store.fetchAll(modelID: model, modelVersion: "v1").isEmpty)
             #expect(try store.stats().items == 0)
             #expect(try store.stats().bytesOnDisk == 0)
-            #expect(!FileManager.default.fileExists(atPath: storeDir.path))
+            let empty = try store.revision()
+            #expect(!FileManager.default.fileExists(atPath: folder.path))
 
-            let stillURL = dir.appendingPathComponent("still.jpg")
-            let videoURL = dir.appendingPathComponent("clip.mp4")
-            try Data("still-bytes".utf8).write(to: stillURL)
-            try Data("video-bytes".utf8).write(to: videoURL)
+            let still = dir.appendingPathComponent("still.jpg"), video = dir.appendingPathComponent("clip.mp4")
+            try Data("still-bytes".utf8).write(to: still)
+            try Data("video-bytes".utf8).write(to: video)
+            let vectors = (0..<6).map { Self.makeNormalizedVector(seed: $0) }
 
-            let stillVec = Self.makeNormalizedVector(seed: 1)
-            let videoMean = Self.makeNormalizedVector(seed: 2)
-            let frame0 = Self.makeNormalizedVector(seed: 3)
-            let frame1 = Self.makeNormalizedVector(seed: 4)
-
-            try store.upsert(
-                url: stillURL,
-                modelID: "openclip-vit-b32",
-                modelVersion: "v1",
-                meanEmbedding: stillVec,
-                frames: [],
-                updatedAt: 100
-            )
-            try store.upsert(
-                url: videoURL,
-                modelID: "openclip-vit-b32",
-                modelVersion: "v1",
-                meanEmbedding: videoMean,
-                frames: [
-                    .init(timeSeconds: 4.0, vector: frame1),
-                    .init(timeSeconds: 1.5, vector: frame0),
-                ],
-                updatedAt: 200
-            )
-
-            // Verify 0o600 permissions on index.sqlite and backup exclusion.
-            let dbURL = storeDir.appendingPathComponent(SemanticIndexStore.databaseFileName)
-            var fileInfo = stat()
-            let statOK = dbURL.withUnsafeFileSystemRepresentation { path -> Bool in
-                guard let path else { return false }
-                return lstat(path, &fileInfo) == 0
+            // Every write changes the revision, and nothing else does.
+            var revisions = [empty]
+            func expectNewRevision(_ step: String) throws {
+                let revision = try store.revision()
+                #expect(!revisions.contains(revision), "\(step)")
+                #expect(try store.revision() == revision, "\(step)")
+                revisions.append(revision)
             }
-            #expect(statOK)
-            #expect((fileInfo.st_mode & 0o777) == 0o600)
-            let resourceValues = try dbURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
-            #expect(resourceValues.isExcludedFromBackup == true)
+            try store.upsert(url: still, modelID: model, modelVersion: "v1", meanEmbedding: vectors[0], updatedAt: 100)
+            try expectNewRevision("still")
+            try store.upsert(url: video, modelID: model, modelVersion: "v1", meanEmbedding: vectors[1],
+                             frames: [.init(timeSeconds: 4, vector: vectors[3]), .init(timeSeconds: 1.5, vector: vectors[2])],
+                             updatedAt: 200)
+            try expectNewRevision("video")
 
-            #expect(try store.contains(url: stillURL, modelID: "openclip-vit-b32", modelVersion: "v1"))
-            #expect(try store.contains(url: videoURL, modelID: "openclip-vit-b32", modelVersion: "v1"))
+            // Only the user can read the index, and it isn't backed up.
+            let database = folder.appendingPathComponent(SemanticIndexStore.databaseFileName)
+            let permissions = try FileManager.default.attributesOfItem(atPath: database.path)[.posixPermissions] as? Int
+            #expect(permissions == 0o600)
+            #expect(try database.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
 
-            let fetched = try store.fetchAll(modelID: "openclip-vit-b32", modelVersion: "v1")
-            #expect(fetched.count == 2)
-
-            let fetchedStill = try #require(fetched.first { $0.url.standardizedFileURL == stillURL.standardizedFileURL })
-            #expect(fetchedStill.meanEmbedding.count == SemanticModel.embeddingDimension)
-            #expect(fetchedStill.frames.isEmpty)
-            #expect(SemanticRanking.cosineSimilarity(fetchedStill.meanEmbedding, stillVec) > 0.9999)
-            for (a, b) in zip(fetchedStill.meanEmbedding, stillVec) {
-                #expect(abs(a - b) < 2e-3)
-            }
-
-            let fetchedVideo = try #require(fetched.first { $0.url.standardizedFileURL == videoURL.standardizedFileURL })
-            #expect(fetchedVideo.meanEmbedding.count == SemanticModel.embeddingDimension)
-            #expect(SemanticRanking.cosineSimilarity(fetchedVideo.meanEmbedding, videoMean) > 0.9999)
-            #expect(fetchedVideo.frames.count == 2)
-            // Frames return sorted ascending by timestamp.
-            #expect(fetchedVideo.frames.map(\.timeSeconds) == [1.5, 4.0])
-            #expect(SemanticRanking.cosineSimilarity(fetchedVideo.frames[0].vector, frame0) > 0.9999)
-            #expect(SemanticRanking.cosineSimilarity(fetchedVideo.frames[1].vector, frame1) > 0.9999)
-
+            let all = try store.fetchAll(modelID: model, modelVersion: "v1")
+            #expect(all.count == 2)
+            let storedStill = try #require(all.first { $0.url.standardizedFileURL == still.standardizedFileURL })
+            #expect(storedStill.frames.isEmpty)
+            #expect(zip(storedStill.meanEmbedding, vectors[0]).allSatisfy { abs($0 - $1) < 2e-3 })
+            #expect(storedStill.meanEmbedding.count == SemanticModel.embeddingDimension)
+            let storedVideo = try #require(all.first { $0.url.standardizedFileURL == video.standardizedFileURL })
+            #expect(alike(storedVideo.meanEmbedding, vectors[1]))
+            #expect(storedVideo.frames.map(\.timeSeconds) == [1.5, 4])
+            #expect(zip(storedVideo.frames, vectors[2...3]).allSatisfy { alike($0.vector, $1) })
             let stats = try store.stats()
             #expect(stats.items == 2)
             #expect(stats.frames == 2)
             #expect(stats.payloadBytes == Int64(4 * SemanticModel.embeddingDimension * 2))
             #expect(stats.bytesOnDisk > 0)
 
+            // Looking one up gives what reading them all does, for that model version only.
+            for item in all {
+                #expect(try store.embedding(identityHash: item.identityHash, modelID: model, modelVersion: "v1")
+                            == item.meanEmbedding)
+                #expect(try store.embedding(identityHash: item.identityHash, modelID: model, modelVersion: "v2") == nil)
+            }
+
+            // Two model versions keep their own.
+            try store.upsert(url: still, modelID: model, modelVersion: "v2", meanEmbedding: vectors[4])
+            #expect(try store.contains(url: still, modelID: model, modelVersion: "v1"))
+            #expect(try store.contains(url: still, modelID: model, modelVersion: "v2"))
+            #expect(try !store.contains(url: still, modelID: model, modelVersion: "v3"))
+            #expect(try store.stats().items == 3)
+            let second = try store.fetchAll(modelID: model, modelVersion: "v2")
+            #expect(second.count == 1 && second.allSatisfy { alike($0.meanEmbedding, vectors[4]) })
+
+            // A file that changed has to be read again, and its new entry takes the place of the old.
+            try Data("still-bytes, edited".utf8).write(to: still)
+            #expect(try !store.contains(url: still, modelID: model, modelVersion: "v1"))
+            #expect(try store.contains(url: video, modelID: model, modelVersion: "v1"))
+            try store.upsert(url: still, modelID: model, modelVersion: "v1", meanEmbedding: vectors[5], updatedAt: 300)
+            try expectNewRevision("changed still")
+            #expect(try store.contains(url: still, modelID: model, modelVersion: "v1"))
+            let updated = try store.fetchAll(modelID: model, modelVersion: "v1")
+            #expect(updated.count == 2)
+            #expect(updated.contains { alike($0.meanEmbedding, vectors[5]) })
+            #expect(!updated.contains { alike($0.meanEmbedding, vectors[0]) })
+
             try store.removeAll()
-            let emptyStats = try store.stats()
-            #expect(emptyStats.items == 0)
-            #expect(emptyStats.frames == 0)
-            #expect(emptyStats.payloadBytes == 0)
-            #expect(try store.fetchAll(modelID: "openclip-vit-b32", modelVersion: "v1").isEmpty)
-        }
-    }
-
-    @Test func semanticIndexStoreInvalidatesOnFingerprintChange() throws {
-        try TempDirectory.withTemporaryDirectory(prefix: "lutty-semantic-store-fp") { dir in
-            let store = SemanticIndexStore(directory: dir.appendingPathComponent("index", isDirectory: true))
-            let mediaURL = dir.appendingPathComponent("photo.jpg")
-            try Data("version-one".utf8).write(to: mediaURL)
-
-            let v1Vec = Self.makeNormalizedVector(seed: 10)
-            try store.upsert(
-                url: mediaURL,
-                modelID: "openclip-vit-b32",
-                modelVersion: "v1",
-                meanEmbedding: v1Vec
-            )
-            #expect(try store.contains(url: mediaURL, modelID: "openclip-vit-b32", modelVersion: "v1"))
-
-            // Rewrite file with different content and byte size -> SourceFingerprint changes -> cache miss.
-            try Data("version-two-with-different-length-payload".utf8).write(to: mediaURL)
-            #expect(try store.contains(url: mediaURL, modelID: "openclip-vit-b32", modelVersion: "v1") == false)
-
-            // Re-upserting replaces the stale row for the same (path, modelID, modelVersion).
-            let v2Vec = Self.makeNormalizedVector(seed: 20)
-            try store.upsert(
-                url: mediaURL,
-                modelID: "openclip-vit-b32",
-                modelVersion: "v1",
-                meanEmbedding: v2Vec
-            )
-            #expect(try store.contains(url: mediaURL, modelID: "openclip-vit-b32", modelVersion: "v1"))
-            let fetched = try store.fetchAll(modelID: "openclip-vit-b32", modelVersion: "v1")
-            #expect(fetched.count == 1)
-            #expect(SemanticRanking.cosineSimilarity(fetched[0].meanEmbedding, v2Vec) > 0.9999)
-        }
-    }
-
-    @Test func semanticIndexStoreIsolatesModelVersionsWithoutCollision() throws {
-        // Key design: `identity_hash` is `AnalysisCacheKey.digest` incorporating `SourceFingerprint`,
-        // `featureID`, `modelID`, and `modelVersion`. Upserting the same file under two model versions
-        // therefore produces two distinct primary keys that coexist without colliding.
-        try TempDirectory.withTemporaryDirectory(prefix: "lutty-semantic-store-versions") { dir in
-            let store = SemanticIndexStore(directory: dir.appendingPathComponent("index", isDirectory: true))
-            let mediaURL = dir.appendingPathComponent("shared.jpg")
-            try Data("same-media-file".utf8).write(to: mediaURL)
-
-            let vecV1 = Self.makeNormalizedVector(seed: 31)
-            let vecV2 = Self.makeNormalizedVector(seed: 97)
-
-            let hashV1 = try SemanticIndexStore.identityHash(for: mediaURL, modelID: "openclip-vit-b32", modelVersion: "v1")
-            let hashV2 = try SemanticIndexStore.identityHash(for: mediaURL, modelID: "openclip-vit-b32", modelVersion: "v2")
-            #expect(hashV1 != hashV2)
-
-            try store.upsert(url: mediaURL, modelID: "openclip-vit-b32", modelVersion: "v1", meanEmbedding: vecV1)
-            try store.upsert(url: mediaURL, modelID: "openclip-vit-b32", modelVersion: "v2", meanEmbedding: vecV2)
-
-            #expect(try store.contains(url: mediaURL, modelID: "openclip-vit-b32", modelVersion: "v1"))
-            #expect(try store.contains(url: mediaURL, modelID: "openclip-vit-b32", modelVersion: "v2"))
-            #expect(try store.contains(url: mediaURL, modelID: "openclip-vit-b32", modelVersion: "v3") == false)
-            #expect(try store.stats().items == 2)
-
-            let fetchedV1 = try store.fetchAll(modelID: "openclip-vit-b32", modelVersion: "v1")
-            let fetchedV2 = try store.fetchAll(modelID: "openclip-vit-b32", modelVersion: "v2")
-            #expect(fetchedV1.count == 1)
-            #expect(fetchedV2.count == 1)
-            #expect(SemanticRanking.cosineSimilarity(fetchedV1[0].meanEmbedding, vecV1) > 0.9999)
-            #expect(SemanticRanking.cosineSimilarity(fetchedV2[0].meanEmbedding, vecV2) > 0.9999)
-            #expect(SemanticRanking.cosineSimilarity(fetchedV1[0].meanEmbedding, fetchedV2[0].meanEmbedding) < 0.9)
-        }
-    }
-
-    // MARK: - Tiny 64×36 Synthetic Fixture Generators
-
-    fileprivate static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
-
-    fileprivate static func writePNG(_ image: CGImage, to url: URL) throws {
-        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
-            throw LuttyError.message("Failed to create PNG destination at \(url.path).")
-        }
-        CGImageDestinationAddImage(dest, image, nil)
-        guard CGImageDestinationFinalize(dest) else {
-            throw LuttyError.message("Failed to finalize PNG at \(url.path).")
+            let removed = try store.stats()
+            #expect(removed.items == 0 && removed.frames == 0 && removed.payloadBytes == 0)
+            #expect(try store.fetchAll(modelID: model, modelVersion: "v1").isEmpty)
+            #expect(try store.revision() == empty)
         }
     }
 }

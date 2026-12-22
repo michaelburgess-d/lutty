@@ -50,142 +50,74 @@ struct ModelPreflightTests {
         #expect(report.readyFileIDs(from: allIDs) == (0..<8).map { "clean-\($0).jpg" })
     }
 
-    @Test(.fastTest) func recipePreflightChecksTickedGroups() throws {
-        var sourceGrade = Self.gradeWithClickMask()
-        sourceGrade.picture.depth = Self.gradeWithDepthBlur().picture.depth
-        let recipe = try PortableEditRecipe(
-            name: "Depth + Mask",
-            grade: sourceGrade,
-            groups: [.styles, .picture]
-        )
-
-        let stylesOnly = ModelPreflight.evaluateRecipe(
-            recipe,
-            groups: [.styles],
-            fileCount: 3,
-            statusForModel: { _ in .notInstalled }
-        )
-        #expect(stylesOnly.missingModelIDs == [ModelPreflight.subjectMasksModelID])
-        #expect(stylesOnly.blockingMode == .full(totalCount: 3))
-
-        let pictureOnly = ModelPreflight.evaluateRecipe(
-            recipe,
-            groups: [.picture],
-            fileCount: 3,
-            statusForModel: { _ in .notInstalled }
-        )
-        #expect(pictureOnly.missingModelIDs == [ModelPreflight.depthModelID])
-
-        let audioOnly = ModelPreflight.evaluateRecipe(
-            recipe,
-            groups: [.audio],
-            fileCount: 3,
-            statusForModel: { _ in .notInstalled }
-        )
-        #expect(audioOnly.isReady)
-    }
-
-    @Test(.fastTest) func recipeWithImportedLUTAndDepthMaskStillDetectsDepthModel() throws {
-        let tempLUT = FileManager.default.temporaryDirectory
-            .appending(path: "lutty-preflight-test-\(UUID().uuidString).cube")
-        let cubeText = """
-        LUT_3D_SIZE 2
-        0.0 0.0 0.0
-        1.0 0.0 0.0
-        0.0 1.0 0.0
-        1.0 1.0 0.0
-        0.0 0.0 1.0
-        1.0 0.0 1.0
-        0.0 1.0 1.0
-        1.0 1.0 1.0
-        """
-        try Data(cubeText.utf8).write(to: tempLUT)
-        defer { try? FileManager.default.removeItem(at: tempLUT) }
-
-        var grade = Grade()
-        var layer = StyleLayerDecision(name: "Imported LUT Depth Mask")
-        layer.styleKey = tempLUT.path
-        layer.mask = .smart
-        layer.smartMask = SmartMaskConfig(kind: .depth)
-        grade.styleLayers = [layer]
-
-        let recipe = try PortableEditRecipe(
-            name: "LUT + Depth Mask",
-            grade: grade,
-            groups: [.styles]
-        )
-        #expect(recipe.usesImportedStyles)
-        #expect(recipe.hasDepthSmartMasks)
-
-        let report = ModelPreflight.evaluateRecipe(
-            recipe,
-            groups: [.styles],
-            fileCount: 2,
-            statusForModel: { _ in .notInstalled }
-        )
-        #expect(report.isFullyBlocked)
-        #expect(report.missingModelIDs == [ModelPreflight.depthModelID])
-    }
-
     @Test(.fastTest) func skippedGraphNodesWithClickMaskOrDepthDoNotBlockPreflight() throws {
-        let clickStep = try #require(try AutomationStep.capture(
-            before: Grade(),
-            after: Self.gradeWithClickMask(),
-            title: "Add Click Mask"
-        ))
-        let depthStep = try #require(try AutomationStep.capture(
-            before: Grade(),
-            after: Self.gradeWithDepthBlur(),
-            title: "Add Depth Blur"
-        ))
+        let subject = ModelPreflight.subjectMasksModelID, depth = ModelPreflight.depthModelID
+        func missing(_ workflow: AutomationWorkflow) -> [String] {
+            let report = ModelPreflight.evaluateWorkflow(workflow, fileCount: 2, statusForModel: { _ in .notInstalled })
+            #expect(report.isReady == report.missingModelIDs.isEmpty)
+            #expect((report.blockingMode == .none) == report.missingModelIDs.isEmpty)
+            return report.missingModelIDs
+        }
+        func step(_ title: String, from before: Grade = Grade(), to after: Grade) throws -> AutomationStep {
+            try #require(try AutomationStep.capture(before: before, after: after, title: title))
+        }
 
-        var graph = WorkflowGraph.fromLinear(steps: [clickStep, depthStep])
-        let enabledWorkflow = AutomationWorkflow(name: "Enabled Graph", graph: graph)
-        let enabledReport = ModelPreflight.evaluateWorkflow(
-            enabledWorkflow,
-            fileCount: 2,
-            statusForModel: { _ in .notInstalled }
-        )
-        #expect(enabledReport.missingModelIDs == [ModelPreflight.subjectMasksModelID, ModelPreflight.depthModelID])
-
-        // Disable both ML step nodes; skipped nodes must not trigger missing-model blockers.
+        // Steps that are switched off need nothing.
+        var graph = WorkflowGraph.fromLinear(steps: [try step("Add Click Mask", to: Self.gradeWithClickMask()),
+                                                     try step("Add Depth Blur", to: Self.gradeWithDepthBlur())])
+        #expect(missing(AutomationWorkflow(name: "Enabled Graph", graph: graph)) == [subject, depth])
         for node in graph.nodes where !node.isInput {
             try graph.setEnabled(false, forNode: node.id)
         }
-        let skippedWorkflow = AutomationWorkflow(name: "Skipped Graph", graph: graph)
-        let skippedReport = ModelPreflight.evaluateWorkflow(
-            skippedWorkflow,
-            fileCount: 2,
-            statusForModel: { _ in .notInstalled }
-        )
-        #expect(skippedReport.isReady)
-        #expect(skippedReport.missing.isEmpty)
-        #expect(skippedReport.blockingMode == .none)
-    }
+        #expect(missing(AutomationWorkflow(name: "Skipped Graph", graph: graph)) == [])
 
-    @Test(.fastTest) func textOverlayContainingDepthJSONKeysDoesNotFalsePositive() throws {
-        var after = Grade()
+        // Neither do steps that take depth away, or a text that only looks like a depth setting.
+        var labelled = Grade()
         var overlay = TextOverlay(kind: .text)
         overlay.content = #"{"depth": {"blur": 0.5}, "kind":"depth"}"#
-        after.textOverlays = [overlay]
+        labelled.textOverlays = [overlay]
+        #expect(missing(AutomationWorkflow(name: "Text + Clear Depth", steps: [
+            try step("Add JSON Text Overlay", to: labelled),
+            try step("Clear Depth Effects", from: Self.gradeWithDepthBlur(), to: Grade()),
+        ])) == [])
 
-        let textStep = try #require(try AutomationStep.capture(
-            before: Grade(),
-            after: after,
-            title: "Add JSON Text Overlay"
-        ))
-        let clearDepthStep = try #require(try AutomationStep.capture(
-            before: Self.gradeWithDepthBlur(),
-            after: Grade(),
-            title: "Clear Depth Effects"
-        ))
-        let workflow = AutomationWorkflow(name: "Text + Clear Depth", steps: [textStep, clearDepthStep])
-        let report = ModelPreflight.evaluateWorkflow(
-            workflow,
-            fileCount: 3,
-            statusForModel: { _ in .notInstalled }
-        )
-        #expect(report.isReady)
-        #expect(report.missing.isEmpty)
+        // A recipe needs what its ticked groups use.
+        var both = Self.gradeWithClickMask()
+        both.picture.depth = Self.gradeWithDepthBlur().picture.depth
+        let recipe = try PortableEditRecipe(name: "Depth + Mask", grade: both, groups: [.styles, .picture])
+
+        // An imported look doesn't hide the depth mask it is applied through.
+        let lut = FileManager.default.temporaryDirectory.appending(path: "lutty-preflight-test-\(UUID().uuidString).cube")
+        defer { try? FileManager.default.removeItem(at: lut) }
+        try Data("""
+            LUT_3D_SIZE 2
+            0 0 0
+            1 0 0
+            0 1 0
+            1 1 0
+            0 0 1
+            1 0 1
+            0 1 1
+            1 1 1
+            """.utf8).write(to: lut)
+        var masked = Grade()
+        var layer = StyleLayerDecision(name: "Imported LUT Depth Mask")
+        layer.styleKey = lut.path
+        layer.mask = .smart
+        layer.smartMask = SmartMaskConfig(kind: .depth)
+        masked.styleLayers = [layer]
+        let imported = try PortableEditRecipe(name: "LUT + Depth Mask", grade: masked, groups: [.styles])
+        #expect(imported.usesImportedStyles)
+        #expect(imported.hasDepthSmartMasks)
+
+        let needs: [(recipe: PortableEditRecipe, group: RecipeGroup, models: [String])] = [
+            (recipe, .styles, [subject]), (recipe, .picture, [depth]), (recipe, .audio, []), (imported, .styles, [depth]),
+        ]
+        for (recipe, group, needed) in needs {
+            let report = ModelPreflight.evaluateRecipe(recipe, groups: [group], fileCount: 3,
+                                                       statusForModel: { _ in .notInstalled })
+            #expect(report.missingModelIDs == needed, "\(recipe.name), \(group)")
+            #expect(report.blockingMode == (needed.isEmpty ? .none : .full(totalCount: 3)), "\(recipe.name), \(group)")
+        }
     }
 }

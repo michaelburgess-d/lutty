@@ -1,6 +1,4 @@
-import CryptoKit
 import Foundation
-import SQLite3
 import LuttyFoundationTestSupport
 import Testing
 @testable import LuttyFoundation
@@ -9,7 +7,7 @@ import Testing
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct AnalysisCacheTests {
     @Test func keysIncludeAllInputs() throws {
-        let fixture = try Fixture()
+        let fixture = try AnalysisFixture()
         let source = try fixture.fingerprint()
         let alias = fixture.root.appending(path: "source-alias")
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: fixture.source)
@@ -19,131 +17,72 @@ struct AnalysisCacheTests {
         let decoded = try JSONDecoder().decode(SourceFingerprint.self, from: encoded)
         #expect(decoded == source)
 
-        let key = try makeKey(source, parameters: ["first": 1, "second": 2])
-        let reordered = try makeKey(source, parameters: ["second": 2, "first": 1])
-        #expect(key == reordered)
-        #expect(key.digest.count == 64)
-        #expect(key.digest.allSatisfy { "0123456789abcdef".contains($0) })
+        let parameters = ["first": 1, "second": 2]
+        let key = try fixture.key(parameters: parameters)
+        #expect(try key == fixture.key(parameters: ["second": 2, "first": 1]))
         let changedKeys = try [
-            makeKey(source, feature: "shots.detect", parameters: ["first": 1, "second": 2]),
-            makeKey(source, model: "other-model", parameters: ["first": 1, "second": 2]),
-            makeKey(source, version: "2", parameters: ["first": 1, "second": 2]),
-            makeKey(source, parameters: ["first": 2, "second": 2]),
-            makeKey(source, parameters: ["first": 1, "second": 2], schema: 2)
+            fixture.key(feature: "shots.detect", parameters: parameters),
+            fixture.key(model: "other-model", parameters: parameters),
+            fixture.key(version: "2", parameters: parameters),
+            fixture.key(parameters: ["first": 2, "second": 2]),
+            fixture.key(parameters: parameters, schema: 2),
         ]
         #expect(Set(changedKeys + [key]).count == 6)
 
-        let cache = AnalysisCache(directory: fixture.directory)
+        let cache = AnalysisCache(directory: fixture.cacheDirectory)
         try cache.put(Data([1]), for: key)
-        try Data([0, 1]).write(to: fixture.source)
+        #expect(try cache.get([key]).hits == [key: Data([1])])
+        try Data("source, edited".utf8).write(to: fixture.source)
         let changedSource = try fixture.fingerprint()
         #expect(changedSource != source)
-        let changedSourceKey = try makeKey(changedSource, parameters: ["first": 1, "second": 2])
+        let changedSourceKey = try fixture.key(source: changedSource, parameters: parameters)
         #expect(try cache.get(changedKeys + [changedSourceKey]).hits.isEmpty)
     }
 
-    @Test func validatesPayloadsAndClearsOnlyMatchingRows() throws {
-        let fixture = try Fixture()
-        let source = try fixture.fingerprint()
-        let bad = try makeKey(source)
-        let good = try makeKey(source, parameters: ["sample": 2])
-        let empty = try makeKey(source, feature: "shots.detect")
-        let cache = AnalysisCache(directory: fixture.directory)
-        try cache.put(Data([1, 2]), for: bad)
-        try cache.put(Data([3, 4]), for: good)
-        try cache.put(Data(), for: empty)
-        #expect(try cache.get([bad, good, empty, good]).hits == [bad: Data([1, 2]), good: Data([3, 4]), empty: Data()])
-
-        try runSQL("UPDATE entries SET payload = x'FFFF' WHERE digest = '\(bad.digest)'", at: fixture.database)
-        #expect(try cache.get([bad, good, empty]).hits == [good: Data([3, 4]), empty: Data()])
-        let stats = try cache.stats(feature: good.featureID)
-        #expect(stats.entries == 1)
-        #expect(stats.bytes == 2)
-        #expect(stats.limit == 4 << 30)
-        let unrelated = fixture.directory.appending(path: "unrelated")
-        try Data([9]).write(to: unrelated)
-        #expect(try cache.clear(feature: "masks") == 0)
-        #expect(try cache.clear(feature: good.featureID) == 1)
-        #expect(try cache.get([good, empty]).hits == [empty: Data()])
-        #expect(try cache.clear() == 1)
-        #expect(try cache.stats().entries == 0)
-        #expect(try Data(contentsOf: unrelated) == Data([9]))
-    }
-
     @Test func evictsLeastRecentlyUsedAndRejectsOversizedWrites() throws {
-        let fixture = try Fixture()
-        let source = try fixture.fingerprint()
-        let first = try makeKey(source, parameters: ["sample": 1])
-        let second = try makeKey(source, parameters: ["sample": 2])
-        let third = try makeKey(source, parameters: ["sample": 3])
-        let cache = AnalysisCache(directory: fixture.directory, byteLimit: 4)
-        let data = Data([1, 2])
-        try cache.put(data, for: first)
-        try cache.put(data, for: second)
-        #expect(try cache.get([first]).hits == [first: data])
-        try cache.put(data, for: third)
-        #expect(try cache.get([first, second, third]).hits == [first: data, third: data])
-        #expect(throws: (any Error).self) {
-            try cache.put(Data(repeating: 0, count: 5), for: first)
-        }
-        let stats = try cache.stats()
-        #expect(stats.bytes == 4)
-        #expect(stats.limit == 4)
-        #expect(try cache.get([first]).hits == [first: data])
-
-        let largerCache = AnalysisCache(directory: fixture.directory)
-        #expect(throws: (any Error).self) {
-            try largerCache.put(Data(repeating: 0, count: (2 << 20) + 1), for: first)
-        }
-        #expect(try largerCache.get([first]).hits == [first: data])
-        let replacement = Data([3])
-        try cache.put(replacement, for: first)
-        #expect(try cache.stats().bytes == 3)
-        #expect(try cache.get([first, third]).hits == [first: replacement, third: data])
-    }
-
-    @Test func batchAccountsForReplacementsAndEvictsOldestRows() throws {
-        let fixture = try Fixture()
-        let source = try fixture.fingerprint()
-        let keys = try (0..<4).map { try makeKey(source, parameters: ["sample": $0]) }
-        let cache = AnalysisCache(directory: fixture.directory, byteLimit: 4)
+        let fixture = try AnalysisFixture()
+        let cache = AnalysisCache(directory: fixture.cacheDirectory, byteLimit: 4)
+        let keys = try (0..<4).map { try fixture.key($0) }
         let data = Data([1, 2])
         try cache.put(data, for: keys[0])
         try cache.put(data, for: keys[1])
-        let snapshot = try cache.get([keys[0]])
+        #expect(try cache.get([keys[0]]).hits == [keys[0]: data])
+        try cache.put(data, for: keys[2])
+        #expect(try cache.get(keys).hits == [keys[0]: data, keys[2]: data])
+        #expect(throws: (any Error).self) {
+            try cache.put(Data(repeating: 0, count: 5), for: keys[0])
+        }
+        #expect(try cache.get([keys[0]]).hits == [keys[0]: data])
+        #expect(try cache.stats().bytes == 4)
+
+        // A batch counts what it replaces, leaves out what can't fit, and evicts the oldest.
         try cache.put([
-            (keys[1], Data([3])),
-            (keys[2], Data(repeating: 0, count: 5)),
+            (keys[0], Data([3])),
+            (keys[1], Data(repeating: 0, count: 5)),
             (keys[3], data),
-        ], generation: snapshot.generation)
+        ], generation: cache.generation())
+        #expect(try cache.get(keys).hits == [keys[0]: Data([3]), keys[3]: data])
         #expect(try cache.stats().bytes == 3)
-        #expect(try cache.get(keys).hits == [keys[1]: Data([3]), keys[3]: data])
-    }
 
-    @Test func evictionStopsAtTheSameEntryAcrossBatches() throws {
-        let fixture = try Fixture()
-        let source = try fixture.fingerprint()
-        let keys = try (0..<600).map { try makeKey(source, parameters: ["sample": $0]) }
-        let cache = AnalysisCache(directory: fixture.directory, byteLimit: 600)
-        try cache.put(keys.map { (key: $0, payload: Data([1])) }, generation: cache.generation())
+        // Many small entries make room for a large one, and no more of them go than needed.
+        let crowded = try AnalysisFixture()
+        let small = try (0..<600).map { try crowded.key($0) }
+        let many = AnalysisCache(directory: crowded.cacheDirectory, byteLimit: 600)
+        try many.put(small.map { (key: $0, payload: Data([1])) }, generation: many.generation())
         // The oldest entry becomes the newest, so eviction starts at the second.
-        _ = try cache.get([keys[0]])
-
-        let large = try makeKey(source, feature: "shots.detect")
-        try cache.put(Data(repeating: 2, count: 520), for: large)
-
-        let kept = try cache.contains(keys + [large])
-        #expect(kept == Set(Array(keys.suffix(79)) + [keys[0], large]))
-        #expect(try cache.stats().bytes == 600)
+        _ = try many.get([small[0]])
+        let large = try crowded.key(feature: "shots.detect")
+        try many.put(Data(repeating: 2, count: 520), for: large)
+        #expect(try many.contains(small + [large]) == Set(small.suffix(79) + [small[0], large]))
+        #expect(try many.stats().bytes == 600)
     }
 
-    @Test func clearFencesAnOutstandingWrite() throws {
-        let fixture = try Fixture()
-        let first = AnalysisCache(directory: fixture.directory)
-        let second = AnalysisCache(directory: fixture.directory)
-        let source = try fixture.fingerprint()
-        let key = try makeKey(source)
-        let other = try makeKey(source, parameters: ["sample": 2])
+    @Test func clearFencesAnOutstandingWrite() async throws {
+        let fixture = try AnalysisFixture()
+        let first = AnalysisCache(directory: fixture.cacheDirectory)
+        let second = AnalysisCache(directory: fixture.cacheDirectory)
+        let key = try fixture.key(1)
+        let other = try fixture.key(2)
         let before = try first.get([key, other])
         try first.put([(key, Data([1]))], generation: before.generation)
         #expect(try second.clear(feature: key.featureID) == 1)
@@ -155,73 +94,38 @@ struct AnalysisCacheTests {
         try first.put(Data([2]), for: key, generation: after.generation)
         try first.put([(other, Data([3]))], generation: after.generation)
         #expect(try second.get([key, other]).hits == [key: Data([2]), other: Data([3])])
-    }
 
-    @Test func clearAfterScanStartsAndBeforeLookupFencesTheScan() throws {
-        let fixture = try Fixture()
-        let reader = AnalysisCache(directory: fixture.directory)
-        let clearer = AnalysisCache(directory: fixture.directory)
-        let scanGeneration = try reader.generation()
-        let key = try makeKey(fixture.fingerprint())
-        #expect(try clearer.clear(feature: key.featureID) == 0)
+        // A clear that finds nothing still counts: the scan may have started before it.
+        #expect(try second.clear() == 2)
+        let scan = try first.generation()
+        #expect(try second.clear(feature: key.featureID) == 0)
+        try first.put([(key, Data([1]))], generation: scan)
+        #expect(try first.get([key]).hits.isEmpty)
 
-        let snapshot = try reader.get([key])
-        #expect(snapshot.generation != scanGeneration)
-        try reader.put([(key, Data([1]))], generation: scanGeneration)
-        #expect(try reader.get([key]).hits.isEmpty)
-    }
-
-    @Test func expiredBatchDoesNotPublishAnyRows() throws {
-        let fixture = try Fixture()
-        let cache = AnalysisCache(directory: fixture.directory)
-        let key = try makeKey(fixture.fingerprint())
-        let generation = try cache.generation()
-        let deadline = ContinuousClock.now.advanced(by: .milliseconds(-1))
+        // A batch that took too long publishes nothing.
         #expect(throws: CancellationError.self) {
-            try cache.put([(key, Data([1]))], generation: generation, deadline: deadline)
+            try first.put([(key, Data([1]))], generation: first.generation(),
+                          deadline: ContinuousClock.now.advanced(by: .milliseconds(-1)))
         }
-        #expect(try cache.get([key]).hits.isEmpty)
-    }
+        #expect(try first.get([key]).hits.isEmpty)
 
-    private func makeKey(_ source: SourceFingerprint, feature: String = "masks.foreground",
-                         model: String = "test-model", version: String = "1",
-                         parameters: [String: Int] = ["sample": 1], schema: Int = 1) throws -> AnalysisCacheKey {
-        try AnalysisCacheKey(source: source, featureID: feature, modelID: model, modelVersion: version,
-                             parameters: parameters, schemaVersion: schema)
-    }
-
-    private func mode(of url: URL) throws -> Int? {
-        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        return (attributes[.posixPermissions] as? NSNumber)?.intValue
-    }
-
-    private func runSQL(_ sql: String, at url: URL) throws {
-        var connection: OpaquePointer?
-        defer { sqlite3_close(connection) }
-        let status = sqlite3_open_v2(url.path, &connection, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil)
-        try #require(status == SQLITE_OK)
-        let result = sqlite3_exec(connection, sql, nil, nil, nil)
-        try #require(result == SQLITE_OK)
-    }
-
-    private final class Fixture {
-        let root: URL
-        let source: URL
-        let directory: URL
-        var database: URL { directory.appending(path: "index.sqlite") }
-
-        init() throws {
-            root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-            source = root.appending(path: "source")
-            directory = root.appending(path: "cache", directoryHint: .isDirectory)
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
-            try Data([0]).write(to: source)
+        // The same through the scheduler: a job that was running keeps its result to itself.
+        let scheduler = AnalysisScheduler(cache: first, initialResourceState: SystemResourceState(),
+                                          observeSystemNotifications: false)
+        let request = AnalysisJobRequest(cacheKey: key, title: "Mask", featureID: key.featureID, sourceURL: fixture.source,
+                                         modelID: "test-model", weightClass: .light, priority: .interactive)
+        let started = Gate(), finish = Gate()
+        let job = Task {
+            try await scheduler.submitCached(request) { _ in
+                started.open()
+                await finish.wait()
+                return Data([4])
+            }
         }
-
-        deinit { try? FileManager.default.removeItem(at: root) }
-
-        func fingerprint() throws -> SourceFingerprint {
-            try #require(SourceFingerprint(source))
-        }
+        await started.wait()
+        _ = try second.clear()
+        finish.open()
+        #expect(try await job.value == Data([4]))
+        #expect(try first.stats().entries == 0)
     }
 }

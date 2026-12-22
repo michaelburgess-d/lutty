@@ -141,69 +141,51 @@ struct ModelRuntimeTests {
 
     private final class Harness {
         let root: URL
-        let registry: ModelLeaseRegistry
+        let registry = ModelLeaseRegistry()
         let store: ModelStore
 
-        init(specs: [Spec], analysisCache: AnalysisCache? = nil) throws {
-            let compiledSource = try CompiledModelFixture.compiledURL()
-            let harnessRoot = FileManager.default.temporaryDirectory
+        init(specs: [Spec]) throws {
+            root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("lutty-runtime-harness-\(UUID().uuidString)", isDirectory: true)
-            root = harnessRoot
-            try FileManager.default.createDirectory(at: harnessRoot, withIntermediateDirectories: true)
-            registry = ModelLeaseRegistry()
-
-            let (descriptors, payloads) = Self.buildManifest(specs: specs)
-            let reg = registry
-            store = ModelStore(
-                rootDirectory: harnessRoot,
-                manifest: descriptors,
-                transport: StubTransport(payloads: payloads),
-                compiler: { _ in
-                    let dst = harnessRoot
-                        .appendingPathComponent(".compiled-\(UUID().uuidString).mlmodelc", isDirectory: true)
-                    try FileManager.default.copyItem(at: compiledSource, to: dst)
-                    return dst
-                },
-                freeDiskSpace: { _ in 8 * 1024 * 1024 * 1024 },
-                isOffline: { false },
-                isAppleSilicon: { true },
-                activeLeaseChecker: { id, version, dirName in
-                    reg.hasActiveLease(id: id, version: version, directoryName: dirName)
-                },
-                analysisCache: analysisCache
-            )
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            store = try Self.makeStore(specs: specs, root: root, registry: registry)
         }
 
         deinit { try? FileManager.default.removeItem(at: root) }
 
-        func installAll(_ ids: [String]) async throws {
-            for id in ids {
-                _ = try await store.install(id)
-            }
+        func makeUpgradedStore(specs: [Spec]) throws -> ModelStore {
+            try Self.makeStore(specs: specs, root: root, registry: registry)
         }
 
-        func makeUpgradedStore(specs: [Spec], analysisCache: AnalysisCache? = nil) throws -> ModelStore {
+        func makeRuntime(
+            memoryGB: UInt64 = 16,
+            osVersion: @escaping @Sendable () -> String = { "Version 15.1 (Build 24B83)" },
+            environment: @escaping @Sendable () -> [String: String] = { [:] },
+            loader: @escaping @Sendable (URL, MLModelConfiguration) async throws -> MLModel = {
+                try await MLModel.load(contentsOf: $0, configuration: $1)
+            }
+        ) -> ModelRuntime {
+            ModelRuntime(store: store, physicalMemoryBytes: memoryGB << 30, osVersionProvider: osVersion,
+                         modelLoader: loader, leaseRegistry: registry, installSystemMemoryPressureSource: false,
+                         environmentProvider: environment)
+        }
+
+        private static func makeStore(specs: [Spec], root: URL, registry: ModelLeaseRegistry) throws -> ModelStore {
             let compiledSource = try CompiledModelFixture.compiledURL()
-            let (descriptors, payloads) = Self.buildManifest(specs: specs)
-            let reg = registry
-            let harnessRoot = root
+            let (descriptors, payloads) = buildManifest(specs: specs)
             return ModelStore(
-                rootDirectory: harnessRoot,
+                rootDirectory: root,
                 manifest: descriptors,
                 transport: StubTransport(payloads: payloads),
                 compiler: { _ in
-                    let dst = harnessRoot
-                        .appendingPathComponent(".compiled-\(UUID().uuidString).mlmodelc", isDirectory: true)
-                    try FileManager.default.copyItem(at: compiledSource, to: dst)
-                    return dst
+                    let copy = root.appendingPathComponent(".compiled-\(UUID().uuidString).mlmodelc", isDirectory: true)
+                    try FileManager.default.copyItem(at: compiledSource, to: copy)
+                    return copy
                 },
-                freeDiskSpace: { _ in 8 * 1024 * 1024 * 1024 },
+                freeDiskSpace: { _ in 8 << 30 },
                 isOffline: { false },
                 isAppleSilicon: { true },
-                activeLeaseChecker: { id, version, dirName in
-                    reg.hasActiveLease(id: id, version: version, directoryName: dirName)
-                },
-                analysisCache: analysisCache
+                activeLeaseChecker: { registry.hasActiveLease(id: $0, version: $1, directoryName: $2) }
             )
         }
 
@@ -251,239 +233,89 @@ struct ModelRuntimeTests {
         }
     }
 
-    private final class LoadRecorder: Sendable {
-        struct Call: Sendable {
-            let componentName: String
-            let computeUnits: MLComputeUnits
-        }
-        private let state = OSAllocatedUnfairLock<[Call]>(initialState: [])
-
-        func record(url: URL, units: MLComputeUnits) {
-            let name = url.deletingPathExtension().lastPathComponent
-            state.withLock { $0.append(Call(componentName: name, computeUnits: units)) }
-        }
-
-        var calls: [Call] { state.withLock { $0 } }
+    private func waitUntilIdle(_ runtime: ModelRuntime) async throws {
+        try await waitUntil { await runtime.residentSummary().allSatisfy { $0.leaseCount == 0 } }
     }
 
     // MARK: - Tests
 
-    @Test func loadOnDemandReuseAndIdempotentRelease() async throws {
-        let harness = try Harness(specs: [Spec(id: "m1", weightClass: .heavy)])
-        try await harness.installAll(["m1"])
-        let recorder = LoadRecorder()
-
-        let runtime = ModelRuntime(
-            store: harness.store,
-            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
-            modelLoader: { url, config in
-                recorder.record(url: url, units: config.computeUnits)
-                return try await MLModel.load(contentsOf: url, configuration: config)
-            },
-            leaseRegistry: harness.registry,
-            installSystemMemoryPressureSource: false,
-            environmentProvider: { [:] }
-        )
-
-        #expect(await runtime.residentSummary().isEmpty)
-        #expect(!runtime.hasActiveLease(id: "m1"))
-
-        let lease1 = try await runtime.acquire(id: "m1")
-        #expect(lease1.modelID == "m1")
-        #expect(lease1.version == "1.0.0")
-        #expect(lease1.models["Main"] != nil)
-        #expect(recorder.calls.count == 1)
-        #expect(runtime.hasActiveLease(id: "m1", version: "1.0.0"))
-
-        let lease2 = try await runtime.acquire(id: "m1")
-        #expect(recorder.calls.count == 1) // reused resident model
-        let summaryWhileLeased = await runtime.residentSummary()
-        #expect(summaryWhileLeased.count == 1)
-        #expect(summaryWhileLeased[0].leaseCount == 2)
-        #expect(summaryWhileLeased[0].componentNames == ["Main"])
-
-        // Idempotent release
-        lease1.release()
-        lease1.release()
-        #expect(runtime.hasActiveLease(id: "m1"))
-
-        lease2.release()
-        #expect(!runtime.hasActiveLease(id: "m1"))
-
-        try await waitUntil { await runtime.residentSummary().first?.leaseCount == 0 }
-        let summaryAfterRelease = await runtime.residentSummary()
-        #expect(summaryAfterRelease.count == 1)
-        #expect(summaryAfterRelease[0].leaseCount == 0)
-    }
-
     @Test func ramTierEvictionCompact8GBAndActiveLeaseProtection() async throws {
-        let harness = try Harness(specs: [
-            Spec(id: "heavy1", weightClass: .heavy),
-            Spec(id: "medium1", weightClass: .medium),
-            Spec(id: "heavy2", weightClass: .heavy),
-        ])
-        try await harness.installAll(["heavy1", "medium1", "heavy2"])
+        let ids = ["heavy1", "heavy2", "medium1", "medium2", "medium3"]
+        let harness = try Harness(specs: ids.map { Spec(id: $0, weightClass: $0.hasPrefix("heavy") ? .heavy : .medium) })
+        for id in ids { _ = try await harness.store.install(id) }
 
-        let runtime = ModelRuntime(
-            store: harness.store,
-            physicalMemoryBytes: 8 * 1024 * 1024 * 1024,
-            leaseRegistry: harness.registry,
-            installSystemMemoryPressureSource: false,
-            environmentProvider: { [:] }
-        )
-
-        // Load heavy1, release it -> unleased.
-        let h1 = try await runtime.acquire(id: "heavy1", weightClass: .heavy)
-        h1.release()
-        try await waitUntil { await runtime.residentSummary().allSatisfy { $0.leaseCount == 0 } }
-        #expect(await runtime.residentSummary().map(\.modelID) == ["heavy1"])
-
-        // Loading medium1 on <=8 GB evicts unleased heavy1 (mutually exclusive).
-        let m1 = try await runtime.acquire(id: "medium1", weightClass: .medium)
-        #expect(await runtime.residentSummary().map(\.modelID) == ["medium1"])
-
-        // While medium1 is actively LEASED, loading heavy2 MUST NOT evict medium1.
-        let h2 = try await runtime.acquire(id: "heavy2", weightClass: .heavy)
-        #expect(Set(await runtime.residentSummary().map(\.modelID)) == ["medium1", "heavy2"])
-
-        // Release both; loading heavy1 now evicts both unleased medium1 & heavy2.
-        m1.release()
-        h2.release()
-        try await waitUntil { await runtime.residentSummary().allSatisfy { $0.leaseCount == 0 } }
-        let h1Again = try await runtime.acquire(id: "heavy1", weightClass: .heavy)
-        #expect(await runtime.residentSummary().map(\.modelID) == ["heavy1"])
-        h1Again.release()
-    }
-
-    @Test func ramTierEviction16GBAnd32GBBudgets() async throws {
-        let harness = try Harness(specs: [
-            Spec(id: "heavy1", weightClass: .heavy),
-            Spec(id: "heavy2", weightClass: .heavy),
-            Spec(id: "med1", weightClass: .medium),
-            Spec(id: "med2", weightClass: .medium),
-            Spec(id: "med3", weightClass: .medium),
-        ])
-        try await harness.installAll(["heavy1", "heavy2", "med1", "med2", "med3"])
-
-        // 16 GB tier: 1 heavy + 1 medium coexist; 2nd medium evicts 1st unleased medium.
-        let runtime16 = ModelRuntime(
-            store: harness.store,
-            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
-            leaseRegistry: harness.registry,
-            installSystemMemoryPressureSource: false,
-            environmentProvider: { [:] }
-        )
-        let h1_16 = try await runtime16.acquire(id: "heavy1", weightClass: .heavy)
-        h1_16.release()
-        let m1_16 = try await runtime16.acquire(id: "med1", weightClass: .medium)
-        m1_16.release()
-        try await waitUntil { await runtime16.residentSummary().allSatisfy { $0.leaseCount == 0 } }
-        #expect(Set(await runtime16.residentSummary().map(\.modelID)) == ["heavy1", "med1"])
-
-        let m2_16 = try await runtime16.acquire(id: "med2", weightClass: .medium)
-        m2_16.release()
-        try await waitUntil { await runtime16.residentSummary().allSatisfy { $0.leaseCount == 0 } }
-        #expect(Set(await runtime16.residentSummary().map(\.modelID)) == ["heavy1", "med2"])
-
-        let h2_16 = try await runtime16.acquire(id: "heavy2", weightClass: .heavy)
-        h2_16.release()
-        try await waitUntil { await runtime16.residentSummary().allSatisfy { $0.leaseCount == 0 } }
-        #expect(Set(await runtime16.residentSummary().map(\.modelID)) == ["heavy2", "med2"])
-
-        // 32 GB tier: 1 heavy + 2 medium coexist; 3rd medium evicts only LRU medium.
-        let runtime32 = ModelRuntime(
-            store: harness.store,
-            physicalMemoryBytes: 32 * 1024 * 1024 * 1024,
-            leaseRegistry: harness.registry,
-            installSystemMemoryPressureSource: false,
-            environmentProvider: { [:] }
-        )
-        let h1_32 = try await runtime32.acquire(id: "heavy1", weightClass: .heavy)
-        h1_32.release()
-        let m1_32 = try await runtime32.acquire(id: "med1", weightClass: .medium)
-        m1_32.release()
-        try await waitUntil { await runtime32.residentSummary().allSatisfy { $0.leaseCount == 0 } }
-        try await Task.sleep(for: .milliseconds(2))
-        let m2_32 = try await runtime32.acquire(id: "med2", weightClass: .medium)
-        m2_32.release()
-        try await waitUntil { await runtime32.residentSummary().allSatisfy { $0.leaseCount == 0 } }
-        try await Task.sleep(for: .milliseconds(2))
-        // Touch med1 so med2 becomes LRU!
-        let m1Touch = try await runtime32.acquire(id: "med1", weightClass: .medium)
-        m1Touch.release()
-        try await waitUntil { await runtime32.residentSummary().allSatisfy { $0.leaseCount == 0 } }
-        #expect(Set(await runtime32.residentSummary().map(\.modelID)) == ["heavy1", "med1", "med2"])
-
-        let m3_32 = try await runtime32.acquire(id: "med3", weightClass: .medium)
-        m3_32.release()
-        try await waitUntil { await runtime32.residentSummary().allSatisfy { $0.leaseCount == 0 } }
-        // med2 (LRU) evicted; heavy1, med1, med3 remain!
-        #expect(Set(await runtime32.residentSummary().map(\.modelID)) == ["heavy1", "med1", "med3"])
-    }
-
-    private func waitUntil(
-        timeout: Duration = .seconds(5),
-        pollInterval: Duration = .milliseconds(2),
-        _ condition: () async -> Bool
-    ) async throws {
-        let deadline = ContinuousClock.now.advanced(by: timeout)
-        while !(await condition()) {
-            if ContinuousClock.now >= deadline {
-                Issue.record("Timed out waiting for runtime condition.")
-                throw CancellationError()
+        // Which models stay loaded as each is used in turn.
+        let steps: [(memoryGB: UInt64, uses: [(id: String, resident: Set<String>)])] = [
+            // Heavy or medium, not both.
+            (8, [("heavy1", ["heavy1"]), ("medium1", ["medium1"])]),
+            // One of each.
+            (16, [("heavy1", ["heavy1"]), ("medium1", ["heavy1", "medium1"]), ("medium2", ["heavy1", "medium2"]),
+                  ("heavy2", ["heavy2", "medium2"])]),
+            // One heavy and two medium. The medium one not used for longest goes.
+            (32, [("heavy1", ["heavy1"]), ("medium1", ["heavy1", "medium1"]), ("medium2", ["heavy1", "medium1", "medium2"]),
+                  ("medium1", ["heavy1", "medium1", "medium2"]), ("medium3", ["heavy1", "medium1", "medium3"])]),
+        ]
+        for (memoryGB, uses) in steps {
+            let runtime = harness.makeRuntime(memoryGB: memoryGB)
+            for (index, use) in uses.enumerated() {
+                try await runtime.acquire(id: use.id).release()
+                try await waitUntilIdle(runtime)
+                #expect(Set(await runtime.residentSummary().map(\.modelID)) == use.resident, "\(memoryGB) GB, use \(index)")
             }
-            try await Task.sleep(for: pollInterval)
         }
+
+        // A model in use is never pushed out, even where both don't fit.
+        let runtime = harness.makeRuntime(memoryGB: 8)
+        let medium = try await runtime.acquire(id: "medium1")
+        let heavy = try await runtime.acquire(id: "heavy2")
+        #expect(Set(await runtime.residentSummary().map(\.modelID)) == ["medium1", "heavy2"])
+        medium.release()
+        heavy.release()
+        try await waitUntilIdle(runtime)
+        try await runtime.acquire(id: "heavy1").release()
+        #expect(await runtime.residentSummary().map(\.modelID) == ["heavy1"])
     }
 
     @Test func computeUnitFallbackCachingAndOSVersionInvalidation() async throws {
         let harness = try Harness(specs: [Spec(id: "fb-model", weightClass: .light)])
-        try await harness.installAll(["fb-model"])
+        _ = try await harness.store.install("fb-model")
 
-        let osVersionBox = OSAllocatedUnfairLock<String>(initialState: "Version 15.1 (Build 24B83)")
-        let recorder = LoadRecorder()
-        let failAll = OSAllocatedUnfairLock<Bool>(initialState: true)
-
-        let runtime = ModelRuntime(
-            store: harness.store,
-            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
-            osVersionProvider: { osVersionBox.withLock { $0 } },
-            modelLoader: { url, config in
-                recorder.record(url: url, units: config.computeUnits)
-                if config.computeUnits == .all && failAll.withLock({ $0 }) {
-                    throw NSError(domain: "TestCoreML", code: 1, userInfo: [NSLocalizedDescriptionKey: "Simulated ANE compile error"])
-                }
-                return try await MLModel.load(contentsOf: url, configuration: config)
-            },
-            leaseRegistry: harness.registry,
-            installSystemMemoryPressureSource: false,
-            environmentProvider: { [:] }
-        )
+        let osVersion = OSAllocatedUnfairLock(initialState: "Version 15.1 (Build 24B83)")
+        let failsOnAll = OSAllocatedUnfairLock(initialState: true)
+        let tried = OSAllocatedUnfairLock<[MLComputeUnits]>(initialState: [])
+        let runtime = harness.makeRuntime(osVersion: { osVersion.withLock { $0 } }, loader: { url, configuration in
+            let units = configuration.computeUnits
+            tried.withLock { $0.append(units) }
+            if units == .all && failsOnAll.withLock({ $0 }) {
+                throw NSError(domain: "TestCoreML", code: 1, userInfo: [NSLocalizedDescriptionKey: "Simulated ANE compile error"])
+            }
+            return try await MLModel.load(contentsOf: url, configuration: configuration)
+        })
 
         // First load: tries .all (fails) -> falls back to .cpuAndGPU (succeeds) and caches it.
         let lease1 = try await runtime.acquire(id: "fb-model", preference: .automatic)
         #expect(lease1.computeUnits == .cpuAndGPU)
-        #expect(recorder.calls.map(\.computeUnits) == [.all, .cpuAndGPU])
+        #expect(tried.withLock { $0 } == [.all, .cpuAndGPU])
         lease1.release()
-        try await waitUntil { await runtime.residentSummary().allSatisfy { $0.leaseCount == 0 } }
+        try await waitUntilIdle(runtime)
         await runtime.evictUnused()
 
         // Second load on same OS version: skips .all and directly loads .cpuAndGPU.
         let lease2 = try await runtime.acquire(id: "fb-model", preference: .automatic)
         #expect(lease2.computeUnits == .cpuAndGPU)
-        #expect(recorder.calls.map(\.computeUnits) == [.all, .cpuAndGPU, .cpuAndGPU])
+        #expect(tried.withLock { $0 } == [.all, .cpuAndGPU, .cpuAndGPU])
         lease2.release()
-        try await waitUntil { await runtime.residentSummary().allSatisfy { $0.leaseCount == 0 } }
+        try await waitUntilIdle(runtime)
         await runtime.evictUnused()
 
         // OS upgrade invalidates cached compute units: tries .all again (now succeeds).
-        osVersionBox.withLock { $0 = "Version 15.2 (Build 24C101)" }
-        failAll.withLock { $0 = false }
+        osVersion.withLock { $0 = "Version 15.2 (Build 24C101)" }
+        failsOnAll.withLock { $0 = false }
         let lease3 = try await runtime.acquire(id: "fb-model", preference: .automatic)
         #expect(lease3.computeUnits == .all)
-        #expect(recorder.calls.map(\.computeUnits) == [.all, .cpuAndGPU, .cpuAndGPU, .all])
+        #expect(tried.withLock { $0 } == [.all, .cpuAndGPU, .cpuAndGPU, .all])
         lease3.release()
-        try await waitUntil { await runtime.residentSummary().allSatisfy { $0.leaseCount == 0 } }
+        try await waitUntilIdle(runtime)
 
         // setDefaultComputePreference evicts unused models and applies new preference.
         await runtime.setDefaultComputePreference(.cpuOnly)
@@ -493,180 +325,114 @@ struct ModelRuntimeTests {
         lease4.release()
     }
 
-    @Test func concurrentAcquireCoalescesSingleLoad() async throws {
-        let harness = try Harness(specs: [Spec(id: "coalesce-model", weightClass: .heavy)])
-        try await harness.installAll(["coalesce-model"])
-
-        let recorder = LoadRecorder()
-        let loadStarted = AsyncStream<Void>.makeStream()
-        let releaseLoader = AsyncStream<Void>.makeStream()
-
-        let runtime = ModelRuntime(
-            store: harness.store,
-            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
-            modelLoader: { url, config in
-                recorder.record(url: url, units: config.computeUnits)
-                loadStarted.continuation.yield(())
-                for await _ in releaseLoader.stream { break }
-                return try await MLModel.load(contentsOf: url, configuration: config)
-            },
-            leaseRegistry: harness.registry,
-            installSystemMemoryPressureSource: false,
-            environmentProvider: { [:] }
-        )
-
-        let task1 = Task { try await runtime.acquire(id: "coalesce-model") }
-        // Wait until first load actually entered modelLoader
-        for await _ in loadStarted.stream { break }
-        let task2 = Task { try await runtime.acquire(id: "coalesce-model") }
-        try await Task.sleep(for: .milliseconds(5))
-
-        releaseLoader.continuation.yield(())
-        releaseLoader.continuation.finish()
-
-        let (lease1, lease2) = try await (task1.value, task2.value)
-        #expect(recorder.calls.count == 1)
-        #expect(await runtime.residentSummary().first?.leaseCount == 2)
-        lease1.release()
-        lease2.release()
-    }
-
     @Test func modelStoreLeaseCoordinationUpgradeRemoveAndGC() async throws {
+        func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
         let harness = try Harness(specs: [Spec(id: "coord-model", version: "1.0.0", weightClass: .heavy)])
-        let install1 = try await harness.store.install("coord-model")
-        let v1Dir = install1.path
+        let oldInstall = try await harness.store.install("coord-model").path
+        let runtime = harness.makeRuntime()
+        let lease = try await runtime.acquire(id: "coord-model")
+        #expect(lease.version == "1.0.0")
 
-        let runtime = ModelRuntime(
-            store: harness.store,
-            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
-            leaseRegistry: harness.registry,
-            installSystemMemoryPressureSource: false,
-            environmentProvider: { [:] }
-        )
-
-        let v1Lease = try await runtime.acquire(id: "coord-model")
-        #expect(v1Lease.version == "1.0.0")
-
-        // 1. remove() while leased must throw ModelStoreError.modelInUse
-        let removeError = await #expect(throws: ModelStoreError.self) {
-            _ = try await harness.store.remove("coord-model")
-        }
+        // A model in use can't be removed.
+        let removeError = await #expect(throws: ModelStoreError.self) { try await harness.store.remove("coord-model") }
         #expect(removeError == .modelInUse("coord-model"))
         #expect(removeError?.cliErrorCode == "E_MODEL_IN_USE")
 
-        // 2. Upgrade to 2.0.0 while v1 is leased must preserve v1 directory on disk!
-        let upgradedStore = try harness.makeUpgradedStore(specs: [
-            Spec(id: "coord-model", version: "2.0.0", weightClass: .heavy),
-        ])
-        let install2 = try await upgradedStore.install("coord-model")
-        #expect(install2.action == .upgraded)
-        #expect(FileManager.default.fileExists(atPath: v1Dir.path))
-        #expect(FileManager.default.fileExists(atPath: install2.path.path))
+        // An upgrade leaves the version in use on disk, also when a later clean-up finds it old.
+        let upgradedStore = try harness.makeUpgradedStore(specs: [Spec(id: "coord-model", version: "2.0.0", weightClass: .heavy)])
+        let upgrade = try await upgradedStore.install("coord-model")
+        #expect(upgrade.action == .upgraded)
+        #expect(exists(oldInstall))
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -7200)],
+                                              ofItemAtPath: oldInstall.path)
+        _ = try await upgradedStore.install("coord-model")
+        #expect(exists(oldInstall))
 
-        // 3. Even if v1 directory is backdated > 1 hour, GC must NOT sweep it while leased.
-        let oldDate = Date(timeIntervalSinceNow: -7200)
-        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: v1Dir.path)
-        _ = try await upgradedStore.install("coord-model") // triggers GC inside install
-        #expect(FileManager.default.fileExists(atPath: v1Dir.path))
-
-        // 4. Release v1 lease -> automatic deferred prune on ModelRuntime removes v1 dir!
-        v1Lease.release()
-        try await waitUntil { !FileManager.default.fileExists(atPath: v1Dir.path) }
-        #expect(!FileManager.default.fileExists(atPath: v1Dir.path))
-        #expect(FileManager.default.fileExists(atPath: install2.path.path))
-
-        // 5. Now unleased, remove() succeeds!
-        let removed = try await upgradedStore.remove("coord-model")
-        #expect(removed.didRemove)
+        // Released, the old version goes, and the new one can be removed.
+        lease.release()
+        try await waitUntil { !exists(oldInstall) }
+        #expect(exists(upgrade.path))
+        #expect(try await upgradedStore.remove("coord-model").didRemove)
         #expect(await upgradedStore.status(for: "coord-model") == .notInstalled)
     }
 
     @Test func coalescedLoadCancellationAndImmediateReacquire() async throws {
-        let harness = try Harness(specs: [Spec(id: "cancel-coalesce", weightClass: .heavy)])
-        try await harness.installAll(["cancel-coalesce"])
+        let harness = try Harness(specs: [Spec(id: "shared", weightClass: .heavy)])
+        _ = try await harness.store.install("shared")
+        let loads = OSAllocatedUnfairLock(initialState: 0)
+        // Each caller asks for the environment just before it joins a load.
+        let callers = OSAllocatedUnfairLock(initialState: 0)
+        let countCaller: @Sendable () -> [String: String] = {
+            callers.withLock { $0 += 1 }
+            return [:]
+        }
 
-        // Part 1: Cancel 1 of 2 coalesced waiters -> load succeeds for waiter 2.
-        let recorder1 = LoadRecorder()
-        let started1 = AsyncStream<Void>.makeStream()
-        let release1 = AsyncStream<Void>.makeStream()
+        // Callers that ask while a model loads share that load, and one that gives up doesn't stop it.
+        let loadStarted = Gate(), finishLoad = Gate()
+        let runtime = harness.makeRuntime(environment: countCaller, loader: { url, configuration in
+            loads.withLock { $0 += 1 }
+            loadStarted.open()
+            await finishLoad.wait()
+            return try await MLModel.load(contentsOf: url, configuration: configuration)
+        })
+        let first = Task { try await runtime.acquire(id: "shared") }
+        await loadStarted.wait()
+        let others = (0..<2).map { _ in Task { try await runtime.acquire(id: "shared") } }
+        try await waitUntil { callers.withLock { $0 } == 3 }
+        #expect(await runtime.residentSummary().isEmpty)
+        first.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await first.value }
+        finishLoad.open()
+        let leases = try await [others[0].value, others[1].value]
+        #expect(leases[0].models["Main"] != nil)
+        #expect(await runtime.residentSummary().map(\.leaseCount) == [2])
 
-        let runtime1 = ModelRuntime(
-            store: harness.store,
-            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
-            modelLoader: { url, config in
-                recorder1.record(url: url, units: config.computeUnits)
-                started1.continuation.yield(())
-                for await _ in release1.stream { break }
-                return try await MLModel.load(contentsOf: url, configuration: config)
-            },
-            leaseRegistry: harness.registry,
-            installSystemMemoryPressureSource: false,
-            environmentProvider: { [:] }
-        )
+        // Once loaded it is reused. Releasing a lease twice counts once.
+        let reused = try await runtime.acquire(id: "shared")
+        #expect(loads.withLock { $0 } == 1)
+        #expect(await runtime.residentSummary().map(\.leaseCount) == [3])
+        leases[0].release()
+        leases[0].release()
+        leases[1].release()
+        #expect(runtime.hasActiveLease(id: "shared", version: "1.0.0"))
+        reused.release()
+        #expect(!runtime.hasActiveLease(id: "shared"))
+        try await waitUntilIdle(runtime)
+        #expect(await runtime.residentSummary().map(\.componentNames) == [["Main"]])
 
-        let w1 = Task { try await runtime1.acquire(id: "cancel-coalesce") }
-        for await _ in started1.stream { break }
-        let w2 = Task { try await runtime1.acquire(id: "cancel-coalesce") }
-        try await Task.sleep(for: .milliseconds(5))
-
-        w1.cancel()
-        await #expect(throws: CancellationError.self) { _ = try await w1.value }
-
-        release1.continuation.yield(())
-        release1.continuation.finish()
-        let lease2 = try await w2.value
-        #expect(recorder1.calls.count == 1)
-        #expect(await runtime1.residentSummary().first?.leaseCount == 1)
-        lease2.release()
-        try await waitUntil { await runtime1.residentSummary().first?.leaseCount == 0 }
-        await runtime1.evictUnused()
-
-        // Part 2: Cancel ALL waiters while loader is blocked, then immediately re-acquire ->
-        // new caller starts a fresh load and succeeds without attaching to the cancelled load.
-        let callIndex = OSAllocatedUnfairLock<Int>(initialState: 0)
-        let firstLoadEntered = AsyncStream<Void>.makeStream()
-        let releaseFirstLoad = AsyncStream<Void>.makeStream()
-
-        let runtime2 = ModelRuntime(
-            store: harness.store,
-            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
-            modelLoader: { url, config in
-                let idx = callIndex.withLock { c -> Int in
-                    c += 1
-                    return c
+        // When everyone gives up, the next caller gets a load of its own, not the cancelled one.
+        loads.withLock { $0 = 0 }
+        let abandonedStarted = Gate(), abandonedCancelled = Gate(), finishAbandoned = Gate()
+        let other = harness.makeRuntime(loader: { url, configuration in
+            let isFirst = loads.withLock { count in
+                count += 1
+                return count == 1
+            }
+            if isFirst {
+                await withTaskCancellationHandler {
+                    abandonedStarted.open()
+                    await finishAbandoned.wait()
+                } onCancel: {
+                    abandonedCancelled.open()
                 }
-                if idx == 1 {
-                    firstLoadEntered.continuation.yield(())
-                    // Stay blocked even after cancellation until test explicitly releases.
-                    for await _ in releaseFirstLoad.stream { break }
-                    throw CancellationError()
-                }
-                return try await MLModel.load(contentsOf: url, configuration: config)
-            },
-            leaseRegistry: harness.registry,
-            installSystemMemoryPressureSource: false,
-            environmentProvider: { [:] }
-        )
+                throw CancellationError()
+            }
+            return try await MLModel.load(contentsOf: url, configuration: configuration)
+        })
+        let abandoned = Task { try await other.acquire(id: "shared") }
+        await abandonedStarted.wait()
+        abandoned.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await abandoned.value }
+        await abandonedCancelled.wait()
+        let fresh = try await other.acquire(id: "shared")
+        #expect(loads.withLock { $0 } == 2)
 
-        let doomed = Task { try await runtime2.acquire(id: "cancel-coalesce") }
-        for await _ in firstLoadEntered.stream { break }
-        doomed.cancel()
-        await #expect(throws: CancellationError.self) { _ = try await doomed.value }
-        // Give the actor a turn to run cancelLoadWaiter while the first loader is still blocked.
-        try await Task.sleep(for: .milliseconds(5))
-
-        let freshLease = try await runtime2.acquire(id: "cancel-coalesce")
-        #expect(callIndex.withLock { $0 } == 2)
-        #expect(freshLease.modelID == "cancel-coalesce")
-
-        // Now release the stale cancelled first loader and verify it does not corrupt state or leak leases.
-        releaseFirstLoad.continuation.yield(())
-        releaseFirstLoad.continuation.finish()
-        try await Task.sleep(for: .milliseconds(5))
-        #expect(await runtime2.residentSummary().first?.leaseCount == 1)
-
-        freshLease.release()
-        try await waitUntil { !runtime2.hasActiveLease(id: "cancel-coalesce") }
-        try await waitUntil { await runtime2.residentSummary().first?.leaseCount == 0 }
+        // The cancelled load ends without taking the new one with it.
+        #expect(harness.registry.activeLeaseCount(id: "shared") == 2)
+        finishAbandoned.open()
+        try await waitUntil { harness.registry.activeLeaseCount(id: "shared") == 1 }
+        #expect(await other.residentSummary().map(\.leaseCount) == [1])
+        fresh.release()
+        #expect(!other.hasActiveLease(id: "shared"))
     }
 }

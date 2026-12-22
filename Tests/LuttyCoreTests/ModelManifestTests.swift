@@ -43,45 +43,30 @@ struct ModelManifestTests {
                             "Invalid pinned HF URL for \(id)/\(file.relativePath): \(file.url)")
                     let parsedURL = try #require(URL(string: file.url))
                     #expect(ModelHostPolicy.isAllowedInitialURL(parsedURL))
-                    try ModelStore.validateRelativePath(file.relativePath)
                 }
             }
         }
-    }
 
-    @Test func everyManifestPathComponentPassesStoreValidators() throws {
+        // Every model has names the store accepts, and the notice its licence asks for.
         for model in ModelManifest.models {
             try ModelStore.validateSinglePathComponent(model.id, label: "model ID")
+            let notice = ModelInventory.noticeText(for: model)
             switch model.delivery {
             case .bundled(let resource):
                 try ModelStore.validateSinglePathComponent(resource.version, label: "version")
                 try ModelStore.validateSinglePathComponent(resource.fileName, label: "file name")
+                #expect(notice?.contains("Copyright (c) 2005-2017, Xiph.Org Foundation") == true, "\(model.id)")
             case .system:
-                break
+                #expect(notice == nil, "\(model.id)")
             case .download(let package):
+                #expect(notice != nil, "\(model.id)")
+                #expect(notice == ModelNotices.text(for: package.license.noticeID ?? model.id), "\(model.id)")
                 try ModelStore.validateSinglePathComponent(package.version, label: "version")
                 for component in package.components {
                     try ModelStore.validateSinglePathComponent(component.name, label: "component name")
                     try ModelStore.validateSinglePathComponent(component.packageName, label: "package name")
-                    for file in component.files {
-                        try ModelStore.validateRelativePath(file.relativePath)
-                    }
+                    for file in component.files { try ModelStore.validateRelativePath(file.relativePath) }
                 }
-            }
-        }
-    }
-
-    @Test func everyModelHasItsAcknowledgementNotice() throws {
-        for model in ModelManifest.models {
-            let text = ModelInventory.noticeText(for: model)
-            switch model.delivery {
-            case .bundled:
-                #expect(text?.contains("Copyright (c) 2005-2017, Xiph.Org Foundation") == true)
-            case .download(let package):
-                #expect(text != nil)
-                #expect(text == ModelNotices.text(for: package.license.noticeID ?? model.id))
-            case .system:
-                #expect(text == nil)
             }
         }
     }

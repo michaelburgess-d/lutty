@@ -7,1239 +7,365 @@ import Testing
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct AnalysisSchedulerTests {
-    private final class Fixture {
-        let root: URL
-        let cacheDir: URL
-        let sourceA: URL
-        let sourceB: URL
+    private let fixture: AnalysisFixture
 
-        init() throws {
-            root = FileManager.default.temporaryDirectory
-                .appendingPathComponent("lutty-scheduler-test-\(UUID().uuidString)", isDirectory: true)
-            cacheDir = root.appending(path: "cache", directoryHint: .isDirectory)
-            sourceA = root.appending(path: "clipA.mov")
-            sourceB = root.appending(path: "clipB.mov")
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            try Data("clipA".utf8).write(to: sourceA)
-            try Data("clipB".utf8).write(to: sourceB)
-        }
+    init() throws { fixture = try AnalysisFixture() }
 
-        deinit { try? FileManager.default.removeItem(at: root) }
-
-        func makeRequest(
-            label: String,
-            source: URL? = nil,
-            weightClass: ModelWeightClass = .light,
-            priority: AnalysisPriority = .background
-        ) throws -> AnalysisJobRequest {
-            let url = source ?? sourceA
-            let fp = try #require(SourceFingerprint(url))
-            let key = try AnalysisCacheKey(
-                source: fp,
-                featureID: "test.feature",
-                modelID: "test-model",
-                modelVersion: "1.0",
-                parameters: ["label": label],
-                schemaVersion: 1
-            )
-            return AnalysisJobRequest(
-                cacheKey: key,
-                title: label,
-                featureID: "test.feature",
-                sourceURL: url,
-                modelID: "test-model",
-                weightClass: weightClass,
-                priority: priority
-            )
-        }
+    private func makeScheduler(memoryGB: UInt64 = 16, cache: AnalysisCache? = nil,
+                               hysteresis: Duration = .milliseconds(1)) -> AnalysisScheduler {
+        AnalysisScheduler(cache: cache, physicalMemoryBytes: memoryGB << 30, pauseOnLowPowerMode: true,
+                          thermalResumeHysteresis: hysteresis, initialResourceState: SystemResourceState(),
+                          observeSystemNotifications: false)
     }
 
-    private final class Gate: @unchecked Sendable {
-        private let state = OSAllocatedUnfairLock<(opened: Bool, waiters: [CheckedContinuation<Void, Never>])>(
-            initialState: (false, [])
-        )
-
-        func wait() async {
-            await withCheckedContinuation { cont in
-                let shouldResumeNow = state.withLock { s -> Bool in
-                    if s.opened { return true }
-                    s.waiters.append(cont)
-                    return false
-                }
-                if shouldResumeNow { cont.resume() }
-            }
-        }
-
-        func open() {
-            let waiters = state.withLock { s -> [CheckedContinuation<Void, Never>] in
-                s.opened = true
-                let list = s.waiters
-                s.waiters.removeAll()
-                return list
-            }
-            for w in waiters { w.resume() }
-        }
+    private func request(_ title: String, source: URL? = nil, weight: ModelWeightClass = .light,
+                         priority: AnalysisPriority = .interactive) throws -> AnalysisJobRequest {
+        let source = source ?? fixture.source
+        return AnalysisJobRequest(
+            cacheKey: try fixture.key(source: fixture.fingerprint(source), feature: "test.\(title.replacing(" ", with: "-"))"),
+            title: title, featureID: "test.feature", sourceURL: source, modelID: "test-model",
+            weightClass: weight, priority: priority)
     }
 
-    private func waitUntil(
-        timeout: Duration = .seconds(5),
-        pollInterval: Duration = .milliseconds(2),
-        _ condition: () async -> Bool
-    ) async throws {
-        let deadline = ContinuousClock.now.advanced(by: timeout)
-        while !(await condition()) {
-            if ContinuousClock.now >= deadline {
-                Issue.record("Timed out waiting for scheduler condition.")
-                throw CancellationError()
+    private func state(of request: AnalysisJobRequest, in scheduler: AnalysisScheduler) async -> AnalysisJobSnapshot.State? {
+        await scheduler.activeJobs().first { $0.id == request.id }?.state
+    }
+
+    /// Which weights ran at the same time.
+    private final class Overlap: Sendable {
+        private let state = OSAllocatedUnfairLock<(now: [ModelWeightClass], seen: [[ModelWeightClass]])>(initialState: ([], []))
+
+        func enter(_ weight: ModelWeightClass) { state.withLock { $0.now.append(weight); $0.seen.append($0.now) } }
+        func leave(_ weight: ModelWeightClass) {
+            state.withLock { state in
+                if let index = state.now.firstIndex(of: weight) { state.now.remove(at: index) }
             }
-            try await Task.sleep(for: pollInterval)
+        }
+
+        /// The most jobs of these weights that ran at once.
+        func most(_ weights: ModelWeightClass...) -> Int {
+            state.withLock { $0.seen.map { $0.count(where: weights.contains) }.max() ?? 0 }
+        }
+
+        var heavyMetMedium: Bool {
+            state.withLock { $0.seen.contains { $0.contains(.heavy) && $0.contains(.medium) } }
         }
     }
 
     @Test func concurrencyCapsOn16GBAnd8GB() async throws {
-        let fixture = try Fixture()
-
-        // 16 GB: max 1 heavy + max 2 light/medium simultaneously.
-        let sched16 = AnalysisScheduler(
-            cache: nil,
-            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
-            initialResourceState: SystemResourceState(),
-            observeSystemNotifications: false
-        )
-        let stats16 = OSAllocatedUnfairLock<(heavy: Int, nonHeavy: Int, maxHeavy: Int, maxNonHeavy: Int, maxTotal: Int)>(
-            initialState: (0, 0, 0, 0, 0)
-        )
-        let releaseWave16 = Gate()
-        let wave16Reached = Gate()
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            for i in 0..<2 {
-                let req = try fixture.makeRequest(label: "h16-\(i)", weightClass: .heavy, priority: .interactive)
-                group.addTask {
-                    try await sched16.submit(req) { _ in
-                        let full = stats16.withLock { s -> Bool in
-                            s.heavy += 1
-                            s.maxHeavy = max(s.maxHeavy, s.heavy)
-                            s.maxTotal = max(s.maxTotal, s.heavy + s.nonHeavy)
-                            return s.heavy == 1 && s.nonHeavy == 2
+        // With 16 GB, one heavy job and two others run. With 8 GB, one of each, and never heavy with medium.
+        for (memoryGB, runningAtOnce) in [(16, 3), (8, 2)] as [(UInt64, Int)] {
+            let scheduler = makeScheduler(memoryGB: memoryGB)
+            let overlap = Overlap()
+            let release = Gate()
+            let weights: [ModelWeightClass] = [.heavy, .heavy, .light, .light, .medium, .medium]
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for (index, weight) in weights.enumerated() {
+                    let job = try request("\(memoryGB) GB, job \(index)", weight: weight)
+                    group.addTask {
+                        try await scheduler.submit(job) { _ in
+                            overlap.enter(weight)
+                            await release.wait()
+                            overlap.leave(weight)
                         }
-                        if full { wave16Reached.open() }
-                        await releaseWave16.wait()
-                        stats16.withLock { $0.heavy -= 1 }
                     }
                 }
+                try await waitUntil { await scheduler.activeJobs().count == weights.count }
+                let running = await scheduler.activeJobs().filter { $0.state == .running }.count
+                // With 8 GB a medium job that came first keeps the heavy ones waiting.
+                #expect(memoryGB == 16 ? running == runningAtOnce : (1...runningAtOnce).contains(running), "\(memoryGB) GB")
+                release.open()
+                try await group.waitForAll()
             }
-            for i in 0..<4 {
-                let req = try fixture.makeRequest(label: "m16-\(i)", weightClass: i % 2 == 0 ? .medium : .light, priority: .interactive)
-                group.addTask {
-                    try await sched16.submit(req) { _ in
-                        let full = stats16.withLock { s -> Bool in
-                            s.nonHeavy += 1
-                            s.maxNonHeavy = max(s.maxNonHeavy, s.nonHeavy)
-                            s.maxTotal = max(s.maxTotal, s.heavy + s.nonHeavy)
-                            return s.heavy == 1 && s.nonHeavy == 2
-                        }
-                        if full { wave16Reached.open() }
-                        await releaseWave16.wait()
-                        stats16.withLock { $0.nonHeavy -= 1 }
-                    }
-                }
-            }
-            // Wait until all 6 jobs are registered and 1 heavy + 2 non-heavy are concurrently running.
-            await wave16Reached.wait()
-            try await waitUntil { await sched16.activeJobs().count == 6 }
-            let activeSnap = await sched16.activeJobs()
-            #expect(activeSnap.filter { $0.state == .running }.count == 3)
-            #expect(activeSnap.filter { $0.state == .queued }.count == 3)
-            releaseWave16.open()
-            try await group.waitForAll()
+            #expect(overlap.most(.heavy) == 1, "\(memoryGB) GB")
+            #expect(overlap.most(.medium, .light) == (memoryGB == 16 ? 2 : 1), "\(memoryGB) GB")
+            #expect(memoryGB == 16 || !overlap.heavyMetMedium)
         }
-        let s16 = stats16.withLock { $0 }
-        #expect(s16.maxHeavy == 1)
-        #expect(s16.maxNonHeavy == 2)
-        #expect(s16.maxTotal == 3)
 
-        // 8 GB: max 1 light/medium, AND heavy + medium are mutually exclusive!
-        let sched8 = AnalysisScheduler(
-            cache: nil,
-            physicalMemoryBytes: 8 * 1024 * 1024 * 1024,
-            initialResourceState: SystemResourceState(),
-            observeSystemNotifications: false
-        )
-        let stats8 = OSAllocatedUnfairLock<(heavy: Int, medium: Int, light: Int, heavyMedOverlap: Bool, maxNonHeavy: Int)>(
-            initialState: (0, 0, 0, false, 0)
-        )
-        let release8 = Gate()
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            for i in 0..<2 {
-                let req = try fixture.makeRequest(label: "h8-\(i)", weightClass: .heavy, priority: .interactive)
-                group.addTask {
-                    try await sched8.submit(req) { _ in
-                        stats8.withLock {
-                            $0.heavy += 1
-                            if $0.heavy > 0 && $0.medium > 0 { $0.heavyMedOverlap = true }
-                        }
-                        await release8.wait()
-                        stats8.withLock { $0.heavy -= 1 }
-                    }
+        // A heavy job that paused waits for its turn, whatever lets it go on.
+        let scheduler = makeScheduler()
+        let resumes: [(name: String, resume: (AnalysisJobRequest) async -> Void)] = [
+            ("the pause ends", { _ in await scheduler.setLowPowerMode(false) }),
+            ("Run Now", { await scheduler.runNow(jobID: $0.id) }),
+            ("boost", { await scheduler.boost(sourceURL: $0.sourceURL) }),
+        ]
+        for (name, resume) in resumes {
+            let started = Gate(), reachCheckpoint = Gate(), otherStarted = Gate(), releaseOther = Gate()
+            let paused = try request("Paused until \(name)", source: fixture.otherSource, weight: .heavy, priority: .background)
+            let other = try request("Running when \(name)", weight: .heavy)
+            let otherIsRunning = OSAllocatedUnfairLock(initialState: false)
+            let pausedTask = Task {
+                try await scheduler.submit(paused) { context in
+                    started.open()
+                    await reachCheckpoint.wait()
+                    try await context.checkpoint()
+                    return otherIsRunning.withLock { $0 }
                 }
             }
-            for i in 0..<2 {
-                let req = try fixture.makeRequest(label: "med8-\(i)", weightClass: .medium, priority: .interactive)
-                group.addTask {
-                    try await sched8.submit(req) { _ in
-                        stats8.withLock {
-                            $0.medium += 1
-                            if $0.heavy > 0 && $0.medium > 0 { $0.heavyMedOverlap = true }
-                            $0.maxNonHeavy = max($0.maxNonHeavy, $0.medium + $0.light)
-                        }
-                        await release8.wait()
-                        stats8.withLock { $0.medium -= 1 }
-                    }
+            await started.wait()
+            await scheduler.setLowPowerMode(true)
+            reachCheckpoint.open()
+            try await waitUntil { await state(of: paused, in: scheduler) == .paused(.lowPowerMode) }
+            let otherTask = Task {
+                try await scheduler.submit(other) { _ in
+                    otherIsRunning.withLock { $0 = true }
+                    otherStarted.open()
+                    await releaseOther.wait()
+                    otherIsRunning.withLock { $0 = false }
                 }
             }
-            for i in 0..<2 {
-                let req = try fixture.makeRequest(label: "light8-\(i)", weightClass: .light, priority: .interactive)
-                group.addTask {
-                    try await sched8.submit(req) { _ in
-                        stats8.withLock {
-                            $0.light += 1
-                            $0.maxNonHeavy = max($0.maxNonHeavy, $0.medium + $0.light)
-                        }
-                        await release8.wait()
-                        stats8.withLock { $0.light -= 1 }
-                    }
-                }
-            }
-            try await waitUntil { await sched8.activeJobs().count == 6 }
-            release8.open()
-            try await group.waitForAll()
+            await otherStarted.wait()
+            await resume(paused)
+            #expect(await state(of: other, in: scheduler) == .running, "\(name)")
+            #expect(await state(of: paused, in: scheduler) == .queued, "\(name)")
+            releaseOther.open()
+            try await otherTask.value
+            #expect(try await pausedTask.value == false, "\(name): both ran at once")
+            await scheduler.setLowPowerMode(false)
         }
-        let s8 = stats8.withLock { $0 }
-        #expect(!s8.heavyMedOverlap)
-        #expect(s8.maxNonHeavy <= 1)
+
+        // A cancelled heavy job keeps its slot until its work has really stopped.
+        let started = Gate(), stop = Gate()
+        let hasStopped = OSAllocatedUnfairLock(initialState: false)
+        let cancelled = try request("Cancelled", weight: .heavy), next = try request("Next", weight: .heavy)
+        let cancelledTask = Task {
+            try await scheduler.submit(cancelled) { _ in
+                started.open()
+                await stop.wait()
+                hasStopped.withLock { $0 = true }
+            }
+        }
+        await started.wait()
+        let nextTask = Task { try await scheduler.submit(next) { _ in hasStopped.withLock { $0 } } }
+        try await waitUntil { await state(of: next, in: scheduler) == .queued }
+        cancelledTask.cancel()
+        await #expect(throws: CancellationError.self) { try await cancelledTask.value }
+        try await waitUntil { await state(of: cancelled, in: scheduler) == nil }
+        #expect(await state(of: next, in: scheduler) == .queued)
+        stop.open()
+        #expect(try await nextTask.value, "The next heavy job started while the cancelled one was still working")
     }
 
     @Test func digestCoalescingEscalationAndRefCountedCancellation() async throws {
-        let fixture = try Fixture()
-        let scheduler = AnalysisScheduler(
-            cache: nil,
-            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
-            initialResourceState: SystemResourceState(),
-            observeSystemNotifications: false
-        )
+        struct SampleError: Error {}
+        let scheduler = makeScheduler(cache: AnalysisCache(directory: fixture.cacheDirectory))
 
-        let started = Gate()
+        /// Starts a job that waits for `finish`, and lets a second caller join it.
+        func share<First: Sendable, Second: Sendable>(
+            _ first: AnalysisJobRequest, joining second: AnalysisJobRequest? = nil, until finish: Gate,
+            work: @escaping @Sendable () async throws -> First, unused: Second
+        ) async throws -> (Task<First, any Error>, Task<Second, any Error>) {
+            let started = Gate()
+            let firstTask = Task {
+                try await scheduler.submit(first) { _ in
+                    started.open()
+                    await finish.wait()
+                    return try await work()
+                }
+            }
+            await started.wait()
+            let secondTask = Task {
+                try await scheduler.submit(second ?? first) { _ in
+                    Issue.record("The same work ran twice.")
+                    return unused
+                }
+            }
+            try await waitUntil { await scheduler.activeJobs().first?.subscriberCount == 2 }
+            return (firstTask, secondTask)
+        }
+
+        // One job serves both callers and takes the higher priority. One caller giving up doesn't stop it.
+        let background = try request("Shared", priority: .background)
+        var interactive = background
+        interactive.priority = .interactive
         let finish = Gate()
-        let runs = OSAllocatedUnfairLock<Int>(initialState: 0)
-
-        let reqBg = try fixture.makeRequest(label: "same-digest", weightClass: .light, priority: .background)
-        var reqInt = reqBg
-        reqInt.priority = .interactive
-
-        let sub1 = Task {
-            try await scheduler.submit(reqBg) { _ in
-                runs.withLock { $0 += 1 }
-                started.open()
-                await finish.wait()
-                return 42
-            }
-        }
-        await started.wait()
-
-        let sub2 = Task {
-            try await scheduler.submit(reqInt) { _ in
-                runs.withLock { $0 += 1 }
-                return 99
-            }
-        }
-        try await waitUntil { await scheduler.activeJobs().first?.subscriberCount == 2 }
-
-        let snapshot = await scheduler.activeJobs()
-        #expect(snapshot.count == 1)
-        #expect(snapshot[0].subscriberCount == 2)
-        #expect(snapshot[0].priority == .interactive)
-
-        // Cancel only sub1: sub1 throws CancellationError, work continues for sub2!
-        sub1.cancel()
-        await #expect(throws: CancellationError.self) {
-            _ = try await sub1.value
-        }
-
+        let (first, second) = try await share(background, joining: interactive, until: finish, work: { 42 }, unused: 0)
+        #expect(await scheduler.activeJobs().map(\.priority) == [.interactive])
+        first.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await first.value }
         finish.open()
-        let value = try await sub2.value
-        #expect(value == 42)
-        #expect(runs.withLock { $0 } == 1)
+        #expect(try await second.value == 42)
 
-        // Now cancel ALL subscribers: worker task must cancel cleanly.
-        let started2 = Gate()
-        let workerCancelled = Gate()
-        let reqCancel = try fixture.makeRequest(label: "cancel-all", weightClass: .light, priority: .interactive)
-        let c1 = Task {
-            try await scheduler.submit(reqCancel) { _ in
-                started2.open()
+        // When every caller gives up, or the job is cancelled by its ID, the work stops.
+        for cancelsByID in [false, true] {
+            let job = try request("Cancelled, by ID \(cancelsByID)")
+            let workStopped = Gate(), begin = Gate()
+            begin.open()
+            let (first, second) = try await share(job, until: begin, work: {
                 do {
-                    try await Task.sleep(for: .seconds(10))
-                } catch is CancellationError {
-                    workerCancelled.open()
-                    throw CancellationError()
+                    try await Task.sleep(for: .seconds(600))
+                } catch {
+                    workStopped.open()
+                    throw error
                 }
                 return 1
+            }, unused: 0)
+            if cancelsByID {
+                await scheduler.cancel(jobID: job.id)
+            } else {
+                first.cancel()
+                second.cancel()
             }
+            await #expect(throws: CancellationError.self) { _ = try await first.value }
+            await #expect(throws: CancellationError.self) { _ = try await second.value }
+            await workStopped.wait()
+            try await waitUntil { await scheduler.activeJobs().isEmpty }
         }
-        await started2.wait()
-        let c2 = Task { try await scheduler.submit(reqCancel) { _ in 2 } }
-        try await waitUntil { await scheduler.activeJobs().first?.subscriberCount == 2 }
 
-        c1.cancel()
-        c2.cancel()
-        await #expect(throws: CancellationError.self) { _ = try await c1.value }
-        await #expect(throws: CancellationError.self) { _ = try await c2.value }
-        await workerCancelled.wait()
-    }
+        // A caller that expects another type gets an error, and the first still gets its result.
+        let mismatched = try request("Mismatched")
+        let releaseMismatched = Gate()
+        let (number, text) = try await share(mismatched, until: releaseMismatched, work: { 123 }, unused: "")
+        releaseMismatched.open()
+        #expect(try await number.value == 123)
+        let error = await #expect(throws: AnalysisSchedulerError.self) { _ = try await text.value }
+        guard case .coalescedTypeMismatch(let digest, _, _)? = error else {
+            Issue.record("Unexpected error: \(String(describing: error))")
+            return
+        }
+        #expect(digest == mismatched.cacheKey.digest)
 
-    @Test func submitCachedShortCircuitsCacheHits() async throws {
-        let fixture = try Fixture()
-        let cache = AnalysisCache(directory: fixture.cacheDir)
-        let scheduler = AnalysisScheduler(
-            cache: cache,
-            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
-            initialResourceState: SystemResourceState(),
-            observeSystemNotifications: false
-        )
+        // A failure reaches both.
+        let releaseFailing = Gate()
+        let (failed, alsoFailed) = try await share(try request("Failing"), until: releaseFailing,
+                                                   work: { () -> Int in throw SampleError() }, unused: 0)
+        releaseFailing.open()
+        await #expect(throws: SampleError.self) { _ = try await failed.value }
+        await #expect(throws: SampleError.self) { _ = try await alsoFailed.value }
 
+        // A saved result comes back without running anything or telling anyone.
         let events = OSAllocatedUnfairLock<[AnalysisJobEvent]>(initialState: [])
-        await scheduler.setEventHandler { _, event in
-            events.withLock { $0.append(event) }
-        }
-
-        let runs = OSAllocatedUnfairLock<Int>(initialState: 0)
-        let req = try fixture.makeRequest(label: "cached-job", weightClass: .light, priority: .interactive)
-        let payload = Data("cached-analysis-result".utf8)
-
-        let first = try await scheduler.submitCached(req) { _ in
-            runs.withLock { $0 += 1 }
-            return payload
-        }
-        #expect(first == payload)
-        #expect(runs.withLock { $0 } == 1)
-        let eventsAfterFirst = events.withLock { $0.count }
-        #expect(eventsAfterFirst >= 2)
-
-        // Second call hits cache without executing work or emitting events.
-        let second = try await scheduler.submitCached(req) { _ in
-            runs.withLock { $0 += 1 }
-            return Data("should-not-run".utf8)
-        }
-        #expect(second == payload)
-        #expect(runs.withLock { $0 } == 1)
-        #expect(events.withLock { $0.count } == eventsAfterFirst)
+        await scheduler.setEventHandler { _, event in events.withLock { $0.append(event) } }
+        let saved = try request("Saved")
+        #expect(try await scheduler.submitCached(saved) { _ in Data([1]) } == Data([1]))
+        let reported = events.withLock { $0 }
+        #expect(reported.contains(.completed))
+        #expect(try await scheduler.submitCached(saved) { _ in Data([2]) } == Data([1]))
+        #expect(events.withLock { $0 } == reported)
     }
 
     @Test func resourcePolicyCheckpointsHysteresisAndRunNow() async throws {
-        let fixture = try Fixture()
-        let scheduler = AnalysisScheduler(
-            cache: nil,
-            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
-            pauseOnLowPowerMode: true,
-            thermalResumeHysteresis: .milliseconds(50),
-            initialResourceState: SystemResourceState(),
-            observeSystemNotifications: false
-        )
-
+        let scheduler = makeScheduler()
         let events = OSAllocatedUnfairLock<[AnalysisJobEvent]>(initialState: [])
-        await scheduler.setEventHandler { _, event in
-            events.withLock { $0.append(event) }
+        await scheduler.setEventHandler { _, event in events.withLock { $0.append(event) } }
+
+        /// Submits a job that has nothing to do but wait for its turn.
+        func submit(_ job: AnalysisJobRequest, to scheduler: AnalysisScheduler) -> Task<String, any Error> {
+            Task { try await scheduler.submit(job) { _ in job.title } }
         }
-
-        // 1. Low Power Mode pauses background at checkpoint while interactive runs; LPM-off resumes immediately.
-        let step1 = Gate()
-        let allowCheckpoint = Gate()
-        let bgReq = try fixture.makeRequest(label: "lpm-bg", weightClass: .light, priority: .background)
-        let bgTask = Task {
-            try await scheduler.submit(bgReq) { ctx in
-                ctx.reportProgress(AnalysisProgress(fraction: 0.25, stage: "Step 1"))
-                step1.open()
-                await allowCheckpoint.wait()
-                try await ctx.checkpoint()
-                ctx.reportProgress(AnalysisProgress(fraction: 1.0, stage: "Done"))
-                return "bg-done"
-            }
-        }
-        await step1.wait()
-        await scheduler.setLowPowerMode(true)
-        allowCheckpoint.open()
-        try await waitUntil { await scheduler.activeJobs().first?.state == .paused(.lowPowerMode) }
-
-        let pausedSnapshot = await scheduler.activeJobs()
-        #expect(pausedSnapshot.first?.state == .paused(.lowPowerMode))
-
-        // Interactive still runs while LPM is active!
-        let intReq = try fixture.makeRequest(label: "lpm-int", weightClass: .light, priority: .interactive)
-        let intResult = try await scheduler.submit(intReq) { _ in "int-ok" }
-        #expect(intResult == "int-ok")
-
-        // Turning LPM off resumes immediately!
-        await scheduler.setLowPowerMode(false)
-        #expect(try await bgTask.value == "bg-done")
-
-        // 1b. Thermal .serious pauses background/selection and caps interactive to max 1 concurrent.
-        await scheduler.setThermalState(.serious)
-        let seriousBgReq = try fixture.makeRequest(label: "serious-bg", weightClass: .light, priority: .selection)
-        let seriousBgTask = Task { try await scheduler.submit(seriousBgReq) { _ in "serious-bg-done" } }
-        try await waitUntil { await scheduler.activeJobs().first?.state == .paused(.thermalSerious) }
-        #expect(await scheduler.activeJobs().first?.state == .paused(.thermalSerious))
-
-        let seriousIntConcurrency = OSAllocatedUnfairLock<(cur: Int, max: Int)>(initialState: (0, 0))
-        let firstSeriousStarted = Gate()
-        let releaseSerious = Gate()
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            for i in 0..<2 {
-                let req = try fixture.makeRequest(label: "serious-int-\(i)", weightClass: .light, priority: .interactive)
-                group.addTask {
-                    try await scheduler.submit(req) { _ in
-                        seriousIntConcurrency.withLock {
-                            $0.cur += 1
-                            $0.max = max($0.max, $0.cur)
-                        }
-                        firstSeriousStarted.open()
-                        await releaseSerious.wait()
-                        seriousIntConcurrency.withLock { $0.cur -= 1 }
-                    }
+        /// Runs a job up to its checkpoint, holds it with `hold`, and waits until it has paused.
+        func pauseRunning(_ job: AnalysisJobRequest, as reason: AnalysisPauseReason,
+                          hold: () async -> Void) async throws -> Task<String, any Error> {
+            let started = Gate(), reachCheckpoint = Gate()
+            let task = Task {
+                try await scheduler.submit(job) { context in
+                    started.open()
+                    await reachCheckpoint.wait()
+                    try await context.checkpoint()
+                    return job.title
                 }
             }
-            await firstSeriousStarted.wait()
-            try await waitUntil {
-                let jobs = await scheduler.activeJobs()
-                return jobs.filter { $0.priority == .interactive }.count == 2
-            }
-            let interactiveJobs = await scheduler.activeJobs().filter { $0.priority == .interactive }
-            #expect(interactiveJobs.filter { $0.state == .running }.count == 1)
-            #expect(interactiveJobs.filter { $0.state == .queued }.count == 1)
-            releaseSerious.open()
-            try await group.waitForAll()
-        }
-        #expect(seriousIntConcurrency.withLock { $0.max } == 1)
-
-        await scheduler.setThermalState(.nominal)
-        #expect(try await seriousBgTask.value == "serious-bg-done")
-
-        // 2. Thermal .critical pauses interactive too; cooling waits hysteresis; runNow overrides immediately.
-        await scheduler.setThermalState(.critical)
-        let critReq = try fixture.makeRequest(label: "crit-int", weightClass: .light, priority: .interactive)
-        let critTask = Task {
-            try await scheduler.submit(critReq) { ctx in
-                try await ctx.checkpoint()
-                return "crit-done"
-            }
-        }
-        try await waitUntil { await scheduler.activeJobs().first?.state == .paused(.thermalCritical) }
-        #expect(await scheduler.activeJobs().first?.state == .paused(.thermalCritical))
-
-        // Drop thermal back to .nominal -> still held during 50 ms hysteresis!
-        await scheduler.setThermalState(.nominal)
-        try await Task.sleep(for: .milliseconds(15))
-        #expect(await scheduler.activeJobs().first?.state == .paused(.thermalCritical))
-
-        // Wait past 50 ms hysteresis -> automatically resumes and finishes!
-        #expect(try await critTask.value == "crit-done")
-
-        // 3. runNow overrides active thermal .critical immediately.
-        await scheduler.setThermalState(.critical)
-        let overrideReq = try fixture.makeRequest(label: "run-now", weightClass: .light, priority: .background)
-        let overrideTask = Task {
-            try await scheduler.submit(overrideReq) { ctx in
-                try await ctx.checkpoint()
-                return "override-ok"
-            }
-        }
-        try await waitUntil { await scheduler.activeJobs().first?.state == .paused(.thermalCritical) }
-        #expect(await scheduler.activeJobs().first?.state == .paused(.thermalCritical))
-        await scheduler.runNow(jobID: overrideReq.id)
-        #expect(try await overrideTask.value == "override-ok")
-
-        // 4. Memory pressure critical pauses background and resumes immediately when cleared.
-        await scheduler.setThermalState(.nominal)
-        let probeAfterThermalReq = try fixture.makeRequest(label: "thermal-clear-probe", weightClass: .light, priority: .background)
-        #expect(try await scheduler.submit(probeAfterThermalReq) { _ in "ready" } == "ready")
-        await scheduler.setMemoryPressureCritical(true)
-        let memReq = try fixture.makeRequest(label: "mem-bg", weightClass: .light, priority: .selection)
-        let memTask = Task {
-            try await scheduler.submit(memReq) { _ in "mem-ok" }
-        }
-        try await waitUntil { await scheduler.activeJobs().first?.state == .paused(.memoryPressure) }
-        #expect(await scheduler.activeJobs().first?.state == .paused(.memoryPressure))
-        await scheduler.setMemoryPressureCritical(false)
-        #expect(try await memTask.value == "mem-ok")
-
-        let recordedEvents = events.withLock { $0 }
-        #expect(recordedEvents.contains(.paused(.lowPowerMode)))
-        #expect(recordedEvents.contains(.resumed))
-        #expect(recordedEvents.contains(.completed))
-    }
-
-    @Test func checkpointResumeRespectsConcurrencyCapForClearRunNowAndBoost() async throws {
-        let fixture = try Fixture()
-        let scheduler = AnalysisScheduler(
-            cache: nil,
-            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
-            pauseOnLowPowerMode: true,
-            initialResourceState: SystemResourceState(),
-            observeSystemNotifications: false
-        )
-
-        enum ResumeTrigger {
-            case clearPause
-            case runNow
-            case boost
+            await started.wait()
+            await hold()
+            reachCheckpoint.open()
+            try await waitUntil { await state(of: job, in: scheduler) == .paused(reason) }
+            return task
         }
 
-        for (index, trigger) in [ResumeTrigger.clearPause, .runNow, .boost].enumerated() {
-            let concurrency = OSAllocatedUnfairLock<(cur: Int, max: Int)>(initialState: (0, 0))
-            let h1AtGate = Gate()
-            let allowH1Checkpoint = Gate()
-            let h1Resumed = Gate()
-            let h2Started = Gate()
-            let releaseH2 = Gate()
-
-            let h1Req = try fixture.makeRequest(
-                label: "cap-h1-\(index)",
-                source: fixture.sourceB,
-                weightClass: .heavy,
-                priority: .background
-            )
-            let h2Req = try fixture.makeRequest(
-                label: "cap-h2-\(index)",
-                source: fixture.sourceA,
-                weightClass: .heavy,
-                priority: .interactive
-            )
-
-            let h1Task = Task {
-                try await scheduler.submit(h1Req) { ctx in
-                    concurrency.withLock {
-                        $0.cur += 1
-                        $0.max = max($0.max, $0.cur)
-                    }
-                    h1AtGate.open()
-                    await allowH1Checkpoint.wait()
-                    // Release slot count before parking so we observe whether H1 resumes while H2 runs.
-                    concurrency.withLock { $0.cur -= 1 }
-                    try await ctx.checkpoint()
-                    concurrency.withLock {
-                        $0.cur += 1
-                        $0.max = max($0.max, $0.cur)
-                    }
-                    h1Resumed.open()
-                    concurrency.withLock { $0.cur -= 1 }
-                    return "h1-done"
-                }
-            }
-
-            await h1AtGate.wait()
+        // Low Power Mode pauses background work at its next checkpoint, and it goes on when the mode ends.
+        let lowPower = try await pauseRunning(request("Low power", priority: .background), as: .lowPowerMode) {
             await scheduler.setLowPowerMode(true)
-            allowH1Checkpoint.open()
-            try await waitUntil {
-                await scheduler.activeJobs().first(where: { $0.id == h1Req.id })?.state == .paused(.lowPowerMode)
-            }
-
-            // Start interactive heavy job H2 occupying the single heavy slot.
-            let h2Task = Task {
-                try await scheduler.submit(h2Req) { _ in
-                    concurrency.withLock {
-                        $0.cur += 1
-                        $0.max = max($0.max, $0.cur)
-                    }
-                    h2Started.open()
-                    await releaseH2.wait()
-                    concurrency.withLock { $0.cur -= 1 }
-                    return "h2-done"
-                }
-            }
-            await h2Started.wait()
-
-            // Trigger unpause while H2 still occupies the heavy slot.
-            switch trigger {
-            case .clearPause:
-                await scheduler.setLowPowerMode(false)
-            case .runNow:
-                await scheduler.runNow(jobID: h1Req.id)
-            case .boost:
-                await scheduler.boost(sourceURL: fixture.sourceB)
-            }
-
-            // H1 must stay waiting (queued) and NOT run concurrently with H2.
-            let snapWhileH2Runs = await scheduler.activeJobs()
-            #expect(snapWhileH2Runs.first(where: { $0.id == h2Req.id })?.state == .running)
-            #expect(snapWhileH2Runs.first(where: { $0.id == h1Req.id })?.state == .queued)
-            #expect(concurrency.withLock { $0.max } == 1)
-
-            // Release H2 -> H1 now acquires the heavy slot, resumes, and finishes.
-            releaseH2.open()
-            #expect(try await h2Task.value == "h2-done")
-            await h1Resumed.wait()
-            #expect(try await h1Task.value == "h1-done")
-            #expect(concurrency.withLock { $0.max } == 1)
-
-            await scheduler.setLowPowerMode(false)
         }
-    }
-
-    @Test func cancelledHeavyWorkerDrainsBeforeNextHeavyStarts() async throws {
-        let fixture = try Fixture()
-        let scheduler = AnalysisScheduler(
-            cache: nil,
-            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
-            initialResourceState: SystemResourceState(),
-            observeSystemNotifications: false
-        )
-
-        let h1Started = Gate()
-        let allowH1Exit = Gate()
-        let h2Started = OSAllocatedUnfairLock<Bool>(initialState: false)
-        let overlap = OSAllocatedUnfairLock<(active: Int, max: Int)>(initialState: (0, 0))
-
-        let h1Req = try fixture.makeRequest(label: "drain-h1", weightClass: .heavy, priority: .interactive)
-        let h2Req = try fixture.makeRequest(label: "drain-h2", weightClass: .heavy, priority: .interactive)
-
-        let h1Task = Task {
-            try await scheduler.submit(h1Req) { _ in
-                overlap.withLock {
-                    $0.active += 1
-                    $0.max = max($0.max, $0.active)
-                }
-                h1Started.open()
-                // Simulate a worker that finishes unwinding before exiting after cancellation.
-                await allowH1Exit.wait()
-                overlap.withLock { $0.active -= 1 }
-                return "h1"
-            }
-        }
-        await h1Started.wait()
-
-        let h2Task = Task {
-            try await scheduler.submit(h2Req) { _ in
-                h2Started.withLock { $0 = true }
-                overlap.withLock {
-                    $0.active += 1
-                    $0.max = max($0.max, $0.active)
-                }
-                overlap.withLock { $0.active -= 1 }
-                return "h2"
-            }
-        }
-        try await waitUntil { await scheduler.activeJobs().contains { $0.id == h2Req.id } }
-
-        // Cancel H1's subscriber while H1's worker is still blocked on allowH1Exit.
-        h1Task.cancel()
-        await #expect(throws: CancellationError.self) {
-            _ = try await h1Task.value
-        }
-
-        // Wait until H1 is removed from activeJobs; H2 must STILL be queued while H1 drains.
-        try await waitUntil { !(await scheduler.activeJobs().contains { $0.id == h1Req.id }) }
-        try await Task.sleep(for: .milliseconds(10))
-        #expect(!h2Started.withLock { $0 })
-        #expect(await scheduler.activeJobs().first(where: { $0.id == h2Req.id })?.state == .queued)
-
-        // Let H1 finish draining -> H2 now starts and completes with zero overlap.
-        allowH1Exit.open()
-        #expect(try await h2Task.value == "h2")
-        #expect(overlap.withLock { $0.max } == 1)
-    }
-
-    @Test func coalescedTypeMismatchErrorFanOutAndCancelByJobID() async throws {
-        struct SampleError: Error, Equatable {}
-
-        let fixture = try Fixture()
-        let scheduler = AnalysisScheduler(
-            cache: nil,
-            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
-            initialResourceState: SystemResourceState(),
-            observeSystemNotifications: false
-        )
-
-        // 1. Coalesced type mismatch: Int vs String on the same digest.
-        let startedMismatch = Gate()
-        let releaseMismatch = Gate()
-        let mismatchReq = try fixture.makeRequest(label: "type-mismatch", weightClass: .light, priority: .interactive)
-
-        let intSub = Task<Int, any Error> {
-            try await scheduler.submit(mismatchReq) { _ in
-                startedMismatch.open()
-                await releaseMismatch.wait()
-                return 123
-            }
-        }
-        await startedMismatch.wait()
-
-        let stringSub = Task<String, any Error> {
-            try await scheduler.submit(mismatchReq) { _ in
-                "unused"
-            }
-        }
-        try await waitUntil { await scheduler.activeJobs().first?.subscriberCount == 2 }
-        releaseMismatch.open()
-
-        #expect(try await intSub.value == 123)
-        let mismatchError = await #expect(throws: AnalysisSchedulerError.self) {
-            _ = try await stringSub.value
-        }
-        if case .coalescedTypeMismatch(let digest, _, _) = mismatchError {
-            #expect(digest == mismatchReq.cacheKey.digest)
-        } else {
-            Issue.record("Expected coalescedTypeMismatch error.")
-        }
-
-        // 2. Error fan-out to all coalesced subscribers.
-        let startedErr = Gate()
-        let releaseErr = Gate()
-        let errReq = try fixture.makeRequest(label: "error-fanout", weightClass: .light, priority: .interactive)
-
-        let errSub1 = Task<Int, any Error> {
-            try await scheduler.submit(errReq) { _ in
-                startedErr.open()
-                await releaseErr.wait()
-                throw SampleError()
-            }
-        }
-        await startedErr.wait()
-        let errSub2 = Task<Int, any Error> {
-            try await scheduler.submit(errReq) { _ in 0 }
-        }
-        try await waitUntil { await scheduler.activeJobs().first?.subscriberCount == 2 }
-        releaseErr.open()
-
-        await #expect(throws: SampleError.self) { _ = try await errSub1.value }
-        await #expect(throws: SampleError.self) { _ = try await errSub2.value }
-
-        // 3. cancel(jobID:) cancels all subscribers and the worker cleanly.
-        let startedCancel = Gate()
-        let workerCancelled = Gate()
-        let cancelReq = try fixture.makeRequest(label: "cancel-by-id", weightClass: .light, priority: .interactive)
-
-        let cSub1 = Task<Int, any Error> {
-            try await scheduler.submit(cancelReq) { _ in
-                startedCancel.open()
-                do {
-                    try await Task.sleep(for: .seconds(10))
-                } catch is CancellationError {
-                    workerCancelled.open()
-                    throw CancellationError()
-                }
-                return 1
-            }
-        }
-        await startedCancel.wait()
-        let cSub2 = Task<Int, any Error> {
-            try await scheduler.submit(cancelReq) { _ in 2 }
-        }
-        try await waitUntil { await scheduler.activeJobs().first?.subscriberCount == 2 }
-
-        await scheduler.cancel(jobID: cancelReq.id)
-        await #expect(throws: CancellationError.self) { _ = try await cSub1.value }
-        await #expect(throws: CancellationError.self) { _ = try await cSub2.value }
-        await workerCancelled.wait()
-        #expect(await scheduler.activeJobs().isEmpty)
-    }
-
-    @Test func submitCachedGenerationFencePreventsResurrectingClearedResult() async throws {
-        let fixture = try Fixture()
-        let cache = AnalysisCache(directory: fixture.cacheDir)
-        let scheduler = AnalysisScheduler(
-            cache: cache,
-            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
-            initialResourceState: SystemResourceState(),
-            observeSystemNotifications: false
-        )
-
-        let started = Gate()
-        let release = Gate()
-        let req = try fixture.makeRequest(label: "gen-fence", weightClass: .light, priority: .interactive)
-        let payload = Data("stale-after-clear".utf8)
-
-        let task = Task {
-            try await scheduler.submitCached(req) { _ in
-                started.open()
-                await release.wait()
-                return payload
-            }
-        }
-        await started.wait()
-
-        // Clear cache while work is in flight, advancing the cache generation.
-        _ = try cache.clear()
-
-        release.open()
-        let returned = try await task.value
-        #expect(returned == payload)
-        // Result MUST NOT be resurrected into the cleared cache.
-        let hitsAfterClear = try cache.get([req.cacheKey]).hits
-        let statsAfterClear = try cache.stats()
-        #expect(hitsAfterClear.isEmpty)
-        #expect(statsAfterClear.entries == 0)
-    }
-
-    @Test func playbackActivePausesBackgroundAndRunAllPausedNowResumes() async throws {
-        let fixture = try Fixture()
-        let scheduler = AnalysisScheduler(
-            cache: nil,
-            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
-            pauseOnLowPowerMode: true,
-            initialResourceState: SystemResourceState(),
-            observeSystemNotifications: false
-        )
-
-        await scheduler.setPlaybackActive(true)
-
-        let bg1Req = try fixture.makeRequest(label: "play-bg-1", source: fixture.sourceA, weightClass: .light, priority: .background)
-        let bg2Req = try fixture.makeRequest(label: "play-bg-2", source: fixture.sourceB, weightClass: .light, priority: .selection)
-        let bg1Task = Task { try await scheduler.submit(bg1Req) { _ in "bg1-ok" } }
-        let bg2Task = Task { try await scheduler.submit(bg2Req) { _ in "bg2-ok" } }
-
-        try await waitUntil {
-            let jobs = await scheduler.activeJobs()
-            return jobs.count == 2 && jobs.allSatisfy { $0.state == .paused(.playbackActive) }
-        }
-
-        let pausedSnapshots = await scheduler.activeJobs()
-        #expect(pausedSnapshots.allSatisfy { $0.pauseReason == .playbackActive })
-
-        // Interactive work still executes during active playback.
-        let intReq = try fixture.makeRequest(label: "play-int", weightClass: .light, priority: .interactive)
-        let intResult = try await scheduler.submit(intReq) { _ in "int-ok" }
-        #expect(intResult == "int-ok")
-
-        let summary = await scheduler.statusSummary()
-        #expect(summary.pausedCount == 2)
-        #expect(summary.pauseReason == .playbackActive)
-        #expect(summary.pausedByReason["playing"] == 2)
-        #expect(summary.isPlaybackActive)
-
-        // Filtering by an unrelated reason releases nothing.
-        let skipped = await scheduler.runAllPausedNow(reason: .lowPowerMode)
-        #expect(skipped.isEmpty)
-
-        // Run All Now for playback releases both paused background jobs immediately.
-        let released = await scheduler.runAllPausedNow(reason: .playbackActive)
-        #expect(Set(released) == Set([bg1Req.id, bg2Req.id]))
-
-        let bg1Result = try await bg1Task.value
-        let bg2Result = try await bg2Task.value
-        #expect(bg1Result == "bg1-ok")
-        #expect(bg2Result == "bg2-ok")
-
-        await scheduler.setPlaybackActive(false)
-        let afterClear = await scheduler.statusSummary()
-        #expect(afterClear.pausedCount == 0)
-        #expect(afterClear.pauseReason == nil)
-        #expect(!afterClear.isPlaybackActive)
-    }
-
-    @Test func userPauseResumeAndRunNowOverrideHoldsCleanly() async throws {
-        let fixture = try Fixture()
-        let scheduler = AnalysisScheduler(
-            cache: nil,
-            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
-            pauseOnLowPowerMode: true,
-            initialResourceState: SystemResourceState(),
-            observeSystemNotifications: false
-        )
-
-        // 1. Pause a running job at checkpoint -> resume respects active LPM -> runNow overrides both.
-        let started = Gate()
-        let allowCheckpoint = Gate()
-        let req1 = try fixture.makeRequest(label: "user-pause-running", weightClass: .light, priority: .background)
-        let task1 = Task {
-            try await scheduler.submit(req1) { ctx in
-                started.open()
-                await allowCheckpoint.wait()
-                try await ctx.checkpoint()
-                return "resumed-ok"
-            }
-        }
-        await started.wait()
-        await scheduler.pause(jobID: req1.id)
-        allowCheckpoint.open()
-
-        try await waitUntil {
-            await scheduler.activeJobs().first(where: { $0.id == req1.id })?.state == .paused(.userPaused)
-        }
-        let userPausedSnap = await scheduler.activeJobs().first(where: { $0.id == req1.id })
-        #expect(userPausedSnap?.pauseReason == .userPaused)
-
-        // Enabling LPM then calling resume(jobID:) clears user pause but transitions to LPM hold.
-        await scheduler.setLowPowerMode(true)
-        await scheduler.resume(jobID: req1.id)
-        try await waitUntil {
-            await scheduler.activeJobs().first(where: { $0.id == req1.id })?.state == .paused(.lowPowerMode)
-        }
-        let lpmSnap = await scheduler.activeJobs().first(where: { $0.id == req1.id })
-        #expect(lpmSnap?.pauseReason == .lowPowerMode)
-
-        // runNow(jobID:) overrides LPM immediately.
-        await scheduler.runNow(jobID: req1.id)
-        let result1 = try await task1.value
-        #expect(result1 == "resumed-ok")
-
-        // 2. Unfiltered runAllPausedNow() releases both user-paused and LPM-paused jobs together.
-        let userReq = try fixture.makeRequest(label: "mix-user", source: fixture.sourceA, weightClass: .light, priority: .interactive)
-        let lpmReq = try fixture.makeRequest(label: "mix-lpm", source: fixture.sourceB, weightClass: .light, priority: .background)
-        let userStarted = Gate()
-        let allowUserCheckpoint = Gate()
-
-        let userTask = Task {
-            try await scheduler.submit(userReq) { ctx in
-                userStarted.open()
-                await allowUserCheckpoint.wait()
-                try await ctx.checkpoint()
-                return "user-ok"
-            }
-        }
-        await userStarted.wait()
-        await scheduler.pause(jobID: userReq.id)
-        allowUserCheckpoint.open()
-
-        let lpmTask = Task {
-            try await scheduler.submit(lpmReq) { _ in "lpm-ok" }
-        }
-
-        try await waitUntil {
-            let jobs = await scheduler.activeJobs()
-            let hasUser = jobs.contains { $0.id == userReq.id && $0.pauseReason == .userPaused }
-            let hasLPM = jobs.contains { $0.id == lpmReq.id && $0.pauseReason == .lowPowerMode }
-            return hasUser && hasLPM
-        }
-
-        let releasedAll = await scheduler.runAllPausedNow()
-        #expect(Set(releasedAll) == Set([userReq.id, lpmReq.id]))
-
-        let userOut = try await userTask.value
-        let lpmOut = try await lpmTask.value
-        #expect(userOut == "user-ok")
-        #expect(lpmOut == "lpm-ok")
-
+        #expect(try await submit(request("Asked for in low power"), to: scheduler).value == "Asked for in low power")
         await scheduler.setLowPowerMode(false)
-    }
-}
+        #expect(try await lowPower.value == "Low power")
+        let reported = events.withLock { $0 }
+        #expect(reported.contains(.paused(.lowPowerMode)))
+        #expect(reported.contains(.resumed))
+        #expect(reported.contains(.completed))
 
-@Suite(.fastTest, .timeLimit(.minutes(1)))
-struct ModelDownloadResumePersistenceTests {
-    private final class Gate: @unchecked Sendable {
-        private let state = OSAllocatedUnfairLock<(opened: Bool, waiters: [CheckedContinuation<Void, Never>])>(
-            initialState: (false, [])
-        )
+        // Critical memory pressure holds everything the user isn't waiting for.
+        await scheduler.setMemoryPressureCritical(true)
+        let lowMemoryRequest = try request("Low memory", priority: .selection)
+        let lowMemory = submit(lowMemoryRequest, to: scheduler)
+        try await waitUntil { await state(of: lowMemoryRequest, in: scheduler) == .paused(.memoryPressure) }
+        await scheduler.setMemoryPressureCritical(false)
+        #expect(try await lowMemory.value == "Low memory")
 
-        func wait() async {
-            await withCheckedContinuation { cont in
-                let shouldResumeNow = state.withLock { s -> Bool in
-                    if s.opened { return true }
-                    s.waiters.append(cont)
-                    return false
-                }
-                if shouldResumeNow { cont.resume() }
-            }
+        // Playback does the same. Run All Now lets go only what waits for the reason it is given.
+        await scheduler.setPlaybackActive(true)
+        let duringPlayback = try [request("Playing 1", priority: .background),
+                                  request("Playing 2", source: fixture.otherSource, priority: .selection)]
+        let playbackTasks = duringPlayback.map { submit($0, to: scheduler) }
+        try await waitUntil { await scheduler.activeJobs().filter { $0.pauseReason == .playbackActive }.count == 2 }
+        #expect(try await submit(request("Asked for in playback"), to: scheduler).value == "Asked for in playback")
+        let playing = await scheduler.statusSummary()
+        #expect(playing.pausedCount == 2)
+        #expect(playing.pauseReason == .playbackActive)
+        #expect(playing.pausedByReason["playing"] == 2)
+        #expect(playing.isPlaybackActive)
+        #expect(await scheduler.runAllPausedNow(reason: .lowPowerMode).isEmpty)
+        #expect(Set(await scheduler.runAllPausedNow(reason: .playbackActive)) == Set(duringPlayback.map(\.id)))
+        for (job, task) in zip(duringPlayback, playbackTasks) { #expect(try await task.value == job.title) }
+        await scheduler.setPlaybackActive(false)
+        let stopped = await scheduler.statusSummary()
+        #expect(stopped.pausedCount == 0)
+        #expect(stopped.pauseReason == nil)
+        #expect(!stopped.isPlaybackActive)
+
+        // Resuming a job the user paused leaves it held by whatever else applies. Run Now lets it go.
+        let userPaused = try request("User paused", priority: .background)
+        let userPausedTask = try await pauseRunning(userPaused, as: .userPaused) { await scheduler.pause(jobID: userPaused.id) }
+        await scheduler.setLowPowerMode(true)
+        await scheduler.resume(jobID: userPaused.id)
+        try await waitUntil { await state(of: userPaused, in: scheduler) == .paused(.lowPowerMode) }
+        await scheduler.runNow(jobID: userPaused.id)
+        #expect(try await userPausedTask.value == "User paused")
+
+        // Run All Now without a reason lets everything go.
+        let byUser = try request("By the user"), byLowPower = try request("By low power", priority: .background)
+        let byUserTask = try await pauseRunning(byUser, as: .userPaused) { await scheduler.pause(jobID: byUser.id) }
+        let byLowPowerTask = submit(byLowPower, to: scheduler)
+        try await waitUntil { await state(of: byLowPower, in: scheduler) == .paused(.lowPowerMode) }
+        #expect(Set(await scheduler.runAllPausedNow()) == [byUser.id, byLowPower.id])
+        #expect(try await byUserTask.value == "By the user")
+        #expect(try await byLowPowerTask.value == "By low power")
+        await scheduler.setLowPowerMode(false)
+
+        // A hot Mac holds background work and runs one job at a time for the user.
+        await scheduler.setThermalState(.serious)
+        let whenHot = try request("Hot", priority: .selection)
+        let whenHotTask = submit(whenHot, to: scheduler)
+        try await waitUntil { await state(of: whenHot, in: scheduler) == .paused(.thermalSerious) }
+        let releaseHot = Gate()
+        let hotJobs = try (0..<2).map { try request("Asked for when hot \($0)") }
+        let hotTasks = hotJobs.map { job in Task { try await scheduler.submit(job) { _ in await releaseHot.wait() } } }
+        try await waitUntil { await scheduler.activeJobs().filter { $0.priority == .interactive }.count == 2 }
+        let hotStates = await scheduler.activeJobs().filter { $0.priority == .interactive }.map(\.state)
+        #expect(hotStates.filter { $0 == .running }.count == 1)
+        #expect(hotStates.filter { $0 == .queued }.count == 1)
+        releaseHot.open()
+        for task in hotTasks { try await task.value }
+
+        // Once it cools, held work goes on by itself after a moment.
+        await scheduler.setThermalState(.critical)
+        try await waitUntil { await state(of: whenHot, in: scheduler) == .paused(.thermalCritical) }
+        await scheduler.setThermalState(.nominal)
+        #expect(try await whenHotTask.value == "Hot")
+
+        // A critically hot one holds the user's jobs too. They stay held at first when it cools, unless Run Now is used.
+        let patient = makeScheduler(hysteresis: .seconds(3600))
+        await patient.setThermalState(.critical)
+        let critical = try request("Critical"), override = try request("Override")
+        let criticalTask = submit(critical, to: patient), overrideTask = submit(override, to: patient)
+        try await waitUntil {
+            await patient.activeJobs().filter { $0.state == .paused(.thermalCritical) }.count == 2
         }
-
-        func open() {
-            let waiters = state.withLock { s -> [CheckedContinuation<Void, Never>] in
-                s.opened = true
-                let list = s.waiters
-                s.waiters.removeAll()
-                return list
-            }
-            for w in waiters { w.resume() }
-        }
-    }
-
-    private final class PausableStubURLProtocol: URLProtocol, @unchecked Sendable {
-        enum Action: Sendable {
-            case partialHold(statusCode: Int, headers: [String: String], chunk: Data)
-            case complete(statusCode: Int, headers: [String: String], chunk: Data)
-        }
-
-        typealias Handler = @Sendable (URLRequest) -> Action
-
-        private static let handlers = OSAllocatedUnfairLock<[String: Handler]>(initialState: [:])
-
-        static func register(prefix: String, handler: @escaping Handler) {
-            handlers.withLock { $0[prefix] = handler }
-        }
-
-        static func unregister(prefix: String) {
-            handlers.withLock { _ = $0.removeValue(forKey: prefix) }
-        }
-
-        static func makeConfiguration() -> URLSessionConfiguration {
-            let config = URLSessionConfiguration.ephemeral
-            config.protocolClasses = [PausableStubURLProtocol.self]
-            config.httpCookieStorage = nil
-            config.urlCredentialStorage = nil
-            config.urlCache = nil
-            return config
-        }
-
-        override class func canInit(with request: URLRequest) -> Bool { true }
-        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-        override func startLoading() {
-            guard let url = request.url else {
-                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
-                return
-            }
-            let handler: Handler? = Self.handlers.withLock { table in
-                table.first { url.absoluteString.hasPrefix($0.key) }?.value
-            }
-            guard let handler else {
-                client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
-                return
-            }
-
-            switch handler(request) {
-            case .partialHold(let statusCode, let headers, let chunk):
-                let response = HTTPURLResponse(
-                    url: url,
-                    statusCode: statusCode,
-                    httpVersion: "HTTP/1.1",
-                    headerFields: headers
-                )!
-                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-                client?.urlProtocol(self, didLoad: chunk)
-                // Intentionally leave loading open until cancelled/paused via stopLoading().
-
-            case .complete(let statusCode, let headers, let chunk):
-                let response = HTTPURLResponse(
-                    url: url,
-                    statusCode: statusCode,
-                    httpVersion: "HTTP/1.1",
-                    headerFields: headers
-                )!
-                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-                client?.urlProtocol(self, didLoad: chunk)
-                client?.urlProtocolDidFinishLoading(self)
-            }
-        }
-
-        override func stopLoading() {}
-    }
-
-    @Test func resumeStorePersistsMetadataAndResumeDataAcrossReinit() throws {
-        let scratch = FileManager.default.temporaryDirectory
-            .appendingPathComponent("lutty-resume-store-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: scratch) }
-
-        let url = try #require(URL(string: "https://huggingface.co/apple/model-test/weights.bin"))
-        let partialURL = scratch.appending(path: "weights.bin.partial")
-        let key = ModelDownloadResumeStore.key(for: url, partialURL: partialURL)
-        let mockResumeData = Data("mock-urlsession-resume-plist".utf8)
-
-        let store1 = ModelDownloadResumeStore(baseDirectory: scratch.appending(path: "resume", directoryHint: .isDirectory))
-        let input = PersistedDownloadResume(
-            key: key,
-            url: url,
-            partialPath: partialURL.standardizedFileURL.path,
-            expectedBytes: 1024,
-            bytesReceived: 512,
-            modelID: "depth-v2",
-            displayTitle: "Depth Anything V2 Small"
-        )
-        let saved = try store1.save(input, resumeData: mockResumeData)
-        #expect(saved.hasSavedProgress)
-        #expect(saved.fraction == 0.5)
-        #expect(saved.resumeDataFileName != nil)
-
-        // Simulate app relaunch with a new store instance pointing at the same base directory.
-        let store2 = ModelDownloadResumeStore(baseDirectory: scratch.appending(path: "resume", directoryHint: .isDirectory))
-        let all = store2.loadAll()
-        #expect(all.count == 1)
-        #expect(all.first?.modelID == "depth-v2")
-        #expect(all.first?.displayTitle == "Depth Anything V2 Small")
-        #expect(all.first?.bytesReceived == 512)
-
-        let loaded = store2.load(forKey: key)
-        #expect(loaded?.record.bytesReceived == 512)
-        #expect(loaded?.resumeData == mockResumeData)
-
-        store2.remove(forKey: key)
-        #expect(store2.loadAll().isEmpty)
-        #expect(store2.load(forKey: key) == nil)
-    }
-
-    @Test func transportPausePersistsBytesAndResumesFromSavedOffsetAcrossRelaunch() async throws {
-        let scratch = FileManager.default.temporaryDirectory
-            .appendingPathComponent("lutty-transport-pause-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: scratch) }
-
-        let resumeDir = scratch.appending(path: "resume", directoryHint: .isDirectory)
-        let partialURL = scratch.appending(path: "weights.bin.partial")
-        let payload = Data((0..<128).map { UInt8($0) })
-        let firstHalf = Data(payload.prefix(64))
-        let secondHalf = Data(payload.dropFirst(64))
-
-        let token = UUID().uuidString
-        let prefix = "https://huggingface.co/apple/pause-resume-\(token)/"
-        let url = try #require(URL(string: "\(prefix)weights.bin"))
-        let recordedRanges = OSAllocatedUnfairLock<[String?]>(initialState: [])
-
-        PausableStubURLProtocol.register(prefix: prefix) { request in
-            let range = request.value(forHTTPHeaderField: "Range")
-            recordedRanges.withLock { $0.append(range) }
-            if range == "bytes=64-" {
-                return .complete(
-                    statusCode: 206,
-                    headers: [
-                        "Content-Type": "application/octet-stream",
-                        "Content-Range": "bytes 64-127/128",
-                        "Content-Length": "64",
-                    ],
-                    chunk: secondHalf
-                )
-            }
-            return .partialHold(
-                statusCode: 200,
-                headers: [
-                    "Content-Type": "application/octet-stream",
-                    "Content-Length": "128",
-                ],
-                chunk: firstHalf
-            )
-        }
-        defer { PausableStubURLProtocol.unregister(prefix: prefix) }
-
-        // Session 1: download first 64 bytes, pause, and persist resume metadata to disk.
-        let store1 = ModelDownloadResumeStore(baseDirectory: resumeDir)
-        let transport1 = URLSessionModelTransport(
-            configuration: PausableStubURLProtocol.makeConfiguration(),
-            resumeStore: store1
-        )
-        let firstHalfWritten = Gate()
-        let task1 = Task {
-            defer { firstHalfWritten.open() }
-            try await transport1.download(
-                url: url,
-                to: partialURL,
-                expectedBytes: Int64(payload.count)
-            ) { progress in
-                if progress.bytesReceived >= 64 {
-                    firstHalfWritten.open()
-                }
-            }
-        }
-
-        await firstHalfWritten.wait()
-        let persisted = await transport1.pauseDownload(partialURL: partialURL)
-        #expect(persisted != nil)
-        #expect(persisted?.bytesReceived == 64)
-        #expect(persisted?.expectedBytes == 128)
-
-        var caughtCancellation = false
-        do {
-            try await task1.value
-        } catch is CancellationError {
-            caughtCancellation = true
-        }
-        #expect(caughtCancellation)
-
-        // Session 2 (simulated relaunch): fresh store + transport sees saved resume and finishes via HTTP 206.
-        let store2 = ModelDownloadResumeStore(baseDirectory: resumeDir)
-        let transport2 = URLSessionModelTransport(
-            configuration: PausableStubURLProtocol.makeConfiguration(),
-            resumeStore: store2
-        )
-        let relaunchResumes = transport2.savedResumes()
-        #expect(relaunchResumes.count == 1)
-        #expect(relaunchResumes.first?.bytesReceived == 64)
-
-        try await transport2.download(
-            url: url,
-            to: partialURL,
-            expectedBytes: Int64(payload.count)
-        ) { _ in }
-
-        let finalData = try Data(contentsOf: partialURL)
-        let ranges = recordedRanges.withLock { $0 }
-        let remainingResumes = transport2.savedResumes()
-        #expect(finalData == payload)
-        #expect(ranges == [nil, "bytes=64-"])
-        #expect(remainingResumes.isEmpty)
-    }
-
-    @Test func downloadResumableFallsBackWhenPersistedResumeDataIsStale() async throws {
-        let scratch = FileManager.default.temporaryDirectory
-            .appendingPathComponent("lutty-stale-resumedata-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: scratch) }
-
-        let resumeDir = scratch.appending(path: "resume", directoryHint: .isDirectory)
-        let partialURL = scratch.appending(path: "weights.bin.partial")
-        let payload = Data((0..<96).map { UInt8($0) })
-        let firstThird = Data(payload.prefix(32))
-        let remainder = Data(payload.dropFirst(32))
-
-        // Seed partial bytes on disk AND a stale/corrupt URLSession resumeData file (simulating OS temp purge after reboot).
-        try firstThird.write(to: partialURL)
-
-        let token = UUID().uuidString
-        let prefix = "https://huggingface.co/apple/stale-resume-\(token)/"
-        let url = try #require(URL(string: "\(prefix)weights.bin"))
-        let key = ModelDownloadResumeStore.key(for: url, partialURL: partialURL)
-
-        let store = ModelDownloadResumeStore(baseDirectory: resumeDir)
-        _ = try store.save(
-            PersistedDownloadResume(
-                key: key,
-                url: url,
-                partialPath: partialURL.standardizedFileURL.path,
-                expectedBytes: Int64(payload.count),
-                bytesReceived: Int64(firstThird.count),
-                modelID: "depth-v2",
-                displayTitle: "Depth Anything V2 Small"
-            ),
-            resumeData: Data("corrupt-or-purged-resume-data".utf8)
-        )
-
-        let recordedRanges = OSAllocatedUnfairLock<[String?]>(initialState: [])
-        PausableStubURLProtocol.register(prefix: prefix) { request in
-            let range = request.value(forHTTPHeaderField: "Range")
-            recordedRanges.withLock { $0.append(range) }
-            if range == "bytes=32-" {
-                return .complete(
-                    statusCode: 206,
-                    headers: [
-                        "Content-Type": "application/octet-stream",
-                        "Content-Range": "bytes 32-95/96",
-                        "Content-Length": "64",
-                    ],
-                    chunk: remainder
-                )
-            }
-            return .complete(
-                statusCode: 200,
-                headers: [
-                    "Content-Type": "application/octet-stream",
-                    "Content-Length": "96",
-                ],
-                chunk: payload
-            )
-        }
-        defer { PausableStubURLProtocol.unregister(prefix: prefix) }
-
-        let transport = URLSessionModelTransport(
-            configuration: PausableStubURLProtocol.makeConfiguration(),
-            resumeStore: store
-        )
-        try await transport.downloadResumable(
-            key: key,
-            modelID: "depth-v2",
-            displayTitle: "Depth Anything V2 Small",
-            url: url,
-            to: partialURL,
-            expectedBytes: Int64(payload.count)
-        ) { _ in }
-
-        #expect(try Data(contentsOf: partialURL) == payload)
-        #expect(transport.savedResumes().isEmpty)
-        #expect(recordedRanges.withLock { $0 }.contains("bytes=32-"))
+        await patient.runNow(jobID: override.id)
+        #expect(try await overrideTask.value == "Override")
+        await patient.setThermalState(.nominal)
+        #expect(await state(of: critical, in: patient) == .paused(.thermalCritical))
+        await patient.runNow(jobID: critical.id)
+        #expect(try await criticalTask.value == "Critical")
     }
 }
