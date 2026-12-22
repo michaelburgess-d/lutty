@@ -711,7 +711,7 @@ class Tour:
         self.add_brush_mask("preset.dodge")
         self.step("paint the mask", self.paint([(0.30, 0.35), (0.55, 0.30), (0.70, 0.45), (0.50, 0.60), (0.30, 0.55)]))
         self.shot(f"{prefix}-styles-mask-painting", f"{prefix}: painting a Dodge brush mask on the preview")
-        s.press(r"^AXButton\|\|(Done|‹ Whole Picture|Whole Picture)\|", settle=1.0)
+        s.press(r"^AXButton\|\|(Done|‹ Whole Picture|Whole Picture|Back to Whole Picture)\|", settle=1.0)
         self.shot(f"{prefix}-styles-masks", f"{prefix}: the mask in the Local Masks list", expand=True)
 
     def complex_picture(self, prefix: str, aspect: str, retouch: str) -> None:

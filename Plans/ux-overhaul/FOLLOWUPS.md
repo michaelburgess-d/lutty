@@ -58,3 +58,10 @@ Work passed to a later wave. Delete a line when it is done.
 - The capture stopped at `photo-batch`: the app left a command unanswered for 15 s after 110 states, with no crash report. Going from Text to Batch in a fresh app worked. Being repeated with a watcher that samples a stalled app. A release blocker if it is a hang.
 - Measured after round one at 1440×900, 110 states against 177, so only the shares and contrast compare directly: picture 36.3 % of the window for video (was 10.0–17.8 %) and 50.2 % for photos (unchanged). Lowest secondary contrast 5.57 (was 4.24), muted 4.61 (was 2.06).
 
+## From 2A's wave 2 report (coordinator)
+
+- Doc updates: DESIGN-GUIDE §5.5; DESIGN.md's Depth Effects row (`picture.depth.bokeh` is now `picture.depth.blur` and `picture.depth.haze`).
+- Check on screen: section-header popovers attached to a `Menu`; style preview on keyboard focus in the grid; saving a mask's name when its header disappears; "Noise Reduction" at 368 pt; the Smart Masks tutorial, where choosing Subject completes two steps.
+- Brighten Face lightens whole people unless the photo has a camera skin mask. A real face mask is new engine work: `Docs/OPEN_ISSUES.md`.
+- Retouched files now count as edited, so old projects will show more edited marks. Changelog.
+
