@@ -1345,7 +1345,7 @@ This pass ran on branch `worktree-expert-pass` and is merged into `main` in `d0c
 - **Auto Frame at the original handoff.** Its edits are merged because the package builds, but nobody has reviewed them. `AutoFrame.swift` grew by about 1,000 lines. To do:
   - Review the rewrite.
   - Run the Auto Frame tests with a time limit.
-  - Record level-detection accuracy at known tilts. `Tests/LuttyCoreTests/AutoFrameProbeTests.swift` is a measurement harness that runs only when `LUTTY_AUTOFRAME_PROBE` points to an output folder; one earlier run took more than 10 minutes. Turn it into a script, or keep it gated.
+  - Record level-detection accuracy at known tilts. The old measurement harness, `AutoFrameProbeTests`, was removed on 22 December 2026; write a script in `Scripts/` if this is needed.
   - Check abstention when there is no reference line, and that faces and heads are never cropped.
   - Check video sampling cost and cancellation.
   - Check recipe and automation application per target.

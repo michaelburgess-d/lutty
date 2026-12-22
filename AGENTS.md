@@ -18,7 +18,7 @@ Scripts/dev build                       # Default `fast` profile: Lutty.app ONLY
 Scripts/dev build --profile complete    # Lutty.app + lutty-cli + Lutty_Models.bundle
 Scripts/dev build --profile core        # LuttyCore library only
 Scripts/dev check                       # All 8 static checkers in one shared-lexer pass (~1s)
-Scripts/dev test                        # Default Swift `fast` tier (11 modular targets; never builds lutty-cli or probes)
+Scripts/dev test                        # Default Swift `fast` tier (11 modular targets; never builds lutty-cli)
 Scripts/dev test --changed              # Only build & run Swift test targets affected by git diff
 Scripts/dev test all --filter 'GeometryTests|PictureControlsTests'
 Scripts/dev test cli                    # Default `smoke` tier (13 scenarios, <5s, zero Samples/FFmpeg; builds lutty-cli on demand)
@@ -27,9 +27,8 @@ Scripts/dev test parity                 # Strict 323/323 CLI parity check
 Scripts/dev test media
 Scripts/dev test all
 Scripts/dev test cli --tier full        # All 149 headless CLI scenarios (parallel --jobs 4)
-Scripts/dev test probes                 # Opt-in LuttyProbesTests (sets LUTTY_INCLUDE_PROBES=1)
 Scripts/dev release shared vX.Y.Z       # Locked atomic ~/Shared/lutty publish + auto verification
-Scripts/dev release github vX.Y.Z       # Fail-fast preflight + atomic gh release create (Lutty.app only)
+Scripts/dev release github vX.Y.Z       # Every test + atomic gh release create (Lutty.app only)
 ```
 
 All build, static check, test, model, and release workflows go through `Scripts/dev` (`Scripts/lutty_dev/`).
@@ -54,8 +53,19 @@ Compile and test cycles are the expensive part. Do more thinking and editing per
 5. **Write tests that are small and bounded.**
    - Use tiny generated images and clips, such as 64×36 pixels and one second, rather than the bundled 1080p, 4K or RAW samples, unless the test needs real footage.
    - Give each suite a `.timeLimit`.
-   - Use LUTTY_EXPORT_SOAK=1 with the media tier to opt into the repeated export test. Stress runs, accuracy sweeps and benchmarks belong in `Scripts/` and print numbers. They are not tests. If one must live in the test target, gate it behind an environment variable, as `AutoFrameProbeTests` does with `LUTTY_AUTOFRAME_PROBE`.
+   - Use LUTTY_EXPORT_SOAK=1 with the media tier to opt into the repeated export test. Stress runs, accuracy sweeps and benchmarks belong in `Scripts/` and print numbers. They are not tests.
 6. **Don't busy-wait.** If the build is broken by someone else's in-progress code, wait a few minutes before retrying. Don't loop rebuilds.
+
+## Which tests to write
+
+The owner cut the Swift tests from 2,995 to about 700, and 720 is the limit. Most of what went repeated another test or restated the code.
+
+- **Write one for** lost work, a wrong picture or sound, a preview that differs from the export, privacy, money, and bugs that came back.
+- **Don't write one for** default values, labels, simple JSON round trips, code that only passes values on, or anything the command-line scenarios already prove.
+- **Look for a home first.** Add a case (`@Test(arguments:)`) or a step to the test that already covers the behaviour.
+- **See it fail.** Break the code on purpose and check that the test catches it, then restore the code.
+- **No silent passes.** A test must not return early, skip its check or compare something with itself. If a sample or tool is missing, use `.enabled(if:)` or `#require`.
+- **No fixed waits.** Wait for the event itself, with a limit.
 
 ## Using subagents
 

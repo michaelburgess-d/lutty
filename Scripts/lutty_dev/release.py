@@ -181,7 +181,6 @@ def run_preflight(
     mode: str,
     tag: str | None = None,
     version: str | None = None,
-    with_cli: bool = False,
     prerelease_override: bool | None = None,
     clean_only: bool = False,
     skip_checks: bool = False,
@@ -298,15 +297,16 @@ def run_preflight(
         if rc != 0:
             raise RuntimeError(f"Static checks failed with exit code {rc}.")
 
-    # Gate 6: Fast test gate (skippable only via explicit --skip-tests)
+    # Gate 6: Every test (skippable only via explicit --skip-tests). The Swift suite is small because the full
+    # command-line tier covers the whole program, so a release needs both.
     if not skip_tests and not dry_run:
-        rc = swift_tests_runner(repo_root, config, tier="fast")
+        for tier in ("fast", "media"):
+            rc = swift_tests_runner(repo_root, config, tier=tier)
+            if rc != 0:
+                raise RuntimeError(f"The {tier} Swift tests failed with exit code {rc}.")
+        rc = cli_tests_runner(repo_root, config, tier="full")
         if rc != 0:
-            raise RuntimeError(f"Fast Swift tests failed with exit code {rc}.")
-        if with_cli or mode == "shared":
-            rc_cli = cli_tests_runner(repo_root, config, tier="smoke")
-            if rc_cli != 0:
-                raise RuntimeError(f"CLI smoke tests failed with exit code {rc_cli}.")
+            raise RuntimeError(f"The command-line tests failed with exit code {rc}.")
 
     return PreflightResult(
         mode=mode,
@@ -381,7 +381,6 @@ def release_local(
         config,
         mode="local",
         tag=tag,
-        with_cli=with_cli,
         prerelease_override=prerelease_override,
         clean_only=clean_only,
         skip_checks=skip_checks,
@@ -530,7 +529,6 @@ def release_shared(
         config,
         mode="shared",
         version=version,
-        with_cli=True,
         clean_only=clean_only,
         skip_checks=skip_checks,
         skip_tests=skip_tests,
@@ -634,7 +632,6 @@ def release_github(
         config,
         mode="github",
         tag=tag,
-        with_cli=with_cli,
         prerelease_override=prerelease_override,
         clean_only=True,
         skip_checks=skip_checks,
