@@ -52,12 +52,27 @@ def sh(cmd: list[str], check=True, timeout=60) -> str:
     return r.stdout
 
 
+CAPTURE_ID = "com.michaelburgess-d.lutty.uicapture"  # never the real identifier: see isolated_copy
+
+
+def screen_locked() -> bool:
+    """While the screen is locked, windows render blank and the accessibility tree is empty."""
+    root = subprocess.run(["/usr/sbin/ioreg", "-n", "Root", "-d1", "-a"], capture_output=True, text=True).stdout
+    return re.search(r"CGSSessionScreenIsLocked</key>\s*<true/>", root) is not None
+
+
+def require_unlocked() -> None:
+    if screen_locked():
+        sys.exit("The screen is locked, so windows would capture blank. Unlock the Mac, then run again "
+                 "(tour --append --passes … continues an earlier capture).")
+
+
 def build(force=False) -> None:
     BUILD.mkdir(parents=True, exist_ok=True)
     src_m, src_ax = HERE / "LuttyUICapture.m", HERE / "lutty-ax.swift"
     if force or not DYLIB.exists() or DYLIB.stat().st_mtime < src_m.stat().st_mtime:
         sh(["clang", "-dynamiclib", "-fobjc-arc", "-Wno-deprecated-declarations", "-framework", "AppKit",
-            "-framework", "AVFoundation", "-framework", "CoreGraphics", str(src_m), "-o", str(DYLIB)], timeout=300)
+            "-framework", "AVFoundation", "-framework", "CoreGraphics", "-framework", "Security", str(src_m), "-o", str(DYLIB)], timeout=300)
     if force or not AX.exists() or AX.stat().st_mtime < src_ax.stat().st_mtime:
         sh(["swiftc", "-O", str(src_ax), "-o", str(AX)], timeout=300)
 
@@ -199,6 +214,7 @@ class Session:
 
     # ---- snapshots ---------------------------------------------------------------------------------------
     def snap(self, name: str, ax_dump=True) -> Path:
+        require_unlocked()
         for p in self.raw.glob(f"{name}__w*.png"):
             p.unlink()
         self.cmd(f"snap {name}")
@@ -307,6 +323,21 @@ def build_app_args(
     return args
 
 
+def isolated_copy(app: Path) -> Path:
+    """The app under its own bundle identifier, with empty preferences.
+
+    CFFIXED_USER_HOME moves files, but preferences go through cfprefsd by bundle identifier. Without this the capture
+    reads and writes the person's real Lutty preferences, and can use their Cloud AI key.
+    """
+    copy = BUILD / "app" / "Lutty.app"
+    shutil.rmtree(copy.parent, ignore_errors=True)
+    copy.parent.mkdir(parents=True)
+    sh(["/bin/cp", "-Rc", str(app), str(copy)], timeout=300)
+    sh(["/usr/libexec/PlistBuddy", "-c", f"Set :CFBundleIdentifier {CAPTURE_ID}", str(copy / "Contents/Info.plist")])
+    sh(["/usr/bin/codesign", "--force", "--sign", "-", str(copy)], timeout=300)
+    return copy
+
+
 def launch(
     app: Path,
     out: Path,
@@ -319,6 +350,7 @@ def launch(
     settings_overrides: dict[str, object] | None = None,
     extra_args: list[str] | None = None,
 ) -> Session:
+    require_unlocked()
     build()
     stop(quiet=True)
     if out.exists() and not append:
@@ -328,6 +360,9 @@ def launch(
     for stale in ("snap.log", "cmd", "menuname"):
         (raw / stale).unlink(missing_ok=True)
     home = BUILD / "home"
+    app = isolated_copy(app)
+    if fresh:
+        sh(["/usr/bin/defaults", "delete", CAPTURE_ID], check=False)
     if fresh and home.exists():
         shutil.rmtree(home)  # same starting state every run: first-launch defaults with the bundled examples
     for d in ("Library/Preferences", "Library/Application Support", "Library/Caches"):
@@ -429,17 +464,22 @@ class Tour:
                               "ax": f"ax/{name}.txt" if shot else None, "menus": menus or []})
         print(f"  {name}: {note}", flush=True)
 
-    def inspector_left(self) -> int:
-        stage = self.s.labels(r"\|lutty\.stage\|")
-        if stage:
-            x, _, w, _ = frame_of(stage[0])
-            return x + w
+    def in_inspector(self):
+        """A test for whether an element's x is in the inspector column, whichever side of the picture it is on."""
         win = self.s.labels("^AXWindow")
-        return (frame_of(win[0])[0] if win else 0) + 1280
+        wx, _, ww, _ = frame_of(win[0]) if win else (0, 0, 1710, 1073)
+        stage = self.s.labels(r"\|lutty\.stage\|")
+        if not stage:
+            return lambda x: x >= wx + 1280
+        x0, _, w, _ = frame_of(stage[0])
+        rail = 60
+        if x0 - wx > wx + ww - (x0 + w):  # inspector on the left, after the tab rail
+            return lambda x: wx + rail <= x < x0
+        return lambda x: x0 + w <= x < wx + ww - rail
 
     def menus_in(self, prefix: str, region: str) -> list[str]:
         """Record every menu (context or pull-down) reachable in a region: 'inspector', 'tray' or 'all'."""
-        left = self.inspector_left()
+        inside = self.in_inspector()
         found: list[str] = []
         seen_titles: dict[str, int] = {}
         for line in self.s.ax("actions", ".").splitlines():
@@ -448,7 +488,7 @@ class Tour:
                 continue
             index, label = int(m.group(1)), m.group(3)
             x = frame_of(label)[0]
-            if (region == "inspector" and x < left) or (region == "tray" and x >= left):
+            if (region == "inspector" and not inside(x)) or (region == "tray" and inside(x)):
                 continue
             title = field(label, 2) or field(label, 1) or field(label, 3) or "menu"
             n = seen_titles.get(title, 0)
@@ -481,9 +521,9 @@ class Tour:
             lab = s.labels(r"lutty\.inspector\.allSections")[0]
             if "Expand" in lab:
                 s.press(r"lutty\.inspector\.allSections", settle=1.0)
-                left = self.inspector_left()
+                inside = self.in_inspector()
                 for _ in range(3):  # nested sub-sections (Light, Color, ...) that Expand All leaves closed
-                    nested = [l for l in s.labels(r"\|lutty\.disclosure\.[^|]*\|.*v=Collapsed") if frame_of(l)[0] >= left]
+                    nested = [l for l in s.labels(r"\|lutty\.disclosure\.[^|]*\|.*v=Collapsed") if inside(frame_of(l)[0])]
                     if not nested:
                         break
                     for l in nested:
@@ -619,9 +659,9 @@ class Tour:
             self.s.press(r"lutty\.inspector\.allSections", settle=1.0)
 
     def expand_nested(self) -> None:
-        left = self.inspector_left()
+        inside = self.in_inspector()
         for _ in range(3):
-            nested = [l for l in self.s.labels(r"\|lutty\.disclosure\.[^|]*\|.*v=Collapsed") if frame_of(l)[0] >= left]
+            nested = [l for l in self.s.labels(r"\|lutty\.disclosure\.[^|]*\|.*v=Collapsed") if inside(frame_of(l)[0])]
             if not nested:
                 return
             for l in nested:

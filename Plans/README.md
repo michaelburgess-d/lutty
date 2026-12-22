@@ -7,6 +7,7 @@ See [`Docs/CHANGELOG.md`](../Docs/CHANGELOG.md) for shipped features and [`Docs/
 ## In development
 
 - [Find Frames](frame-finder/implementation.md) — search subtitles, timecodes and Moments, review nearby frames and extract stills from the CLI or viewer.
+- [UX overhaul](ux-overhaul/PLAN.md) — criteria, audits and staged fixes on `experiment/ux-overhaul`.
 
 ## Upcoming (`-NEXT`)
 
