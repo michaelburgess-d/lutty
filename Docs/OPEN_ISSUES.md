@@ -84,13 +84,14 @@ Plans and evidence are in `Plans/sony-a7c2/`. How to run the camera checks: `Pla
 
 ## Performance overhaul · 22 December 2026 (Plan 125)
 
-**Targets missed:** 27 of 39 CLI targets, and most of the app's. The numbers are in `Plans/125-performance-overhaul-NEXT.md`.
+**Targets missed:** 26 of 39 CLI targets, and most of the app's. The numbers are in `Plans/125-performance-overhaul-NEXT.md`.
 
 - **PNG stills** (`still.frame-24mp`, `frame-raw`, `preview-render`, `retouched-render`) — ImageIO compresses PNGs on one thread, and that is most of the time. A parallel writer took 24 MP frames from 1.77 s to 0.69 s, but was left out: pictures with a look or dithering came out one 8-bit level different in about 5% of values. Core Image's writer rounds images it doesn't know to be opaque in a way that no public render call reproduced.
 - **Plain video export** (`video.export-1080p-60s`, and probably `4k10`) — ffmpeg needs 10.0 s for the same hardware transcode, and Lutty takes 9.6 to 9.8 s. The media engine is the limit.
 - **Edited, cleaned-up and Composite exports, `unify.run`** — The export worker mostly waits for the GPU and encoder. In audio clean-up, RNNoise is the largest CPU cost.
 - **Retouched export** — 1.6× against a 3.5× target. Core Image rebuilds the graph for the border-matched heal on every frame, which costs about 7 ms.
-- **App** — Launch to first layout didn't improve on a quiet machine. Slider drags keep the main thread 41% busy against a 20% target; most of what remains is SwiftUI updating views, not Lutty's own code. Tab switches take 64 to 89 ms against 45 ms. Undo wasn't measured.
+- **App** — The new design uses up most of what the performance work gained: slider drags keep the main thread about 69% busy (78% in v2.0.0, 55% before the merge), the first picture takes 0.9 s (0.7 s), and tab switches have about 25 ms more to build (more with VoiceOver on). Two places to start: `WorkspaceTray.toolsRow`, which `ViewThatFits` builds up to seven times to find one that fits, and `InspectorColumnLayout`, whose ZStack alignment walks the whole panel.
+- **Normalise with Isolate Voice** — An export differs slightly from v2.0.0's: same level, difference 50 dB below the voice. The cause isn't known. The voice unit's output depends on how the audio is divided into blocks, so `AudioStageTape` replays and `AudioCalibrationCache.boundaries` are the places to look.
 - **Library and project commands, thumbnails, shots, moments, cull, stabilise, waveform and depth** — Between unchanged and 2.8× faster, below target. The remaining time wasn't broken down.
 
 **Not checked**
