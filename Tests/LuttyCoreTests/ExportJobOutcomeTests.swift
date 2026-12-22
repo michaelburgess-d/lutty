@@ -5,10 +5,9 @@ import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
-/// The ordinary export queue row and the quit prompt both read `ExportJobOutcome.run`, which wraps the
-/// production publication call. These checks drive that wrapper with the real exclusive publication and an
-/// injected copy, so a retained partial file, a clean cancellation and a known success are each reported
-/// as the row and quit prompt will show them.
+/// The export queue row and the quit prompt both read `ExportJobOutcome.run`, which wraps the production
+/// publication call. These tests drive it with the real exclusive publication and an injected copy, and check
+/// what the person is told against what is on disk.
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct ExportJobOutcomeTests {
     private let bytes = Data("finished export".utf8)
@@ -46,59 +45,94 @@ struct ExportJobOutcomeTests {
 
     private static func cancelCurrentTask() { withUnsafeCurrentTask { $0?.cancel() } }
 
-    /// A copy that kept four bytes at the destination and then failed with `code` while the job was being
-    /// cancelled, or (with `code` 0) stopped only because it was cancelled.
-    @Test(arguments: [Int32(0), EIO, ENOSPC])
-    func retainedCopyDuringCancellationKeepsItsLocationOnTheRow(_ code: Int32) async throws {
-        let scratch = try Scratch(bytes)
-        defer { try? FileManager.default.removeItem(at: scratch.directory) }
-        let outcome = await scratch.run {
-            try scratch.publish { fd, buffer, count in
-                let written = Darwin.write(fd, buffer, min(4, count))
-                Self.cancelCurrentTask()
-                guard code != 0 else { return written }
-                errno = code
-                return -1
+    enum Interruption: CaseIterable {
+        // Stopped after copying four bytes. The errors arrive while the job is also being cancelled.
+        case cancelledWhileCopying, quitWhileCopying, diskFull, overQuota, diskError
+        case failedBeforeCreatingTheFile, cancelledAfterTheFileWasSaved
+
+        var errorCode: Int32? {
+            switch self {
+            case .diskFull: ENOSPC
+            case .overQuota: EDQUOT
+            case .diskError: EIO
+            default: nil
             }
-        }.value
-        let reason = code == 0 ? "export cancelled" : String(cString: strerror(code))
-        let message = "Saving “output.mp4” did not finish (\(reason)). "
-            + "A file from this attempt may remain. Check \(scratch.destination.path)."
-        #expect(outcome == ExportJobOutcome(state: .failed, detail: message,
-                                            remaining: scratch.destination.standardizedFileURL,
-                                            diskFullVolume: code == ENOSPC ? ExportFailure.volume(for: scratch.destination) : nil))
-        #expect(try Data(contentsOf: scratch.destination) == bytes.prefix(4))
-        #expect(try Data(contentsOf: scratch.source) == bytes)
+        }
     }
 
-    /// The quit prompt cancels the running job's task from outside and waits for it, as
-    /// `Workspace.cancelAllExports` does. The retained file is then reported for the quit alert.
-    @Test func quitCancellationDuringCopyReportsTheRetainedFile() async throws {
+    @Test(arguments: Interruption.allCases)
+    func anInterruptedExportSaysWhatItLeftBehind(_ interruption: Interruption) async throws {
         let scratch = try Scratch(bytes)
         defer { try? FileManager.default.removeItem(at: scratch.directory) }
-        let started = DispatchSemaphore(value: 0)
-        let proceed = DispatchSemaphore(value: 0)
-        let task = scratch.run {
-            try scratch.publish { fd, buffer, count in
-                let written = Darwin.write(fd, buffer, min(4, count))
-                started.signal()
-                _ = proceed.wait(timeout: .now() + 20)
-                return written
+        let destination = scratch.destination
+        let outcome: ExportJobOutcome
+        switch interruption {
+        case .cancelledWhileCopying, .diskFull, .overQuota, .diskError:
+            outcome = await scratch.run {
+                try scratch.publish { fd, buffer, count in
+                    let isFirstWrite = lseek(fd, 0, SEEK_CUR) == 0
+                    guard let code = interruption.errorCode else {
+                        Self.cancelCurrentTask()
+                        return Darwin.write(fd, buffer, min(4, count))
+                    }
+                    if isFirstWrite { return Darwin.write(fd, buffer, min(4, count)) }
+                    Self.cancelCurrentTask()
+                    errno = code
+                    return -1
+                }
+            }.value
+        case .quitWhileCopying:
+            // Quitting cancels the running job from outside and waits for it.
+            let started = DispatchSemaphore(value: 0), proceed = DispatchSemaphore(value: 0)
+            let task = scratch.run {
+                try scratch.publish { fd, buffer, count in
+                    let written = Darwin.write(fd, buffer, min(4, count))
+                    started.signal()
+                    _ = proceed.wait(timeout: .now() + 20)
+                    return written
+                }
             }
-        }
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global().async {
-                _ = started.wait(timeout: .now() + 20)
-                continuation.resume()
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global().async {
+                    _ = started.wait(timeout: .now() + 20)
+                    continuation.resume()
+                }
             }
+            task.cancel()
+            proceed.signal()
+            outcome = await task.value
+        case .failedBeforeCreatingTheFile:
+            outcome = await scratch.run {
+                Self.cancelCurrentTask()
+                _ = try ExportPublication.publish(scratch.source, expected: scratch.expected, to: destination,
+                                                  using: UnifyFileSystem(rename: { _, _, _ in EIO }))
+            }.value
+        case .cancelledAfterTheFileWasSaved:
+            outcome = await scratch.run {
+                try scratch.publish { Darwin.write($0, $1, $2) }
+                Self.cancelCurrentTask()
+            }.value
         }
-        task.cancel()
-        proceed.signal()
-        let outcome = await task.value
-        #expect(outcome.state == .failed && outcome.remaining == scratch.destination.standardizedFileURL)
-        #expect(outcome.detail == "Saving “output.mp4” did not finish (export cancelled). "
-            + "A file from this attempt may remain. Check \(scratch.destination.path).")
-        #expect(try Data(contentsOf: scratch.destination) == bytes.prefix(4))
+
+        #expect(try Data(contentsOf: scratch.source) == bytes)
+        switch interruption {
+        case .cancelledWhileCopying, .quitWhileCopying, .diskFull, .overQuota, .diskError:
+            let reason = interruption.errorCode.map { String(cString: strerror($0)) } ?? "export cancelled"
+            let message = "Saving “output.mp4” did not finish (\(reason)). "
+                + "A file from this attempt may remain. Check \(destination.path)."
+            let outOfSpace = interruption == .diskFull || interruption == .overQuota
+            #expect(outcome == ExportJobOutcome(state: .failed, detail: message, remaining: destination.standardizedFileURL,
+                                                diskFullVolume: outOfSpace ? ExportFailure.volume(for: destination) : nil))
+            #expect(try Data(contentsOf: destination) == bytes.prefix(4))
+        case .failedBeforeCreatingTheFile:
+            #expect(outcome == ExportJobOutcome(state: .failed,
+                                                detail: "Could not save output.mp4: \(String(cString: strerror(EIO))).",
+                                                remaining: nil, diskFullVolume: nil))
+            #expect(!FileManager.default.fileExists(atPath: destination.path))
+        case .cancelledAfterTheFileWasSaved:
+            #expect(outcome == .done)
+            #expect(try Data(contentsOf: destination) == bytes)
+        }
     }
 
     /// Cancelled before the destination is created: a clean cancellation with nothing to report.
@@ -123,31 +157,13 @@ struct ExportJobOutcomeTests {
         }.value == .cancelled)
     }
 
-    /// A file-system failure before creation keeps its cause even when a cancellation was pending.
-    @Test func creationFailureDuringCancellationKeepsItsCause() async throws {
-        let scratch = try Scratch(bytes)
-        defer { try? FileManager.default.removeItem(at: scratch.directory) }
-        let fileSystem = UnifyFileSystem(rename: { _, _, _ in EIO })
-        let outcome = await scratch.run {
-            Self.cancelCurrentTask()
-            _ = try ExportPublication.publish(scratch.source, expected: scratch.expected, to: scratch.destination,
-                                              using: fileSystem)
-        }.value
-        #expect(outcome == ExportJobOutcome(state: .failed,
-                                            detail: "Could not save output.mp4: \(String(cString: strerror(EIO))).",
-                                            remaining: nil, diskFullVolume: nil))
-        #expect(!FileManager.default.fileExists(atPath: scratch.destination.path))
-    }
-
-    /// A cancellation that arrives after publication does not undo a verified success.
-    @Test func cancellationAfterPublicationKeepsTheSuccess() async throws {
-        let scratch = try Scratch(bytes)
-        defer { try? FileManager.default.removeItem(at: scratch.directory) }
-        let outcome = await scratch.run {
-            try scratch.publish { Darwin.write($0, $1, $2) }
-            Self.cancelCurrentTask()
-        }.value
-        #expect(outcome == .done)
-        #expect(try Data(contentsOf: scratch.destination) == bytes)
+    /// The banner over a finished run of several files.
+    @Test func aPartialFailureNamesTheFileTheReasonAndTheNextStep() {
+        let report = ExportRunReport(
+            outputs: (0..<18).map { URL(fileURLWithPath: "/photos/export/file-\($0).jpg") }, done: 18,
+            failures: [.init(file: "a.mov", reason: "The disk is full"), .init(file: "b.mov", reason: "Other")], cancelled: 0)
+        #expect(report.outcome == .partly)
+        #expect(report.title == "Exported 18 of 20 files")
+        #expect(report.detail == "In “export”. 2 failed. The first was a.mov: The disk is full. Fix that, then choose Retry.")
     }
 }

@@ -19,7 +19,7 @@ from .fixtures import (
     write_png,
     write_solid_png,
 )
-from .harness import CHART, PHOTO, SAMPLES, WARM, cli_path, digest, probe, scenario, setup
+from .harness import CHART, PHOTO, SAMPLES, WARM, cli_path, digest, ffprobe_movie, probe, scenario, setup
 
 
 @scenario(name="exports", tier="full", needs_samples=True, needs_ffprobe=True, tags=("export",))
@@ -625,13 +625,19 @@ def photo_export_presets(cli, root):
     )
     make_noisy_jpeg(noisy_jpg, width=1600, height=1200)
 
-    # Synthetic 1s 60fps clip
-    clip = media_dir / "clip60.mp4"
+    # Synthetic 1s 60fps clip that says where it was filmed
+    clip = media_dir / "clip60.mov"
     subprocess.run(
         ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=0x3366aa:s=128x72:r=60:d=1",
-         "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip)],
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-metadata", "location=+37.7749-122.4194/", str(clip)],
         check=True, capture_output=True, timeout=30,
     )
+
+    def movie_has_location(path):
+        tags = ffprobe_movie(path)["format"].get("tags", {})
+        return any("location" in key.lower() for key in tags)
+
+    assert movie_has_location(clip)
 
     def inspect_images(paths):
         return inspect_still_metadata(paths)
@@ -705,6 +711,13 @@ def photo_export_presets(cli, root):
     cli.call("media", "select", clip, env_overrides=presets_env)
     run_custom_video = cli.call("export", "run", root / "out-custom-video", "--preset", "custom", env_overrides=presets_env)
     assert run_custom_video["failures"] == 0 and Path(run_custom_video["jobs"][0]["output"]).suffix == ".mp4"
+
+    # Location is written only when it is asked for. The stills are checked with the others below.
+    assert not movie_has_location(run_custom_video["jobs"][0]["output"]), run_custom_video
+    run_video_with_location = cli.call("export", "run", root / "out-video-location", "--preset", "custom", "--location", "include",
+                                       env_overrides=presets_env)
+    assert run_video_with_location["failures"] == 0, run_video_with_location
+    assert movie_has_location(run_video_with_location["jobs"][0]["output"]), run_video_with_location
 
     # 9. vertical-hd on synthetic 60fps clip
     plan_vhd = cli.call("export", "plan", root / "p-vhd", "--preset", "vertical-hd", "--aspect", "set", env_overrides=presets_env)
@@ -789,7 +802,11 @@ def photo_export_presets(cli, root):
     assert all(p["id"] != "user:my-lab-print" for p in listed_after_remove)
 
     # 12. Inspect all exported stills via ImageIO in a single pass
-    meta = inspect_images([out_8x10_land, out_8x10_port, out_4x6, out_with_gps, out_no_meta, out_alpha, out_email, out_heif, out_user])
+    out_default = Path(run_custom_still["jobs"][0]["output"])
+    meta = inspect_images([out_default, out_8x10_land, out_8x10_port, out_4x6, out_with_gps, out_no_meta, out_alpha, out_email, out_heif, out_user])
+
+    m_default = meta[str(out_default)]
+    assert m_default["hasGPS"] is False and m_default.get("model") == "Lutty M1", m_default
 
     m_land = meta[str(out_8x10_land)]
     assert m_land["width"] == 3000 and m_land["height"] == 2400, m_land

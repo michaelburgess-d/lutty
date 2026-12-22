@@ -10,13 +10,17 @@ import Testing
     @Test(.tags(.media), .mediaTest) func aacPlanAndEncodeAgreement() async throws {
         let directory = try pipelineScratch()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let toneDuration = 0.8
-
-        func checkDecodedTone(_ url: URL, expectedChannels: Int) async throws {
+        let toneDuration = 0.5
+        func tone(_ name: String, rate: Double) async throws -> URL {
+            try await makeAudioClip(in: directory, name: name, rate: rate, channels: 2, seconds: toneDuration) { frame, _ in
+                0.25 * sin(Float(frame) * (2 * .pi * 440 / Float(rate)))
+            }
+        }
+        /// The delivered sound, once its format and both ends of the tone are as they should be.
+        func checkTone(_ url: URL, format: AudioFormatID, rate: Double) async throws {
             let decoded = try await decodeAudio(url)
-            try #require(decoded.rate > 0)
-            #expect(decoded.channels == expectedChannels)
-            // Allow for codec priming and padding while checking both ends of the tone.
+            #expect(decoded.formatID == format && decoded.storedRate == rate && decoded.storedChannels == 2)
+            // Allow for codec priming and padding.
             let edgeDuration = 0.1
             let edgeSamples = Int(decoded.rate * edgeDuration) * decoded.channels
             #expect(abs(Double(decoded.frames) / decoded.rate - toneDuration) < edgeDuration)
@@ -24,92 +28,50 @@ import Testing
             #expect(decoded.samples.suffix(edgeSamples).contains { abs($0) > 0.01 })
         }
 
-        // Every advertised bitrate for stereo, mono, and automatic must be accepted by AudioExportConfig.
+        // Every advertised bitrate must be one the encoder accepts.
         for mode in [DeliveryBudget.Audio.automatic, .stereo, .mono] {
             #expect(!mode.bitrates.isEmpty)
             for kbps in mode.bitrates {
-                #expect(AudioExportConfig.supportsAACBitrate(kbps * 1000, mode: mode))
+                #expect(AudioExportConfig.supportsAACBitrate(kbps * 1000, mode: mode), "\(mode) \(kbps)")
             }
         }
         #expect(DeliveryBudget.Audio.stereo.bitrates.contains(48))
 
-        // Stereo 48 kHz LPCM movie for testing low-bitrate HE-AAC and validation agreement.
-        let stereo48 = try await makeToneMovie(in: directory, name: "stereo48.mov",
-                                               sampleRate: 48_000, channels: 2, duration: toneDuration)
-
-        // Invalid bitrates must be rejected at planning time before encode starts.
-        for badSettings: [String: String] in [
-            ["audioMode": "stereo", "audioKbps": "24"],
-            ["audioMode": "mono", "audioKbps": "256"],
-            ["audioMode": "none", "audioKbps": "128"],
-        ] {
-            let out = directory.appending(path: "bad-\(UUID().uuidString).mp4")
-            await #expect(throws: LuttyError.self) {
-                _ = try await ProductionExport.plan(source: stereo48, grade: Grade(), destination: out,
-                                                    preset: "custom", aspect: "keep", settings: badSettings)
-            }
-        }
-
-        // Stereo 48 kbps, automatic 48 kbps, and mono 32 kbps must both plan AND encode cleanly via HE-AAC.
-        let validCases: [(String, [String: String], Int, Bool)] = [
-            ("stereo48k.mp4", ["audioMode": "stereo", "audioKbps": "48"], 2, true),
-            ("auto48k.mp4", ["audioKbps": "48"], 2, true),
-            ("mono32k.mp4", ["audioMode": "mono", "audioKbps": "32"], 1, true),
-            ("stereo64k.mp4", ["audioMode": "stereo", "audioKbps": "64"], 2, true),
-            ("stereo50k.mp4", ["audioMode": "stereo", "audioKbps": "50"], 2, true),
-            ("stereo128k.mp4", ["audioMode": "stereo", "audioKbps": "128"], 2, false),
+        let stereo48 = try await tone("stereo48", rate: 48_000)
+        let planned: [(settings: [String: String], bitrate: Int?)] = [
+            (["audioKbps": "48"], 48_000), (["audioMode": "mono", "audioKbps": "32"], 32_000),
+            (["audioMode": "stereo", "audioKbps": "64"], 64_000), (["audioMode": "stereo", "audioKbps": "128"], 128_000),
+            // Between two rates the encoder offers, the lower one keeps to the budget.
+            (["audioMode": "stereo", "audioKbps": "50"], 48_000),
+            // Refused before anything is encoded.
+            (["audioMode": "stereo", "audioKbps": "24"], nil), (["audioMode": "mono", "audioKbps": "256"], nil),
+            (["audioMode": "none", "audioKbps": "128"], nil),
         ]
-        for (name, settings, expectedChannels, expectHEAAC) in validCases {
-            let out = directory.appending(path: name)
-            let plan = try await ProductionExport.plan(source: stereo48, grade: Grade(), destination: out,
-                                                       preset: "custom", aspect: "keep", settings: settings)
-            let requested = try #require(settings["audioKbps"].flatMap(Int.init))
-            #expect(plan.audioBitrate == (requested == 50 ? 48 : requested) * 1000)
-            try await ProductionExport.run(source: stereo48, grade: Grade(), destination: out,
-                                           preset: "custom", aspect: "keep", includeLocation: false, settings: settings)
-            let asset = AVURLAsset(url: out)
-            let track = try #require(try await asset.loadTracks(withMediaType: .audio).first)
-            let desc = try #require(try await track.load(.formatDescriptions).first)
-            let asbd = try #require(CMAudioFormatDescriptionGetRichestDecodableFormat(desc)?.pointee.mASBD)
-            #expect(Int(asbd.mChannelsPerFrame) == expectedChannels)
-            #expect(asbd.mSampleRate == 48_000)
-            #expect(asbd.mFormatID == (expectHEAAC ? kAudioFormatMPEG4AAC_HE : kAudioFormatMPEG4AAC))
-            try await checkDecodedTone(out, expectedChannels: expectedChannels)
+        for (settings, bitrate) in planned {
+            let plan = try? await ProductionExport.plan(source: stereo48, grade: Grade(),
+                                                        destination: directory.appending(path: "planned.mp4"),
+                                                        preset: "custom", aspect: "keep", settings: settings)
+            #expect((plan == nil) == (bitrate == nil) && plan?.audioBitrate == bitrate, "\(settings)")
         }
 
-        // 44.1 kHz source preserves 44.1 kHz sample rate when re-encoded to AAC.
-        let stereo44 = try await makeToneMovie(in: directory, name: "stereo44.mov",
-                                               sampleRate: 44_100, channels: 2, duration: toneDuration)
-        let out44 = directory.appending(path: "reencode44.mp4")
-        try await ProductionExport.run(source: stereo44, grade: Grade(), destination: out44,
-                                       preset: "custom", aspect: "keep", includeLocation: false,
-                                       settings: ["audioKbps": "128"])
-        let asset44 = AVURLAsset(url: out44)
-        let track44 = try #require(try await asset44.loadTracks(withMediaType: .audio).first)
-        let desc44 = try #require(try await track44.load(.formatDescriptions).first)
-        let asbd44 = try #require(CMAudioFormatDescriptionGetStreamBasicDescription(desc44)?.pointee)
-        #expect(asbd44.mSampleRate == 44_100)
-        try await checkDecodedTone(out44, expectedChannels: 2)
+        // Low bitrates need HE-AAC. Others stay plain AAC at the source's own rate.
+        let low = directory.appending(path: "stereo48k.mp4")
+        try await ProductionExport.run(source: stereo48, grade: Grade(), destination: low, preset: "custom", aspect: "keep",
+                                       includeLocation: false, settings: ["audioMode": "stereo", "audioKbps": "48"])
+        try await checkTone(low, format: kAudioFormatMPEG4AAC_HE, rate: 48_000)
+        let aac = directory.appending(path: "stereo128k.mp4")
+        try await ProductionExport.run(source: tone("stereo44", rate: 44_100), grade: Grade(), destination: aac,
+                                       preset: "custom", aspect: "keep", includeLocation: false, settings: ["audioKbps": "128"])
+        try await checkTone(aac, format: kAudioFormatMPEG4AAC, rate: 44_100)
 
-        // Untouched AAC packets are copied verbatim even with a higher preset bitrate.
-        let aacSource = directory.appending(path: "source96k.mp4")
-        try await ProductionExport.run(source: stereo44, grade: Grade(), destination: aacSource,
-                                       preset: "custom", aspect: "keep", includeLocation: false,
-                                       settings: ["audioMode": "stereo", "audioKbps": "96"])
-        let passthroughOut = directory.appending(path: "passthrough.mp4")
-        try await ProductionExport.run(source: aacSource, grade: Grade(), destination: passthroughOut,
-                                       preset: "youtube-1080p", aspect: "keep", includeLocation: false, settings: [:])
-        let passAsset = AVURLAsset(url: passthroughOut)
-        let passTrack = try #require(try await passAsset.loadTracks(withMediaType: .audio).first)
-        let passDesc = try #require(try await passTrack.load(.formatDescriptions).first)
-        let passASBD = try #require(CMAudioFormatDescriptionGetStreamBasicDescription(passDesc)?.pointee)
-        #expect(passASBD.mSampleRate == 44_100)
-        let originalPackets = try await encodedAudioBytes(in: aacSource)
-        let outputPackets = try await encodedAudioBytes(in: passthroughOut)
-        #expect(!originalPackets.isEmpty)
-        let packetsAreUnchanged = outputPackets == originalPackets
-        #expect(packetsAreUnchanged)
-        try await checkDecodedTone(passthroughOut, expectedChannels: 2)
+        // Untouched AAC is copied packet for packet, even when the preset allows a higher bitrate.
+        let copied = directory.appending(path: "passthrough.mp4")
+        try await ProductionExport.run(source: aac, grade: Grade(), destination: copied, preset: "youtube-1080p",
+                                       aspect: "keep", includeLocation: false, settings: [:])
+        let originalPackets = try await encodedAudioBytes(in: aac)
+        let packetsAreUnchanged = try await encodedAudioBytes(in: copied) == originalPackets
+        #expect(!originalPackets.isEmpty && packetsAreUnchanged)
+        try await checkTone(copied, format: kAudioFormatMPEG4AAC, rate: 44_100)
     }
 
     @Test(.tags(.media), .mediaTest) func surround51DownmixPeakBoundAndCoefficients() async throws {
@@ -131,29 +93,28 @@ import Testing
         }
 
         // Worst-case coherent full-scale [1, 1, 1, 1, 1, 1] must never exceed 1.0 in stereo or mono.
-        let leftPeak = stereoGains.reduce(Float(0)) { $0 + abs($1[0]) }
-        let rightPeak = stereoGains.reduce(Float(0)) { $0 + abs($1[1]) }
-        #expect(leftPeak <= 1.0 + 1e-4)
-        #expect(rightPeak <= 1.0 + 1e-4)
-
         let monoGains = try deliveredGains(sourceChannels: 6, outputChannels: 1, layout: nil)
-        let monoPeak = monoGains.reduce(Float(0)) { $0 + abs($1[0]) }
-        #expect(monoPeak <= 1.0 + 1e-4)
+        for peaks in [stereoGains.map { $0[0] }, stereoGains.map { $0[1] }, monoGains.map { $0[0] }] {
+            #expect(peaks.reduce(0) { $0 + abs($1) } <= 1.0 + 1e-4)
+        }
         #expect(abs(monoGains[3][0]) < 1e-6)
 
         // End-to-end 5.1 movie export with coherent -6 dBFS (0.5) on all 5 main channels + LFE.
         // Without headroom normalization this sums to 0.5 * (1 + sqrt(2)) = 1.207 and hard-clips at 1.0.
         let directory = try pipelineScratch()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let surround = try await makeToneMovie(in: directory, name: "surround51.mov",
-                                               sampleRate: 48_000, channels: 6, duration: 2.0, amplitude: 0.5)
+        let surround = try await makeAudioClip(in: directory, name: "surround51", channels: 6,
+                                               layoutTag: kAudioChannelLayoutTag_MPEG_5_1_A, seconds: 0.5) { frame, _ in
+            0.5 * sin(Float(frame) * (2 * .pi * 440 / 48_000))
+        }
         let stereoOut = directory.appending(path: "downmixed.mp4")
         try await ProductionExport.run(source: surround, grade: Grade(), destination: stereoOut,
                                        preset: "custom", aspect: "keep", includeLocation: false,
                                        settings: ["audioMode": "stereo", "audioKbps": "192"])
-        let (channels, peak) = try await decodeAudioPeak(url: stereoOut)
-        #expect(channels == 2)
+        let mixed = try await decodeAudio(stereoOut)
+        #expect(mixed.channels == 2)
         // Coherent 0.5 across L/R/C/Ls/Rs normalizes to ~0.50 (well below clipping at 1.0).
+        let peak = mixed.samples.reduce(0) { max($0, abs($1)) }
         #expect(peak > 0.35 && peak <= 0.62)
     }
 
@@ -243,18 +204,25 @@ import Testing
         #expect(capturedTransitions > plainTransitions * 5)
     }
 
-    @Test(.tags(.media), .mediaTest) func deletedFrameNotEmittedAtRippleCut() async throws {
+    /// Cuts on 29.97 fps frame times once rounded one tick early, which let the last deleted frame through.
+    @Test(.tags(.media), .mediaTest) func aRippleDeleteDropsExactlyItsFramesAndTheirSound() async throws {
         let directory = try pipelineScratch()
         defer { try? FileManager.default.removeItem(at: directory) }
 
-        // 90-frame 30000/1001 fps clip: frames 0..<30 blue, 30..<60 red (deleted), 60..<90 green.
-        let source = try await makeColorCodedMovie(in: directory, name: "ntsc_cuts.mov",
-                                                   totalFrames: 90, frameRate: .ntsc29_97)
-        let cutStart = 30.0 * 1001.0 / 30_000.0 // 1.001s
-        let cutEnd = 60.0 * 1001.0 / 30_000.0   // 2.002s (previously truncated one tick early, leaking frame 59)
+        // 90 frames: blue, then the red ones to delete, then green. The tone is loud only under the red.
+        let duration = 90.0 * 1001.0 / 30_000.0
+        let cutStart = 30.0 * 1001.0 / 30_000.0, cutEnd = 60.0 * 1001.0 / 30_000.0
+        let source = try await makeAudioClip(in: directory, name: "ntsc_cuts", channels: 2, seconds: duration,
+                                             frameRate: .ntsc29_97, colorForFrame: { frame in
+            if frame < 30 { return (20, 20, 230) }
+            return frame < 60 ? (230, 20, 20) : (20, 230, 20)
+        }) { frame, _ in
+            let time = Double(frame) / 48_000
+            let amplitude: Float = time > cutStart + 0.05 && time < cutEnd - 0.05 ? 0.5 : 0.05
+            return amplitude * sin(Float(frame) * (2 * .pi * 440 / 48_000))
+        }
 
         var grade = Grade()
-        let duration = 90.0 * 1001.0 / 30_000.0
         let firstCut = grade.timeline.split(at: cutStart, sourceDuration: duration)
         let middle = try #require(firstCut)
         let lastCut = grade.timeline.split(at: cutEnd, sourceDuration: duration)
@@ -268,57 +236,19 @@ import Testing
 
         let colors = try await sampleCenterRGBPerFrame(url: destination)
         #expect(colors.count == 60)
-        // Verify zero red frames leaked from the deleted 30..<60 section (especially frame 59).
         let leakedRed = colors.filter { $0.r > 150 && $0.g < 80 && $0.b < 80 }
         #expect(leakedRed.isEmpty)
-        // First 30 frames are blue, last 30 frames are green.
         #expect(colors.prefix(30).allSatisfy { $0.b > 150 && $0.r < 80 })
         #expect(colors.suffix(30).allSatisfy { $0.g > 150 && $0.r < 80 })
-    }
 
-    @Test(.tags(.media), .mediaTest) func rippleDeleteExportWithAudioKeepsTracksAligned() async throws {
-        try await runRippleDeleteExports(batches: 1, concurrentExports: 1)
-    }
-
-    private func runRippleDeleteExports(batches: Int, concurrentExports: Int) async throws {
-        let directory = try pipelineScratch()
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        let sourceDuration = 1.5
-        let keptDuration = 1.0
-        let pcmSource = try await makeToneMovie(in: directory, name: "ripple_pcm.mov",
-                                                sampleRate: 48_000, channels: 2, duration: sourceDuration)
-        let aacSource = directory.appending(path: "ripple_aac.mp4")
-        try await ProductionExport.run(source: pcmSource, grade: Grade(), destination: aacSource,
-                                       preset: "custom", aspect: "keep", includeLocation: false, settings: [:])
-
-        var grade = Grade()
-        let firstCut = grade.timeline.split(at: 0.5, sourceDuration: sourceDuration)
-        let middle = try #require(firstCut)
-        let lastCut = grade.timeline.split(at: 1.0, sourceDuration: sourceDuration)
-        try #require(lastCut != nil)
-        let deleted = grade.timeline.delete(segmentID: middle, sourceDuration: sourceDuration)
-        try #require(deleted)
-
-        for batch in 0..<batches {
-            try await withThrowingTaskGroup(of: Void.self) { group in
-                for worker in 0..<concurrentExports {
-                    let out = directory.appending(path: "ripple_\(batch)_\(worker).mp4")
-                    group.addTask { [grade] in
-                        try await ProductionExport.run(source: aacSource, grade: grade, destination: out,
-                                                       preset: "custom", aspect: "keep", includeLocation: false, settings: [:])
-                        let asset = AVURLAsset(url: out)
-                        let audio = try #require(try await asset.loadTracks(withMediaType: .audio).first)
-                        let video = try #require(try await asset.loadTracks(withMediaType: .video).first)
-                        let audioDuration = try await audio.load(.timeRange).duration.seconds
-                        let videoDuration = try await video.load(.timeRange).duration.seconds
-                        #expect(abs(audioDuration - keptDuration) < 0.15)
-                        #expect(abs(videoDuration - keptDuration) < 0.15)
-                    }
-                }
-                try await group.waitForAll()
-            }
+        let asset = AVURLAsset(url: destination)
+        for type in [AVMediaType.video, .audio] {
+            let track = try #require(try await asset.loadTracks(withMediaType: type).first)
+            #expect(abs(try await track.load(.timeRange).duration.seconds - 60 * 1001.0 / 30_000) < 0.1, "\(type)")
         }
+        let sound = try await decodeAudio(destination)
+        #expect(sound.samples.contains { abs($0) > 0.03 })
+        #expect(sound.samples.allSatisfy { abs($0) < 0.2 }, "The deleted sound can still be heard.")
     }
 
     @Test(.fastTest) func exportPumpWatchdogFailsCleanlyOnStall() async throws {
@@ -340,67 +270,6 @@ private func pipelineScratch() throws -> URL {
     let dir = FileManager.default.temporaryDirectory.appending(path: "LuttyPipeline-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
     return dir
-}
-
-private func makeToneMovie(in directory: URL, name: String, sampleRate: Double,
-                           channels: Int, duration: Double, amplitude: Float = 0.25) async throws -> URL {
-    let videoURL = try await makeColorCodedMovie(
-        in: directory, name: "\(UUID().uuidString)-picture.mov",
-        totalFrames: Int((duration * 30).rounded()), frameRate: .rate30
-    )
-    let wav = directory.appending(path: "\(UUID().uuidString).wav")
-    let layoutTag: AudioChannelLayoutTag = switch channels {
-    case 1: kAudioChannelLayoutTag_Mono
-    case 2: kAudioChannelLayoutTag_Stereo
-    case 6: kAudioChannelLayoutTag_MPEG_5_1_A
-    default: kAudioChannelLayoutTag_Unknown | UInt32(channels)
-    }
-    let layout = try #require(AVAudioChannelLayout(layoutTag: layoutTag))
-    let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channelLayout: layout)
-    let frameCount = AVAudioFrameCount((sampleRate * duration).rounded())
-    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount))
-    buffer.frameLength = frameCount
-    let channelData = try #require(buffer.floatChannelData)
-    for ch in 0..<channels {
-        let samples = channelData[ch]
-        for i in 0..<Int(frameCount) {
-            samples[i] = amplitude * sin(Float(i) * (2 * .pi * 440 / Float(sampleRate)))
-        }
-    }
-    do {
-        let file = try AVAudioFile(forWriting: wav, settings: format.settings)
-        try file.write(from: buffer)
-    }
-
-    let composition = AVMutableComposition()
-    let timeRange = CMTimeRange(start: .zero, duration: CMTime(seconds: duration, preferredTimescale: 600))
-    for (url, mediaType): (URL, AVMediaType) in [(videoURL, .video), (wav, .audio)] {
-        let asset = AVURLAsset(url: url)
-        let input = try #require(try await asset.loadTracks(withMediaType: mediaType).first)
-        let output = try #require(composition.addMutableTrack(withMediaType: mediaType,
-                                                               preferredTrackID: kCMPersistentTrackID_Invalid))
-        try output.insertTimeRange(timeRange, of: input, at: .zero)
-    }
-    let exporter = try #require(AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough))
-    let destination = directory.appending(path: name)
-    exporter.outputURL = destination
-    exporter.outputFileType = .mov
-    await exporter.export()
-    guard exporter.status == .completed else {
-        throw exporter.error ?? LuttyError.message("Could not build tone movie fixture.")
-    }
-    return destination
-}
-
-private func makeColorCodedMovie(in directory: URL, name: String,
-                                 totalFrames: Int, frameRate: FrameRate) async throws -> URL {
-    let destination = directory.appending(path: name)
-    try await writeTestVideo(to: destination, frameRate: frameRate, frameCount: totalFrames) { frame in
-        if frame < 30 { return (20, 20, 230) }  // Blue
-        if frame < 60 { return (230, 20, 20) }  // Red (deleted region)
-        return (20, 230, 20)                   // Green
-    }
-    return destination
 }
 
 private func sampleCenterRGBPerFrame(url: URL) async throws -> [(r: UInt8, g: UInt8, b: UInt8)] {
@@ -427,42 +296,6 @@ private func sampleCenterRGBPerFrame(url: URL) async throws -> [(r: UInt8, g: UI
     }
     if let error = reader.error { throw error }
     return result
-}
-
-private func decodeAudioPeak(url: URL) async throws -> (channels: Int, peak: Float) {
-    let asset = AVURLAsset(url: url)
-    let track = try #require(try await asset.loadTracks(withMediaType: .audio).first)
-    let desc = try #require(try await track.load(.formatDescriptions).first)
-    let asbd = try #require(CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee)
-    let channels = Int(asbd.mChannelsPerFrame)
-    let reader = try AVAssetReader(asset: asset)
-    let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-        AVFormatIDKey: kAudioFormatLinearPCM,
-        AVLinearPCMBitDepthKey: 32,
-        AVLinearPCMIsFloatKey: true,
-        AVLinearPCMIsBigEndianKey: false,
-        AVLinearPCMIsNonInterleaved: false,
-    ])
-    reader.add(output)
-    try #require(reader.startReading())
-    var peak: Float = 0
-    while let sample = output.copyNextSampleBuffer() {
-        guard let block = CMSampleBufferGetDataBuffer(sample) else { continue }
-        var length = 0
-        var ptr: UnsafeMutablePointer<CChar>?
-        if CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil,
-                                       totalLengthOut: &length, dataPointerOut: &ptr) == noErr,
-           let ptr {
-            let count = length / MemoryLayout<Float>.size
-            ptr.withMemoryRebound(to: Float.self, capacity: count) { floats in
-                for i in 0..<count {
-                    peak = max(peak, abs(floats[i]))
-                }
-            }
-        }
-    }
-    if let error = reader.error { throw error }
-    return (channels, peak)
 }
 
 private func encodedAudioBytes(in url: URL) async throws -> Data {

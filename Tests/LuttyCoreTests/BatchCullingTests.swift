@@ -1,27 +1,17 @@
-import AVFoundation
 import CoreGraphics
 import CoreImage
-import CoreMedia
-import CoreText
-import CoreVideo
 import Foundation
-import ImageIO
 import LuttyTestSupport
 import Testing
-import UniformTypeIdentifiers
-import Vision
-import simd
 @testable import LuttyCore
 
 @Suite(.timeLimit(.minutes(1)), .fastTest)
 struct BatchCullingTests {
-    // MARK: - Synthetic Image Fixture Helpers
-
     private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
     private static let ciContext = CIContext(options: [.workingColorSpace: sRGB])
 
     /// Draws a crisp 256×256 synthetic textured scene (midtone contrast, fine lines, checkerboard details).
-    private static func makeTexturedCGImage(width: Int = 256, height: Int = 256, brightnessShift: CGFloat = 0) -> CGImage {
+    private static func makeTexturedCGImage(width: Int = 256, height: Int = 256) -> CGImage {
         let ctx = CGContext(
             data: nil,
             width: width,
@@ -31,10 +21,8 @@ struct BatchCullingTests {
             space: sRGB,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         )!
-        func clamped(_ v: CGFloat) -> CGFloat { min(1, max(0, v + brightnessShift)) }
-
         // Midtone background gradient
-        ctx.setFillColor(red: clamped(0.42), green: clamped(0.46), blue: clamped(0.50), alpha: 1)
+        ctx.setFillColor(red: 0.42, green: 0.46, blue: 0.50, alpha: 1)
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
 
         // High-frequency crisp tile texture across the frame
@@ -45,9 +33,9 @@ struct BatchCullingTests {
                 let base: CGFloat = isLight ? 0.74 : 0.24
                 let tint: CGFloat = CGFloat((row * 7 + col * 13) % 10) * 0.015
                 ctx.setFillColor(
-                    red: clamped(base + tint),
-                    green: clamped(base),
-                    blue: clamped(base - tint * 0.5),
+                    red: base + tint,
+                    green: base,
+                    blue: base - tint * 0.5,
                     alpha: 1
                 )
                 ctx.fill(CGRect(x: col * cell, y: row * cell, width: cell, height: cell))
@@ -55,7 +43,7 @@ struct BatchCullingTests {
         }
 
         // Crisp high-contrast geometric lines
-        ctx.setStrokeColor(red: clamped(0.92), green: clamped(0.90), blue: clamped(0.86), alpha: 1)
+        ctx.setStrokeColor(red: 0.92, green: 0.90, blue: 0.86, alpha: 1)
         ctx.setLineWidth(1.5)
         for offset in stride(from: 16, to: width, by: 24) {
             ctx.move(to: CGPoint(x: offset, y: 8))
@@ -72,27 +60,6 @@ struct BatchCullingTests {
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
             .cropped(to: input.extent)
         return ciContext.createCGImage(blurred, from: input.extent, format: .RGBA8, colorSpace: sRGB)!
-    }
-
-    private static func writeJPEG(_ image: CGImage, to url: URL, quality: CGFloat = 0.92) throws {
-        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
-            throw LuttyError.message("Failed to create JPEG destination.")
-        }
-        let props = [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary
-        CGImageDestinationAddImage(dest, image, props)
-        guard CGImageDestinationFinalize(dest) else {
-            throw LuttyError.message("Failed to finalize JPEG.")
-        }
-    }
-
-    private static func writePNG(_ image: CGImage, to url: URL) throws {
-        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
-            throw LuttyError.message("Failed to create PNG destination.")
-        }
-        CGImageDestinationAddImage(dest, image, nil)
-        guard CGImageDestinationFinalize(dest) else {
-            throw LuttyError.message("Failed to finalize PNG.")
-        }
     }
 
     /// Deterministic Gaussian noise injector (Box-Muller over SplitMix64) adding i.i.d. `N(0, sigma^2)` in 0...255 sRGB.
@@ -310,134 +277,59 @@ struct BatchCullingTests {
         #expect(undatedGroups[0].bestURL == u2)
     }
 
-    // MARK: - Auto-Pick & Reject-Flagged Helpers
+    // MARK: - Marks
 
-    @Test func bulkCullActionHelpersRespectOverwriteAndIssueSelection() {
-        let best = URL(fileURLWithPath: "/shoot/best.jpg")
-        let dup = URL(fileURLWithPath: "/shoot/dup.jpg")
-        let blurry = URL(fileURLWithPath: "/shoot/blurry.jpg")
-        let blinked = URL(fileURLWithPath: "/shoot/blinked.jpg")
+    @Test func bulkCullingKeepsMarksThePersonMade() {
+        func url(_ name: String) -> URL { URL(fileURLWithPath: "/shoot/\(name).jpg") }
+        let best = url("best"), picked = url("picked"), extra = url("extra")
+        let blurry = url("blurry"), utility = url("utility"), blinked = url("blinked")
+        let group = CullGroup(id: "group-1", members: [best, picked, extra], bestURL: best,
+                              memberScores: [best: 0.9, picked: 0.7, extra: 0.5])
+        var marks: [URL: MediaMark] = [picked: .pick]
+        let existing: (URL) -> MediaMark = { marks[$0] ?? .unmarked }
 
-        let group = CullGroup(
-            id: "group-1",
-            members: [best, dup],
-            bestURL: best,
-            memberScores: [best: 0.9, dup: 0.5]
-        )
+        /// The changes for the whole shoot, and the count shown before they are made.
+        func autoPick(overwrite: Bool) -> [URL: MediaMark] {
+            let changes = CullActions.autoPickChanges(groups: [group], existingMarks: existing, overwrite: overwrite)
+            let preview = CullActions.autoPickPreview(groups: [group], existingMarks: existing, overwrite: overwrite)
+            #expect(preview.picks == changes.values.count { $0 == .pick })
+            #expect(preview.rejects == changes.values.count { $0 == .reject })
+            return changes
+        }
+        #expect(autoPick(overwrite: false) == [best: .pick, extra: .reject])
+        #expect(autoPick(overwrite: true) == [best: .pick, picked: .reject, extra: .reject])
 
-        var table = MediaMarkTable([dup.path: .pick])
-
-        // Without overwrite: leaves already-marked `dup` untouched, picks unmarked `best`
-        let noOverwrite = CullActions.autoPickChanges(groups: [group], markTable: table, overwrite: false)
-        #expect(noOverwrite == [best: .pick])
-
-        // With overwrite: overrides `dup` to `.reject` as well
-        let withOverwrite = CullActions.autoPickChanges(groups: [group], markTable: table, overwrite: true)
-        #expect(withOverwrite == [best: .pick, dup: .reject])
-
-        // Reject-flagged defaults exclude eyesClosed
         let analyses: [URL: CullAnalysis] = [
             best: Self.makeSyntheticAnalysis(tag: "1", score: 0.9, captureDate: nil),
-            blurry: Self.makeSyntheticAnalysis(tag: "2", score: 0.2, captureDate: nil, issues: (blurry: true, utility: false, eyesClosed: false)),
-            blinked: Self.makeSyntheticAnalysis(tag: "3", score: 0.4, captureDate: nil, issues: (blurry: false, utility: false, eyesClosed: true)),
+            blurry: Self.makeSyntheticAnalysis(tag: "2", score: 0.2, captureDate: nil,
+                                               issues: (blurry: true, utility: false, eyesClosed: false)),
+            utility: Self.makeSyntheticAnalysis(tag: "3", score: 0.3, captureDate: nil,
+                                                issues: (blurry: false, utility: true, eyesClosed: false)),
+            blinked: Self.makeSyntheticAnalysis(tag: "4", score: 0.4, captureDate: nil,
+                                                issues: (blurry: false, utility: false, eyesClosed: true)),
         ]
+        let files = [best, blurry, utility, blinked]
+        func reject(_ issues: Set<CullIssue> = CullActions.defaultRejectIssues, overwrite: Bool = false) -> [URL: MediaMark] {
+            let changes = CullActions.rejectFlaggedChanges(urls: files, analyses: analyses, issues: issues,
+                                                           existingMarks: existing, overwrite: overwrite)
+            let count = CullActions.rejectFlaggedCount(urls: files, analyses: analyses, issues: issues,
+                                                       existingMarks: existing, overwrite: overwrite)
+            #expect(count == changes.count)
+            return changes
+        }
+        // Closed eyes are only rejected when asked for.
+        #expect(reject() == [blurry: .reject, utility: .reject])
+        #expect(reject([.eyesClosed]) == [blinked: .reject])
+        marks[blurry] = .pick
+        #expect(reject() == [utility: .reject])
+        #expect(reject(overwrite: true) == [blurry: .reject, utility: .reject])
+        marks[blurry] = .reject
+        #expect(reject([.blurry]).isEmpty)
 
-        let defaultReject = CullActions.rejectFlaggedChanges(
-            urls: [best, blurry, blinked],
-            analyses: analyses,
-            markTable: MediaMarkTable(),
-            overwrite: false
-        )
-        #expect(defaultReject == [blurry: .reject])
-
-        // Explicitly requesting eyesClosed rejects `blinked`
-        let explicitEyes = CullActions.rejectFlaggedChanges(
-            urls: [best, blurry, blinked],
-            analyses: analyses,
-            issues: [.eyesClosed],
-            markTable: MediaMarkTable(),
-            overwrite: false
-        )
-        #expect(explicitEyes == [blinked: .reject])
-
-        // Respects overwrite=false when flagged item is already picked
-        table.applyMarks([blurry: .pick])
-        let skipMarked = CullActions.rejectFlaggedChanges(
-            urls: [blurry],
-            analyses: analyses,
-            issues: [.blurry],
-            markTable: table,
-            overwrite: false
-        )
-        #expect(skipMarked.isEmpty)
-
-        let overwriteMarked = CullActions.rejectFlaggedChanges(
-            urls: [blurry],
-            analyses: analyses,
-            issues: [.blurry],
-            markTable: table,
-            overwrite: true
-        )
-        #expect(overwriteMarked == [blurry: .reject])
-    }
-
-    // MARK: - Plan 67 Dry-Run Preview Counts & Signal Summaries (UX-094)
-
-    @Test func dryRunPreviewCountsMatchBulkActionChangesExactly() {
-        let a = URL(fileURLWithPath: "/shoot/a.jpg")
-        let b = URL(fileURLWithPath: "/shoot/b.jpg")
-        let c = URL(fileURLWithPath: "/shoot/c.jpg")
-        let d = URL(fileURLWithPath: "/shoot/d.jpg")
-
-        let group = CullGroup(id: "group-1", members: [a, b, c], bestURL: a, memberScores: [a: 0.9, b: 0.7, c: 0.5])
-        var marks: [URL: MediaMark] = [b: .pick]
-
-        let preview = CullActions.autoPickPreview(groups: [group], existingMarks: { marks[$0] ?? .unmarked })
-        let changes = CullActions.autoPickChanges(groups: [group], existingMarks: { marks[$0] ?? .unmarked })
-        let pickChanges = changes.values.filter { $0 == .pick }.count
-        let rejectChanges = changes.values.filter { $0 == .reject }.count
-        #expect(preview.picks == pickChanges)
-        #expect(preview.rejects == rejectChanges)
-        #expect(preview.picks == 1)
-        #expect(preview.rejects == 1)
-
-        let blurry = CullAnalysis(
-            sharpnessScore: 0.1, isBlurry: true, clippedHighlights: 0, crushedShadows: 0,
-            meanLuminance: 0.5, isOverexposed: false, isUnderexposed: false, compositeScore: 0.2
-        )
-        let utility = CullAnalysis(
-            isUtility: true, sharpnessScore: 0.8, isBlurry: false, clippedHighlights: 0, crushedShadows: 0,
-            meanLuminance: 0.5, isOverexposed: false, isUnderexposed: false, compositeScore: 0.3
-        )
-        let sharp = CullAnalysis(
-            sharpnessScore: 0.9, isBlurry: false, clippedHighlights: 0, crushedShadows: 0,
-            meanLuminance: 0.5, isOverexposed: false, isUnderexposed: false, compositeScore: 0.9
-        )
-        let analyses: [URL: CullAnalysis] = [a: sharp, b: blurry, c: blurry, d: utility]
-
-        let defaultCount = CullActions.rejectFlaggedCount(
-            urls: [a, b, c, d],
-            analyses: analyses,
-            issues: CullActions.defaultRejectIssues,
-            existingMarks: { marks[$0] ?? .unmarked }
-        )
-        let defaultChanges = CullActions.rejectFlaggedChanges(
-            urls: [a, b, c, d],
-            analyses: analyses,
-            issues: CullActions.defaultRejectIssues,
-            existingMarks: { marks[$0] ?? .unmarked }
-        )
-        // `b` is already marked Pick, so only unmarked `c` (blurry) and `d` (utility) are rejected.
-        #expect(defaultCount == defaultChanges.count)
-        #expect(defaultCount == 2)
-
-        marks[c] = .reject
-        let afterRejectCount = CullActions.rejectFlaggedCount(
-            urls: [a, b, c, d],
-            analyses: analyses,
-            issues: [.blurry],
-            existingMarks: { marks[$0] ?? .unmarked }
-        )
-        #expect(afterRejectCount == 0)
+        // One group at a time: picking its best changes nothing else, and nothing that is already so.
+        #expect(CullBrowsing.pickBestChanges(group: group, existingMarks: existing) == [best: .pick])
+        marks = [best: .pick, extra: .reject]
+        #expect(CullBrowsing.pickBestChanges(group: group, existingMarks: existing).isEmpty)
+        #expect(CullBrowsing.rejectOthersChanges(group: group, keeping: best, existingMarks: existing) == [picked: .reject])
     }
 }

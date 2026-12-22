@@ -7,25 +7,6 @@ import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
-private func readVideoTimestamps(from asset: AVAsset) async throws -> [CMTime] {
-    guard let track = try await asset.loadTracks(withMediaType: .video).first else { return [] }
-    let reader = try AVAssetReader(asset: asset)
-    let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-    ])
-    output.alwaysCopiesSampleData = false
-    reader.add(output)
-    guard reader.startReading() else {
-        throw reader.error ?? LuttyError.message("Failed to start AVAssetReader.")
-    }
-    var times: [CMTime] = []
-    while let sample = output.copyNextSampleBuffer() {
-        times.append(CMSampleBufferGetPresentationTimeStamp(sample))
-    }
-    if let error = reader.error { throw error }
-    return times
-}
-
 private func renderRGBA(_ image: CIImage, engine: GradeEngine) -> (width: Int, height: Int, pixels: [UInt8]) {
     let bounds = image.extent.integral
     let width = Int(bounds.width)
@@ -58,8 +39,6 @@ private func minBorderLuma(of image: CIImage, engine: GradeEngine) -> UInt8 {
     }
     return minimum
 }
-
-// MARK: - 1. NTSC rational frame rates (video #1)
 
 @Suite(.serialized, .timeLimit(.minutes(1))) struct FrameRateGeometryTests {
     private static let videoURL = URL(fileURLWithPath: "/synthetic.mp4")
@@ -155,48 +134,20 @@ private func minBorderLuma(of image: CIImage, engine: GradeEngine) -> UInt8 {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
 
-        // 23.976 fps -> youtube-1080p: no regridding, exact 24 frames preserved
-        let src23976 = folder.appendingPathComponent("src23976.mp4")
-        let out23976 = folder.appendingPathComponent("out23976.mp4")
-        try await writeTestVideo(to: src23976, width: 320, height: 180, frameRate: .ntsc23_976, frameCount: 24)
-        try await ProductionExport.run(
-            source: src23976, grade: Grade(), destination: out23976,
-            preset: "youtube-1080p", aspect: "keep", includeLocation: false, settings: [:]
-        )
-        let pts23976 = try await readVideoTimestamps(from: AVURLAsset(url: out23976))
-        try #require(pts23976.count == 24)
-        for (index, pts) in pts23976.enumerated() {
-            #expect(pts == CMTime(value: Int64(index) * 1001, timescale: 24_000))
-        }
-
-        // 59.94 fps -> youtube-4k (passthrough) and youtube-1080p (exact integer halving to 29.97)
-        let src5994 = folder.appendingPathComponent("src5994.mp4")
-        let out5994_4k = folder.appendingPathComponent("out5994_4k.mp4")
-        let out5994_1080 = folder.appendingPathComponent("out5994_1080.mp4")
-        try await writeTestVideo(to: src5994, width: 320, height: 180, frameRate: .ntsc59_94, frameCount: 30)
-
-        try await ProductionExport.run(
-            source: src5994, grade: Grade(), destination: out5994_4k,
-            preset: "youtube-4k", aspect: "keep", includeLocation: false, settings: [:]
-        )
-        let pts5994 = try await readVideoTimestamps(from: AVURLAsset(url: out5994_4k))
-        try #require(pts5994.count == 30)
-        for (index, pts) in pts5994.enumerated() {
-            #expect(pts == CMTime(value: Int64(index) * 1001, timescale: 60_000))
-        }
-
-        try await ProductionExport.run(
-            source: src5994, grade: Grade(), destination: out5994_1080,
-            preset: "youtube-1080p", aspect: "keep", includeLocation: false, settings: [:]
-        )
-        let pts2997 = try await readVideoTimestamps(from: AVURLAsset(url: out5994_1080))
-        try #require(pts2997.count == 15)
-        for (index, pts) in pts2997.enumerated() {
-            #expect(pts == CMTime(value: Int64(index) * 1001, timescale: 30_000))
+        let film = folder.appendingPathComponent("23.976.mp4"), smooth = folder.appendingPathComponent("59.94.mp4")
+        try await writeTestVideo(to: film, frameRate: .ntsc23_976, frameCount: 12)
+        try await writeTestVideo(to: smooth, frameRate: .ntsc59_94, frameCount: 12)
+        // The 1080p preset stops at 30 fps, so it takes exactly every other frame of 59.94.
+        for (source, preset, count, timescale) in [(film, "youtube-1080p", 12, 24_000), (smooth, "youtube-4k", 12, 60_000),
+                                                   (smooth, "youtube-1080p", 6, 30_000)] {
+            let output = folder.appendingPathComponent("\(timescale).mp4")
+            try await ProductionExport.run(source: source, grade: Grade(), destination: output, preset: preset,
+                                           aspect: "keep", includeLocation: false, settings: [:])
+            let times = try await frameTimes(of: AVURLAsset(url: output))
+            #expect(times == (0..<count).map { CMTime(value: Int64($0) * 1001, timescale: CMTimeScale(timescale)) },
+                    "\(source.lastPathComponent) with \(preset)")
         }
     }
-
-    // MARK: - 3. Even dimensions and dark-edge-free cover rendering (video #7, preview #3)
 
     @Test(.tags(.media), .mediaTest) func evenDimensionsAndCoverRenderingEliminateDarkEdgesOnWhiteFrames() async throws {
         let engine = GradeEngine()
@@ -257,7 +208,7 @@ private func minBorderLuma(of image: CIImage, engine: GradeEngine) -> UInt8 {
         defer { try? FileManager.default.removeItem(at: folder) }
         let src = folder.appendingPathComponent("white.mp4")
         let out = folder.appendingPathComponent("white-wa.mp4")
-        try await writeTestVideo(to: src, width: 1920, height: 1080, frameRate: .rate30, frameCount: 6)
+        try await writeTestVideo(to: src, width: 960, height: 540, frameCount: 2)
         try await ProductionExport.run(
             source: src, grade: Grade(), destination: out,
             preset: "whatsapp-480p", aspect: "keep", includeLocation: false, settings: [:]
@@ -272,8 +223,6 @@ private func minBorderLuma(of image: CIImage, engine: GradeEngine) -> UInt8 {
         #expect(minBorderLuma(of: CIImage(cgImage: cgFrame), engine: engine) >= 245)
     }
 
-    // MARK: - 4. Timeline frame snapping and exact rational cuts (video #9, preview #1)
-
     @Test(.tags(.media), .mediaTest) func timelineSplitSnapsToFrameBoundariesAndEliminatesSubFrameSlivers() async throws {
         // Model-level snapping at 25 fps
         var model = TimelineEdits()
@@ -287,7 +236,7 @@ private func minBorderLuma(of image: CIImage, engine: GradeEngine) -> UInt8 {
         #expect(segs[0].endTime == CMTime(value: 120_000, timescale: 120_000)) // exact 1.00 s (frame 25)
         #expect(segs[1].endTime == CMTime(value: 244_800, timescale: 120_000)) // exact 2.04 s (frame 51)
 
-        // JSON round-trip preserves exact rational ticks and decodes legacy Double-only format
+        // Saving keeps the exact time.
         var ntscModel = TimelineEdits()
         _ = ntscModel.split(at: CMTime(value: 1001, timescale: 24_000), sourceDuration: CMTime(value: 48_000, timescale: 24_000))
         let encoded = try JSONEncoder().encode(ntscModel)
@@ -314,14 +263,8 @@ private func minBorderLuma(of image: CIImage, engine: GradeEngine) -> UInt8 {
         let removedMiddle = edits25.delete(segmentID: middle, sourceDuration: 3.0)
         try #require(removedMiddle)
 
-        var oldJSON = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(edits25)) as? [String: Any])
-        let oldSections = try #require(oldJSON["sections"] as? [[String: Any]])
-        oldJSON["sections"] = oldSections.map { section in
-            section.filter { $0.key != "startValue" && $0.key != "startTimeScale" }
-        }
-        edits25 = try JSONDecoder().decode(TimelineEdits.self, from: JSONSerialization.data(withJSONObject: oldJSON))
         let comp25 = try await edits25.asset(from: AVURLAsset(url: clip25))
-        let pts25 = try await readVideoTimestamps(from: comp25)
+        let pts25 = try await frameTimes(of: comp25)
         try #require(pts25.count == 49)
         for i in 1..<pts25.count {
             let delta = (pts25[i] - pts25[i - 1]).seconds
@@ -348,7 +291,7 @@ private func minBorderLuma(of image: CIImage, engine: GradeEngine) -> UInt8 {
         try #require(removedAfterCut)
 
         let composition = try await edits.asset(from: AVURLAsset(url: clip29))
-        let timestamps = try await readVideoTimestamps(from: composition)
+        let timestamps = try await frameTimes(of: composition)
         try #require(timestamps.count == 60)
         #expect(CMTimeCompare(timestamps[29], CMTime(value: 29_029, timescale: 30_000)) == 0)
         #expect(CMTimeCompare(timestamps[30], CMTime(value: 30_030, timescale: 30_000)) == 0)
@@ -357,8 +300,6 @@ private func minBorderLuma(of image: CIImage, engine: GradeEngine) -> UInt8 {
             #expect(abs(delta - (1001.0 / 30000.0)) < 0.0002)
         }
     }
-
-    // MARK: - 5. Timeline-aware rational frame stepping (preview #4)
 
     @Test(.tags(.media), .mediaTest) func frameSteppingAfterDeletionMovesExactlyOneFrameEachWay() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

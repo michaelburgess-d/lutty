@@ -1,5 +1,3 @@
-import AVFoundation
-import CoreMedia
 import Foundation
 import LuttyTestSupport
 import Testing
@@ -7,43 +5,33 @@ import Testing
 
 @Suite(.serialized, .tags(.media), .mediaTest, .timeLimit(.minutes(1)))
 struct ShotDetectionTests {
-    @Test func ignoresStillFramesGradualChangeAndShortFlashes() async throws {
-        let fixture = try Fixture()
-        try await writeTestVideo(to: fixture.video, frameCount: 120) { frame in
-            let level: UInt8 = if frame == 24 || (80...81).contains(frame) {
-                245
-            } else {
+    enum Footage: CaseIterable {
+        case fadesAndFlashes, fastMotion
+
+        var frameCount: Int { self == .fadesAndFlashes ? 120 : 60 }
+
+        func level(frame: Int, x: Int) -> UInt8 {
+            switch self {
+            case .fadesAndFlashes:
+                if frame == 24 || (80...81).contains(frame) { return 245 }
                 // A still segment, a one-second ramp, and a second still segment.
-                UInt8(36 + min(max(frame - 36, 0), 30) * 3)
+                return UInt8(36 + min(max(frame - 36, 0), 30) * 3)
+            case .fastMotion:
+                return (x + frame * 6) % 32 < 16 ? 24 : 225
             }
-            return (level, level, level)
         }
-        let result = try await ShotDetection.detect(fixture.video, sensitivity: .high,
-                                                     minimumShotDuration: 0, cache: nil)
-        #expect(result.boundaries.isEmpty)
     }
 
-    @Test func ignoresSteadyHighMotion() async throws {
-        let fixture = try Fixture()
-        try await writeTestVideo(to: fixture.video, frameCount: 60, colorForPixel: { frame, x, _ in
-            let level: UInt8 = (x + frame * 6) % 32 < 16 ? 24 : 225
-            return (level, level, level)
-        })
-        let result = try await ShotDetection.detect(fixture.video, sensitivity: .high,
-                                                     minimumShotDuration: 0, cache: nil)
-        #expect(result.boundaries.isEmpty)
-    }
-
-    private final class Fixture {
-        let root: URL
-        var video: URL { root.appending(path: "source.mov") }
-        var cache: AnalysisCache { AnalysisCache(directory: root.appending(path: "cache", directoryHint: .isDirectory)) }
-
-        init() throws {
-            root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    @Test(arguments: Footage.allCases)
+    func fadesFlashesAndMotionAreNotCuts(_ footage: Footage) async throws {
+        try await TempDirectory.withTemporaryDirectory(prefix: "shot-detection") { folder in
+            let video = folder.appending(path: "source.mov")
+            try await writeTestVideo(to: video, frameCount: footage.frameCount, colorForPixel: { frame, x, _ in
+                let level = footage.level(frame: frame, x: x)
+                return (level, level, level)
+            })
+            let result = try await ShotDetection.detect(video, sensitivity: .high, minimumShotDuration: 0, cache: nil)
+            #expect(result.boundaries.isEmpty)
         }
-
-        deinit { try? FileManager.default.removeItem(at: root) }
     }
 }
