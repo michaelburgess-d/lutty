@@ -94,10 +94,13 @@ public struct LostChangesQuestion: Equatable, Sendable {
             keepTitle = "Keep Open"
         } else {
             title = "Lutty couldn’t save your last changes to the library."
-            message = "Check that your disk has space, then quit again. " + ending
-            keepTitle = "Don’t Quit"
+            message = quitting
+                ? "Check that your disk has space, then quit again. " + ending
+                : "Check that your disk has space, then try again. If you go on now, those changes are lost."
+            keepTitle = quitting ? "Don’t Quit" : "Cancel"
         }
-        loseTitle = quitting ? "Quit Without Saving" : "Close Without Saving"
+        loseTitle = quitting ? "Quit Without Saving"
+            : projectName == nil ? "Go On Without Saving" : "Close Without Saving"
     }
 }
 

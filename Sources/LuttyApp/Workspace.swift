@@ -899,6 +899,8 @@ final class Workspace: ObservableObject {
     }
     var folderScanRequest = 0
     var requestedFolder: URL?
+    /// The folder being read, and what it interrupted.
+    var folderOpening: FolderOpening?
     var mediaDates: [URL: Date] = [:]
     var mediaInfoRevision: Int {
         get { searchStore.mediaInfoRevision }

@@ -336,7 +336,24 @@ extension Workspace {
         if let url = FileDialogService.chooseFolder() { openFolder(url) }
     }
 
+    /// Opening a folder. It takes the place of one still being read, which starts again if this one can't be read.
+    final class FolderOpening {
+        let folder: URL
+        let completion: (() -> Void)?
+        let interrupted: FolderOpening?
+
+        init(folder: URL, completion: (() -> Void)?, interrupted: FolderOpening?) {
+            self.folder = folder
+            self.completion = completion
+            self.interrupted = interrupted
+        }
+    }
+
     func openFolder(_ url: URL, completion: (() -> Void)? = nil) {
+        openFolder(url, completion: completion, interrupted: nil)
+    }
+
+    private func openFolder(_ url: URL, completion: (() -> Void)?, interrupted: FolderOpening?) {
         if !hasActiveProject {
             let kind = projectSession.selectedHubKind
             Task { @MainActor [weak self] in
@@ -347,7 +364,7 @@ extension Workspace {
         }
         if cropDraftNeedsConfirmation {
             leaveCropOrConfirm { [weak self] in
-                self?.openFolder(url, completion: completion)
+                self?.openFolder(url, completion: completion, interrupted: interrupted)
             }
             return
         }
@@ -364,7 +381,13 @@ extension Workspace {
         // Scanning the same folder again only brings its own files up to date.
         let isRescan = folder == (requestedFolder ?? currentFolder)
         requestedFolder = folder
-        projectSession.unresolvedMedia.folderOpened(folder)
+        // Reading the same folder again takes the first try's place, so only what that one interrupted is left to go
+        // back to.
+        let current = folderOpening
+        let opening = FolderOpening(
+            folder: folder, completion: completion,
+            interrupted: interrupted ?? (current?.folder == folder ? current?.interrupted : current))
+        folderOpening = opening
         let scan = Task.detached(priority: .utility) {
             let files = try MediaFiles.scan(folder, recursive: recursive)
             try Task.checkCancellation()
@@ -425,6 +448,7 @@ extension Workspace {
                         missingFiles = missingIncludingUnresolved(sampleMissingFiles)
                     }
                     currentFolder = folder
+                    projectSession.unresolvedMedia.folderOpened(folder)
                     folderFiles = Set(foundMedia.map(\.standardizedFileURL))
                     // UX-034: opening a user folder hides bundled examples unless the user explicitly toggled them.
                     setShowExamplesDefault(false)
@@ -450,6 +474,7 @@ extension Workspace {
                     }
                     folderScan = nil
                     requestedFolder = nil
+                    folderOpening = nil
                     // UX-095 / O-16: apply capture-date folder defaults (Captured / Day vs Name / None)
                     // once metadata loads, preserving any explicit per-folder choice.
                     let folderKey = folder.standardizedFileURL
@@ -486,9 +511,13 @@ extension Workspace {
                 guard let self, self.folderScanRequest == revision else { return }
                 self.folderScan = nil
                 self.requestedFolder = nil
+                self.folderOpening = nil
                 self.report(error, doing: "open the folder", unaffected: "The library still shows what it did before.")
                 self.updateFolderWatcher()
                 completion?()
+                if let before = opening.interrupted {
+                    self.openFolder(before.folder, completion: before.completion, interrupted: before.interrupted)
+                }
             }
         }
     }
@@ -879,6 +908,7 @@ extension Workspace {
             for url in ordered where !styles.contains(url) { succeeded(doing: "add \(url.lastPathComponent)") }
         }
         media = (replaceMedia ? [] : media) + imported
+        forgetMissing(imported)
         inspectCameraTags(imported, refresh: true)
         batchSelection.formIntersection(media)
         if replaceMedia || selection == nil {

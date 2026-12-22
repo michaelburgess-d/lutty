@@ -19,6 +19,8 @@ public actor LibraryStore {
     private let busyTimeoutMilliseconds: Int32
     private var database: LibraryDatabase?
     private var isRetired = false
+    /// Where files have gone since a read-only project was last written.
+    private var moves = ProjectPathRemap()
 
     public init(
         file: URL = URL.applicationSupportDirectory.appending(path: "Lutty/library.sqlite"),
@@ -74,16 +76,50 @@ public actor LibraryStore {
         isRetired = true
     }
 
+    /// Reads every edit under the path its file has now. A project that can be written to has its rows moved when it is
+    /// opened. One that can't still names the old paths, and would look as if it had no edits.
+    func readFollowing(_ moves: ProjectPathRemap) { self.moves = moves }
+
     public func loadGlobalState() throws -> LibraryGlobalState {
-        try withDatabase { try $0.loadGlobalState() }
+        try moves.updated(withDatabase { try $0.loadGlobalState() })
     }
 
     public func loadFolder(_ folderPath: String, recursive: Bool = false) throws -> LibraryFolderSlice {
-        try withDatabase { try $0.loadFolder(folderPath, recursive: recursive) }
+        guard moves.isEmpty else {
+            let folder = LibraryPathKey.normalizedFolderPath(folderPath)
+            return try movedSlice {
+                recursive ? LibraryPathKey.isDescendant(filePath: $0, ofFolderPath: folder)
+                    : LibraryPathKey.parentDirectoryPath(forFilePath: $0) == folder
+            }
+        }
+        return try withDatabase { try $0.loadFolder(folderPath, recursive: recursive) }
     }
 
     public func loadFiles(_ filePaths: [String]) throws -> LibraryFolderSlice {
-        try withDatabase { try $0.loadFiles(filePaths) }
+        guard moves.isEmpty else {
+            let wanted = Set(filePaths.map(LibraryPathKey.normalizedFilePath))
+            return try movedSlice(wanted.contains)
+        }
+        return try withDatabase { try $0.loadFiles(filePaths) }
+    }
+
+    /// A folder's edits, and those of `files`, which can be anywhere. The folder alone says nothing about a file the
+    /// person added from somewhere else.
+    public func loadFolder(
+        _ folderPath: String, recursive: Bool, keeping files: [String]
+    ) throws -> LibraryFolderSlice {
+        var slice = try loadFolder(folderPath, recursive: recursive)
+        if !files.isEmpty { slice.merge(try loadFiles(files)) }
+        return slice
+    }
+
+    private func movedSlice(_ isWanted: (String) -> Bool) throws -> LibraryFolderSlice {
+        let saved = try loadSnapshot()
+        func wanted<Value>(_ rows: [String: Value]?) -> [String: Value] { (rows ?? [:]).filter { isWanted($0.key) } }
+        return LibraryFolderSlice(
+            edits: wanted(saved.edits), momentsByFile: wanted(saved.momentsByFile), marks: wanted(saved.marks),
+            enhanceByFile: wanted(saved.enhanceByFile), inheritedDefaults: wanted(saved.inheritedDefaults),
+            postNotes: wanted(saved.postNotes))
     }
 
     public func hasRecords(for filePath: String) throws -> LibraryFileRecordPresence {
@@ -121,7 +157,7 @@ public actor LibraryStore {
     }
 
     public func loadSnapshot() throws -> LibrarySnapshot {
-        try withDatabase { try $0.loadSnapshot() }
+        try moves.updated(withDatabase { try $0.loadSnapshot() })
     }
 
     public func saveSnapshot(_ snapshot: LibrarySnapshot) throws {

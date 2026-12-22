@@ -128,11 +128,7 @@ extension Workspace {
         let foundMediaPaths = Set(foundMedia.map { LibraryPathKey.normalizedFilePath($0.path) })
 
         do {
-            var slice = try await activeLibraryStore.loadFolder(folderPath, recursive: recursive)
-            if !extraPaths.isEmpty {
-                let extraSlice = try await activeLibraryStore.loadFiles(extraPaths)
-                slice.merge(extraSlice)
-            }
+            let slice = try await activeLibraryStore.loadFolder(folderPath, recursive: recursive, keeping: extraPaths)
             guard folderScanRequest == revision else { return nil }
             return PreparedFolderLibrarySlice(
                 folderPath: folderPath,
@@ -430,6 +426,20 @@ extension Workspace {
     }
 
     /// The person removed this missing file, or its edits now belong to `replacement`.
+    /// Files just added to the tray that were listed as missing have come back. Left on that list, Remove would delete
+    /// the edits of a file that is there.
+    func forgetMissing(_ added: [URL]) {
+        let listed = Set((missingFiles + projectSession.unresolvedMedia.missingURLs).map(\.standardizedFileURL))
+        guard !listed.isEmpty else { return }
+        let back = Set(added.map(\.standardizedFileURL).filter {
+            listed.contains($0) && FileManager.default.fileExists(atPath: $0.path)
+        })
+        guard !back.isEmpty else { return }
+        projectSession.unresolvedMedia.found(Array(back))
+        missingFiles.removeAll { back.contains($0.standardizedFileURL) }
+        sampleMissingFiles.removeAll { back.contains($0.standardizedFileURL) }
+    }
+
     private func forgetUnresolved(_ missing: URL, relinkedTo replacement: URL? = nil) {
         guard projectSession.unresolvedMedia.keeps(missing.path) else { return }
         projectSession.unresolvedMedia.forget(missing)

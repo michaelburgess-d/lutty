@@ -76,6 +76,11 @@ final class ProjectSessionStore {
     @ObservationIgnored private var saveBannerTask: Task<Void, Never>?
     /// Runs one project transition at a time. See `withProjectTransition` in `WorkspaceProject.swift`.
     @ObservationIgnored let transitions = ProjectTransitionGate()
+    /// Changes when another project takes the workspace over. The project's own ID also changes when it is saved
+    /// somewhere else, although the person goes on working in it.
+    @ObservationIgnored var mountID = UUID()
+    /// What failed while this project was open, in the words given to `FailureText`. It is over once the project closes.
+    @ObservationIgnored var failedActions: Set<String> = []
     /// Files the project lists that aren't in the Media Tray, so saving doesn't drop them.
     @ObservationIgnored var unresolvedMedia = UnresolvedProjectMedia()
 
@@ -151,6 +156,7 @@ final class ProjectSessionStore {
         lockHandle = nil
         activeLibraryStore = nil
         unresolvedMedia = UnresolvedProjectMedia()
+        mountID = UUID()
         activeProject = nil
     }
 }

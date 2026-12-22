@@ -15,6 +15,19 @@ public struct ProjectSidecars: Sendable {
         self.exportConfiguration = exportConfiguration
     }
 
+    /// Turns the project into another type. Everything made in the old one stays, so changing back brings it all back.
+    public mutating func changeKind(to kind: ProjectKind) {
+        let allowed = Set(ProjectTabPolicy.toggleableOptionalTabs(for: kind))
+        manifest.kind = kind
+        manifest.tabOverrides = ProjectTabOverrides(
+            enabled: manifest.tabOverrides.enabled.intersection(allowed),
+            disabled: manifest.tabOverrides.disabled.intersection(allowed))
+        manifest.viewState.lastPage = kind.startingPageName
+        manifest.viewState.composeSection = kind.defaultComposeSectionName
+        manifest.viewState.recordSection = kind.defaultRecordSection?.rawValue
+        manifest.modifiedAt = Date()
+    }
+
     public func write(to packageURL: URL) throws {
         try ProjectPackageStore.saveManifest(manifest, in: packageURL)
         try ProjectPackageStore.saveExportConfiguration(exportConfiguration, in: packageURL)

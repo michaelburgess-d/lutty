@@ -116,6 +116,7 @@ public enum ScratchProjectManager: Sendable {
         newName: String? = nil,
         consolidateMedia: Bool = false,
         overwrite: Bool = false,
+        keepsReplaced: Bool = false,
         removesScratch: Bool = true
     ) async throws -> OpenedProjectPackage {
         let standardizedScratch = scratchURL.standardizedFileURL
@@ -125,7 +126,8 @@ public enum ScratchProjectManager: Sendable {
             to: destinationURL,
             newName: newName,
             consolidateMedia: consolidateMedia,
-            overwrite: overwrite
+            overwrite: overwrite,
+            keepsReplaced: keepsReplaced
         )
 
         // Only remove the scratch bundle after the destination has been safely created and opened.

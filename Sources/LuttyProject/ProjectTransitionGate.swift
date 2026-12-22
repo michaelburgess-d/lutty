@@ -1,23 +1,21 @@
 import Foundation
 
-private enum ProjectTransitionScope {
-    /// The transition this task is part of.
-    @TaskLocal static var current: Int?
-}
-
 /// Lets one thing at a time open, save, copy or close the project. A second one waits its turn, because each swaps
 /// the open project underneath the other. A step inside a transition, such as the close inside Open, runs straight
 /// through.
 @MainActor
 public final class ProjectTransitionGate {
+    /// The task the running transition belongs to.
     private var running: Int?
-    private var count = 0
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
     public init() {}
 
-    /// Whether the calling task is inside the running transition.
-    public var isInside: Bool { running != nil && ProjectTransitionScope.current == running }
+    /// Whether the calling task is inside the running transition. A new `Task` started from inside one isn't: it could
+    /// be anything the person did meanwhile, such as opening a project from Finder while a question is on screen.
+    public var isInside: Bool { running != nil && running == Self.currentTask }
+
+    private static var currentTask: Int? { withUnsafeCurrentTask { $0?.hashValue } }
 
     public func run(_ operation: @MainActor () async -> Void) async {
         if isInside {
@@ -27,16 +25,14 @@ public final class ProjectTransitionGate {
         while running != nil {
             await withCheckedContinuation { waiting.append($0) }
         }
-        count += 1
-        let id = count
-        running = id
+        running = Self.currentTask
         defer {
             running = nil
             let next = waiting
             waiting = []
             for continuation in next { continuation.resume() }
         }
-        await ProjectTransitionScope.$current.withValue(id) { await operation() }
+        await operation()
     }
 }
 

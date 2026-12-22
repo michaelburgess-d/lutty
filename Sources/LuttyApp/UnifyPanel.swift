@@ -176,7 +176,7 @@ struct ReelExportResultBanner: View {
                     dismissal: .dismiss { unify.dismissExport(export.id) }
                 )
                 .accessibilityIdentifier("lutty.unify.export.failed")
-                .onAppear { unify.exportFailureShown() }
+                .onAppear { unify.exportFailureShown(export) }
             case .completed:
                 LuttyBanner(
                     severity: export.notice == nil ? .info : .warning,

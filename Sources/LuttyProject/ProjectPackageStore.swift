@@ -113,6 +113,8 @@ public struct OpenedProjectPackage: Sendable {
     public var pathRemap: ProjectPathRemap
     /// Nothing may be written to this package.
     public var isReadOnly: Bool
+    /// Where the project this one replaced is kept until the copy is in use. See `ProjectPackageStore.saveAs`.
+    public var replacedPackageURL: URL?
 
     public init(
         packageURL: URL,
@@ -420,7 +422,9 @@ public enum ProjectPackageStore: Sendable {
             throw ProjectError.ioFailed("Could not update where this project’s files are: \(error.localizedDescription)")
         }
 
-        if !readOnly {
+        if readOnly {
+            await libraryStore.readFollowing(remap)
+        } else {
             if !remap.isEmpty {
                 do {
                     remappedEditCount = try await remap.apply(to: libraryStore)
@@ -660,6 +664,9 @@ public enum ProjectPackageStore: Sendable {
     /// Clones the package cleanly to `destinationURL` (excluding `.project.lock` and transient SQLite WAL/SHM
     /// files), assigns a fresh project identity, updates every path that points into the package, and optionally
     /// consolidates external media. The source is only read, and stays usable while it is copied.
+    ///
+    /// With `overwrite`, a project already at the destination stays until the copy is complete, and is put back if that
+    /// fails. With `keepsReplaced` it stays even longer, until `finishReplacing(_:)`; `discardCopy(_:)` puts it back.
     public static func saveAs(
         from sourceURL: URL,
         sourceLibraryStore: LibraryStore?,
@@ -667,7 +674,8 @@ public enum ProjectPackageStore: Sendable {
         newName: String? = nil,
         consolidateMedia: Bool = false,
         includeStyles: Bool = false,
-        overwrite: Bool = false
+        overwrite: Bool = false,
+        keepsReplaced: Bool = false
     ) async throws -> OpenedProjectPackage {
         let standardizedSource = sourceURL.standardizedFileURL
         let standardizedDestination = destinationURL.standardizedFileURL
@@ -760,37 +768,76 @@ public enum ProjectPackageStore: Sendable {
             in: stagingURL
         )
 
+        var replaced: URL?
         if overwrite, FileStatIdentity.stat(at: standardizedDestination) != nil {
+            let aside = destinationParent.appending(
+                path: ".lutty-replaced-\(UUID().uuidString).tmp", directoryHint: .isDirectory)
             do {
-                try FileManager.default.removeItem(at: standardizedDestination)
+                try FileManager.default.moveItem(at: standardizedDestination, to: aside)
             } catch {
                 throw ProjectError.ioFailed("Could not replace existing project: \(error.localizedDescription)")
             }
+            replaced = aside
         }
         do {
             try FileManager.default.moveItem(at: stagingURL, to: standardizedDestination)
         } catch {
+            putBack(replaced, at: standardizedDestination)
             throw ProjectError.ioFailed("Could not publish project to '\(standardizedDestination.lastPathComponent)': \(error.localizedDescription)")
         }
         stagingPublished = true
 
-        var opened = try await open(at: standardizedDestination, readOnly: false)
+        var opened: OpenedProjectPackage
+        do {
+            opened = try await open(at: standardizedDestination, readOnly: false)
+        } catch {
+            putBack(replaced, at: standardizedDestination)
+            throw error
+        }
+        opened.replacedPackageURL = replaced
         if consolidateMedia {
-            let consolidation = try await Self.consolidateMedia(
-                in: standardizedDestination,
-                libraryStore: opened.libraryStore,
-                stylePaths: [],
-                includeStyles: includeStyles,
-                dryRun: false
-            )
-            opened.manifest = consolidation.updatedManifest
-            try consolidation.pathRemap.apply(to: &opened)
-            opened.pathRemap = opened.pathRemap.followed(by: consolidation.pathRemap)
-            opened.resolvedMedia = consolidation.updatedManifest.mediaItems.map {
-                ProjectPathResolver.resolve(mediaRef: $0, packageURL: standardizedDestination, checkSymlinkEscape: true)
+            do {
+                let consolidation = try await Self.consolidateMedia(
+                    in: standardizedDestination,
+                    libraryStore: opened.libraryStore,
+                    stylePaths: [],
+                    includeStyles: includeStyles,
+                    dryRun: false
+                )
+                opened.manifest = consolidation.updatedManifest
+                try consolidation.pathRemap.apply(to: &opened)
+                opened.pathRemap = opened.pathRemap.followed(by: consolidation.pathRemap)
+                opened.resolvedMedia = consolidation.updatedManifest.mediaItems.map {
+                    ProjectPathResolver.resolve(mediaRef: $0, packageURL: standardizedDestination, checkSymlinkEscape: true)
+                }
+            } catch {
+                await discardCopy(opened)
+                throw error
             }
         }
+        if !keepsReplaced { finishReplacing(&opened) }
         return opened
+    }
+
+    /// The copy is in use, so the project it replaced can go.
+    public static func finishReplacing(_ copy: inout OpenedProjectPackage) {
+        guard let replaced = copy.replacedPackageURL else { return }
+        try? FileManager.default.removeItem(at: replaced)
+        copy.replacedPackageURL = nil
+    }
+
+    /// Removes a copy that was never used, and puts back the project it replaced.
+    public static func discardCopy(_ copy: OpenedProjectPackage) async {
+        await copy.libraryStore.retire()
+        try? FileManager.default.removeItem(at: copy.packageURL)
+        putBack(copy.replacedPackageURL, at: copy.packageURL)
+    }
+
+    /// Puts a replaced project back, in place of anything that got as far as its old address.
+    private static func putBack(_ replaced: URL?, at destination: URL) {
+        guard let replaced else { return }
+        try? FileManager.default.removeItem(at: destination)
+        try? FileManager.default.moveItem(at: replaced, to: destination)
     }
 
     /// Copies files that were added to `sourceURL` after `saveAs` copied it, such as a take recorded meanwhile, so the
@@ -865,6 +912,14 @@ public enum ProjectPackageStore: Sendable {
         try validateNotSymlinkIfPresent(at: mediaDir, expectDirectory: true)
         try validateNotSymlinkIfPresent(at: stylesDir, expectDirectory: true)
 
+        // Left behind by a full disk, the copies made so far would take up its last space, and trying again would make
+        // a second set beside them.
+        var copies: [URL] = []
+        var keepsCopies = false
+        defer {
+            if !keepsCopies { for copy in copies { try? FileManager.default.removeItem(at: copy) } }
+        }
+
         var usedMediaNames = existingLowercasedEntries(in: mediaDir)
         var copiedMediaCount = 0
         var copiedStyleCount = 0
@@ -901,6 +956,7 @@ public enum ProjectPackageStore: Sendable {
 
             if !dryRun {
                 try ensureNonSymlinkDirectory(at: mediaDir)
+                copies.append(destURL)
                 do {
                     try FileManager.default.copyItem(at: sourceFileURL, to: destURL)
                 } catch {
@@ -954,6 +1010,7 @@ public enum ProjectPackageStore: Sendable {
                 let destStyleURL = stylesDir.appending(path: uniqueName)
                 if !dryRun {
                     try ensureNonSymlinkDirectory(at: stylesDir)
+                    copies.append(destStyleURL)
                     do {
                         try FileManager.default.copyItem(at: styleURL, to: destStyleURL)
                     } catch {
@@ -987,12 +1044,18 @@ public enum ProjectPackageStore: Sendable {
                 try saveManifest(manifest, in: standardizedPackage)
             } catch {
                 // The edits moved already. Left there, they would belong to files the project doesn't list.
-                try? await restoreOriginalPaths(
-                    ProjectPathRemap(files: pathMapping), in: standardizedPackage, libraryStore: libraryStore,
-                    manifest: original)
+                do {
+                    try await restoreOriginalPaths(
+                        ProjectPathRemap(files: pathMapping), in: standardizedPackage, libraryStore: libraryStore,
+                        manifest: original)
+                } catch {
+                    // Some of the project may still name the copies.
+                    keepsCopies = true
+                }
                 throw error
             }
         }
+        keepsCopies = true
 
         return ProjectConsolidationResult(
             copiedMediaCount: copiedMediaCount,
