@@ -60,7 +60,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     return value
 }
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func quarterTurnsAndFlipsMovePixelsExactly() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func turnsAndFlipsAreExactAndStraighteningKeepsFineDetail() {
     let engine = GradeEngine()
     let source = quadrants()
     var grade = Grade()
@@ -91,6 +91,50 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     both.geometry.turn(clockwise: true)
     both.geometry.turn(clockwise: true)
     #expect(bitmap(engine.render(source, with: both), engine: engine) == bitmap(source, engine: engine))
+
+    // Odd sizes turn about a half-pixel centre and must still land on whole pixels, with every value intact.
+    let odd = pixels(width: 121, height: 81) { x, y in (Float(x) / 121, Float(y) / 81, Float((x + y) % 2)) }
+    grade = Grade()
+    grade.geometry.turn(clockwise: true)
+    let turnedOdd = engine.render(odd, with: grade)
+    #expect(turnedOdd.extent == CGRect(x: 0, y: 0, width: 81, height: 121))
+    let original = values(odd, engine: engine), rotated = values(turnedOdd, engine: engine)
+    var exact = true
+    for y in 0..<81 {
+        for x in 0..<121 {
+            // Source (x, y) from the top-left lands at column 80 − y, row x after a clockwise turn.
+            let from = (y * 121 + x) * 4, to = (x * 81 + (80 - y)) * 4
+            if original[from] != rotated[to] || original[from + 1] != rotated[to + 1] || original[from + 2] != rotated[to + 2] {
+                exact = false
+            }
+        }
+    }
+    #expect(exact)
+    for _ in 0..<3 { grade.geometry.turn(clockwise: true) }
+    grade.geometry.flip(horizontal: true)
+    grade.geometry.flip(horizontal: true)
+    #expect(values(engine.render(odd, with: grade), engine: engine) == original)
+
+    // Stripes four and eight pixels wide per cycle. A bilinear filter loses about a fifth of the finer set
+    // at these angles; the bicubic filter must keep at least nine tenths.
+    for (period, floor) in [(4, 0.90), (8, 0.95)] {
+        let source = pixels(width: 400, height: 300) { x, _ in (x / (period / 2)) % 2 == 0 ? (0.8, 0.8, 0.8) : (0.2, 0.2, 0.2) }
+        for angle in [0.5, 2.0, -7.0] {
+            var grade = Grade()
+            grade.geometry.straighten = angle
+            let output = engine.render(source, with: grade)
+            let patch = values(output, in: CGRect(x: output.extent.midX - 50, y: output.extent.midY - 50, width: 100, height: 100),
+                               engine: engine)
+            var sum = 0.0, squares = 0.0, count = 0.0
+            for index in stride(from: 0, to: patch.count, by: 4) {
+                sum += Double(patch[index]); squares += Double(patch[index]) * Double(patch[index]); count += 1
+            }
+            let mean = sum / count
+            let contrast = (squares / count - mean * mean).squareRoot() / 0.3
+            #expect(contrast > floor, "period \(period) at \(angle)°: \(contrast)")
+            #expect(abs(mean - 0.5) < 0.01)
+        }
+    }
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func perspectiveAndStraightenFollowTheirDocumentedDirections() {
@@ -123,31 +167,6 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     })
     #expect(extreme.quad.allSatisfy { $0.x.isFinite && $0.y.isFinite })
     #expect(extreme.canvas.width < 4000 && extreme.canvas.height < 4000)
-}
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func turnsAndFlipsCarryCorrectionsWithThePicture() {
-    func normalizedSet(_ framing: PictureFraming) -> [CGPoint] {
-        framing.normalizedQuad.sorted { ($0.x, $0.y) < ($1.x, $1.y) }
-    }
-    for start in [geometry { $0.vertical = 11 }, geometry { $0.horizontal = -8 }, geometry { $0.straighten = 6 }] {
-        var turned = start
-        turned.turn(clockwise: true)
-        // The output of the turned edit is the previous output rotated clockwise: (x, y) → (y, 1 − x).
-        let expected = PictureFraming(source: frame, geometry: start).normalizedQuad
-            .map { CGPoint(x: $0.y, y: 1 - $0.x) }.sorted { ($0.x, $0.y) < ($1.x, $1.y) }
-        let actual = normalizedSet(PictureFraming(source: frame, geometry: turned))
-        for (a, b) in zip(actual, expected) { #expect(abs(a.x - b.x) < 0.01 && abs(a.y - b.y) < 0.01) }
-        var back = turned
-        back.turn(clockwise: false)
-        #expect(abs(back.vertical - start.vertical) < 1e-12 && abs(back.horizontal - start.horizontal) < 1e-12)
-    }
-    let start = geometry { $0.vertical = 7; $0.horizontal = 5; $0.straighten = 4 }
-    var mirrored = start
-    mirrored.flip(horizontal: true)
-    let expected = PictureFraming(source: frame, geometry: start).normalizedQuad
-        .map { CGPoint(x: 1 - $0.x, y: $0.y) }.sorted { ($0.x, $0.y) < ($1.x, $1.y) }
-    let actual = normalizedSet(PictureFraming(source: frame, geometry: mirrored))
-    for (a, b) in zip(actual, expected) { #expect(abs(a.x - b.x) < 0.01 && abs(a.y - b.y) < 0.01) }
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func cropsNeverLeaveThePicture() {
@@ -191,9 +210,8 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
         let framing = stored.framing(in: source.extent)
         #expect(framing.contains(stored.normalizedCrop(in: framing)))
     }
-}
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func cropHelpersShrinkConstrainAndPlaceInsideTheQuad() {
+    // The same rule for the crops the overlay makes: fitted, largest, dragged and placed.
     let framing = PictureFraming(source: CGRect(x: 0, y: 0, width: 1200, height: 800),
                                  geometry: geometry { $0.straighten = 12 })
     let full = CropGeometry.full
@@ -205,8 +223,8 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
 
     let largest = framing.largest(aspect: 1.5)
     #expect(framing.contains(largest, tolerance: 0))
-    let pixels = framing.pixels(largest)
-    #expect(abs(pixels.width / pixels.height - 1.5) < 0.01)
+    let largestPixels = framing.pixels(largest)
+    #expect(abs(largestPixels.width / largestPixels.height - 1.5) < 0.01)
     // Nothing of the same shape and centre that is noticeably larger still fits.
     let bigger = largest.insetBy(dx: -largest.width * 0.01, dy: -largest.height * 0.01)
     #expect(!framing.contains(bigger, tolerance: 0))
@@ -255,55 +273,6 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     #expect(abs(Int(a) - Int(b)) <= 3)
 }
 
-// MARK: Resampling
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func resamplingKeepsFineDetailAndExactQuarterTurns() {
-    let engine = GradeEngine()
-    // Stripes four and eight pixels wide per cycle. A bilinear filter loses about a fifth of the finer set
-    // at these angles; the bicubic filter must keep at least nine tenths.
-    for (period, floor) in [(4, 0.90), (8, 0.95)] {
-        let source = pixels(width: 400, height: 300) { x, _ in (x / (period / 2)) % 2 == 0 ? (0.8, 0.8, 0.8) : (0.2, 0.2, 0.2) }
-        for angle in [0.5, 2.0, -7.0] {
-            var grade = Grade()
-            grade.geometry.straighten = angle
-            let output = engine.render(source, with: grade)
-            let patch = values(output, in: CGRect(x: output.extent.midX - 50, y: output.extent.midY - 50, width: 100, height: 100),
-                               engine: engine)
-            var sum = 0.0, squares = 0.0, count = 0.0
-            for index in stride(from: 0, to: patch.count, by: 4) {
-                sum += Double(patch[index]); squares += Double(patch[index]) * Double(patch[index]); count += 1
-            }
-            let mean = sum / count
-            let contrast = (squares / count - mean * mean).squareRoot() / 0.3
-            #expect(contrast > floor, "period \(period) at \(angle)°: \(contrast)")
-            #expect(abs(mean - 0.5) < 0.01)
-        }
-    }
-
-    // Odd sizes turn about a half-pixel centre and must still land on whole pixels, with every value intact.
-    let odd = pixels(width: 121, height: 81) { x, y in (Float(x) / 121, Float(y) / 81, Float((x + y) % 2)) }
-    var grade = Grade()
-    grade.geometry.turn(clockwise: true)
-    let turned = engine.render(odd, with: grade)
-    #expect(turned.extent == CGRect(x: 0, y: 0, width: 81, height: 121))
-    let original = values(odd, engine: engine), rotated = values(turned, engine: engine)
-    var exact = true
-    for y in 0..<81 {
-        for x in 0..<121 {
-            // Source (x, y) from the top-left lands at column 80 − y, row x after a clockwise turn.
-            let from = (y * 121 + x) * 4, to = (x * 81 + (80 - y)) * 4
-            if original[from] != rotated[to] || original[from + 1] != rotated[to + 1] || original[from + 2] != rotated[to + 2] {
-                exact = false
-            }
-        }
-    }
-    #expect(exact)
-    for _ in 0..<3 { grade.geometry.turn(clockwise: true) }
-    grade.geometry.flip(horizontal: true)
-    grade.geometry.flip(horizontal: true)
-    #expect(values(engine.render(odd, with: grade), engine: engine) == original)
-}
-
 @Test(.fastTest, .timeLimit(.minutes(1))) func tilesOfAWarpedRenderMatchTheWholeRender() {
     let engine = GradeEngine()
     let source = pixels(width: 700, height: 500) { x, y in
@@ -349,12 +318,14 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     // Brown–Conrady, first radial term: an ideal point u (in half-diagonals) is imaged at u · (1 + k₁|u|²).
     // The fixture is built from that model alone, by iterating for the ideal point behind each pixel.
     let source = pixels(width: width, height: height) { x, y in
-        let seen = (SIMD2(Double(x) + 0.5, Double(y) + 0.5) - centre) / radius
-        var ideal = seen
-        for _ in 0..<40 { ideal = seen / (1 + k1 * (ideal.x * ideal.x + ideal.y * ideal.y)) }
-        let offset = ideal.x * radius
+        let seenX = (Double(x) + 0.5 - centre.x) / radius, seenY = (Double(y) + 0.5 - centre.y) / radius
+        // The distance alone decides the scale, and twelve steps settle it far below a hundredth of a pixel.
+        let seenSquared = seenX * seenX + seenY * seenY
+        var scale = 1.0
+        for _ in 0..<12 { scale = 1 / (1 + k1 * seenSquared * scale * scale) }
+        let offset = seenX * scale * radius
         var light = 0.0
-        for line in lines { light += exp(-(offset - line) * (offset - line) / (2 * 1.5 * 1.5)) }
+        for line in lines where abs(offset - line) < 15 { light += exp(-(offset - line) * (offset - line) / (2 * 1.5 * 1.5)) }
         return (Float(light), Float(light), Float(light))
     }
     func bow(_ image: CIImage) -> (bow: Double, worst: Double) {
@@ -437,20 +408,17 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     let adrift = rotated.fit(CGRect(x: 0.0, y: 0.0, width: 0.3, height: 0.3))
     #expect(rotated.contains(adrift, tolerance: 0))
     #expect(adrift.width >= 0.15 - 1e-9)
-}
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func draggingACropSlidesAlongThePictureEdge() {
-    let framing = PictureFraming(source: CGRect(x: 0, y: 0, width: 1200, height: 800), geometry: geometry { $0.straighten = 12 })
+    // A drag to the left and a little upward slides along the edge: it stops going left and carries on up.
+    let straightened = PictureFraming(source: source, geometry: geometry { $0.straighten = 12 })
     let start = CGRect(x: 0.4, y: 0.4, width: 0.2, height: 0.2)
-    // Pushed hard to the left and a little upward: the leftward travel stops at the edge, the upward travel carries on.
-    let target = CGRect(x: -0.2 + 0.2, y: 0.46, width: 0.2, height: 0.2).offsetBy(dx: -0.0, dy: 0)
-    let slid = framing.constrain(from: start, to: CGRect(x: 0.0, y: target.minY, width: 0.2, height: 0.2))
-    #expect(framing.contains(slid, tolerance: 0))
+    let slid = straightened.constrain(from: start, to: CGRect(x: 0, y: 0.46, width: 0.2, height: 0.2))
+    #expect(straightened.contains(slid, tolerance: 0))
     #expect(slid.minX < start.minX)
     #expect(slid.minY > start.minY + 0.03, "\(slid)")
     // A resize that keeps its shape still stops as one.
-    let grown = framing.constrain(from: start, to: CGRect(x: 0.0, y: 0.0, width: 1, height: 1))
-    #expect(framing.contains(grown, tolerance: 0))
+    let grown = straightened.constrain(from: start, to: CGRect(x: 0, y: 0, width: 1, height: 1))
+    #expect(straightened.contains(grown, tolerance: 0))
     #expect(abs(grown.width / grown.height - 1) < 1e-6)
 }
 
@@ -517,6 +485,30 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     #expect(partial.crop == .vertical)
     partial.swapCropOrientation(sourceSize: size)
     #expect(partial.crop == .wide && close(partial.cropRectangle, CGRect(x: 0.2, y: 0.3, width: 0.4, height: 0.3375)))
+
+    // Tilt, perspective and straightening stay with the picture too.
+    func normalizedSet(_ framing: PictureFraming) -> [CGPoint] {
+        framing.normalizedQuad.sorted { ($0.x, $0.y) < ($1.x, $1.y) }
+    }
+    for start in [geometry { $0.vertical = 11 }, geometry { $0.horizontal = -8 }, geometry { $0.straighten = 6 }] {
+        var turned = start
+        turned.turn(clockwise: true)
+        // The output of the turned edit is the previous output rotated clockwise: (x, y) → (y, 1 − x).
+        let expected = PictureFraming(source: frame, geometry: start).normalizedQuad
+            .map { CGPoint(x: $0.y, y: 1 - $0.x) }.sorted { ($0.x, $0.y) < ($1.x, $1.y) }
+        let actual = normalizedSet(PictureFraming(source: frame, geometry: turned))
+        for (a, b) in zip(actual, expected) { #expect(abs(a.x - b.x) < 0.01 && abs(a.y - b.y) < 0.01) }
+        var back = turned
+        back.turn(clockwise: false)
+        #expect(abs(back.vertical - start.vertical) < 1e-12 && abs(back.horizontal - start.horizontal) < 1e-12)
+    }
+    let corrected = geometry { $0.vertical = 7; $0.horizontal = 5; $0.straighten = 4 }
+    var mirrored = corrected
+    mirrored.flip(horizontal: true)
+    let expected = PictureFraming(source: frame, geometry: corrected).normalizedQuad
+        .map { CGPoint(x: 1 - $0.x, y: $0.y) }.sorted { ($0.x, $0.y) < ($1.x, $1.y) }
+    let actual = normalizedSet(PictureFraming(source: frame, geometry: mirrored))
+    for (a, b) in zip(actual, expected) { #expect(abs(a.x - b.x) < 0.01 && abs(a.y - b.y) < 0.01) }
 }
 
 // MARK: Export framing
@@ -527,7 +519,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     let engine = GradeEngine()
     // Odd source sizes, with every kind of geometry: an unscaled video plan is even, lies on picture,
     // and renders the plan's own size without a transparent or dark pixel.
-    for bounds in [CGRect(x: 0, y: 0, width: 1921, height: 1081), CGRect(x: 0, y: 0, width: 1081, height: 1921)] {
+    for bounds in [CGRect(x: 0, y: 0, width: 481, height: 271), CGRect(x: 0, y: 0, width: 271, height: 481)] {
         let source = pixels(width: Int(bounds.width), height: Int(bounds.height)) { _, _ in (1, 1, 1) }
         for edit in [geometry { $0.quarterTurns = 1 }, geometry { $0.straighten = 3.7 }, geometry { $0.stretch = 1.33 },
                      geometry { $0.vertical = 9; $0.straighten = -2 }, geometry { $0.distortion = -0.4 },

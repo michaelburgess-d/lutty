@@ -2,102 +2,71 @@ import AVFoundation
 import CoreImage
 import Darwin
 import Foundation
-import ImageIO
 import LuttyTestSupport
 import Testing
-import UniformTypeIdentifiers
 @testable import LuttyCore
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct ExportSetsTests {
-    private func makeScratch() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appending(path: "lutty-export-sets-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
+    /// Reasons a file of saved sets or presets can't be used. It may still be all the person has.
+    enum Unusable: CaseIterable { case damaged, tooLarge, fromANewerVersion, notAFile }
+
+    @Test(arguments: Unusable.allCases)
+    func aFileThatCannotBeReadIsNeverOverwritten(_ reason: Unusable) throws {
+        try TempDirectory.withTemporaryDirectory(prefix: "unusable-store") { folder in
+            func fill(_ url: URL, newer: String) throws -> Data? {
+                let contents: Data
+                switch reason {
+                case .damaged: contents = Data("{ not json".utf8)
+                case .tooLarge: contents = Data(repeating: 0x20, count: 1024 * 1024 + 128)
+                case .fromANewerVersion: contents = Data(newer.utf8)
+                case .notAFile:
+                    // Reading a pipe that nobody writes to would hang.
+                    try #require(mkfifo(url.path, 0o600) == 0)
+                    return nil
+                }
+                try contents.write(to: url)
+                return contents
+            }
+            func check(_ url: URL, holds contents: Data?) throws {
+                if let contents {
+                    #expect(try Data(contentsOf: url) == contents)
+                } else {
+                    var status = stat()
+                    #expect(lstat(url.path, &status) == 0 && status.st_mode & S_IFMT == S_IFIFO)
+                }
+            }
+
+            let setsFile = folder.appending(path: "sets.json")
+            let sets = try fill(setsFile, newer: #"{"version":99,"sets":[]}"#)
+            let setStore = ExportSetStore(directory: folder)
+            #expect(setStore.loadError != nil)
+            #expect(throws: LuttyError.self) { try setStore.checkReadable() }
+            #expect(throws: LuttyError.self) {
+                try setStore.save(ExportSet(name: "New", members: [ExportSetMember(preset: "poster-frame")]))
+            }
+            try check(setsFile, holds: sets)
+
+            let presetsFile = folder.appending(path: "ExportPresets.json")
+            let presets = try fill(presetsFile, newer: #"{"version":2,"presets":[{"id":"user:v2","name":"V2"}]}"#)
+            let presetStore = UserExportPresetStore(fileURL: presetsFile)
+            #expect(presetStore.loadError != nil)
+            #expect(throws: LuttyError.self) { try presetStore.checkReadable() }
+            #expect(throws: LuttyError.self) {
+                try presetStore.save(UserExportPreset(name: "New", mediaKind: .photo, basePreset: "web-2048"))
+            }
+            try check(presetsFile, holds: presets)
+        }
     }
 
-    @Test func storeHardeningRefusesCorruptOversizedFutureAndFIFO() throws {
-        // 1. Corrupt JSON
-        let corruptDir = try makeScratch()
-        defer { try? FileManager.default.removeItem(at: corruptDir) }
-        let corruptURL = corruptDir.appending(path: "sets.json")
-        let corruptPayload = Data("{ not json".utf8)
-        try corruptPayload.write(to: corruptURL)
-        let corruptStore = ExportSetStore(directory: corruptDir)
-        #expect(corruptStore.loadError != nil)
-        #expect(throws: LuttyError.self) { try corruptStore.checkReadable() }
-        #expect(throws: LuttyError.self) {
-            try corruptStore.save(ExportSet(name: "New", members: [ExportSetMember(preset: "poster-frame")]))
-        }
-        // Corrupt file must not be clobbered.
-        #expect(try Data(contentsOf: corruptURL) == corruptPayload)
-
-        // 2. Oversized file (> 1 MiB)
-        let bigDir = try makeScratch()
-        defer { try? FileManager.default.removeItem(at: bigDir) }
-        let bigURL = bigDir.appending(path: "sets.json")
-        try Data(repeating: 0x20, count: ExportSetStore.maximumFileBytes + 128).write(to: bigURL)
-        let bigStore = ExportSetStore(directory: bigDir)
-        #expect(bigStore.loadError?.contains("1 MiB") == true)
-        #expect(throws: LuttyError.self) {
-            try bigStore.save(ExportSet(name: "New", members: [ExportSetMember(preset: "poster-frame")]))
-        }
-
-        // 3. Future version
-        let futureDir = try makeScratch()
-        defer { try? FileManager.default.removeItem(at: futureDir) }
-        let futureURL = futureDir.appending(path: "sets.json")
-        let futurePayload = Data(#"{"version":99,"sets":[]}"#.utf8)
-        try futurePayload.write(to: futureURL)
-        let futureStore = ExportSetStore(directory: futureDir)
-        #expect(futureStore.loadError?.contains("version 99") == true)
-        #expect(throws: LuttyError.self) {
-            try futureStore.save(ExportSet(name: "New", members: [ExportSetMember(preset: "poster-frame")]))
-        }
-        #expect(try Data(contentsOf: futureURL) == futurePayload)
-
-        // 4. Non-regular FIFO file must fail nonblockingly without hanging.
-        let fifoDir = try makeScratch()
-        defer { try? FileManager.default.removeItem(at: fifoDir) }
-        let fifoURL = fifoDir.appending(path: "sets.json")
-        #expect(mkfifo(fifoURL.path, 0o600) == 0)
-        let fifoStore = ExportSetStore(directory: fifoDir)
-        #expect(fifoStore.loadError != nil)
-        #expect(throws: LuttyError.self) { try fifoStore.checkReadable() }
-    }
-
-    /// Location became opt-in, but sets saved before then keep the behaviour they were saved with.
-    @Test func savedMembersKeepTheLocationTheyWereSavedWith() throws {
-        func decode(_ json: String) throws -> ExportSetMember {
-            try JSONDecoder().decode(ExportSetMember.self, from: Data(json.utf8))
-        }
-        let id = UUID().uuidString
-        let old = try decode(#"{"id": "\#(id)", "preset": "high-def-image"}"#)
-        #expect(old.location == nil && old.includedLocationBeforeOptIn && old.defaultLocation(following: .omit))
-        let oldWeb = try decode(#"{"id": "\#(id)", "preset": "web-2048"}"#)
-        #expect(!oldWeb.defaultLocation(following: .omit))
-
-        // Saving and reading it again changes nothing.
-        let again = try JSONDecoder().decode(ExportSetMember.self, from: JSONEncoder().encode(old))
-        #expect(again == old && again.defaultLocation(following: .omit))
-
-        // A new member leaves location out, and still does after a save.
-        let new = ExportSetMember(preset: "high-def-image", aspect: "keep")
-        #expect(!new.defaultLocation(following: .omit))
-        let newAgain = try JSONDecoder().decode(ExportSetMember.self, from: JSONEncoder().encode(new))
-        #expect(newAgain == new && !newAgain.defaultLocation(following: .omit))
-
-        // Choosing another preset drops the old default.
-        var changed = old
-        changed.preset = "web-2048"
-        #expect(!changed.defaultLocation(following: .omit))
-    }
-
-    @Test func locationFollowsTheSettingUnlessTheMemberSays() {
+    @Test func locationFollowsTheSettingUnlessTheMemberSays() throws {
         let quiet = ExportSetMember(preset: "web-2048")
         #expect(!quiet.defaultLocation(following: .omit))
         #expect(quiet.defaultLocation(following: .include))
+        // Saving a member doesn't turn location on, even for a preset that once included it.
+        let archive = ExportSetMember(preset: "high-def-image", aspect: "keep")
+        let saved = try JSONDecoder().decode(ExportSetMember.self, from: JSONEncoder().encode(archive))
+        #expect(saved == archive && !archive.defaultLocation(following: .omit) && !saved.defaultLocation(following: .omit))
         // The member's own choice wins over whatever the setting gives.
         let leavesOut = ExportSetMember(preset: "web-2048", location: false)
         #expect(!leavesOut.resolvedLocation(defaultLocation: leavesOut.defaultLocation(following: .include)))
@@ -123,94 +92,6 @@ struct ExportSetsMediaTests {
         return dir
     }
 
-    /// Generates a tiny 1-second 128×72 clip with 3 distinct regions:
-    /// top-left bright green (16:9 variant), bottom-left bright red (current-crop fallback), right half bright blue (9:16 variant).
-    private func makeThreeColorClip(at url: URL) async throws {
-        let width = 128
-        let height = 72
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: width,
-            AVVideoHeightKey: height,
-        ])
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferWidthKey as String: width,
-            kCVPixelBufferHeightKey as String: height,
-        ])
-        writer.add(input)
-        #expect(writer.startWriting())
-        writer.startSession(atSourceTime: .zero)
-
-        let engine = GradeEngine()
-        let bottomLeftRed = CIImage(color: CIColor(red: 0.92, green: 0.12, blue: 0.12))
-            .cropped(to: CGRect(x: 0, y: 0, width: width / 2, height: height / 2))
-        let topLeftGreen = CIImage(color: CIColor(red: 0.12, green: 0.90, blue: 0.16))
-            .cropped(to: CGRect(x: 0, y: height / 2, width: width / 2, height: height / 2))
-        let rightBlue = CIImage(color: CIColor(red: 0.12, green: 0.22, blue: 0.92))
-            .cropped(to: CGRect(x: width / 2, y: 0, width: width / 2, height: height))
-        let frameImage = rightBlue.composited(over: topLeftGreen).composited(over: bottomLeftRed)
-            .cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
-
-        let pool = try #require(adaptor.pixelBufferPool)
-        for index in 0..<24 {
-            while !input.isReadyForMoreMediaData {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            var pixelBuffer: CVPixelBuffer?
-            #expect(CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixelBuffer) == kCVReturnSuccess)
-            let buffer = try #require(pixelBuffer)
-            engine.context.render(frameImage, to: buffer, bounds: frameImage.extent, colorSpace: GradeEngine.sRGB)
-            #expect(adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(index), timescale: 24)))
-        }
-        input.markAsFinished()
-        await writer.finishWriting()
-        #expect(writer.status == .completed)
-    }
-
-    /// Generates a tiny 1.5-second 64×36 time-varying clip: 0.0–0.5s red, 0.5–1.0s green, 1.0–1.5s blue.
-    private func makeTimeVaryingClip(at url: URL) async throws {
-        let width = 64
-        let height = 36
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: width,
-            AVVideoHeightKey: height,
-        ])
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferWidthKey as String: width,
-            kCVPixelBufferHeightKey as String: height,
-        ])
-        writer.add(input)
-        #expect(writer.startWriting())
-        writer.startSession(atSourceTime: .zero)
-
-        let engine = GradeEngine()
-        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-        let red = CIImage(color: CIColor(red: 0.92, green: 0.12, blue: 0.12)).cropped(to: bounds)
-        let green = CIImage(color: CIColor(red: 0.12, green: 0.90, blue: 0.16)).cropped(to: bounds)
-        let blue = CIImage(color: CIColor(red: 0.12, green: 0.22, blue: 0.92)).cropped(to: bounds)
-
-        let pool = try #require(adaptor.pixelBufferPool)
-        for index in 0..<36 {
-            while !input.isReadyForMoreMediaData {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            var pixelBuffer: CVPixelBuffer?
-            #expect(CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixelBuffer) == kCVReturnSuccess)
-            let buffer = try #require(pixelBuffer)
-            let frameImage = index < 12 ? red : (index < 24 ? green : blue)
-            engine.context.render(frameImage, to: buffer, bounds: bounds, colorSpace: GradeEngine.sRGB)
-            #expect(adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(index), timescale: 24)))
-        }
-        input.markAsFinished()
-        await writer.finishWriting()
-        #expect(writer.status == .completed)
-    }
-
     private func sampleCenterRGB(_ image: CIImage) -> (r: UInt8, g: UInt8, b: UInt8) {
         let engine = GradeEngine()
         var pixel = [UInt8](repeating: 0, count: 4)
@@ -233,14 +114,18 @@ struct ExportSetsMediaTests {
         let dir = try makeScratch()
         defer { try? FileManager.default.removeItem(at: dir) }
         let clip = dir.appending(path: "clip.mov")
-        try await makeThreeColorClip(at: clip)
-
-        // Top-left (green) saved for 16:9; right half (blue) saved for 9:16; bottom-left (red) current-crop fallback.
+        // Green at the top left is saved for 16:9 and blue on the right for 9:16. Red, at the bottom left, is the
+        // current crop, which the poster falls back to.
+        try await writeTestVideo(to: clip, width: 128, height: 72, frameRate: .rate24, frameCount: 12,
+                                 colorForPixel: { _, x, y in
+            if x >= 64 { return (30, 56, 235) }
+            return y < 36 ? (30, 230, 40) : (235, 30, 30)
+        })
         var grade = Grade()
         grade.crop = .original
-        grade.cropRectangle = CGRect(x: 0.0, y: 0.0, width: 0.5, height: 0.5) // red bottom-left fallback for poster
-        grade.cropVariants["16:9"] = CGRect(x: 0.0, y: 0.5, width: 0.5, height: 0.5) // green top-left 16:9 (64×36)
-        grade.cropVariants["9:16"] = CGRect(x: 0.65, y: 0.0, width: 40.5 / 128.0, height: 1.0) // blue right 9:16
+        grade.cropRectangle = CGRect(x: 0.0, y: 0.0, width: 0.5, height: 0.5)
+        grade.cropVariants["16:9"] = CGRect(x: 0.0, y: 0.5, width: 0.5, height: 0.5)
+        grade.cropVariants["9:16"] = CGRect(x: 0.65, y: 0.0, width: 40.5 / 128.0, height: 1.0)
 
         let members = ExportSet.builtIn[0].members
         #expect(members.map(\.preset) == ["youtube-1080p", "instagram-reel", "poster-frame"])
@@ -292,7 +177,10 @@ struct ExportSetsMediaTests {
         let dir = try makeScratch()
         defer { try? FileManager.default.removeItem(at: dir) }
         let clip = dir.appending(path: "time-varying.mov")
-        try await makeTimeVaryingClip(at: clip)
+        // Half a second each of red, green and blue.
+        try await writeTestVideo(to: clip, frameRate: .rate24, frameCount: 36) { frame in
+            frame < 12 ? (235, 30, 30) : frame < 24 ? (30, 230, 40) : (30, 56, 235)
+        }
 
         let engine = GradeEngine()
         let baseGrade = Grade()

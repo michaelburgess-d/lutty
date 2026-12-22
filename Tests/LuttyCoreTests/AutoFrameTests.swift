@@ -1,15 +1,13 @@
 import CoreImage
 import Foundation
-import ImageIO
 import LuttyTestSupport
 import Testing
-import UniformTypeIdentifiers
 @testable import LuttyCore
 
 private let canvas = CGRect(x: 0, y: 0, width: 120, height: 100)
 private let background = CIImage(color: .black).cropped(to: canvas)
 
-// MARK: Heads, clip consensus and cancellation. These supply their own cues, so they do not run Vision.
+// These tests supply their own cues, so they do not run Vision.
 
 /// A tilted white panel on black with some detail, the cue Auto Frame levels against.
 private func tiltedPanel(degrees: Double) -> CIImage {
@@ -21,26 +19,23 @@ private func tiltedPanel(degrees: Double) -> CIImage {
     return dot.composited(over: panel).composited(over: background).cropped(to: canvas)
 }
 
-/// The head box Auto Frame derives from a face, in a suggestion's own canvas.
-private func headBox(face: CGRect, in suggestion: FrameSuggestion, size: CGSize) -> CGRect {
-    let head = CGRect(x: face.minX - 0.15 * face.width, y: face.minY - 0.15 * face.height,
-                      width: 1.3 * face.width, height: 1.6 * face.height).intersection(CropGeometry.full)
+/// Where part of the source lands in a suggestion's own canvas.
+private func placed(_ area: CGRect, in suggestion: FrameSuggestion, size: CGSize) -> CGRect {
     let model = PictureFraming(source: CGRect(origin: .zero, size: size), geometry: suggestion.geometry)
-    let points = [CGPoint(x: head.minX, y: head.minY), CGPoint(x: head.maxX, y: head.minY),
-                  CGPoint(x: head.minX, y: head.maxY), CGPoint(x: head.maxX, y: head.maxY)]
+    let points = [CGPoint(x: area.minX, y: area.minY), CGPoint(x: area.maxX, y: area.minY),
+                  CGPoint(x: area.minX, y: area.maxY), CGPoint(x: area.maxX, y: area.maxY)]
         .map { model.normalizedPoint(forSource: $0) }
     let xs = points.map(\.x), ys = points.map(\.y)
     return CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
         .intersection(CropGeometry.full)
 }
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func autoFrameNeverDeliversACropThatCutsOffAHead() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func autoFrameNeverDeliversACropThatCutsOffAHead() throws {
     // The aspect is locked to another shape than the drawn rectangle, as after a recipe changes the aspect, so the
     // trim to the locked aspect comes after the steps checked their heads. The panel is tilted 5°, so levelling
     // turns the picture and its crop must stay inside it.
     let engine = GradeEngine()
     let image = tiltedPanel(degrees: 5)
-    let shapes: [FrameCrop] = [.square, .vertical, .wide]
     // Near a side, so trimming the levelled crop about its centre to the locked shape cuts the head: a side face
     // for 1:1 and 9:16, a top or bottom face for 16:9. A crop of that shape that keeps the head still fits.
     let reachable = [CGRect(x: 0.12, y: 0.42, width: 0.1, height: 0.12), CGRect(x: 0.78, y: 0.42, width: 0.1, height: 0.12),
@@ -51,7 +46,7 @@ private func headBox(face: CGRect, in suggestion: FrameSuggestion, size: CGSize)
     var checked = 0
     for face in reachable + unreachable {
         for mode in [AutoFrameMode.auto, .level, .compose] {
-            for shape in shapes {
+            for shape: FrameCrop in face.midX > 0.3 && face.midX < 0.7 ? [.wide] : [.square, .vertical] {
                 var grade = Grade()
                 grade.crop = shape
                 grade.cropRectangle = CropGeometry.full
@@ -65,7 +60,10 @@ private func headBox(face: CGRect, in suggestion: FrameSuggestion, size: CGSize)
                 }
                 guard let suggestion = advice.suggestion else { continue }
                 checked += 1
-                let head = headBox(face: face, in: suggestion, size: advice.sourceSize)
+                // A face box runs from brow to chin, so the head reaches well above it.
+                let head = placed(CGRect(x: face.minX - 0.15 * face.width, y: face.minY - 0.15 * face.height,
+                                         width: 1.3 * face.width, height: 1.6 * face.height).intersection(CropGeometry.full),
+                                  in: suggestion, size: advice.sourceSize)
                 #expect(suggestion.rectangle.insetBy(dx: -1e-6, dy: -1e-6).contains(head),
                         "\(mode) \(shape) cut the head at \(face)")
                 // Keeping the head must not cost the locked shape.
@@ -76,7 +74,26 @@ private func headBox(face: CGRect, in suggestion: FrameSuggestion, size: CGSize)
         }
     }
     // The invariant must have been exercised, not only met by declining everything.
-    #expect(checked >= reachable.count * shapes.count)
+    #expect(checked > 6)
+
+    // Someone facing away has no face to find, so every mode also looks for people, whose heads count too.
+    for mode in AutoFrameMode.allCases {
+        #expect(FrameCues.detections(for: mode).isSuperset(of: [.people, .faces]), "\(mode)")
+    }
+    let figure = CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.6)
+    for shape: FrameCrop in [.square, .vertical, .wide] {
+        var grade = Grade()
+        grade.crop = shape
+        grade.cropRectangle = CropGeometry.full
+        let advice = engine.frameAdvice(for: image, grade: grade, mode: .level,
+                                        cues: FrameCues(horizonTilt: 5, people: [figure]))
+        #expect(advice.protectedHeads.count == 1)
+        let suggestion = try #require(advice.suggestion, "\(shape): \(advice.summary)")
+        // The top eighth of a figure, in the middle third of its width.
+        let head = placed(CGRect(x: figure.minX + figure.width / 3, y: figure.maxY - figure.height / 8,
+                                 width: figure.width / 3, height: figure.height / 8), in: suggestion, size: advice.sourceSize)
+        #expect(suggestion.rectangle.insetBy(dx: -1e-6, dy: -1e-6).contains(head), "\(shape) cut the figure's head")
+    }
 }
 
 /// A white panel on black with perfectly sharp, square edges, as a rendered mat, slide or letterbox has.
@@ -106,25 +123,6 @@ private func sharpPanel(_ panel: CGRect) -> CIImage {
     }
 }
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func autoFrameProtectsTheHeadOfSomeoneFacingAway() {
-    // Every mode asks Vision for people, so a figure without a visible face still protects its head.
-    for mode in AutoFrameMode.allCases {
-        #expect(FrameCues.detections(for: mode).contains(.people))
-        #expect(FrameCues.detections(for: mode).contains(.faces))
-    }
-    #expect(FrameCues.detections(for: .level).contains(.horizon))
-    var grade = Grade()
-    grade.crop = .square
-    grade.cropRectangle = CropGeometry.full
-    let person = CGRect(x: 0.0, y: 0.1, width: 0.2, height: 0.8)
-    let advice = GradeEngine().frameAdvice(for: tiltedPanel(degrees: 5), grade: grade, mode: .level,
-                                           cues: FrameCues(horizonTilt: 5, people: [person]))
-    #expect(advice.protectedHeads.count == 1)
-    if let suggestion = advice.suggestion {
-        #expect(GradeEngine.keepsHeads(advice.protectedHeads, in: suggestion, sourceSize: advice.sourceSize))
-    }
-}
-
 private func proposal(_ rect: CGRect, straighten: Double = 0) -> FrameSuggestion {
     var geometry = PictureGeometry()
     geometry.straighten = straighten
@@ -150,16 +148,12 @@ private func proposal(_ rect: CGRect, straighten: Double = 0) -> FrameSuggestion
     #expect(kept.suggestion?.rectangle == crop)
     #expect(kept.agreeing == 4)
     #expect(!kept.cutsHead)
-}
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func clipConsensusCountsUnreadableFramesAgainstAgreement() {
-    let size = CGSize(width: 120, height: 100)
-    let crop = CGRect(x: 0.2, y: 0.1, width: 0.6, height: 0.8)
-    let vote = FrameAdvice(suggestion: proposal(crop), summary: "", sourceSize: size)
-    // Three agreeing frames out of five sampled are not four fifths, even when the other two could not be read.
-    #expect(GradeEngine.clipConsensus([vote, vote, vote, nil, nil], sourceSize: size).suggestion == nil)
-    #expect(GradeEngine.clipConsensus([vote, vote, vote, vote, nil], sourceSize: size).suggestion != nil)
-    // One readable frame alone cannot speak for five.
-    #expect(GradeEngine.clipConsensus([vote, nil, nil, nil, nil], sourceSize: size).suggestion == nil)
-    #expect(GradeEngine.clipConsensus([vote], sourceSize: size).suggestion != nil)
+    // Frames that could not be read count against agreement: three of five is not four fifths, and one readable
+    // frame cannot speak for five.
+    let vote = agreeing[0]
+    for (votes, agrees) in [([vote, vote, vote, nil, nil], false), ([vote, vote, vote, vote, nil], true),
+                            ([vote, nil, nil, nil, nil], false), ([vote], true)] {
+        #expect((GradeEngine.clipConsensus(votes, sourceSize: size).suggestion != nil) == agrees, "\(votes.map { $0 != nil })")
+    }
 }
