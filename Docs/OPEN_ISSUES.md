@@ -23,6 +23,7 @@ Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md), and the audits and plan in `Pl
 - **A moved project opened read-only** shows the right links, but edits to files inside the package appear only once it is opened normally. SQLite may still make its own lock files beside it.
 - **Save As with media while a new Reel's folder is still loading** can start the Reel without its clips.
 - **Relinking a missing file in the app** moves its edits and marks, but nothing found updates a Reel or Composite that uses it. Not tested; the CLI does it.
+- **Small targets on an edited timeline** — Title and moment bars are 15–16 pt tall, effect chips 16 pt tall and cut buttons 16 pt wide, below the 24 pt in the criteria.
 - **Quitting during a long media copy** waits for the copy to finish.
 - **Volume for each shot** is planned separately ([Plan 140](../Plans/140-volume-for-each-shot-NEXT.md)).
 - **Dead code** to remove after the performance branch is merged: `TimelineEditor`, `TimelineEditorLeadingControls`, `AudioTimeline`, `centreStatusText` and the progress slot in `InfoTray`.
