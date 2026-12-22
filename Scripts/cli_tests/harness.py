@@ -294,6 +294,13 @@ def ffprobe_movie(path):
     return json.loads(result)
 
 
+def cli_path(path) -> str:
+    """Spell `path` as lutty-cli reports it. Foundation drops the /private prefix of /var, /tmp and /etc,
+    which `Path.resolve()` adds, so the two never match as text inside a macOS temporary folder."""
+    resolved = str(Path(path).resolve())
+    return re.sub(r"^/private(?=/(?:var|tmp|etc)/)", "", resolved)
+
+
 def digest(path) -> bytes:
     return hashlib.sha256(Path(path).read_bytes()).digest()
 

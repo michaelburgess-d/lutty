@@ -19,7 +19,7 @@ from .fixtures import (
     write_png,
     write_solid_png,
 )
-from .harness import CHART, PHOTO, SAMPLES, WARM, digest, probe, scenario, setup
+from .harness import CHART, PHOTO, SAMPLES, WARM, cli_path, digest, probe, scenario, setup
 
 
 @scenario(name="exports", tier="full", needs_samples=True, needs_ffprobe=True, tags=("export",))
@@ -1552,11 +1552,11 @@ def instagram_grid_cover_notes(cli, root):
 
     cli.call("history", "undo")
     after_undo = cli.call("workspace", "status")
-    assert (after_undo["decisions"].get(str(reel.resolve())) or {}).get("reelCover") is None
+    assert (after_undo["decisions"].get(cli_path(reel)) or {}).get("reelCover") is None
 
     cli.call("history", "redo")
     after_redo = cli.call("workspace", "status")
-    assert abs(after_redo["decisions"][str(reel.resolve())]["reelCover"]["timeSeconds"] - 1.2) < 1e-6
+    assert abs(after_redo["decisions"][cli_path(reel)]["reelCover"]["timeSeconds"] - 1.2) < 1e-6
 
     # Validation rejections: still photo, out-of-range offset, out-of-range time
     cli.call("edit", "reel-cover", "--time", "0.5", "--file", photo1, expected=("E_MEDIA", 1))
@@ -1589,7 +1589,7 @@ def instagram_grid_cover_notes(cli, root):
     cli.call("picture", "set", '{"exposure": 0.4}')
     cli.call("edit", "reset")
     after_reset_status = cli.call("workspace", "status")
-    assert (after_reset_status["decisions"].get(str(reel.resolve())) or {}).get("reelCover") is None, after_reset_status
+    assert (after_reset_status["decisions"].get(cli_path(reel)) or {}).get("reelCover") is None, after_reset_status
     after_reset = cli.call("notes", "get")
     assert after_reset["caption"] == "Golden hour reel #sunset #city"
 
@@ -1711,8 +1711,8 @@ def instagram_grid_cover_notes(cli, root):
     write_png(photo_collide, 120, 150, (210, 110, 60))
     ws_path = Path(cli.workspace)
     ws_data = json.loads(ws_path.read_text(encoding="utf-8"))
-    ws_data["state"]["profileGridOrder"] = {"__session__": [str(photo1.resolve()), str(photo2.resolve())]}
-    ws_data["state"].setdefault("postNotes", {})[str(photo_collide.resolve())] = {"caption": "Existing notes", "altText": ""}
+    ws_data["state"]["profileGridOrder"] = {"__session__": [cli_path(photo1), cli_path(photo2)]}
+    ws_data["state"].setdefault("postNotes", {})[cli_path(photo_collide)] = {"caption": "Existing notes", "altText": ""}
     ws_path.write_text(json.dumps(ws_data), encoding="utf-8")
     # Collision check: photo_collide is outside workspace.files but has postNotes -> relink must fail
     cli.call("workspace", "relink", photo1, photo_collide, expected=("E_MEDIA", 1))
@@ -1721,8 +1721,8 @@ def instagram_grid_cover_notes(cli, root):
     relinked_notes = cli.call("notes", "get", "--file", photo_relink)
     assert relinked_notes["caption"] == "Carousel story #set"
     ws_after_relink = json.loads(ws_path.read_text(encoding="utf-8"))
-    assert str(photo_relink.resolve()) in ws_after_relink["state"]["profileGridOrder"]["__session__"]
-    assert str(photo1.resolve()) not in ws_after_relink["state"]["profileGridOrder"]["__session__"]
+    assert cli_path(photo_relink) in ws_after_relink["state"]["profileGridOrder"]["__session__"]
+    assert cli_path(photo1) not in ws_after_relink["state"]["profileGridOrder"]["__session__"]
 
     # `notes clear` + `history undo`
     cli.call("notes", "clear", "--file", photo_relink)

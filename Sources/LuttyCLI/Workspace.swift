@@ -341,7 +341,13 @@ struct WorkspaceState: Codable {
         var groupName: String? = nil
     }
 
-    static func path(_ value: String) -> String { CanonicalPath.standardized(value) }
+    /// Foundation drops the /private prefix of the system folders only while the file exists, so a file saved
+    /// here and then deleted would no longer match its own path.
+    static func path(_ value: String) -> String {
+        let path = CanonicalPath.standardized(value)
+        let isAlias = ["/private/var/", "/private/tmp/", "/private/etc/"].contains { path.hasPrefix($0) }
+        return isAlias ? String(path.dropFirst("/private".count)) : path
+    }
 
     func item(_ path: String? = nil) throws -> String {
         let file = path.map(Self.path) ?? current
