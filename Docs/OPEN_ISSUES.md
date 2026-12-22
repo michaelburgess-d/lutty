@@ -23,11 +23,6 @@ Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md), and the audits and plan in `Pl
 - **Volume for each shot** is planned separately ([Plan 140](../Plans/140-volume-for-each-shot-NEXT.md)).
 - **Dead code** to remove after the performance branch is merged: `TimelineEditor`, `TimelineEditorLeadingControls`, `AudioTimeline`, `centreStatusText` and the progress slot in `InfoTray`.
 
-**Failing media tests, also on `main`** (being fixed on `integration/bug-fixes`)
-- `retimedSpeedAndFreezeMediaParityAcrossPreviewMultiCaptureAndExport` — At half speed, one frame in the preview differs from Save Frame and the export.
-- `translatingSquareOcclusionMarksLostGapRejectsDistractorAndResumes` — A tracked mask is drawn where the object is lost.
-- `loudnessNormalizationMeasuresAfterEQAndHandlesIsolatedPeak` — Normalise lands up to 1.4 LU off its target, by a different amount each run.
-
 **Owner questions**
 - Should Remove from Library forget a file's edits, or only hide the file?
 - Should Info in Media start open?
@@ -43,10 +38,6 @@ Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md), and the audits and plan in `Pl
 ## Sony A7C II · 22 December 2026
 
 Plans and evidence are in `Plans/sony-a7c2/`. How to run the camera checks: `Plans/sony-a7c2/camera-checks.md`.
-
-**Existing bug, in shared code**
-
-- Video with a 90° or 270° rotation flag comes out upside down in frame extraction and export. `preferredTransform` counts y downwards and is applied to a Core Image picture, which counts upwards. Places: `ViewerPresentation.swift` (`VideoFrameGeometry`), `Video.swift` (`GradeEngine.videoFrame`), `ContentComplexity.swift` and `UnifyMedia.swift`. `StabilisationAnalyzer.swift` and `StabilisationCameraMotion.swift` read `VideoFrameGeometry.orientation`, so they follow only if that value is what changes. Being fixed on the integration branch.
 
 **Not tested with the camera**
 
@@ -79,13 +70,38 @@ Plans and evidence are in `Plans/sony-a7c2/`. How to run the camera checks: `Pla
 - Gyro stabilisation corrects turning, not travel. A long lens on a close subject while walking stays shaky.
 - S&Q clips carry no motion data and use picture analysis.
 
-**Failing on this branch, not in camera code**
+**Slow test, not in camera code**
 
-- `loudnessNormalizationMeasuresAfterEQAndHandlesIsolatedPeak`, `translatingSquareOcclusionMarksLostGapRejectsDistractorAndResumes` and `retimedSpeedAndFreezeMediaParityAcrossPreviewMultiCaptureAndExport`. Known on `main`, being fixed on `integration/bug-fixes`.
-- CLI scenarios `automation_workflow_graph`, `instagram_grid_cover_notes`, `media_missing` and `record_tray_integration`. The same.
 - `audioWaveformAndProductionExportUseEditedSound` reaches its 60 second limit, also on its own. Not compared with `main`. To be checked on the merged build.
 
 **Clips that would settle open questions,** handheld, 10 to 15 seconds each: 24 to 35 mm walking with everything beyond 10 m, the same with Active SteadyShot, quick pans at 1/500 s, 70 mm or longer standing still, the camera held upright, and any clip with two or three Shot Marks.
+
+## Performance overhaul · 22 December 2026 (Plan 125)
+
+**Targets missed:** 27 of 39 CLI targets, and most of the app's. The numbers are in `Plans/125-performance-overhaul-NEXT.md`.
+
+- **PNG stills** (`still.frame-24mp`, `frame-raw`, `preview-render`, `retouched-render`) — ImageIO compresses PNGs on one thread, and that is most of the time. A parallel writer took 24 MP frames from 1.77 s to 0.69 s, but was left out: pictures with a look or dithering came out one 8-bit level different in about 5% of values. Core Image's writer rounds images it doesn't know to be opaque in a way that no public render call reproduced.
+- **`still.frame-raw`** — Measured 12% slower (1.51 s to 1.70 s) in one noisy run, with identical pixels. Check it on a quiet machine before the release.
+- **Plain video export** (`video.export-1080p-60s`, and probably `4k10`) — ffmpeg needs 10.0 s for the same hardware transcode, and Lutty takes 9.6 to 9.8 s. The media engine is the limit.
+- **Edited, cleaned-up and Composite exports, `unify.run`** — The export worker mostly waits for the GPU and encoder. In audio clean-up, RNNoise is the largest CPU cost.
+- **Retouched export** — 1.6× against a 3.5× target. Core Image rebuilds the graph for the border-matched heal on every frame, which costs about 7 ms.
+- **App** — Launch to first layout didn't improve on a quiet machine. Slider drags keep the main thread 41% busy against a 20% target; most of what remains is SwiftUI updating views, not Lutty's own code. Tab switches take 64 to 89 ms against 45 ms. Undo wasn't measured.
+- **Library and project commands, thumbnails, shots, moments, cull, stabilise, waveform and depth** — Between unchanged and 2.8× faster, below target. The remaining time wasn't broken down.
+
+**Not checked**
+
+- The new build wasn't inspected visually with `lutty_ui.py`. The UI benchmark drove every tab, selection, sliders and scrubbing without a failure.
+- There is no LuttyApp test target, so these need a person at the app: a late Spot Heal result keeping the current selection, poster tiles after a rescan, the muted audio meter, and Composite scrubbing back and forth.
+- Composite preview and Stream with repeated source frames have no direct comparison with the old build.
+
+**Behaviour change to accept:** Transition frames can differ from earlier versions by one source frame next to a cut or a gap in variable-frame-rate video. The export now picks the frame nearest in time, as the preview does.
+
+**Found on the way, present before this work**
+
+- Transition frames get no spatial noise reduction when temporal noise reduction is on.
+- `CompositionFramePool` reads from the start of the clip for a second backward step.
+- Calibrated audio boundaries are cached without transitions (`ProductionExport.swift`, `audioCalibration`).
+- `video.optical-flow-slow` doesn't produce the same frames twice, in the old build either (2 to 8 of 538 frames).
 
 ## Find Frames verification · 16 December 2026
 

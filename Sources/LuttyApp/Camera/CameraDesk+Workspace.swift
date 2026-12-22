@@ -11,22 +11,25 @@ extension CameraDesk {
         let files = imports.map(\.file.standardizedFileURL)
         let keepsAuto = !hasChosenAuto
         leave()
-        if let kind = workspace.projectSession.activeProject?.kind, kind == .mediaEdit || kind == .reel {
-            await workspace.addAndWait(files, preservingOrder: true)
-        } else {
-            await workspace.createProject(kind: .mediaEdit, mediaURLs: files)
-        }
-        // A project the person chose not to close stays as it was.
-        guard let first = files.first(where: workspace.media.contains) else {
-            workspace.status = "Not opened. \(files.count == 1 ? "The picture is" : "The pictures are") in \(files[0].deletingLastPathComponent().path)."
-            return
-        }
-        workspace.page = .looks
-        workspace.select(first)
-        apply(imports, keepsAuto: keepsAuto)
-        if let problem {
-            workspace.report(FailureText(doing: DeskDestination.openInLutty.doing(count: nil), unaffected: "The others are open.",
-                                         reason: problem))
+        // Held so Save As or Copy Media In cannot load the media again while these files are being added.
+        await workspace.withProjectTransition {
+            if let kind = workspace.projectSession.activeProject?.kind, kind == .mediaEdit || kind == .reel {
+                await workspace.addAndWait(files, preservingOrder: true)
+            } else {
+                await workspace.createProject(kind: .mediaEdit, mediaURLs: files)
+            }
+            // A project the person chose not to close stays as it was.
+            guard let first = files.first(where: workspace.media.contains) else {
+                workspace.status = "Not opened. \(files.count == 1 ? "The picture is" : "The pictures are") in \(files[0].deletingLastPathComponent().path)."
+                return
+            }
+            workspace.page = .looks
+            workspace.select(first)
+            apply(imports, keepsAuto: keepsAuto)
+            if let problem {
+                workspace.report(FailureText(doing: DeskDestination.openInLutty.doing(count: nil), unaffected: "The others are open.",
+                                             reason: problem))
+            }
         }
     }
 
