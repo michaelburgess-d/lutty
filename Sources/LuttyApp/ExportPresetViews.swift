@@ -183,6 +183,7 @@ struct ExportPresetsGridView: View {
                 Button("Delete", role: .destructive) {
                     do {
                         try workspace.deleteUserExportPreset(id: preset.id)
+                        workspace.succeeded(doing: "delete the preset")
                     } catch {
                         workspace.report(error, doing: "delete the preset", unaffected: "It is still in the list.")
                     }
@@ -208,6 +209,7 @@ struct ExportPresetsGridView: View {
             LuttyNativeMenu.addItem(to: menu, title: "Delete", symbol: "trash") {
                 do {
                     try workspace.deleteUserExportPreset(id: preset.id)
+                    workspace.succeeded(doing: "delete the preset")
                 } catch {
                     workspace.report(error, doing: "delete the preset", unaffected: "It is still in the list.")
                 }

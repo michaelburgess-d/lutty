@@ -1,4 +1,5 @@
 import Foundation
+import LuttyCore
 
 /// The shape a new reel starts with, and when Lutty may get it ready before anyone presses Play.
 extension UnifyPlan {
@@ -10,6 +11,23 @@ extension UnifyPlan {
         if upright * 2 > items.count { return .portrait1080 }
         if wide * 2 > items.count { return .landscape1080 }
         return nil
+    }
+}
+
+extension UnifyOptions {
+    /// The options of a new reel made from `sources` in one go: their shape, as the first media sets a new Reel
+    /// project's. Only sizes are read, so nothing is decoded. A file that can't be read has no say.
+    public static func newReel(of sources: [UnifySource]) async -> UnifyOptions {
+        var items: [UnifyItem] = []
+        for source in sources {
+            guard let size = (try? await MediaMetadataReader.read(source.url))?.pixelSize else { continue }
+            let crop = source.grade.cropBounds(in: CGRect(x: 0, y: 0, width: size.width, height: size.height))
+            items.append(UnifyItem(url: source.url, kind: GradeEngine.isVideo(source.url) ? .clip : .photo,
+                                   width: Int(crop.width), height: Int(crop.height)))
+        }
+        var options = UnifyOptions()
+        options.canvas = UnifyPlan.canvasFollowing(items) ?? .newProject
+        return options
     }
 }
 

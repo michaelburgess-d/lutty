@@ -99,7 +99,7 @@ final class TextPresetHoverPreviewHost: ObservableObject {
     /// `GradeEngine.compositeText` renderer used by export (`UXP-13`).
     func applyHoverOverlay(to grade: inout Grade, page: Page, hasSelection: Bool) {
         guard page == .text, hasSelection, let overlay = activeOverlay else { return }
-        grade.textOverlays.append(overlay)
+        grade.textOverlays.append(overlay.placed(clearOf: grade.textOverlays))
     }
 }
 
@@ -236,89 +236,24 @@ extension Workspace {
         }
     }
 
-    /// Runs `work` synchronously when every file in `files` with token overlays already has metadata
-    /// (or has already been attempted). Otherwise reads the missing metadata off the main actor, tracks it
-    /// on `exportPreparation` and `jobs`, caches it, and invokes `work` afterwards, returning `false`.
-    func whenTextTokenMetadataKnown(_ files: [URL], _ work: @escaping @MainActor () -> Void) -> Bool {
-        var seen = Set<URL>()
-        let pending = files.filter { url in
-            guard seen.insert(url).inserted,
-                  cachedTextTokenMetadata(for: url) == nil,
-                  !textTokenMetadata.failed.contains(url) else { return false }
-            let overlays = url == selection ? grade.textOverlays : resolvedGrade(for: url).textOverlays
-            return overlays.contains { TextTokens.containsTokens($0.content) }
-        }
-        guard !pending.isEmpty else { return true }
-        guard exportPreparation == nil else {
-            // Another export is reading its details. This one starts when that is done.
-            exportsAwaitingPreparation.append(work)
-            status = "This export starts when the one before it is ready."
-            return false
-        }
-        let prepID = UUID()
-        let detail = pending.count == 1 ? "1 item" : "\(pending.count) items"
-        status = "Preparing export metadata…"
-        let task = Task { [weak self] in
-            let read = Task.detached(priority: .userInitiated) { () -> [URL: MediaMetadata] in
-                if let catalog = try? await MediaMetadataReader.readCatalog(pending) {
-                    return catalog
-                }
-                guard !Task.isCancelled else { return [:] }
-                var results: [URL: MediaMetadata] = [:]
-                for url in pending {
-                    guard !Task.isCancelled else { break }
-                    if let metadata = try? await MediaMetadataReader.read(url) {
-                        results[url] = metadata
-                    }
-                }
-                return results
+    /// Reads and caches the capture details of `files`. A file that can't be read is remembered as failed and left out.
+    func readTextTokenMetadata(_ files: [URL]) async -> [URL: MediaMetadata] {
+        let read = await Task.detached(priority: .userInitiated) { () -> [URL: MediaMetadata] in
+            if let catalog = try? await MediaMetadataReader.readCatalog(files) { return catalog }
+            var results: [URL: MediaMetadata] = [:]
+            for url in files {
+                if let metadata = try? await MediaMetadataReader.read(url) { results[url] = metadata }
             }
-            let results = await withTaskCancellationHandler(
-                operation: { await read.value },
-                onCancel: { read.cancel() }
-            )
-            guard let self else { return }
-            if self.exportPreparation?.id == prepID {
-                self.exportPreparation = nil
+            return results
+        }.value
+        for url in files {
+            if let metadata = read[url] {
+                textTokenMetadata.entries[url] = metadata
+            } else {
+                textTokenMetadata.failed.insert(url)
             }
-            if Task.isCancelled {
-                self.jobs.finish(prepID, state: .cancelled)
-                self.startExportsAwaitingPreparation()
-                return
-            }
-            var changed = false
-            for url in pending {
-                if let metadata = results[url] {
-                    self.textTokenMetadata.entries[url] = metadata
-                    changed = true
-                } else if self.textTokenMetadata.failed.insert(url).inserted {
-                    changed = true
-                }
-            }
-            if changed { self.objectWillChange.send() }
-            self.jobs.finish(prepID, state: .completed)
-            work()
-            self.startExportsAwaitingPreparation()
         }
-        exportPreparation = (id: prepID, task: task)
-        jobs.queue([
-            BackgroundJob(
-                id: prepID,
-                title: "Preparing export metadata",
-                kind: .export,
-                state: .running,
-                detail: detail
-            ),
-        ]) { _ in
-            task.cancel()
-        }
-        return false
-    }
-
-    /// Starts what was asked for while an export was preparing. Any that needs details of its own prepares in turn.
-    private func startExportsAwaitingPreparation() {
-        let waiting = exportsAwaitingPreparation
-        exportsAwaitingPreparation = []
-        for start in waiting { start() }
+        objectWillChange.send()
+        return read
     }
 }

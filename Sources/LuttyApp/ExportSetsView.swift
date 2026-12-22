@@ -57,6 +57,7 @@ struct ExportSetsControls: View {
                         do {
                             _ = try workspace.saveExportSet(id: deleted.id, name: deleted.name, members: deleted.members)
                             presentation.lastDeletedSet = nil
+                            workspace.succeeded(doing: "restore the export set")
                         } catch {
                             workspace.report(error, doing: "restore the export set")
                         }

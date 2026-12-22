@@ -298,6 +298,8 @@ final class CompositeWorkspace: ObservableObject {
     /// Shows a failure in the status bar. The flag is true when Activity already has a row for it.
     var onFailure: ((FailureText, Bool) -> Void)?
     var onSuccess: ((String) -> Void)?
+    /// Told when a failure shows somewhere better than the status bar. It still counts as failed in Activity.
+    var onFailureShown: ((String) -> Void)?
     /// Whether the export's result is on screen, beside the button that starts it. A failure is told there, or in the
     /// status bar when it isn't, never in both.
     var showsExportResult: (() -> Bool)?
@@ -574,10 +576,11 @@ final class CompositeWorkspace: ObservableObject {
     }
 
     /// The failure is now shown beside Export, so the status bar no longer needs to.
-    func exportFailureShown() { onSuccess?("export the video") }
+    func exportFailureShown() { onFailureShown?("export the video") }
 
     /// Dismisses the finished or failed Composite export status row from the unified export queue (`HCI-B12`).
     func dismissLastExportStatus() {
+        if exportError != nil { onSuccess?("export the video") }
         lastExportURL = nil
         exportError = nil
         retryLastExport = nil
@@ -2696,7 +2699,9 @@ final class CompositeWorkspace: ObservableObject {
                     projectChanged = true
                 }
             }
-            if !result.failures.isEmpty {
+            if result.failures.isEmpty {
+                self.onSuccess?("read some sources")
+            } else {
                 let names = result.failures.map(\.sourceID).joined(separator: ", ")
                 self.onFailure?(FailureText(doing: "read some sources", unaffected: "The other sources still play.",
                                             reason: "Check these files: \(names)."), false)
@@ -3791,11 +3796,7 @@ final class CompositeWorkspace: ObservableObject {
     }
 
     static func timecode(_ seconds: Double) -> String {
-        guard seconds.isFinite else { return "0:00.0" }
-        let clamped = max(0, seconds)
-        let mins = Int(clamped) / 60
-        let secs = clamped - Double(mins * 60)
-        return String(format: "%d:%04.1f", mins, secs)
+        LuttyTimeFormat.tenths(seconds)
     }
 
     static func offsetText(_ seconds: Double) -> String {

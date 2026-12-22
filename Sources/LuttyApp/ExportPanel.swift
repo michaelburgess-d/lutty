@@ -173,7 +173,9 @@ struct AppExportJob: Identifiable {
     let preset: ExportTarget
     let aspect: ExportAspect
     let location: Bool
-    let settings: [String: String]
+    /// Everything that shapes the file. `queueExportRun` adds a saved preset's own settings, so changing the preset
+    /// afterwards doesn't change an export already asked for.
+    var settings: [String: String]
     var conformHighFPS: FrameRate? = nil
     var status = Status.waiting
     var error: String?
@@ -198,7 +200,12 @@ struct AppExportJob: Identifiable {
     var captionSidecarOutput: URL? = nil
     var userPresetID: String? = nil
     var userPresetTitle: String? = nil
+    /// The caption and alt text when Export was pressed, for the caption file.
+    var notes = PostNotes()
+    /// What has to be read from the file before it can start. Nil once that is known.
+    var missingFacts: ExportFacts? = nil
 
+    /// The preset the person chose. Rendering uses `preset`, whose `settings` are already complete.
     var effectivePresetID: String { userPresetID ?? preset.rawValue }
     var effectivePresetTitle: String { userPresetTitle ?? preset.title }
 
@@ -311,7 +318,7 @@ struct ExportPrimaryActionHeader: View {
         )
         .topAccessory {
             if workspace.exportScope == .current && workspace.batchExportMode == .files {
-                EditsSummaryLine(workspace: workspace, prefix: "Exports this file with:")
+                EditsSummaryLine(workspace: workspace, prefix: "Edits:")
             }
         }
         .trailingActions {
@@ -351,7 +358,6 @@ struct ExportPrimaryActionHeader: View {
                 }
             }
         }
-        .disabled(pendingExport)
         .tutorialTarget(.export, enabled: exportAllowed)
         .task {
             await models.refreshIfNeeded()
@@ -365,7 +371,7 @@ struct ExportPrimaryActionHeader: View {
         LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
             if shown > 0, workspace.exportScope != .filtered {
                 LuttyIconButton(title: "Use Shown Files (\(shown))", systemImage: "rectangle.grid.2x2",
-                                detail: "Exports every file the tray shows, without selecting them.", showsTitle: true) {
+                                detail: "Exports every file the Media Tray shows, without selecting them.", showsTitle: true) {
                     workspace.chooseExportScope(.filtered)
                 }
             }
@@ -660,7 +666,7 @@ struct ExportPanel: View {
         }
         .paletteTarget(.exportPresets)
 
-        LuttyDisclosure("Folder & Camera Info", id: "export.carousel.destination", systemImage: "folder") {
+        LuttyDisclosure("Folder & File Names", id: "export.carousel.destination", systemImage: "folder") {
             destinationDetails
             if composition.hasPhotos || workspace.effectiveCarouselDeliveryMode == .splitPanorama {
                 cameraInfoToggle
@@ -683,7 +689,7 @@ struct ExportPanel: View {
         }
         .paletteTarget(.exportSets)
 
-        LuttyDisclosure("Folder & Extras", id: "export.sets.destination", systemImage: "folder") {
+        LuttyDisclosure("Folder & File Names", id: "export.sets.destination", systemImage: "folder") {
             destinationDetails
             if setHasReel {
                 Toggle("Save a cover beside each Reel", isOn: $workspace.exportReelCover)

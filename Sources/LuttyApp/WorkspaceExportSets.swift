@@ -195,12 +195,6 @@ extension Workspace {
             status = "This export set has no presets."
             return false
         }
-        guard whenCameraTagsKnown(sources, { [weak self] in
-            self?.enqueueExportSet(set, sources: sources, batch: batch, quick: quick)
-        }) else { return true }
-        guard whenTextTokenMetadataKnown(sources, { [weak self] in
-            self?.enqueueExportSet(set, sources: sources, batch: batch, quick: quick)
-        }) else { return true }
 
         let overrideDirectory = batch ? nil : (quick == nil ? exportDirectory : quick?.destination)
         let groupID = UUID()

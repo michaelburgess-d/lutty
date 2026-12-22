@@ -632,7 +632,7 @@ struct CompositePanel: View {
                         .foregroundStyle(LuttyTheme.accent)
                 }
             } else {
-                LuttyRowNote("Click or drag camera, screen, slides, background, voice, or music files from the Media Selector below.")
+                LuttyRowNote("Click or drag camera, screen, slides, background, voice, or music files from the Media Tray below.")
             }
         }
     }

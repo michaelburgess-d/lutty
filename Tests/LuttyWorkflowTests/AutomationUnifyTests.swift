@@ -257,6 +257,77 @@ private let versionOneDocument = """
     #expect(history.undoLabels.count == UnifyHistory.limit)
 }
 
+private func newReel(_ files: [URL], _ canvas: UnifyCanvas, _ change: (inout UnifyOptions) -> Void = { _ in }) -> UnifyCommit {
+    var options = UnifyOptions()
+    options.canvas = canvas
+    change(&options)
+    return UnifyCommit(files: files, options: options)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func aNewReelsShapeBelongsToTheStepThatAddedItsMedia() throws {
+    let clip = URL(fileURLWithPath: "/media/a.mov")
+    let empty = newReel([], .newProject)
+    let added = newReel([clip], .newProject)
+    let quieter = newReel([clip], .newProject) { $0.vibeStrength = 0.4 }
+    var history = UnifyHistory()
+    #expect(!history.canvasFollowsMedia)
+    history.beginNewReel()
+    history.record(from: empty, to: added, at: 0)
+    // Changed before the media had been read.
+    history.record(from: added, to: quieter, at: 10)
+    #expect(history.canvasFollowsMedia)
+    history.settleCanvas(.landscape1080)
+    #expect(!history.canvasFollowsMedia && history.undoLabels.count == 2)
+
+    let settled = newReel([clip], .landscape1080) { $0.vibeStrength = 0.4 }
+    let firstUndo = history.undo(from: settled)
+    // Undoing the later change keeps the shape the media set.
+    #expect(firstUndo?.state == newReel([clip], .landscape1080))
+    #expect(!history.canvasFollowsMedia)
+    let secondUndo = history.undo(from: newReel([clip], .landscape1080))
+    #expect(secondUndo?.state == empty)
+    // Empty again, so the next media sets the shape.
+    #expect(history.canvasFollowsMedia)
+    let redone = history.redo(from: empty)
+    #expect(redone?.state == newReel([clip], .landscape1080))
+    #expect(!history.canvasFollowsMedia)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func aChosenReelShapeStopsFollowingItsMedia() {
+    let clip = URL(fileURLWithPath: "/media/a.mov")
+    let empty = newReel([], .newProject), square = newReel([], .square1080)
+    var history = UnifyHistory()
+    history.beginNewReel()
+    history.record(from: empty, to: square, at: 0)
+    #expect(!history.canvasFollowsMedia)
+    history.settleCanvas(.landscape1080)
+    let undone = history.undo(from: square)
+    #expect(undone?.state == empty && history.canvasFollowsMedia)
+    // Picking the shape it already has counts too.
+    history.keepCanvas()
+    #expect(!history.canvasFollowsMedia)
+
+    // Reel settings opened from a folder bring their own shape.
+    var opened = UnifyHistory()
+    opened.beginNewReel()
+    opened.record(from: empty, to: newReel([clip], .newProject), label: "Open Reel Settings")
+    #expect(!opened.canvasFollowsMedia)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func aSettledReelShapeIsRecorded() throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let clip = folder.appending(path: "a.mov")
+    try Data().write(to: clip)
+    let empty = newReel([], .newProject), added = newReel([clip], .newProject), settled = newReel([clip], .landscape1080)
+    let steps = AutomationUnifyStep.capture(before: empty, after: added, title: "Add Unify Media")
+        + AutomationUnifyStep.capture(before: added, after: settled, title: "Set Reel Shape")
+    let titles = steps.map(\.title)
+    #expect(titles == ["Add Unify Media", "Set Reel Shape"])
+    let replayed = try AutomationWorkflow(name: "New reel", unify: steps).applyingUnify(to: empty)
+    #expect(replayed == settled)
+}
+
 @Test(.fastTest, .timeLimit(.minutes(1))) func unifyStyleChoiceRulesMatchTheTab() {
     var options = UnifyOptions(style: .slideshow)
     options.photoSeconds = 5

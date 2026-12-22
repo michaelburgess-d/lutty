@@ -498,12 +498,6 @@ extension Workspace {
             status = preflightReport.headerSummary ?? "Missing required ML model."
             return false
         }
-        guard whenCameraTagsKnown(eligibleSources, { [weak self] in
-            self?.exportMixedMediaEdit(sources: eligibleSources)
-        }) else { return true }
-        guard whenTextTokenMetadataKnown(eligibleSources, { [weak self] in
-            self?.exportMixedMediaEdit(sources: eligibleSources)
-        }) else { return true }
 
         let photoPresetID = effectiveBatchPhotoPresetID
         let videoPresetID = effectiveBatchVideoPresetID
@@ -979,15 +973,6 @@ extension Workspace {
         if let tutorialSource, tutorials.run?.source == tutorialSource, tutorials.run?.pendingExport != nil {
             return false
         }
-        // A clip that was never opened takes its camera's log tag as its default input, as the viewer would.
-        guard whenCameraTagsKnown(sources, { [weak self] in
-            self?.enqueueExports(sources, preset: preset, aspect: aspect, location: location, batch: batch, quick: quick,
-                                 tutorialSource: tutorialSource, tutorialBatch: tutorialBatch, userPreset: userPreset)
-        }) else { return true }
-        guard whenTextTokenMetadataKnown(sources, { [weak self] in
-            self?.enqueueExports(sources, preset: preset, aspect: aspect, location: location, batch: batch, quick: quick,
-                                 tutorialSource: tutorialSource, tutorialBatch: tutorialBatch, userPreset: userPreset)
-        }) else { return true }
         let overrideDirectory = batch ? nil : (quick == nil ? exportDirectory : quick?.destination)
         let effectivePresetID = userPreset?.id ?? preset.rawValue
         let effectivePresetTitle = userPreset?.name ?? preset.title
@@ -1236,6 +1221,8 @@ extension Workspace {
         for index in exportJobs.indices where exportJobs[index].status == .waiting {
             if video && stills >= 2 { break }
             let job = exportJobs[index]
+            // `fillExportFacts` schedules again once the file has been read.
+            if job.missingFacts != nil { continue }
             guard let grade = job.grade else {
                 // Only a finished row releases its grade; a waiting row without one cannot be rendered.
                 exportJobs[index].status = .failed
@@ -1295,7 +1282,7 @@ extension Workspace {
                     if !job.carouselSplitOutputs.isEmpty {
                         let result = try await ProductionExport.runCarouselSplitVerified(
                             source: job.source, grade: grade, destinations: job.carouselSplitOutputs,
-                            preset: job.effectivePresetID, aspect: job.aspect.rawValue,
+                            preset: job.preset.rawValue, aspect: job.aspect.rawValue,
                             includeLocation: job.location, settings: job.settings
                         ) { [weak self] progress in
                             await self?.reportExportProgress(progress, id: job.id)
@@ -1320,16 +1307,14 @@ extension Workspace {
                                         sourceFrameDuration: (minFrame?.isNumeric == true && minFrame! > .zero) ? minFrame : nil,
                                         to: conformTarget,
                                         sourceDuration: sourceLength
-                                    ), exportGrade.textOverlays.contains(where: { $0.start != nil || $0.end != nil }) {
-                                        let map = TimelineRetimingMap(from: oldTimeline, to: exportGrade.timeline,
-                                                                      sourceDuration: sourceLength)
-                                        exportGrade.textOverlays = map.remap(exportGrade.textOverlays)
+                                    ) {
+                                        exportGrade.keepTimedItemsInStep(from: oldTimeline, sourceDuration: sourceLength)
                                     }
                                 }
                             }
                         }
                         let result = try await ProductionExport.runVerified(
-                            source: job.source, grade: exportGrade, destination: job.destination, preset: job.effectivePresetID,
+                            source: job.source, grade: exportGrade, destination: job.destination, preset: job.preset.rawValue,
                             aspect: job.aspect.rawValue, includeLocation: job.location, settings: job.settings,
                             onStaged: { [weak self] file in
                                 if !retry.isEmpty { await self?.resumeExportScratch(job.id, at: file) }
@@ -1357,7 +1342,7 @@ extension Workspace {
                                 do {
                                     let cover = try await ReelCover.exportCover(
                                         from: job.source, grade: exportGrade, to: coverDest,
-                                        preset: job.effectivePresetID, aspect: job.aspect.rawValue,
+                                        preset: job.preset.rawValue, aspect: job.aspect.rawValue,
                                         includeLocation: job.location, settings: job.settings
                                     )
                                     coverOutput = cover.destination
@@ -1511,25 +1496,18 @@ extension Workspace {
     }
 
     var hasPendingExports: Bool {
-        !exportTasks.isEmpty || exportPreparation != nil || exportJobs.contains { $0.status == .waiting }
+        !exportTasks.isEmpty || exportJobs.contains { $0.status == .waiting }
             || (unifyLoaded && unify.hasActiveWork)
             || (loadedRecord?.composite.isExporting == true)
     }
 
     /// Wait for every pending export, including its final status update, before replying to a quit request.
     func cancelAllExports() async {
-        exportsAwaitingPreparation = []
-        let preparation = exportPreparation
-        if let preparation {
-            jobs.markCancelRequested(preparation.id)
-            preparation.task.cancel()
-        }
         let active = Array(exportTasks.values)
         let pending = exportJobs.filter { [.waiting, .rendering].contains($0.status) }.map(\.id)
         for id in pending { cancelExport(id) }
         if unifyLoaded { await unify.cancelAllWork() }
         loadedRecord?.composite.cancelExport()
-        await preparation?.task.value
         for task in active { await task.value }
     }
 
@@ -2043,7 +2021,7 @@ extension Workspace {
             let scoped = exportScopedURLs(for: exportScope)
             if scoped.isEmpty {
                 return selection == nil
-                    ? ("Open files for the carousel", "A carousel is made from the files in the tray.", "media.library")
+                    ? ("Open files for the carousel", "A carousel is made from the files in the Media Tray.", "media.library")
                     : (emptyExportScopeReason, "A carousel is made from two or more files.", "")
             }
             if scoped.count < 2 {
@@ -2097,7 +2075,7 @@ extension Workspace {
     private var emptyExportScopeReason: String {
         switch exportScope {
         case .current: "Open a photo or video to export"
-        case .selected: "Select files in the tray, or choose another group under Files"
+        case .selected: "Select files in the Media Tray, or choose another group under Files"
         case .filtered: "No files are shown. Clear the filters, or choose another group under Files"
         case .picked: "Mark files Pick with P, or choose another group under Files"
         }

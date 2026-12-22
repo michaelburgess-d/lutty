@@ -209,12 +209,6 @@ extension Workspace {
             status = "Split Panorama requires a still photo."
             return false
         }
-        guard whenCameraTagsKnown([source], { [weak self] in
-            self?.enqueueCarouselSplit(for: source, preset: splitPreset, location: location, directory: directory)
-        }) else { return true }
-        guard whenTextTokenMetadataKnown([source], { [weak self] in
-            self?.enqueueCarouselSplit(for: source, preset: splitPreset, location: location, directory: directory)
-        }) else { return true }
 
         let stem = source.deletingPathExtension().lastPathComponent
         let folder: URL
@@ -288,12 +282,6 @@ extension Workspace {
             status = "Select files to export."
             return false
         }
-        guard whenCameraTagsKnown(sources, { [weak self] in
-            self?.enqueueBatchCarousel(sources)
-        }) else { return true }
-        guard whenTextTokenMetadataKnown(sources, { [weak self] in
-            self?.enqueueBatchCarousel(sources)
-        }) else { return true }
 
         let baseName = (currentFolder?.lastPathComponent).flatMap { $0.isEmpty ? nil : $0 }
             ?? firstSource.deletingPathExtension().lastPathComponent
