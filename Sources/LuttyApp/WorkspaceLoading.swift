@@ -1317,8 +1317,8 @@ extension Workspace {
                 try Task.checkCancellation()
                 guard selection == url else { return }
                 preparedVideo = prepared
-                orientation = transform
                 let geometry = VideoFrameGeometry(naturalSize: size, orientation: transform)
+                orientation = geometry.orientation
                 videoGeometry = geometry
                 videoPixelSettings = pixelSettings
                 sourceIsHighDynamicRange = ViewerSurface.isHighDynamicRange(descriptions)

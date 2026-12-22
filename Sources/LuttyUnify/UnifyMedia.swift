@@ -11,6 +11,7 @@ struct UnifyClip {
     let asset: AVAsset
     let track: AVAssetTrack
     let audio: [AVAssetTrack]
+    /// For Core Image pictures, from `VideoFrameGeometry`. Not the track's `preferredTransform`.
     let orientation: CGAffineTransform
     let bounds: CGRect
     let duration: Double
@@ -32,7 +33,8 @@ struct UnifyClip {
         guard let track else { throw LuttyError.message("The edited timeline has no video track.") }
         let duration = try await asset.load(.duration).seconds
         pixelSettings = try await GradeEngine.videoPixelSettings(for: originalTrack)
-        let bounds = CGRect(origin: .zero, size: size).applying(orientation).integral
+        let geometry = VideoFrameGeometry(naturalSize: size, orientation: orientation)
+        let bounds = geometry.bounds
         guard duration.isFinite, duration > 0, bounds.width > 0, bounds.height > 0,
               bounds.width.isFinite, bounds.height.isFinite else {
             throw LuttyError.message("Video dimensions or duration are unavailable.")
@@ -41,7 +43,7 @@ struct UnifyClip {
         self.track = track
         audio = try await asset.loadTracks(withMediaType: .audio)
         audioFades = audio.map(AudioEditing.boundaryFades(for:))
-        self.orientation = orientation
+        self.orientation = geometry.orientation
         self.bounds = bounds
         self.duration = duration
         self.fps = rate.isFinite && rate > 0 ? Double(rate) : 30

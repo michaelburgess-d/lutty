@@ -13,7 +13,7 @@ struct ExportVideoSource {
     let track: AVAssetTrack
     private let sourceTrack: AVAssetTrack
     let audio: [AVAssetTrack]
-    let orientation: CGAffineTransform
+    private let geometry: VideoFrameGeometry
     let bounds: CGRect
     let duration: CMTime
     let videoEnd: CMTime
@@ -72,7 +72,8 @@ struct ExportVideoSource {
             duration = originalDuration
             times = originalTimes
         }
-        let bounds = CGRect(origin: .zero, size: size).applying(orientation).integral
+        let geometry = VideoFrameGeometry(naturalSize: size, orientation: orientation)
+        let bounds = geometry.bounds
         guard duration.isNumeric, duration.seconds > 0, times.end.isNumeric,
               bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0, bounds.height > 0 else {
             throw LuttyError.message("Video dimensions or duration are unavailable.")
@@ -103,7 +104,7 @@ struct ExportVideoSource {
         self.track = track
         self.sourceTrack = originalTrack
         self.audio = audio
-        self.orientation = orientation
+        self.geometry = geometry
         self.bounds = bounds
         self.duration = duration
         self.videoEnd = useNativeRetiming ? duration : min(max(times.end, gaps.last?.end ?? .zero), duration)
@@ -774,7 +775,6 @@ struct ExportVideoSource {
               let buffer else { throw LuttyError.message("Could not allocate an export frame.") }
         plan.dynamicRange.tag(buffer)
 
-        let geometry = VideoFrameGeometry(orientation: orientation, bounds: bounds)
         let hasNeighbors = nextPixels != nil || blurPreviousPixels != nil
         func present(_ pixels: CVPixelBuffer) -> CIImage {
             guard hasNeighbors else { return geometry.present(pixels, using: engine, input: grade.input) }

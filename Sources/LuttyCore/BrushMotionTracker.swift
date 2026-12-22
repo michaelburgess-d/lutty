@@ -72,8 +72,7 @@ public enum BrushMotionTracker {
             track.load(.nominalFrameRate),
             asset.load(.duration)
         )
-        let bounds = CGRect(origin: .zero, size: naturalSize).applying(preferredTransform).integral
-        let geometry = VideoFrameGeometry(orientation: preferredTransform, bounds: bounds)
+        let geometry = VideoFrameGeometry(naturalSize: naturalSize, orientation: preferredTransform)
         let pixelSettings = try await GradeEngine.videoPixelSettings(for: track)
         let fps = (nominalRate.isFinite && nominalRate > 1) ? Double(nominalRate) : 30.0
         let nominalFrameDuration = 1.0 / fps
