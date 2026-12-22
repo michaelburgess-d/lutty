@@ -4,6 +4,15 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **Camera** — Connect a Sony A7C II by USB and Lutty opens Camera, where you pick a photo, choose a look, press Return and paste it into WhatsApp.
+- **Shoot from the Mac** — See the camera's live view, click to focus, change exposure and take photos or clips, and Lutty puts your settings back when you leave.
+- **Photos over Wi-Fi** — After one setup by USB, the camera sends each new photo to your Mac over your Wi-Fi or your phone's hotspot. Lutty listens only after you press Start Receiving.
+- **Your look in the camera** — Send a Lutty look to the camera and see it on the camera's screen while you record S-Log3.
+- **Steadier Sony clips** — Stabilise uses the motion data a Sony camera records in its clips when it is there.
+- **Shot Marks** — Marks you set on a Sony camera while filming appear as suggested moments.
+- **Focus-aware Cull** — Cull judges Sony RAW photos by sharpness where the camera focused.
+- **Sony HEIF photos** — Lutty opens the `.HIF` files a Sony camera records.
+- **Private exports** — Exported photos no longer contain the camera's serial number, the lens's serial number or the owner's name.
 - **Still treatments** — Find Frames matches SDR source brightness and compares film and book looks. Use `frames extract` for video or `frames treat` for existing JPEGs and PNGs. Both support two independent .cube LUTs or built-in styles.
 
 - **Find Frames** — Find dialogue, times or marked Moments in videos, compare stills with smart picks and contact sheets, and replay selections from `lutty-cli help frames`. Capture consecutive frames or every Nth source frame and optionally add a fitted top-right film and time label with centred, outlined dialogue. Choose the fonts independently. Subtitle reading now includes UTF-16 with a BOM and a Windows-1252 fallback.
