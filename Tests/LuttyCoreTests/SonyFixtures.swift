@@ -71,7 +71,6 @@ enum SonyFixture {
     /// pixels, and a readout that starts 10 ms into the frame. `gyro` is in degrees a second as the camera writes it,
     /// `shift` in nanometres and `roll` in degrees, all at a time in seconds from the start of the clip.
     static func motionFrame(_ index: Int, rate: Int = 25, focal: Double = 1500, readout: Double = 0.02, bias: [Int]? = nil,
-                            axes: String = "0430", leaving: Set<UInt16> = [],
                             gyro: (Double) -> [Double] = { _ in [0, 0, 0] }, shift: (Double) -> [Double] = { _ in [0, 0] },
                             roll: (Double) -> Double = { _ in 0 }) -> [UInt8] {
         let start = Double(index) / Double(rate), lag = -0.00336, scale = 1000.0
@@ -90,11 +89,11 @@ enum SonyFixture {
             (0xE409, be((7008 - 1920) * 8, 4) + be((3942 - 1080) * 8, 4)), (0xE40A, be(1920 * 16, 4) + be(1080 * 16, 4)),
             (0xE40C, be(11_000, 4)), (0xE40D, be(2000, 4)), (0xE40E, be(Int(readout * 1e6), 4)),
             (0xE40F, be(steps, 4) + be(16, 4) + shifts), (0xE410, be(0, 8) + be(Int(focal * 5120), 4)),
-            (0xE435, be(2000, 4)), (0xE437, be(Int(lag * 1e6), 4)), (0xE439, be(Int(Float(scale).bitPattern), 4)), (0xE43A, hex(axes)),
+            (0xE435, be(2000, 4)), (0xE437, be(Int(lag * 1e6), 4)), (0xE439, be(Int(Float(scale).bitPattern), 4)), (0xE43A, hex("0430")),
             (0xE43B, be(2000 / rate, 4) + be(6, 4) + turns), (0xE450, be(steps, 4) + be(10, 4) + rolls),
         ]
         if let bias { items += [(0xE43D, bias.flatMap { be($0, 2) }), (0xE43E, hex("8000"))] }
-        return be(0x1C, 2) + [UInt8](repeating: 0, count: 26) + set(items.filter { !leaving.contains($0.0) })
+        return be(0x1C, 2) + [UInt8](repeating: 0, count: 26) + set(items)
     }
 
     // MARK: Clip
@@ -169,7 +168,7 @@ enum SonyFixture {
     // MARK: Look
 
     /// A look item whose table inverts its input, with tagged values and block header as the camera writes them.
-    static func look(name: String = "My Look.cube", size: Int = 3, value: (Float) -> Float = { 1 - $0 }) -> [UInt8] {
+    static func look(size: Int = 3, value: (Float) -> Float = { 1 - $0 }) -> [UInt8] {
         func float(_ value: Float) -> [UInt8] { be(Int(value.bitPattern), 4) }
         var table: [UInt8] = []
         for blue in 0..<size { for green in 0..<size { for red in 0..<size {
@@ -179,7 +178,7 @@ enum SonyFixture {
         func put(_ offset: Int, _ bytes: [UInt8]) { block.replaceSubrange(offset..<offset + bytes.count, with: bytes) }
         put(0x80, be(size, 4)); put(0x84, be(1, 4)); put(0x88, be(0xD00, 4)); put(0x8C, be(table.count, 4))
         put(0x90, [0, 0, 0, 1, 1, 1].flatMap(float))
-        put(0x100, Array(name.utf8) + [0])
+        put(0x100, Array("My Look.cube".utf8) + [0])
         block += table
         let values = join(hex("FE00 83000001 01"), hex("FE01 83"), be(block.count, 3), block)
         let group = join(hex("060E2B34 02130101 0E060C02 01020242"), [0x83], be(values.count, 3), values)
@@ -189,7 +188,7 @@ enum SonyFixture {
     // MARK: ARW
 
     /// A little-endian TIFF with the directories of a Sony raw file and a JPEG in the third one.
-    static func raw(make: String = "SONY", orientation: Int = 1, focus: [Int]? = [7008, 4672, 1752, 1168],
+    static func raw(make: String = "SONY", focus: [Int]? = [7008, 4672, 1752, 1168],
                     frame: [UInt8]? = hex("4000 4900 0101"), jpeg: [UInt8] = hex("FFD8 0102 FFD9"),
                     jpegLength: Int? = nil) -> [UInt8] {
         var file = join(hex("49492A00"), le(8, 4), [UInt8](repeating: 0, count: 2040))
@@ -202,7 +201,7 @@ enum SonyFixture {
         }
         put(1000, Array(make.utf8) + [0])
         put(1100, jpeg)
-        directory(8, [(0x010F, 2, 5, le(1000, 4)), (0x0112, 3, 1, le(orientation, 2)), (0x0201, 4, 1, le(1100, 4)),
+        directory(8, [(0x010F, 2, 5, le(1000, 4)), (0x0112, 3, 1, le(1, 2)), (0x0201, 4, 1, le(1100, 4)),
                       (0x0202, 4, 1, le(jpeg.count, 4)), (0x8769, 4, 1, le(400, 4))], next: 200)
         directory(200, [(0x0201, 4, 1, le(1100, 4)), (0x0202, 4, 1, le(jpeg.count, 4))], next: 300)
         directory(300, [(0x0100, 3, 1, le(7008, 2)), (0x0101, 3, 1, le(4672, 2)), (0x0201, 4, 1, le(1100, 4)),

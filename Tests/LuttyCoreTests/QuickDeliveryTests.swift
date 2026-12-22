@@ -70,12 +70,12 @@ struct QuickDeliveryTests {
         return grade
     }
 
-    @Test("The pixels are those of an ordinary export with the same edit")
+    @Test("The pixels are those of an ordinary export with the same edit, at the target's size and never enlarged")
     func parity() async throws {
         try await withFolder { folder in
-            let engine = GradeEngine()
-            for (width, height) in [(2100, 1400), (900, 600)] {
-                let source = try photo("wide-\(width).jpg", in: folder, width: width, height: height)
+            let engine = GradeEngine(), out = folder.appending(path: "out")
+            let large = try photo("large.jpg", in: folder, width: 2100, height: 1400), small = try photo("small.jpg", in: folder, width: 300, height: 200)
+            for source in [large, small] {
                 var cropped = look
                 cropped.crop = .square
                 for grade in [look, cropped] {
@@ -88,14 +88,7 @@ struct QuickDeliveryTests {
                     #expect(try bytes(quick) == bytes(ordinary))
                 }
             }
-        }
-    }
 
-    @Test("Each target has its size, and a small photo is not enlarged")
-    func sizes() async throws {
-        try await withFolder { folder in
-            let engine = GradeEngine(), out = folder.appending(path: "out")
-            let large = try photo("large.jpg", in: folder, width: 2100, height: 1400), small = try photo("small.jpg", in: folder, width: 300, height: 200)
             let expected: [(QuickDelivery.Target, [Int], [Int])] = [
                 (.whatsApp, [1600, 1067], [300, 200]), (.whatsAppHD, [2100, 1400], [300, 200]),
                 (.instagramFeed, [1080, 1350], [160, 200]), (.instagramStory, [788, 1400], [113, 200]), (.fullSize, [2100, 1400], [300, 200]),
@@ -125,9 +118,14 @@ struct QuickDeliveryTests {
             let engine = GradeEngine()
             for type in [UTType.jpeg, .heic] {
                 let source = try photo(type == .jpeg ? "a.jpg" : "b.HIF", in: folder, width: 320, height: 200, orientation: 6, type: type)
+                // Sony names HEIF photos .HIF. They open as any still does.
+                #expect(MediaFormats.isStill(source) && MediaFiles.isMedia(source))
+                #expect(PreviewMedia.defaultInput(for: source, inherited: nil) == .display)
+                #expect(try engine.openStill(source).extent.size == CGSize(width: 200, height: 320))
                 let before = try Data(contentsOf: source)
                 #expect(before.range(of: Data("SECRETBODY".utf8)) != nil, "The fixture must hold what is removed")
                 let file = try await QuickDelivery.write(source, grade: look, target: .whatsApp, into: folder, engine: engine)
+                #expect(file.pathExtension == "jpg")
                 let after = try Data(contentsOf: file)
                 for secret in Self.secrets + ["ns.adobe.com", "Photoshop"] { #expect(after.range(of: Data(secret.utf8)) == nil, "\(secret)") }
                 let tags = try tags(file)
@@ -140,6 +138,9 @@ struct QuickDeliveryTests {
                 // The turn is in the pixels now.
                 #expect(try size(file) == [200, 320] && tags[kCGImagePropertyOrientation] as? Int ?? 1 == 1)
             }
+            // A HEIF export gets a name other programs know.
+            #expect(try !ProductionExport.outputExtensions(source: folder.appending(path: "b.HIF"), preset: "custom",
+                                                           settings: ["format": "heif"]).contains("hif"))
         }
     }
 

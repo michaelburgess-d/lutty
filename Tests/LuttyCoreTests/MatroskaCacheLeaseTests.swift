@@ -65,38 +65,27 @@ struct MatroskaCacheLeaseTests {
         #expect(!exists(cache, big))
         #expect(!FileManager.default.fileExists(atPath: cache.sourceURL(for: big).path))
         #expect(exists(cache, third))
-    }
 
-    @Test(.fastTest) func entryInUseOutlivesItsDeletedSource() throws {
-        defer { try? FileManager.default.removeItem(at: scratch) }
-        let cache = MatroskaDiskCache(directory: cacheDirectory, byteLimit: 1_000)
-        let playing = key("d"), other = key("e")
-        let removed = try source("removed.mkv")
-        let otherSource = try source("other.mkv")
-        _ = try install(cache, key: other, bytes: 10, source: otherSource, age: 10)
-        var lease = try install(cache, key: playing, bytes: 10, source: removed, age: 10)
+        // An entry in use outlives its source.
+        let thirdSource = sources.appending(path: "third.mkv"), playing = key("d"), removed = try source("removed.mkv")
+        lease = try install(cache, key: playing, bytes: 10, source: removed, age: 10)
         try FileManager.default.removeItem(at: removed)
         withExtendedLifetime(lease) {
-            #expect(cache.reuse(key: other, source: otherSource))
+            #expect(cache.reuse(key: third, source: thirdSource))
             #expect(exists(cache, playing), "a file in use was deleted because its source went away")
         }
         lease = nil
-        #expect(cache.reuse(key: other, source: otherSource))
+        #expect(cache.reuse(key: third, source: thirdSource))
         #expect(!exists(cache, playing))
-    }
 
-    @Test(.fastTest) func leaseFromAnotherCacheInstanceBlocksEviction() throws {
-        defer { try? FileManager.default.removeItem(at: scratch) }
-        // Two instances stand in for two processes: the lock belongs to the open file, not the instance.
-        let app = MatroskaDiskCache(directory: cacheDirectory, byteLimit: 150)
-        let cli = MatroskaDiskCache(directory: cacheDirectory, byteLimit: 150)
-        let viewed = key("f"), exported = key("0")
-        let viewedSource = try source("viewed.mkv")
-        let lease = try install(app, key: viewed, bytes: 100, source: viewedSource, age: 100)
+        // Another instance stands in for another process: the lock belongs to the open file, not the instance.
+        let cli = MatroskaDiskCache(directory: cacheDirectory, byteLimit: 150), exported = key("0")
+        lease = try install(cache, key: playing, bytes: 100, source: try source("viewed.mkv"), age: 200)
         try withExtendedLifetime(lease) {
             _ = try install(cli, key: exported, bytes: 100, source: try source("exported.mkv"), age: 0)
-            #expect(exists(app, viewed))
+            #expect(exists(cache, playing), "an entry another process uses was evicted")
             #expect(exists(cli, exported))
+            #expect(!exists(cache, third))
         }
     }
 }

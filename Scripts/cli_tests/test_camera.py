@@ -6,6 +6,7 @@ import ftplib
 import hashlib
 import io
 import json
+import re
 import signal
 import socket
 import subprocess
@@ -40,8 +41,13 @@ def camera_settings(cli, root):
     guide = camera(cli, "help")
     assert "camera shoot" in guide["guide"] and "iso" in str(guide["settings"]), guide.keys()
     status = camera(cli, "status")
-    assert status["model"] == "ILCE-7CM2" and status["mode"] == "photo-m" and status["log"] == "off", status
-    assert "serial" not in str(status).lower(), status
+    # The simulated camera's serial number is a new UUID each time, so only the exact answer shows that it stays out.
+    assert not re.search(r"[0-9a-f]{8}-?[0-9a-f]{4}", json.dumps(status), re.IGNORECASE), status
+    assert set(status.pop("settings")) <= {setting["name"] for setting in guide["settings"]}
+    assert status == {
+        "model": "ILCE-7CM2", "firmware": "2.01", "lens": "FE 85mm F1.8", "mode": "photo-m", "log": "off", "recording": False,
+        "batteryPercent": 80, "heat": "normal", "card": {"present": True, "busy": False, "shotsRemaining": 1200},
+    }, status
     iso = camera(cli, "settings", "iso")["settings"][0]
     assert iso["writable"] and "400" in iso["allowed"], iso
     changed = camera(cli, "set", "iso", "400")
@@ -124,6 +130,10 @@ def camera_desk(cli, root):
 
     # From the camera to a finished file: five stars first, then only what is new.
     share = root / "share"
+    # A photo that could not be saved is still new.
+    share.write_text("a file where the folder should be")
+    camera(cli, "latest", share, "--new", expected=("E_OPERATION", 1))
+    share.unlink()
     latest = camera(cli, "latest", share, "--look", "warm", "--new")
     first = latest["files"][0]
     assert (latest["source"], latest["chosen"], first["name"], first["rating"]) == ("camera", "five-stars", "DSC90001", 5), latest

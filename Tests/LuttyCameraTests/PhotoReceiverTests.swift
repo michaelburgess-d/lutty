@@ -6,7 +6,10 @@ import Testing
 
 /// A small FTP client that sends what the A7C II sends, over plain sockets, so it shares no code with the receiver.
 private final class FakeCamera: Sendable {
-    enum Failure: Error { case connect, closed }
+    enum Failure: Error {
+        /// Nobody listens, the receiver ended the connection, or it said nothing for ten seconds.
+        case connect, closed, silent
+    }
 
     let port: UInt16
     private let control: Int32
@@ -50,7 +53,8 @@ private final class FakeCamera: Sendable {
             var line = [UInt8](), last = ""
             while true {
                 var byte: UInt8 = 0
-                guard read(control, &byte, 1) == 1 else { throw Failure.closed }
+                let count = read(control, &byte, 1)
+                guard count == 1 else { throw count < 0 && errno == EAGAIN ? Failure.silent : .closed }
                 guard byte == 10 else { line.append(byte); continue }
                 last = String(decoding: line.filter { $0 != 13 }, as: UTF8.self)
                 line = []
@@ -119,6 +123,17 @@ private final class FakeCamera: Sendable {
         var linger = linger(l_onoff: 1, l_linger: 0)
         setsockopt(port, SOL_SOCKET, SO_LINGER, &linger, socklen_t(MemoryLayout<Darwin.linger>.size))
         Darwin.close(port)
+    }
+}
+
+private extension PhotoReceiver.Event {
+    /// Whether this says how the transfer of a file ended.
+    func isEnd(of name: String) -> Bool {
+        switch self {
+        case .received(let url), .alreadyHere(let url): url.lastPathComponent == name
+        case .failed(let failed, _): failed == name
+        default: false
+        }
     }
 }
 
@@ -204,19 +219,21 @@ struct PhotoReceiverTests {
         }
     }
 
-    @Test("A transfer that breaks off, stalls or ends with its connection leaves nothing behind")
+    @Test("A transfer that breaks off, stalls or ends with the receiver leaves nothing behind, and the camera can send it again")
     func broken() async throws {
         try await withFolder { folder in
-            var limits = PhotoReceiver.Limits()
+            let login = ReceiverLogin.make()
+            var limits = PhotoReceiver.Limits(), port: UInt16 = 0
             limits.stall = 0.3
-            try await withReceiver(limits, folder: folder) { _, events, login in
-                let camera = try await FakeCamera(port: await events.port)
+            try await withReceiver(limits, login: login, folder: folder) { receiver, events, _ in
+                port = await events.port
+                let camera = try await FakeCamera(port: port)
                 try await camera.logIn(login)
                 func begin(_ name: String) async throws -> Int32 {
-                    let port = try await camera.openData()
+                    let data = try await camera.openData()
                     #expect(try await camera.say("STOR \(name)").hasPrefix("150"))
-                    try await FakeCamera.write(bytes(100_000), to: port)
-                    return port
+                    try await FakeCamera.write(bytes(100_000), to: data)
+                    return data
                 }
                 FakeCamera.breakOff(try await begin("DSC00001.JPG"))
                 #expect(try await camera.answer().hasPrefix("426"))
@@ -227,19 +244,35 @@ struct PhotoReceiverTests {
                 // The same connection still works, and the camera sends the file again.
                 #expect(try await camera.store("DSC00001.JPG", bytes(100_001)).hasPrefix("226"))
                 #expect(try await camera.store("DSC00003.JPG", Data()).hasPrefix("426"))
-                // Both connections end together: the file may be cut short, so it does not count.
-                let last = try await begin("DSC00004.JPG")
-                camera.close()
-                try await Task.sleep(for: .milliseconds(100))
-                Darwin.close(last)
-                #expect(await events.wait(4) { if case .failed = $0 { true } else { false } })
+                #expect(await events.wait(3) { if case .failed = $0 { true } else { false } })
                 #expect(await events.files == ["DSC00001.JPG"])
                 #expect(try names(folder) == ["DSC00001.JPG"])
+
+                let second = PhotoReceiver(ReceiverSetup(at: Self.loopback, port: port, login: login), into: folder, limits: .init()) { Self.loopback }
+                await #expect(throws: ReceiverError.portInUse(port)) { _ = try await second.start() }
+                // Turned off in the middle of a file.
+                let half = try await begin("DSC00004.JPG")
+                await receiver.stop()
+                await #expect(throws: FakeCamera.Failure.closed) { while true { _ = try await camera.answer() } }
+                Darwin.close(half)
+                #expect(try names(folder) == ["DSC00001.JPG"])
+            }
+            await #expect(throws: FakeCamera.Failure.connect) { _ = try await FakeCamera(port: port) }
+
+            // A crash leaves its hidden file. The next start clears it, and the camera needs no new setup.
+            let old = folder.appending(path: ".left.\(IncomingFile.suffix)")
+            try bytes(5).write(to: old)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -7200)], ofItemAtPath: old.path)
+            try await withReceiver(port: port, login: login, folder: folder) { _, _, _ in
+                let camera = try await FakeCamera(port: port)
+                try await camera.logIn(login)
+                #expect(try await camera.store("DSC00004.JPG", bytes(1000)).hasPrefix("226"))
+                #expect(try names(folder) == ["DSC00001.JPG", "DSC00004.JPG"])
             }
         }
     }
 
-    @Test("A cut-off file that ends like a finished one is refused, and sent again it gets its own name")
+    @Test("A file the camera gave up on is refused, also when it ends like a finished one, and sent again it gets its own name")
     func cutOff() async throws {
         let card = try CardFixture()
         defer { card.remove() }
@@ -259,17 +292,31 @@ struct PhotoReceiverTests {
                     #expect(try await camera.store(name, data).hasPrefix("226"), "\(name)")
                 }
                 #expect(try names(folder) == files.map(\.0).sorted())
-                // Whole, but the camera has already said that it gives up.
-                let port = try await camera.openData()
-                #expect(try await camera.say("STOR DSC00003.JPG").hasPrefix("150"))
-                try await FakeCamera.write(photo, to: port)
-                camera.send("ABOR")
-                try await Task.sleep(for: .milliseconds(100))
-                Darwin.close(port)
-                #expect(try await camera.answer().hasPrefix("426"))
-                #expect(try await camera.answer().hasPrefix("226"))
-                #expect(try await camera.store("DSC00003.JPG", photo + Data(count: 100_000)).hasPrefix("226"))
-                #expect(await events.files.count == 5)
+                #expect(await events.files.count == files.count)
+
+                // Whole, but the camera has said that it gives up, or its main connection has gone. The receiver learns that
+                // beside the file, and nothing shows when it has, so a slow Mac gets more time and another try.
+                for hangsUp in [false, true] {
+                    var isRefused = false
+                    for (number, pause) in [50, 400, 3000].enumerated() where !isRefused {
+                        let name = "DSC1\(hangsUp ? 1 : 0)00\(number).JPG", other = try await FakeCamera(port: await events.port)
+                        try await other.logIn(login)
+                        let data = try await other.openData()
+                        #expect(try await other.say("STOR \(name)").hasPrefix("150"))
+                        try await FakeCamera.write(photo, to: data)
+                        if hangsUp { other.close() } else { other.send("ABOR") }
+                        try await Task.sleep(for: .milliseconds(pause))
+                        Darwin.close(data)
+                        #expect(await events.wait { $0.isEnd(of: name) })
+                        isRefused = await !events.files.contains(name)
+                        #expect(try names(folder).contains(name) == !isRefused)
+                        guard isRefused, !hangsUp else { continue }
+                        #expect(try await other.answer().hasPrefix("426"))
+                        #expect(try await other.answer().hasPrefix("226"))
+                        #expect(try await other.store(name, photo + Data(count: 100_000)).hasPrefix("226"))
+                    }
+                    #expect(isRefused, "\(hangsUp ? "hung up" : "gave up")")
+                }
             }
         }
     }
@@ -317,7 +364,7 @@ struct PhotoReceiverTests {
                 // The right password for another name is wrong too.
                 _ = try await camera.say("USER someone")
                 #expect(try await camera.say("PASS \(login.password.text)").hasPrefix("530"))
-                await #expect(throws: FakeCamera.Failure.self) { try await camera.say("USER \(login.user)") }
+                await #expect(throws: FakeCamera.Failure.closed) { try await camera.say("USER \(login.user)") }
                 #expect(await !events.all.contains(.connected(true)))
                 #expect(!"\(login)".contains(login.password.text) && !String(reflecting: login).contains(login.password.text))
                 #expect(ReceiverLogin.make() != ReceiverLogin.make() && login.password.text.count == 24)
@@ -382,87 +429,53 @@ struct PhotoReceiverTests {
         }
     }
 
-    @Test("A receiver that comes back takes the same camera again, and only one uses a port")
-    func restart() async throws {
-        try await withFolder { folder in
-            let login = ReceiverLogin.make()
-            var port: UInt16 = 0
-            try await withReceiver(login: login, folder: folder) { receiver, events, _ in
-                port = await events.port
-                let camera = try await FakeCamera(port: port)
-                try await camera.logIn(login)
-                let half = try await camera.openData()
-                #expect(try await camera.say("STOR DSC00001.JPG").hasPrefix("150"))
-                try await FakeCamera.write(bytes(1000), to: half)
-                let second = PhotoReceiver(ReceiverSetup(at: Self.loopback, port: port, login: login), into: folder, limits: .init()) { Self.loopback }
-                await #expect(throws: ReceiverError.portInUse(port)) { _ = try await second.start() }
-                // Turned off in the middle of a file.
-                await receiver.stop()
-                await #expect(throws: (any Error).self) { while true { _ = try await camera.answer() } }
-                Darwin.close(half)
-                #expect(try names(folder).isEmpty)
-            }
-            await #expect(throws: FakeCamera.Failure.self) { _ = try await FakeCamera(port: port) }
-            let old = folder.appending(path: ".left.\(IncomingFile.suffix)")
-            try bytes(5).write(to: old)
-            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -7200)], ofItemAtPath: old.path)
-            try await withReceiver(port: port, login: login, folder: folder) { _, _, _ in
-                let camera = try await FakeCamera(port: port)
-                try await camera.logIn(login)
-                #expect(try await camera.store("DSC00001.JPG", bytes(1000)).hasPrefix("226"))
-                #expect(try names(folder) == ["DSC00001.JPG"])
-            }
-        }
-    }
-
-    @Test("Limits hold for size, space, connections and idle time")
+    @Test("Limits hold for size, space, idle time and connections, and another device's idle ones do not keep the camera out")
     func limits() async throws {
         try await withFolder { folder in
             var limits = PhotoReceiver.Limits()
-            (limits.fileSize, limits.connections, limits.idle, limits.login) = (1000, 2, 0.5, 0.3)
+            (limits.fileSize, limits.connections) = (1000, 3)
             try await withReceiver(limits, folder: folder) { _, events, login in
                 let port = await events.port
                 let camera = try await FakeCamera(port: port)
                 try await camera.logIn(login)
                 #expect(try await camera.store("DSC00001.JPG", bytes(1001)).hasPrefix("452"))
                 #expect(try await camera.store("DSC00001.JPG", bytes(1000)).hasPrefix("226"))
-                // One that never logs in is sent away, and so is one too many.
-                let silent = try await FakeCamera(port: port)
-                await #expect(throws: FakeCamera.Failure.self) { try await silent.answer() }
+                var idle: [FakeCamera] = []
+                for _ in 1...6 { idle.append(try await FakeCamera(port: port)) }
+                // The oldest idle ones went. The camera's first connection stayed, and its second gets in.
+                await #expect(throws: FakeCamera.Failure.closed) { try await idle[3].answer() }
                 let second = try await FakeCamera(port: port)
                 try await second.logIn(login)
-                await #expect(throws: FakeCamera.Failure.self) { _ = try await FakeCamera(port: port) }
-                await #expect(throws: FakeCamera.Failure.self) { try await camera.answer() }
+                #expect(try await second.store("DSC00002.JPG", bytes(100)).hasPrefix("226"))
+                #expect(try await camera.store("DSC00003.JPG", bytes(100)).hasPrefix("226"))
+                #expect(try await idle[5].say("NOOP").hasPrefix("200"))
+                // Nobody has to leave once all have logged in.
+                try await idle[5].logIn(login)
+                await #expect(throws: FakeCamera.Failure.closed) { _ = try await FakeCamera(port: port) }
             }
+            // Each connection has all the time it needs until it has nothing left to say.
+            limits = .init()
+            limits.login = 0.2
+            try await withReceiver(limits, folder: folder) { _, events, _ in
+                let silent = try await FakeCamera(port: await events.port)
+                await #expect(throws: FakeCamera.Failure.closed) { try await silent.answer() }
+            }
+            limits = .init()
+            limits.idle = 0.2
+            try await withReceiver(limits, folder: folder) { _, events, login in
+                let camera = try await FakeCamera(port: await events.port)
+                _ = try await camera.say("USER \(login.user)")
+                #expect(try await camera.say("PASS \(login.password.text)").hasPrefix("230"))
+                await #expect(throws: FakeCamera.Failure.closed) { try await camera.answer() }
+            }
+            limits = .init()
             limits.freeSpace = .max
             try await withReceiver(limits, folder: folder) { _, events, login in
                 let camera = try await FakeCamera(port: await events.port)
                 try await camera.logIn(login)
-                #expect(try await camera.store("DSC00002.JPG", bytes(10)).hasPrefix("452"))
-                #expect(try names(folder) == ["DSC00001.JPG"])
+                #expect(try await camera.store("DSC00004.JPG", bytes(10)).hasPrefix("452"))
             }
-        }
-    }
-
-    @Test("Idle connections of another device do not keep the camera out")
-    func crowd() async throws {
-        try await withFolder { folder in
-            var limits = PhotoReceiver.Limits()
-            limits.connections = 3
-            try await withReceiver(limits, folder: folder) { _, events, login in
-                let port = await events.port
-                let camera = try await FakeCamera(port: port)
-                try await camera.logIn(login)
-                var idle: [FakeCamera] = []
-                for _ in 1...6 { idle.append(try await FakeCamera(port: port)) }
-                // The oldest idle ones went. The camera's first connection stayed, and its second gets in.
-                await #expect(throws: FakeCamera.Failure.self) { try await idle[3].answer() }
-                let second = try await FakeCamera(port: port)
-                try await second.logIn(login)
-                #expect(try await second.store("DSC00001.JPG", bytes(100)).hasPrefix("226"))
-                #expect(try await camera.store("DSC00002.JPG", bytes(100)).hasPrefix("226"))
-                #expect(try await idle[5].say("NOOP").hasPrefix("200"))
-            }
+            #expect(try names(folder) == ["DSC00001.JPG", "DSC00002.JPG", "DSC00003.JPG"])
         }
     }
 
@@ -488,17 +501,5 @@ struct PhotoReceiverTests {
             #expect(!gone.reaches("192.0.3.7") && gone.reaches("192.0.2.9") && !gone.reaches("fe80::1"))
             #expect(LocalAddress.all().allSatisfy { !$0.isLoopback } && LocalAddress.named("lo0")?.address == "127.0.0.1")
         }
-    }
-
-    @Test("A received photo has the ID it has on the card")
-    func item() throws {
-        let card = try CardFixture()
-        defer { card.remove() }
-        let photo = try card.jpeg("DSC00001.JPG", "2026:12:22 10:00:00", stars: .element(5))
-        let copy = card.root.appending(path: "DSC00001 (2).JPG")
-        try FileManager.default.copyItem(at: photo, to: copy)
-        let item = try #require(RollItem(received: photo))
-        #expect(item.id == RollItem.id(name: "DSC00001", taken: try #require(CameraClock(wallTime: "2026:12:22 10:00:00"))) && item.rating == 5)
-        #expect(RollItem(received: copy)?.id == item.id && RollItem(received: card.root) == nil)
     }
 }
