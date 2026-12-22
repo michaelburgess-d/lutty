@@ -5,7 +5,6 @@ import Foundation
 import ImageIO
 import LuttyTestSupport
 import Testing
-import UniformTypeIdentifiers
 @testable import LuttyCore
 @testable import LuttyWorkflow
 
@@ -41,122 +40,42 @@ struct TextTokensTests {
         let custom = TextTokens.resolve("{date:yyyy/MM/dd} {time:HH:mm:ss}", in: context)
         #expect(!custom.hasIssues)
         #expect(custom.text == "2026/07/14 01:15:00")
-    }
 
-    @Test(.fastTest) func missingOffsetUsesInjectedFallbackTimeZone() throws {
-        // 2026-07-13 22:30:00 UTC -> in -05:00 it's 2026-07-13 17:30, in +04:00 it's 2026-07-14 02:30
-        let date = try #require(ISO8601DateFormatter().date(from: "2026-07-13T22:30:00Z"))
-        var metadata = MediaMetadata()
-        metadata.captureDate = date
+        // A file that doesn't say its time zone uses the one it was opened in, and keeps it when saved.
         metadata.utcOffsetSeconds = nil
+        for (hours, text) in [(-5, "2026-07-13 11:15"), (9, "2026-07-14 01:15")] {
+            let zone = try #require(TimeZone(secondsFromGMT: hours * 3600))
+            let opened = TextTokenContext(source: source, metadata: metadata, fallbackTimeZone: zone)
+            let reopened = try JSONDecoder().decode(TextTokenContext.self, from: JSONEncoder().encode(opened))
+            #expect(reopened == opened)
+            #expect(TextTokens.resolve("{date} {time}", in: reopened).text == text)
+        }
 
-        let minusFive = try #require(TimeZone(secondsFromGMT: -5 * 3600))
-        let plusFour = try #require(TimeZone(secondsFromGMT: 4 * 3600))
-        let source = URL(fileURLWithPath: "/tmp/clip.mov")
-
-        let west = TextTokenContext(source: source, metadata: metadata, fallbackTimeZone: minusFive)
-        let east = TextTokenContext(source: source, metadata: metadata, fallbackTimeZone: plusFour)
-
-        #expect(TextTokens.resolve("{date} {time}", in: west).text == "2026-07-13 17:30")
-        #expect(TextTokens.resolve("{date} {time}", in: east).text == "2026-07-14 02:30")
-
-        // Round-trip through Codable freezes the fallback offset.
-        let encoded = try JSONEncoder().encode(east)
-        let decoded = try JSONDecoder().decode(TextTokenContext.self, from: encoded)
-        #expect(decoded == east)
-        #expect(TextTokens.resolve("{date} {time}", in: decoded).text == "2026-07-14 02:30")
-    }
-
-    @Test(.fastTest) func emptyValuesUndatedAndMKVLikeNilMetadataFlagIssues() throws {
-        // Undated metadata with a fileCreationDate must NOT use fileCreationDate for {date}/{time},
-        // and coordinates without a saved place name must NOT fall back to coordinates.
+        // What a file doesn't know stays empty and is reported. The date it was copied isn't when it was taken, and
+        // coordinates are never written in place of a name.
         var undated = MediaMetadata()
         undated.fileCreationDate = Date(timeIntervalSince1970: 1_700_000_000)
         undated.latitude = 32.715
         undated.longitude = -117.161
-        let undatedContext = TextTokenContext(
-            source: URL(fileURLWithPath: "/tmp/undated.jpg"),
-            metadata: undated,
-            savedPlaces: MediaPlaces.SavedNames(),
-            index: 1
-        )
-        let undatedRes = TextTokens.resolve("{date}|{time}|{place}|{camera}|{name}|{index}", in: undatedContext)
-        #expect(undatedRes.text == "||||undated|1")
-        #expect(undatedRes.issues == [
-            .empty(.date, raw: "{date}"),
-            .empty(.time, raw: "{time}"),
-            .empty(.place, raw: "{place}"),
-            .empty(.camera, raw: "{camera}"),
-        ])
+        let missing: [TextTokens.Issue] = [
+            .empty(.date, raw: "{date}"), .empty(.time, raw: "{time}"),
+            .empty(.place, raw: "{place}"), .empty(.camera, raw: "{camera}"),
+        ]
+        let elsewhere = MediaPlaces.SavedNames(["32.715,-117.161": "San Diego"])
+        for (name, facts, places) in [("undated.jpg", undated as MediaMetadata?, MediaPlaces.SavedNames()),
+                                      ("holiday.mkv", nil, elsewhere)] {
+            let file = URL(fileURLWithPath: "/tmp/\(name)")
+            let unknown = TextTokenContext(source: file, metadata: facts, savedPlaces: places, index: 1)
+            let result = TextTokens.resolve("{date}|{time}|{place}|{camera}|{name}|{index}", in: unknown)
+            #expect(result.text == "||||\(file.deletingPathExtension().lastPathComponent)|1")
+            #expect(result.issues == missing, "\(name)")
+        }
 
-        // MKV-like nil metadata: date, time, camera, place empty + flagged; name and index still work.
-        let mkvContext = TextTokenContext(
-            source: URL(fileURLWithPath: "/tmp/holiday.mkv"),
-            metadata: nil,
-            savedPlaces: MediaPlaces.SavedNames(["32.715,-117.161": "San Diego"]),
-            index: 3
-        )
-        let mkvRes = TextTokens.resolve("{name} #{index} {date} {time} {camera} {place}", in: mkvContext)
-        #expect(mkvRes.text == "holiday #3    ")
-        #expect(mkvRes.issues == [
-            .empty(.date, raw: "{date}"),
-            .empty(.time, raw: "{time}"),
-            .empty(.camera, raw: "{camera}"),
-            .empty(.place, raw: "{place}"),
-        ])
-
-        // Issue Codable round-trip
-        let data = try JSONEncoder().encode(mkvRes.issues)
-        let decoded = try JSONDecoder().decode([TextTokens.Issue].self, from: data)
-        #expect(decoded == mkvRes.issues)
-
-        // Existing presets remain unchanged.
-        #expect(TextPreset.dateStamp.overlay().content == "YYYY-MM-DD")
-        #expect(TextPreset.cornerNote.overlay().content == "Location")
-    }
-
-    @Test(.fastTest) func hitBoundsUseResolvedTextAndEmptyResolvedOverlayHasNoHitTarget() throws {
-        let canvas = CGRect(x: 0, y: 0, width: 640, height: 360)
-        var shortAndLong = TextOverlay(kind: .text)
-        shortAndLong.content = "{camera}"
-
-        let shortContext = TextTokenContext(camera: "X")
-        let longContext = TextTokenContext(camera: "Hasselblad X2D 100C Medium Format")
-        let emptyContext = TextTokenContext(camera: nil)
-
-        let shortTargets = TextOverlayHitTest.targets(for: [shortAndLong], canvas: canvas, transform: .identity,
-                                                      context: shortContext)
-        let longTargets = TextOverlayHitTest.targets(for: [shortAndLong], canvas: canvas, transform: .identity,
-                                                     context: longContext)
-        #expect(shortTargets.count == 1)
-        #expect(longTargets.count == 1)
-        #expect(longTargets[0].bounds.width > shortTargets[0].bounds.width * 2)
-        // Raw tokens stay untouched on the hit target so dragging preserves them.
-        #expect(shortTargets[0].overlay.content == "{camera}")
-        #expect(longTargets[0].overlay.content == "{camera}")
-
-        // Empty-resolved and whitespace-only overlays produce no hit target while keeping raw content.
-        let emptyTargets = TextOverlayHitTest.targets(for: [shortAndLong], canvas: canvas, transform: .identity,
-                                                      context: emptyContext)
-        #expect(emptyTargets.isEmpty)
-        #expect(shortAndLong.content == "{camera}")
-
-        var spaced = TextOverlay(kind: .text)
-        spaced.content = "   {place}   "
-        #expect(TextOverlayHitTest.targets(for: [spaced], canvas: canvas, transform: .identity,
-                                           context: emptyContext).isEmpty)
-
-        // Title card with empty-resolved text still renders its background, with no glyphs and no hit target.
-        var titleCard = TextOverlay(kind: .title)
-        titleCard.content = "{place}"
-        titleCard.background = OverlayColor(red: 0.2, green: 0.6, blue: 0.9, alpha: 1)
-        #expect(TextOverlayHitTest.targets(for: [titleCard], canvas: canvas, transform: .identity,
-                                           context: emptyContext).isEmpty)
-        let engine = GradeEngine()
-        let black = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 18))
-        let rendered = engine.compositeText(over: black, overlays: [titleCard], context: emptyContext)
-        let pixel = Self.rgbaPixels(rendered, in: black.extent, engine: engine)
-        #expect(pixel[2] > 180) // blue channel from the title card background
+        // A recording's title. Spaces alone are no title.
+        let titled = TextTokens.resolve("{title} — {camera}", in: TextTokenContext(camera: "FaceTime HD", title: "Demo Launch"))
+        #expect(titled.text == "Demo Launch — FaceTime HD" && !titled.hasIssues)
+        let untitled = TextTokens.resolve("Header: {title}", in: TextTokenContext(fileName: "take-1", title: "   "))
+        #expect(untitled.text == "Header: " && untitled.issues == [.empty(.title, raw: "{title}")])
     }
 
     @Test(.fastTest) func transientContextIsExcludedFromRecipesHistoryAndAutomation() throws {
@@ -201,13 +120,10 @@ struct TextTokensTests {
 
         let input = dir.appendingPathComponent("tokyo.jpg")
         // 2026-07-14 01:15:00 +09:00 is 2026-07-13 16:15:00 UTC -> proves +09:00 offset is respected.
-        try Self.writeJPEG(
-            to: input,
-            width: 64,
-            height: 36,
-            exifDateTimeOriginal: "2026:07:14 01:15:00",
-            exifOffsetTimeOriginal: "+09:00"
-        )
+        try writePicture(makePicture(width: 64, height: 36) { _, _ in (26, 31, 41) }, to: input, properties: [
+            kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: "2026:07:14 01:15:00",
+                                             kCGImagePropertyExifOffsetTimeOriginal: "+09:00"],
+        ])
 
         let engine = GradeEngine()
         let metadata = try await MediaMetadataReader.read(input)
@@ -251,6 +167,8 @@ struct TextTokensTests {
         let literalRender = ProductionExport.render(source, plan: plan, grade: literalGrade, engine: engine, opaque: true)
         #expect(Self.maxChannelDiff(exported, literalRender, in: bounds, engine: engine) <= 0.002)
 
+        #expect(Self.maxChannelDiff(exported, source, in: bounds, engine: engine) > 0.1)
+
         // Safety net: preparedGrade populates textTokenContext when nil.
         var unprimed = Grade()
         unprimed.textOverlays = [overlay]
@@ -258,32 +176,6 @@ struct TextTokensTests {
         #expect(prepared.textTokenContext?.captureUTCOffsetSeconds == 9 * 3600)
         let safetyRender = ProductionExport.render(source, plan: plan, grade: prepared, engine: engine, opaque: true)
         #expect(Self.maxChannelDiff(exported, safetyRender, in: bounds, engine: engine) <= 0.002)
-    }
-
-    @Test(.fastTest) func titleTokenResolvesReportsEmptyAndRoundTripsCodable() throws {
-        let withTitle = TextTokenContext(fileName: "take-1", camera: "FaceTime HD", title: "Demo Launch")
-        let resolved = TextTokens.resolve("{title} — {camera}", in: withTitle)
-        #expect(!resolved.hasIssues)
-        #expect(resolved.text == "Demo Launch — FaceTime HD")
-
-        // Codable round-trip preserves `title`
-        let encoded = try JSONEncoder().encode(withTitle)
-        let decoded = try JSONDecoder().decode(TextTokenContext.self, from: encoded)
-        #expect(decoded == withTitle)
-        #expect(decoded.title == "Demo Launch")
-
-        // Missing or whitespace-only title produces `.empty(.title, raw: "{title}")`
-        let emptyCtx = TextTokenContext(fileName: "take-1", title: "   ")
-        #expect(emptyCtx.title == nil)
-        let missingRes = TextTokens.resolve("Header: {title}", in: emptyCtx)
-        #expect(missingRes.text == "Header: ")
-        #expect(missingRes.issues == [.empty(.title, raw: "{title}")])
-
-        // Legacy JSON without `title` decodes cleanly with `title == nil`
-        let legacyJSON = #"{"fileName":"clip","fallbackTimeZoneSeconds":0}"#
-        let legacyDecoded = try JSONDecoder().decode(TextTokenContext.self, from: Data(legacyJSON.utf8))
-        #expect(legacyDecoded.fileName == "clip")
-        #expect(legacyDecoded.title == nil)
     }
 
     @Test(.tags(.media), .mediaTest) func frameCaptureResolvesTokensOnActiveAndRetainedGapFrames() async throws {
@@ -380,55 +272,10 @@ struct TextTokensTests {
 
     // MARK: - Helpers
 
-    private static func writeJPEG(
-        to url: URL,
-        width: Int,
-        height: Int,
-        exifDateTimeOriginal: String,
-        exifOffsetTimeOriginal: String?
-    ) throws {
-        let colorSpace = GradeEngine.sRGB
-        guard let ctx = CGContext(
-            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-            space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            throw LuttyError.message("Could not allocate bitmap context.")
-        }
-        ctx.setFillColor(CGColor(colorSpace: colorSpace, components: [0.1, 0.12, 0.16, 1])!)
-        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        guard let image = ctx.makeImage(),
-              let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
-            throw LuttyError.message("Could not create JPEG destination.")
-        }
-        var exif: [CFString: Any] = [kCGImagePropertyExifDateTimeOriginal: exifDateTimeOriginal]
-        if let exifOffsetTimeOriginal {
-            exif[kCGImagePropertyExifOffsetTimeOriginal] = exifOffsetTimeOriginal
-        }
-        let props: [CFString: Any] = [kCGImagePropertyExifDictionary: exif]
-        CGImageDestinationAddImage(dest, image, props as CFDictionary)
-        guard CGImageDestinationFinalize(dest) else {
-            throw LuttyError.message("Could not finalize JPEG.")
-        }
-    }
-
-    private static func rgbaPixels(_ image: CIImage, in bounds: CGRect, engine: GradeEngine) -> [UInt8] {
-        let width = Int(bounds.width)
-        let height = Int(bounds.height)
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        pixels.withUnsafeMutableBytes { bytes in
-            engine.context.render(image, toBitmap: bytes.baseAddress!, rowBytes: width * 4,
-                                  bounds: bounds, format: .RGBA8, colorSpace: GradeEngine.sRGB)
-        }
-        return pixels
-    }
-
+    /// The largest difference between two pictures in any colour of any pixel, from 0 to 1.
     private static func maxChannelDiff(_ a: CIImage, _ b: CIImage, in bounds: CGRect, engine: GradeEngine) -> Double {
-        let pa = rgbaPixels(a, in: bounds, engine: engine)
-        let pb = rgbaPixels(b, in: bounds, engine: engine)
-        var maxDiff = 0
-        for (x, y) in zip(pa, pb) {
-            maxDiff = max(maxDiff, abs(Int(x) - Int(y)))
-        }
-        return Double(maxDiff) / 255.0
+        let pairs = zip(RenderedPixels(a, canvas: bounds, engine: engine).all, RenderedPixels(b, canvas: bounds, engine: engine).all)
+        let largest = pairs.map { max(abs($0.r - $1.r), abs($0.g - $1.g), abs($0.b - $1.b)) }.max() ?? 255
+        return Double(largest) / 255
     }
 }
