@@ -13,10 +13,11 @@ Photos, Video, Reel, Record, Lessons and Collections are activities. Use context
 ## What to build first
 
 0. **[188 · Pick, Look, Send](188-pick-look-send-NEXT.md), in progress.** From a full camera card to finished exports: five-star photos first, pictures that appear at once, and one screen to style and send them.
-1. **Check the recording clocks.** Record one real 30-minute take, as [141](141-edited-sources-and-sync-NEXT.md) sets out. The owner deferred it on 23 December 2026, and it comes first when work resumes.
-2. **Protect current work.** Baseline the journeys with 97 and 160. Fix wrong output, lost edits, recording sync and silent mask failures in 99, 141 and 144. Begin the Sony and recording hardware checks independently.
-3. **Deliver one complete example per journey.** Use existing culling, Shot Match and Unify for a shoot. Use Composite presets and Clearer Speech for a talk. Use checked Find Frames picks and photos for an ordered collection with a simple PDF proof. Reuse current renderers, preview and CLI operations. None of these first versions requires a new model, an advanced editor or a full indexing pass.
-4. **Remove the most manual work.** Use measured corrections to prioritise the NEXT plans below. Add richer controls only where they help finish the job. Keep the three proposals editable, resumable and useful offline.
+1. **[189 · Press ? to see every key](189-shortcut-guide-NEXT.md), next.** The keys are put in order first. Then every control shows its shortcut, and a panel lists all the keys that work on the current screen.
+2. **Check the recording clocks.** Record one real 30-minute take, as [141](141-edited-sources-and-sync-NEXT.md) sets out. The owner deferred it on 23 December 2026, and it comes first after 189.
+3. **Protect current work.** Baseline the journeys with 97 and 160. Fix wrong output, lost edits, recording sync and silent mask failures in 99, 141 and 144. Begin the Sony and recording hardware checks independently.
+4. **Deliver one complete example per journey.** Use existing culling, Shot Match and Unify for a shoot. Use Composite presets and Clearer Speech for a talk. Use checked Find Frames picks and photos for an ordered collection with a simple PDF proof. Reuse current renderers, preview and CLI operations. None of these first versions requires a new model, an advanced editor or a full indexing pass.
+5. **Remove the most manual work.** Use measured corrections to prioritise the NEXT plans below. Add richer controls only where they help finish the job. Keep the three proposals editable, resumable and useful offline.
 
 ### Where to stop the first implementation
 
@@ -73,6 +74,7 @@ NEXT is the active backlog across these stages. Release scope is decided separat
 | NEXT | What it protects |
 |---|---|
 | [97 · Everyday UX](97-ui-polish-pass-NEXT.md) and [160 · Comparative benchmarks](160-workflow-benchmarks-NEXT.md) | Measure hands-on time, corrections and quality on complete tasks. |
+| [189 · Press ? to see every key](189-shortcut-guide-NEXT.md) | Learn the shortcuts on the screen where they work. |
 | [99 · Recovery and inspection](99-robustness-performance-and-code-quality-pass-NEXT.md) | Checkpoints, safe relinking and verification of delivered files. |
 | [141 · Edited sources and sync](141-edited-sources-and-sync-NEXT.md) | The same edits and timing through Video, Reel and Composite. Validate clock readings on a real 30-minute take before correction. |
 | [125 · Responsiveness](125-performance-overhaul-NEXT.md) | Fast browsing, accurate previews and automatic proxies. |
