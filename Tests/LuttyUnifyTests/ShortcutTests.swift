@@ -26,8 +26,23 @@ struct ShortcutTests {
                                   shift: chord.modifiers.contains(.shift), option: chord.modifiers.contains(.option),
                                   control: chord.modifiers.contains(.control))
                 #expect(!key.isForSystem, "\(action.title) would run under the desk with \(chord.display)")
+                // The finishing screen covers it in the same way.
+                let finish = FinishKey(code: .max, character: chord.key, command: key.command, shift: key.shift, option: key.option,
+                                       control: key.control)
+                #expect(!finish.isForSystem, "\(action.title) would run under Style & Send with \(chord.display)")
             }
         }
+        // Every key of the finishing screen does what its table says, and none is there twice.
+        #expect(Set(FinishKey.list.map(\.display)).count == FinishKey.list.count)
+        for (key, action): (FinishKey, FinishCommand) in [
+            (.init(code: 36, character: "\r"), .main), (.init(code: 49, character: " "), .large), (.init(code: 53), .back),
+            (.init(code: 124, shift: true), .move(.right, extending: true)), (.init(code: 0, character: "a"), .auto),
+            (.init(code: 0, character: "a", command: true), .selectAll), (.init(code: 6, character: "z", command: true, shift: true), .redo),
+            (.init(code: 7, character: "x"), .remove), (.init(code: 14, character: "e"), .openInEditor),
+        ] {
+            #expect(key.action == action)
+        }
+        #expect(FinishKey(code: 36, character: "\r", command: true).action == nil && FinishKey(code: 7, character: "x", command: true).action == nil)
 
         // The file commands and the camera keep the keys people know.
         let expected: [(ShortcutChord, ShortcutAction)] = [

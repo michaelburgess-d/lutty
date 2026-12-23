@@ -94,6 +94,37 @@ private func placed(_ area: CGRect, in suggestion: FrameSuggestion, size: CGSize
                                  width: figure.width / 3, height: figure.height / 8), in: suggestion, size: advice.sourceSize)
         #expect(suggestion.rectangle.insetBy(dx: -1e-6, dy: -1e-6).contains(head), "\(shape) cut the figure's head")
     }
+    shapeCropsKeepPeopleWhole()
+}
+
+/// What Style & Send puts on a whole set at once: a crop that cuts a face there would go out unseen.
+private func shapeCropsKeepPeopleWhole() {
+    let size = CGSize(width: 300, height: 200)
+    func subjects(_ faces: [CGRect], turned: Int = 0) -> CropSubjects {
+        var geometry = PictureGeometry()
+        geometry.quarterTurns = turned
+        return CropSubjects(FrameCues(faces: faces), geometry: geometry, size: size)
+    }
+    let left = CGRect(x: 0.06, y: 0.5, width: 0.08, height: 0.12), beside = CGRect(x: 0.2, y: 0.5, width: 0.08, height: 0.12)
+    let right = CGRect(x: 0.86, y: 0.5, width: 0.08, height: 0.12), distant = CGRect(x: 0.7, y: 0.5, width: 0.02, height: 0.03)
+    for crop in FinishCrop.allCases {
+        guard let aspect = crop.shape.ratio else { continue }
+        // Faces beside each other fit in every shape, also at the edge. A face far away in the background decides nothing.
+        let pair = subjects([left, beside, distant]), area = pair.crop(aspect: aspect)
+        #expect(!pair.cutsFace(in: area), "\(crop) cut a face")
+        #expect(area.height == 1 && abs(area.width * 300 / 200 - aspect) < 0.01, "\(crop) is not the largest of its shape: \(area)")
+        // Two at opposite edges do not. One of them stays whole, and the photo is one to check.
+        let apart = subjects([left, right]), narrow = apart.crop(aspect: aspect)
+        #expect(apart.cutsFace(in: narrow) && [left, right].contains { narrow.contains($0) }, "\(crop)")
+        // Turned a quarter, the same picture is 200 by 300.
+        let upright = subjects([left], turned: 1).crop(aspect: 1)
+        #expect(upright.width == 1 && abs(upright.height - 2.0 / 3) < 0.01)
+    }
+    // A crop the person moved is as they want it, and Lutty does not complain about it.
+    var grade = FinishEdit(crop: .portrait).applied(to: Grade(), subjects: subjects([left, right]))
+    #expect(grade.cropCutsFace(subjects([left, right])))
+    grade.cropRectangle = CGRect(x: 0.3, y: 0, width: 0.8 / 1.5, height: 1)
+    #expect(!grade.cropCutsFace(subjects([left, right])))
 }
 
 private func proposal(_ rect: CGRect, straighten: Double = 0) -> FrameSuggestion {

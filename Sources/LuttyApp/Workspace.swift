@@ -229,6 +229,9 @@ final class Workspace: ObservableObject {
     }()
     /// The mode for a connected camera (Camera/).
     lazy var cameraDesk = CameraDesk(workspace: self)
+    /// The screen that styles and sends the five-star photos (Finish/).
+    lazy var finish = FinishScreen(workspace: self)
+    lazy var exportWake = ExportWake(self)
     @Published var frameFinderOpen = false
     @Published var frameFinderContactSheet = false
     @Published var goToTimePresented = false

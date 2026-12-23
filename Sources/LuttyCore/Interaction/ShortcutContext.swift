@@ -615,7 +615,7 @@ public struct ShortcutContext: Equatable, Sendable {
             nil
         case .openFolder, .importMedia, .importStyles,
              .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab, .batchTab,
-             .settingsTab, .openModels, .openCamera, .helpTab, .updatesTab, .generationTab, .automationTab, .workflowsTab,
+             .settingsTab, .openModels, .openCamera, .styleAndSend, .helpTab, .updatesTab, .generationTab, .automationTab, .workflowsTab,
              .recordTab, .recordCaptureTab, .recordCompositeTab, .recordStreamTab,
              .selectVisible, .clearSelection,
              .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster,

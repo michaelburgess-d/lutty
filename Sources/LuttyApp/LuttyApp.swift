@@ -107,6 +107,7 @@ struct LuttyWindowRoot: View {
                 WorkspaceView(workspace: workspace)
                     .background(WorkspaceBackgroundWatchers(workspace: workspace))
                     .modifier(CameraDeskHost(workspace: workspace))
+                    .modifier(FinishHost(workspace: workspace))
             } else {
                 Color.clear
             }
@@ -906,6 +907,14 @@ private struct GoMenuCommands: View {
             .menuShortcut(.openCamera, in: settings.shortcuts)
             .disabled(loaded.isDisabled)
             .help(loaded.tooltip(whenEnabled: "Pick, finish and copy pictures from a connected Sony camera, or shoot from here."))
+
+        let finish = ActionAvailability.firstBlocker([
+            loaded, .when(workspace.finishUnavailableReason == nil, disabledReason: (workspace.finishUnavailableReason ?? "") + "."),
+        ])
+        Button("Style & Send") { workspace.perform(.styleAndSend) }
+            .menuShortcut(.styleAndSend, in: settings.shortcuts)
+            .disabled(finish.isDisabled)
+            .help(finish.tooltip(whenEnabled: "Put one look, Auto and crop on every five-star photo, then export them."))
 
         Divider()
 

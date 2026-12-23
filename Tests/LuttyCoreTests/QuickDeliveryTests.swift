@@ -60,6 +60,18 @@ struct QuickDeliveryTests {
         return [tags[kCGImagePropertyPixelWidth] as? Int ?? 0, tags[kCGImagePropertyPixelHeight] as? Int ?? 0]
     }
 
+    /// The mean difference of two pictures of one size, in levels of 255.
+    private func difference(_ one: CGImage, _ other: CGImage) throws -> Double {
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let pixels = try [one, other].map { image -> [UInt8] in
+            let context = try #require(CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+                                                 bytesPerRow: image.width * 4, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return Array(UnsafeRawBufferPointer(start: context.data, count: image.width * image.height * 4))
+        }
+        return zip(pixels[0], pixels[1]).reduce(0.0) { $0 + abs(Double($1.0) - Double($1.1)) } / Double(pixels[0].count)
+    }
+
     private func bytes(_ image: CGImage) throws -> Data { try #require(image.dataProvider?.data) as Data }
 
     private var look: Grade {
@@ -88,6 +100,24 @@ struct QuickDeliveryTests {
                     #expect(try bytes(quick) == bytes(ordinary))
                 }
             }
+            // The photos of Style & Send look as their export will. Auto on, because its measurement is handed on too.
+            var styled = look
+            styled.crop = .square
+            styled.autoMode = .auto
+            let pictures = FinishPictures(engine: engine), exported = try await QuickDelivery.open(large, grade: styled, engine: engine)
+            for shown in [try await pictures.draw(large, with: styled), try await pictures.drawLarge(large, with: styled)] {
+                let plan = try ProductionExport.Configuration(source: large, preset: "custom-photo", settings: ["longEdge": "\(shown.width)"])
+                    .resolve(bounds: exported.image.extent, grade: exported.grade, aspect: "keep", ext: "jpg")
+                let ordinary = try ProductionExport.renderQuantizedStill(exported.image, plan: plan, grade: exported.grade, engine: engine)
+                #expect(shown.width == ordinary.width && shown.height == ordinary.height)
+                #expect(try difference(shown, ordinary) < 2)
+            }
+            let auto = try #require(pictures.autoAdjustment(for: large, with: styled)), measured = try #require(exported.grade.autoAdjustment)
+            #expect(abs(auto.exposureStops - measured.exposureStops) < 0.02)
+            // A look that empties the picture is worth a second look, and a picture that was white before is not.
+            styled.picture.exposure = 4
+            #expect(try await pictures.light(large, with: styled).problem == .blownHighlights)
+            #expect(FinishLight.Change(before: .init(white: 0.6, bright: 1), after: .init(white: 0.62, bright: 1)).problem == nil)
 
             let expected: [(QuickDelivery.Target, [Int], [Int])] = [
                 (.whatsApp, [1600, 1067], [300, 200]), (.whatsAppHD, [2100, 1400], [300, 200]),

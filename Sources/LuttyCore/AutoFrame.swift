@@ -4,6 +4,8 @@ import Vision
 
 public enum AutoFrameMode: String, CaseIterable, Sendable {
     case auto, level, frame, compose
+    /// Only the largest crop of the chosen shape, placed so that faces and people stay whole.
+    case shape
 }
 
 public struct FrameSuggestion: Sendable {
@@ -55,8 +57,21 @@ struct FrameCues: Sendable {
         case .auto: [.horizon, .faces, .people, .saliency]
         case .level: [.horizon, .faces, .people]
         case .frame: [.faces, .people]
-        case .compose: [.faces, .people, .saliency]
+        case .compose, .shape: [.faces, .people, .saliency]
         }
+    }
+
+    /// Every head that a crop must keep whole.
+    var heads: [CGRect] {
+        // A face box runs from brow to chin, so the head reaches well above it.
+        faces.map { face in
+            CGRect(x: face.minX - 0.15 * face.width, y: face.minY - 0.15 * face.height,
+                   width: 1.3 * face.width, height: 1.6 * face.height).intersection(CropGeometry.full)
+        } + people.filter { person in !faces.contains { person.intersects($0) } }.map { person in
+            // Someone facing away still has a head: the top of their figure.
+            CGRect(x: person.minX + 0.2 * person.width, y: person.maxY - 0.22 * person.height,
+                   width: 0.6 * person.width, height: 0.22 * person.height).intersection(CropGeometry.full)
+        }.filter { !$0.isNull && !$0.isEmpty }
     }
 
     static func detect(in image: CIImage, mode: AutoFrameMode, context: CIContext) -> FrameCues {
@@ -717,6 +732,7 @@ public extension GradeEngine {
 
     internal func frameAdvice(for image: CIImage, grade: Grade, mode: AutoFrameMode, cues supplied: FrameCues?,
                               onCues: (FrameCues) -> Void = { _ in }) -> FrameAdvice {
+        if mode == .shape { return shapeAdvice(for: image, grade: grade, cues: supplied, onCues: onCues) }
         let source = PreviewMedia.scaled(image, longEdge: 512)
         var advice = FrameAdvice(suggestion: nil, summary: "This picture is too small to frame.", sourceSize: source.extent.size)
         guard !source.extent.isInfinite, min(source.extent.width, source.extent.height) >= 16 else { return advice }
@@ -753,15 +769,7 @@ public extension GradeEngine {
             return CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
                 .intersection(CropGeometry.full)
         }
-        // A face box runs from brow to chin, so the head reaches well above it.
-        let heads = cues.faces.map { face in
-            CGRect(x: face.minX - 0.15 * face.width, y: face.minY - 0.15 * face.height,
-                   width: 1.3 * face.width, height: 1.6 * face.height).intersection(CropGeometry.full)
-        } + cues.people.filter { person in !cues.faces.contains { person.intersects($0) } }.map { person in
-            // Someone facing away still has a head: the top of their figure.
-            CGRect(x: person.minX + 0.2 * person.width, y: person.maxY - 0.22 * person.height,
-                   width: 0.6 * person.width, height: 0.22 * person.height).intersection(CropGeometry.full)
-        }.filter { !$0.isNull && !$0.isEmpty }
+        let heads = cues.heads
         advice.protectedHeads = heads.map { head in
             corners(head).map { measured.normalizedSourcePoint(for: $0) }
         }
@@ -1048,7 +1056,8 @@ public extension GradeEngine {
     /// The choice must also keep every head seen in any sampled frame.
     func frameAdvice(for source: URL, grade: Grade, mode: AutoFrameMode = .auto) async throws -> FrameAdvice {
         guard Self.isVideo(source) else {
-            let image = try openStill(source, preview: true, lensCorrection: grade.geometry.rawLensCorrection)
+            let image = mode == .shape ? try smallPicture(of: source, longEdge: Self.subjectLongEdge)
+                : try openStill(source, preview: true, lensCorrection: grade.geometry.rawLensCorrection)
             try Task.checkCancellation()
             let advice = frameAdvice(for: image, grade: grade, mode: mode)
             // An interrupted analysis returns early with partial advice, which must not read as "no change".

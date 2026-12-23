@@ -228,6 +228,7 @@ struct WorkspaceOperation {
                 throw CLIError.usage("Provide a JSON recipe, --recipe-file, or --saved.")
             }
             let files = try state.scope(command["scope"] ?? "current")
+            let subjects = recipe.subjects(in: files, state: state)
             var edits: [Decision] = []
             var warnings: [String] = []
             var changed = false
@@ -241,7 +242,8 @@ struct WorkspaceOperation {
                     to: original,
                     state: state,
                     file: file,
-                    isVideo: isVideo
+                    isVideo: isVideo,
+                    subjects: subjects[file]
                 )
                 if !WorkspaceHistory.decisionsEqual(original, edit) {
                     state.decisions[file] = edit
@@ -352,7 +354,7 @@ struct WorkspaceOperation {
             }
             let grade = try decision.grade(library: state.styleURLs)
             guard let mode = AutoFrameMode(rawValue: command["mode"] ?? "auto") else {
-                throw CLIError.usage("Choose auto, level, frame, or compose.")
+                throw CLIError.usage("Choose auto, level, frame, compose, or shape.")
             }
             let advice = try await GradeEngine(context: SharedCIContexts.working).frameAdvice(for: URL(fileURLWithPath: file), grade: grade, mode: mode)
             guard let proposal = advice.suggestion else {

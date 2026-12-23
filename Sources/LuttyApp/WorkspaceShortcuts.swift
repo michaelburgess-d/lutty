@@ -122,6 +122,9 @@ extension Workspace {
         // The camera desk covers the window and has its own keys (Camera/CameraDesk.swift).
         if let desk = CameraDesk.loaded, desk.isOpen, event.type == .keyDown, NSApp.modalWindow == nil,
            let window = event.window, window === desk.window, window.attachedSheet == nil { return desk.handle(event) }
+        // So does the finishing screen (Finish/FinishScreen.swift).
+        if let finish = FinishScreen.loaded, finish.isOpen, event.type == .keyDown, NSApp.modalWindow == nil,
+           let window = event.window, window === finish.window, window.attachedSheet == nil { return finish.handle(event) }
         // Escape and ⌘Return finish a title being typed on the picture.
         if TextCanvasEditor.ownsKey(event) { return false }
         // Escape during a drag on a timeline, or with the cutting tool out, only puts that back.
@@ -1022,6 +1025,7 @@ extension Workspace {
             if page != .settings { page = .settings }
             showLayoutRegion(.inspector)
         case .openCamera: cameraDesk.open()
+        case .styleAndSend: openFinish()
         case .previewFrameEffects:
             toggleFrameFXPreviewLoop()
         case .toggleFrameEffectsPreview:

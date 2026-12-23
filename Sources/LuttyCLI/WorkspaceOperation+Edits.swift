@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import LuttyCore
+import os
 
 extension WorkspaceOperation {
     func copyEdits(dryRun: Bool) async throws -> (Any, WorkspaceState?) {
@@ -156,19 +157,36 @@ extension WorkspaceOperation {
             revisions[source] = revision
         }
         await CameraTagIngest.prepare(files, state: state)
-        var next = state
-        var changed = false
+        struct Item: Sendable {
+            var file: String, source: URL, revision: UnifyFileFingerprint, record: EnhanceRecord
+            var requested: [EnhanceStep], original: Decision, grade: Grade, options: Enhance.Options
+        }
+        var items: [Item] = []
         for file in files {
             let source = URL(fileURLWithPath: file)
             guard let revision = revisions[source] else { continue }
-            var record = state.enhanceRecord(for: file)
+            let record = state.enhanceRecord(for: file)
             let requested = unedited ? record.stepsNotAttempted(steps, revision: revision) : steps
             if unedited, state.decisions[file] != nil || requested.isEmpty { continue }
             let original = state.decision(file)
             let grade = try original.grade(library: state.styleURLs)
             let options = Enhance.Options(steps: requested, declined: record.declined, styleAutoMethod: styleAutoMethod)
+            items.append(Item(file: file, source: source, revision: revision, record: record, requested: requested,
+                              original: original, grade: grade, options: options))
+        }
+        var next = state
+        var changed = false
+        // Photos are measured a few at once. Clips are read one at a time, because several at once can block each other.
+        let queue = OSAllocatedUnfairLock(initialState: items[...])
+        try await withOrderedAnalysis(limit: items.contains { GradeEngine.isVideo($0.source) } ? 1 : 3) {
+            queue.withLock { $0.popFirst() }
+        } analyse: { item in
+            (item, try await Enhance.run(item.grade, source: item.source, options: item.options, analyzers: analyzers))
+        } consume: { item, result in
+            let (file, source, original, requested, options) = (item.file, item.source, item.original, item.requested, item.options)
+            var record = item.record
             let isVideo = GradeEngine.isVideo(source)
-            let known = Enhance.status(for: grade, source: source, options: options)
+            let known = Enhance.status(for: item.grade, source: source, options: options)
             let plan: [[String: Any]] = Enhance.planLines(
                 offered: Enhance.offeredSteps(video: isVideo),
                 chosen: requested,
@@ -178,9 +196,8 @@ extension WorkspaceOperation {
             ).map {
                 ["step": $0.step.rawValue, "title": $0.title, "summary": $0.summary, "enabled": $0.isEnabled]
             }
-            let result = try await Enhance.run(grade, source: source, options: options, analyzers: analyzers)
             if unedited {
-                record.markAttempted(result.outcomes.map(\.step), revision: revision)
+                record.markAttempted(result.outcomes.map(\.step), revision: item.revision)
                 next.setEnhanceRecord(record, for: file)
                 changed = true
             }
@@ -235,6 +252,7 @@ extension WorkspaceOperation {
                 ["step": $0.step.rawValue, "state": $0.state.rawValue, "summary": $0.summary, "changed": $0.changed]
             }
             rows.append(["file": file, "steps": reports, "plan": plan, "decision": try json(decision)])
+            return true
         }
         try Task.checkCancellation()
         for (source, revision) in revisions where UnifyFileFingerprint.resolved(source) != revision {
