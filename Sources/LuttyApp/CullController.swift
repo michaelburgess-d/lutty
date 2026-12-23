@@ -133,6 +133,8 @@ final class CullController: ObservableObject {
     private var mediaRevision: UInt64 = 0
     private var bursts: [URL: String] = [:]
     private var cachedRows: [RowsCacheEntry] = []
+    private var cachedSorted: [Sorted] = []
+    private var cachedProblems: (revision: UInt64, found: Problems)?
     private var cachedTilesToken: TilesCacheToken?
     private var cachedTiles: [TilesCacheEntry] = []
     private var cachedSummaryToken: SummaryCacheToken?
@@ -162,7 +164,6 @@ final class CullController: ObservableObject {
     private struct RowsCacheEntry {
         let order: [URL]
         var token: RowsToken
-        var pictures: [PickCandidate<URL>]
         var selection: URL?
         /// Also what is on screen when the next rows are made, so nothing moves under the person.
         var rows: [PickRow<URL>]
@@ -260,33 +261,23 @@ final class CullController: ObservableObject {
         if cachedSummaryToken == token {
             return cachedSummary
         }
-        var result = CullSummary(total: urls.count, bestCount: groups.count)
-        if let workflow = workspace?.workflow {
-            for url in urls {
-                switch workflow.mark(for: url) {
-                case .pick: result.picks += 1
-                case .reject: result.rejects += 1
-                case .unmarked: break
-                }
-            }
-        }
         // One look at every picture answers all of these, because this runs after every mark.
-        let pictures = candidates(for: urls)
-        result.review = PickOrder.rows(.review, of: pictures).count
-        result.bestToMark = CullActions.autoPickChanges(pictures).count
-        result.badToReject = rejectFlaggedCount()
-        // Looking up every file in turn is slow in a large folder.
-        var failed: Set<URL> = []
-        for (url, analysis) in analyses {
-            if analysis.analysisFailed {
-                failed.insert(url)
-                result.issuesCount += 1
-            } else if !analysis.issues.isEmpty {
-                result.flaggedCount += 1
-                result.issuesCount += 1
+        let sorted = sorted(urls), problems = problems
+        var result = CullSummary(total: urls.count, bestCount: groups.count)
+        for picture in sorted.pictures {
+            switch picture.mark {
+            case .pick: result.picks += 1
+            case .reject: result.rejects += 1
+            case .unmarked: break
             }
         }
-        if !failed.isEmpty { result.failedURLs = analyzedMedia.filter(failed.contains) }
+        result.review = sorted.review.count
+        // The best of each open burst gets five stars, and nothing else changes.
+        result.bestToMark = sorted.review.count { bursts[$0.id] != nil }
+        result.badToReject = problems.bad.count { workspace?.workflow.mark(for: $0) == .unmarked }
+        result.failedURLs = problems.failed
+        result.flaggedCount = problems.flagged
+        result.issuesCount = problems.flagged + problems.failed.count
         cachedSummaryToken = token
         cachedSummaryMedia = urls
         cachedSummary = result
@@ -304,22 +295,74 @@ final class CullController: ObservableObject {
     /// What Five Stars for the Best of Each Burst would change, as `lutty-cli media cull auto-pick` does it.
     func autoPickChanges() -> [URL: MediaMark] {
         guard let workspace else { return [:] }
-        return CullActions.autoPickChanges(candidates(for: workspace.pictures))
+        return CullActions.autoPickChanges(sorted(workspace.pictures).pictures)
     }
 
-    private func candidates(for order: [URL]) -> [PickCandidate<URL>] {
-        guard let workspace else { return [] }
-        return CullBrowsing.candidates(order, analyses: analyses, bursts: bursts, stars: workspace.cameraStars,
-                                       mark: { workspace.workflow.mark(for: $0) })
+    /// What `PickOrder` needs about each picture of a list, and the review pile's order. Only the marks are read again after
+    /// a mark, because the rest stays the same until scores, bursts or camera stars change.
+    private struct Sorted {
+        let order: [URL]
+        var token: RowsToken
+        var pictures: [PickCandidate<URL>]
+        var review: [PickRow<URL>]
+    }
+
+    private func sorted(_ order: [URL]) -> Sorted {
+        let token = rowsToken, index = cachedSorted.firstIndex { $0.order == order }
+        if let index, cachedSorted[index].token == token { return cachedSorted[index] }
+        guard let workflow = workspace?.workflow else { return Sorted(order: order, token: token, pictures: [], review: []) }
+        var pictures: [PickCandidate<URL>]
+        if let index, cachedSorted[index].token.dataRevision == token.dataRevision {
+            pictures = cachedSorted[index].pictures
+            for place in pictures.indices { pictures[place].mark = workflow.mark(for: pictures[place].id) }
+        } else {
+            pictures = CullBrowsing.candidates(order, analyses: analyses, bursts: bursts, stars: workspace?.cameraStars ?? { _ in 0 },
+                                               mark: { workflow.mark(for: $0) })
+        }
+        let sorted = Sorted(order: order, token: token, pictures: pictures, review: PickOrder.review(pictures))
+        if let index { cachedSorted.remove(at: index) }
+        cachedSorted.append(sorted)
+        if cachedSorted.count > 4 { cachedSorted.removeFirst() }
+        return sorted
+    }
+
+    private struct Problems {
+        /// Files that could not be checked.
+        var failed: [URL]
+        /// How many files have something wrong, and the pictures among them.
+        var flagged: Int
+        var pictures: [URL]
+        /// Blurred pictures and screenshots.
+        var bad: [URL]
+    }
+
+    /// The pictures with something wrong, found once for each change of the scores.
+    private var problems: Problems {
+        if let known = cachedProblems, known.revision == dataRevision { return known.found }
+        var failed: Set<URL> = [], flagged: Set<URL> = [], bad: Set<URL> = []
+        for (url, analysis) in analyses {
+            if analysis.analysisFailed {
+                failed.insert(url)
+            } else {
+                let issues = analysis.issues
+                if !issues.isEmpty { flagged.insert(url) }
+                if issues.contains(where: CullActions.defaultRejectIssues.contains) { bad.insert(url) }
+            }
+        }
+        let pictures = flagged.isEmpty ? [] : (workspace?.pictures ?? []).filter(flagged.contains)
+        let found = Problems(failed: failed.isEmpty ? [] : analyzedMedia.filter(failed.contains), flagged: flagged.count,
+                             pictures: pictures, bad: pictures.filter(bad.contains))
+        cachedProblems = (dataRevision, found)
+        return found
     }
 
     /// Shared dry-run count for `Reject Blurred and Screenshots` (`UX-094`), using the exact same
     /// `CullActions` logic as execution and `lutty-cli media cull reject-flagged --dry-run`.
-    /// `urls` can be only the files with an issue, which gives the same count sooner.
-    func rejectFlaggedCount(issues: Set<CullIssue> = CullActions.defaultRejectIssues, among urls: [URL]? = nil) -> Int {
+    func rejectFlaggedCount(issues: Set<CullIssue> = CullActions.defaultRejectIssues) -> Int {
         guard let workspace else { return 0 }
         return CullActions.rejectFlaggedCount(
-            urls: urls ?? workspace.pictures,
+            // The others have nothing to reject them for.
+            urls: problems.pictures,
             analyses: analyses,
             issues: issues,
             existingMarks: { workspace.workflow.mark(for: $0) }
@@ -333,10 +376,10 @@ final class CullController: ObservableObject {
         let index = cachedRows.firstIndex { $0.order == order }
         if let index, cachedRows[index].token == token, cachedRows[index].selection == selection { return cachedRows[index].rows }
         let known = index.map { cachedRows[$0] }
-        let pictures = known.flatMap { $0.token == token ? $0.pictures : nil } ?? candidates(for: order)
-        let rows = CullBrowsing.rows(filter, of: pictures, analyses: analyses, membership: membership,
-                                     shown: known?.rows ?? [], current: selection)
-        let entry = RowsCacheEntry(order: order, token: token, pictures: pictures, selection: selection, rows: rows)
+        let sorted = sorted(order)
+        let rows = CullBrowsing.rows(filter, of: sorted.pictures, analyses: analyses, membership: membership,
+                                     shown: known?.rows ?? [], current: selection, review: sorted.review)
+        let entry = RowsCacheEntry(order: order, token: token, selection: selection, rows: rows)
         if let index {
             cachedRows[index] = entry
         } else {
