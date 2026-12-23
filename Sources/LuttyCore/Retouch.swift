@@ -1287,7 +1287,8 @@ struct RetouchRegion {
 enum RetouchKernels {
     private static let unitBounds = CGRect(x: 0, y: 0, width: 1, height: 1)
     private static let valid = CIImage(color: .white).cropped(to: unitBounds)
-    private static let zeroShift = CIImage(color: .black).cropped(to: unitBounds)
+    private static let toneBounds = CGRect(x: 0, y: 0, width: 2, height: 1)
+    private static let zeroShift = CIImage(color: .black).cropped(to: toneBounds)
 
     static func donorOpacity(in source: CIImage, region: RetouchRegion) -> CIImage? {
         guard let mask = opaqueDonorMask?.apply(extent: region.donorBounds, arguments: [
@@ -1305,7 +1306,7 @@ enum RetouchKernels {
         if spot.mode == .heal {
             let targetRing = RetouchRegion.pixelBounds(around: region.center, radius: region.donorRadius)
                 .intersection(source.extent)
-            guard let measured = ringShift?.apply(extent: unitBounds, roiCallback: { index, _ in
+            guard let measured = ringShift?.apply(extent: toneBounds, roiCallback: { index, _ in
                 index == 0 ? targetRing : region.donorBounds
             }, arguments: [
                 nearest, nearest, CIVector(cgPoint: region.center), CIVector(cgPoint: region.offset),
@@ -1315,7 +1316,6 @@ enum RetouchKernels {
             tone = measured
         }
 
-        let toneBounds = tone.extent
         let opacityBounds = opacity.extent
         let extent = source.extent
         return fill?.apply(extent: region.patchBounds, roiCallback: { index, rect in
@@ -1328,7 +1328,7 @@ enum RetouchKernels {
         }, arguments: [
             source, nearest, tone, opacity, CIVector(cgPoint: region.center), CIVector(cgPoint: region.offset),
             CIVector(x: region.radius, y: spot.feather, z: spot.opacity),
-            CIVector(x: toneBounds.midX, y: toneBounds.midY, z: opacityBounds.midX, w: opacityBounds.midY),
+            CIVector(x: 0.5, y: 0.5, z: opacityBounds.midX, w: opacityBounds.midY),
         ])
     }
 
@@ -1341,12 +1341,13 @@ enum RetouchKernels {
         }
         """)
 
-    // Shift the donor by the mean of paired ring differences. At a clipped or translucent
+    // Shift the donor by the mean of paired ring differences (first pixel; the second is the target ring's own mean). At a clipped or translucent
     // target edge, only use pairs with usable target pixels.
     private static let ringShift = CIKernel(source: """
         kernel vec4 retouchRingShift(sampler target, sampler donor, vec2 center, vec2 offset,
                                     float radius, vec4 bounds) {
             vec3 delta = vec3(0.0);
+            vec3 around = vec3(0.0);
             float count = 0.0;
             for (int i = 0; i < 16; i++) {
                 float angle = float(i) * 0.3926990817;
@@ -1356,33 +1357,41 @@ enum RetouchKernels {
                     if (p.a >= 0.01) {
                         vec4 q = sample(donor, samplerTransform(donor, at + offset));
                         delta += unpremultiply(p).rgb - unpremultiply(q).rgb;
+                        around += unpremultiply(p).rgb;
                         count += 1.0;
                     }
                 }
             }
             if (count < 3.0) { return vec4(0.0); }
-            return vec4(delta / count, 1.0);
+            return vec4((destCoord().x < 1.0 ? delta : around) / count, 1.0);
         }
         """)
 
-    /// Healing adds a difference between two places to a colour, which can take a channel below zero and leave a vivid
-    /// colour that is in neither place. This fades such a colour towards a grey of the same brightness, just far enough.
-    /// `lowest` lets a wide-gamut picture keep the negative values it already has.
-    static let healInRange = """
-        vec3 healInRange(vec3 color, vec3 lowest) {
-            float grey = max(dot(color, vec3(0.2126, 0.7152, 0.0722)), 0.0);
-            float keep = 1.0;
-            if (color.r < lowest.r) { keep = min(keep, (grey - lowest.r) / (grey - color.r)); }
-            if (color.g < lowest.g) { keep = min(keep, (grey - lowest.g) / (grey - color.g)); }
-            if (color.b < lowest.b) { keep = min(keep, (grey - lowest.b) / (grey - color.b)); }
-            return keep < 1.0 ? mix(vec3(grey), color, keep) : color;
+    /// Moves a colour from its source to the place being healed: the tone around that place plus the source's own detail.
+    /// Where the two places differ in colour, the sum can be far more vivid than either, such as a deep blue where a dark
+    /// detail beside a green leaf is copied onto grey. It keeps its brightness, and only as much colour as the surroundings
+    /// or the source has. Wide-gamut colours, whose saturation is above 1, set their own limit in the same way.
+    static let healedColor = """
+        float healSaturation(vec3 c) {
+            float high = max(c.r, max(c.g, c.b));
+            return (high - min(c.r, min(c.g, c.b))) / (max(high, 0.0) + 0.01);
+        }
+
+        vec3 healedColor(vec3 around, vec3 source, vec3 sourceAround) {
+            vec3 sum = around + (source - sourceAround);
+            float limit = max(healSaturation(around), healSaturation(source)) + 0.1;
+            float grey = max(dot(sum, vec3(0.2126, 0.7152, 0.0722)), 0.0);
+            float high = max(sum.r, max(sum.g, sum.b));
+            float excess = high - min(sum.r, min(sum.g, sum.b)) - limit * (high - grey);
+            float allowed = limit * (grey + 0.01);
+            return excess > allowed ? mix(vec3(grey), sum, allowed / excess) : sum;
         }
 
         """
 
     // Patch alpha is brush coverage for source-over stacking. The RGB channels are already
     // weighted by the destination alpha as well as coverage. Restore source alpha after stacking.
-    private static let fill = CIKernel(source: healInRange + """
+    private static let fill = CIKernel(source: healedColor + """
         kernel vec4 fillRetouchSpot(sampler target, sampler donor, sampler tone, sampler opacity,
                                     vec2 center, vec2 offset, vec3 brush, vec4 checks) {
             vec2 at = destCoord();
@@ -1397,7 +1406,9 @@ enum RetouchKernels {
             }
             vec4 p = sample(target, samplerTransform(target, at));
             vec4 q = sample(donor, samplerTransform(donor, at + offset));
-            vec3 filled = healInRange(q.rgb + shift.rgb, min(q.rgb, vec3(0.0)));
+            vec3 around = sample(tone, samplerTransform(tone, checks.xy + vec2(1.0, 0.0))).rgb;
+            vec3 filled = shift.r == 0.0 && shift.g == 0.0 && shift.b == 0.0
+                ? q.rgb : healedColor(around, q.rgb, around - shift.rgb);
             return vec4(filled * p.a * coverage, coverage);
         }
         """)
