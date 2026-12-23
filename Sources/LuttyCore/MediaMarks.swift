@@ -1,4 +1,5 @@
 import Foundation
+import LuttyFoundation
 
 /// Pure value store for Pick/Reject triage marks keyed by standardized file path (plan 51).
 ///
@@ -92,10 +93,11 @@ public struct MediaMarkTable: Equatable, Sendable {
     }
 
     public static func pathKey(for url: URL) -> String {
-        url.standardizedFileURL.path
+        // Every tile and count asks for this, and nearly every path is already standard.
+        CanonicalPath.standardized(url.path)
     }
 
     public static func pathKey(forPath path: String) -> String {
-        URL(fileURLWithPath: path).standardizedFileURL.path
+        CanonicalPath.standardized(path)
     }
 }

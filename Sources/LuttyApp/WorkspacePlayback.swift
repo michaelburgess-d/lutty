@@ -496,7 +496,7 @@ extension Workspace {
     /// `hostTime` is when the frame reaches the display (the display link's target timestamp);
     /// nil means now, for on-demand redraws.
     func frame(using engine: GradeEngine, at hostTime: CFTimeInterval? = nil) -> CIImage? {
-        guard let videoOutput else { return stillImage }
+        guard let videoOutput else { return stillImage ?? provisionalStill }
         let previousRevision = frameRevision
         let time = videoOutput.itemTime(forHostTime: hostTime ?? CACurrentMediaTime())
         let playerTime = time.isNumeric ? time : player.currentTime()
@@ -975,17 +975,21 @@ extension Workspace {
         stepPosition = nil
     }
 
-    /// True when the selected still's viewer image is a reduced RAW development.
-    func stillPreviewIsReduced(_ image: CIImage) -> Bool {
-        guard let selection, !isVideo else { return false }
-        return PreviewMedia.RawPreviewCache.isReducedPreview(image, for: selection)
+    /// True when the viewer shows the selected still's exact preview, and that has fewer pixels than the file.
+    var stillPreviewIsReduced: Bool { !isVideo && stillImage != nil && stillSourceScale < 1 }
+
+    /// The selected still for finding and copying detail: every pixel of a JPEG or HEIF once the viewer has them, or
+    /// the preview.
+    var detailedStill: CIImage? {
+        guard !isRawStill, let entry = fullResolutionStill, entry.url == selection, entry.input == stillInput else { return stillImage }
+        return entry.image
     }
 
-    /// The selected RAW developed at full resolution, or nil while it is still being set up.
-    /// The image is lazy: Core Image develops only the region the viewer draws, and keeps it as a
-    /// cached intermediate so grade changes do not develop it again.
+    /// The selected still at full resolution, or nil while it is still being set up.
+    /// A RAW is lazy: Core Image develops only the region the viewer draws, and keeps it as a
+    /// cached intermediate so grade changes do not develop it again. Other photos are decoded once.
     func fullResolutionStillImage() -> CIImage? {
-        guard let url = selection, !isVideo, url.pathExtension.lowercased() == "arw" else { return nil }
+        guard let url = selection, !isVideo else { return nil }
         // Match the lens setting the shown preview was developed with, which a Picture draft can override.
         let lensCorrection = stillLensCorrection ?? grade.geometry.rawLensCorrection
         // Develop like the preview: macOS's RAW rendering, or linear scene light for Lutty's scene rendering.
@@ -996,10 +1000,15 @@ extension Workspace {
         }
         guard fullResolutionStillTask == nil else { return nil }
         let engine = previewEngine
+        // Someone stepping quickly never sees the whole picture at full resolution, and drawing it would hold up the
+        // next one.
+        let settle = zoom > 1 ? Duration.zero : .milliseconds(350)
         fullResolutionStillTask = Task { [weak self] in
+            if settle > .zero { try? await Task.sleep(for: settle) }
+            guard !Task.isCancelled else { return }
             let request = Task.detached(priority: .userInitiated) { () -> CIImage? in
-                try? engine.openStill(url, preview: false, lensCorrection: lensCorrection, input: input)
-                    .insertingIntermediate(cache: true)
+                guard let image = try? engine.openDecodedStill(url, lensCorrection: lensCorrection, input: input) else { return nil }
+                return url.pathExtension.lowercased() == "arw" ? image.insertingIntermediate(cache: true) : image
             }
             let image = await withTaskCancellationHandler(operation: { await request.value },
                                                           onCancel: { request.cancel() })

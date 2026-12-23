@@ -1184,6 +1184,7 @@ extension Workspace {
         lastFrameTime = nil
         endShotPictureGesture()
         stillImage = nil
+        provisionalStill = nil
         stillSourceScale = 1
         fullResolutionStillTask?.cancel()
         fullResolutionStillTask = nil
@@ -1206,6 +1207,7 @@ extension Workspace {
         gapFrame = false
         playhead = 0
         fit()
+        if let url { notePreviewStep(from: selection, to: url) }
         selection = url
         grade = Grade()
         matroskaOpenFailed = false
@@ -1223,78 +1225,134 @@ extension Workspace {
         if isVideo { loadVideo(url) } else { loadStill(url) }
     }
 
-    /// Decodes a still. `lensCorrection` overrides the saved RAW lens setting, so the Picture draft can show it.
+    /// Opens a still. `lensCorrection` overrides the saved RAW lens setting, so the Picture draft can show it.
+    ///
+    /// A picture prepared ahead shows at once. Otherwise the camera's own picture, with this file's edits, shows until the
+    /// exact preview is ready. Only the exact one becomes `stillImage`, which everything that measures or saves pixels reads.
     func loadStill(_ url: URL, lensCorrection requested: Bool? = nil) {
         let profile = LuttyProfiler.active
         let trace = profile?.begin("media.decode.start", page: page.automationName, outcome: "still")
         let lensCorrection = requested ?? grade.geometry.rawLensCorrection
         stillLensCorrection = lensCorrection
-        let input = grade.input.supported(for: url)
+        let request = RawPreviewStore.Request(url, lensCorrection: lensCorrection, input: grade.input.supported(for: url))
+        loadTask?.cancel()
+        if let ready = rawPreviewCache.ready(request) {
+            loadTask = nil
+            showStill(ready, of: request)
+            profile?.record("media.decode.end", trace: trace, since: trace, outcome: "ready")
+            return
+        }
+        // A reload with other settings keeps showing the picture it already has.
+        if stillImage == nil { showCameraPicture(of: request) }
+        // Someone moving quickly gets the next pictures first, or every one of them would come too late. Otherwise
+        // everything goes to the picture in view until it is ready.
+        let waits = previewStepsQuickly && provisionalStill != nil && !rawPreviewCache.isOpening(request)
+        if waits { prepareStillsAhead() } else { rawPreviewCache.stopPreparing() }
         loadTask = Task {
             var outcome = "cancelled"
             do {
+                if waits { try await Task.sleep(for: .milliseconds(400)) }
                 let engine = previewEngine
                 let cache = rawPreviewCache
-                let request = Task.detached {
-                    async let properties = PictureMetadata.stillProperties(for: url)
-                    let opened = try cache.openStill(url, using: engine, lensCorrection: lensCorrection, input: input)
-                    return (opened, await properties)
-                }
-                let (image, properties) = try await withTaskCancellationHandler(
-                    operation: { try await request.value }, onCancel: { request.cancel() }
+                let exact = Task.detached { try cache.openStill(request, using: engine) }
+                let preview = try await withTaskCancellationHandler(
+                    operation: { try await exact.value }, onCancel: { exact.cancel() }
                 )
                 try Task.checkCancellation()
-                detectedFocalLength35 = properties.focalLength35
-                let previewEdge = max(image.extent.width, image.extent.height)
-                if PreviewMedia.RawPreviewCache.isReducedPreview(image, for: url), let nativeEdge = properties.longEdge {
-                    stillSourceScale = min(1, previewEdge / nativeEdge)
-                } else {
-                    stillSourceScale = 1
-                }
-                stillImage = image
-                stillInput = input
-                frameRevision += 1
-                sourceSize = image.extent.size
-                syncViewerZoomIfNeeded()
-                requestViewerRedraw()
+                showStill(preview, of: request)
                 outcome = "ready"
-                succeeded(doing: "open this file")
             } catch where !Task.isCancelled {
                 previewLoadFailed = true
+                if provisionalStill != nil {
+                    // The file can't be opened, so the camera's picture must not pass for it.
+                    provisionalStill = nil
+                    frameRevision += 1
+                    requestViewerRedraw()
+                }
                 report(error, doing: "open this file", unaffected: "Its edits are kept.", blocksViewing: true)
                 outcome = "failed"
             } catch {}
             profile?.record("media.decode.end", trace: trace, since: trace, outcome: outcome)
-            if outcome == "ready" { await developNeighbours(of: url) }
         }
     }
 
-    /// Develops the RAW files beside the open one, so stepping to them shows at once: the next file, then the
-    /// previous one. Selecting another file cancels this. Cull develops ahead in its own order.
-    private func developNeighbours(of url: URL) async {
-        for step in [1, -1] {
-            try? await Task.sleep(for: .milliseconds(200))
-            guard !Task.isCancelled, selection == url, !cullActive, !playing, !isExportBusy else { return }
-            guard let neighbour = stepTarget(from: url, by: step), neighbour.pathExtension.lowercased() == "arw" else {
-                continue
-            }
-            let grade = resolvedGrade(for: neighbour)
-            let lensCorrection = grade.geometry.rawLensCorrection
-            let input = grade.input.supported(for: neighbour)
-            let cache = rawPreviewCache
-            let engine = previewEngine
-            // Awaiting a task would raise its priority to this one's. A queue keeps the work in the background.
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                DispatchQueue.global(qos: .utility).async {
-                    _ = try? cache.openStill(neighbour, using: engine, lensCorrection: lensCorrection, input: input)
-                    continuation.resume()
-                }
-            }
+    /// Shows the exact preview of the selected still.
+    private func showStill(_ preview: StillPreview, of request: RawPreviewStore.Request) {
+        stillImage = preview.image
+        provisionalStill = nil
+        placeStill(preview, of: request)
+        succeeded(doing: "open this file")
+        prepareStillsAhead()
+    }
+
+    /// Shows the camera's own picture of the selected still, if the file has a suitable one.
+    ///
+    /// Reading it takes about 10 ms, and this waits for that: after a change of selection the main thread is busy for much
+    /// longer, so a picture handed over afterwards would come late. A slow disk is not waited for.
+    private func showCameraPicture(of request: RawPreviewStore.Request) {
+        let picture = rawPreviewCache.provisional(request, within: .milliseconds(40)) { [weak self] late in
+            guard let self, self.selection == request.url, self.stillImage == nil, !self.previewLoadFailed,
+                  self.stillLensCorrection == request.lensCorrection else { return }
+            self.showProvisionalStill(late, of: request)
+        }
+        if let picture { showProvisionalStill(picture, of: request) }
+    }
+
+    private func showProvisionalStill(_ preview: StillPreview, of request: RawPreviewStore.Request) {
+        provisionalStill = preview.image
+        placeStill(preview, of: request)
+    }
+
+    private func placeStill(_ preview: StillPreview, of request: RawPreviewStore.Request) {
+        if detectedFocalLength35 != preview.focalLength35 { detectedFocalLength35 = preview.focalLength35 }
+        stillSourceScale = preview.sourceScale
+        stillInput = request.input
+        frameRevision += 1
+        // The provisional picture already has the size of the exact one.
+        if sourceSize != preview.fullSize {
+            sourceSize = preview.fullSize
+            syncViewerZoomIfNeeded()
+        }
+        requestViewerRedraw()
+    }
+
+    /// Opens the next few stills in the direction the person is moving, and the one behind, so stepping to them shows at
+    /// once. Follows Cull's order when Cull is open. Replaces what the previous picture asked for.
+    func prepareStillsAhead() {
+        guard let current = selection, !playing, !isExportBusy else {
+            rawPreviewCache.stopPreparing()
+            return
+        }
+        // One place for the picture in view and one for the picture behind it.
+        let ahead = min(5, max(1, rawPreviewCache.capacity - 2))
+        let step = previewStep
+        var urls: [URL] = []
+        for distance in 1...ahead { stepTarget(from: current, by: step * distance).map { urls.append($0) } }
+        // Behind comes after the next two, because people turn back to compare.
+        stepTarget(from: current, by: -step).map { urls.insert($0, at: min(2, urls.count)) }
+        func request(_ url: URL) -> RawPreviewStore.Request {
+            let grade = resolvedGrade(for: url)
+            return RawPreviewStore.Request(url, lensCorrection: grade.geometry.rawLensCorrection, input: grade.input.supported(for: url))
+        }
+        rawPreviewCache.prepare(urls.filter { GradeEngine.isStill($0) }.map(request), keeping: request(current), using: previewEngine)
+    }
+
+    /// Notes which way the person is moving through the pictures.
+    private func notePreviewStep(from previous: URL?, to url: URL) {
+        let now = ContinuousClock.now
+        previewStepsQuickly = previewStepTime.map { now - $0 < .milliseconds(700) } ?? false
+        previewStepTime = now
+        guard let previous else { return }
+        if stepTarget(from: previous, by: 1) == url {
+            previewStep = 1
+        } else if stepTarget(from: previous, by: -1) == url {
+            previewStep = -1
         }
     }
 
-    /// The file that Next or Previous opens outside Cull.
+    /// The file `step` places after this one, as Next and Previous go.
     private func stepTarget(from url: URL, by step: Int) -> URL? {
+        if cullActive { return cull.previewTarget(from: url, by: step) }
         let files = visibleMedia
         if versionStacksActive {
             return MediaVersions.advanceTarget(from: url, tiles: versionStackedTiles(for: files),
@@ -1465,6 +1523,7 @@ extension Workspace {
                 requestViewerRedraw()
                 outcome = "ready"
                 succeeded(doing: "open this file")
+                prepareStillsAhead()
                 // Stepping and splitting need the frame times next, when known cuts did not already read them.
                 if readsFrameTimes { startFrameTimeline(for: url) }
                 if preparingMatroska {

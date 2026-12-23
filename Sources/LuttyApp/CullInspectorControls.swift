@@ -270,11 +270,12 @@ struct CullInspectorControls: View {
     private var rejectMenu: some View {
         let primary = CullActions.defaultRejectIssues
         let marksLoaded = workspace.libraryMarksLoaded
-        let primaryCount = cull.rejectFlaggedCount(issues: primary)
-        let blurryCount = cull.rejectFlaggedCount(issues: [.blurry])
-        let utilityCount = cull.rejectFlaggedCount(issues: [.utility])
-        let eyesClosedCount = cull.rejectFlaggedCount(issues: [.eyesClosed])
-        let exposureCount = cull.rejectFlaggedCount(issues: [.overexposed, .underexposed])
+        let flagged = cull.analyses.compactMap { $0.value.issues.isEmpty ? nil : $0.key }
+        let primaryCount = cull.rejectFlaggedCount(issues: primary, among: flagged)
+        let blurryCount = cull.rejectFlaggedCount(issues: [.blurry], among: flagged)
+        let utilityCount = cull.rejectFlaggedCount(issues: [.utility], among: flagged)
+        let eyesClosedCount = cull.rejectFlaggedCount(issues: [.eyesClosed], among: flagged)
+        let exposureCount = cull.rejectFlaggedCount(issues: [.overexposed, .underexposed], among: flagged)
         let anyRejectable = primaryCount > 0 || blurryCount > 0 || utilityCount > 0
             || eyesClosedCount > 0 || exposureCount > 0
         let buttonTitle = "Reject Blurry & Screenshots (\(primaryCount))"
@@ -353,11 +354,11 @@ struct CullInspectorControls: View {
     private var footer: some View {
         let picks = cull.summary.picks
         let countValue = "\(picks) pick\(picks == 1 ? "" : "s")"
-        let pickedURLs = Set(workspace.media.filter { workspace.workflow.mark(for: $0) == .pick })
+        let selectedPicks = workspace.batchSelection.count { workspace.workflow.mark(for: $0) == .pick }
         let selectionDiffersFromPicks = picks > 0 && !workspace.batchSelection.isEmpty
-            && workspace.batchSelection != pickedURLs
+            && (selectedPicks != picks || selectedPicks != workspace.batchSelection.count)
         let batchDetail = selectionDiffersFromPicks
-            ? "Open Batch with all picked items selected. \(picksVsSelectionNote(pickedURLs: pickedURLs, picksCount: picks))"
+            ? "Open Batch with all picked items selected. \(picksVsSelectionNote(selectedPicks: selectedPicks, picksCount: picks))"
             : "Open Batch with all picked items selected."
 
         return VStack(alignment: .leading, spacing: 6) {
@@ -376,14 +377,13 @@ struct CullInspectorControls: View {
         }
     }
 
-    private func picksVsSelectionNote(pickedURLs: Set<URL>, picksCount: Int) -> String {
+    private func picksVsSelectionNote(selectedPicks: Int, picksCount: Int) -> String {
         let selectedCount = workspace.batchSelection.count
-        let selectedPicks = workspace.batchSelection.intersection(pickedURLs).count
         let nonPicks = selectedCount - selectedPicks
         let picksLabel = "\(picksCount) \(picksCount == 1 ? "Pick" : "Picks")"
         var breakdown = "\(selectedPicks) \(selectedPicks == 1 ? "Pick" : "Picks")"
         if nonPicks == 1, let current = workspace.selection,
-           workspace.batchSelection.contains(current), !pickedURLs.contains(current) {
+           workspace.batchSelection.contains(current), workspace.workflow.mark(for: current) != .pick {
             breakdown += " + current file"
         } else if nonPicks > 0 {
             breakdown += " + \(nonPicks) other\(nonPicks == 1 ? "" : "s")"

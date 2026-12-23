@@ -612,7 +612,7 @@ extension Workspace {
 
     /// Current oriented source image for donor overlay preview, spot source search, and Find Dust.
     func retouchSourceImage() -> CIImage? {
-        if !isVideo { return stillImage }
+        if !isVideo { return detailedStill }
         if let decoded = decodedFrame?.image { return decoded }
         if let lastPixels {
             return videoGeometry.map { $0.present(lastPixels, using: previewEngine, input: grade.input) }
@@ -1462,9 +1462,13 @@ extension Workspace {
         // perspective, lens distortion, rotation, flip, straighten, and stabilisation warps all align accurately.
         let outerBounds = mapping.outline(center: destination, radius: retouchBrush.radius).path.boundingRect
         let eps = max(1.0, radiusPx * 0.25)
-        let p0 = mapping.viewPoint(sourcePixel: destPx)
-        let px = mapping.viewPoint(sourcePixel: CGPoint(x: destPx.x + eps, y: destPx.y))
-        let py = mapping.viewPoint(sourcePixel: CGPoint(x: destPx.x, y: destPx.y + eps))
+        // The mapping counts the file's pixels, and a large photo's preview has fewer.
+        func viewPoint(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            mapping.viewPoint(fraction: CGPoint(x: (x - extent.minX) / extent.width, y: (y - extent.minY) / extent.height))
+        }
+        let p0 = viewPoint(destPx.x, destPx.y)
+        let px = viewPoint(destPx.x + eps, destPx.y)
+        let py = viewPoint(destPx.x, destPx.y + eps)
 
         let jMat: CGAffineTransform
         if outerBounds.width > 2, outerBounds.height > 2,
@@ -1490,7 +1494,8 @@ extension Workspace {
         let renderRect = CGRect(x: -half, y: -half, width: previewSide, height: previewSide)
         let engine = previewEngine
         let time = overlayTime
-        let sourceScale = isVideo ? 1 : stillSourceScale
+        let fullEdge = max(sourceSize.width, sourceSize.height)
+        let sourceScale = isVideo || fullEdge <= 0 ? 1 : min(1, max(extent.width, extent.height) / fullEdge)
         let viewing = ViewingTransform.viewerSetting()
         session.showSourceOverlay(for: key, side: previewSide) { [overlayGrade] in
             // Sample through the normalized/graded pre-geometry stage so RAW stills and log videos match the viewer.

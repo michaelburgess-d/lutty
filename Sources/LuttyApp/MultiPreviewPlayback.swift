@@ -584,7 +584,7 @@ final class MultiPreviewModel: ObservableObject {
 
     // MARK: Stills
 
-    /// Decodes a still as the viewer does: a RAW develops at preview size, other stills at their own size.
+    /// Decodes a still as the viewer does: large photos as a reduced preview, others at their own size.
     private func loadStill(_ cell: MultiPreviewCellModel) {
         guard let grade = cell.grade else { return }
         cell.stillTask?.cancel()
@@ -594,20 +594,15 @@ final class MultiPreviewModel: ObservableObject {
         let cache = workspace.rawPreviewCache
         let engine = engine
         cell.stillTask = Task { [weak self, weak cell] in
-            let request = Task.detached(priority: .userInitiated) { () throws -> (CIImage, CGFloat) in
-                let image = try cache.openStill(url, using: engine, lensCorrection: lensCorrection, input: input)
-                var scale: CGFloat = 1
-                if PreviewMedia.RawPreviewCache.isReducedPreview(image, for: url),
-                   let native = PictureMetadata.stillProperties(for: url).longEdge, native > 0 {
-                    scale = min(1, max(image.extent.width, image.extent.height) / native)
-                }
-                return (image, scale)
+            let request = Task.detached(priority: .userInitiated) {
+                try cache.openStill(.init(url, lensCorrection: lensCorrection, input: input), using: engine)
             }
             do {
-                let (image, scale) = try await withTaskCancellationHandler(operation: { try await request.value },
-                                                                            onCancel: { request.cancel() })
+                let preview = try await withTaskCancellationHandler(operation: { try await request.value },
+                                                                    onCancel: { request.cancel() })
+                let image = preview.image
                 guard !Task.isCancelled, let self, let cell, self.cells[url] === cell else { return }
-                cell.still = (image, scale, input, lensCorrection)
+                cell.still = (image, preview.sourceScale, input, lensCorrection)
                 if image.extent.height > 0 {
                     cell.contentAspect = image.extent.width / image.extent.height
                 }

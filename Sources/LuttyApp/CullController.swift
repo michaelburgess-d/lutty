@@ -93,9 +93,6 @@ final class CullController: ObservableObject {
     private var pending: [URL: CullAnalysis] = [:]
     private var lastFlush = Date.distantPast
     private var subscriptions: Set<AnyCancellable> = []
-    private var prefetchTask: Task<Void, Never>? {
-        didSet { teardownBag.track("prefetch", task: prefetchTask) }
-    }
     private var previewTasks: [URL: (token: UUID, task: Task<Void, Never>)] = [:] {
         didSet {
             let handles = previewTasks.values.map(\.task)
@@ -236,16 +233,18 @@ final class CullController: ObservableObject {
                 }
             }
         }
-        for url in analyzedMedia {
-            guard let analysis = analyses[url] else { continue }
+        // Looking up every file in turn is slow in a large folder, and this runs after every mark.
+        var failed: Set<URL> = []
+        for (url, analysis) in analyses {
             if analysis.analysisFailed {
-                result.failedURLs.append(url)
+                failed.insert(url)
                 result.issuesCount += 1
             } else if !analysis.issues.isEmpty {
                 result.flaggedCount += 1
                 result.issuesCount += 1
             }
         }
+        if !failed.isEmpty { result.failedURLs = analyzedMedia.filter(failed.contains) }
         cachedSummaryToken = token
         cachedSummaryMedia = urls
         cachedSummary = result
@@ -269,10 +268,11 @@ final class CullController: ObservableObject {
 
     /// Shared dry-run count for `Reject Blurry & Utility` / `Reject Flagged` (`UX-094`), using the exact same
     /// `CullActions` logic as execution and `lutty-cli media cull reject-flagged --dry-run`.
-    func rejectFlaggedCount(issues: Set<CullIssue> = CullActions.defaultRejectIssues) -> Int {
+    /// `urls` can be only the files with an issue, which gives the same count sooner.
+    func rejectFlaggedCount(issues: Set<CullIssue> = CullActions.defaultRejectIssues, among urls: [URL]? = nil) -> Int {
         guard let workspace else { return 0 }
         return CullActions.rejectFlaggedCount(
-            urls: workspace.media,
+            urls: urls ?? workspace.media,
             analyses: analyses,
             issues: issues,
             existingMarks: { workspace.workflow.mark(for: $0) }
@@ -297,8 +297,9 @@ final class CullController: ObservableObject {
             filter: filter,
             stacksEnabled: stacksEnabled,
             expandedGroups: expandedGroups,
-            selection: workspace?.selection,
-            markRevision: workspace?.workflow.markRevision ?? 0
+            // Without a filter neither changes the tiles, and rebuilding a large folder's takes tens of milliseconds.
+            selection: filter == .all ? nil : workspace?.selection,
+            markRevision: filter == .all ? 0 : workspace?.workflow.markRevision ?? 0
         )
         if cachedTilesToken != token {
             cachedTilesToken = token
@@ -312,7 +313,8 @@ final class CullController: ObservableObject {
             return hit.tiles
         }
         let computed = CullBrowsing.tiles(order: order, membership: membership, stacksEnabled: effectiveStacks,
-                                          expanded: expandedGroups, include: includes)
+                                          expanded: expandedGroups,
+                                          include: filter == .all ? { _ in true } : includes)
         if cachedTiles.count >= 32 { cachedTiles.removeFirst() }
         cachedTiles.append(TilesCacheEntry(stacksEnabled: effectiveStacks, baseAddress: base, count: order.count,
                                            order: order, tiles: computed))
@@ -356,8 +358,6 @@ final class CullController: ObservableObject {
             }
             return
         }
-        prefetchTask?.cancel()
-        prefetchTask = nil
         faceCropTask?.cancel()
         faceCropTask = nil
         faceCropRequestedURL = nil
@@ -405,7 +405,6 @@ final class CullController: ObservableObject {
            membership[current].map({ $0.bestURL == current }) ?? true {
             compareWithBest = false
         }
-        prefetchNext()
     }
 
     private func cancelPreviewTasks() {
@@ -414,8 +413,6 @@ final class CullController: ObservableObject {
     }
 
     private func cancelSecondaryWork(clearCaches: Bool) {
-        prefetchTask?.cancel()
-        prefetchTask = nil
         cancelPreviewTasks()
         faceCropTask?.cancel()
         faceCropTask = nil
@@ -819,25 +816,11 @@ final class CullController: ObservableObject {
 
     // MARK: - Previews
 
-    /// Warms the RAW preview cache for the next file in Cull order, so P/X with auto-advance shows it at once.
-    /// The cache keeps two developed previews, so only the next one is prefetched. Other formats decode quickly.
-    private func prefetchNext() {
-        prefetchTask?.cancel()
-        prefetchTask = nil
-        guard let workspace, workspace.cullActive, let current = workspace.selection,
-              let next = CullBrowsing.advanceTarget(from: current, tiles: tiles(for: workspace.visibleMedia),
-                                                    membership: membership),
-              next.pathExtension.lowercased() == "arw" else { return }
-        let grade = workspace.resolvedGrade(for: next)
-        let lensCorrection = grade.geometry.rawLensCorrection
-        let input = grade.input.supported(for: next)
-        let cache = workspace.rawPreviewCache
-        let engine = workspace.previewEngine
-        prefetchTask = Task.detached(priority: .utility) {
-            try? await Task.sleep(for: .milliseconds(200))
-            guard !Task.isCancelled else { return }
-            _ = try? cache.openStill(next, using: engine, lensCorrection: lensCorrection, input: input)
-        }
+    /// The picture `step` places from `url` in Cull's order, which is where P, X and the arrow keys go. The workspace gets
+    /// the pictures ahead ready with it.
+    func previewTarget(from url: URL, by step: Int) -> URL? {
+        guard let workspace else { return nil }
+        return CullBrowsing.advanceTarget(from: url, tiles: tiles(for: workspace.visibleMedia), membership: membership, step: step)
     }
 
     /// Loads previews for Compare Best and cancels any stale in-flight preview tasks from rapid stepping.
@@ -973,9 +956,14 @@ final class CullController: ObservableObject {
         faceCropTask?.cancel()
         faceCropFrameRevision = frameRevision
         let faces = Array(analysis.faces.sorted { $0.area > $1.area }.prefix(3))
+        // Focus is judged here, so a JPEG or HEIF shows every pixel although its preview has fewer.
+        let isReduced = workspace.map { $0.stillPreviewIsReduced && !$0.isRawStill && $0.detailedStill === still } ?? false
+        let detailed = workspace?.detailedStill ?? still
         faceCropTask = Task { [weak self] in
             let detached = Task.detached(priority: .userInitiated) { () -> [CGImage?] in
-                faces.map { face in
+                guard !Task.isCancelled else { return faces.map { _ in nil } }
+                let still = isReduced ? (try? engine.openDecodedStill(url)) ?? detailed : detailed
+                return faces.map { face in
                     guard !Task.isCancelled else { return nil }
                     return Self.crop(still, face: face, input: input, rendering: rendering, engine: engine)
                 }

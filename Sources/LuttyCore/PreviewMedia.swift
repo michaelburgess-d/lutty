@@ -1,7 +1,6 @@
 import AVFoundation
 import CoreImage
 import CoreMedia
-import CoreVideo
 import Foundation
 import ImageIO
 
@@ -9,130 +8,6 @@ public enum PreviewMedia {
     public struct Poster: Sendable {
         public let image: CIImage
         public let time: Double?
-    }
-
-    /// Keeps developed Sony RAW previews resident across grade changes and media switches.
-    public final class RawPreviewCache: @unchecked Sendable {
-        private static let workingSpace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) ?? GradeEngine.rec709
-
-        private let lock = NSLock()
-        private var entries: [(key: PreviewCache.Key, image: CIImage)] = []
-        private var generation = 0
-
-        public init() {}
-
-        public func clear() {
-            lock.withLock {
-                generation += 1
-                entries.removeAll()
-            }
-        }
-
-        /// True when `image` is a RAW preview developed below the file's own resolution, so the viewer
-        /// should switch to the full-resolution development when it magnifies the preview.
-        public static func isReducedPreview(_ image: CIImage, for url: URL) -> Bool {
-            guard url.pathExtension.lowercased() == "arw" else { return false }
-            let extent = image.extent
-            guard !extent.isInfinite, !extent.isEmpty else { return false }
-            // Developing at preview scale yields a long edge of exactly `rawPreviewLongEdge`.
-            return abs(max(extent.width, extent.height) - GradeEngine.rawPreviewLongEdge) < 2
-        }
-
-        public func openStill(_ url: URL, using engine: GradeEngine, lensCorrection: Bool = true,
-                              input: InputProfile = .display) throws -> CIImage {
-            guard url.pathExtension.lowercased() == "arw" else {
-                return try engine.openStill(url, preview: true, lensCorrection: lensCorrection)
-            }
-            // The recipe represents GradeEngine's RAW development at its preview scale. Linear scene development
-            // keeps light above display white, which the half-float extended-linear store preserves.
-            let scene = input == .cameraRaw
-            let variant = (scene ? "developed-raw-scene" : "developed-raw")
-                + (lensCorrection ? "-v2" : "-unprofiled-v2")
-            let key = try? PreviewCache.Key(source: url, variant: variant, longEdge: Int(GradeEngine.rawPreviewLongEdge))
-            let (cached, revision) = lock.withLock {
-                (key.flatMap(cachedImage(for:)), generation)
-            }
-            if let cached { return cached }
-
-            let developed = try Self.developPreview(url, using: engine, lensCorrection: lensCorrection,
-                                                    input: scene ? .cameraRaw : .display)
-            try Task.checkCancellation()
-            let image = Self.materializeHalfFloat(developed, using: engine)
-            guard let key else { return image }
-            return lock.withLock {
-                guard revision == generation else { return image }
-                if let cached = cachedImage(for: key) { return cached }
-                entries.append((key, image))
-                if entries.count > 2 { entries.removeFirst() }
-                return image
-            }
-        }
-
-        /// How far above preview size a RAW is developed before the Lanczos reduction to preview size.
-        ///
-        /// Export reduces the full-resolution development with Lanczos. Core Image's reduced-scale RAW development
-        /// is softer than that and lifts the dark gaps in fine detail: on the Sony a7 IV foliage fixture the mean
-        /// preview/export difference was 0.0229 (0.0080 after a 2-pixel blur). Developing at twice preview size
-        /// and reducing it like export brings that to 0.0088 (0.0026 blurred), close to the 0.0016 blurred floor
-        /// between two different downsamplers of the same full development. It adds 30 to 60 ms to the first
-        /// open of a 33-megapixel file and nothing to cache hits. Scripts/raw-preview-parity.swift measures this.
-        static let developmentOversampling: CGFloat = 2
-
-        /// Develops a RAW for the viewer at preview size, uncached. The long edge matches the direct
-        /// preview-scale development, so `isReducedPreview` and the switch to full resolution are unchanged.
-        static func developPreview(_ url: URL, using engine: GradeEngine, lensCorrection: Bool,
-                                   input: InputProfile) throws -> CIImage {
-            let target = GradeEngine.rawPreviewLongEdge
-            let developed = try engine.openStill(url, developingLongEdge: target * developmentOversampling,
-                                                 lensCorrection: lensCorrection, input: input)
-            let extent = developed.extent
-            let longEdge = max(extent.width, extent.height)
-            guard !extent.isInfinite, !extent.isEmpty, longEdge > target + 0.5 else { return developed }
-            let scale = target / longEdge
-            let size = CGSize(width: max(1, (extent.width * scale).rounded()),
-                              height: max(1, (extent.height * scale).rounded()))
-            let scaleX = size.width / extent.width
-            let scaleY = size.height / extent.height
-            // Same resampler and edge clamp as the export's cover placement. Keep the scaled origin, as
-            // Core Image's own reduced development does.
-            return PreviewMedia.downscale(developed, scaleX: scaleX, scaleY: scaleY, targetSize: size)
-                .transformed(by: CGAffineTransform(translationX: (extent.minX * scaleX).rounded(),
-                                                   y: (extent.minY * scaleY).rounded()))
-        }
-
-        private func cachedImage(for key: PreviewCache.Key) -> CIImage? {
-            guard let index = entries.firstIndex(where: { $0.key == key }) else { return nil }
-            let entry = entries.remove(at: index)
-            entries.append(entry)
-            return entry.image
-        }
-
-        private static func materializeHalfFloat(_ image: CIImage, using engine: GradeEngine) -> CIImage {
-            let extent = image.extent.integral
-            guard !extent.isEmpty, !extent.isInfinite else { return image.insertingIntermediate(cache: true) }
-            let width = Int(extent.width)
-            let height = Int(extent.height)
-            let aligned = extent.origin == .zero
-                ? image
-                : image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
-            let attributes: [CFString: Any] = [
-                kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
-                kCVPixelBufferMetalCompatibilityKey: true,
-            ]
-            var pixelBuffer: CVPixelBuffer?
-            let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height,
-                                             kCVPixelFormatType_64RGBAHalf,
-                                             attributes as CFDictionary, &pixelBuffer)
-            guard status == kCVReturnSuccess, let buffer = pixelBuffer else {
-                return image.insertingIntermediate(cache: true)
-            }
-            engine.context.render(aligned, to: buffer,
-                                  bounds: CGRect(origin: .zero, size: extent.size),
-                                  colorSpace: workingSpace)
-            let resident = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: workingSpace])
-            return resident.transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
-                .cropped(to: image.extent)
-        }
     }
 
     /// Returns the default input profile for a media file when opening or resetting edits.
