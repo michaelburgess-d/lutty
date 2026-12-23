@@ -1536,6 +1536,32 @@ def workflow_shortcut_profile(cli, root):
     cli.call("workspace", "init")
     assert cli.call("view", "page", "settings")["page"] == "settings"
 
+    # The guide for one screen reads the same profile. Z is Enhance here, so Fit or Actual Size has no key.
+    still = root / "guide.png"
+    tiny_png(still)
+    cli.call("media", "add", still)
+    profile.write_text(dumps({"version": 1, "overrides": {"enhance": {"chord": {"key": "z", "modifiers": 0}}}}))
+
+    def rows(page):
+        guide = cli.call("shortcuts", "list", "--profile", profile, "--page", page)
+        return guide, {key["key"]: (key["id"], key.get("unavailable"))
+                       for part in ("onThisScreen", "everywhere") for section in guide[part]
+                       for row in section["rows"] for key in row["keys"]}
+
+    guide, keys = rows("styles")
+    assert guide["title"] == "Shortcuts in Styles" and guide["page"] == "looks"
+    assert keys["Z"] == ("enhance", None) and "E" not in keys and keys["⌘E"][0] == "quickExport", keys
+    assert keys["⌃3"][0] == "thirdPage" and keys["⌘2"][0] == "stylesTab" and "B" not in keys, keys
+    assert keys["⌥V"] == ("toggleMatchReference", "Apply a Shot Match first"), keys
+    # In Cull, Z looks closely and Space gives five stars, whatever they do elsewhere.
+    keys = rows("cull")[1]
+    assert keys["Z"][0] == "closeLook" and keys["Space"][0] == "toggleFiveStars" and keys["⎋"][0] == "escape", keys
+    # The Project Hub has keys nobody can change.
+    guide, keys = rows("hub")
+    assert guide["title"] == "Shortcuts on the Project Hub"
+    assert keys["1"][0] == "hubKind" and keys["↩"][0] == "hubStart" and "⌘1" not in keys, keys
+    cli.call("shortcuts", "list", "--page", "nowhere", expected=("E_USAGE", 2))
+
 
 @scenario(name="workflow-creative-catalog", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("looks",), legacy_suite="extension")
 def workflow_creative_catalog(cli, root):
@@ -1620,7 +1646,7 @@ def shared_selection_shortcuts(cli, root):
 def ui_shortcut_profile(cli, root):
     profile = root / "remapped.json"
     profile.write_text(dumps({"version": 1, "overrides": {
-        "pictureTab": {"chord": {"key": "p", "modifiers": 1}},
+        "stylesTab": {"chord": {"key": "p", "modifiers": 1}},
         "compareCreative": {"chord": {"key": "code-50", "modifiers": 0}},
     }}))
 
@@ -1628,9 +1654,9 @@ def ui_shortcut_profile(cli, root):
         return cli.call("ui", "action", "key", "--profile", profile, "--value", dumps(value),
                         without_workspace=True)["state"]
 
-    assert key({"key": "p", "command": True, "editingText": True})["page"] == "picture"
+    assert key({"key": "p", "command": True, "editingText": True})["page"] == "looks"
     assert key({"key": "p", "command": True, "modal": True})["page"] == "media"
-    assert key({"key": "3", "command": True})["page"] == "media"
+    assert key({"key": "2", "command": True})["page"] == "media"
     assert key({"key": "ò", "physicalCode": 50, "file": str(PHOTO)})["compare"] == "creative"
     assert key({"key": "", "physicalCode": 50, "file": str(PHOTO)})["compare"] == "creative"
     assert key({"key": "ò", "physicalCode": 50, "editingText": True}).get("compare") is None
@@ -1843,7 +1869,8 @@ def automation_workflow(cli, root):
     assert [job["file"] for job in batch["jobs"]] == [str(CHART)] and batch["skipped"] == [str(image)]
     assert batch["workflowSkipped"][0]["file"] == str(image)
     assert cli.call("view", "page", "automation")["page"] == "automation"
-    keyboard = cli.call("ui", "action", "key", "--value", dumps({"key": "8", "command": True, "option": True}))
+    keyboard = cli.call("ui", "action", "sequence", "--value", dumps([
+        {"action": "key", "value": {"key": "7", "command": True}}, {"action": "key", "value": {"key": "2", "control": True}}]))
     assert keyboard["state"]["page"] == "automation"
 
 

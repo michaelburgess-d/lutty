@@ -65,28 +65,35 @@ struct InteractionReducerTests {
 
         // 2b. Record > Composite activates `.composite` and omits `.video` and `.asset` even when video is selected.
         let compositeCtx = ShortcutContext(page: "record", hasSelection: true, isVideo: true, recordCompositeActive: true)
-        #expect(compositeCtx.activeScopes() == [.global, .browser, .record, .composite])
+        #expect(compositeCtx.activeScopes() == [.global, .browser, .record, .composite, .playback, .timeline])
         #expect(compositeCtx.canPerformAppShortcut(.compositeLayout1) == nil)
         #expect(compositeCtx.canPerformAppShortcut(.compositeNextFocus) == nil)
         #expect(compositeCtx.canPerformAppShortcut(.compositeCutScene) == nil)
 
-        // 2c. In Cull its own keys come first: Space, 0 and the numbers sort pictures there and play or zoom elsewhere.
+        // 2c. In Cull its own keys come first: Space and the numbers sort pictures there, and Z looks closely.
         let keys = ShortcutProfile()
-        for (key, inCull, outside) in [
-            ("space", ShortcutAction.toggleFiveStars, ShortcutAction.playPause), ("0", .clearMark, .toggleZoom), ("1", .cullPicks, .zoomFit),
-        ] {
+        let cullKeys: [(String, ShortcutAction, ShortcutAction?)] = [
+            ("space", .toggleFiveStars, .playPause), ("z", .closeLook, .toggleZoom), ("0", .clearMark, .clearMark), ("1", .cullPicks, nil),
+        ]
+        for (key, inCull, outside) in cullKeys {
             for culls in [true, false] {
-                let scopes = ShortcutContext(page: "media", hasSelection: true, isVideo: true, cullMode: culls).activeScopes()
-                #expect(keys.matching(ShortcutChord(key), in: scopes) == (culls ? inCull : outside), "\(key)")
+                // With nothing selected none of these can run. The key still belongs to the winner, not to the next in line.
+                for selected in [true, false] {
+                    let context = ShortcutContext(page: "media", hasSelection: selected, isVideo: true, cullMode: culls)
+                    guard culls || selected else { continue }
+                    #expect(context.command(for: [ShortcutChord(key)], in: keys)?.command
+                        == (culls ? inCull : outside).map(KeyCommand.action), "\(key)")
+                }
             }
         }
+        #expect(!ShortcutContext(page: "media", isVideo: true, cullMode: true).canPerformHeadlessShortcut(.toggleFiveStars))
         #expect(ShortcutAction.allCases.allSatisfy { action in
             keys.bindings(for: action).allSatisfy { keys.conflicts(for: $0, assigning: action).isEmpty }
         })
 
-        // 3. Unify `.video` strictly follows `unifyHasPlan` regardless of `isVideo`.
+        // 3. Unify’s playback and timeline strictly follow `unifyHasPlan` regardless of `isVideo`.
         let unifyWithPlan = ShortcutContext(page: "unify", hasSelection: false, isVideo: false, unifyHasPlan: true)
-        #expect(unifyWithPlan.activeScopes() == [.global, .browser, .video, .videoArrows])
+        #expect(unifyWithPlan.activeScopes() == [.global, .browser, .playback, .timeline])
         let unifyWithoutPlan = ShortcutContext(page: "unify", hasSelection: true, isVideo: true, unifyHasPlan: false)
         #expect(unifyWithoutPlan.activeScopes() == [.global, .browser])
 
@@ -110,7 +117,7 @@ struct InteractionReducerTests {
         #expect(pictureCropScopes.contains(.momentSelection))
 
         // Retouch on a video activates `.retouch` and omits `.crop`, `.video`, `.timelineSelection`, `.momentSelection`
-        // (matching `ShortcutScope.canOverlap` so `[`/`]` resize the brush instead of being shadowed by video speed).
+        // (matching `ShortcutScope.canMeet` so `[`/`]` resize the brush instead of being shadowed by video speed).
         let pictureRetouchCtx = ShortcutContext(
             page: "picture",
             hasSelection: true,
@@ -181,7 +188,7 @@ struct InteractionReducerTests {
 
     // MARK: - Page layout
 
-    @Test func everyPageResolvesRegionsAndControlsConsistently() {
+    @Test func everyPageResolvesRegionsAndControlsConsistently() throws {
         let expectedPages: [(page: String, surface: WorkspaceSurface, role: TraySelectorRole,
                              clipTransport: TrayTransport, stillTransport: TrayTransport,
                              hasStyleShelf: Bool, showsPreviewControls: Bool)] = [
@@ -240,6 +247,100 @@ struct InteractionReducerTests {
                 }
             }
         }
+
+        // The guide names each key once, for the command the key would run, on every tab and in every mode.
+        var screens = (WorkspaceSurface.allPages + [ShortcutContext.hubPage]).map {
+            ShortcutContext(page: $0, hasSelection: true, isVideo: true, unifyHasPlan: true, fixedPlaces: $0 == "hub" ? [.hub] : [])
+        }
+        func screen(_ page: String, _ change: (inout ShortcutContext) -> Void) {
+            var context = ShortcutContext(page: page, hasSelection: true, isVideo: true)
+            change(&context)
+            screens.append(context)
+        }
+        screen("media") { $0.cullMode = true; $0.escapeStep = .leaveCull }
+        screen("picture") { $0.cropEditing = true }
+        screen("touchup") {
+            $0.retouchEditing = true
+            $0.fixedPlaces = [.retouch, .retouchSelection, .retouchSpot, .retouchPan]
+            $0.escapeStep = .leaveRetouch
+        }
+        screen("looks") { $0.brushEditing = true; $0.fixedPlaces = [.brushPan]; $0.escapeStep = .stopBrushing }
+        screen("unify") { $0.recordCompositeActive = true; $0.fixedPlaces = [.layoutStudio, .layoutPart, .layoutCustomPart] }
+        screen("unify") { $0.unifyHasPlan = true; $0.fixedPlaces = [.reelShot] }
+        screen("record") { $0.recordSection = .stream; $0.fixedPlaces = [.stream] }
+        screen("video") { $0.selectedTimelineSegment = true }
+        screen("video") { $0.hasSelectedMoment = true; $0.hasSelectedSuggestedMoment = true; $0.fixedPlaces = [.suggestedMoment] }
+        screen("text") { $0.selectedTextOverlay = true }
+        screen("automation") { $0.fixedPlaces = [.workflowStep] }
+        var profile = ShortcutProfile()
+        profile.set(ShortcutChord("j", .option), for: .enhance)
+        for context in screens {
+            let scopes = context.activeScopes()
+            let guide = ShortcutGuide(context: context, profile: profile, reason: { _ in nil })
+            let keys = guide.rows.flatMap(\.keys)
+            let label = "\(guide.title) \(context.fixedPlaces.map(\.rawValue)) \(scopes.map(\.rawValue))"
+            #expect(Set(keys.map(\.chord)).count == keys.count, "\(label)")
+            for key in keys {
+                switch key.command {
+                case .action(let action):
+                    #expect(profile.matching(key.chord, in: scopes) == action, "\(label): \(key.chord.display) isn’t \(key.title)")
+                    #expect(FixedKey.matching(key.chord, in: context.fixedPlaces.filter { $0.level > action.scope.level }) == nil,
+                            "\(label): \(key.chord.display) isn’t \(key.title)")
+                case .fixed(.escape): #expect(context.escapeStep?.title == key.title, "\(label)")
+                case .fixed(let fixed): #expect(FixedKey.matching(key.chord, in: context.fixedPlaces) == fixed, "\(label)")
+                case nil: Issue.record("\(label): \(key.title) runs nothing")
+                }
+            }
+            // Nothing that works is missing.
+            guard context.page != ShortcutContext.hubPage else { continue }
+            let listed = Set(keys.map(\.chord))
+            for action in ShortcutAction.allCases {
+                if let index = TabPage.actions.firstIndex(of: action), index >= TabPage.beside(context.page).count { continue }
+                let own = profile.bindings(for: action).filter { scopes.contains(action.scope(for: $0)) }
+                #expect(listed.isSuperset(of: own), "\(label): no \(action.title)")
+            }
+        }
+
+        // Its badges: a crowded row of small buttons, one at the window's edge, and a command with two controls.
+        let window = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let badge = CGSize(width: 32, height: 18)
+        func control(_ command: String, _ frame: CGRect) -> KeyBadgeLayout.Control { .init(command: command, frame: frame, badge: badge) }
+        let row = (0..<8).map { control("button\($0)", CGRect(x: 100 + CGFloat($0) * 30, y: 100, width: 26, height: 28)) }
+        let edge = control("edge", CGRect(x: 374, y: 0, width: 26, height: 28))
+        let frames = KeyBadgeLayout.frames(for: row + [edge], in: window)
+        let placed = frames.compactMap { $0 }
+        #expect(placed.count == 9, "every control has room for its key")
+        for (index, frame) in placed.enumerated() {
+            #expect(window.contains(frame), "\(frame) leaves the window")
+            #expect(!placed.dropFirst(index + 1).contains(where: frame.intersects), "\(frame) covers another key")
+        }
+        // The rail: a symbol over a label, with the guide's panel close beside it. No key covers a label.
+        let rail = (0..<4).map {
+            KeyBadgeLayout.Control(command: "tab\($0)", frame: CGRect(x: 2, y: 20 + CGFloat($0) * 49, width: 52, height: 47),
+                                   badge: CGSize(width: 26, height: 18))
+        }
+        for blocked in [[], [CGRect(x: 68, y: 40, width: 300, height: 250)]] {
+            let keys = KeyBadgeLayout.frames(for: rail, in: window, avoiding: blocked)
+            #expect(Set(keys.map { $0?.minX }).count == 1, "one column: \(keys)")
+            for (tab, key) in zip(rail, keys) {
+                let key = try #require(key)
+                #expect(!rail.contains { key.intersects(CGRect(x: $0.frame.minX, y: $0.frame.maxY - 17, width: 52, height: 14)) }, "\(key) covers a label")
+                #expect(!key.intersects(tab.frame.insetBy(dx: 18, dy: 6)), "\(key) covers its symbol")
+            }
+        }
+        // Buttons narrower than their keys: the keys share one line, each over its own button.
+        let small = (0..<4).map { control("small\($0)", CGRect(x: 10 + CGFloat($0) * 32, y: 270, width: 28, height: 28)) }
+        let line = KeyBadgeLayout.frames(for: small, in: window).compactMap { $0 }
+        #expect(line.count == 4 && Set(line.map(\.minY)).count == 1, "\(line)")
+        #expect(zip(small, line).allSatisfy { $1.minX <= $0.frame.midX && $1.maxX >= $0.frame.midX }, "\(line)")
+        // A label keeps its middle clear, however many keys are round it.
+        let label = control("label", CGRect(x: 40, y: 200, width: 90, height: 28))
+        let own = try #require(KeyBadgeLayout.frames(for: [label], in: window)[0])
+        #expect(!own.intersects(label.frame.insetBy(dx: 12, dy: 7)) && own.intersects(label.frame))
+        let inner = control("label", label.frame.insetBy(dx: 4, dy: 2))
+        #expect(KeyBadgeLayout.frames(for: [label, inner], in: window).compactMap { $0 }.count == 1, "one command, one key")
+        let panel = CGRect(x: 0, y: 190, width: 400, height: 60)
+        #expect(KeyBadgeLayout.frames(for: [label], in: window, avoiding: [panel]) == [nil], "nothing over the panel")
     }
 
     // MARK: - WorkspaceNavigationReducer
@@ -430,7 +531,7 @@ struct InteractionReducerTests {
         )
 
         // Tab shortcut clears compare & previewLook and exits fullscreen on page switch.
-        try WorkspaceNavigationReducer.reduce(state: &state, action: .tabShortcut(.workflowsTab))
+        try WorkspaceNavigationReducer.reduce(state: &state, action: .tabShortcut(.automationTab))
         #expect(state.page == "automation" && state.previewMode == nil)
         #expect(state.compare == nil && state.previewLook == nil)
 

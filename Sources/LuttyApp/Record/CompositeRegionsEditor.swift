@@ -1,6 +1,5 @@
 import AppKit
 import LuttyCore
-import os
 import SwiftUI
 import LuttyComposite
 
@@ -91,13 +90,6 @@ struct CompositeRegionsCanvasOverlay: View {
                     .position(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
                 }
                 .padding(14)
-
-                CompositeRegionsKeyMonitorView(
-                    isEnabled: composite.isEditingRegions,
-                    onKeyEvent: handleKeyEvent
-                )
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -580,50 +572,6 @@ struct CompositeRegionsCanvasOverlay: View {
         .background(LuttyTheme.inspector)
     }
 
-    // MARK: - Keyboard Handling
-
-    private func handleKeyEvent(_ event: NSEvent) -> Bool {
-        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-
-        // Backspace / Forward Delete removes selected region
-        if (event.keyCode == 51 || event.keyCode == 117), mods.isEmpty,
-           let selectedID = composite.selectedRegionID {
-            composite.removeDraftRegion(id: selectedID)
-            return true
-        }
-
-        // Escape deselects region first, then cancels editing
-        if event.keyCode == 53, mods.isEmpty {
-            if composite.selectedRegionID != nil {
-                composite.selectedRegionID = nil
-            } else {
-                composite.cancelRegionEditing()
-            }
-            return true
-        }
-
-        // Arrow / ⇧+Arrow nudges selected region by 1 px / 10 px
-        guard let selectedID = composite.selectedRegionID,
-              let region = composite.activeDraftStretch?.regions.first(where: { $0.id == selectedID }),
-              mods.isEmpty || mods == [.shift],
-              !ShortcutRouter.focusOwns(event) else { // A resize handle with focus moves by itself.
-            return false
-        }
-        let pixels = mods.contains(.shift) ? 10.0 : 1.0
-        let stepX = pixels / max(1.0, Double(composite.regionDraftNaturalSize.width))
-        let stepY = pixels / max(1.0, Double(composite.regionDraftNaturalSize.height))
-        var moved = region.rect
-        switch event.keyCode {
-        case 123: moved.x -= stepX
-        case 124: moved.x += stepX
-        case 125: moved.y += stepY
-        case 126: moved.y -= stepY
-        default: return false
-        }
-        composite.updateDraftRegion(id: selectedID, rect: CompositeWorkspace.clampedDraftRect(moved))
-        return true
-    }
-
     // MARK: - Pure Geometry & Colors
 
     @MainActor
@@ -677,126 +625,6 @@ struct CompositeRegionsCanvasOverlay: View {
             width: max(minSize, right - left),
             height: max(minSize, bottom - top)
         )
-    }
-}
-
-// MARK: - Scoped Keyboard Monitor (Strict First-Responder Hygiene)
-
-/// Local key monitor active only while `CompositeRegionsCanvasOverlay` is mounted.
-/// Strictly yields to `NSTextView`, `NSTextField`, and every `NSControl` so sliders, popups, buttons,
-/// and text fields are never hijacked.
-private struct CompositeRegionsKeyMonitorView: NSViewRepresentable {
-    let isEnabled: Bool
-    let onKeyEvent: @MainActor (NSEvent) -> Bool
-
-    @MainActor
-    final class Coordinator {
-        private final class MonitorBox: @unchecked Sendable {
-            private let lock = OSAllocatedUnfairLock()
-            private var monitor: Any?
-
-            var hasMonitor: Bool {
-                lock.lock()
-                defer { lock.unlock() }
-                return monitor != nil
-            }
-
-            func set(_ token: Any?) {
-                lock.lock()
-                let previous = monitor
-                monitor = token
-                lock.unlock()
-                if let previous {
-                    Self.removeToken(previous)
-                }
-            }
-
-            func remove() {
-                set(nil)
-            }
-
-            private static func removeToken(_ token: Any) {
-                if Thread.isMainThread {
-                    NSEvent.removeMonitor(token)
-                } else {
-                    let sendable = UncheckedMonitorToken(token: token)
-                    DispatchQueue.main.async { NSEvent.removeMonitor(sendable.token) }
-                }
-            }
-        }
-
-        private struct UncheckedMonitorToken: @unchecked Sendable {
-            let token: Any
-        }
-
-        private let box = MonitorBox()
-        var isEnabled = false
-        var onKeyEvent: (@MainActor (NSEvent) -> Bool)?
-
-        func install() {
-            guard !box.hasMonitor else { return }
-            let token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                let handled = MainActor.assumeIsolated { () -> Bool in
-                    guard let self, self.isEnabled, !CameraDesk.coversWindow, let handler = self.onKeyEvent else { return false }
-                    guard let window = event.window,
-                          window === NSApp.mainWindow,
-                          window.isKeyWindow,
-                          !(window is NSPanel),
-                          !window.isSheet,
-                          window.attachedSheet == nil,
-                          NSApp.modalWindow == nil,
-                          !LuttySettings.shared.isRecordingShortcut else {
-                        return false
-                    }
-                    if let textView = window.firstResponder as? NSTextView,
-                       textView.isEditable || textView.isFieldEditor || textView.hasMarkedText() {
-                        return false
-                    }
-                    if window.firstResponder is NSTextField || window.firstResponder is NSControl {
-                        return false
-                    }
-                    return handler(event)
-                }
-                return handled ? nil : event
-            }
-            box.set(token)
-        }
-
-        func remove() {
-            box.remove()
-        }
-
-        deinit {
-            box.remove()
-        }
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator()
-    }
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView(frame: .zero)
-        context.coordinator.isEnabled = isEnabled
-        context.coordinator.onKeyEvent = onKeyEvent
-        if isEnabled {
-            context.coordinator.install()
-        }
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        context.coordinator.isEnabled = isEnabled
-        context.coordinator.onKeyEvent = onKeyEvent
-        if isEnabled {
-            context.coordinator.install()
-        } else {
-            context.coordinator.remove()
-        }
-    }
-
-    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
-        coordinator.remove()
     }
 }
 

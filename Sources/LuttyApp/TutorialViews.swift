@@ -188,7 +188,7 @@ struct TutorialPanel: View {
                 }
             }
 
-            Text("Tip: ⌘K finds any control, setting or tutorial.")
+            Text("Tip: \(ShortcutAction.commandPalette.keyText ?? "the Command Palette") finds any control, setting or tutorial.")
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -283,7 +283,7 @@ struct TutorialPanel: View {
     private var firstRunChecklist: some View {
         let steps: [(id: String, title: String, detail: String, action: () -> Void)] = [
             ("openFolder", "Add photos or videos", "Choose files, or drop files or a folder on the window. Examples count too.", { workspace.importMedia() }),
-            ("enhance", "Try Enhance (E)", "Run automatic colour and tone enhancement on the current file.", {
+            ("enhance", ShortcutAction.enhance.named("Try Enhance"), "Run automatic colour and tone enhancement on the current file.", {
                 if workspace.selection != nil {
                     workspace.triggerEnhanceShortcut()
                 } else {
@@ -600,19 +600,17 @@ struct TutorialPanel: View {
             LuttyIconButton(
                 title: "Keyboard Shortcuts",
                 systemImage: "keyboard",
-                detail: "Browse, search, and customise keyboard shortcuts in Settings.",
-                showsTitle: true
-            ) {
-                OptionTooltips.dismissAll()
-                workspace.requestedSettingsSection = .shortcuts
-                if workspace.page != .settings { workspace.page = .settings }
-                workspace.showLayoutRegion(.inspector)
-            }
+                detail: "See every key that works on a screen. Settings › Shortcuts changes them.",
+                shortcut: .showShortcuts,
+                showsTitle: true,
+                action: workspace.toggleShortcutGuide
+            )
 
             LuttyIconButton(
                 title: "Settings",
                 systemImage: "gearshape",
                 detail: "Open Settings and focus the Settings search box.",
+                shortcut: .settingsTab,
                 showsTitle: true
             ) {
                 OptionTooltips.dismissAll()

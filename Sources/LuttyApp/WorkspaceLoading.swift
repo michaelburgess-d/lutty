@@ -1246,15 +1246,16 @@ extension Workspace {
             return
         }
         // A reload with other settings keeps showing the picture it already has.
-        if stillImage == nil { showCameraPicture(of: request) }
+        let showsCameraPicture = stillImage == nil && showCameraPicture(of: request)
         // Someone moving quickly gets the next pictures first, or every one of them would come too late. Otherwise
         // everything goes to the picture in view until it is ready.
-        let waits = previewStepsQuickly && provisionalStill != nil && !rawPreviewCache.isOpening(request)
-        if waits { prepareStillsAhead() } else { rawPreviewCache.stopPreparing() }
+        let stepsOn = previewStepsQuickly && showsCameraPicture
+        let waits = stepsOn && !rawPreviewCache.isOpening(request)
+        if stepsOn { prepareStillsAhead() } else { rawPreviewCache.stopPreparing() }
         loadTask = Task {
             var outcome = "cancelled"
             do {
-                if waits { try await Task.sleep(for: .milliseconds(400)) }
+                if waits { try await Task.sleep(for: Self.previewSettleTime) }
                 let engine = previewEngine
                 let cache = rawPreviewCache
                 let exact = Task.detached { try cache.openStill(request, using: engine) }
@@ -1291,14 +1292,16 @@ extension Workspace {
     /// Shows the camera's own picture of the selected still, if the file has a suitable one.
     ///
     /// Reading it takes about 10 ms, and this waits for that: after a change of selection the main thread is busy for much
-    /// longer, so a picture handed over afterwards would come late. A slow disk is not waited for.
-    private func showCameraPicture(of request: RawPreviewStore.Request) {
-        let picture = rawPreviewCache.provisional(request, within: .milliseconds(40)) { [weak self] late in
+    /// longer, so a picture handed over afterwards would come late. A slow disk is not waited for. False when there is none.
+    private func showCameraPicture(of request: RawPreviewStore.Request) -> Bool {
+        let found = rawPreviewCache.provisional(request, within: .milliseconds(40)) { [weak self] late in
             guard let self, self.selection == request.url, self.stillImage == nil, !self.previewLoadFailed,
                   self.stillLensCorrection == request.lensCorrection else { return }
             self.showProvisionalStill(late, of: request)
         }
-        if let picture { showProvisionalStill(picture, of: request) }
+        if case .ready(let picture) = found { showProvisionalStill(picture, of: request) }
+        if case .missing = found { return false }
+        return true
     }
 
     private func showProvisionalStill(_ preview: StillPreview, of request: RawPreviewStore.Request) {
@@ -1338,6 +1341,20 @@ extension Workspace {
             return RawPreviewStore.Request(url, lensCorrection: grade.geometry.rawLensCorrection, input: grade.input.supported(for: url))
         }
         rawPreviewCache.prepare(urls.filter { GradeEngine.isStill($0) }.map(request), keeping: request(current), using: previewEngine)
+    }
+
+    /// How long someone who moves quickly must stay on a picture before slow work starts for it.
+    private static let previewSettleTime = Duration.milliseconds(400)
+
+    /// Works out Auto for the picture in view. For a RAW that develops the file once more, as an export does, and cannot be
+    /// stopped once it has begun. So it waits until someone who moves quickly stays, or it would take the processor from
+    /// the pictures ahead for a result nobody sees.
+    func refreshAutoWhenSettled() async {
+        if previewStepsQuickly, isRawStill, autoTaskKey.needsAdjustment, currentAutoAdjustment == nil, let previewStepTime {
+            try? await Task.sleep(until: previewStepTime + Self.previewSettleTime, clock: .continuous)
+            guard !Task.isCancelled else { return }
+        }
+        await refreshAuto()
     }
 
     /// Notes which way the person is moving through the pictures.

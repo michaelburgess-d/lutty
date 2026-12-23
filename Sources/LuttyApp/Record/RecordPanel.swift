@@ -143,10 +143,6 @@ struct RecordPanel: View {
 
     // MARK: Pinned Readiness Header (Plan 100 / UX-109)
 
-    private var startShortcutHint: String? {
-        LuttySettings.shared.shortcuts.bindings(for: .startRecording).first?.display
-    }
-
     private var readinessHeader: some View {
         let header = buildPrimaryActionHeader()
         return header
@@ -183,7 +179,7 @@ struct RecordPanel: View {
             PrimaryActionHeader(
                 title: "Record",
                 systemImage: "record.circle",
-                shortcutHint: startShortcutHint,
+                shortcut: .startRecording,
                 consequence: record.readinessConsequenceLine ?? "Nothing you record leaves your Mac.",
                 blockedReason: blocked,
                 identifier: "lutty.record.readiness",
@@ -217,7 +213,7 @@ struct RecordPanel: View {
             PrimaryActionHeader(
                 title: "Cancel Countdown",
                 systemImage: "xmark.circle",
-                shortcutHint: startShortcutHint,
+                shortcut: .startRecording,
                 consequence: "Starting in \(count)…",
                 identifier: "lutty.record.readiness",
                 action: record.cancelCountdown
@@ -241,7 +237,7 @@ struct RecordPanel: View {
             PrimaryActionHeader(
                 title: "Stop Recording",
                 systemImage: "stop.fill",
-                shortcutHint: startShortcutHint,
+                shortcut: .startRecording,
                 consequence: detail,
                 identifier: "lutty.record.readiness",
                 prominentTint: LuttyTheme.live

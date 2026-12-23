@@ -243,6 +243,12 @@ struct LuttyCLI {
             let profile = try command["profile"].map(loadShortcutProfile) ?? ShortcutProfile()
             let problems = profile.validationProblems()
             if !problems.isEmpty { throw CLIError.usage(problems.joined(separator: "\n")) }
+            if let page = command["page"] {
+                let state = try workspace.map {
+                    try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: WorkspaceState.path($0)))
+                } ?? WorkspaceState()
+                return try AdditionalCommands.shortcutGuide(command, page: page, profile: profile, state: state)
+            }
             let actions: [[String: Any]] = ShortcutAction.allCases.map { action in
                 ["id": action.rawValue, "name": action.title, "scope": action.scope.rawValue,
                  "bindings": profile.bindings(for: action).map(\.display)]

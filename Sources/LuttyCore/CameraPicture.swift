@@ -1,6 +1,7 @@
 import CoreImage
 import Foundation
 import ImageIO
+import os
 import simd
 
 /// The screen-sized picture a camera puts inside a photo. It decodes in a few milliseconds, so the viewer shows it while
@@ -30,8 +31,14 @@ struct CameraPicture {
     private static func raw(_ url: URL) -> CameraPicture? {
         guard let source = try? SonyByteSource.open(url, limit: maximumBytes), let raw = try? SonyRawFile(source),
               let range = raw.screenJPEG, let image = decode(range, of: source) else { return nil }
-        return CameraPicture(image: image.picture, orientation: raw.orientation,
-                             rendering: "\(raw.model ?? "")|\(raw.creativeLook ?? "")")
+        return CameraPicture(image: image.picture, orientation: raw.orientation, rendering: rendering(of: raw))
+    }
+
+    private static func rendering(of raw: SonyRawFile) -> String { "\(raw.model ?? "")|\(raw.creativeLook ?? "")" }
+
+    /// `rendering` without decoding the picture.
+    static func rendering(ofRaw url: URL) -> String? {
+        (try? SonyByteSource.open(url, limit: maximumBytes)).flatMap { try? SonyRawFile($0) }.map(rendering)
     }
 
     /// Cameras list extra pictures of a JPEG in its multi-picture segment (CIPA DC-007).
@@ -125,6 +132,9 @@ struct CameraPicture {
             .cropped(to: CGRect(origin: .zero, size: size))
     }
 
+    /// What this picture takes in memory.
+    var bytes: Int { image.bytesPerRow * image.height }
+
     /// Black along two opposite edges.
     private var hasBars: Bool {
         let side = 24
@@ -135,6 +145,55 @@ struct CameraPicture {
         context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
         func isBlack(_ line: (Int) -> Int) -> Bool { (0..<side).allSatisfy { levels[line($0)] < 6 } }
         return isBlack { $0 } && isBlack { (side - 1) * side + $0 } || isBlack { $0 * side } && isBlack { $0 * side + side - 1 }
+    }
+}
+
+/// The `CameraColourMatch` of every way of drawing seen so far. The viewer and the finishing screen share what either has
+/// learnt, so photos that were stepped through need not be measured again.
+final class CameraColours: Sendable {
+    static let shared = CameraColours()
+
+    private struct Key: Hashable {
+        let rendering: String
+        let input: InputProfile
+    }
+
+    private struct State {
+        var matches: [Key: CameraColourMatch] = [:]
+        var isMeasuring = false
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func match(for rendering: String, input: InputProfile) -> CameraColourMatch? {
+        state.withLock { $0.matches[Key(rendering: rendering, input: input)] }
+    }
+
+    /// Whether any camera has been measured for `input`. Without one there is no need to read a file.
+    func knowsAny(for input: InputProfile) -> Bool { state.withLock { $0.matches.keys.contains { $0.input == input } } }
+
+    /// Whether the colours of this RAW are known.
+    func knows(_ photo: URL, input: InputProfile) -> Bool {
+        CameraPicture.rendering(ofRaw: photo).map { match(for: $0, input: input) != nil } ?? false
+    }
+
+    /// Measures the camera's colours in a RAW against `exact`, its own development with the lens corrected. One at a time:
+    /// when photos arrive faster than that, the newest one measured is near enough.
+    func learn(from photo: URL, input: InputProfile, exact: CIImage, using engine: GradeEngine) {
+        guard state.withLock({ state -> Bool in
+            guard !state.isMeasuring else { return false }
+            state.isMeasuring = true
+            return true
+        }) else { return }
+        defer { state.withLock { $0.isMeasuring = false } }
+        let extent = exact.extent
+        // One that could not be measured, such as a black frame, says nothing about the next.
+        guard let picture = CameraPicture.read(photo), let rendering = picture.rendering, let placed = picture.placed(at: extent.size),
+              let match = CameraColourMatch(
+                  camera: placed, exact: exact.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY)),
+                  using: engine
+              ) else { return }
+        state.withLock { $0.matches[Key(rendering: rendering, input: input)] = match }
     }
 }
 

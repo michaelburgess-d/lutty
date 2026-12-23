@@ -352,7 +352,6 @@ package struct PaletteCatalog: Sendable {
             profile: inputs.shortcuts,
             disabledReason: context.headlessPaletteUnavailableReason(for:)
         )
-        // ⌘9's Go to Workflows (Alternate) opens the same page as ⌘8, so the page is listed once.
         let tabs = tabEntries(
             ShortcutContext.canonicalTabShortcuts.map { item in
                 TabDescriptor(

@@ -630,7 +630,7 @@ def models_store(cli, root):
 def command_palette(cli, root):
     actions = cli.call("palette", "search", "Go to Picture", "--limit", "1", without_workspace=True)
     assert actions == [{"id": "action:pictureTab", "kind": "action", "title": "Go to Frame",
-                        "action": "Run", "enabled": True, "shortcut": "⌘3"}]
+                        "action": "Run", "enabled": True}]
     assert cli.call("palette", "search", "", "--limit", "0", without_workspace=True) == []
     controls = cli.call("palette", "search", "warmth", "--limit", "1", without_workspace=True)
     assert controls[0]["id"] == "control:warmth" and not controls[0]["enabled"]
@@ -660,9 +660,9 @@ def command_palette(cli, root):
     cli.call("media", "select", photo)
     assert not cli.call("view", "inspector", "off")["layout"]["inspector"]
     start = digest(cli.workspace)
-    palette = cli.call("ui", "action", "palette", "--value", '{"query":"Go to Picture","run":0}')["state"]
-    shortcut = cli.call("ui", "action", "key", "--value", '{"key":"3","command":true}')["state"]
-    assert palette == shortcut and palette["page"] == "picture" and not palette["inspector"]
+    palette = cli.call("ui", "action", "palette", "--value", '{"query":"Go to Styles","run":0}')["state"]
+    shortcut = cli.call("ui", "action", "key", "--value", '{"key":"2","command":true}')["state"]
+    assert palette == shortcut and palette["page"] == "looks" and not palette["inspector"]
     control = cli.call("ui", "action", "palette", "--value", '{"query":"warmth","run":0}')["state"]
     assert control["page"] == "looks" and control["paletteDestination"] == "control:warmth"
     assert control["current"] == str(photo) and not control["history"] and control["inspector"]

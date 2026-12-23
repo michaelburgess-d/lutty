@@ -138,6 +138,7 @@ struct ShotPictureScopeHeader: View {
             if workspace.isEditingShotPicture {
                 LuttyIconButton(title: "Reset Shot", systemImage: "arrow.counterclockwise",
                                 detail: "Remove this shot's overrides so it shows the clip's Adjustments.",
+                                shortcut: .resetPicture,
                                 showsTitle: true, action: workspace.resetActiveShotPicture)
                     .disabled(!workspace.activeShotHasPictureOverride || !workspace.canEditActiveShotPicture)
                     .accessibilityValue(workspace.activeShotPictureShot.map { "Shot \($0.index)" } ?? "")

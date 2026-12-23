@@ -13,19 +13,23 @@ extension ShortcutScope {
         case .media: "Media"
         case .cull: "Cull"
         case .browser: "Media Tray"
+        case .grid: "Media Grid"
         case .picture: "TouchUp & Frame"
         case .crop: "Crop Editing"
-        case .retouch: "Brush & Retouch"
+        case .retouch: "Retouch"
+        case .brush: "Brush & Retouch"
+        case .marks: "Media & Batch"
         case .styles: "Styles"
         case .audio: "Audio"
         case .text: "Text"
         case .batch: "Batch"
         case .export: "Export"
-        case .video: "Timeline"
-        case .videoArrows: "Video"
-        case .timelineSelection: "Timeline"
-        case .overlaySelection: "Text"
-        case .momentSelection: "Timeline"
+        case .playback: "Playback"
+        case .timeline: "Timeline"
+        case .video: "Video"
+        case .timelineSelection: "Timeline Selection"
+        case .overlaySelection: "Selected Text"
+        case .momentSelection: "Selected Moment"
         case .generation: "AI Generation"
         case .record: "Record"
         case .composite: "Composite"
@@ -86,6 +90,34 @@ enum ShortcutCheatSheetExporter {
             """)
         }
 
+        var places: [String] = []
+        for title in FixedKey.allCases.map(\.place.title) where !places.contains(title) { places.append(title) }
+        let fixedRows = places.flatMap { place in
+            FixedKey.allCases.filter { $0.place.title == place }.map { key in
+                let keys = key.chords.map { "<kbd>\(escape($0.display))</kbd>" }.joined(separator: " <span class=\"sep\">/</span> ")
+                return """
+                <tr>
+                    <td class="action">\(escape(key.title))</td>
+                    <td class="scope"><span class="badge">\(escape(place))</span></td>
+                    <td class="keys">\(keys)</td>
+                </tr>
+                """
+            }
+        }
+        sectionsHTML.append("""
+        <section class="group">
+            <h2>Keys That Can’t Be Changed</h2>
+            <table>
+                <thead>
+                    <tr><th>Action</th><th>Where</th><th class="keys-head">Key</th></tr>
+                </thead>
+                <tbody>
+                    \(fixedRows.joined(separator: "\n"))
+                </tbody>
+            </table>
+        </section>
+        """)
+
         if let globalCues, globalCues.enabled {
             let cueRows = RecordCueAction.allCases.compactMap { action -> String? in
                 guard let chord = globalCues.binding(for: action) else { return nil }
@@ -118,7 +150,7 @@ enum ShortcutCheatSheetExporter {
         dateFormatter.dateStyle = .medium
         dateFormatter.timeStyle = .none
         let generatedDate = dateFormatter.string(from: Date())
-        let schemeNote = "Scheme \(profile.schemeVersion) · \(assignedOnly ? "Assigned shortcuts" : "All shortcuts") · Generated \(generatedDate)"
+        let note = "\(assignedOnly ? "Assigned shortcuts" : "All shortcuts") · Generated \(generatedDate)"
 
         return """
         <!doctype html>
@@ -247,7 +279,7 @@ enum ShortcutCheatSheetExporter {
         <body>
         <header>
             <h1>Lutty Keyboard Shortcuts</h1>
-            <div class="meta">\(escape(schemeNote))</div>
+            <div class="meta">\(escape(note))</div>
         </header>
         <main>
         \(sectionsHTML.joined(separator: "\n"))

@@ -464,7 +464,7 @@ private struct StylesLibrarySectionView: View {
         HStack(spacing: 6) {
             LuttySearchField("Search styles", text: $workspace.styleSearch, focusBinding: searchFocused)
                 .frame(minWidth: 72)
-                .optionTooltip("Search Styles", detail: "Filters styles by name.")
+                .optionTooltip("Search Styles", detail: "Filters styles by name.", action: .focusSearch)
                 .onAppear {
                     guard workspace.searchFocusRequest?.target == .stylesInspector else { return }
                     workspace.searchFocusRequest = nil
@@ -479,6 +479,7 @@ private struct StylesLibrarySectionView: View {
                     showsTitle: true,
                     action: workspace.importLooks
                 )
+                .accessibilityIdentifier("lutty.styles.import")
             }
         }
 

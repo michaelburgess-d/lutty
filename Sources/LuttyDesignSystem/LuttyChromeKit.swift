@@ -122,6 +122,8 @@ package struct LuttyCloseButton: View {
     package let label: String
     package var detail: String
     package var accessibilityIdentifier: String?
+    /// The key that does the same.
+    package var key: ControlKey?
     package let action: () -> Void
 
     @StateObject private var hover = LuttyHoverBox()
@@ -130,11 +132,13 @@ package struct LuttyCloseButton: View {
         label: String,
         detail: String = "",
         accessibilityIdentifier: String? = nil,
+        key: ControlKey? = nil,
         action: @escaping () -> Void
     ) {
         self.label = label
         self.detail = detail
         self.accessibilityIdentifier = accessibilityIdentifier
+        self.key = key
         self.action = action
     }
 
@@ -156,7 +160,7 @@ package struct LuttyCloseButton: View {
         .luttyPressFocus(cornerRadius: LuttyTheme.badgeCornerRadius)
         .onHover { hover.isHovered = $0 }
         .accessibilityLabel(label)
-        .optionTooltip(label, detail: detail)
+        .optionTooltip(label, detail: detail, key: key)
 
         if let accessibilityIdentifier {
             button.accessibilityIdentifier(accessibilityIdentifier)
@@ -174,6 +178,8 @@ package struct LuttyChip: View {
     package var isSelected: Bool = false
     package var overImage: Bool = false
     package var tint: Color = LuttyTheme.accent
+    /// The key that does the same.
+    package var key: ControlKey?
     package let action: () -> Void
 
     @StateObject private var hover = LuttyHoverBox()
@@ -186,6 +192,8 @@ package struct LuttyChip: View {
         isSelected: Bool = false,
         overImage: Bool = false,
         tint: Color = LuttyTheme.accent,
+        shortcut: ShortcutAction? = nil,
+        key: ControlKey? = nil,
         action: @escaping () -> Void
     ) {
         self.title = title
@@ -194,6 +202,7 @@ package struct LuttyChip: View {
         self.isSelected = isSelected
         self.overImage = overImage
         self.tint = tint
+        self.key = key ?? shortcut.map { .action($0) }
         self.action = action
     }
 
@@ -250,7 +259,7 @@ package struct LuttyChip: View {
         .luttyDisabledLook(enabled: isEnabled)
         .accessibilityLabel(title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .optionTooltip(title, detail: detail ?? "")
+        .optionTooltip(title, detail: detail ?? "", key: key)
     }
 }
 

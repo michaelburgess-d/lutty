@@ -107,6 +107,31 @@ struct DeskPolicyTests {
         for (key, command) in keys { #expect(key.command(on: .pick) == command) }
         #expect(DeskKey(code: 35, character: "p").command(on: .shoot) == nil)
 
+        // The shortcut guide lists every command each screen has, and every key in the table works somewhere.
+        let screens: [DeskScreen] = [.connect, .pick, .shoot, .needsRemote, .webcam(deviceID: "1"), .transferOnly]
+        #expect(Set(DeskKey.table.map(\.id)).count == DeskKey.table.count)
+        for entry in DeskKey.table {
+            for key in entry.keys { #expect(screens.contains { key.command(on: $0) == entry.command }, "\(entry.id)") }
+        }
+        var presses: [(code: UInt16, character: String)] = (0..<128).map { (code: UInt16($0), character: "") }
+        presses += "abcdefghijklmnopqrstuvwxyz0123456789`-=[];',./?".map { (code: UInt16.max, character: String($0)) }
+        for screen in screens {
+            let listed = DeskKey.list(on: screen)
+            #expect(listed.allSatisfy { entry in entry.keys.allSatisfy { $0.command(on: screen) == entry.command } })
+            var missing: [String] = []
+            for press in presses {
+                for modifiers in 0..<16 {
+                    let key = DeskKey(code: press.code, character: press.character, command: modifiers & 1 != 0, shift: modifiers & 2 != 0,
+                                      option: modifiers & 4 != 0, control: modifiers & 8 != 0)
+                    guard let command = key.command(on: screen), !listed.contains(where: { $0.command == command }) else { continue }
+                    missing.append("\(command)")
+                }
+            }
+            #expect(missing.isEmpty, "\(screen)")
+        }
+        #expect(DeskKey.list(on: .shoot).first { $0.command == .shutter }?.keys == [.init(code: 49)])
+        #expect(!DeskKey.list(on: .connect).contains { $0.command == .switchScreen })
+
         // Saved on the Mac, also by a second store, and a file that cannot be read is put aside and not lost.
         let folder = FileManager.default.temporaryDirectory.appending(path: "desk-marks-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }

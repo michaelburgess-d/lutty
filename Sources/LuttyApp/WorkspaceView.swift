@@ -111,6 +111,13 @@ struct WorkspaceView: View {
                 .overlay(alignment: .bottom) {
                     ExportSuccessBanner()
                 }
+                .overlay(alignment: isLeft ? .topLeading : .topTrailing) {
+                    // With no inspector to cover, the guide lies over the edge where it would be.
+                    if !effectiveShowsInspector {
+                        ShortcutGuideFloat(model: workspace.shortcutGuide, place: .workspace)
+                            .padding(isLeft ? .leading : .trailing, regions.showsRail ? LuttyTheme.railWidth + 1 : 0)
+                    }
+                }
                 .overlay(alignment: .bottom) {
                     if !regions.showsRail {
                         FullScreenFailureNotice(notices: workspace.notices, onDismiss: workspace.dismissFailure)
@@ -728,6 +735,7 @@ private struct PreviewTrayHost: View {
                 }
             },
             onShowInspector: { workspace.toggleLayoutRegion(.inspector) },
+            onShowShortcuts: workspace.toggleShortcutGuide,
             onUndo: { workspace.performHistory(.undo) },
             onRedo: { workspace.performHistory(.redo) },
             onReturnToComposite: workspace.completeReturnToCompositeFromEditor,
@@ -843,6 +851,7 @@ private struct InfoTrayHost: View {
         }
         let enhanceNotice = isProjectHub ? nil : EnhancePresentation.confirmation(in: workspace.lastCommandNotice)
         info.notice = enhanceNotice ?? notices.result
+        let problem = FailureLine(workspace)
         return InfoTray(
             model: info,
             isProjectHub: isProjectHub,
@@ -857,7 +866,7 @@ private struct InfoTrayHost: View {
             },
             onRecoveryAction: onRecoveryAction,
             onNoticeDetails: enhanceNotice == nil ? nil : workspace.showEnhanceDetails,
-            problem: FailureLine(workspace),
+            problem: problem,
             onTapVersion: {
                 workspace.openInspectorSection("updates.whatsNew")
             },
@@ -869,8 +878,10 @@ private struct InfoTrayHost: View {
                     TimelyTipEngine.dismiss(tip)
                 }
             },
-            showsHints: settings.showTimelyTips && tutorials.run == nil
+            showsHints: settings.showTimelyTips && tutorials.run == nil,
+            isSettled: problem == nil && enhanceNotice == nil
         )
+        .equatable()
         .devLabel("InfoTray")
     }
 }
@@ -931,6 +942,8 @@ private struct HubFooterHost: View {
                 .padding(.trailing, LuttyTheme.controlSpacing)
                 .padding(.vertical, 5)
             }
+            ShortcutsStatusItem(action: workspace.toggleShortcutGuide)
+                .padding(.trailing, LuttyTheme.controlSpacing)
         }
         .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
     }

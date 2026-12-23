@@ -272,6 +272,6 @@ private struct SpeedMenu: View {
         .accessibilityAction(named: "Reset Preview Speed") {
             speed = 1
         }
-        .optionTooltip("Preview Speed", detail: Self.tooltipDetail)
+        .optionTooltip("Preview Speed", detail: Self.tooltipDetail, action: .slower, also: .faster)
     }
 }

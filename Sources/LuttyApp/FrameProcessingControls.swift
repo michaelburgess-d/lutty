@@ -894,7 +894,8 @@ struct ViewerFrameFXPreviewPill: View {
             .accessibilityIdentifier("lutty.viewer.frameFXPreviewPill")
             .optionTooltip(
                 "Preview 2 s",
-                detail: "Render a 2-second loop around the playhead with active frame effects. Hold Compare Styles to inspect unprocessed frames."
+                detail: "Render a 2-second loop around the playhead with active frame effects. Hold Compare Styles to inspect unprocessed frames.",
+                action: .toggleFrameEffectsPreview
             )
         }
     }

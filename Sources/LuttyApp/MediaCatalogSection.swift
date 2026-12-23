@@ -1565,7 +1565,7 @@ struct MediaFilterEmptyStatus: View {
         guard workspace.cullActive else { return "0 shown" }
         return switch cull.filter {
         case .unreviewed: "Nothing left to review."
-        case .picks: "No five-star pictures yet. Press P on the ones you want to keep."
+        case .picks: "No five-star pictures yet. \(ShortcutAction.markPick.pressed("keep the ones you like"))"
         default: "0 shown"
         }
     }

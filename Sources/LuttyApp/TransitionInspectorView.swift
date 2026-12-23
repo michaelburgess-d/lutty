@@ -91,7 +91,7 @@ private struct TransitionInspectorControls: View {
 
         VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
             if joins.isEmpty {
-                LuttyRowNote("Split the clip at the playhead (B). Then you can dissolve between the two shots, or let one shot’s sound run into the next.")
+                LuttyRowNote("\(ShortcutAction.split.named("Split the clip at the playhead")). Then you can dissolve between the two shots, or let one shot’s sound run into the next.")
             } else if let join = activeJoin {
                 let activeTransition = workspace.grade.timeline.transition(forIncomingSectionID: join.incomingSectionID)
                 let resolvedSpan: ResolvedTransitionSpan? = activeTransition.map { transition in

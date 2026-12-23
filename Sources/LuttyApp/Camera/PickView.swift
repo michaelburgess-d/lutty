@@ -121,9 +121,11 @@ struct PickView: View {
                     HStack(spacing: 10) {
                         if desk.pile == .picks, desk.counts[.review] ?? 0 > 0 {
                             Button("Review") { desk.choose(.review) }.buttonStyle(LuttyButtonStyle())
+                                .optionTooltip("Review", detail: "Pictures that aren't decided yet.", key: ControlKey.camera(.pile(.review)))
                                 .accessibilityIdentifier("lutty.camera.showReview")
                         }
                         Button("Show All") { desk.choose(.all) }.buttonStyle(LuttyButtonStyle())
+                            .optionTooltip("Show All", detail: "Everything on the card.", key: ControlKey.camera(.pile(.all)))
                             .accessibilityIdentifier("lutty.camera.showAll")
                     }
                 }
@@ -348,12 +350,16 @@ struct DeskLookRow: View {
     let photo: StyleThumbnailRenderer.Photo?
 
     var body: some View {
+        let now = desk.looks.firstIndex { $0.id == desk.lookID } ?? 0
+        let before = now > 0 ? desk.looks[now - 1].id : nil
+        let after = now + 1 < desk.looks.count ? desk.looks[now + 1].id : nil
         ScrollViewReader { scroll in
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 8) {
                     ForEach(desk.looks) { look in
                         DeskLookTile(look: look, isLast: look.id == desk.lastLookID,
-                                     isSelected: look.id == desk.lookID, photo: photo, renderer: desk.lookTiles) {
+                                     isSelected: look.id == desk.lookID, photo: photo, renderer: desk.lookTiles,
+                                     key: look.id == before ? ControlKey.camera(.look(-1)) : look.id == after ? ControlKey.camera(.look(1)) : nil) {
                             desk.chooseLook(look.id)
                         }
                         .id(look.id)
@@ -391,7 +397,8 @@ struct DeskBar<Extra: View>: View {
             }
             .toggleStyle(LuttyToggleStyle())
             .fixedSize()
-            .optionTooltip("Auto Adjust", detail: "Lutty measures each photo and corrects its light and colour. On for RAW and S-Log3, off for camera JPEGs. Press A.")
+            .optionTooltip("Auto Adjust", detail: "Lutty measures each photo and corrects its light and colour. On for RAW and S-Log3, off for camera JPEGs.",
+                           key: ControlKey.camera(.auto))
             .accessibilityLabel("Auto Adjust")
             .accessibilityIdentifier("lutty.camera.auto")
 
@@ -427,12 +434,12 @@ struct DeskBar<Extra: View>: View {
     /// Quiet once pictures have five stars, and then for the picture in view.
     private var quickButton: some View {
         let isMain = desk.screen == .shoot || (handover.progress == nil && !desk.isStyling)
-        let key = isMain ? "  ↩" : desk.destination.key.map { "  \($0)" } ?? ""
-        return LuttySplitButton(title: desk.destination.title(count: desk.targetCount) + key, systemImage: desk.destination.symbol,
+        return LuttySplitButton(title: desk.destination.title(count: desk.targetCount), systemImage: desk.destination.symbol,
                                 prominent: isMain,
-                                detail: desk.destination.detail + (isMain ? " Press Return." : " This is for the picture in view, or the selected ones."),
+                                detail: desk.destination.detail + (isMain ? "" : " This is for the picture in view, or the selected ones."),
                                 menuTitle: "Other Destinations", menuDetail: "The one you use last becomes this button.",
                                 actionIdentifier: "lutty.camera.deliver", menuIdentifier: "lutty.camera.destinations",
+                                key: ControlKey.camera(isMain ? .main : .deliver(desk.destination)),
                                 action: { desk.deliver(desk.destination) }) {
             ForEach(DeskDestination.allCases) { destination in
                 if destination == .share || destination == .importFiles { Divider() }
@@ -452,12 +459,15 @@ struct DeskBar<Extra: View>: View {
             Button("Stop", action: handover.stop).buttonStyle(LuttyLinkButtonStyle())
                 .accessibilityLabel("Stop Copying")
                 .accessibilityIdentifier("lutty.camera.style.stop")
-            solidButton(progress.title + (progress.isWaiting && progress.done > 0 ? "  ↩" : ""), action: handover.openNow)
-                .disabled(!progress.isWaiting || progress.done == 0)
+            let canOpen = progress.isWaiting && progress.done > 0
+            solidButton(progress.title + (canOpen ? "  ↩" : ""), action: handover.openNow)
+                .disabled(!canOpen)
+                .optionTooltip(progress.title, detail: canOpen ? "Opens the pictures that are here already, without the rest."
+                    : "The pictures open once all of them are here.", drawnKey: canOpen ? ControlKey.camera(.main) : nil)
         } else {
             solidButton(desk.styleTitle + "  ↩", action: desk.style)
                 .optionTooltip(desk.styleTitle, detail: "Copies the pictures with five stars to this Mac, checks them, and opens them "
-                    + "together with this look and crop. Press Return.")
+                    + "together with this look and crop.", drawnKey: ControlKey.camera(.main))
         }
     }
 

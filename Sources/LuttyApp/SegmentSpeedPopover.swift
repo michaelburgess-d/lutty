@@ -209,7 +209,8 @@ struct ShotSpeedEditor: View {
                         draft.userChoseAudioMode = false
                         workspace.resetSelectedSegmentSpeed(retimeOverlays: draft.retimeOverlays, segmentID: segment.id)
                     }
-                    .optionTooltip("Reset to 1×", detail: "Puts the speed, sound, slow motion and speed ramp back to normal.")
+                    .optionTooltip("Reset to 1×", detail: "Puts the speed, sound, slow motion and speed ramp back to normal.",
+                                   action: .resetSegmentSpeed)
                     .luttyDisabled(reason: isDefaultSpeedSettings ? "This shot already plays at normal speed." : nil)
                     Spacer()
                     Button("Done", action: onDone)

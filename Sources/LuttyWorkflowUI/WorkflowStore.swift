@@ -123,6 +123,9 @@ package final class WorkflowStore {
 
     package func mark(for url: URL) -> MediaMark { marksTable.mark(for: url) }
 
+    /// The marks of many files at once, by their `MediaMarkTable.pathKey`.
+    package func marks(forKeys keys: [String]) -> [MediaMark] { marksTable.marks(forKeys: keys) }
+
     package func visibleMarkedMedia(_ urls: [URL]) -> [URL] {
         guard let filter = mediaMarkFilter else { return urls }
         return urls.filter { mark(for: $0) == filter }

@@ -147,6 +147,23 @@ private enum BatchApplyHelper {
     }
 }
 
+extension Workspace {
+    /// Why Batch's main button can't run now. Nil: it can.
+    var batchApplyUnavailableReason: String? {
+        guard !isAnyBatchApplyRunning else { return "Wait for the running batch to finish." }
+        let targets = batchTargetURLs
+        if let reason = BatchApplyHelper.availability(workspace: self, targets: targets, clipboard: .shared,
+                                                      session: .shared).disabledReason { return reason }
+        let models = batchApplyModelPreflightReport(targets: targets)
+        return models.isFullyBlocked ? models.headerSummary ?? "Download the required on-device model first." : nil
+    }
+
+    /// What Batch's main button does.
+    func applyToBatchTargets() {
+        BatchApplyHelper.runApply(workspace: self, targets: batchTargetURLs, clipboard: .shared, session: .shared)
+    }
+}
+
 /// Pinned UXP-2 primary action header for Batch with inline Target Scope strip (Plan 116 §2.1).
 /// Mounted pinned above the inspector scroll view by `WorkspacePane` when `workspace.batchSection == .batch`.
 struct BatchPrimaryActionHeader: View {
@@ -272,17 +289,11 @@ struct BatchPrimaryActionHeader: View {
                 PrimaryActionHeader(
                     title: applyTitle,
                     systemImage: primaryActionSymbol(),
+                    shortcut: .applyBatch,
                     consequence: applyConsequenceLine(targets: targets),
                     blockedReason: applyBlockedReason,
                     identifier: "lutty.batch.primaryApply",
-                    action: {
-                        BatchApplyHelper.runApply(
-                            workspace: workspace,
-                            targets: targets,
-                            clipboard: clipboard,
-                            session: session
-                        )
-                    }
+                    action: { workspace.applyToBatchTargets() }
                 )
                 .topAccessory {
                     targetScopeStrip(disabled: false)
@@ -410,12 +421,14 @@ private extension BatchPrimaryActionHeader {
             case .selected:
                 if counts.shown > 0 {
                     LuttyIconButton(title: "Select Shown (\(counts.shown))", systemImage: "checklist",
-                                    detail: "Select the \(counts.shown) files shown in the Media Tray.", showsTitle: true,
+                                    detail: "Select the \(counts.shown) files shown in the Media Tray.",
+                                    shortcut: .selectVisible, showsTitle: true,
                                     action: workspace.selectShown)
                 }
             case .picked:
                 LuttyIconButton(title: "Open Cull", systemImage: "star",
                                 detail: "Go through the files one by one and give the good ones five stars.",
+                                shortcut: .toggleCullMode,
                                 showsTitle: true) { workspace.setCullMode(true) }
             case .shown:
                 if workspace.activeFiltersIncludeCull {
@@ -760,6 +773,7 @@ struct BatchPanel: View {
                 detail: workspace.selection == nil
                     ? "Show a file in the preview to copy its edits."
                     : "Copy the edits of the file in the preview.",
+                shortcut: .copyEdits,
                 showsTitle: true
             ) {
                 workspace.copyEdits()
@@ -770,6 +784,7 @@ struct BatchPanel: View {
                 title: "Paste Special…",
                 systemImage: "list.bullet.clipboard",
                 detail: "Inspect per-group details and paste copied edits onto the target files. One Undo restores every file.",
+                shortcut: .pasteEditsSpecial,
                 showsTitle: true
             ) {
                 workspace.pasteEditsSpecial(to: Set(targets))

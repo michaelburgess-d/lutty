@@ -68,16 +68,19 @@ struct CanvasModeBarModel {
         var hint: String?
         var isEnabled = true
         var isProminent = true
+        /// The key that does the same.
+        var key: ControlKey?
         let handler: () -> Void
 
         init(_ title: String, accessibilityTitle: String? = nil, systemImage: String? = nil, hint: String? = nil,
-             isEnabled: Bool = true, isProminent: Bool = true, handler: @escaping () -> Void) {
+             isEnabled: Bool = true, isProminent: Bool = true, key: ControlKey? = nil, handler: @escaping () -> Void) {
             self.title = title
             self.accessibilityTitle = accessibilityTitle
             self.systemImage = systemImage
             self.hint = hint
             self.isEnabled = isEnabled
             self.isProminent = isProminent
+            self.key = key
             self.handler = handler
         }
     }
@@ -424,9 +427,6 @@ struct CanvasModeBar: View {
             )
             .accessibilityLabel("Mask Overlay")
             .accessibilityValue(micro.overlayVisible ? "Shown" : "Hidden")
-            .accessibilityHint(micro.overlayVisible
-                               ? "Hide the mask overlay on the picture."
-                               : "Show the mask overlay on the picture.")
             .accessibilityAddTraits(micro.overlayVisible ? .isSelected : [])
             .accessibilityIdentifier("lutty.stage.modeBar.overlay")
         }
@@ -478,7 +478,7 @@ struct CanvasModeBar: View {
         .buttonStyle(CanvasModeBarButtonStyle())
         .disabled(!action.isEnabled)
         .accessibilityLabel(action.accessibilityTitle ?? action.title)
-        .accessibilityHint(action.hint ?? "")
+        .optionTooltip(action.accessibilityTitle ?? action.title, detail: action.hint ?? "", key: action.key)
         .accessibilityIdentifier(identifier)
     }
 }
@@ -529,10 +529,10 @@ extension Workspace {
             isDirty: cropDraftChanged,
             systemImage: "crop",
             cancelAction: .init("Cancel", hint: "Discard this crop edit and leave crop editing.",
-                                handler: cancelCrop),
+                                key: .action(.cancelCrop), handler: cancelCrop),
             doneAction: .init("Apply Crop", systemImage: "checkmark",
                               hint: "Apply this crop and leave crop editing.",
-                              isProminent: cropDraftChanged, handler: finishCrop),
+                              isProminent: cropDraftChanged, key: .action(.commitCrop), handler: finishCrop),
             keyHint: "⏎ · Esc"
         )
     }
@@ -620,7 +620,7 @@ extension Workspace {
                 self.requestViewerRedraw()
             },
             doneAction: .init("Done", systemImage: "checkmark",
-                              hint: "Leave Retouch and keep all edits.") { self.endRetouch(resumeCrop: false) },
+                              hint: "Leave Retouch and keep all edits.", key: .fixed(.retouchDone)) { self.endRetouch(resumeCrop: false) },
             keyHint: "Esc"
         )
     }
@@ -668,7 +668,7 @@ extension Workspace {
                     self.objectWillChange.send()
                 }
             ),
-            doneAction: .init("Done", hint: "Stop painting this layer. Strokes already painted stay.") {
+            doneAction: .init("Done", hint: "Stop painting this layer. Strokes already painted stay.", key: .action(.toggleBrush)) {
                 self.endBrushing()
             },
             keyHint: "Esc"
@@ -751,7 +751,8 @@ extension Workspace {
                 "Back to Composite",
                 systemImage: "arrow.left",
                 hint: "Return to Composite with updated edits.",
-                isProminent: true
+                isProminent: true,
+                key: .action(.returnToComposite)
             ) {
                 self.completeReturnToCompositeFromEditor()
             },
@@ -763,7 +764,7 @@ extension Workspace {
             ) {
                 self.dismissCompositeEditorReturnContext()
             },
-            keyHint: "⌘[",
+            keyHint: ShortcutAction.returnToComposite.keyText,
             onEscape: {}
         )
     }

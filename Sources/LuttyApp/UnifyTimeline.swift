@@ -433,7 +433,8 @@ private struct UnifyTransportScrubAndTime: View {
             .disabled(isDisabled)
             .accessibilityLabel("Reel playhead \(currentText) of \(totalText)")
             .accessibilityHint("Click to return to start.")
-            .optionTooltip("Timecode", detail: "Where you are in the reel, and how long it is. Click to go back to the start.")
+            .optionTooltip("Timecode", detail: "Where you are in the reel, and how long it is. Click to go back to the start.",
+                           action: .goToStart)
         }
     }
 }
@@ -530,7 +531,8 @@ private struct UnifySpeedMenu: View {
         .accessibilityAction(named: "Reset Preview Speed") {
             speed = 1.0
         }
-        .optionTooltip("Preview Speed", detail: "How fast the preview plays. The exported reel always plays at normal speed.")
+        .optionTooltip("Preview Speed", detail: "How fast the preview plays. The exported reel always plays at normal speed.",
+                       action: .slower, also: .faster)
     }
 }
 
@@ -763,11 +765,6 @@ struct UnifyNLETimelineView: View {
                 return .handled
             }
             return .ignored
-        }
-        .onKeyPress(keys: [.delete, .deleteForward]) { _ in
-            guard unify.inspectedSegment != nil, unify.plan != nil else { return .ignored }
-            unify.removeSelectedSegment()
-            return .handled
         }
         .onChange(of: unify.selection) { _, _ in
             nleState.activeSnapGuide = nil

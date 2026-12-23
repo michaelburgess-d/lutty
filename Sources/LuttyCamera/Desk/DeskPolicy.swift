@@ -413,6 +413,9 @@ public struct DeskMarkHistory: Sendable {
 
     public init() {}
 
+    public var canUndo: Bool { !done.isEmpty }
+    public var canRedo: Bool { !undone.isEmpty }
+
     /// Nil when nothing changes.
     public mutating func record(_ mark: MediaMark, on ids: [RollItem.ID], in roll: DeskRoll, current: RollItem.ID, pile: PickPile) -> Step? {
         let changed = ids.filter { roll.mark($0) != mark }
@@ -723,6 +726,100 @@ public struct DeskKey: Equatable, Sendable {
         if option { return !shift && character == "h" }
         return shift ? ["`", "~"].contains(character) : ["q", "h", "m", "`"].contains(character)
     }
+}
+
+/// The desk's keys as a list, for the shortcut guide and for the controls that name their key. A screen lists only the
+/// keys that `command(on:)` really answers there, so the list cannot promise anything else.
+extension DeskKey {
+    public enum Group: String, Sendable {
+        case shoot = "Shoot"
+        case choose = "Choose Pictures"
+        case send = "Look and Send"
+        case page = "Camera Page"
+    }
+
+    public struct Entry: Equatable, Sendable {
+        /// The control that does the same has it too.
+        public var id: String
+        public var title: String
+        public var group: Group
+        public var command: DeskCommand
+        public var keys: [DeskKey]
+        /// What it is called together with the ones beside it that have the same row.
+        public var row: String?
+        /// It works only while it is held.
+        public var holds = false
+    }
+
+    /// For a key known by its character, wherever the keyboard has it.
+    private init(_ character: String, command: Bool = false, shift: Bool = false, control: Bool = false) {
+        self.init(code: .max, character: character, command: command, shift: shift, control: control)
+    }
+
+    static let table: [Entry] = [
+        .init(id: "camera.photo", title: "Take Photo", group: .shoot, command: .shutter, keys: [.init(code: 49)]),
+        .init(id: "camera.record", title: "Record", group: .shoot, command: .record, keys: [.init("r")]),
+
+        .init(id: "camera.star", title: "Five Stars and Move On", group: .choose, command: .mark(.pick),
+              keys: [.init("p"), .init("5")]),
+        .init(id: "camera.reject", title: "Reject and Move On", group: .choose, command: .mark(.reject), keys: [.init("x")]),
+        .init(id: "camera.clear", title: "Clear Stars or Reject", group: .choose, command: .mark(.unmarked),
+              keys: [.init("u"), .init("0")]),
+        .init(id: "camera.toggleStars", title: "Five Stars On or Off", group: .choose, command: .toggleStars, keys: [.init(code: 49)]),
+        .init(id: "camera.closeLook", title: "Look Closely (Hold)", group: .choose, command: .closeLook, keys: [.init("z")], holds: true),
+        .init(id: "camera.previous", title: "Previous Picture", group: .choose, command: .move(-1, extending: false),
+              keys: [.init(code: 123)], row: "Previous or Next Picture"),
+        .init(id: "camera.next", title: "Next Picture", group: .choose, command: .move(1, extending: false),
+              keys: [.init(code: 124)], row: "Previous or Next Picture"),
+        .init(id: "camera.extendPrevious", title: "Extend Selection to Previous", group: .choose, command: .move(-1, extending: true),
+              keys: [.init(code: 123, shift: true)], row: "Extend Selection to Previous or Next"),
+        .init(id: "camera.extendNext", title: "Extend Selection to Next", group: .choose, command: .move(1, extending: true),
+              keys: [.init(code: 124, shift: true)], row: "Extend Selection to Previous or Next"),
+        .init(id: "camera.previousInBurst", title: "Previous in Burst", group: .choose, command: .step(-1),
+              keys: [.init(code: 123, option: true)], row: "Previous or Next in Burst"),
+        .init(id: "camera.nextInBurst", title: "Next in Burst", group: .choose, command: .step(1),
+              keys: [.init(code: 124, option: true)], row: "Previous or Next in Burst"),
+        .init(id: "camera.pile.fiveStar", title: "Show Five-Star Pictures", group: .choose, command: .pile(.picks),
+              keys: [.init("1")], row: "Show Five-Star, to Review or All Pictures"),
+        .init(id: "camera.pile.review", title: "Show Pictures to Review", group: .choose, command: .pile(.review),
+              keys: [.init("2")], row: "Show Five-Star, to Review or All Pictures"),
+        .init(id: "camera.pile.all", title: "Show All Pictures", group: .choose, command: .pile(.all),
+              keys: [.init("3")], row: "Show Five-Star, to Review or All Pictures"),
+        .init(id: "camera.undo", title: "Undo", group: .choose, command: .undo, keys: [.init("z", command: true)], row: "Undo or Redo"),
+        .init(id: "camera.redo", title: "Redo", group: .choose, command: .redo, keys: [.init("z", command: true, shift: true)],
+              row: "Undo or Redo"),
+
+        .init(id: "camera.previousLook", title: "Previous Look", group: .send, command: .look(-1), keys: [.init(code: 126)],
+              row: "Previous or Next Look"),
+        .init(id: "camera.nextLook", title: "Next Look", group: .send, command: .look(1), keys: [.init(code: 125)],
+              row: "Previous or Next Look"),
+        .init(id: "camera.auto", title: "Auto Adjust On or Off", group: .send, command: .auto, keys: [.init("a")]),
+        .init(id: "camera.main", title: "Press the Solid Button", group: .send, command: .main, keys: [.init(code: 36)]),
+        .init(id: "camera.whatsApp", title: "Copy for WhatsApp", group: .send, command: .deliver(.whatsApp),
+              keys: [.init("c", command: true)]),
+        .init(id: "camera.import", title: "Import", group: .send, command: .deliver(.importFiles), keys: [.init("s", command: true)]),
+        .init(id: "camera.openInLutty", title: "Open in Lutty", group: .send, command: .deliver(.openInLutty),
+              keys: [.init("o", command: true)]),
+
+        .init(id: "camera.switchScreen", title: "Pick or Shoot", group: .page, command: .switchScreen, keys: [.init(code: 48)]),
+        .init(id: "camera.leave", title: "Leave Camera", group: .page, command: .leave, keys: [.init(code: 53), .init("w", command: true)]),
+        .init(id: "camera.fullScreen", title: "Full Screen", group: .page, command: .fullScreen,
+              keys: [.init("f", command: true, control: true)]),
+    ]
+
+    /// Every key that does something on this screen.
+    public static func list(on screen: DeskScreen) -> [Entry] {
+        table.compactMap { entry in
+            let keys = entry.keys.filter { $0.command(on: screen) == entry.command }
+            guard !keys.isEmpty else { return nil }
+            var listed = entry
+            listed.keys = keys
+            return listed
+        }
+    }
+
+    /// Nil: only a control does this.
+    public static func entry(for command: DeskCommand) -> Entry? { table.first { $0.command == command } }
 }
 
 // MARK: - Exposure

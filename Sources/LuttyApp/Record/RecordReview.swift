@@ -279,7 +279,8 @@ struct RecordReviewTransportBar: View {
             LuttyIconButton(
                 title: "Previous Frame",
                 systemImage: "backward.frame",
-                detail: "Step back one frame in the review take."
+                detail: "Step back one frame in the review take.",
+                shortcut: .previousFrame
             ) {
                 controller.stepFrames(-1)
             }
@@ -293,13 +294,14 @@ struct RecordReviewTransportBar: View {
             }
             .buttonStyle(LuttyButtonStyle(prominent: controller.isPlaying))
             .accessibilityLabel(controller.isPlaying ? "Pause Review" : "Play Review")
-            .optionTooltip(controller.isPlaying ? "Pause" : "Play", detail: "Play or pause the take (Space).")
+            .optionTooltip(controller.isPlaying ? "Pause" : "Play", detail: "Play or pause the take.", action: .playPause)
             .luttyDisabled(reason: loadingReason)
 
             LuttyIconButton(
                 title: "Next Frame",
                 systemImage: "forward.frame",
-                detail: "Step forward one frame in the review take."
+                detail: "Step forward one frame in the review take.",
+                shortcut: .nextFrame
             ) {
                 controller.stepFrames(1)
             }

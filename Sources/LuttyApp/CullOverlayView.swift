@@ -85,7 +85,8 @@ private struct CullOverlayContent: View {
             }
             if let position = workspace.cullBurstPosition(url) {
                 fact(position, systemImage: "square.stack", tint: nil)
-                    .optionTooltip("Burst", detail: "⌥← and ⌥→ step through it. Five stars for one of them settles the rest.")
+                    .optionTooltip("Burst", detail: "Five stars for one of them settles the rest.",
+                                   action: .previousInGroup, also: .nextInGroup)
             }
             if cull.showOverlay, let problem = CullBrowsing.problem(analysis) {
                 fact(problem, systemImage: "exclamationmark.triangle.fill", tint: LuttyTheme.warning)
@@ -98,6 +99,7 @@ private struct CullOverlayContent: View {
                     icon: "rectangle.split.2x1",
                     detail: "Shows this picture beside the best one in its burst.",
                     isSelected: cull.compareWithBest,
+                    shortcut: .compareGroupBest,
                     action: workspace.toggleCompareWithBest
                 )
                 .accessibilityLabel("Compare with best of burst")
@@ -526,7 +528,8 @@ private struct CompareBestView: View {
             .buttonStyle(.plain)
             .fixedSize()
             .accessibilityLabel("Compare zoom \(viewState.zoomReadout)")
-            .optionTooltip("Compare Zoom", detail: "How closely both pictures are shown. Hold Z to look closely.")
+            .optionTooltip("Compare Zoom", detail: "How closely both pictures are shown. Hold the key to look closely.",
+                           action: .closeLook)
 
             if hasFace || hasFocus {
                 LuttyChip(

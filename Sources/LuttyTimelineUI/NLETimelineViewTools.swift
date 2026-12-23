@@ -40,6 +40,7 @@ package struct NLETimelineViewTools: View {
                 title: "Magnetic Snapping",
                 systemImage: "arrow.right.and.line.vertical.and.arrow.left",
                 detail: "Pulls the playhead and edits to cuts, moments, titles and beats.",
+                shortcut: .toggleSnapping,
                 rank: .extra,
                 isOn: state.snappingEnabled,
                 unavailable: empty ?? (canSnap ? nil : "This timeline has nothing to snap to."),
@@ -51,6 +52,7 @@ package struct NLETimelineViewTools: View {
                 title: "Zoom Out Timeline",
                 systemImage: "minus.magnifyingglass",
                 detail: "Show more of the timeline at once.",
+                shortcut: .timelineZoomOut,
                 rank: .never,
                 unavailable: empty ?? (canZoom && !state.isFitted ? nil : "The whole timeline is already showing.")
             ) {
@@ -63,6 +65,7 @@ package struct NLETimelineViewTools: View {
                 title: "Fit Timeline",
                 systemImage: "arrow.left.and.right.square",
                 detail: "Show the whole timeline in the space there is.",
+                shortcut: .timelineFit,
                 rank: .never,
                 unavailable: empty ?? (state.isFitted ? "The whole timeline is already showing." : nil)
             ) {
@@ -74,6 +77,7 @@ package struct NLETimelineViewTools: View {
                 title: "Zoom In Timeline",
                 systemImage: "plus.magnifyingglass",
                 detail: "Look closer, to work on single frames.",
+                shortcut: .timelineZoomIn,
                 rank: .never,
                 unavailable: empty ?? (canZoom && !atLimit ? nil : "The timeline is already as close as it goes.")
             ) {

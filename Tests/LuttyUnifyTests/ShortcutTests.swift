@@ -8,7 +8,7 @@ import LuttyUnify
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct ShortcutTests {
     /// Every default key does one thing, also under the camera desk, and a clash the user makes is reported.
-    @Test func allDefaultShortcutsHaveZeroUnintendedCollisions() {
+    @Test func allDefaultShortcutsHaveZeroUnintendedCollisions() throws {
         var profile = ShortcutProfile()
         #expect(profile.validationProblems().isEmpty)
         for action in ShortcutAction.allCases {
@@ -33,9 +33,11 @@ struct ShortcutTests {
             }
         }
         // Every key of the finishing screen does what its table says, and none is there twice.
-        #expect(Set(FinishKey.list.map(\.display)).count == FinishKey.list.count)
+        let finishChords = FinishKey.list.flatMap(\.chords)
+        #expect(Set(finishChords).count == finishChords.count && Set(FinishKey.list.map(\.id)).count == FinishKey.list.count)
         for (key, action): (FinishKey, FinishCommand) in [
-            (.init(code: 36, character: "\r"), .main), (.init(code: 49, character: " "), .large), (.init(code: 53), .back),
+            (.init(code: 36, character: "\r"), .main), (.init(code: 76, character: "\u{3}"), .main),
+            (.init(code: 49, character: " "), .large), (.init(code: 53), .back),
             (.init(code: 124, shift: true), .move(.right, extending: true)), (.init(code: 0, character: "a"), .auto),
             (.init(code: 0, character: "a", command: true), .selectAll), (.init(code: 6, character: "z", command: true, shift: true), .redo),
             (.init(code: 7, character: "x"), .remove), (.init(code: 14, character: "e"), .openInEditor),
@@ -43,6 +45,14 @@ struct ShortcutTests {
             #expect(key.action == action)
         }
         #expect(FinishKey(code: 36, character: "\r", command: true).action == nil && FinishKey(code: 7, character: "x", command: true).action == nil)
+
+        // `?` opens the guide on both, so neither has another use for it.
+        for shift in [false, true] {
+            #expect(FinishKey(code: 44, character: "?", shift: shift).action == nil)
+            for screen: DeskScreen in [.connect, .pick, .shoot, .needsRemote, .webcam(deviceID: "1"), .transferOnly] {
+                #expect(DeskKey(code: 44, character: "?", shift: shift).command(on: screen) == nil)
+            }
+        }
 
         // The file commands and the camera keep the keys people know.
         let expected: [(ShortcutChord, ShortcutAction)] = [
@@ -55,15 +65,34 @@ struct ShortcutTests {
                     "\(chord.display)")
         }
 
-        // One key can serve scopes that are never active together. A clash in overlapping scopes is a problem.
+        // Only the guide has `?`, wherever the person is.
+        let question = ShortcutChord("?")
+        #expect(ShortcutAction.allCases.filter { profile.bindings(for: $0).contains(question) } == [.showShortcuts])
+        #expect(FixedKey.allCases.allSatisfy { !$0.chords.contains(question) })
+
+        // The current mode wins, then the tab, then the whole app.
         let arrow = ShortcutChord("left")
-        #expect(profile.matching(arrow, in: [.picture, .crop, .asset]) == .cropLeft)
-        #expect(profile.matching(arrow, in: [.media, .asset]) == .previousMedia)
-        #expect(profile.conflicts(for: arrow, assigning: .resetPicture) == [.previousFrame, .cropLeft])
-        #expect(profile.conflicts(for: arrow, assigning: .quickExport) == [.previousMedia, .previousFrame, .cropLeft])
-        profile.set(arrow, for: .resetPicture)
+        #expect(profile.matching(arrow, in: [.playback, .media, .picture, .crop]) == .cropLeft)
+        #expect(profile.matching(arrow, in: [.playback, .media]) == .previousMedia)
+        #expect(profile.matching(arrow, in: [.playback]) == .previousFrame)
+
+        // So a tab may hide a wider key, and only commands as narrow as each other clash.
+        #expect(profile.conflicts(for: arrow, assigning: .resetPicture).isEmpty)
+        #expect(profile.hidden(by: .resetPicture, using: arrow) == [.previousFrame])
+        #expect(profile.hiding(.resetPicture, using: arrow) == [.cropLeft])
+        #expect(profile.conflicts(for: arrow, assigning: .quickExport) == [.previousFrame])
+
+        // A key someone chose survives a default that clashes with it, and comes back from disk as it was.
+        profile.set(arrow, for: .quickExport)
+        profile.set(.init("z"), for: .enhance)
+        let loaded = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(profile))
+        #expect(loaded == profile && loaded.validationProblems().isEmpty)
+        #expect(loaded.bindings(for: .quickExport) == [arrow] && loaded.bindings(for: .previousFrame) == [.init(",")])
+        #expect(loaded.bindings(for: .enhance) == [.init("z")] && loaded.bindings(for: .toggleZoom).isEmpty)
+
+        // Two chosen keys that clash are a problem for each, and only Close Project may use ⌘W.
+        profile.set(arrow, for: .previousFrame)
         profile.set(.init("w", .command), for: .showHistory)
-        // The arrow clashes twice, and only Close Project may use ⌘W.
         #expect(profile.validationProblems().count == 3)
         #expect(ShortcutChord("w", .command).isReserved(for: .showHistory))
         #expect(!ShortcutChord("w", .command).isReserved(for: .closeProject))

@@ -499,7 +499,8 @@ struct StyleLayerMaskRow<BrushRefinement: View>: View {
             }
             .buttonStyle(LuttyButtonStyle(compact: true))
             .disabled(busy)
-            .optionTooltip("Detect Objects", detail: "Finds objects in the current frame so you can pick one.")
+            .optionTooltip("Detect Objects", detail: "Finds objects in the current frame so you can pick one.",
+                           action: .findObjects)
             .tutorialTarget(.maskObjects)
         }
     }

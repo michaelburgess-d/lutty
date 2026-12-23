@@ -59,17 +59,20 @@ def grade_and_view(cli, root):
     for page in ["media", "looks", "picture", "text", "export", "batch", "generation", "automation", "settings"]:
         assert cli.call("view", "page", page)["page"] == page
         assert cli.call("grade", "show")["crop"] == "1:1"
-    # Workflows and Repeat are one page named "automation"; Scheme 2 (UX-024) maps ⌥⌘8 to Workflows, ⌘9 to Export,
-    # ⌘? to Help, and ⌥⌘? to Updates.
+    # Workflows and Repeat are one page named "automation". ⌘9 opens Export and ⌘? Help. ⌃2 opens the second page of a tab.
     assert cli.call("view", "page", "workflows")["page"] == "automation"
-    workflow_key = '{"key":"8","command":true,"option":true}'
-    assert cli.call("ui", "action", "key", "--value", workflow_key)["state"]["page"] == "automation"
+    second_page = {"action": "key", "value": {"key": "2", "control": True}}
+    for tab, page in (("7", "automation"), ("2", "touchup"), ("3", "video-effects")):
+        opened = cli.call("ui", "action", "sequence", "--value", json.dumps([
+            {"action": "key", "value": {"key": tab, "command": True}}, second_page]))["state"]
+        assert opened["page"] == page and opened["shortcutAction"] == "secondPage", opened
     export_key = '{"key":"9","command":true}'
     assert cli.call("ui", "action", "key", "--value", export_key)["state"]["page"] == "export"
     help_key = '{"key":"?","command":true}'
     assert cli.call("ui", "action", "key", "--value", help_key)["state"]["page"] == "help"
-    updates_key = '{"key":"?","command":true,"option":true}'
-    assert cli.call("ui", "action", "key", "--value", updates_key)["state"]["page"] == "updates"
+    updates = cli.call("ui", "action", "sequence", "--value", json.dumps([
+        {"action": "key", "value": json.loads(help_key)}, second_page]))["state"]
+    assert updates["page"] == "updates"
     import_key = '{"key":"i","command":true,"shift":true}'
     assert cli.call("ui", "action", "key", "--value", import_key)["state"]["shortcutAction"] == "importMedia"
     render = root / "viewer.png"
@@ -755,7 +758,7 @@ def shot_match(cli, root):
     assert toggled.get("matchReference") is None
     keyed = cli.call("ui", "action", "key", "--value", json.dumps({"key": "v", "option": True}))["state"]
     assert keyed["shortcutAction"] == "toggleMatchReference" and keyed["matchReference"] == "side-by-side"
-    keyed = cli.call("ui", "action", "key", "--value", json.dumps({"key": "m", "option": True}))["state"]
+    keyed = cli.call("ui", "action", "key", "--value", json.dumps({"key": "r", "option": True}))["state"]
     assert keyed["shortcutAction"] == "matchToReference" and keyed["matchPicker"] is True
     cli.call("media", "select", second)
     cli.call("edit", "recipe", json.dumps({"shotMatch": None}))
@@ -763,6 +766,7 @@ def shot_match(cli, root):
     assert unmatched.get("matchReference") is None
     unmatched_key = cli.call("ui", "action", "key", "--value", json.dumps({"key": "v", "option": True}))["state"]
     assert unmatched_key.get("shortcutAction") is None and unmatched_key.get("matchReference") is None
+    assert unmatched_key["shortcutBlocked"] == "toggleMatchReference: Apply a Shot Match first"
 
     # Wave 3 (UX-280): `grade match apply --dry-run` warnings for near-black reference and shared creative Style.
     near_black = root / "near-black.png"
@@ -1140,9 +1144,10 @@ def depth_effects(cli, root):
     assert esc_state["pickingFocusPoint"] is False, esc_state
 
     # Page switch clears pickingFocusPoint
-    cli.call("ui", "action", "key", "--value", json.dumps({"key": "f"}))
-    page_state = cli.call("ui", "action", "key", "--value", json.dumps({"key": "1"}))["state"]
-    assert page_state["pickingFocusPoint"] is False, page_state
+    page_state = cli.call("ui", "action", "sequence", "--value", json.dumps([
+        {"action": "key", "value": {"key": "f"}}, {"action": "key", "value": {"key": "1", "command": True}},
+        {"action": "key", "value": {"key": "2", "command": True}}, {"action": "key", "value": {"key": "3", "control": True}}]))["state"]
+    assert page_state["page"] == "picture" and page_state["pickingFocusPoint"] is False, page_state
 
     # Selection change clears pickingFocusPoint
     cli.call("view", "page", "picture")

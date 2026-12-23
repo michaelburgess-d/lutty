@@ -3,33 +3,72 @@ import LuttyCore
 
 struct ShortcutMatch {
     enum Phase { case pressed, released, suppressedRepeat }
-    let action: ShortcutAction
+    let command: KeyCommand
+    let chord: ShortcutChord
     let phase: Phase
     /// Letting go of the key will arrive as `.released`.
     var isHeld = false
 }
 
+/// One key press, by every name a shortcut could know it by.
+struct ShortcutPress {
+    let chords: [ShortcutChord]
+    let typing: Bool
+    let inMainWindow: Bool
+}
+
 @MainActor
 final class ShortcutRouter {
     /// By key code, since two keys can be down at once.
-    private var held: [UInt16: (action: ShortcutAction, window: Int)] = [:]
+    private var held: [UInt16: (match: ShortcutMatch, window: Int)] = [:]
     /// Puts away whatever a held key is showing, when its release will never arrive.
     var onCancelHeld: () -> Void = {}
 
-    func match(_ event: NSEvent, scopes: Set<ShortcutScope>,
-               accepting: (ShortcutAction) -> Bool = { _ in true }) -> ShortcutMatch? {
+    /// What `event` means in `context`, which is only asked for when the key could mean something.
+    func match(_ event: NSEvent, in context: @autoclosure () -> ShortcutContext) -> ShortcutMatch? {
         if event.type == .keyUp, let held = held[event.keyCode], held.window == event.windowNumber {
             self.held[event.keyCode] = nil
-            return ShortcutMatch(action: held.action, phase: .released)
+            return ShortcutMatch(command: held.match.command, chord: held.match.chord, phase: .released)
         }
+        guard let press = Self.press(event) else { return nil }
+        var context = context()
+        // The fixed keys act on the project's window, not on one opened beside it.
+        if !press.inMainWindow {
+            context.fixedPlaces = []
+            context.escapeStep = nil
+        }
+        guard let (command, chord) = context.command(for: press.chords, in: LuttySettings.shared.shortcuts, typing: press.typing)
+        else { return nil }
+        let repeats: Bool
+        let isHeld: Bool
+        switch command {
+        case .action(let action):
+            repeats = action.repeats
+            isHeld = action.usesRelease(of: chord)
+        case .fixed(let key):
+            repeats = key.repeats
+            isHeld = false
+        }
+        if event.isARepeat && !repeats { return ShortcutMatch(command: command, chord: chord, phase: .suppressedRepeat) }
+        let match = ShortcutMatch(command: command, chord: chord, phase: .pressed, isHeld: isHeld)
+        if isHeld { held[event.keyCode] = (match, event.windowNumber) }
+        return match
+    }
+
+    /// Forgets a press that did nothing, so its release does nothing either.
+    func forget(_ event: NSEvent) { held[event.keyCode] = nil }
+
+    /// The keys `event` could stand for, or nil when it isn't a shortcut's business.
+    static func press(_ event: NSEvent) -> ShortcutPress? {
         guard event.type == .keyDown, !LuttySettings.shared.isRecordingShortcut,
               let window = event.window, window.isKeyWindow, !(window is NSPanel), !window.isSheet,
-              window.attachedSheet == nil, NSApp.modalWindow == nil, !Self.focusOwns(event) else { return nil }
+              window.attachedSheet == nil, NSApp.modalWindow == nil, !focusOwns(event) else { return nil }
         let textual = window.firstResponder as? NSTextView
         let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
-        let profile = LuttySettings.shared.shortcuts
-        let logical = Self.chord(event, physical: false)
-        guard logical?.isReserved != true else { return nil }
+        let logical = chord(event, physical: false)
+        // Tab is only ever a fixed key, which nobody can assign.
+        let isTab = logical?.key == "tab" && logical?.modifiers.isSubset(of: .shift) == true && !editingText
+        guard logical?.isReserved != true || isTab else { return nil }
         if editingText {
             if textual?.hasMarkedText() == true { return nil }
             if logical == ShortcutChord("z", .command) || logical == ShortcutChord("z", [.command, .shift]) {
@@ -38,26 +77,17 @@ final class ShortcutRouter {
         }
         if window.firstResponder is NSControl, let logical,
            logical.modifiers.isEmpty || logical.modifiers == .shift,
-           ["space", "return", "left", "right", "up", "down"].contains(logical.key) {
+           ["space", "return", "left", "right", "up", "down", "tab"].contains(logical.key) {
             return nil
         }
-        let candidates = [Self.chord(event, physical: true), logical, Self.shiftedSymbolChord(event)]
-        for chord in candidates.compactMap({ $0 }) {
-            let action = profile.matching(chord, in: scopes) { action in
-                guard !editingText || (chord.modifiers.contains(.command) && action.worksWhileTyping) else { return false }
-                return accepting(action)
-            }
-            guard let action else { continue }
-            if event.isARepeat && !action.repeats { return ShortcutMatch(action: action, phase: .suppressedRepeat) }
-            let isHeld = action.usesRelease(of: chord)
-            if isHeld { held[event.keyCode] = (action, event.windowNumber) }
-            return ShortcutMatch(action: action, phase: .pressed, isHeld: isHeld)
-        }
-        return nil
+        return ShortcutPress(chords: [chord(event, physical: true), logical, shiftedSymbolChord(event)].compactMap { $0 },
+                        typing: editingText, inMainWindow: window === NSApp.mainWindow)
     }
 
     func isHolding(_ actions: Set<ShortcutAction>) -> Bool {
-        held.values.contains { actions.contains($0.action) }
+        held.values.contains {
+            if case .action(let action) = $0.match.command { actions.contains(action) } else { false }
+        }
     }
 
     func cancelHeld() {

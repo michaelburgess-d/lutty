@@ -46,60 +46,75 @@ struct LuttyPaneMasthead: View {
         LuttyTheme.railAccent(for: page)
     }
 
-    private enum MediaMastheadSection: Hashable { case media, cull }
-    private enum RecordMastheadSection: Hashable { case capture, stream }
-
-    private static func mastheadIcon(for page: Page) -> String {
-        switch page {
-        case .video: "scissors"
-        case .updates: "arrow.down.circle"
-        default: page.icon
+    @ViewBuilder
+    private var mastheadTitle: some View {
+        let pages = TabPage.beside(page.automationName).filter(workspace.shows)
+        if page == .export, let kind = workspace.activeProject?.kind, kind == .reel || kind == .composite {
+            singleMastheadTitle(kind == .reel ? "Export Reel" : "Export Composite", identifier: "lutty.section.export",
+                                systemImage: kind == .reel ? "film.stack" : "rectangle.split.2x1")
+        } else if page == .generation {
+            CloudAIMastheadSwitcher(workspace: workspace, generation: workspace.generation, fit: mastheadFit, accent: tabAccent)
+        } else if pages.count > 1 {
+            LuttyWordSwitcher(words: pages.map(word), current: currentTabPage, fit: mastheadFit, accent: tabAccent,
+                              currentValue: "Current page") { workspace.open($0) }
+                .tutorialTarget(tutorialTarget)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(page.railPage.railLabel + " sections")
+                .accessibilityIdentifier(page == .export ? "lutty.export.deliveryMode"
+                                         : "lutty.sections." + page.railPage.automationName)
+        } else if let only = pages.first.map(word) {
+            singleMastheadTitle(only.title, accessibilityTitle: only.accessibilityTitle, identifier: only.identifier,
+                                hasLiveDot: only.hasLiveDot, systemImage: only.systemImage)
+                .tutorialTarget(tutorialTarget)
+        } else {
+            singleMastheadTitle(page == .unify ? page.railLabel(for: workspace.activeTabPolicy) : title,
+                                systemImage: page.icon)
         }
     }
 
-    @ViewBuilder
-    private var mastheadTitle: some View {
-        let policy = workspace.activeTabPolicy
+    private var currentTabPage: TabPage {
         switch page {
-        case .media:
-            mediaMastheadTitle(policy: policy)
-        case .generation:
-            cloudAIMastheadTitle
-        case .looks, .touchUp, .picture:
-            stylesMastheadTitle(policy: policy)
-        case .video, .videoEffects, .audio:
-            videoMastheadTitle(policy: policy)
-        case .unify:
-            composeMastheadTitle(policy: policy)
-        case .record:
-            recordMastheadTitle(policy: policy)
+        case .media: workspace.cull.isCullMode ? .cull : .media
+        case .touchUp: .touchUp
+        case .picture: .frame
+        case .video: .edit
+        case .videoEffects: .effects
+        case .audio: .audio
+        case .record: workspace.loadedRecord?.section == .stream ? .stream : .capture
+        case .unify: workspace.composeSection == .composite ? .composite : .reel
+        case .batch: .batch
+        case .automation: .workflows
+        case .generation: workspace.generation.section == .edit ? .cloudEdit : .generate
         case .export:
-            exportMastheadTitle
-        default:
-            let sections = page.sectionPages.filter { sectionPage in
-                switch sectionPage {
-                case .batch: policy.isVisible(.batch)
-                case .automation: policy.isVisible(.workflows)
-                case .help: policy.isVisible(.help)
-                case .updates: policy.isVisible(.updates)
-                default: true
-                }
+            switch workspace.batchExportMode {
+            case .files: .files
+            case .carousel: .carousel
+            case .exportSet: .sets
             }
-            if sections.count <= 1 {
-                let targetPage = sections.first ?? page
-                let resolvedTitle = sections.first?.sectionTitle ?? title
-                let resolvedAX = sections.first?.accessibilityTitle ?? title
-                let resolvedID = sections.first.map { "lutty.section." + $0.automationName }
-                singleMastheadTitle(
-                    resolvedTitle,
-                    accessibilityTitle: resolvedAX,
-                    identifier: resolvedID,
-                    systemImage: Self.mastheadIcon(for: targetPage)
-                )
-            } else {
-                sectionTitle(sections)
-            }
+        case .help: .help
+        case .updates: .updates
+        case .looks, .text, .settings: .look
         }
+    }
+
+    /// The page a tutorial step points at, when its word is in this title.
+    private var tutorialTarget: TutorialTarget? {
+        let expected = workspace.tutorials.expected
+        return switch page {
+        case .looks, .touchUp, .picture: expected == .tab(.touchUp) ? expected : .tab(.picture)
+        case .video, .videoEffects, .audio: expected == .tab(.videoEffects) ? expected : .tab(.audio)
+        case .batch, .automation: .tab(.automation)
+        case .help, .updates: .tab(.updates)
+        case .export: .exportSets
+        default: nil
+        }
+    }
+
+    private func word(_ tabPage: TabPage) -> LuttyWord<TabPage> {
+        let live = tabPage == .capture ? workspace.loadedRecord?.isRecording == true
+            : tabPage == .stream && workspace.loadedRecord?.stream.isOnAir == true
+        return tabPage.word(accessibilityTitle: live ? (tabPage == .capture ? "Capture, recording" : "Stream, on air") : nil,
+                            hasLiveDot: live)
     }
 
     private func singleMastheadTitle(
@@ -135,335 +150,68 @@ struct LuttyPaneMasthead: View {
         .accessibilityAddTraits(.isHeader)
         .accessibilityIdentifier(identifier ?? "lutty.masthead.title")
     }
-
-    private var cloudAIMastheadTitle: some View {
-        CloudAIMastheadSwitcher(
-            generation: workspace.generation,
-            fit: mastheadFit,
-            accent: LuttyTheme.railAccent(for: .generation)
-        )
-    }
-
-    @ViewBuilder
-    private func mediaMastheadTitle(policy: ProjectTabPolicy) -> some View {
-        let current: MediaMastheadSection = workspace.cull.isCullMode ? .cull : .media
-        let allWords: [(tab: ProjectTab, word: LuttyWord<MediaMastheadSection>)] = [
-            (.media, LuttyWord(.media, title: "Media", accessibilityTitle: Page.media.accessibilityTitle,
-                               detail: "Browse and filter photos and videos in the current folder.",
-                               systemImage: "photo.on.rectangle.angled",
-                               shortcut: .mediaTab, identifier: "lutty.section.media")),
-            (.cull, LuttyWord(.cull, title: "Cull", accessibilityTitle: "Cull, sort pictures and bursts",
-                              detail: "Give the good ones five stars (P) and reject the weak ones (X).",
-                              systemImage: "checkmark.circle",
-                              shortcut: .toggleCullMode, identifier: "lutty.section.cull")),
-        ]
-        let words = allWords.filter { policy.isVisible($0.tab) }.map(\.word)
-        if words.count <= 1 {
-            let only = words.first
-            singleMastheadTitle(
-                only?.title ?? "Media",
-                accessibilityTitle: only?.accessibilityTitle ?? Page.media.accessibilityTitle,
-                identifier: only?.identifier ?? "lutty.section.media",
-                systemImage: only?.systemImage ?? "photo.on.rectangle.angled"
-            )
-        } else {
-            LuttyWordSwitcher(words: words, current: current, fit: mastheadFit, accent: tabAccent,
-                              currentValue: "Current page") { chosen in
-                switch chosen {
-                case .media:
-                    workspace.setCullMode(false)
-                    if workspace.page != .media { workspace.page = .media }
-                    workspace.tutorials.perform(.tab(.media))
-                case .cull:
-                    if workspace.page != .media { workspace.page = .media }
-                    workspace.setCullMode(true)
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Media sections")
-            .accessibilityIdentifier("lutty.sections.media")
-        }
-    }
-
-    @ViewBuilder
-    private func stylesMastheadTitle(policy: ProjectTabPolicy) -> some View {
-        let allWords: [(tab: ProjectTab, word: LuttyWord<Page>)] = [
-            (.styles, LuttyWord(.looks, title: "Look", accessibilityTitle: Page.looks.accessibilityTitle,
-                                detail: Page.looks.detail, systemImage: "camera.filters",
-                                shortcut: .stylesTab, identifier: "lutty.section.looks")),
-            (.picture, LuttyWord(.touchUp, title: "TouchUp", accessibilityTitle: Page.touchUp.accessibilityTitle,
-                                 detail: Page.touchUp.detail, systemImage: "bandage",
-                                 shortcut: nil, identifier: "lutty.section.touchup")),
-            (.picture, LuttyWord(.picture, title: "Frame", accessibilityTitle: Page.picture.accessibilityTitle,
-                                 detail: Page.picture.detail, systemImage: "crop",
-                                 shortcut: .pictureTab, identifier: "lutty.section.picture")),
-        ]
-        let words = allWords.filter { policy.isVisible($0.tab) }.map(\.word)
-        let subtabTutorialTarget: TutorialTarget = workspace.tutorials.expected == .tab(.touchUp)
-            ? .tab(.touchUp)
-            : .tab(.picture)
-        if words.count <= 1 {
-            let only = words.first
-            singleMastheadTitle(
-                only?.title ?? "Look",
-                accessibilityTitle: only?.accessibilityTitle ?? Page.looks.accessibilityTitle,
-                identifier: only?.identifier ?? "lutty.section.looks",
-                systemImage: only?.systemImage ?? "camera.filters"
-            )
-            .tutorialTarget(subtabTutorialTarget)
-        } else {
-            LuttyWordSwitcher(words: words, current: page, fit: mastheadFit, accent: tabAccent,
-                              currentValue: "Current page") { chosen in
-                guard workspace.page != chosen else { return }
-                workspace.page = chosen
-                workspace.tutorials.perform(.tab(chosen))
-            }
-            .tutorialTarget(subtabTutorialTarget)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Styles sections")
-            .accessibilityIdentifier("lutty.sections.looks")
-        }
-    }
-
-    @ViewBuilder
-    private func videoMastheadTitle(policy: ProjectTabPolicy) -> some View {
-        let allWords: [(tab: ProjectTab, word: LuttyWord<Page>)] = [
-            (.video, LuttyWord(.video, title: "Edit", accessibilityTitle: Page.video.accessibilityTitle,
-                               detail: Page.video.detail, systemImage: "scissors",
-                               shortcut: Page.video.shortcut, identifier: "lutty.section.video")),
-            (.videoEffects, LuttyWord(.videoEffects, title: "Effects", accessibilityTitle: Page.videoEffects.accessibilityTitle,
-                                      detail: Page.videoEffects.detail, systemImage: "wand.and.stars",
-                                      shortcut: Page.videoEffects.shortcut, identifier: "lutty.section.videoEffects")),
-            (.audio, LuttyWord(.audio, title: "Audio", accessibilityTitle: Page.audio.accessibilityTitle,
-                               detail: Page.audio.detail, systemImage: "waveform",
-                               shortcut: .audioTab, identifier: "lutty.section.audio")),
-        ]
-        let words = allWords.filter { policy.isVisible($0.tab) }.map(\.word)
-        let subtabTutorialTarget: TutorialTarget = workspace.tutorials.expected == .tab(.videoEffects)
-            ? .tab(.videoEffects)
-            : .tab(.audio)
-        if words.count <= 1 {
-            let only = words.first
-            singleMastheadTitle(
-                only?.title ?? "Edit",
-                accessibilityTitle: only?.accessibilityTitle ?? Page.video.accessibilityTitle,
-                identifier: only?.identifier ?? "lutty.section.video",
-                systemImage: only?.systemImage ?? "scissors"
-            )
-            .tutorialTarget(subtabTutorialTarget)
-        } else {
-            LuttyWordSwitcher(words: words, current: page, fit: mastheadFit, accent: tabAccent,
-                              currentValue: "Current page") { chosen in
-                guard workspace.page != chosen else { return }
-                workspace.page = chosen
-                workspace.tutorials.perform(.tab(chosen))
-            }
-            .tutorialTarget(subtabTutorialTarget)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Video sections")
-            .accessibilityIdentifier("lutty.sections.video")
-        }
-    }
-
-    @ViewBuilder
-    private func composeMastheadTitle(policy: ProjectTabPolicy) -> some View {
-        let allWords: [(tab: ProjectTab, word: LuttyWord<ComposeSection>)] = [
-            (.unify, LuttyWord(.unify, title: "Reel", accessibilityTitle: "Reel, build a storyboard reel",
-                               detail: "Combine selected photos and videos into one finished reel with a shared style.",
-                               systemImage: "film.stack",
-                               shortcut: .unifyTab, identifier: "lutty.section.unify")),
-            (.composite, LuttyWord(.composite, title: "Composite", accessibilityTitle: "Composite, arrange multi-source scenes",
-                                   detail: "Arrange camera, screen, and media sources into multi-scene compositions.",
-                                   systemImage: "rectangle.split.2x1",
-                                   shortcut: .recordCompositeTab, identifier: "lutty.section.composite")),
-        ]
-        let words = allWords.filter { policy.isVisible($0.tab) }.map(\.word)
-        if words.count == 1, let only = words.first {
-            switch only.id {
-            case .unify:
-                singleMastheadTitle(
-                    "Reel",
-                    accessibilityTitle: "Reel, build a storyboard reel",
-                    identifier: "lutty.section.unify",
-                    systemImage: "film.stack"
-                )
-            case .composite:
-                singleMastheadTitle(
-                    "Composite",
-                    accessibilityTitle: "Composite, arrange multi-source scenes",
-                    identifier: "lutty.section.composite",
-                    systemImage: "rectangle.split.2x1"
-                )
-            }
-        } else if words.isEmpty {
-            singleMastheadTitle(
-                policy.composeRailLabel,
-                identifier: "lutty.section.unify",
-                systemImage: Page.unify.railIcon(for: policy)
-            )
-        } else {
-            LuttyWordSwitcher(words: words, current: workspace.composeSection, fit: mastheadFit, accent: tabAccent,
-                              currentValue: "Current section") { chosen in
-                switch chosen {
-                case .unify:
-                    workspace.composeSection = .unify
-                case .composite:
-                    workspace.openCompositeTab()
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Compose sections")
-            .accessibilityIdentifier("lutty.sections.unify")
-        }
-    }
-
-    @ViewBuilder
-    private func recordMastheadTitle(policy: ProjectTabPolicy) -> some View {
-        let current: RecordMastheadSection = (workspace.loadedRecord?.section == .stream) ? .stream : .capture
-        let captureLive = workspace.loadedRecord?.isRecording == true
-        let streamLive = workspace.loadedRecord?.stream.isOnAir == true
-        let allWords: [(tab: ProjectTab, word: LuttyWord<RecordMastheadSection>)] = [
-            (.recordCapture, LuttyWord(.capture, title: "Capture",
-                                       accessibilityTitle: captureLive ? "Capture, recording" : "Capture",
-                                       detail: RecordSection.capture.detail,
-                                       systemImage: "record.circle",
-                                       shortcut: .recordCaptureTab,
-                                       identifier: "lutty.section.capture",
-                                       hasLiveDot: captureLive)),
-            (.recordStream, LuttyWord(.stream, title: "Stream",
-                                      accessibilityTitle: streamLive ? "Stream, on air" : "Stream",
-                                      detail: RecordSection.stream.detail,
-                                      systemImage: "antenna.radiowaves.left.and.right",
-                                      shortcut: .recordStreamTab,
-                                      identifier: "lutty.section.stream",
-                                      hasLiveDot: streamLive)),
-        ]
-        let words = allWords.filter { policy.isVisible($0.tab) }.map(\.word)
-        if words.count == 1, let only = words.first {
-            singleMastheadTitle(
-                only.title,
-                accessibilityTitle: only.accessibilityTitle,
-                identifier: only.identifier,
-                hasLiveDot: only.hasLiveDot,
-                systemImage: only.systemImage
-            )
-        } else if words.isEmpty {
-            singleMastheadTitle("Record", identifier: "lutty.section.record", systemImage: "record.circle")
-        } else {
-            LuttyWordSwitcher(words: words, current: current, fit: mastheadFit, accent: tabAccent,
-                              currentValue: "Current section") { chosen in
-                switch chosen {
-                case .capture:
-                    workspace.record.section = .capture
-                case .stream:
-                    workspace.record.section = .stream
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Record sections")
-            .accessibilityIdentifier("lutty.sections.record")
-        }
-    }
-
-    @ViewBuilder
-    private var exportMastheadTitle: some View {
-        if workspace.activeProject?.kind == .reel {
-            singleMastheadTitle(
-                "Export Reel",
-                accessibilityTitle: "Export Reel",
-                identifier: "lutty.section.export",
-                systemImage: "film.stack"
-            )
-        } else if workspace.activeProject?.kind == .composite {
-            singleMastheadTitle(
-                "Export Composite",
-                accessibilityTitle: "Export Composite",
-                identifier: "lutty.section.export",
-                systemImage: "rectangle.split.2x1"
-            )
-        } else {
-            let mode = workspace.batchExportMode
-            let words: [LuttyWord<BatchExportMode>] = [
-                LuttyWord(.files, title: "Files", accessibilityTitle: "Files export",
-                          detail: "Export each file using its Photo or Video preset.",
-                          systemImage: "doc.on.doc",
-                          identifier: "lutty.section.export.files"),
-                LuttyWord(.carousel, title: "Carousel", accessibilityTitle: "Carousel export",
-                          detail: "Split a wide photo into seamless slides or export an ordered multi-slide carousel.",
-                          systemImage: "rectangle.split.3x1",
-                          identifier: "lutty.section.export.carousel"),
-                LuttyWord(.exportSet, title: "Sets", accessibilityTitle: "Export Sets",
-                          detail: "Export every compatible preset in a named Export Set.",
-                          systemImage: "square.stack.3d.up",
-                          identifier: "lutty.section.export.sets"),
-            ]
-            LuttyWordSwitcher(words: words, current: mode, fit: mastheadFit, accent: tabAccent,
-                              currentValue: "Current deliverable") { chosen in
-                if chosen == .exportSet { workspace.tutorials.perform(.exportSets) }
-                guard workspace.batchExportMode != chosen else { return }
-                workspace.batchExportMode = chosen
-                if chosen == .carousel && workspace.effectiveCarouselDeliveryMode == .splitPanorama {
-                    workspace.ensureValidCarouselSplitSlideCount()
-                }
-                workspace.persistExportConfigurationChange()
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Export deliverable")
-            .accessibilityValue(mode.mastheadTitle)
-            .accessibilityIdentifier("lutty.export.deliveryMode")
-            .tutorialTarget(.exportSets)
-        }
-    }
-
-    private func sectionTitle(_ sections: [Page]) -> some View {
-        LuttyWordSwitcher(words: sections.map { section in
-            LuttyWord(section, title: section.sectionTitle, accessibilityTitle: section.accessibilityTitle,
-                      detail: section.detail, systemImage: Self.mastheadIcon(for: section),
-                      shortcut: section.shortcut,
-                      identifier: "lutty.section." + section.automationName)
-        }, current: page, fit: mastheadFit, accent: tabAccent, currentValue: "Current page") { section in
-            guard workspace.page != section else { return }
-            workspace.page = section
-            workspace.tutorials.perform(.tab(section))
-        }
-        // A section without its own rail icon, such as Workflows, is a tutorial step's target: the title that holds
-        // it is highlighted.
-        .tutorialTarget(sections.first { $0.railPage != $0 }.map(TutorialTarget.tab))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(page.railPage.rawValue + " sections")
-        .accessibilityIdentifier("lutty.sections." + page.railPage.automationName)
-    }
 }
 
 /// Observes `GenerationWorkspace.section` directly so switching between Cloud AI's `Generate` and `Edit` sub-tabs
 /// (from the masthead or from TouchUp › Cloud AI) updates the active underline without forcing `Workspace` to forward
 /// every generation property change.
 private struct CloudAIMastheadSwitcher: View {
+    let workspace: Workspace
     @ObservedObject var generation: GenerationWorkspace
     let fit: LuttyWordFit
     let accent: Color
 
     var body: some View {
-        let words: [LuttyWord<CloudAISection>] = [
-            LuttyWord(.generate, title: "Generate",
-                      accessibilityTitle: "Generate, create images or videos with Cloud AI",
-                      detail: "Generate images or videos with optional paid OpenRouter models after upfront cost approval.",
-                      systemImage: "sparkles",
-                      identifier: "lutty.section.generation.generate"),
-            LuttyWord(.edit, title: "Edit",
-                      accessibilityTitle: "Edit, Cloud Edit an existing photo, video frame, or clip",
-                      detail: "Send the selected photo, video frame, or short clip to Cloud Edit with upfront cost approval.",
-                      systemImage: "wand.and.stars",
-                      identifier: "lutty.section.generation.edit"),
-        ]
-        LuttyWordSwitcher(words: words, current: generation.section, fit: fit, accent: accent,
-                          currentValue: "Current section") { chosen in
-            generation.selectSection(chosen)
-        }
+        LuttyWordSwitcher(words: [TabPage.generate, .cloudEdit].map { $0.word() },
+                          current: generation.section == .edit ? .cloudEdit : .generate, fit: fit, accent: accent,
+                          currentValue: "Current page") { workspace.open($0) }
         .tutorialTarget(TutorialTarget.tab(.generation))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Cloud AI sections")
         .accessibilityIdentifier("lutty.sections.generation")
+    }
+}
+
+extension TabPage {
+    /// This page's word at the top of its tab. The key is the page's own, then any command that opens it from anywhere.
+    func word(accessibilityTitle: String? = nil, hasLiveDot: Bool = false) -> LuttyWord<TabPage> {
+        let words: (spoken: String, detail: String, image: String, identifier: String, also: ShortcutAction?) = switch self {
+        case .media: ("Media", "Browse and filter photos and videos in the current folder.",
+                      "photo.on.rectangle.angled", "media", nil)
+        case .cull: ("Cull, sort pictures and bursts", "Give the good ones five stars and reject the weak ones.",
+                     "checkmark.circle", "cull", .toggleCullMode)
+        case .capture: ("Capture", RecordSection.capture.detail, "record.circle", "capture", .recordCaptureTab)
+        case .stream: ("Stream", RecordSection.stream.detail, "antenna.radiowaves.left.and.right", "stream", .recordStreamTab)
+        case .reel: ("Reel, build a storyboard reel",
+                     "Combine selected photos and videos into one finished reel with a shared style.", "film.stack", "unify", nil)
+        case .composite: ("Composite, arrange multi-source scenes",
+                          "Arrange camera, screen, and media sources into multi-scene compositions.",
+                          "rectangle.split.2x1", "composite", .recordCompositeTab)
+        case .generate: ("Generate, create images or videos with Cloud AI",
+                         "Generate images or videos with optional paid OpenRouter models after upfront cost approval.",
+                         "sparkles", "generation.generate", nil)
+        case .cloudEdit: ("Edit, Cloud Edit an existing photo, video frame, or clip",
+                          "Send the selected photo, video frame, or short clip to Cloud Edit with upfront cost approval.",
+                          "wand.and.stars", "generation.edit", nil)
+        case .files: ("Files export", "Export each file using its Photo or Video preset.", "doc.on.doc", "export.files", nil)
+        case .carousel: ("Carousel export", "Split a wide photo into seamless slides or export an ordered multi-slide carousel.",
+                         "rectangle.split.3x1", "export.carousel", nil)
+        case .sets: ("Export Sets", "Export every compatible preset in a named Export Set.",
+                     "square.stack.3d.up", "export.sets", nil)
+        case .look: (Page.looks.accessibilityTitle, Page.looks.detail, "camera.filters", "looks", nil)
+        case .touchUp: (Page.touchUp.accessibilityTitle, Page.touchUp.detail, "bandage", "touchup", nil)
+        case .frame: (Page.picture.accessibilityTitle, Page.picture.detail, "crop", "picture", .pictureTab)
+        case .edit: (Page.video.accessibilityTitle, Page.video.detail, "scissors", "video", nil)
+        case .effects: (Page.videoEffects.accessibilityTitle, Page.videoEffects.detail, "wand.and.stars", "videoEffects", nil)
+        case .audio: (Page.audio.accessibilityTitle, Page.audio.detail, "waveform", "audio", .audioTab)
+        case .batch: (Page.batch.accessibilityTitle, Page.batch.detail, Page.batch.icon, "batch", nil)
+        case .workflows: (Page.automation.accessibilityTitle, Page.automation.detail, Page.automation.icon, "automation", .automationTab)
+        case .help: (Page.help.accessibilityTitle, Page.help.detail, Page.help.icon, "help", nil)
+        case .updates: (Page.updates.accessibilityTitle, Page.updates.detail, "arrow.down.circle", "updates", .updatesTab)
+        }
+        return LuttyWord(self, title: title, accessibilityTitle: accessibilityTitle ?? words.spoken, detail: words.detail,
+                         systemImage: words.image, shortcut: action, also: words.also,
+                         identifier: "lutty.section." + words.identifier, hasLiveDot: hasLiveDot)
     }
 }
 
@@ -748,11 +496,13 @@ struct LuttyWord<Value: Hashable>: Identifiable {
     let detail: String
     var systemImage: String? = nil
     var shortcut: ShortcutAction?
+    /// A second command that opens the same thing.
+    var also: ShortcutAction?
     let identifier: String
     var hasLiveDot: Bool = false
 
     init(_ id: Value, title: String, accessibilityTitle: String? = nil, detail: String,
-         systemImage: String? = nil, shortcut: ShortcutAction? = nil, identifier: String,
+         systemImage: String? = nil, shortcut: ShortcutAction? = nil, also: ShortcutAction? = nil, identifier: String,
          hasLiveDot: Bool = false) {
         self.id = id
         self.title = title
@@ -760,6 +510,7 @@ struct LuttyWord<Value: Hashable>: Identifiable {
         self.detail = detail
         self.systemImage = systemImage
         self.shortcut = shortcut
+        self.also = also
         self.identifier = identifier
         self.hasLiveDot = hasLiveDot
     }
@@ -1013,7 +764,7 @@ private struct LuttySwitcherWord<Value: Hashable>: View {
             open()
             return .handled
         }
-        .optionTooltip(word.accessibilityTitle, detail: word.detail, action: word.shortcut)
+        .optionTooltip(word.accessibilityTitle, detail: word.detail, action: word.shortcut, also: word.also)
         .accessibilityLabel(word.accessibilityTitle)
         .accessibilityValue(current ? currentValue : "")
         .accessibilityAddTraits(current ? [.isSelected, .isHeader] : [])

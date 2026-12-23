@@ -202,7 +202,8 @@ struct StyleBrushToolBlock: View {
                 .buttonStyle(LuttyButtonStyle(compact: true))
                 .fixedSize(horizontal: true, vertical: false)
                 .accessibilityLabel("Stop brushing")
-                .optionTooltip("Stop Brushing", detail: "Exits brush painting mode while keeping your painted strokes.")
+                .optionTooltip("Stop Brushing", detail: "Exits brush painting mode while keeping your painted strokes.",
+                               action: .toggleBrush)
             }
         }
     }
@@ -230,7 +231,8 @@ struct StyleBrushToolBlock: View {
                 .accessibilityLabel("Snap brush strokes to object edges")
                 .optionTooltip(
                     "Snap to Edges",
-                    detail: "Treats your stroke as an object selection and snaps the mask cleanly to its edges."
+                    detail: "Treats your stroke as an object selection and snaps the mask cleanly to its edges.",
+                    action: .toggleStickyBrush
                 )
                 .tutorialTarget(.maskSticky)
 
@@ -246,7 +248,8 @@ struct StyleBrushToolBlock: View {
                 accessibilityTitle: "Brush Size",
                 undoable: false
             )
-            .optionTooltip("Brush Size", detail: "Brush diameter as a percentage of the picture's shorter side. Press \(smallerBrushKey) or \(largerBrushKey) to resize.")
+            .optionTooltip("Brush Size", detail: "Brush diameter as a percentage of the picture's shorter side.",
+                           action: .smallerRetouchBrush, also: .largerRetouchBrush)
 
             LuttyInlineSliderRow(
                 title: "Hardness",
@@ -260,7 +263,8 @@ struct StyleBrushToolBlock: View {
                 accessibilityTitle: "Brush Hardness",
                 undoable: false
             )
-            .optionTooltip("Brush Hardness", detail: "Percentage of the brush radius that stays solid before its edge softens.")
+            .optionTooltip("Brush Hardness", detail: "Percentage of the brush radius that stays solid before its edge softens.",
+                           action: .retouchSofterBrush, also: .retouchHarderBrush)
 
             LuttyInlineSliderRow(
                 title: "Feather",
@@ -426,14 +430,6 @@ struct StyleBrushToolBlock: View {
     }
 
     // MARK: - Helpers
-
-    private var smallerBrushKey: String {
-        settings.shortcuts.bindings(for: .smallerRetouchBrush).first?.display ?? "["
-    }
-
-    private var largerBrushKey: String {
-        settings.shortcuts.bindings(for: .largerRetouchBrush).first?.display ?? "]"
-    }
 
     private var snapModeNote: String {
         if brush.erases {

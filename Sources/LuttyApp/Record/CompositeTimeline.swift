@@ -189,7 +189,8 @@ private struct CompositePlayControls: View {
 
             if let speedBadge {
                 LuttyStatusPill(speedBadge, tint: LuttyTheme.accent, style: .badge)
-                    .optionTooltip("Playback Speed", detail: "Playing at \(speedBadge). Press K to go back to normal speed.")
+                    .optionTooltip("Playback Speed", detail: "Playing at \(speedBadge). The Stop key goes back to normal speed.",
+                                   action: .stop)
             }
 
             if playback.halfScaleActive {

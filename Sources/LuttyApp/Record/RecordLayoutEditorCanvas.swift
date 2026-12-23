@@ -307,16 +307,14 @@ private struct RecordLayoutGuidesMenuLabel: View {
 ///
 /// Supports click-selection, drag with magnetic snap guides (`⌘` bypasses), 8-point resize handles
 /// (`⇧` locks aspect ratio, `⌥` scales symmetrically around center, double-clicking a corner handle
-/// tweaks corner radius), keyboard navigation (`Tab`/`⇧Tab`, `Arrow`/`⇧+Arrow`, `⌫`, `⌘D`),
+/// tweaks corner radius), the keys in `FixedKey.Place.layoutStudio` and its neighbours,
 /// image drag-and-drop, and a complete 7-group right-click Studio context menu.
 struct RecordLayoutEditorCanvas: View {
     let studio: RecordLayoutStudioAdapter
     let canvasSize: CGSize
     /// When `false` (e.g. read-only Export preview in `CompositeStage`), disables slot selection, drag/resize
-    /// handles, drop targets, context menus, and keyboard capture while still rendering passive safe margins (`HCI-B2`).
+    /// handles, drop targets and context menus while still rendering passive safe margins (`HCI-B2`).
     var interactive: Bool = true
-    var allowKeyboardCapture: Bool = true
-    var suppressTabKey: Bool = false
     /// Invoked when the user double-clicks a slot or overlay part on the canvas to open its inspector config.
     var onInspectPart: ((String) -> Void)? = nil
     /// Asked first when a title card is double-clicked, with the point on the canvas. True when typing started there.
@@ -411,15 +409,6 @@ struct RecordLayoutEditorCanvas: View {
                 }
             }
 
-            // Scoped keyboard monitor (Tab/⇧Tab, Arrow/⇧+Arrow, Delete, ⌘D, ⌘Z/⇧⌘Z)
-            if allowKeyboardCapture && effectiveEditable {
-                RecordStudioKeyMonitorView(
-                    isEnabled: true,
-                    onKeyEvent: handleKeyEvent
-                )
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-            }
         }
         .allowsHitTesting(interactive)
         .frame(width: max(1, canvasSize.width), height: max(1, canvasSize.height))
@@ -1179,70 +1168,6 @@ struct RecordLayoutEditorCanvas: View {
         LuttyNativeMenu.addItem(to: menu, title: "Bottom Right") { studio.applyQuickResize(.pip(size, .bottomRight), to: id) }
     }
 
-    // MARK: - Keyboard Handling
-
-    private func handleKeyEvent(_ event: NSEvent) -> Bool {
-        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-
-        // Duplicate custom part: ⌘D
-        if mods == [.command], event.keyCode == 2,
-           let id = studio.selectedPartID, studio.isCustomPart(id) {
-            studio.duplicateCustomPart(id)
-            return true
-        }
-
-        // Tab / ⇧Tab cycles selection
-        if event.keyCode == 48, !suppressTabKey, (mods.isEmpty || mods == [.shift]) {
-            studio.cycleSelection(forward: !mods.contains(.shift))
-            return true
-        }
-
-        // Escape clears selection, or exits Layout Studio when nothing is selected (UX-111)
-        if event.keyCode == 53, mods.isEmpty {
-            if studio.selectedPartID != nil {
-                studio.onSelectPart(nil)
-                return true
-            }
-            if let exitStudio = studio.onExitStudio {
-                exitStudio()
-                return true
-            }
-        }
-
-        // Backspace / Forward Delete deletes selected unlocked custom part (core slots guarded)
-        if (event.keyCode == 51 || event.keyCode == 117), mods.isEmpty,
-           let id = studio.selectedPartID, studio.isCustomPart(id), !studio.isLocked(id) {
-            studio.deleteCustomPart(id)
-            return true
-        }
-
-        // Arrow / ⇧+Arrow nudges selected unlocked part by 1 px / 10 px on the logical canvas
-        guard studio.selectedPartID != nil,
-              mods.isEmpty || mods == [.shift],
-              !ShortcutRouter.focusOwns(event) else { // A resize handle with focus moves by itself.
-            return false
-        }
-        let pixels = mods.contains(.shift) ? 10.0 : 1.0
-        let stepX = pixels / max(1.0, Double(studio.logicalCanvasSize.width))
-        let stepY = pixels / max(1.0, Double(studio.logicalCanvasSize.height))
-        switch event.keyCode {
-        case 123: // Left
-            studio.nudgeSelected(dx: -stepX, dy: 0)
-            return true
-        case 124: // Right
-            studio.nudgeSelected(dx: stepX, dy: 0)
-            return true
-        case 125: // Down
-            studio.nudgeSelected(dx: 0, dy: stepY)
-            return true
-        case 126: // Up
-            studio.nudgeSelected(dx: 0, dy: -stepY)
-            return true
-        default:
-            return false
-        }
-    }
-
     // MARK: - Drag & Drop Media onto Slots & Canvas
 
     @MainActor
@@ -1347,98 +1272,5 @@ struct RecordLayoutEditorCanvas: View {
                 }
             }
         }
-    }
-}
-
-// MARK: - Scoped Local Key Monitor
-
-/// Installs an `NSEvent` local key-down monitor while the Studio canvas is mounted and interactive,
-/// carefully yielding whenever a text field, modal sheet, or panel has keyboard focus.
-private struct RecordStudioKeyMonitorView: NSViewRepresentable {
-    let isEnabled: Bool
-    let onKeyEvent: @MainActor (NSEvent) -> Bool
-
-    @MainActor
-    final class Coordinator {
-        private final class MonitorBox: @unchecked Sendable {
-            var monitor: Any?
-            func remove() {
-                guard let token = monitor else { return }
-                monitor = nil
-                if Thread.isMainThread {
-                    NSEvent.removeMonitor(token)
-                } else {
-                    DispatchQueue.main.async { NSEvent.removeMonitor(token) }
-                }
-            }
-        }
-
-        private let box = MonitorBox()
-        var isEnabled = false
-        var onKeyEvent: (@MainActor (NSEvent) -> Bool)?
-
-        func install() {
-            guard box.monitor == nil else { return }
-            box.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                let handled = MainActor.assumeIsolated { () -> Bool in
-                    guard let self, self.isEnabled, !CameraDesk.coversWindow, let handler = self.onKeyEvent else { return false }
-                    guard let window = event.window,
-                          window === NSApp.mainWindow,
-                          window.isKeyWindow,
-                          !(window is NSPanel),
-                          !window.isSheet,
-                          window.attachedSheet == nil,
-                          NSApp.modalWindow == nil,
-                          !LuttySettings.shared.isRecordingShortcut else {
-                        return false
-                    }
-                    if let textView = window.firstResponder as? NSTextView,
-                       textView.isEditable || textView.isFieldEditor || textView.hasMarkedText() {
-                        return false
-                    }
-                    if window.firstResponder is NSTextField || window.firstResponder is NSControl {
-                        return false
-                    }
-                    return handler(event)
-                }
-                return handled ? nil : event
-            }
-        }
-
-        func remove() {
-            box.remove()
-        }
-
-        deinit {
-            box.remove()
-        }
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator()
-    }
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView(frame: .zero)
-        context.coordinator.isEnabled = isEnabled
-        context.coordinator.onKeyEvent = onKeyEvent
-        if isEnabled {
-            context.coordinator.install()
-        }
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        context.coordinator.isEnabled = isEnabled
-        context.coordinator.onKeyEvent = onKeyEvent
-        if isEnabled {
-            context.coordinator.install()
-        } else {
-            context.coordinator.remove()
-        }
-    }
-
-    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
-        coordinator.remove()
     }
 }

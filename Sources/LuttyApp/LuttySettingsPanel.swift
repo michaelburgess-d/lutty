@@ -123,7 +123,8 @@ struct LuttySettingsPinnedHeader: View {
                 )
                 .optionTooltip(
                     "Search Settings",
-                    detail: "Search across all settings. Changes apply immediately; edits to media are separate and undoable."
+                    detail: "Search across all settings. Changes apply immediately; edits to media are separate and undoable.",
+                    action: .focusSearch
                 )
 
                 Menu {
@@ -762,11 +763,11 @@ struct LuttySettingsPanel: View {
                 cancelRecording()
                 model.pendingConflict = nil
                 settings.shortcuts = ShortcutProfile()
-                model.message = .done("Shortcuts reset to factory defaults (Scheme \(ShortcutProfile.currentSchemeVersion)).")
+                model.message = .done("Shortcuts reset to the factory defaults.")
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Reset all \(ShortcutAction.allCases.count) shortcuts to Scheme \(ShortcutProfile.currentSchemeVersion) defaults? This can’t be undone.")
+            Text("Reset all \(ShortcutAction.allCases.count) shortcuts to the factory defaults? This can’t be undone.")
         }
         .alert("Reset All Global Recording Cues?", isPresented: $model.confirmingResetAllCues) {
             Button("Export Shortcuts First…") {
@@ -923,6 +924,13 @@ struct LuttySettingsPanel: View {
                             recordGroupShortcutRows(entry.actions)
                         } else {
                             ForEach(entry.actions, id: \.self) { shortcutRow($0) }
+                            if entry.actions.contains(where: TabPage.actions.contains) {
+                                Text("A Mac with several desktops can use ⌃1, ⌃2 and ⌃3 to switch between them. If a page’s key does that instead, change it here, or turn it off in System Settings › Keyboard › Keyboard Shortcuts › Mission Control.")
+                                    .font(LuttyTheme.secondaryFont)
+                                    .foregroundStyle(LuttyTheme.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.top, 8)
+                            }
                         }
                     }
                 }
@@ -978,16 +986,11 @@ struct LuttySettingsPanel: View {
                         model.includeCheatSheetExporter = true
                     }
                     Divider()
-                    Button(
-                        settings.shortcuts.usesCurrentScheme
-                            ? "Reset All Shortcuts…"
-                            : "Reset All to Scheme \(ShortcutProfile.currentSchemeVersion)…",
-                        role: .destructive
-                    ) {
+                    Button("Reset All Shortcuts…", role: .destructive) {
                         cancelRecording()
                         model.confirmingResetAllShortcuts = true
                     }
-                    .disabled(settings.shortcuts.overrides.isEmpty && settings.shortcuts.usesCurrentScheme)
+                    .disabled(settings.shortcuts.overrides.isEmpty)
                 }
             }
             LuttyFlowLayout(spacing: 8, rowSpacing: 6) {
@@ -1078,11 +1081,6 @@ struct LuttySettingsPanel: View {
                     ForEach(layoutActions, id: \.self) { shortcutRow($0) }
                 }
             }
-            Text("macOS Mission Control uses ⌃1–⌃3 for Switch to Desktop when enabled in System Settings › Keyboard › Keyboard Shortcuts › Mission Control. Rebind Show Capture, Composite, or Stream above if they clash.")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 8)
         }
     }
 
@@ -1113,12 +1111,9 @@ struct LuttySettingsPanel: View {
 
     private var shortcutProfileControls: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
-            if !settings.shortcuts.usesCurrentScheme {
-                LuttyRowNote("Using legacy Scheme \(settings.shortcuts.schemeVersion) defaults to preserve your custom shortcuts. Choose Reset All from the ⋯ menu to switch to Scheme \(ShortcutProfile.currentSchemeVersion).")
-            }
             if let message = model.message {
                 LuttyBanner(severity: message.severity, message: message.text, dismissal: .dismiss { model.message = nil })
-            } else if settings.shortcuts.usesCurrentScheme {
+            } else {
                 LuttyRowNote("Import, export, print a cheat sheet, or reset all shortcuts from the ⋯ menu above. Use a row’s ⋯ menu to bind a fixed physical key.")
             }
         }
@@ -1162,27 +1157,27 @@ struct LuttySettingsPanel: View {
         }.count
     }
 
-    /// Actions in non-overlapping scopes that intentionally share a bound chord with `action` (`UX-123`).
-    private func nonOverlappingSharedActions(for action: ShortcutAction) -> [ShortcutAction] {
-        let bindings = settings.shortcuts.bindings(for: action)
-        guard !bindings.isEmpty else { return [] }
-        var seen: Set<ShortcutAction> = []
-        var result: [ShortcutAction] = []
-        for chord in bindings {
-            let conflicting = Set(settings.shortcuts.conflicts(for: chord, assigning: action))
-            for other in ShortcutAction.allCases where other != action && !conflicting.contains(other) {
-                if settings.shortcuts.bindings(for: other).contains(chord), seen.insert(other).inserted {
-                    result.append(other)
-                }
+    /// Which commands give their key up to `action` where it works, and which take its key in their own tab or mode.
+    private func keyPrecedence(for action: ShortcutAction) -> String? {
+        let profile = settings.shortcuts
+        var parts: [String] = []
+        for chord in profile.bindings(for: action) {
+            let hides = profile.hidden(by: action, using: chord).map(\.title)
+            if !hides.isEmpty {
+                parts.append("In \(action.scope(for: chord).settingsBadgeTitle), \(chord.display) does this instead of \(hides.formatted(.list(type: .or))).")
+            }
+            for (scope, others) in Dictionary(grouping: profile.hiding(action, using: chord), by: { $0.scope(for: chord) })
+                .sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+                parts.append("In \(scope.settingsBadgeTitle), \(chord.display) is \(others.map(\.title).formatted(.list(type: .or))).")
             }
         }
-        return result
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
     /// One shortcut: clean single-line `title + chord + ⋯` (`A5-22`), with scope and intentional reuse in tooltip,
     /// and inline conflict resolution when a recorded chord collides (`UX-123`).
     private func shortcutRow(_ action: ShortcutAction) -> some View {
-        let shared = nonOverlappingSharedActions(for: action)
+        let precedence = keyPrecedence(for: action)
         let currentBinding = chordLabel(action)
         let isCustom = settings.shortcuts.overrides[action.rawValue] != nil
         let chordTooltipDetail: String = {
@@ -1190,10 +1185,7 @@ struct LuttySettingsPanel: View {
                 "Binding: \(currentBinding)\(isCustom ? " (custom)" : "")",
                 "Scope: \(action.scope.settingsBadgeTitle)",
             ]
-            if let firstShared = shared.first {
-                let extra = shared.count > 1 ? " (+\(shared.count - 1))" : ""
-                parts.append("Also: \(shortcutTitle(firstShared)) in \(firstShared.scope.settingsBadgeTitle)\(extra)")
-            }
+            if let precedence { parts.append(precedence) }
             parts.append("Click to record a new shortcut.")
             return parts.joined(separator: " · ")
         }()
@@ -1259,6 +1251,9 @@ struct LuttySettingsPanel: View {
             }
             .frame(minHeight: 30)
 
+            // Only for a key someone chose. The defaults’ own sharing is in the tooltip.
+            if isCustom, let precedence { LuttyRowNote(precedence) }
+
             // Inline conflict resolution directly on the active row (`UX-123`).
             if let assignment = model.pendingConflict, assignment.action == action {
                 VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
@@ -1270,9 +1265,12 @@ struct LuttySettingsPanel: View {
                                         detail: "Assign this shortcut here and clear the conflicting binding.",
                                         prominent: true, showsTitle: true) {
                             var profile = settings.shortcuts
-                            for conflict in assignment.conflicts { profile.set(nil, for: conflict) }
-                            if let chord = assignment.chord { profile.set(chord, for: assignment.action) }
-                            else { profile.reset(assignment.action) }
+                            if let chord = assignment.chord {
+                                _ = profile.assign(chord, to: assignment.action, replacing: true)
+                            } else {
+                                for conflict in assignment.conflicts { profile.set(nil, for: conflict) }
+                                profile.reset(assignment.action)
+                            }
                             settings.shortcuts = profile
                             model.pendingConflict = nil
                         }
@@ -1306,7 +1304,7 @@ struct LuttySettingsPanel: View {
         case .nudgeUp: "Nudge Crop Up"
         case .nudgeDown: "Nudge Crop Down"
         case .resetPicture: "Reset Picture"
-        case .disableStyle: "Disable Style"
+        case .toggleStyle: "Style On or Off"
         case .deleteOverlay: "Delete Overlay"
         case .revealOutput: "Reveal Export"
         case .focusGenerationPrompt: "Focus Prompt"
@@ -1545,7 +1543,7 @@ struct LuttySettingsPanel: View {
     }
 
     private func resetShortcut(_ action: ShortcutAction) {
-        let defaults = action.defaults(forScheme: settings.shortcuts.schemeVersion)
+        let defaults = action.defaults
         let conflicting = Set(defaults.flatMap { settings.shortcuts.conflicts(for: $0, assigning: action) })
         if conflicting.isEmpty {
             settings.shortcuts.reset(action)

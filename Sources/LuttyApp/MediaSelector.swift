@@ -360,7 +360,7 @@ struct MediaSelector: View {
             }
             if displayedMedia.count > 1 && role == .choose {
                 arrow("Previous File", detail: "Show the previous file in the preview. The selection does not change.",
-                      icon: "chevron.left", enabled: (index ?? 0) > 0) {
+                      icon: "chevron.left", key: .previousMedia, enabled: (index ?? 0) > 0) {
                     if let index, index > 0 { workspace.chooseMedia(displayedMedia[index - 1], modifiers: []) }
                 }
                 .padding(.bottom, clearance)
@@ -440,7 +440,7 @@ struct MediaSelector: View {
             .frame(height: height + clearance)
             if displayedMedia.count > 1 && role == .choose {
                 arrow("Next File", detail: "Show the next file in the preview. The selection does not change.",
-                      icon: "chevron.right", enabled: (index ?? -1) + 1 < displayedMedia.count) {
+                      icon: "chevron.right", key: .nextMedia, enabled: (index ?? -1) + 1 < displayedMedia.count) {
                     let next = (index ?? -1) + 1
                     if displayedMedia.indices.contains(next) { workspace.chooseMedia(displayedMedia[next], modifiers: []) }
                 }
@@ -558,9 +558,10 @@ struct MediaSelector: View {
         }
     }
 
-    private func arrow(_ title: String, detail: String, icon: String, enabled: Bool,
+    private func arrow(_ title: String, detail: String, icon: String, key: ShortcutAction, enabled: Bool,
                        action: @escaping () -> Void) -> some View {
-        TrayIconButton(title: title, systemImage: icon, detail: detail,
+        // The arrow keys step through photos only on the Media tab.
+        TrayIconButton(title: title, systemImage: icon, detail: detail, shortcut: workspace.page == .media ? key : nil,
                        size: CGSize(width: 24, height: 30), action: action)
             .disabled(!enabled)
     }
@@ -960,11 +961,11 @@ private struct MediaSelectorSelectBadge: View {
     let title: String
     let selected: Bool
     let large: Bool
-    let shown: [URL]?
+    let shown: () -> [URL]?
 
     var body: some View {
         Button {
-            workspace.toggleSelection(url, extends: MediaTileClick.modifiers().contains(.shift), shown: shown)
+            workspace.toggleSelection(url, extends: MediaTileClick.modifiers().contains(.shift), shown: shown())
         } label: {
             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                 .font((large ? LuttyTheme.bodyFont : LuttyTheme.secondaryFont).weight(.semibold))
@@ -990,7 +991,7 @@ private struct MediaSelectorTileBadge: View {
     let role: TraySelectorRole
     let selected: Bool
     let large: Bool
-    let shown: [URL]?
+    let shown: () -> [URL]?
 
     var body: some View {
         switch role {
@@ -1189,8 +1190,12 @@ private struct MediaSelectorStripTileContent: View, Equatable {
     let size: CGSize
 
     nonisolated static func == (left: Self, right: Self) -> Bool {
-        left.state.shows(right.state) && left.size == right.size && left.shown == right.shown
+        left.state.shows(right.state) && left.size == right.size && (left.state.cullActive || left.shown == right.shown)
     }
+
+    /// The files a Shift-click takes its range from. Every mark in Cull changes them, so there they are read on the click
+    /// instead of redrawing each tile.
+    private var shownNow: [URL] { state.cullActive ? interaction.cullFiles : shown }
 
     var body: some View {
         let _ = BodyCounts.note("MediaSelectorStripTile")
@@ -1204,7 +1209,7 @@ private struct MediaSelectorStripTileContent: View, Equatable {
         let hasStoryboardIssue = role == .storyboardMembership && unify?.issues[url] != nil
 
         ZStack(alignment: .topTrailing) {
-            Button { MediaSelectorHelpers.activate(url, role: role, shown: shown, workspace: workspace, interaction: interaction) } label: {
+            Button { MediaSelectorHelpers.activate(url, role: role, shown: shownNow, workspace: workspace, interaction: interaction) } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     ZStack {
                         Color.black
@@ -1303,7 +1308,7 @@ private struct MediaSelectorStripTileContent: View, Equatable {
                 role: role,
                 selected: state.selected,
                 large: false,
-                shown: shown
+                shown: { shownNow }
             )
             .padding(.top, 3)
             .padding(.trailing, 4)
@@ -1464,7 +1469,7 @@ private struct MediaSelectorGridTileContent: View, Equatable {
                 role: role,
                 selected: state.selected,
                 large: true,
-                shown: shown
+                shown: { shown }
             )
             .padding(6)
         }
@@ -2648,7 +2653,7 @@ struct SelectorFilterPopover: View {
         let hasMetadataFilters = !workspace.mediaFilter.isEmpty
         ScrollView {
             VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
-                Text("Filter Media  ⌘F").font(LuttyTheme.bodyFont.weight(.semibold))
+                Text(ShortcutAction.focusSearch.named("Filter Media")).font(LuttyTheme.bodyFont.weight(.semibold))
                 VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                     if workspace.traySelectorRole == .compositeSources {
                         LuttySegments(
@@ -2781,6 +2786,9 @@ private final class SelectorInteraction: ObservableObject {
         if cullURLs.tiles != tiles { cullURLs = (tiles, tiles.map(\.url)) }
         return cullURLs.urls
     }
+
+    /// The files of those tiles, for a click.
+    var cullFiles: [URL] { cullURLs.urls }
 }
 
 /// The system scroller style, which follows the pointing device and the Show Scroll Bars setting.

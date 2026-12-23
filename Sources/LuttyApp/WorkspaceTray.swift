@@ -495,7 +495,7 @@ private struct ShotSuggestionsReviewPill: View {
                 .buttonStyle(.plain)
                 .font(LuttyTheme.captionFont.weight(.semibold))
                 .foregroundStyle(LuttyTheme.accent)
-                Text("or split by hand (B)")
+                Text(ShortcutAction.split.named("or split by hand"))
                     .font(LuttyTheme.captionFont)
                     .foregroundStyle(LuttyTheme.secondary)
                 Button("Dismiss") {

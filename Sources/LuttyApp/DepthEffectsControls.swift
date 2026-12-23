@@ -96,7 +96,8 @@ struct DepthEffectsControls: View {
             LuttyIconMenu(
                 title: "Depth Overlay",
                 systemImage: session.overlayMode == .off ? "square.3.layers.3d" : "square.3.layers.3d.top.filled",
-                detail: "Show how far away each part of the picture is, or what is in focus."
+                detail: "Show how far away each part of the picture is, or what is in focus.",
+                shortcut: .toggleDepthOverlay
             ) {
                 ForEach(DepthOverlayMode.allCases, id: \.self) { mode in
                     Button {

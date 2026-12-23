@@ -337,6 +337,8 @@ final class CameraDesk: ObservableObject {
         start()
         watch()
         isOpen = true
+        // It may have come up by itself, over a guide to keys that no longer work.
+        workspace.shortcutGuide.close()
         openedAt = LuttyProfiler.active.map { _ in DispatchTime.now().uptimeNanoseconds }
         if case .arrived = notice { dismissNotice() }
         busyTask?.cancel()
@@ -365,6 +367,7 @@ final class CameraDesk: ObservableObject {
     func leave() {
         guard isOpen else { return }
         isOpen = false
+        workspace.shortcutGuide.close(.camera)
         arrivals.markAnswered()
         stopWork()
         handover.stop()
@@ -1479,9 +1482,15 @@ final class CameraDesk: ObservableObject {
         if let command = key.command(on: screen) {
             // A step that comes late is left out, so the pictures stop when the key is let go.
             if event.isARepeat, ProcessInfo.processInfo.systemUptime - event.timestamp > 0.1 { return true }
+            // First, so nothing that opens finds the guide in front of it.
+            if workspace.shortcutGuide.isOpen, canRun(command) { workspace.shortcutGuide.ran(keepsOpen: command == .switchScreen) }
             if command == .closeLook { if !event.isARepeat { beginCloseLook(key: event.keyCode) } } else {
                 perform(command, isRepeat: event.isARepeat)
             }
+            return true
+        }
+        if workspace.isGuideKey(event) {
+            workspace.toggleShortcutGuide()
             return true
         }
         return !key.isForSystem
@@ -1511,29 +1520,74 @@ final class CameraDesk: ObservableObject {
         }
     }
 
-    private func mainAction() {
+    /// Whether a key would do something now. The guide leaves out the ones that would not.
+    func canRun(_ command: DeskCommand) -> Bool {
+        switch command {
+        case .leave, .fullScreen: true
+        case .main: solidButton != nil
+        case .switchScreen: Self.tabSwitchesScreen && canSwitchScreen
+        case .pile, .auto: hasControls
+        case .look: hasControls && looks.count > 1
+        case .move: hasControls && rows.pictures.count > 1
+        case .step: hasControls && selection.current.map { burst(of: $0).count > 1 } == true
+        case .mark, .toggleStars: hasControls && selection.current != nil
+        case .closeLook: hasControls && current?.kind == .photo
+        case .undo: hasControls && marks.canUndo
+        case .redo: hasControls && marks.canRedo
+        case .deliver: hasControls && targetCount > 0 && !work.isRunning
+        case .shutter: hasControls && connection == .ready && !shoot.isRecording
+        case .record: hasControls && connection == .ready
+        }
+    }
+
+    /// The pictures or live view are on screen, and not a panel in their place.
+    private var hasControls: Bool {
+        guard screen.showsPictures, receiver.page == nil else { return false }
+        switch connection {
+        case .failed, .released: return false
+        case .connecting where roll.items.isEmpty: return false
+        default: return screen == .shoot || !roll.items.isEmpty
+        }
+    }
+
+    /// The one solid button on the screen, which Return presses.
+    enum SolidButton: Equatable {
+        case tryAgain, readAgain, receive, openCopied, style, deliver, backToPick, privacySettings
+        case openRecord(String)
+    }
+
+    /// Nil: there is none, or it can't be pressed now.
+    var solidButton: SolidButton? {
         switch screen {
         case .pick, .shoot:
-            if case .failed = connection {
-                tryAgain()
-            } else if connection == .released {
-                tryAgain()
-            } else if case .stopped = receiver.state, screen == .pick, roll.items.isEmpty {
-                startReceiving()
-            } else if case .failed = listing, screen == .pick, roll.items.isEmpty {
-                if offersReceiving { startReceiving() } else { readAgain() }
-            } else if handover.progress != nil, screen == .pick {
-                handover.openNow()
-            } else if isStyling {
-                style()
-            } else {
-                deliver(destination)
-            }
-        case .webcam(let deviceID): openRecord(deviceID)
-        case .needsRemote: show(shooting: false)
+            if case .failed = connection { return .tryAgain }
+            if connection == .released { return .tryAgain }
+            if case .stopped = receiver.state, screen == .pick, roll.items.isEmpty { return .receive }
+            if case .failed = listing, screen == .pick, roll.items.isEmpty { return offersReceiving ? .receive : .readAgain }
+            if let progress = handover.progress, screen == .pick { return progress.isWaiting && progress.done > 0 ? .openCopied : nil }
+            if isStyling { return .style }
+            return targetCount > 0 && !work.isRunning ? .deliver : nil
+        case .webcam(let deviceID): return .openRecord(deviceID)
+        case .needsRemote: return .backToPick
         case .connect:
-            if blockedCamera != nil { openPrivacySettings() } else if receiver.isSetUp { startReceiving() }
-        case .transferOnly: break
+            if blockedCamera != nil { return .privacySettings }
+            return receiver.isSetUp ? .receive : nil
+        case .transferOnly: return nil
+        }
+    }
+
+    private func mainAction() {
+        switch solidButton {
+        case .tryAgain: tryAgain()
+        case .readAgain: readAgain()
+        case .receive: startReceiving()
+        case .openCopied: handover.openNow()
+        case .style: style()
+        case .deliver: deliver(destination)
+        case .backToPick: show(shooting: false)
+        case .privacySettings: openPrivacySettings()
+        case .openRecord(let deviceID): openRecord(deviceID)
+        case nil: break
         }
     }
 

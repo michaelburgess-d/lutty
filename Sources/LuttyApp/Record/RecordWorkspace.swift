@@ -21,14 +21,6 @@ extension RecordSection {
         }
     }
 
-    var shortcut: ShortcutAction {
-        switch self {
-        case .capture: .recordCaptureTab
-        case .composite: .recordCompositeTab
-        case .stream: .recordStreamTab
-        }
-    }
-
     var detail: String {
         switch self {
         case .capture: "Choose a camera, microphone and screen, then record them as separate, synced files."
@@ -1747,11 +1739,12 @@ final class RecordWorkspace: ObservableObject {
     var statusTrayActiveRecordingStatus: String? {
         guard phase == .recording else { return nil }
         let onAir = stream.isOnAir ? " · On Air" : ""
+        let stopKey = LuttySettings.shared.shortcuts.bindings(for: .startRecording).first?.display
         let recording = "Recording · \(activeTakeTitle) · \(elapsedText)\(onAir) — "
         if stream.isOnAir, LuttySettings.shared.choice(StopCueChoice.self) == .recordingAndBroadcast {
-            return recording + "⌘↩ stops the recording, \(stopCueKeyDisplay) also goes off air"
+            return recording + (stopKey.map { "\($0) stops the recording, " } ?? "") + "\(stopCueKeyDisplay) \(stopKey == nil ? "stops the recording and" : "also") goes off air"
         }
-        return recording + "⌘↩ or \(stopCueKeyDisplay) stops the recording"
+        return recording + (stopKey.map { "\($0) or " } ?? "") + "\(stopCueKeyDisplay) stops the recording"
     }
 
     /// Name of the most recent committed Capture layout action (UXP-7).

@@ -112,7 +112,7 @@ struct ProjectSettingsSheet: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                Text("Applies to this project only. App-wide preferences are in Lutty Settings (⌘,).")
+                Text("Applies to this project only. App-wide preferences are in \(ShortcutAction.settingsTab.named("Lutty Settings")).")
                     .font(LuttyTheme.captionFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)

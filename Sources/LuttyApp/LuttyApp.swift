@@ -255,7 +255,7 @@ private struct WorkspaceAutoTaskWatcher: View {
 
     var body: some View {
         Color.clear
-            .task(id: workspace.autoTaskKey) { await workspace.refreshAuto() }
+            .task(id: workspace.autoTaskKey) { await workspace.refreshAutoWhenSettled() }
     }
 }
 
@@ -1251,13 +1251,14 @@ private struct HelpMenuCommands: View {
         }
             .disabled(loaded.isDisabled)
             .help(loaded.tooltip(whenEnabled: "See what is new in each Lutty release."))
-        Button("Keyboard Shortcuts…") {
-            workspace.requestedSettingsSection = .shortcuts
-            if workspace.page != .settings { workspace.page = .settings }
-            workspace.showLayoutRegion(.inspector)
-        }
-        .disabled(loaded.isDisabled)
-        .help(loaded.tooltip(whenEnabled: "View and customise keyboard shortcuts in Settings."))
+        Button(MenuShortcutHelper.singleKeyTitle("Keyboard Shortcuts", action: .showShortcuts, in: settings.shortcuts),
+               action: workspace.toggleShortcutGuide)
+            .menuShortcut(.showShortcuts, in: settings.shortcuts)
+            .disabled(loaded.isDisabled)
+            .help(loaded.tooltip(whenEnabled: "See every key that works on this screen."))
+        Button("Customise Shortcuts…", action: workspace.customiseShortcuts)
+            .disabled(loaded.isDisabled)
+            .help(loaded.tooltip(whenEnabled: "Change keyboard shortcuts in Settings."))
         Button("Command Palette…", action: workspace.openCommandPalette)
             .disabled(loaded.isDisabled)
             .help(loaded.tooltip(whenEnabled: "Search commands, tabs, styles, and files."))

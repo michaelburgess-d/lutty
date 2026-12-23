@@ -6,7 +6,8 @@ package struct LuttyIconButton: View {
     package let title: String
     package let systemImage: String
     package var detail: String?
-    package var shortcut: ShortcutAction?
+    /// The key that does the same.
+    package var key: ControlKey?
     package var role: ButtonRole?
     package var prominent = false
     package var showsTitle = false
@@ -25,7 +26,7 @@ package struct LuttyIconButton: View {
         }
             .buttonStyle(LuttyButtonStyle(prominent: prominent))
             .accessibilityLabel(title)
-            .optionTooltip(title, detail: detail ?? "", action: shortcut)
+            .optionTooltip(title, detail: detail ?? "", key: key)
     }
 
     package init(
@@ -33,6 +34,7 @@ package struct LuttyIconButton: View {
         systemImage: String,
         detail: String? = nil,
         shortcut: ShortcutAction? = nil,
+        key: ControlKey? = nil,
         role: ButtonRole? = nil,
         prominent: Bool = false,
         showsTitle: Bool = false,
@@ -41,7 +43,7 @@ package struct LuttyIconButton: View {
         self.title = title
         self.systemImage = systemImage
         self.detail = detail
-        self.shortcut = shortcut
+        self.key = key ?? shortcut.map { .action($0) }
         self.role = role
         self.prominent = prominent
         self.showsTitle = showsTitle
@@ -147,6 +149,8 @@ package struct LuttySplitButton<MenuContent: View>: View {
     package var menuDetail: String = ""
     package var actionIdentifier: String? = nil
     package var menuIdentifier: String? = nil
+    /// The key that does the same as the main part, which shows it after its title.
+    package var key: ControlKey? = nil
     package let action: () -> Void
     @ViewBuilder package let menuContent: () -> MenuContent
 
@@ -172,7 +176,7 @@ package struct LuttySplitButton<MenuContent: View>: View {
                             .foregroundStyle(prominent ? foreground : (tint ?? LuttyTheme.accent))
                             .accessibilityHidden(true)
                     }
-                    Text(title)
+                    Text(key?.display.map { "\(title)  \($0)" } ?? title)
                         .font(LuttyTheme.secondaryFont.weight(prominent ? .semibold : .medium))
                         .foregroundStyle(foreground)
                         .lineLimit(1)
@@ -192,7 +196,7 @@ package struct LuttySplitButton<MenuContent: View>: View {
             .onHover { hoverAction.isHovered = $0 }
             .accessibilityLabel(title)
             .modifier(OptionalAccessibilityIdentifier(id: actionIdentifier))
-            .optionTooltip(title, detail: detail)
+            .optionTooltip(title, detail: detail, key: key)
 
             Rectangle()
                 .fill(separatorColor)
@@ -253,6 +257,7 @@ package struct LuttySplitButton<MenuContent: View>: View {
         menuDetail: String = "",
         actionIdentifier: String? = nil,
         menuIdentifier: String? = nil,
+        key: ControlKey? = nil,
         action: @escaping () -> Void,
         @ViewBuilder menuContent: @escaping () -> MenuContent
     ) {
@@ -265,6 +270,7 @@ package struct LuttySplitButton<MenuContent: View>: View {
         self.menuDetail = menuDetail
         self.actionIdentifier = actionIdentifier
         self.menuIdentifier = menuIdentifier
+        self.key = key
         self.action = action
         self.menuContent = menuContent
     }
@@ -287,6 +293,7 @@ package struct LuttyIconMenu<Content: View>: View {
     package var detail: String?
     /// Why the menu can't be used now. Disables and dims it, and replaces its tooltip and spoken hint.
     package var disabledReason: String?
+    package var shortcut: ShortcutAction?
     @ViewBuilder package let content: () -> Content
     @StateObject private var hover = LuttyHoverBox()
 
@@ -309,7 +316,7 @@ package struct LuttyIconMenu<Content: View>: View {
         .luttyPressFocus()
         .onHover { hover.isHovered = $0 }
         .accessibilityLabel(title)
-        .optionTooltip(title, detail: detail ?? "")
+        .optionTooltip(title, detail: detail ?? "", action: shortcut)
         .luttyDisabled(reason: disabledReason, title: title)
     }
 
@@ -318,12 +325,14 @@ package struct LuttyIconMenu<Content: View>: View {
         systemImage: String,
         detail: String? = nil,
         disabledReason: String? = nil,
+        shortcut: ShortcutAction? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.title = title
         self.systemImage = systemImage
         self.detail = detail
         self.disabledReason = disabledReason
+        self.shortcut = shortcut
         self.content = content
     }
 }
@@ -541,6 +550,8 @@ package struct LuttySegments<Value: Hashable>: View {
     package let showsTitle: Bool
     package var detail: (Value) -> String = { _ in "" }
     package var shortcut: (Value) -> ShortcutAction? = { _ in nil }
+    /// For keys that aren't commands people can change.
+    package var key: (Value) -> ControlKey? = { _ in nil }
 
     package init(
         title: String,
@@ -566,7 +577,8 @@ package struct LuttySegments<Value: Hashable>: View {
         showsTitle: Bool,
         symbol: ((Value) -> String)? = nil,
         detail: @escaping (Value) -> String = { _ in "" },
-        shortcut: @escaping (Value) -> ShortcutAction? = { _ in nil }
+        shortcut: @escaping (Value) -> ShortcutAction? = { _ in nil },
+        key: @escaping (Value) -> ControlKey? = { _ in nil }
     ) {
         self.title = title
         _selection = selection
@@ -575,6 +587,7 @@ package struct LuttySegments<Value: Hashable>: View {
         self.showsTitle = showsTitle
         self.detail = detail
         self.shortcut = shortcut
+        self.key = key
     }
 
     package var body: some View {
@@ -619,7 +632,8 @@ package struct LuttySegments<Value: Hashable>: View {
                 .luttyPressFocus(cornerRadius: LuttyTheme.fieldCornerRadius - 1)
                 .accessibilityLabel(choice.title)
                 .accessibilityAddTraits(selected ? .isSelected : [])
-                .optionTooltip(choice.title, detail: detail(choice.id), action: shortcut(choice.id))
+                .optionTooltip(choice.title, detail: detail(choice.id),
+                               key: key(choice.id) ?? shortcut(choice.id).map { ControlKey.action($0) })
             }
         }
         .padding(3)

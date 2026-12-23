@@ -520,8 +520,9 @@ package extension ShortcutAction {
         case .helpTab: ["tutorials", "guide", "learn", "feedback"]
         case .updatesTab: ["changelog", "release notes", "what's new"]
         case .generationTab: ["ai", "openrouter", "generate"]
-        case .automationTab: ["workflows", "macro", "repeat"]
-        case .workflowsTab: ["automation", "batch workflow", "macro"]
+        case .automationTab: ["automation", "batch workflow", "macro", "repeat"]
+        case .firstPage, .secondPage, .thirdPage: ["page", "section", "sub tab"]
+        case .showShortcuts: ["shortcuts", "keys", "cheat sheet", "keyboard", "hotkeys"]
         case .commandPalette: ["quick open", "find command", "launcher"]
         case .toggleInspector: ["sidebar", "right panel", "inspector visibility", "properties panel"]
         case .resetUI: ["reset layout", "default layout", "restore panels", "interface"]
@@ -647,7 +648,7 @@ package extension ShortcutAction {
         case .toggleFrameEffectsPreview: ["live frame fx", "paused frame", "motion blur", "temporal denoise"]
 
         // Styles
-        case .disableStyle: ["mute layer", "hide look", "toggle style"]
+        case .toggleStyle: ["disable style", "mute layer", "hide look", "toggle style"]
         case .toggleBrush: ["paint mask", "style brush", "local brush"]
         case .undoStroke: ["revert paint", "remove brushstroke", "undo mask"]
         case .moveStyleUp: ["raise layer", "reorder up", "bring forward"]
@@ -668,6 +669,7 @@ package extension ShortcutAction {
 
         // Delivery
         case .quickExport: ["instant export", "repeat export", "last preset"]
+        case .applyBatch: ["apply to selected", "batch apply", "run batch", "enhance batch"]
         case .exportBatch: ["export selection", "bulk render", "batch deliver"]
         case .grabFrame: ["still", "snapshot", "grab frame", "export frame"]
         case .copyFrame: ["clipboard frame", "copy still", "screenshot"]

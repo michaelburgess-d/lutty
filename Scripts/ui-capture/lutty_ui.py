@@ -15,7 +15,7 @@ Needs: a Lutty.app without the hardened runtime (ad-hoc release or dev builds), 
   Scripts/ui-capture/lutty_ui.py press REGEX [--index N]  # AXPress, regex over the AX label (see `list`)
   Scripts/ui-capture/lutty_ui.py menu REGEX [--index N]   # record that element's menu to OUT/menus/
   Scripts/ui-capture/lutty_ui.py list REGEX | dump
-  Scripts/ui-capture/lutty_ui.py tour [--app PATH] [--out DIR] [--passes video,photo,tray,complex] [--project PATH] [--project-kind KIND] [--capture-hub] [--examples]
+  Scripts/ui-capture/lutty_ui.py tour [--app PATH] [--out DIR] [--passes video,photo,tray,guide,complex] [--project PATH] [--project-kind KIND] [--capture-hub] [--examples]
   Scripts/ui-capture/lutty_ui.py project-tour [--app PATH] [--out DIR] [--keep]
   Scripts/ui-capture/lutty_ui.py stop
 
@@ -180,10 +180,19 @@ class Session:
     def pick(self, menu_pattern: str, path: str, index=0, settle=0.9) -> str:
         """Choose an item (path 'Sub > Item'; a trailing * matches a title prefix) from a control's menu without the
         menu ever showing."""
-        (self.raw / "pick.txt").unlink(missing_ok=True)
         if self.menu(menu_pattern, "pick-scratch", index) is None:
             return "no menu"
         (self.out / "menus" / "pick-scratch.txt").unlink(missing_ok=True)
+        return self.pick_recorded(path, settle)
+
+    def pick_main(self, path: str, settle=0.9) -> str:
+        """Choose an item (path 'View > Item') from the menu bar's menus, which never open either."""
+        self.cmd("mainmenu")
+        return self.pick_recorded(path, settle)
+
+    def pick_recorded(self, path: str, settle: float) -> str:
+        """Choose an item from the menu recorded last."""
+        (self.raw / "pick.txt").unlink(missing_ok=True)
         self.cmd(f"pick {path}")
         time.sleep(settle)
         p = self.raw / "pick.txt"
@@ -371,6 +380,7 @@ def launch(
     examples: bool = False,
     settings_overrides: dict[str, object] | None = None,
     extra_args: list[str] | None = None,
+    camera_files: Path | None = None,
 ) -> Session:
     require_unlocked()
     build()
@@ -410,7 +420,8 @@ def launch(
         "--env", f"CFFIXED_USER_HOME={home}",
         "--env", f"LUTTY_SETTINGS_DIR={settings_dir}",
         # Never a real camera: its live picture would end up in the captures.
-        "--env", f"LUTTY_CAMERA={os.environ.get('LUTTY_CAMERA', 'simulated-none')}",
+        "--env", f"LUTTY_CAMERA={'simulated' if camera_files else os.environ.get('LUTTY_CAMERA', 'simulated-none')}",
+        *(["--env", f"LUTTY_CAMERA_FILES={camera_files}"] if camera_files else []),
         str(app),
         "--args", "-ApplePersistenceIgnoreState", "YES", *app_args,
     ]
@@ -483,8 +494,11 @@ class Tour:
     def __init__(self, s: Session):
         self.s = s
         self.manifest: list[dict] = []
+        manifest_file = s.out / "manifest.json"
+        if manifest_file.exists():  # --append, or the guide's look at the Project Hub: extend an earlier run
+            self.manifest = json.loads(manifest_file.read_text())
         self.menus_seen: dict[str, str] = {}
-        self.menu_families: set[str] = set()
+        self.menu_families = {re.sub(r"-p\d+--", "--", Path(m).stem) for e in self.manifest for m in e["menus"]}
 
     def record(self, name: str, note: str, shot: Path | None, menus: list[str] | None = None) -> None:
         self.manifest.append({"state": name, "note": note, "shot": shot.name if shot else None,
@@ -653,19 +667,95 @@ class Tour:
         s.press(r"lutty\.status\.media", settle=1.0)
         self.record("status-timeline-and-media-hidden", "status bar: timeline and media selector hidden",
                     s.snap("status-timeline-and-media-hidden"))
-        s.press(r"\|Full Screen Preview\|", settle=1.2)
-        s.wait_for(r"\|Exit Full Screen")
+        self.enter_full_screen()
         self.record("tray-full-screen-preview", "in-app Full Screen Preview", s.snap("tray-full-screen-preview"))
-        # A synthetic Escape doesn't reach this mode. Everything after this needs the inspector back.
-        for _ in range(3):
-            s.press(r"\|Exit Full Screen", settle=1.0)
-            if s.wait_for(r"lutty\.rail\.media\|"):
-                break
-        else:
-            raise RuntimeError("the app stayed in Full Screen Preview")
+        self.leave_full_screen()
         s.press(r"lutty\.status\.reset-ui", settle=1.2)
         self.record("status-after-reset-ui", "after Reset UI", s.snap("status-after-reset-ui"))
 
+    def enter_full_screen(self) -> bool:
+        self.s.press(r"\|Full Screen Preview\|", settle=1.2)
+        return self.s.wait_for(r"\|Exit Full Screen")
+
+    def leave_full_screen(self) -> None:
+        """A synthetic Escape doesn't reach this mode. Everything after this needs the inspector back."""
+        for _ in range(3):
+            self.s.press(r"\|Exit Full Screen", settle=1.0)
+            if self.s.wait_for(r"lutty\.rail\.media\|"):
+                return
+        raise RuntimeError("the app stayed in Full Screen Preview")
+
+    # ---- the shortcut guide ------------------------------------------------------------------------------
+
+    GUIDE = r"\|lutty\.shortcuts\.guide\|"
+
+    def guide_key(self) -> None:
+        self.s.cmd("key 44 ? shift")
+        time.sleep(0.8)  # the badges wait for the panel
+
+    def guide(self, place: str, note: str) -> None:
+        """`?` opens the guide, and again leaves only the badges. Escape then closes it."""
+        s, name = self.s, f"guide-{place}"
+        self.guide_key()
+        opened = s.wait_for(self.GUIDE, timeout=5)
+        self.step(f"{name} opens", opened)
+        if not opened:
+            return
+        self.shot(name, f"shortcut guide, {note}")
+        self.step(f"{name} draws badges", self.windows_in(name) > 1)
+        self.guide_key()
+        self.step(f"{name} leaves the badges", not s.labels(self.GUIDE))
+        self.shot(f"{name}-badges", f"shortcut guide pressed again, only the badges, {note}")
+        s.cmd("escape")
+        time.sleep(0.5)
+
+    def windows_in(self, name: str) -> int:
+        """How many windows a snap found. The badges are a clear window over the main one."""
+        return len((self.s.raw / f"{name}__windows.txt").read_text().splitlines())
+
+    def guide_pass(self) -> None:
+        s = self.s
+        for tab in self.rail_tabs():
+            s.press(r"\|" + re.escape(tab) + r"\|", settle=1.2)
+            name = tab.split(".")[-1]
+            self.guide(name, f"{name} tab")
+        self.tab("video")
+        for _ in range(3):
+            self.guide_key()
+        self.shot("guide-closed", "the shortcut guide after a third press: no panel and no badges")
+        self.step("a third press closes it", self.windows_in("guide-closed") == 1 and not s.labels(self.GUIDE))
+        _, _, w, h = s.window_frame()
+        s.cmd("frame 0 0 1120 740")
+        time.sleep(1.2)
+        self.guide("1120x740", "in a 1120 × 740 window")
+        s.cmd(f"frame 0 0 {int(w)} {int(h)}")
+        time.sleep(1.2)
+        # The tabs above have the inspector on one side. This is the other.
+        for side, back in (("Left", "Right"), ("Right", "Left")):
+            if s.pick_main(f"View > Inspector on {side}").startswith("picked"):
+                self.guide(side.lower(), f"inspector on the {side.lower()}")
+                self.step(f"inspector back on the {back.lower()}", s.pick_main(f"View > Inspector on {back}"))
+                break
+        else:
+            self.step("inspector on the other side", False)
+        s.press(r"\|lutty\.status\.inspector\|", settle=1.0)
+        self.guide("no-inspector", "inspector hidden")
+        s.press(r"\|lutty\.status\.inspector\|", settle=1.0)
+        if self.enter_full_screen():
+            self.guide("full-screen", "in Full Screen Preview")
+            self.leave_full_screen()
+
+    def guide_screens(self) -> None:
+        """The two screens that fill the window and have keys of their own."""
+        s = self.s
+        self.step("Style & Send opens", s.pick_main("Go > Style & Send"))
+        time.sleep(2.0)
+        self.guide("style-and-send", "Style & Send")
+        s.cmd("escape")
+        time.sleep(1.0)
+        self.step("Camera opens", s.pick_main("Go > Camera"))
+        time.sleep(4.0)
+        self.guide("camera", "Camera page with the pretend camera")
 
     # ---- complex state: real edits applied through the UI, then captured ---------------------------------
 
@@ -853,10 +943,6 @@ class Tour:
 
     def run(self, passes: list[str], photo_tabs: set[str] | None) -> None:
         s = self.s
-        manifest_file = s.out / "manifest.json"
-        if manifest_file.exists():  # --append: extend an earlier run
-            self.manifest = json.loads(manifest_file.read_text())
-            self.menu_families = {re.sub(r"-p\d+--", "--", Path(m).stem) for e in self.manifest for m in e["menus"]}
         if not any(e["state"] == "00-launch" for e in self.manifest):
             print("launch state", flush=True)
             self.record("00-launch", "first window after launch with the bundled examples", s.snap("00-launch"))
@@ -868,6 +954,9 @@ class Tour:
             if pass_name == "tray":
                 s.press(thumbs["video"], settle=1.2)
                 self.tray_pass()
+            elif pass_name == "guide":
+                s.press(thumbs["video"], settle=1.2)
+                self.guide_pass()
             elif pass_name == "complex":
                 self.complex_pass()
             else:
@@ -1006,7 +1095,8 @@ def main() -> None:
         if name in ("tour", "project-tour"):
             p.add_argument("--keep", action="store_true", help="leave the capture instance running afterwards")
         if name == "tour":
-            p.add_argument("--passes", default="video,photo,tray,complex", help="comma list of video, photo, tray, complex (real edits applied through the UI)")
+            p.add_argument("--passes", default="video,photo,tray,guide,complex",
+                           help="comma list of video, photo, tray, guide (the shortcut guide `?` opens), complex (real edits applied through the UI)")
             p.add_argument("--photo-tabs", default="", help="limit the photo pass to these rail tabs, e.g. media,looks")
             p.add_argument("--append", action="store_true", help="add to an existing capture in --out")
     p = sub.add_parser("snap"); p.add_argument("name"); p.add_argument("--tall", type=int)
@@ -1034,18 +1124,37 @@ def main() -> None:
         )
         print(f"pid {s.pid}; output {s.out}")
     elif a.cmd == "tour":
-        s = launch(
-            a.app,
-            a.out.resolve(),
-            fresh=not a.keep_home,
-            append=a.append,
-            project=a.project,
-            project_kind=a.project_kind,
-            capture_hub=a.capture_hub,
-            examples=a.examples,
-        )
+        passes = [p for p in a.passes.split(",") if p]
         try:
-            Tour(s).run([p for p in a.passes.split(",") if p], set(filter(None, a.photo_tabs.split(","))) or None)
+            if "guide" in passes:  # the Project Hub only shows on launch
+                print("guide pass, Project Hub", flush=True)
+                hub = Tour(launch(a.app, a.out.resolve(), fresh=not a.keep_home, append=a.append, capture_hub=True))
+                hub.guide("hub", "Project Hub")
+                hub.write_manifest()
+            s = launch(
+                a.app,
+                a.out.resolve(),
+                fresh=not a.keep_home,
+                append=a.append or "guide" in passes,
+                project=a.project,
+                project_kind=a.project_kind,
+                capture_hub=a.capture_hub,
+                examples=a.examples,
+            )
+            Tour(s).run(passes, set(filter(None, a.photo_tabs.split(","))) or None)
+            if "guide" in passes:
+                for kind, tab in (("composite", "record"), ("composite", "unify"), ("stream", None)):
+                    if tab != "unify":  # Record and Compose are two tabs of one project
+                        print(f"guide pass, {kind} project", flush=True)
+                        more = Tour(launch(a.app, a.out.resolve(), append=True, project_kind=kind))
+                    if tab:
+                        more.tab(tab)
+                    more.guide(f"{kind}-{tab}" if tab else kind, f"{kind} project" + (f", {tab} tab" if tab else ""))
+                    more.write_manifest()
+                print("guide pass, screens of their own", flush=True)
+                own = Tour(launch(a.app, a.out.resolve(), append=True, examples=True, camera_files=ROOT / "Samples/Media"))
+                own.guide_screens()
+                own.write_manifest()
         finally:
             if not a.keep:
                 stop(quiet=True)

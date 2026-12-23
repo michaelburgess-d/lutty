@@ -63,7 +63,8 @@ struct CompositeStage: View {
             .accessibilityIdentifier("lutty.composite.exportPreview.backToComposite")
             .optionTooltip(
                 "Back to Composite",
-                detail: "Return to Composite to edit scenes, layouts, sources, titles, or audio."
+                detail: "Return to Composite to edit scenes, layouts, sources, titles, or audio.",
+                action: .recordCompositeTab
             )
         } trailing: {
             EmptyView()
@@ -116,8 +117,6 @@ struct CompositeStage: View {
                             studio: studio,
                             canvasSize: fittedSize,
                             interactive: !isExportPreview && titleTyping == nil,
-                            allowKeyboardCapture: !isExportPreview && titleTyping == nil,
-                            suppressTabKey: composite.isPlaying,
                             onInspectPart: { partID in
                                 composite.selectedStudioPartID = partID
                                 LuttySectionRegistry.open("record.composite.layoutParts")

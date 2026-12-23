@@ -134,7 +134,9 @@ final class StylePreviewStore {
 @MainActor @Observable
 final class ViewportZoomStore {
     var zoomMode: ViewerZoomMode = .fit
-    /// Screen pixels per point in the viewer, set with `Workspace.viewportSize`.
+    /// The viewer's size in screen pixels. Observed, because Fit's percentage follows it while the zoom stays the same.
+    var viewportSize = CGSize.zero
+    /// Screen pixels per point in the viewer, set with `viewportSize`.
     var backingScale: Double = 2
     var zoom: Double = 1.0 {
         didSet {

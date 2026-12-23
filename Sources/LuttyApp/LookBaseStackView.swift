@@ -97,7 +97,8 @@ private struct LookBaseStackRow: View {
         .accessibilityLabel(layer.enabled ? "Hide \(layer.name)" : "Show \(layer.name)")
         .optionTooltip(
             layer.enabled ? "Hide Look" : "Show Look",
-            detail: "Turns \(layer.name) \(layer.enabled ? "off" : "on") and keeps its strength and place."
+            detail: "Turns \(layer.name) \(layer.enabled ? "off" : "on") and keeps its strength and place.",
+            action: workspace.selectedStyleLayer == layer.id ? .toggleStyle : nil
         )
     }
 

@@ -450,13 +450,8 @@ extension Workspace {
             return
         }
         // A held compare key or a style audition would otherwise stay on while the palette has the keyboard.
-        shortcuts.cancelHeld()
-        compareMode = nil
-        StyleTileHoverController.shared.cancel(in: self)
-        TextPresetHoverPreviewHost.shared.cancel()
-        retouchSession.optionKeyHeld = false
-        retouchSession.spacePanHeld = false
-        OptionTooltips.dismissAll()
+        endHeldPreviews()
+        shortcutGuide.close()
         commandPalette.present(window: NSApp.keyWindow, entries: paletteEntries(),
                                media: paletteMediaSource(), selection: selection,
                                initialQuery: initialQuery)
@@ -953,10 +948,10 @@ extension Workspace {
             return projectNavigationUnavailableReason(forTab: .generation)
         case .quickExport:
             return projectNavigationUnavailableReason(forTab: .export)
-        case .exportBatch:
+        case .applyBatch, .exportBatch:
             return projectNavigationUnavailableReason(forTab: .batch)
         case .mediaTab, .stylesTab, .pictureTab, .videoTab, .audioTab, .textTab, .exportTab,
-             .unifyTab, .batchTab, .generationTab, .automationTab, .workflowsTab, .recordTab:
+             .unifyTab, .batchTab, .generationTab, .automationTab, .recordTab:
             guard let targetPage = ShortcutContext.shortcutPages[action],
                   let destination = Page.allCases.first(where: { $0.automationName == targetPage }) else {
                 return nil
@@ -1692,7 +1687,7 @@ struct CommandPaletteOverlay: View {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(LuttyTheme.secondary)
                     .accessibilityHidden(true)
-                TextField("Search… (⌘K)", text: $palette.query)
+                TextField(ShortcutAction.commandPalette.named("Search…"), text: $palette.query)
                     .textFieldStyle(.plain)
                     .font(LuttyTheme.sectionFont)
                     .focused($searchFocused)

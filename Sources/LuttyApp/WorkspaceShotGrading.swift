@@ -29,6 +29,8 @@ struct SnappedShotSegmentsState {
     var lastNotifiedOwner: UUID?
     var lastNotifiedGap = false
     var notifyScheduled = false
+    /// The scheduled refresh has something to show, so it redraws the window.
+    var notifyPublishes = false
     /// The file `Workspace.timelineLoad` was started for, as it was then.
     var frameTimelineFile: UnifyFileFingerprint?
     var recent = RecentExactSegments()
@@ -60,18 +62,22 @@ extension Workspace {
     }
 
     /// Coalesces an asynchronous `objectWillChange` broadcast onto the next main run-loop turn so
-    /// display/draw paths (`MTKView.draw`) never publish synchronously during view updates.
-    private func scheduleShotPictureUIRefresh() {
+    /// display/draw paths (`MTKView.draw`) never publish synchronously during view updates. `publishes` is false when
+    /// nothing about shots changed on screen.
+    private func scheduleShotPictureUIRefresh(publishes: Bool = true) {
         snappedShotSegmentsState.lastNotifiedOwner = activeShotPictureOwner
         snappedShotSegmentsState.lastNotifiedGap = showingTimelineGap
+        if publishes { snappedShotSegmentsState.notifyPublishes = true }
         guard !snappedShotSegmentsState.notifyScheduled else { return }
         snappedShotSegmentsState.notifyScheduled = true
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.snappedShotSegmentsState.notifyScheduled = false
+                let publishes = self.snappedShotSegmentsState.notifyPublishes
+                self.snappedShotSegmentsState.notifyPublishes = false
                 self.syncMatchReferenceSession()
-                self.objectWillChange.send()
+                if publishes { self.objectWillChange.send() }
             }
         }
     }
@@ -181,12 +187,15 @@ extension Workspace {
     }
 
     func invalidateSnappedShotSegments() {
+        // Photos have no shots. Going from one to the next would redraw the whole window a second time for nothing.
+        let hadShots = isVideo || snappedShotSegmentsState.source != nil || snappedShotSegmentsState.loadingSource != nil
+            || snappedShotSegmentsState.lastNotifiedOwner != nil || snappedShotSegmentsState.lastNotifiedGap
         cancelSnappedShotSegmentsLoad()
         snappedShotSegmentsState.source = nil
         snappedShotSegmentsState.timeline = nil
         snappedShotSegmentsState.segments = nil
         refreshTimelineSegments()
-        scheduleShotPictureUIRefresh()
+        scheduleShotPictureUIRefresh(publishes: hadShots)
     }
 
     func cancelSnappedShotSegmentsLoad() {

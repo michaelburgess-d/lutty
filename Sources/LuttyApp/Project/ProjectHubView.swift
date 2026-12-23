@@ -35,7 +35,6 @@ struct ProjectHubView: View {
     var body: some View {
         let session = workspace.projectSession
         let selectedKind = session.selectedHubKind
-        let isHubUtility = workspace.page == .settings || workspace.page == .help || workspace.page == .updates
 
         ZStack {
             LuttyTheme.canvas
@@ -62,8 +61,7 @@ struct ProjectHubView: View {
                     }
                     startArea(
                         selectedKind: selectedKind,
-                        isBusy: session.isTransitioning,
-                        allowsDefaultActionShortcut: !isHubUtility)
+                        isBusy: session.isTransitioning)
                     kindChooser(selectedKind: selectedKind)
                     if session.recentProjects.isEmpty {
                         continueSection(session: session)
@@ -96,9 +94,6 @@ struct ProjectHubView: View {
             } }
         }
         .undoNoticeBanner(ProjectUndoNotices.shared)
-        .onKeyPress { press in
-            handleKeyPress(press)
-        }
         .dropDestination(for: URL.self) { urls, _ in
             workspace.dropFiles(urls)
         } isTargeted: { targeted in
@@ -123,7 +118,7 @@ struct ProjectHubView: View {
 
     /// The drop area. Files can be dropped anywhere on the Hub; this is where it says so.
     private func startArea(
-        selectedKind: ProjectKind, isBusy: Bool, allowsDefaultActionShortcut: Bool
+        selectedKind: ProjectKind, isBusy: Bool
     ) -> some View {
         let shape = RoundedRectangle(cornerRadius: LuttyTheme.panelCornerRadius)
         return VStack(spacing: 14) {
@@ -140,8 +135,7 @@ struct ProjectHubView: View {
                 settings: settings,
                 selectedKind: selectedKind,
                 isBusy: isBusy,
-                allowsDefaultActionShortcut: allowsDefaultActionShortcut,
-                onStart: { startProject(kind: selectedKind) },
+                onStart: { workspace.startProject(kind: selectedKind) },
                 onCreateAndSave: { createAndSaveProject(kind: $0, consolidateMedia: $1) }
             )
         }
@@ -201,47 +195,7 @@ struct ProjectHubView: View {
         .frame(maxWidth: .infinity)
     }
 
-    // MARK: - Actions & Keyboard
-
-    private func handleKeyPress(_ press: KeyPress) -> KeyPress.Result {
-        guard !workspace.projectSession.isTransitioning, press.modifiers.isEmpty else { return .ignored }
-        let kinds = ProjectKind.allCases
-        switch press.key {
-        case .leftArrow:
-            if let current = kinds.firstIndex(of: workspace.projectSession.selectedHubKind) {
-                let previous = (current - 1 + kinds.count) % kinds.count
-                workspace.projectSession.selectedHubKind = kinds[previous]
-                return .handled
-            }
-        case .rightArrow:
-            if let current = kinds.firstIndex(of: workspace.projectSession.selectedHubKind) {
-                let next = (current + 1) % kinds.count
-                workspace.projectSession.selectedHubKind = kinds[next]
-                return .handled
-            }
-        case .return:
-            startProject(kind: workspace.projectSession.selectedHubKind)
-            return .handled
-        default:
-            switch press.characters {
-            case "1":
-                workspace.projectSession.selectedHubKind = .mediaEdit
-                return .handled
-            case "2":
-                workspace.projectSession.selectedHubKind = .reel
-                return .handled
-            case "3":
-                workspace.projectSession.selectedHubKind = .composite
-                return .handled
-            case "4":
-                workspace.projectSession.selectedHubKind = .stream
-                return .handled
-            default:
-                break
-            }
-        }
-        return .ignored
-    }
+    // MARK: - Actions
 
     private func createAndSaveProject(kind: ProjectKind, consolidateMedia: Bool) {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
@@ -266,32 +220,6 @@ struct ProjectHubView: View {
                 at: url,
                 consolidateMedia: consolidateMedia
             )
-        }
-    }
-
-    /// The main button: chooses media, then makes the project from it. Live Stream starts straight away.
-    private func startProject(kind: ProjectKind) {
-        guard !workspace.projectSession.isTransitioning else { return }
-        guard kind != .stream else {
-            Task { await workspace.createProject(kind: kind) }
-            return
-        }
-        let types = MediaFormats.stillExtensions.union(MediaFormats.videoExtensions)
-            .compactMap { UTType(filenameExtension: $0) }
-        guard let urls = FileDialogService.chooseFiles(
-            allowedContentTypes: types,
-            allowsMultipleSelection: true,
-            canChooseDirectories: true,
-            title: kind.startTitle.replacingOccurrences(of: "…", with: ""),
-            message: "Choose photos, videos or folders. The originals are never changed.",
-            prompt: "Choose"
-        ) else { return }
-        // The first folder is the project's linked folder. The media in any others is added too.
-        let folder = urls.first(where: NewProjectMedia.isFolder)
-        let others = urls.filter { $0 != folder && (NewProjectMedia.isFolder($0) || MediaFiles.isMedia($0)) }
-        guard folder != nil || !others.isEmpty else { return }
-        Task {
-            await workspace.createProject(kind: kind, folder: folder, mediaURLs: others)
         }
     }
 
@@ -520,7 +448,6 @@ private struct ProjectHubPrimaryActionsRow: View {
     @ObservedObject var settings: LuttySettings
     let selectedKind: ProjectKind
     let isBusy: Bool
-    let allowsDefaultActionShortcut: Bool
     let onStart: () -> Void
     let onCreateAndSave: (ProjectKind, Bool) -> Void
 
@@ -545,12 +472,12 @@ private struct ProjectHubPrimaryActionsRow: View {
                 .accessibilityLabel(selectedKind.startTitle)
                 .accessibilityIdentifier("lutty.project.hub.start")
                 .optionTooltip(
-                    "\(selectedKind.startTitle) (Return)",
+                    selectedKind.startTitle,
                     detail: selectedKind == .stream
                         ? "Opens a new project with your camera and screen ready to set up."
-                        : "Pick files or a folder, and Lutty makes a new project from them. The originals are never changed."
+                        : "Pick files or a folder, and Lutty makes a new project from them. The originals are never changed.",
+                    key: .fixed(.hubStart)
                 )
-                .keyboardShortcut(allowsDefaultActionShortcut ? KeyboardShortcut.defaultAction : nil)
 
                 Rectangle()
                     .fill(LuttyTheme.accentInk.opacity(0.22))
@@ -694,8 +621,9 @@ private struct ProjectHubContinueSection: View {
                 .disabled(isBusy)
                 .accessibilityIdentifier("lutty.project.hub.openProject")
                 .optionTooltip(
-                    "Open Project… (⇧⌘O)",
-                    detail: "Find a project you saved, or one from an earlier version of Lutty."
+                    "Open Project…",
+                    detail: "Find a project you saved, or one from an earlier version of Lutty.",
+                    action: .openProject
                 )
             }
 
@@ -936,8 +864,9 @@ private struct ProjectHubKindChoice: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("lutty.project.hub.card.\(kind.cliName)")
         .optionTooltip(
-            "\(kind.displayName) (\(shortcutNumber))",
-            detail: "\(kind.subtitle) Double-click to start with an empty project."
+            kind.displayName,
+            detail: "\(kind.subtitle) Double-click to start with an empty project.",
+            key: .fixed(.hubKind, ShortcutChord("\(shortcutNumber)"))
         )
     }
 }
@@ -1081,5 +1010,34 @@ private struct RecentProjectTile: View {
             .clipped()
             .opacity(recent.isAvailable ? 1 : LuttyTheme.disabledOpacity)
             .accessibilityHidden(true)
+    }
+}
+
+@MainActor
+extension Workspace {
+    /// The main button: chooses media, then makes the project from it. Live Stream starts straight away.
+    func startProject(kind: ProjectKind) {
+        guard !projectSession.isTransitioning else { return }
+        guard kind != .stream else {
+            Task { await createProject(kind: kind) }
+            return
+        }
+        let types = MediaFormats.stillExtensions.union(MediaFormats.videoExtensions)
+            .compactMap { UTType(filenameExtension: $0) }
+        guard let urls = FileDialogService.chooseFiles(
+            allowedContentTypes: types,
+            allowsMultipleSelection: true,
+            canChooseDirectories: true,
+            title: kind.startTitle.replacingOccurrences(of: "…", with: ""),
+            message: "Choose photos, videos or folders. The originals are never changed.",
+            prompt: "Choose"
+        ) else { return }
+        // The first folder is the project's linked folder. The media in any others is added too.
+        let folder = urls.first(where: NewProjectMedia.isFolder)
+        let others = urls.filter { $0 != folder && (NewProjectMedia.isFolder($0) || MediaFiles.isMedia($0)) }
+        guard folder != nil || !others.isEmpty else { return }
+        Task {
+            await createProject(kind: kind, folder: folder, mediaURLs: others)
+        }
     }
 }

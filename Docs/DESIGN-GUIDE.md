@@ -158,6 +158,9 @@ Every text token reaches 4.5 : 1 on every surface in every theme (`ThemeContrast
 - **Banners:** one component, `LuttyBanner`, with a required `dismissal`: `.dismiss {}` or `.whileTrue("Clears when …")`. Its buttons are always quiet.
 - **Speech:** `luttyAnnounce`. Give messages that replace each other a `group:`.
 - **Tooltips:** `optionTooltip` everywhere, and it must add to the name. `.help` only in menus and on whole-picture or whole-strip surfaces.
+- **Keys:** a control that does what a key does passes it to `optionTooltip` (`action:`, or `key:` with a `ControlKey` for a key people can't change). That one argument draws it in the tooltip, speaks it, and puts its badge in the shortcut guide, so never write a key into the detail. A disabled control keeps its key beside the reason. A control that draws its own key, such as the primary action, gets no badge.
+- **Key caps:** `LuttyKeyCap`, 11 pt, in the guide's badges and rows only. Dimmed ones use `muted` on `surface` and stay readable.
+- **New keys** go in `ShortcutAction`, or in `FixedKey` when they belong to one place. Never test for a character in a view: the guide, Settings and `shortcuts list` would miss it.
 - **Hints:** `luttyHint` puts what the mouse and keys do here in the status bar.
 - **Close buttons** are `LuttyCloseButton`.
 

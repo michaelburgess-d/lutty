@@ -280,7 +280,8 @@ struct WorkspaceStage: View {
                 .buttonStyle(LuttyLinkButtonStyle(quiet: true))
                 .accessibilityLabel("Switch Project…")
                 .accessibilityIdentifier("lutty.stage.empty.switchProject")
-                .optionTooltip("Switch Project…", detail: "Return to the Project Hub to start or open another project.")
+                .optionTooltip("Switch Project…", detail: "Return to the Project Hub to start or open another project.",
+                               action: .newProject)
             }
         }
         .padding(.horizontal, 34)

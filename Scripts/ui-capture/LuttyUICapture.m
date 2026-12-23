@@ -140,9 +140,11 @@ static void snap(NSString *name) {
   [info writeToFile:[gDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@__windows.txt", name]] atomically:YES encoding:NSUTF8StringEncoding error:nil];
   logmsg([NSString stringWithFormat:@"snap %@ windows=%lu captured=%d", name, (unsigned long)ws.count, ok]);
 }
+// The shortcut guide draws its badges in a window as big as the main one and in front of it, which clicks go through.
+// Nothing here may choose a window like that, except `snap`.
 static NSWindow *mainWindow(void) {
   NSWindow *w = nil;
-  for (NSWindow *x in NSApp.windows) if (x.isVisible && x.level <= NSNormalWindowLevel + 1 && (!w || x.frame.size.width * x.frame.size.height > w.frame.size.width * w.frame.size.height)) w = x;
+  for (NSWindow *x in NSApp.windows) if (x.isVisible && !x.ignoresMouseEvents && x.level <= NSNormalWindowLevel + 1 && (!w || x.frame.size.width * x.frame.size.height > w.frame.size.width * w.frame.size.height)) w = x;
   return w;
 }
 // Posts a mouse event at a point given in window coordinates with a top-left origin (as AX frames are).
@@ -159,6 +161,11 @@ static void postMouse(NSEventType type, NSWindow *w, NSPoint topLeft, NSInteger 
                                    context:nil eventNumber:0 clickCount:clicks pressure:type == NSEventTypeLeftMouseUp ? 0 : 1];
   [NSApp postEvent:e atStart:NO];
 }
+// The instance is never active, so it has no key window, and the app's shortcuts work only in one. Its main window says
+// it is the key window for as long as a synthetic key press lasts.
+static NSWindow *gKeyWindow;
+static IMP gIsKeyWindow;
+static BOOL isKeyWindow(id self, SEL _cmd) { return self == gKeyWindow || ((BOOL (*)(id, SEL))gIsKeyWindow)(self, _cmd); }
 static NSArray<NSValue *> *parsePoints(NSArray<NSString *> *parts, NSUInteger from) {
   NSMutableArray *pts = [NSMutableArray array];
   for (NSUInteger i = from; i < parts.count; i++) {
@@ -173,15 +180,15 @@ static void handle(NSString *line) {
   logmsg([@"> " stringByAppendingString:line]);
   if ([cmd isEqualToString:@"snap"] && parts.count > 1) snap(parts[1]);
   else if ([cmd isEqualToString:@"frame"] && parts.count > 4) {
-    NSWindow *w = nil; for (NSWindow *x in NSApp.windows) if (x.isVisible && x.frame.size.width > 600) { w = x; break; }
+    NSWindow *w = mainWindow();
     [w setFrame:parkedFrame(NSMakeRect(0,[parts[2] doubleValue],[parts[3] doubleValue],[parts[4] doubleValue])) display:YES];
     logmsg([NSString stringWithFormat:@"frame -> %@", NSStringFromRect(w.frame)]);
   } else if ([cmd isEqualToString:@"unhide"]) {
     [NSApp unhideWithoutActivation];
-    for (NSWindow *x in NSApp.windows) if (x.frame.size.width > 600) [x orderBack:nil];
+    for (NSWindow *x in NSApp.windows) if (x.frame.size.width > 600 && !x.ignoresMouseEvents) [x orderBack:nil];
     logmsg(@"unhidden");
   } else if ([cmd isEqualToString:@"back"]) {
-    for (NSWindow *x in NSApp.windows) if (x.isVisible) [x orderBack:nil];
+    for (NSWindow *x in NSApp.windows) if (x.isVisible && !x.ignoresMouseEvents) [x orderBack:nil];
   } else if ([cmd isEqualToString:@"windows"]) {
     NSMutableString *s=[NSMutableString string];
     for (NSWindow *x in NSApp.windows) [s appendFormat:@"%ld %@ vis=%d %@ %@\n",(long)x.windowNumber,NSStringFromClass(x.class),x.isVisible,NSStringFromRect(x.frame),x.title];
@@ -189,7 +196,7 @@ static void handle(NSString *line) {
   } else if ([cmd isEqualToString:@"scroll"]) {
     // scroll PAGE: pages the inspector's scroll view (the tallest inspector-width one, on either side of the window).
     NSInteger page = parts.count > 1 ? [parts[1] integerValue] : 0;
-    NSWindow *w = nil; for (NSWindow *x in NSApp.windows) if (x.isVisible && (!w || x.frame.size.width * x.frame.size.height > w.frame.size.width * w.frame.size.height)) w = x;
+    NSWindow *w = mainWindow();
     NSMutableArray *stack = [NSMutableArray arrayWithObject:w.contentView]; NSScrollView *best = nil;
     while (stack.count) {
       NSView *v = stack.lastObject; [stack removeLastObject];
@@ -259,23 +266,26 @@ static void handle(NSString *line) {
       }
     }
   } else if ([cmd isEqualToString:@"key"] && parts.count > 2) {
-    // key KEYCODE CHARS [cmd|shift|opt ...]: a key press delivered to the key (or front) window.
+    // key KEYCODE CHARS [cmd|shift|opt|down|up ...]: a key press in the main window. `key 44 ? shift` is ?, and
+    // `key 6 z down` holds Z until `key 6 z up`.
     NSEventModifierFlags mods = 0;
+    NSArray *halves = [parts containsObject:@"down"] ? @[@YES] : [parts containsObject:@"up"] ? @[@NO] : @[@YES, @NO];
     for (NSUInteger i = 3; i < parts.count; i++) {
       if ([parts[i] isEqualToString:@"cmd"]) mods |= NSEventModifierFlagCommand;
       if ([parts[i] isEqualToString:@"shift"]) mods |= NSEventModifierFlagShift;
       if ([parts[i] isEqualToString:@"opt"]) mods |= NSEventModifierFlagOption;
     }
     NSString *chars = [parts[2] isEqualToString:@"space"] ? @" " : parts[2];
-    NSWindow *w = mainWindow();
-    for (NSNumber *down in @[@YES, @NO]) {
+    NSWindow *w = gKeyWindow = mainWindow();
+    for (NSNumber *down in halves) {
       NSEvent *e = [NSEvent keyEventWithType:down.boolValue ? NSEventTypeKeyDown : NSEventTypeKeyUp location:NSZeroPoint modifierFlags:mods timestamp:0
         windowNumber:w.windowNumber context:nil characters:chars charactersIgnoringModifiers:chars isARepeat:NO keyCode:(unsigned short)[parts[1] intValue]];
-      [NSApp postEvent:e atStart:NO];
+      [NSApp sendEvent:e];
     }
+    gKeyWindow = nil;
   } else if ([cmd isEqualToString:@"escape"]) {
     NSWindow *target = nil;
-    for (NSWindow *x in NSApp.orderedWindows) if (x.isVisible) { target = x; break; }
+    for (NSWindow *x in NSApp.orderedWindows) if (x.isVisible && !x.ignoresMouseEvents) { target = x; break; }
     for (NSNumber *down in @[@YES, @NO]) {
       NSEvent *e = [NSEvent keyEventWithType:down.boolValue ? NSEventTypeKeyDown : NSEventTypeKeyUp location:NSZeroPoint modifierFlags:0 timestamp:0
         windowNumber:target.windowNumber context:nil characters:@"\x1b" charactersIgnoringModifiers:@"\x1b" isARepeat:NO keyCode:53];
@@ -286,6 +296,7 @@ static void handle(NSString *line) {
     for (NSWindow *x in NSApp.windows) if (x.isVisible && [NSStringFromClass(x.class) containsString:@"Popover"]) [x close];
     logmsg(@"closepopovers");
   } else if ([cmd isEqualToString:@"mainmenu"]) {
+    gLastMenu = NSApp.mainMenu;  // so `pick View > …` works after this
     updateMenuTree(NSApp.mainMenu, 0);
     [dumpMenu(NSApp.mainMenu,0) writeToFile:[gDir stringByAppendingPathComponent:@"mainmenu__menu.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
     logmsg(@"mainmenu dumped");
@@ -362,6 +373,7 @@ __attribute__((constructor)) static void init(void) {
   method_setImplementation(class_getInstanceMethod([NSMenu class], @selector(popUpMenuPositioningItem:atLocation:inView:)), (IMP)fakePopUp);
   method_setImplementation(class_getClassMethod([NSMenu class], @selector(popUpContextMenu:withEvent:forView:)), (IMP)fakeContext);
   method_setImplementation(class_getClassMethod([NSMenu class], @selector(popUpContextMenu:withEvent:forView:withFont:)), (IMP)fakeContextFont);
+  gIsKeyWindow = method_setImplementation(class_getInstanceMethod([NSWindow class], @selector(isKeyWindow)), (IMP)isKeyWindow);
   method_setImplementation(class_getInstanceMethod([NSWindow class], @selector(constrainFrameRect:toScreen:)), (IMP)passFrame);
   method_setImplementation(class_getInstanceMethod([NSPopUpButtonCell class], @selector(performClickWithFrame:inView:)), (IMP)fakeCellClick);
   method_setImplementation(class_getInstanceMethod([NSPopUpButtonCell class], @selector(attachPopUpWithFrame:inView:)), (IMP)fakeCellClick);

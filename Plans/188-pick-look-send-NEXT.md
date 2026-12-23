@@ -91,23 +91,27 @@ A, B and C run side by side in their own worktrees. D starts when one of them is
 
 ## Where it stands now
 
-All four parts are on `main` since 23 December 2026. Measured in the app with 1,000 copies of one photo, on a Mac that was also building:
+All four parts have been on `main` since 23 December 2026. The steps in Cull were made quicker afterwards. Measured in the app with 1,000 copies of one photo, at three speeds of stepping:
 
 | Step | RAW | JPEG | Target |
 |---|---|---|---|
-| Next photo appears | 0.04–0.06 s | 0.03–0.04 s | under 0.05 s |
-| Never shown at about 3 a second | 2–3 of 24 | none | none |
-| Main thread busy for each step | 0.11–0.25 s | 0.10–0.37 s | under 0.05 s, **missed** |
+| Next photo appears | 0.016–0.022 s | 0.015–0.024 s | under 0.05 s |
+| Never shown at about 3 a second | none | none | none |
+| Main thread busy for each step | 0.10–0.18 s | 0.09–0.14 s | under 0.05 s, **missed** |
+| Memory | 571 MB, was about 2.4 GB | 668 MB | |
 | 42 starred photos from the card to Style & Send | 2.5 s | not measured | |
 | Export those 42 at 2048 px | 20 s | not measured | |
 
+**Why the main thread misses:** the window is laid out about once a step, down from several times. Every view that watches `Workspace` is checked again when the selection changes, so the rest needs that split up ([125](125-performance-overhaul-NEXT.md)). In the calm RAW run, about 0.07 s of each step is the benchmark pressing the button through accessibility.
+
 Seen working on a pretend card: opening on ★5, Style, crop, the large view, one photo in the editor and back, leaving one out, undo, and export. Marks were still there after quitting, and the card's files did not change.
 
+Seen working in a folder of RAW files: Cull's inspector, hold Z, a window of 1120 × 740, Check with a missing file, Stop, an export where one file failed, Retry, and Share.
+
 **Left to do:**
-- The main thread, most of it the window being laid out again after each step. `benchmark_picking.py --keep` saves the samples. Build with `--debug-info dwarf --no-strip` to see every name.
-- RAW at about 3 a second still skips a few. The app uses about 2.4 GB there, as it did before this plan.
-- Tiles in Style & Send change colour slightly when the exact picture replaces the camera's.
-- Not looked at: Cull's new inspector, hold Z, Check, a narrow window, VoiceOver, and Stop, Retry and Share.
+- The real camera, as listed under Done when.
+- VoiceOver used by a person. The names, hints and keys it reads were checked by script.
+- Tiles with Camera RAW (linear) input and Auto on can still shift by up to 10 levels of 255 when the exact picture arrives.
 
 ## Done when
 

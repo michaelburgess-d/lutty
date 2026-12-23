@@ -134,7 +134,7 @@ struct RecordControlStripView: View {
                 }
                 .optionTooltip("Stop Recording", detail: live.isOnAir
                     ? "Save the take’s files. You stay on air."
-                    : "Save the take’s files.")
+                    : "Save the take’s files.", action: .startRecording)
                 .accessibilityLabel("Stop recording")
                 .disabled(record.phase != .recording)
             }
@@ -150,7 +150,7 @@ struct RecordControlStripView: View {
                       text: record.isSpeakingWhileMuted ? "You’re muted. \(notice)" : notice) {
                     Button("Unmute") { record.setMicrophoneMuted(false) }
                         .buttonStyle(LuttyButtonStyle(compact: true))
-                        .optionTooltip("Unmute", detail: "Record your voice again.")
+                        .optionTooltip("Unmute", detail: "Record your voice again.", action: .toggleRecordMicrophoneMute)
                 }
             }
         }

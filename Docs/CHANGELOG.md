@@ -4,10 +4,17 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **Press ? to see every key** — Every control shows its shortcut, and a panel lists all the keys that work on the screen you are on. Press or click one to use it, and Esc to close.
+- **Keys in order** — Tabs are ⌘1 to ⌘9 from top to bottom, and the pages inside a tab are ⌃1 to ⌃3. Z switches between fit and actual size, ⌘Return presses a tab's main button, and ⌥R matches to a reference.
+- **A key never does something else by surprise** — When a shortcut can't be used now, Lutty says why instead of running a different command. Keys you have changed keep working when a default clashes with them.
+- **More keys** — V switches the selected style off and on, O shows the mask, M mutes the microphone in Record, and R picks the next retouch tool.
+- **Keys on their controls** — Tooltips now show the shortcut on every control that has one, even while it is disabled.
 - **Style & Send** — Put one look, Auto and a crop on all your five-star photos at once, see each one as it will be sent, and export them with one button.
 - **Crops keep people in the frame** — Crops in Style & Send are placed around faces and people, and Check shows the photos where one doesn't fit.
 - **Exports keep the Mac awake** — The Mac no longer goes to sleep by itself during an export, and the display still can.
 - **Pictures appear at once** — Stepping through photos shows the next one straight away, using the camera's own picture until the exact preview is ready.
+- **Quicker steps in large folders** — Stepping through a folder of 1,000 photos in Cull is quicker, uses much less memory with RAW, and no longer skips RAW photos when you go fast.
+- **Exports say when a file is missing** — If a photo or video was moved away before its turn, the export now says so instead of blaming the crop.
 - **Camera stars** — Photos you gave five stars on the camera are already ★5 when you add them.
 - **Faster Cull** — Three piles, bursts that count once, and one button to style your five-star photos.
 - **Pick on the card** — Sort a card by keyboard with P and X, see each burst as its best picture, and open all your five-star photos with one press of Return.

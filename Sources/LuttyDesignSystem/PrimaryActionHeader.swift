@@ -90,8 +90,8 @@ package struct PrimaryActionHeader: View {
     /// The verb: `"Export"`, `"Run Workflow"`, `"Open Folder…"`. Include any live count (`"Apply to 3 Selected Files"`).
     package let title: String
     package var systemImage: String?
-    /// Displayed shortcut, such as `"⌘↩"`. Display only; binding the key stays with the shortcut router.
-    package var shortcutHint: String?
+    /// The command behind the button. Its key is drawn on the button; the shortcut router runs it.
+    package var shortcut: ShortcutAction?
     /// The always-current consequence line shown while the action is available. Empty hides the line.
     package let consequence: String
     /// Non-nil disables the button and replaces the consequence line with the fixing-section link.
@@ -110,7 +110,7 @@ package struct PrimaryActionHeader: View {
     package init(
         title: String,
         systemImage: String? = nil,
-        shortcutHint: String? = nil,
+        shortcut: ShortcutAction? = nil,
         consequence: String,
         blockedReason: BlockedReason? = nil,
         identifier: String = "lutty.primaryAction",
@@ -121,7 +121,7 @@ package struct PrimaryActionHeader: View {
     ) {
         self.title = title
         self.systemImage = systemImage
-        self.shortcutHint = shortcutHint
+        self.shortcut = shortcut
         self.consequence = consequence
         self.blockedReason = blockedReason
         self.identifier = identifier
@@ -135,7 +135,7 @@ package struct PrimaryActionHeader: View {
         PrimaryActionHeaderConfig(
             title: title,
             systemImage: systemImage,
-            shortcutHint: shortcutHint,
+            key: shortcut.map { .action($0, ShortcutAction.mainButton) },
             consequence: consequence,
             blockedReason: blockedReason,
             identifier: identifier,
@@ -171,7 +171,7 @@ package struct PrimaryActionHeader: View {
 private struct PrimaryActionHeaderConfig {
     let title: String
     let systemImage: String?
-    let shortcutHint: String?
+    let key: ControlKey?
     let consequence: String
     let blockedReason: PrimaryActionHeader.BlockedReason?
     let identifier: String
@@ -252,7 +252,7 @@ package struct PrimaryActionHeaderView<TopAccessory: View, TrailingActions: View
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                             Spacer(minLength: 4)
-                            if let shortcutHint = config.shortcutHint {
+                            if let shortcutHint = config.key?.display {
                                 Text(shortcutHint)
                                     .font(LuttyTheme.captionFont.monospacedDigit())
                                     .accessibilityHidden(true)
@@ -267,7 +267,7 @@ package struct PrimaryActionHeaderView<TopAccessory: View, TrailingActions: View
                     .accessibilityIdentifier(config.identifier + ".button")
                     .optionTooltip(config.title,
                                    detail: config.blockedReason.map { $0.detail ?? $0.message } ?? config.consequence,
-                                   spokenShortcut: config.blockedReason == nil ? config.shortcutHint : nil)
+                                   drawnKey: config.key)
                 }
 
                 if let trailingActions {

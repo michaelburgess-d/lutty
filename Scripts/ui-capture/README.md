@@ -26,6 +26,7 @@ The tour covers:
 - each of those is captured collapsed, then expanded and paged;
 - every menu in the inspector;
 - then the tray: transport, timeline, selector and status bar menus, the Filter, Enhance, Segment Speed, Audio, History and Jobs popovers, the selector sizes, three selected files, Multi preview, Expand Preview, the hidden timeline and selector, Full Screen Preview and Reset UI;
+- then `guide`, the shortcut guide that `?` opens. On every rail tab it captures the guide with its panel (`guide-video`), then with only the badges (`guide-video-badges`). It does the same with the inspector on the other side, with the inspector hidden, in a 1120 × 740 window, in Full Screen Preview and on the Project Hub. `guide-closed` shows the window after a third press;
 - then `complex`, which applies real edits through the UI and captures every tab in that state:
   - a style tile, a brushed style layer and an adjustment brush painted on the preview, with sliders moved;
   - a crop with crop editing and retouch strokes;
@@ -34,17 +35,29 @@ The tour covers:
   - an EQ preset;
   - picks and rejects, multi-selection, Multi preview, Cull, Batch and History.
 
-  Each edit step logs `ok` or `MISS`, so a UI change that breaks a step shows up straight away.
+Each step of `guide` and `complex` logs `ok` or `MISS`, so a UI change that breaks a step shows up straight away.
 
 Captures use a 1440 × 900 window, the size [UX-CRITERIA.md](../../Docs/UX-CRITERIA.md) measures. Pass `--window 1120x740` for another size, or `--window default` to keep the size Lutty opens at.
 
-Run part of the tour with `--passes`, for example `--passes complex`. `--append` adds to an existing `--out`, and `--photo-tabs media,looks` limits the photo pass.
+Run part of the tour with `--passes`, for example `--passes complex`. `--append` adds to an existing `--out`, and `--photo-tabs media,looks` limits the photo pass. The Project Hub only shows on launch, so a tour with the `guide` pass starts Lutty twice. Leave `guide` out for a build from before the shortcut guide.
 
 Use `project-tour` to capture the **Project Hub** in right- and left-bias layouts (`hub-right`, `hub-left`) plus all four project kinds and their Export tabs (`project-edit-media`, `project-edit-export`, `project-reel-compose`, `project-reel-export`, `project-composite-compose`, `project-composite-export`, `project-stream`). `launch` and `tour` also accept `--project PATH.luttyproj`, `--project-kind edit|reel|composite|stream`, `--capture-hub`, and `--examples`, and always pass `-ApplePersistenceIgnoreState YES` so repeated hidden launches never inherit stale window restoration state across ASLR addresses.
 
 ## Measuring a capture
 
 `Scripts/ui-capture/ux_audit.py CAPTURE_DIR` counts click targets, spoken names, tooltips and contrast against [UX-CRITERIA.md](../../Docs/UX-CRITERIA.md). Save a result with `--json before.json`, then pass `--compare before.json` for a later capture of the same tour. `--list A3` prints every hit for a rule.
+
+D1 looks at every control that runs a command with a default key, and counts those whose tooltip states the key ("Shortcut: …") in every state they appear in. The table `KEYED` in the script says which control runs which command. Add a line there when a command gets a new control. The guide's own panel doesn't count.
+
+The colours and default keys come from this checkout. For a capture of an older build, pass that build's files:
+
+```sh
+git show main:Sources/LuttyCore/Shortcuts.swift > /tmp/Shortcuts.swift
+Scripts/ui-capture/ux_audit.py CAPTURE_DIR --shortcuts /tmp/Shortcuts.swift --json before.json
+Scripts/ui-capture/ux_audit.py NEW_CAPTURE_DIR --compare before.json --list D1
+```
+
+`--theme` does the same for `LuttyTheme.swift`. Compare captures made with the same `--passes`.
 
 ## Checking saved edits
 
@@ -62,7 +75,8 @@ Scripts/ui-capture/lutty_ui.py stop
 ```
 
 To make edits from your own scripts, `import lutty_ui` and use a `Session`:
-- `press`, `perform` (custom AX actions such as `Select: …`), `menu` and `pick(menu_regex, "Sub > Item")`; `pick` chooses a menu item without the menu showing, and a trailing `*` matches a title prefix;
+- `press`, `perform` (custom AX actions such as `Select: …`), `menu` and `pick(menu_regex, "Sub > Item")`; `pick` chooses a menu item without the menu showing, and a trailing `*` matches a title prefix. `pick_main("View > Item")` does the same for the menu bar;
+- `cmd("key 44 ? shift")`, which presses a key: its key code, its character, then any modifiers, and `down` or `up` for half a press, which holds it;
 - `nudge(slider_regex, steps)`, since SwiftUI sliders only take AXIncrement and AXDecrement;
 - `click_in` and `drag_in(element_regex, [(fx, fy), …])`, which send synthetic mouse events to that instance only, for brushes, rulers and canvases. Your real mouse isn't involved. Pass `interval_ms` to `drag_in` to pace the points like a real drag (`pdrag` in the command list). Without it they are posted at once, which hides slow redraws.
 
@@ -81,6 +95,8 @@ The injected library:
 - **Never starts a device:** camera and microphone report "not determined", so Record never switches on a device or raises a prompt. `LUTTY_UI_CAPTURE_ALLOW_DEVICES=1` turns this off.
 - **Accepts first clicks:** every view accepts the first mouse. Otherwise AppKit would swallow each synthetic click in the never-active window as an activation click.
 - **Holds the button:** `NSEvent.pressedMouseButtons` reports the synthetic button instead of the real mouse, so a drag behaves like a real one.
+- **Presses keys:** Lutty's shortcuts only work in the key window, and this window never is one. While `key` sends its key, the main window says that it is.
+- **Looks past click-through windows:** the shortcut guide draws its badges in a clear window over the main one. Screenshots include it. Clicks, keys, `escape`, `frame` and `scroll` skip any window that ignores the mouse.
 - **Takes commands:** commands arrive in `raw/cmd` (`snap`, `scroll`, `frame`, `unhide`, `escape`, `closepopovers`, `mainmenu`, `windows`, `pick`, `click`, `drag`, `pdrag`, `key`). Every command logs `done <command>` to `raw/snap.log`.
 
 `lutty-ax.swift` drives the UI through Accessibility actions (`AXPress`, `AXShowMenu` and custom actions such as `Select: …`). These don't activate the app.

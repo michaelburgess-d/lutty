@@ -35,6 +35,7 @@ struct ReelExportPinnedHeader: View {
         PrimaryActionHeader(
             title: buttonTitle,
             systemImage: "square.and.arrow.up",
+            shortcut: .quickExport,
             consequence: plan.consequenceLine,
             blockedReason: blocked,
             identifier: "lutty.export.primaryAction",
