@@ -60,6 +60,7 @@ extension CameraCommands {
     /// A photo on this Mac, ready to be finished.
     private struct Fetched: Sendable {
         var item: RollItem
+        var mark: MediaMark
         var file: URL
         var seconds: Double
     }
@@ -74,18 +75,22 @@ extension CameraCommands {
         func fetch(from roll: some CameraRoll) async throws -> (photos: [Fetched], reason: String, listing: Double) {
             let start = ContinuousClock.now
             var photos: [RollItem] = [], starred: [RollItem] = []
+            // Stars given and pictures rejected in Lutty count as they do on the Camera page.
+            let marks = await RollMarkStore.standard.all()
+            func mark(_ item: RollItem) -> MediaMark { MediaMark(chosen: marks[item.id], cameraStars: item.rating) }
             for try await items in roll.items() {
-                photos = items.filter { $0.kind == .photo }
+                photos = items.filter { $0.kind == .photo && mark($0) != .reject }
                 if onlyNew {
                     let new = await RollHistoryStore.standard.isNew(photos)
                     photos.removeAll { !new.contains($0.id) }
                 }
-                starred = ignoresStars ? [] : photos.filter { $0.rating == 5 }
+                starred = ignoresStars ? [] : photos.filter { mark($0) == .pick }
                 if starred.count >= count || (ignoresStars && photos.count >= count) { break }
             }
             let chosen = (starred.isEmpty ? photos : starred).prefix(count)
             guard !chosen.isEmpty else {
-                throw CLIError.failed("E_NO_PHOTO", onlyNew ? "Every photo on the card was already delivered." : "The card has no photos.")
+                throw CLIError.failed("E_NO_PHOTO", onlyNew ? "Every photo on the card was already delivered or rejected."
+                    : "The card has no photos, or all of them were rejected.")
             }
             let listing = CameraCommands.seconds(.now - start)
             var fetched: [Fetched] = []
@@ -94,7 +99,7 @@ extension CameraCommands {
                 guard let file = try await roll.files(item, which, progress: { _ in }).first else {
                     throw CameraError.card("\(item.name) has no file Lutty can use.")
                 }
-                fetched.append(Fetched(item: item, file: file, seconds: CameraCommands.seconds(.now - start)))
+                fetched.append(Fetched(item: item, mark: mark(item), file: file, seconds: CameraCommands.seconds(.now - start)))
             }
             return (fetched, starred.isEmpty ? "newest" : "five-stars", listing)
         }
@@ -131,7 +136,7 @@ extension CameraCommands {
             let file = try await QuickDelivery.write(photo.file, grade: grade, target: target, into: folder, engine: engine)
             await RollHistoryStore.standard.markHandled([photo.item.id])
             rows.append(["file": file.path, "name": photo.item.name, "from": photo.file.lastPathComponent,
-                         "taken": photo.item.taken.description, "rating": photo.item.rating,
+                         "taken": photo.item.taken.description, "rating": photo.item.rating, "mark": photo.mark.rawValue,
                          "fetchSeconds": round(photo.seconds, 2), "finishSeconds": round(seconds(.now - start), 2)])
         }
         var result: [String: Any] = ["files": rows, "count": rows.count, "source": source, "chosen": found.reason,

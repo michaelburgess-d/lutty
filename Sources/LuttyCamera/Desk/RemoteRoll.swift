@@ -13,6 +13,7 @@ public final class RemoteRoll: CameraRoll {
     private let lookedUp = OSAllocatedUnfairLock(initialState: [RollItem.ID: CardContent]())
     private let gate = PreviewGate(slots: 1)
     private let previews = PreviewMemory()
+    private let patience = RollPatience()
 
     /// The session must be open, and stays the caller's to close.
     public init(session: CameraSession, cache: RollFileCache = .standard) {
@@ -73,10 +74,14 @@ public final class RemoteRoll: CameraRoll {
     // MARK: Pictures
 
     /// Clips only have a 160 by 120 preview on this route, so both sizes give that one.
-    public func preview(_ item: RollItem, _ size: RollPreview) async throws -> Data {
+    public func preview(_ item: RollItem, _ size: RollPreview, _ urgency: RollUrgency) async throws -> Data {
         let size = item.kind == .clip ? .tile : size
         if let known = previews[item.id, size] { return known }
-        return try await gate.run(size) {
+        return try await patience.during(item.id, urgency) { try await fetch(item, size, urgency) }
+    }
+
+    private func fetch(_ item: RollItem, _ size: RollPreview, _ urgency: RollUrgency) async throws -> Data {
+        try await gate.run(size, urgency) {
             if let known = previews[item.id, size] { return known }
             let content = try await find(item)
             var picture = try await session.thumbnail(content, isLarge: size == .screen)
@@ -91,24 +96,51 @@ public final class RemoteRoll: CameraRoll {
 
     public func files(_ item: RollItem, _ which: RollFile,
                       progress: @escaping @Sendable (Double) -> Void) async throws -> [URL] {
-        try await each(item, which, progress) { [self] content, file, name, progress in
-            let session = session
-            return try await cache.file(item.id, name: name, size: file.size) { folder in
-                try await session.pull(file, of: content, into: folder, progress: progress).url
+        try await patience.during(item.id) {
+            try await each(item, which, progress) { [self] content, file, name, progress in
+                let session = session
+                return try await cache.file(item.id, name: name, size: file.size) { folder in
+                    try await session.pull(file, of: content, into: folder, progress: progress).url
+                }
             }
         }
     }
 
+    public func inPlace(_ item: RollItem) async -> URL? {
+        guard let content = try? await find(item) else { return nil }
+        return RollFile.best.choose(from: content.files, kind: \.kind).first.flatMap { file in
+            file.safeName.flatMap { cache.existing(item.id, name: $0, size: file.size) }
+        }
+    }
+
+    public func fetchAhead(_ item: RollItem, keeping: Set<RollItem.ID>) async throws -> Bool {
+        try await patience.quiet(for: item.id)
+        let content = try await find(item)
+        for file in RollFile.all.choose(from: content.files, kind: \.kind) {
+            guard let name = file.safeName else { continue }
+            if cache.existing(item.id, name: name, size: file.size) != nil { continue }
+            guard cache.makeRoom(for: file.size, keeping: keeping) else { return false }
+            let session = session, patience = patience
+            _ = try await cache.file(item.id, name: name, size: file.size, priority: .utility) { folder in
+                try await session.pull(file, of: content, into: folder, yielding: { try await patience.quiet(for: item.id) }).url
+            }
+        }
+        return true
+    }
+
     public func copy(_ item: RollItem, _ which: RollFile, into folder: URL,
                      progress: @escaping @Sendable (Double) -> Void) async throws -> [URL] {
-        try await each(item, which, progress) { [self] content, file, name, progress in
-            // The camera may be gone by now, and a file that is already here does not need it.
-            if let cached = cache.existing(item.id, name: name, size: file.size) {
-                var copy = try await VerifiedCopy(from: cached)
-                copy.modified = Date(timeIntervalSince1970: Double(content.createdUTC.milliseconds) / 1000)
-                return try await copy.run(into: folder, progress: progress).url
+        try await patience.during(item.id) {
+            try await each(item, which, progress) { [self] content, file, name, progress in
+                // The camera may be gone by now, and a file that is already here does not need it.
+                if let cached = cache.existing(item.id, name: name, size: file.size) {
+                    var copy = try await VerifiedCopy(from: cached)
+                    copy.modified = Date(timeIntervalSince1970: Double(content.createdUTC.milliseconds) / 1000)
+                    copy.ready = cached
+                    return try await copy.run(into: folder, progress: progress).url
+                }
+                return try await session.pull(file, of: content, into: folder, progress: progress).url
             }
-            return try await session.pull(file, of: content, into: folder, progress: progress).url
         }
     }
 

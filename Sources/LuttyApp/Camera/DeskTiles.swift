@@ -1,6 +1,7 @@
 import LuttyAppServices
 import LuttyCamera
 import LuttyDesignSystem
+import LuttyFoundation
 import SwiftUI
 
 /// Small pictures of the card, fetched as they scroll into view.
@@ -57,12 +58,17 @@ struct DeskFilmTile: View {
     static let size = CGSize(width: 72, height: 48)
 
     let item: RollItem
+    let mark: MediaMark
+    /// More than one for a burst that is shown as its best picture.
+    let count: Int
     let isCurrent: Bool
-    let isPicked: Bool
+    /// In a Shift selection.
+    let isSelected: Bool
     let isDone: Bool
     let store: DeskTileStore
     @ObservedObject var tile: DeskTileStore.Tile
     let click: (NSEvent.ModifierFlags) -> Void
+    let openBurst: () -> Void
 
     @StateObject private var hover = LuttyHoverBox()
 
@@ -77,11 +83,12 @@ struct DeskFilmTile: View {
             .accessibilityLabel(spokenName)
             .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : .isButton)
             .accessibilityAction { click([]) }
-            .accessibilityAction(named: isPicked ? "Unpick" : "Pick") { click(.command) }
+            .accessibilityAction(named: mark == .pick ? "Clear Stars" : "Five Stars") { click(.command) }
+            .accessibilityActions { if count > 1 { Button("Show the Burst", action: openBurst) } }
             .accessibilityIdentifier("lutty.camera.tile.\(item.name)")
     }
 
-    /// Space on a focused tile picks it, as Space does for the picture in view.
+    /// Space on a focused tile switches its stars, as Space does for the picture in view.
     private func press() {
         let event = NSApp.currentEvent
         let isKey = event?.type == .keyDown || event?.type == .keyUp
@@ -95,7 +102,7 @@ struct DeskFilmTile: View {
             if let image = tile.image {
                 Image(decorative: image, scale: 2).resizable().aspectRatio(contentMode: .fill)
                     .frame(width: Self.size.width, height: Self.size.height)
-                    .opacity(isDone && !isCurrent ? 0.55 : 1)
+                    .opacity((isDone || mark == .reject) && !isCurrent ? 0.55 : 1)
             } else {
                 Image(systemName: item.kind == .clip ? "video" : "photo")
                     .font(LuttyTheme.iconSmallFont)
@@ -105,17 +112,33 @@ struct DeskFilmTile: View {
         .frame(width: Self.size.width, height: Self.size.height)
         .overlay(alignment: .bottom) { badges }
         .overlay(alignment: .topLeading) {
-            if isPicked {
-                Image(systemName: "checkmark.circle.fill")
+            if mark != .unmarked {
+                Image(systemName: mark == .pick ? "star.circle.fill" : "xmark.circle.fill")
                     .font(LuttyTheme.iconSmallFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.accentInk, LuttyTheme.accent)
+                    .foregroundStyle(mark == .pick ? LuttyTheme.accentInk : .white, mark == .pick ? LuttyTheme.accent : .black.opacity(0.6))
                     .padding(3)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if count > 1 {
+                HStack(spacing: 2) {
+                    Image(systemName: "square.stack")
+                    Text("\(count)").monospacedDigit()
+                }
+                .font(LuttyTheme.microFont)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: LuttyTheme.microCornerRadius))
+                .padding(3)
             }
         }
         .clipShape(shape)
         .overlay {
             if isCurrent {
                 shape.strokeBorder(LuttyTheme.accent, lineWidth: 2.5)
+            } else if isSelected {
+                shape.strokeBorder(LuttyTheme.accent, lineWidth: 1.5)
             } else if hover.isHovered {
                 shape.fill(LuttyTheme.primary.opacity(0.10))
             }
@@ -123,10 +146,12 @@ struct DeskFilmTile: View {
         .contentShape(Rectangle())
     }
 
+    private var hasCameraStars: Bool { mark == .unmarked && (1...4).contains(item.rating) }
+
     @ViewBuilder private var badges: some View {
-        if item.rating > 0 || item.kind == .clip || isDone {
+        if hasCameraStars || item.kind == .clip || isDone {
             HStack(spacing: 3) {
-                if item.rating > 0 { Text("★\(item.rating)").monospacedDigit() }
+                if hasCameraStars { Text("★\(item.rating)").monospacedDigit() }
                 if item.kind == .clip { Image(systemName: "video.fill") }
                 Spacer(minLength: 0)
                 if isDone { Image(systemName: "checkmark") }
@@ -141,8 +166,11 @@ struct DeskFilmTile: View {
 
     private var spokenName: String {
         var parts = [item.kind == .clip ? "Clip \(item.name)" : item.name]
-        if item.rating > 0 { parts.append("\(item.rating) stars") }
-        if isPicked { parts.append("picked") }
+        if mark == .pick { parts.append("five stars") }
+        if mark == .reject { parts.append("rejected") }
+        if hasCameraStars { parts.append("\(item.rating) stars") }
+        if count > 1 { parts.append("best of a burst of \(count)") }
+        if isSelected { parts.append("selected") }
         if isDone { parts.append("already delivered") }
         return parts.joined(separator: ", ")
     }
@@ -206,7 +234,7 @@ struct DeskLookTile: View {
             guard let photo else { return }
             if let drawn = await renderer.image(for: look.cube, generation: 0, photo: photo) { image.value = drawn }
         }
-        .optionTooltip(look.title, detail: look.cube == nil ? "The picture as the camera made it." : "Put this look on every picked picture. ↑ and ↓ step through the looks.")
+        .optionTooltip(look.title, detail: look.cube == nil ? "The picture as the camera made it." : "The look goes on every picture you send or style. ↑ and ↓ step through the looks.")
         .accessibilityLabel(isLast ? "\(look.title), last used" : look.title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("lutty.camera.look.\(look.id)")

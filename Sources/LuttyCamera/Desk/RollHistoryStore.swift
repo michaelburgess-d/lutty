@@ -29,18 +29,31 @@ public actor RollHistoryStore: RollHistory {
 
     public func markHandled(_ ids: [RollItem.ID]) {
         guard !ids.isEmpty else { return }
+        change { contents in
+            let new = Set(ids)
+            contents.handled.removeAll { new.contains($0) }
+            var added: Set<RollItem.ID> = []
+            contents.handled += ids.filter { added.insert($0).inserted }
+            contents.handled.removeFirst(max(0, contents.handled.count - limit))
+        }
+    }
+
+    private func change(_ body: (inout Contents) -> Void) {
         do {
             try POSIXFileLock.withExclusiveLock(at: file.appendingPathExtension("lock"), timeout: .seconds(2)) {
                 var contents = load()
-                let new = Set(ids)
-                contents.handled.removeAll { new.contains($0) }
-                var added: Set<RollItem.ID> = []
-                contents.handled += ids.filter { added.insert($0).inserted }
-                contents.handled.removeFirst(max(0, contents.handled.count - limit))
+                body(&contents)
                 try JSONEncoder().encode(contents).write(to: file, options: .atomic)
             }
         } catch {
             LuttyLog.library.error("Camera history was not saved: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    public func forget(_ ids: [RollItem.ID]) {
+        change { contents in
+            let again = Set(ids)
+            contents.handled.removeAll { again.contains($0) }
         }
     }
 

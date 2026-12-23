@@ -1,5 +1,6 @@
 import Foundation
-import LuttyCamera
+@testable import LuttyCamera
+import LuttyFoundation
 import LuttyFoundationTestSupport
 import Testing
 
@@ -35,5 +36,97 @@ struct DeskPolicyTests {
         sources.list([shot], isComplete: true)
         sources.use(card: nil)
         #expect(isReceived(sources.originals("1")) && sources.originals("2") == nil)
+    }
+
+    @Test("Marks decide the piles, nothing moves under the person's hands, undo takes a mark back, and marks outlast the desk")
+    func picking() async throws {
+        // Newest first: a five-star picture, a burst of three, a blurred one, one with three stars, and an older five-star one.
+        let stars = ["star": 5, "three": 3, "old": 5]
+        let names = ["star", "b1", "b2", "b3", "blurred", "three", "old"]
+        let items = names.enumerated().map { index, name in
+            RollItem(id: name, name: name, kind: .photo, taken: CameraClock(milliseconds: 1_797_900_000_000 - UInt64(index) * 1000),
+                     rating: stars[name] ?? 0)
+        }
+        var roll = DeskRoll(), pile = DeskPile(), selection = DeskSelection(), history = DeskMarkHistory()
+        roll.replace(items.reversed(), new: Set(names).subtracting(["old"]))
+        #expect(roll.firstPile == .picks && roll.fiveStars.map(\.id) == ["star"])
+        #expect(roll.rows(.review).map(\.id) == ["three", "b1", "b2", "b3", "blurred"])
+        roll.score(["b1": .init(value: 0.2), "b2": .init(value: 0.9), "b3": .init(value: 0.4), "blurred": .init(value: 0.1, isWeak: true)],
+                   bursts: ["b1": "b", "b2": "b", "b3": "b"])
+        // The picture in view stays, although a better one of its burst is known now.
+        #expect(roll.rows(.review, shown: roll.rows(.all), current: "b1").first { $0.members.contains("b1") }?.id == "b1")
+        pile.show(roll.rows(.review), in: roll)
+        #expect(pile.pictures.map(\.id) == ["three", "b2", "blurred"] && pile.pictures.map(\.count) == [1, 3, 1])
+        #expect(pile.near("b2", going: 1) == ["blurred", "three"])
+
+        // Rejecting a burst nobody opened rejects all of it, and one step takes it back.
+        let row = try #require(pile.row(of: "b2")), burst = PickOrder.targets(.reject, on: row, isOpen: pile.isOpen(row))
+        #expect(Set(burst) == ["b1", "b2", "b3"] && pile.next(after: Set(burst)) == "blurred")
+        let rejection = history.record(.reject, on: burst, in: roll, current: "b2", pile: .review), rejected = try #require(rejection)
+        roll.choose(rejected.after)
+        #expect(roll.rows(.review).map(\.id) == ["three", "blurred"])
+        // It stays in place while it is in view.
+        #expect(roll.rows(.review, shown: pile.rows, current: "b2").map(\.id) == ["three", "b2", "blurred"])
+        let undone = history.undo()
+        roll.choose(try #require(undone).before)
+        #expect(roll.chosen.isEmpty && roll.rows(.review).map(\.id) == ["three", "b2", "blurred"])
+        let redone = history.redo()
+        #expect(redone == rejected && history.undo() == rejected)
+
+        // Five stars settle an opened burst. A picture handled before is wanted again.
+        pile.open(roll.burst(of: "b2"))
+        pile.show(roll.rows(.review), in: roll)
+        #expect(pile.pictures.map(\.id) == ["three", "b1", "b2", "b3", "blurred"] && pile.neighbour(of: "b2", by: 1) == "b3")
+        #expect(pile.moved(from: "b2", by: 1) == "blurred" && pile.moved(from: "blurred", by: 1) == "blurred")
+        let picked = history.record(.pick, on: ["b3"], in: roll, current: "b3", pile: .review)
+        roll.choose(try #require(picked).after)
+        #expect(roll.rows(.review).map(\.id) == ["three", "blurred"] && roll.fiveStars.map(\.id) == ["star", "b3"])
+        #expect(history.record(.pick, on: ["old"], in: roll, current: "old", pile: .all) == nil)
+        roll.markSeen(["star", "b3"])
+        #expect(roll.fiveStars.map(\.id) == ["star", "b3", "old"] && roll.firstPile == .review)
+        roll.choose(["star": .unmarked])
+        #expect(roll.mark("star") == .unmarked && roll.fiveStars.map(\.id) == ["b3", "old"])
+        // Handled before, so it is not asked about again.
+        #expect(roll.rows(.review).map(\.id) == ["three", "blurred"])
+
+        // Shift selects from where it began.
+        selection.show("b1")
+        selection.extend(to: "b3", in: pile)
+        #expect(selection.targets == ["b1", "b2", "b3"] && selection.current == "b3")
+        selection.extend(to: "three", in: pile)
+        #expect(selection.targets == ["three", "b1"])
+
+        let keys: [(DeskKey, DeskCommand?)] = [
+            (.init(code: 35, character: "p"), .mark(.pick)), (.init(code: 23, character: "5"), .mark(.pick)),
+            (.init(code: 7, character: "x"), .mark(.reject)), (.init(code: 32, character: "u"), .mark(.unmarked)),
+            (.init(code: 29, character: "0"), .mark(.unmarked)), (.init(code: 49, character: " "), .toggleStars),
+            (.init(code: 6, character: "z"), .closeLook), (.init(code: 6, character: "z", command: true), .undo),
+            (.init(code: 124, option: true), .step(1)), (.init(code: 124, shift: true), .move(1, extending: true)),
+            (.init(code: 19, character: "2"), .pile(.review)), (.init(code: 36), .main), (.init(code: 8, character: "c", command: true), .deliver(.whatsApp)),
+        ]
+        for (key, command) in keys { #expect(key.command(on: .pick) == command) }
+        #expect(DeskKey(code: 35, character: "p").command(on: .shoot) == nil)
+
+        // Saved on the Mac, also by a second store, and a file that cannot be read is put aside and not lost.
+        let folder = FileManager.default.temporaryDirectory.appending(path: "desk-marks-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "camera-marks.json"), store = RollMarkStore(file: file, limit: 3)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        store.save(["a": .pick, "b": .reject]) { #expect($0 == nil) }
+        store.save(["a": nil, "c": .unmarked]) { #expect($0 == nil) }
+        #expect(await store.all() == ["b": .reject, "c": .unmarked])
+        store.finish()
+        let other = RollMarkStore(file: file, limit: 3)
+        other.save(["d": .pick, "e": .pick]) { #expect($0 == nil) }
+        #expect(await other.all() == ["c": .unmarked, "d": .pick, "e": .pick])
+        try Data("half a fi".utf8).write(to: file)
+        #expect(await other.all().isEmpty)
+        #expect(try Data(contentsOf: folder.appending(path: "camera-marks.damaged.json")) == Data("half a fi".utf8))
+
+        // Files fetched ahead leave room on the Mac.
+        #expect(RollFileCache.budget(free: 400_000_000_000, used: 0) == 20_000_000_000)
+        #expect(RollFileCache.budget(free: 40_000_000_000, used: 5_000_000_000) == 9_000_000_000)
+        #expect(RollFileCache.budget(free: 9_000_000_000, used: 3_000_000_000) == 2_000_000_000)
+        #expect(RollFileCache.budget(free: 5_000_000_000, used: 0) == 0)
     }
 }

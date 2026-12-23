@@ -11,6 +11,7 @@ import signal
 import socket
 import subprocess
 import time
+from datetime import datetime, timezone
 
 from .harness import scenario
 
@@ -145,6 +146,25 @@ def camera_desk(cli, root):
     assert camera(cli, "latest", share, "--newest")["files"][0]["name"] == "DSC90002"
     many = camera(cli, "latest", share, "--count", "9", "--newest", "--target", "instagram-feed")
     assert [f["name"] for f in many["files"]] == ["DSC90002", "DSC90001"], many
+
+    # Marks from the Camera page win over the camera's stars, here and in the card's list.
+    listed = {row["name"]: row for row in camera(cli, "card", "list", "--kind", "photo")["entries"]}
+    assert listed["DSC90001"]["rating"] == 5 and "mark" not in listed["DSC90001"], listed
+    def item(name):
+        taken = datetime.fromisoformat(listed[name]["taken"]).replace(tzinfo=timezone.utc)
+        return f"{name}-{int(taken.timestamp())}"
+    marks = root / "chosen" / "camera-marks.json"
+    chosen = [{"id": item("DSC90001"), "mark": "reject"}, {"id": item("DSC90002"), "mark": "pick"}]
+    marks.parent.mkdir(parents=True, exist_ok=True)
+    marks.write_text(json.dumps({"version": 1, "marks": chosen}))
+    own = {"LUTTY_CAMERA": "simulated", "LUTTY_STATE_DIR": str(marks.parent)}
+    call = lambda *args: cli.call("camera", *args, without_workspace=True, env_overrides=own)
+    picked = call("card", "list", "--min-rating", "5")["entries"]
+    assert [(row["name"], row["rating"], row["mark"]) for row in picked] == [("DSC90002", listed["DSC90002"]["rating"], "pick")], picked
+    marked = call("latest", share)
+    assert (marked["chosen"], marked["files"][0]["name"], marked["files"][0]["mark"]) == ("five-stars", "DSC90002", "pick"), marked
+    assert [f["name"] for f in call("latest", share, "--count", "9", "--newest")["files"]] == ["DSC90002"]
+
     for kind in ("simulated-transfer", "simulated-streaming"):
         assert "USB Connection Mode" in camera(cli, "latest", share, expected=("E_CAMERA", 1), kind=kind)
     camera(cli, "latest", share, "--timeout", "0.2", expected=("E_NO_CAMERA", 1), kind="simulated-none")

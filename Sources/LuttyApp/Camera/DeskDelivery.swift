@@ -131,7 +131,7 @@ struct DeskDelivery: Sendable {
     }
 
     /// The RAW when there is one: the file with the most to work with.
-    private static func best(_ files: [URL]) -> URL? {
+    static func best(_ files: [URL]) -> URL? {
         files.first { $0.pathExtension.lowercased() == "arw" } ?? files.first { GradeEngine.isStill($0) || GradeEngine.isVideo($0) }
     }
 

@@ -20,6 +20,8 @@ struct VerifiedCopy: Sendable {
     /// How many bytes to read next.
     var piece: @Sendable () async -> Int
     var read: @Sendable (_ offset: UInt64, _ count: Int) async throws -> Data
+    /// The same file, fetched and checked before. On one APFS disk it becomes the copy at once.
+    var ready: URL?
     var freeSpace: @Sendable (URL) -> Int64? = { VolumeSpace.availableBytes(for: $0) }
 
     func run(into folder: URL, progress: (@Sendable (PullProgress) -> Void)? = nil) async throws -> PulledFile {
@@ -31,16 +33,28 @@ struct VerifiedCopy: Sendable {
             throw CameraError.card("\(folder.lastPathComponent) cannot be made: \(error.localizedDescription)")
         }
         let partial = folder.appendingPathComponent(".\(name).\(key).lutty-part")
+        guard Self.active.withLock({ $0.insert(partial.path).inserted }) else {
+            throw CameraError.card("\(name) is already being copied.")
+        }
+        defer { Self.active.withLock { _ = $0.remove(partial.path) } }
+        if let ready, try await isSame(ready) {
+            try? FileManager.default.removeItem(at: partial)
+            if clonefile(ready.path, partial.path, 0) == 0 {
+                let url: URL
+                do { url = try Self.publish(partial, as: name, in: folder) } catch {
+                    try? FileManager.default.removeItem(at: partial)
+                    throw error
+                }
+                try? FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: url.path)
+                progress?(PullProgress(bytes: size, total: size))
+                return PulledFile(url: url, bytes: size, sha256: nil, seconds: Self.seconds(since: start), outcome: .copied)
+            }
+        }
         // The bytes of an earlier attempt already have their space: they are kept, or freed for a new start.
         let held = (try? FileManager.default.attributesOfItem(atPath: partial.path)[.size] as? UInt64) ?? 0
         if let free = freeSpace(folder), free < Int64(clamping: size - min(size, held)) + 64 << 20 {
             throw CameraError.card("There is not enough space for \(name).")
         }
-        guard Self.active.withLock({ $0.insert(partial.path).inserted }) else {
-            throw CameraError.card("\(name) is already being copied.")
-        }
-        defer { Self.active.withLock { _ = $0.remove(partial.path) } }
-
         do {
             let writer = try PartialFile(partial)
             defer { writer.close() }
@@ -91,19 +105,23 @@ struct VerifiedCopy: Sendable {
     private func identicalCopy(in folder: URL) async throws -> URL? {
         for candidate in Self.names(for: name) {
             let url = folder.appendingPathComponent(candidate)
-            guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-            defer { try? handle.close() }
-            guard try handle.seekToEnd() == size else { continue }
-            let length = min(UInt64(Self.sample), size)
-            var isSame = true
-            for offset in Set([0, (size - length) / 2, size - length]).sorted() where isSame && length > 0 {
-                try handle.seek(toOffset: offset)
-                let local = try handle.read(upToCount: Int(length)) ?? Data()
-                isSame = try await read(offset, Int(length)) == local
-            }
-            if isSame { return url }
+            guard FileManager.default.isReadableFile(atPath: url.path) else { return nil }
+            if try await isSame(url) { return url }
         }
         return nil
+    }
+
+    private func isSame(_ url: URL) async throws -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        guard try handle.seekToEnd() == size else { return false }
+        let length = min(UInt64(Self.sample), size)
+        for offset in Set([0, (size - length) / 2, size - length]).sorted() where length > 0 {
+            try handle.seek(toOffset: offset)
+            let local = try handle.read(upToCount: Int(length)) ?? Data()
+            guard try await read(offset, Int(length)) == local else { return false }
+        }
+        return true
     }
 
     static func names(for name: String) -> some Sequence<String> {

@@ -33,8 +33,13 @@ public final class VolumeRoll: CameraRoll {
     private let index = OSAllocatedUnfairLock(initialState: RollIndex<[File]>())
     private let gate = PreviewGate(slots: 4)
     private let previews = PreviewMemory()
+    private let patience = RollPatience()
+    private let cache: RollFileCache
 
-    public init(volume: URL) { self.volume = volume }
+    public init(volume: URL, cache: RollFileCache = .standard) {
+        self.volume = volume
+        self.cache = cache
+    }
 
     // MARK: Listing
 
@@ -153,11 +158,15 @@ public final class VolumeRoll: CameraRoll {
 
     // MARK: Pictures
 
-    public func preview(_ item: RollItem, _ size: RollPreview) async throws -> Data {
+    public func preview(_ item: RollItem, _ size: RollPreview, _ urgency: RollUrgency) async throws -> Data {
         if let known = previews[item.id, size] { return known }
-        return try await gate.run(size) {
+        return try await patience.during(item.id, urgency) { try await read(item, size, urgency) }
+    }
+
+    private func read(_ item: RollItem, _ size: RollPreview, _ urgency: RollUrgency) async throws -> Data {
+        try await gate.run(size, urgency) {
             if let known = previews[item.id, size] { return known }
-            let screen = try await screen(item)
+            let screen = try await screen(item, isKept: urgency != .background)
             guard size == .tile else { return screen }
             let tile = try await offThread { try CardPreview.reduce(screen, to: CardPreview.tileSize, name: item.name) }
             previews[item.id, .tile] = tile
@@ -165,50 +174,94 @@ public final class VolumeRoll: CameraRoll {
         }
     }
 
-    private func screen(_ item: RollItem) async throws -> Data {
+    /// Scoring goes through the whole card, and keeping those would push out what the person is looking at.
+    private func screen(_ item: RollItem, isKept: Bool) async throws -> Data {
         if let known = previews[item.id, .screen] { return known }
         guard let file = RollFile.quick.choose(from: try await find(item), kind: \.kind).first else {
             throw CameraError.card("\(item.name) has no picture.")
         }
         let picture = file.kind == .movie ? try await CardPreview.screen(clip: file.url)
             : try await offThread { try CardPreview.screen(photo: file.url) }
-        previews[item.id, .screen] = picture
+        if isKept { previews[item.id, .screen] = picture }
         return picture
     }
 
     public func files(_ item: RollItem, _ which: RollFile,
                       progress: @escaping @Sendable (Double) -> Void) async throws -> [URL] {
-        let files = which.choose(from: try await find(item), kind: \.kind)
-        try await offThread {
-            for file in files { _ = try CardFileReader(file.url) }
+        try await patience.during(item.id) {
+            let files = which.choose(from: try await find(item), kind: \.kind)
+            do {
+                try await offThread {
+                    for file in files { _ = try CardFileReader(file.url) }
+                }
+            } catch {
+                // The card is gone, but its files may have been fetched before.
+                let cached = files.compactMap { cache.existing(item.id, name: $0.url.lastPathComponent, size: $0.size) }
+                guard !files.isEmpty, cached.count == files.count else { throw error }
+                progress(1)
+                return cached
+            }
+            progress(1)
+            return files.map(\.url)
         }
-        progress(1)
-        return files.map(\.url)
+    }
+
+    public func inPlace(_ item: RollItem) async -> URL? {
+        (try? await find(item)).flatMap { RollFile.best.choose(from: $0, kind: \.kind).first?.url }
+    }
+
+    public func fetchAhead(_ item: RollItem, keeping: Set<RollItem.ID>) async throws -> Bool {
+        try await patience.quiet(for: item.id)
+        for file in try await find(item) where file.kind.isMedia {
+            let name = file.url.lastPathComponent
+            if cache.existing(item.id, name: name, size: file.size) != nil { continue }
+            guard cache.makeRoom(for: file.size, keeping: keeping) else { return false }
+            let patience = patience
+            _ = try await cache.file(item.id, name: name, size: file.size, priority: .utility) { folder in
+                try await VerifiedCopy(from: file.url, yielding: { try await patience.quiet(for: item.id) }).run(into: folder).url
+            }
+        }
+        return true
     }
 
     public func copy(_ item: RollItem, _ which: RollFile, into folder: URL,
                      progress: @escaping @Sendable (Double) -> Void) async throws -> [URL] {
-        let files = which.choose(from: try await find(item), kind: \.kind)
-        let all = FileProgress(total: files.reduce(0) { $0 + $1.size }, report: progress)
-        var copied: [URL] = [], done: UInt64 = 0
-        for file in files {
-            copied.append(try await VerifiedCopy(from: file.url).run(into: folder, progress: all.reporter(after: done)).url)
-            done += file.size
-            all.reporter(after: done)(PullProgress(bytes: 0, total: 0))
+        try await patience.during(item.id) {
+            let files = which.choose(from: try await find(item), kind: \.kind)
+            let all = FileProgress(total: files.reduce(0) { $0 + $1.size }, report: progress)
+            var copied: [URL] = [], done: UInt64 = 0
+            for file in files {
+                let cached = cache.existing(item.id, name: file.url.lastPathComponent, size: file.size)
+                var copy: VerifiedCopy
+                do { copy = try await VerifiedCopy(from: file.url) } catch {
+                    // The card is gone, and a file that is already here does not need it.
+                    guard let cached else { throw error }
+                    copy = try await VerifiedCopy(from: cached)
+                    copy.modified = file.modified
+                }
+                copy.ready = cached
+                copied.append(try await copy.run(into: folder, progress: all.reporter(after: done)).url)
+                done += file.size
+                all.reporter(after: done)(PullProgress(bytes: 0, total: 0))
+            }
+            return copied
         }
-        return copied
     }
 }
 
 extension VerifiedCopy {
-    /// Copies a file that is on this Mac or on a mounted card.
-    init(from source: URL) async throws {
+    /// Copies a file that is on this Mac or on a mounted card. With `yielding` it goes in small pieces, and calls
+    /// it before each.
+    init(from source: URL, yielding: (@Sendable () async throws -> Void)? = nil) async throws {
         let (reader, modified) = try await offThread {
             (try CardFileReader(source), try source.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? Date())
         }
         self.init(name: source.lastPathComponent, size: UInt64(reader.size),
                   key: String(format: "%llx-%llx", UInt64(reader.size), UInt64(max(0, modified.timeIntervalSince1970) * 1000)),
-                  modified: modified, piece: { 8 << 20 },
-                  read: { offset, count in try await offThread { try reader.bytes(at: Int(offset), count: count) } })
+                  modified: modified, piece: { yielding == nil ? 8 << 20 : 2 << 20 },
+                  read: { offset, count in
+                      try await yielding?()
+                      return try await offThread(yielding == nil ? .userInitiated : .utility) { try reader.bytes(at: Int(offset), count: count) }
+                  })
     }
 }

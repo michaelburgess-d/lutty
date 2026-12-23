@@ -1,4 +1,5 @@
 import Foundation
+import LuttyFoundation
 
 /// How a connected camera, or its card, can be used right now. The camera's USB mode decides this.
 public enum CameraLink: Hashable, Sendable {
@@ -70,6 +71,16 @@ public struct RollItem: Identifiable, Equatable, Sendable {
 
 public enum RollPreview: Sendable { case tile, screen }
 
+/// Who a preview is for. What the person waits for always goes first.
+public enum RollUrgency: Sendable {
+    /// The person is looking at the place where it belongs.
+    case now
+    /// The person is about to come to it.
+    case ahead
+    /// Nobody waits, as for scoring. It starts only while nothing else is wanted.
+    case background
+}
+
 /// Which file of an item is wanted.
 public enum RollFile: Sendable {
     /// The quickest file that gives a good picture: the JPEG when there is one, else the RAW or the clip.
@@ -84,7 +95,7 @@ public protocol CameraRoll: Sendable {
     /// Newest first. Yields the latest day quickly, then older days, each time as the complete list so far.
     func items() -> AsyncThrowingStream<[RollItem], any Error>
     /// An encoded picture, upright once its own orientation tag is applied.
-    func preview(_ item: RollItem, _ size: RollPreview) async throws -> Data
+    func preview(_ item: RollItem, _ size: RollPreview, _ urgency: RollUrgency) async throws -> Data
     /// Files ready to read on this Mac. A mounted card gives its own files. A remote camera copies into a
     /// private cache first, and a second request for the same file is immediate.
     func files(_ item: RollItem, _ which: RollFile,
@@ -92,10 +103,35 @@ public protocol CameraRoll: Sendable {
     /// Copies and checks files. Never overwrites, and the same file again is recognised.
     func copy(_ item: RollItem, _ which: RollFile, into folder: URL,
               progress: @escaping @Sendable (Double) -> Void) async throws -> [URL]
+    /// Fetches all files of an item into the private cache before anyone asks, giving way to everything else. A copy
+    /// is then immediate. False when the cache has no room left, even without everything that is not in `keeping`.
+    func fetchAhead(_ item: RollItem, keeping: Set<RollItem.ID>) async throws -> Bool
+    /// The best file of an item when it can be read where it is, without waiting for a copy. Only for reading at once.
+    func inPlace(_ item: RollItem) async -> URL?
 }
 
-/// Remembers on this Mac which pictures were already dealt with, so "New" means something.
+public extension CameraRoll {
+    func inPlace(_ item: RollItem) async -> URL? { nil }
+    func preview(_ item: RollItem, _ size: RollPreview) async throws -> Data { try await preview(item, size, .now) }
+    /// Pictures that are on this Mac already need no fetching.
+    func fetchAhead(_ item: RollItem, keeping: Set<RollItem.ID>) async throws -> Bool { true }
+}
+
+/// Remembers on this Mac which pictures were already dealt with, so "new" means something.
 public protocol RollHistory: Sendable {
     func isNew(_ items: [RollItem]) async -> Set<RollItem.ID>
     func markHandled(_ ids: [RollItem.ID]) async
+    /// Asks about them again.
+    func forget(_ ids: [RollItem.ID]) async
+}
+
+/// Remembers on this Mac the marks a person gave in Lutty. They win over the camera's stars, and the card is left alone.
+public protocol RollMarks: Sendable {
+    /// Every mark that was chosen, also "No Stars" for a picture the camera gave five.
+    func all() async -> [RollItem.ID: MediaMark]
+    /// Returns at once. Nil forgets a choice, so the camera's stars count again. Later calls are saved later. `ended`
+    /// hears nil once they are saved, or why they are not. They are tried again until they are.
+    func save(_ changes: [RollItem.ID: MediaMark?], ended: @escaping @Sendable ((any Error)?) -> Void)
+    /// Waits until everything is saved, or cannot be. For quitting.
+    func finish()
 }

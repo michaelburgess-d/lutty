@@ -101,13 +101,25 @@ extension CameraSession {
     /// Copies one file into `folder` and checks it. See `VerifiedCopy` for what is promised.
     public func pull(_ file: CardFile, of content: CardContent, into folder: URL,
                      progress: (@Sendable (PullProgress) -> Void)? = nil) async throws -> PulledFile {
+        try await pull(file, of: content, into: folder, yielding: nil, progress: progress)
+    }
+
+    /// With `yielding` it goes in small pieces, and calls it before each.
+    func pull(_ file: CardFile, of content: CardContent, into folder: URL, yielding: (@Sendable () async throws -> Void)?,
+              progress: (@Sendable (PullProgress) -> Void)? = nil) async throws -> PulledFile {
         guard let name = file.safeName else { throw CameraError.card("The camera sent a file name Lutty cannot use.") }
         let copy = VerifiedCopy(
             name: name, size: file.size,
             key: String(format: "%x-%x-%llx", content.id, Int(file.id), content.createdUTC.milliseconds),
             modified: Date(timeIntervalSince1970: Double(content.createdUTC.milliseconds) / 1000),
-            piece: { await self.isLiveViewRunning ? Self.chunkDuringLiveView : Self.chunk },
-            read: { try await self.read(file, of: content, at: $0, count: $1) })
+            piece: {
+                if yielding != nil { return Self.chunkDuringLiveView }
+                return await self.isLiveViewRunning ? Self.chunkDuringLiveView : Self.chunk
+            },
+            read: { offset, count in
+                try await yielding?()
+                return try await self.read(file, of: content, at: offset, count: count)
+            })
         return try await copy.run(into: folder, progress: progress)
     }
 
