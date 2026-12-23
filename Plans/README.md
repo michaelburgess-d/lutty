@@ -42,6 +42,7 @@ NEXT is the active backlog across these stages. Release scope is decided separat
 | [148 · Photographic quality](148-raw-development-NEXT.md) | Improve detail, highlights, lens correction and automatic perspective where results justify it. |
 | [145 · Stabilisation](145-stabilisation-NEXT.md) | Reduce shake while retaining deliberate motion. |
 | [146 · Intelligent Reels](146-intelligent-reels-NEXT.md) | Suggest an editable cut, keep pinned choices and deliver it with the other approved formats in Finish Shoot. |
+| [184 · Drone footage](184-drone-footage-NEXT.md), [185 · D-Log M colour](185-dlog-m-colour-NEXT.md) and [186 · Flight stabilisation](186-flight-stabilisation-NEXT.md) | Import from the Avata 2, open flat clips with natural colour and smooth them from recorded motion. Start with the [drone checks](dji-avata-2/camera-checks.md). |
 
 ## Recording and teaching
 
@@ -56,6 +57,7 @@ NEXT is the active backlog across these stages. Release scope is decided separat
 | [167 · Replace a passage](167-replace-a-passage-NEXT.md) | Re-record a sentence or demonstration without rebuilding the lesson. |
 | [121 · Lessons to clips](121-lesson-to-clips-NEXT.md) | Publish chapters, individual explanations and vertical excerpts. |
 | [166 · Instant replay](166-instant-replay-NEXT.md) | Save a recent explanation while an explicit rolling capture is active. |
+| [187 · Goggles live view](187-goggles-live-view-NEXT.md) | Show the pilot's view from Goggles 3 beside a camera and voice. Experimental, with a hardware test first. |
 
 ## Film and photographic collections
 
@@ -91,4 +93,4 @@ Keep full VFX and 3D, general animation or raster authoring, cinema mastering an
 
 ## Working agreements
 
-Follow [AGENTS.md](../AGENTS.md) and the [UX criteria](../Docs/UX-CRITERIA.md). Every committed edit needs undo, Automation and CLI coverage. Verify results against independent references as well as preview/export agreement. Prefer existing bounded tests and CLI scenarios. Keep hardware runs, model qualification and comparative benchmarks in scripts and human checks. Retain the [UX follow-ups](ux-overhaul/FOLLOWUPS.md) and [Sony research](sony-a7c2/README.md).
+Follow [AGENTS.md](../AGENTS.md) and the [UX criteria](../Docs/UX-CRITERIA.md). Every committed edit needs undo, Automation and CLI coverage. Verify results against independent references as well as preview/export agreement. Prefer existing bounded tests and CLI scenarios. Keep hardware runs, model qualification and comparative benchmarks in scripts and human checks. Retain the [UX follow-ups](ux-overhaul/FOLLOWUPS.md), [Sony research](sony-a7c2/README.md) and [DJI research](dji-avata-2/README.md).

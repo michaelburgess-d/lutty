@@ -87,3 +87,7 @@ Experimental work on `experiment/sony-a7c2`. Plan and research: [`Plans/sony-a7c
 - Expand the existing plans and mark priority work `-NEXT`. The [roadmap](Plans/README.md) proposes the order and implementation details. This is a planning decision, not approval of individual architectures, model licences or release scope.
 - **Focus on three journeys.** Prioritise a quick first result and easy corrections in Finish Shoot, Finish Recording and Make Collection. Photos, Video, Reel, Record, Lessons and Collections describe activities. They do not require six permanent tabs. Keep automation, speed and reliable delivery common to all three.
 - **Keep specialist workflows separate.** Prioritise simple selective adjustments, accurate automatic output and clear speech. Defer professional scopes, advanced mastering and broadcast infrastructure. Full VFX, 3D and professional audio workstations are outside Lutty's scope. The [roadmap](Plans/README.md) details the split.
+
+## 9. DJI Avata 2 (2026-12-23)
+
+The owner has an Avata 2 and Goggles 3, and asked for the DJI work to be written up as `-NEXT` plans. Research and checks: [`Plans/dji-avata-2/`](Plans/dji-avata-2/README.md). The owner records the test clips later. As in section 8, this is a planning decision, not approval of release scope.
