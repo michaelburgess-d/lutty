@@ -740,7 +740,7 @@ struct ExportPanel: View {
                 LuttyTitleMenu(
                     currentTitle,
                     fillsWidth: true,
-                    detail: "Choose whether to export only the current file, selected files, shown files, or picked files.",
+                    detail: "Choose whether to export only the current file, selected files, shown files, or five-star files.",
                     accessibilityLabel: "Files to export"
                 ) {
                     ForEach(AppExportScope.allCases, id: \.self) { scope in

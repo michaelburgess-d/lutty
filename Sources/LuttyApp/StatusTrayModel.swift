@@ -605,8 +605,8 @@ extension Workspace {
         let shownCount = trayMedia.count
         let scope = InfoScope(
             selectedCount: batchSelection.count,
-            shownCount: (libraryFiltersActive || shownCount != media.count) ? shownCount : nil,
-            totalCount: media.count,
+            shownCount: (libraryFiltersActive || shownCount != pictures.count) ? shownCount : nil,
+            totalCount: pictures.count,
             filtered: libraryFiltersActive
         )
         info.scope = scope.isEmpty ? nil : scope
@@ -697,6 +697,7 @@ extension Workspace {
     }
 
     private func editReadout(for entry: EditHistoryEntry) -> String? {
+        let entry = entry.showing(picturePairs.shown)
         let normalized = entry.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if normalized == "reset edits" || normalized == "revert edits" {
             if entry.media.count == 1 {

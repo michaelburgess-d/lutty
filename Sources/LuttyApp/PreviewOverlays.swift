@@ -315,6 +315,20 @@ extension Workspace {
         requestViewerRedraw()
     }
 
+    /// Shows actual pixels around `point`, from 0 to 1 from the lower-left corner of the whole photo before any crop.
+    func lookClosely(at point: CGPoint) {
+        guard let scale = viewerZoomScale, let percent = scale.toggledPercent(from: .fit) else { return }
+        let onCanvas = currentFraming.normalizedPoint(forSource: point)
+        let crop = ignoringSliderTicks { grade }.normalizedCrop(for: sourceSize)
+        guard crop.width > 0, crop.height > 0, onCanvas.x.isFinite, onCanvas.y.isFinite else { return }
+        let shown = CGPoint(x: min(1, max(0, (onCanvas.x - crop.minX) / crop.width)),
+                            y: min(1, max(0, (onCanvas.y - crop.minY) / crop.height)))
+        viewportStore.zoomMode = .custom
+        zoom = scale.zoom(forPercent: percent)
+        pan = scale.pan(centring: shown, zoom: zoom)
+        requestViewerRedraw()
+    }
+
     /// Keeps Fit and Actual Size true while the picture or viewer size changes.
     func syncViewerZoomIfNeeded() {
         let target: Double

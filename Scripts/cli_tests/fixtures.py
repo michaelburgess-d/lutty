@@ -464,6 +464,38 @@ def write_jpeg_with_camera(path, make=None, model=None):
     write_jpeg_with_exif(path, width=1, height=1, make=make, model=model)
 
 
+def write_rated_photo(path, stars, date_original):
+    """Write a tiny photo with the camera's stars and capture time: a TIFF for .ARW, as Sony's RAW is, otherwise a JPEG."""
+    xmp = (
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        '<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/">'
+        f"<xmp:Rating>{stars}</xmp:Rating></rdf:Description></rdf:RDF></x:xmpmeta>"
+    ).encode()
+    path = Path(path)
+    if path.suffix.lower() != ".arw":
+        write_jpeg_with_exif(path, width=16, height=16, date_original=date_original)
+        block = b"http://ns.adobe.com/xap/1.0/\x00" + xmp
+        jpeg = path.read_bytes()
+        path.write_bytes(jpeg[:2] + b"\xff\xe1" + struct.pack(">H", len(block) + 2) + block + jpeg[2:])
+        return
+    date = date_original.encode() + b"\x00"
+    fields = 11
+    exif = 8 + 2 + 12 * fields + 4
+    text = exif + 2 + 12 + 4
+    packet = text + len(date)
+    pixels = packet + len(xmp)
+    short, long, byte, ascii_ = 3, 4, 1, 2
+    entries = [
+        (256, long, 1, 1), (257, long, 1, 1), (258, short, 1, 8), (259, short, 1, 1), (262, short, 1, 1),
+        (273, long, 1, pixels), (277, short, 1, 1), (278, long, 1, 1), (279, long, 1, 1),
+        (700, byte, len(xmp), packet), (0x8769, long, 1, exif),
+    ]
+    assert len(entries) == fields
+    ifd = struct.pack("<H", fields) + b"".join(struct.pack("<HHII", *entry) for entry in entries) + bytes(4)
+    exif_ifd = struct.pack("<HHHII", 1, 0x9003, ascii_, len(date), text) + bytes(4)
+    path.write_bytes(b"II*\x00" + struct.pack("<I", 8) + ifd + exif_ifd + date + xmp + b"\x80")
+
+
 def write_tone_wav(path, duration=0.8, freq=440.0, sample_rate=48000):
     """Write a 32-bit float mono sine-wave WAV file."""
     count = int(duration * sample_rate)

@@ -940,7 +940,10 @@ struct UIActionEdits {
 
     @discardableResult
     mutating func setMark(_ mark: MediaMark, files: [URL], in state: WorkspaceState) -> Bool {
-        let targets = Array(Set(files.map(\.standardizedFileURL))).sorted { $0.path < $1.path }
+        // As in the app, a mark on a RAW covers the JPEG that is the same picture.
+        let pairs = state.picturePairs
+        let mates = files.compactMap { pairs.mate(of: WorkspaceState.url($0.standardizedFileURL.path)) }
+        let targets = Array(Set((files + mates).map(\.standardizedFileURL))).sorted { $0.path < $1.path }
         guard !targets.isEmpty else { return false }
         let changes = targets.compactMap { url -> EditHistoryMarkChange? in
             let before = self.mark(for: url, in: state)

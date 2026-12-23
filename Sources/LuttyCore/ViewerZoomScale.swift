@@ -127,6 +127,13 @@ public struct ViewerZoomScale: Equatable, Sendable {
                       height: clamp(pan.height, picture.height - viewport.height))
     }
 
+    /// The pan that brings `point` to the middle of the viewer, as far as the picture's edges allow.
+    /// - Parameter point: Where in the picture, from 0 to 1 from its lower-left corner.
+    public func pan(centring point: CGPoint, zoom: Double) -> CGSize {
+        let picture = pictureSize(atZoom: zoom)
+        return clampedPan(CGSize(width: (0.5 - point.x) * picture.width, height: (0.5 - point.y) * picture.height), zoom: zoom)
+    }
+
     /// The pan that keeps the part of the picture under `pointer` still while the zoom changes.
     /// - Parameter pointer: In viewer points from the lower-left corner, as `pan` counts them.
     public func pan(_ pan: CGSize, from oldZoom: Double, to newZoom: Double, keeping pointer: CGPoint,

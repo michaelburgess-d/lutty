@@ -460,6 +460,75 @@
     },
     {
       "kind": "shortcutAction",
+      "id": "cullPicks",
+      "where": "Sources/LuttyCore/Shortcuts.swift:142",
+      "cli": [
+        "media cull list",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "cullReview",
+      "where": "Sources/LuttyCore/Shortcuts.swift:142",
+      "cli": [
+        "media cull list",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "cullAll",
+      "where": "Sources/LuttyCore/Shortcuts.swift:142",
+      "cli": [
+        "media cull list",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "toggleFiveStars",
+      "where": "Sources/LuttyCore/Shortcuts.swift:142",
+      "cli": [
+        "media mark",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "closeLook",
+      "where": "Sources/LuttyCore/Shortcuts.swift:142",
+      "cli": [
+        "view zoom"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": "Lasts while its key is held in the viewer. view zoom and view pan show the same place."
+    },
+    {
+      "kind": "shortcutAction",
       "id": "playPause",
       "where": "Sources/LuttyCore/Shortcuts.swift:107",
       "cli": [
@@ -7551,6 +7620,11 @@
     },
     {
       "id": "media mark",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media pair",
       "inCapabilities": true,
       "inCLIdoc": true
     },

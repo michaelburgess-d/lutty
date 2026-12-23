@@ -1347,38 +1347,23 @@ public enum CullActions {
     /// Deliberately excludes `.eyesClosed` unless explicitly requested.
     public static let defaultRejectIssues: Set<CullIssue> = [.blurry, .utility]
 
-    /// Computes mark changes that mark each burst group's `bestURL` as `.pick` and all other members as `.reject`.
+    /// Gives the best picture of each burst five stars. The rest of the burst is settled by that and gets no mark.
     ///
-    /// - Parameters:
-    ///   - groups: Burst groups from `CullGrouper.group(...)`.
-    ///   - existingMarks: Lookup returning the current `MediaMark` for a URL.
-    ///   - overwrite: When `false`, items that already have a non-`.unmarked` mark are left untouched.
-    /// - Returns: Only URLs whose mark would actually change.
-    public static func autoPickChanges(
-        groups: [CullGroup],
-        existingMarks: (URL) -> MediaMark,
-        overwrite: Bool = false
-    ) -> [URL: MediaMark] {
+    /// A burst that already has a five-star picture is left alone. With `overwrite` it is chosen again,
+    /// and the other five-star pictures in it are cleared. Rejected pictures stay rejected.
+    /// - Returns: Only pictures whose mark would actually change.
+    public static func autoPickChanges(_ pictures: [PickCandidate<URL>], overwrite: Bool = false) -> [URL: MediaMark] {
+        var asked = pictures
+        if overwrite { for index in asked.indices where asked[index].mark == .pick { asked[index].mark = .unmarked } }
+        let bursts = Set(asked.compactMap(\.burst))
+        guard !bursts.isEmpty else { return [:] }
+        let burst = Dictionary(asked.map { ($0.id, $0.burst) }) { first, _ in first }
         var changes: [URL: MediaMark] = [:]
-        for group in groups where group.members.count >= 2 {
-            for url in group.members {
-                let target: MediaMark = (url == group.bestURL) ? .pick : .reject
-                let current = existingMarks(url)
-                if !overwrite && current != .unmarked { continue }
-                if current != target {
-                    changes[url] = target
-                }
-            }
+        for row in PickOrder.rows(.review, of: asked) where burst[row.id] != .some(nil) {
+            for member in row.members { changes[member] = member == row.id ? .pick : .unmarked }
         }
-        return changes
-    }
-
-    public static func autoPickChanges(
-        groups: [CullGroup],
-        markTable: MediaMarkTable,
-        overwrite: Bool = false
-    ) -> [URL: MediaMark] {
-        autoPickChanges(groups: groups, existingMarks: { markTable.mark(for: $0) }, overwrite: overwrite)
+        let marks = Dictionary(pictures.map { ($0.id, $0.mark) }) { first, _ in first }
+        return changes.filter { marks[$0.key] != $0.value }
     }
 
     /// Computes mark changes that mark items flagged with any of `issues` as `.reject`.
@@ -1427,30 +1412,7 @@ public enum CullActions {
         )
     }
 
-    /// Dry-run preview counts for `Auto-Pick Best in Groups` (`UX-094`), derived from the exact
-    /// same `autoPickChanges` logic used by execution and `lutty-cli media cull auto-pick --dry-run`.
-    public struct AutoPickPreview: Equatable, Sendable {
-        public let picks: Int
-        public let rejects: Int
-        public var total: Int { picks + rejects }
-
-        public init(picks: Int, rejects: Int) {
-            self.picks = picks
-            self.rejects = rejects
-        }
-    }
-
-    public static func autoPickPreview(
-        groups: [CullGroup],
-        existingMarks: (URL) -> MediaMark,
-        overwrite: Bool = false
-    ) -> AutoPickPreview {
-        let changes = autoPickChanges(groups: groups, existingMarks: existingMarks, overwrite: overwrite)
-        let picks = changes.values.count { $0 == .pick }
-        return AutoPickPreview(picks: picks, rejects: changes.count - picks)
-    }
-
-    /// Dry-run count for `Reject Blurry & Utility` / `Reject Flagged` (`UX-094`), derived from the
+    /// Dry-run count for `Reject Blurred and Screenshots` (`UX-094`), derived from the
     /// exact same `rejectFlaggedChanges` logic used by execution and `lutty-cli media cull reject-flagged --dry-run`.
     public static func rejectFlaggedCount(
         urls: [URL],

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Pure value store for Pick/Reject triage marks keyed by standardized file path (plan 51).
+/// Pure value store for five-star and reject marks keyed by standardized file path (plan 51).
 ///
 /// Only non-`.unmarked` entries are stored so the persisted representation stays compact and
 /// wire-compatible with `LibrarySnapshot.marks: [String: MediaMark]?`.
@@ -81,9 +81,9 @@ public struct MediaMarkTable: Equatable, Sendable {
 
     public static func historyLabel(for mark: MediaMark) -> String {
         switch mark {
-        case .pick: "Mark Pick"
-        case .reject: "Mark Reject"
-        case .unmarked: "Clear Mark"
+        case .pick: "Five Stars"
+        case .reject: "Reject"
+        case .unmarked: "Clear Stars"
         }
     }
 
@@ -92,10 +92,10 @@ public struct MediaMarkTable: Equatable, Sendable {
     }
 
     public static func pathKey(for url: URL) -> String {
-        url.standardizedFileURL.path
+        CanonicalPath.standardized(url.path)
     }
 
     public static func pathKey(forPath path: String) -> String {
-        URL(fileURLWithPath: path).standardizedFileURL.path
+        CanonicalPath.standardized(path)
     }
 }

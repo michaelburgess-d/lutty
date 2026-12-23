@@ -39,7 +39,7 @@ enum CullCommands {
         if command.command.id == "media cull auto-pick" {
             _ = try parseSensitivity(command["sensitivity"])
         }
-        let urls = state.files.map { URL(fileURLWithPath: $0) }
+        let urls = state.pictures.map { URL(fileURLWithPath: $0) }
         guard !urls.isEmpty else { return }
         let analyzer = CullAnalyzer(cache: AnalysisCache.shared)
         _ = try await analyzer.analyzeBatch(
@@ -118,16 +118,19 @@ enum CullCommands {
     private static func list(_ command: Invocation, state: WorkspaceState) async throws -> [String: Any] {
         let filterName = try command.choice(
             command["filter"] ?? "all",
-            from: ["all", "unreviewed", "picks", "rejects", "best", "issues"],
+            from: ["review"] + CullFilter.allCases.map(\.rawValue),
             label: "filter"
         )
+        let filter = CullFilter(name: filterName) ?? .all
         let sortName = try command.choice(
-            command["sort"] ?? "quality",
-            from: ["quality", "group", "name"],
+            command["sort"] ?? "pile",
+            from: ["pile", "quality", "group", "name"],
             label: "sort"
         )
 
-        let urls = state.files.map { URL(fileURLWithPath: $0) }
+        // The order Media shows them in, which the piles build on.
+        let order = WorkspaceState.Filter(kind: "all", search: "", sort: state.filter.sort, mark: nil)
+        let urls = state.filtered(using: order).map { URL(fileURLWithPath: $0) }
         let analyzer = CullAnalyzer(cache: AnalysisCache.shared)
         let analyses = try await analyzer.analyzeBatch(
             urls,
@@ -136,30 +139,12 @@ enum CullCommands {
         )
         let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: .normal)
         let groupMap = groupLookup(from: burstGroups)
+        let rows = CullBrowsing.rows(filter, of: candidates(urls, analyses: analyses, groups: burstGroups, state: state),
+                                     analyses: analyses, membership: CullBrowsing.membership(burstGroups))
+        let members = Dictionary(rows.map { ($0.id, $0.members.map(\.path)) }) { first, _ in first }
 
-        let filtered = urls.filter { url in
-            let mark = state.mark(for: url.path)
-            let analysis = analyses[url]
-            switch filterName {
-            case "all":
-                return true
-            case "unreviewed":
-                return mark == .unmarked
-            case "picks":
-                return mark == .pick
-            case "rejects":
-                return mark == .reject
-            case "best":
-                return groupMap[url]?.isBest == true
-            case "issues":
-                guard let analysis else { return false }
-                return analysis.analysisFailed || !analysis.issues.isEmpty
-            default:
-                return true
-            }
-        }
-
-        let sorted = filtered.sorted { lhs, rhs in
+        // In the pile's own order a burst is one entry. The other orders list every picture by itself.
+        let sorted = sortName == "pile" ? rows.map(\.id) : rows.flatMap(\.members).sorted { lhs, rhs in
             let scoreA = analyses[lhs]?.compositeScore ?? -1
             let scoreB = analyses[rhs]?.compositeScore ?? -1
             switch sortName {
@@ -182,24 +167,27 @@ enum CullCommands {
                     if scoreA != scoreB { return scoreA > scoreB }
                     return compareNames(lhs, rhs)
                 }
-            case "name":
-                return compareNames(lhs, rhs)
             default:
                 return compareNames(lhs, rhs)
             }
         }
 
+        let stars = state.cameraStars
         let items: [[String: Any]] = sorted.map { url in
             let analysis = analyses[url] ?? .failed(reason: "Analysis unavailable.")
             let membership = groupMap[url]
-            return describeItem(
+            let mark = state.mark(for: url.path)
+            var item = describeItem(
                 file: url.path,
                 analysis: analysis,
-                mark: state.mark(for: url.path),
+                mark: mark,
                 groupID: membership?.groupID,
                 isBest: membership?.isBest,
                 includeGroupFields: true
             )
+            item["stars"] = mark.stars(camera: stars[url.path] ?? 0)
+            if sortName == "pile" { item["members"] = members[url] ?? [url.path] }
+            return item
         }
         return [
             "aestheticsAvailable": CullScoring.isAestheticsAvailable,
@@ -212,7 +200,7 @@ enum CullCommands {
 
     private static func groups(_ command: Invocation, state: WorkspaceState) async throws -> [String: Any] {
         let sensitivity = try parseSensitivity(command["sensitivity"])
-        let urls = state.files.map { URL(fileURLWithPath: $0) }
+        let urls = state.pictures.map { URL(fileURLWithPath: $0) }
         let analyzer = CullAnalyzer(cache: AnalysisCache.shared)
         let analyses = try await analyzer.analyzeBatch(
             urls,
@@ -253,7 +241,7 @@ enum CullCommands {
         let overwrite = command["overwrite"] != nil
         let dryRun = command["dry-run"] != nil
 
-        let urls = state.files.map { URL(fileURLWithPath: $0) }
+        let urls = state.pictures.map { URL(fileURLWithPath: $0) }
         let analyzer = CullAnalyzer(cache: AnalysisCache.shared)
         // Reads from AnalysisCache warmed before locking; only analyzes items that became uncached or changed.
         let analyses = try await analyzer.analyzeBatch(
@@ -263,16 +251,8 @@ enum CullCommands {
         )
         let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: sensitivity)
 
-        let preview = CullActions.autoPickPreview(
-            groups: burstGroups,
-            existingMarks: { state.mark(for: $0.path) },
-            overwrite: overwrite
-        )
-        let changes = CullActions.autoPickChanges(
-            groups: burstGroups,
-            existingMarks: { state.mark(for: $0.path) },
-            overwrite: overwrite
-        )
+        let changes = CullActions.autoPickChanges(candidates(urls, analyses: analyses, groups: burstGroups, state: state),
+                                                  overwrite: overwrite)
 
         let sortedChanges = changes.keys.sorted { $0.path < $1.path }
         let changeEntries: [[String: Any]] = sortedChanges.compactMap { url in
@@ -290,9 +270,9 @@ enum CullCommands {
             "overwrite": overwrite,
             "dryRun": dryRun,
             "groupCount": burstGroups.count,
-            "pickCount": preview.picks,
-            "rejectCount": preview.rejects,
-            "changedCount": preview.total,
+            "pickCount": changes.values.count { $0 == .pick },
+            "clearedCount": changes.values.count { $0 == .unmarked },
+            "changedCount": changes.count,
             "changes": changeEntries,
         ]
 
@@ -300,10 +280,8 @@ enum CullCommands {
             return (result, nil)
         }
         var updated = state
-        for url in sortedChanges {
-            if let mark = changes[url] {
-                updated.setMark(mark, files: [url.path])
-            }
+        for mark in MediaMark.allCases {
+            updated.setMark(mark, files: sortedChanges.filter { changes[$0] == mark }.map(\.path))
         }
         return (result, updated)
     }
@@ -324,7 +302,7 @@ enum CullCommands {
             selectedIssues = CullActions.defaultRejectIssues
         }
 
-        let urls = state.files.map { URL(fileURLWithPath: $0) }
+        let urls = state.pictures.map { URL(fileURLWithPath: $0) }
         let analyzer = CullAnalyzer(cache: AnalysisCache.shared)
         // Reads from AnalysisCache warmed before locking; only analyzes items that became uncached or changed.
         let analyses = try await analyzer.analyzeBatch(
@@ -374,15 +352,21 @@ enum CullCommands {
             return (result, nil)
         }
         var updated = state
-        for url in sortedChanges {
-            if let mark = changes[url] {
-                updated.setMark(mark, files: [url.path])
-            }
+        for mark in MediaMark.allCases {
+            updated.setMark(mark, files: sortedChanges.filter { changes[$0] == mark }.map(\.path))
         }
         return (result, updated)
     }
 
     // MARK: - Formatting & Helpers
+
+    /// What the shared order of the piles needs to know about `urls`.
+    private static func candidates(_ urls: [URL], analyses: [URL: CullAnalysis], groups: [CullGroup],
+                                   state: WorkspaceState) -> [PickCandidate<URL>] {
+        let stars = state.cameraStars
+        return CullBrowsing.candidates(urls, analyses: analyses, bursts: CullBrowsing.burstKeys(groups),
+                                       stars: { stars[$0.path] ?? 0 }, mark: { state.mark(for: $0.path) })
+    }
 
     private struct GroupMembership {
         let groupID: String

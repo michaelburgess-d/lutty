@@ -80,14 +80,14 @@ extension Workspace {
     }
 
     /// Live counts for `FileScopeLabel` (`UX-007`), from the same resolvers Export and Batch act
-    /// on: the current file, `batchSelection`, `visibleMedia`, Pick marks and the library total.
+    /// on: the current file, `batchSelection`, `visibleMedia`, five-star files and the library total.
     var fileScopeCounts: FileScopeCounts {
         FileScopeCounts(
             hasCurrent: selection != nil,
             selected: batchSelection.count,
             shown: visibleMedia.count,
             picked: pickedMedia.count,
-            total: media.count
+            total: pictures.count
         )
     }
 

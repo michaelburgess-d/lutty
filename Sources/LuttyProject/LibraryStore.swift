@@ -119,7 +119,7 @@ public actor LibraryStore {
         return LibraryFolderSlice(
             edits: wanted(saved.edits), momentsByFile: wanted(saved.momentsByFile), marks: wanted(saved.marks),
             enhanceByFile: wanted(saved.enhanceByFile), inheritedDefaults: wanted(saved.inheritedDefaults),
-            postNotes: wanted(saved.postNotes))
+            postNotes: wanted(saved.postNotes), cameraFacts: wanted(saved.cameraFacts))
     }
 
     public func hasRecords(for filePath: String) throws -> LibraryFileRecordPresence {

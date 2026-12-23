@@ -29,12 +29,12 @@ extension Workspace {
         // like the editing tabs.
         if [.settings, .help, .batch, .generation, .automation].contains(page),
            selection == nil || showingGenerationJobPreview {
-            return page != .batch || media.isEmpty || posters.images.count >= min(3, media.count)
+            return page != .batch || media.isEmpty || posters.images.count >= min(3, pictures.count)
         }
         if page == .unify {
             // A populated tab waits for the first picker posters and, once the tab exists, a settled preview
             // and storyboard (or the errors that replace them).
-            let postersReady = media.isEmpty || posters.images.count >= min(3, media.count)
+            let postersReady = media.isEmpty || posters.images.count >= min(3, pictures.count)
             return postersReady && (UnifyWorkspace.loaded?.isSettledForCapture ?? true)
         }
         if let target = captureTargetTime {

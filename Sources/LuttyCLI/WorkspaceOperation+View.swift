@@ -446,7 +446,7 @@ extension WorkspaceOperation {
             let filteredFiles = state.filtered()
             let filterActive = state.filter.kind != "all" || !state.filter.search.isEmpty || state.filter.mark != nil
             let selectedCount = state.selected.count
-            let totalCount = state.files.count
+            let totalCount = state.pictures.count
             let shownCount: Int? = (filterActive || filteredFiles.count != totalCount) ? filteredFiles.count : nil
             if selectedCount == 0 && shownCount == nil && !filterActive {
                 scopeValue = NSNull()

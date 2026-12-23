@@ -55,9 +55,9 @@ struct LibrarySelectionTests {
         #expect(LibrarySelection.markTargets(current: "file1", selection: selection, cullingFullSize: true)
                 == ["file1"])
         #expect(LibrarySelection.markTargets(current: nil, selection: selection, cullingFullSize: true).isEmpty)
-        #expect(LibrarySelection.markStatus(.reject, changed: 20) == "Marked 20 files Reject. Press ⌘Z to undo.")
+        #expect(LibrarySelection.markStatus(.reject, changed: 20) == "Rejected 20 files. Press ⌘Z to undo.")
         #expect(LibrarySelection.markStatus(.unmarked, changed: 2)
-                == "Cleared the marks on 2 files. Press ⌘Z to undo.")
-        #expect(LibrarySelection.markStatus(.pick, changed: 1) == "Marked Pick")
+                == "Cleared the stars on 2 files. Press ⌘Z to undo.")
+        #expect(LibrarySelection.markStatus(.pick, changed: 1) == "Five stars")
     }
 }

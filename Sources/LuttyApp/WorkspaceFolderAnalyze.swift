@@ -103,7 +103,7 @@ extension Workspace {
         guard enabled, !isCaptureSession, let folder = currentFolder, folderScan == nil else { return }
 
         let folderPrefix = folder.path.hasSuffix("/") ? folder.path : folder.path + "/"
-        let sourceURLs = urls ?? media
+        let sourceURLs = picturePairs.pictures(urls ?? media)
         let targets = sourceURLs.filter { url in
             url.path.hasPrefix(folderPrefix) && MediaFiles.isMedia(url)
         }

@@ -25,7 +25,7 @@ extension Workspace {
         exportScope = scope
     }
 
-    /// The scope the person chose for this project, leaving out a one-time one such as "Export 12 Picks". This is what
+    /// The scope the person chose for this project, leaving out a one-time one such as "Export 12…" in Cull. This is what
     /// the project saves.
     var ownExportScope: AppExportScope {
         guard oneTimeExportScopeProjectID == projectSession.activeProject?.id else { return exportScope }

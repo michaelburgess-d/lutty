@@ -39,6 +39,7 @@ from cli_tests import (  # noqa: E402, F401
     batch_apply,
     build_cli,
     bundled_examples,
+    camera_stars,
     cleanup_quotes,
     cli_parity,
     command_palette,

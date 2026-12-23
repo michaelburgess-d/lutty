@@ -11,6 +11,7 @@ extension ShortcutScope {
         case .global: "Everywhere"
         case .asset: "Selected File"
         case .media: "Media"
+        case .cull: "Cull"
         case .browser: "Media Tray"
         case .picture: "TouchUp & Frame"
         case .crop: "Crop Editing"

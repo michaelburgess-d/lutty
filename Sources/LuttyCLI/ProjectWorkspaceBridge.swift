@@ -264,6 +264,10 @@ enum ProjectWorkspaceBridge {
             }
         }
 
+        if let cameraFacts = snapshot.cameraFacts, !cameraFacts.isEmpty {
+            state.cameraFacts = Dictionary(cameraFacts.map { (LibraryPathKey.normalizedFilePath($0.key), $0.value) }) { $1 }
+        }
+
         if let enhanceByFile = snapshot.enhanceByFile, !enhanceByFile.isEmpty {
             var hydratedEnhance: [String: EnhanceRecord] = [:]
             for (rawPath, record) in enhanceByFile where !record.isEmpty {
@@ -434,6 +438,11 @@ enum ProjectWorkspaceBridge {
         for key in normalizedPreviousMarks.keys where nextMarks[key] == nil {
             batch.setMark(.unmarked, forFilePath: key)
         }
+
+        let previousFacts = Dictionary((previousSnapshot.cameraFacts ?? [:]).map { (LibraryPathKey.normalizedFilePath($0.key), $0.value) }) { $1 }
+        let nextFacts = Dictionary((updated.cameraFacts ?? [:]).map { (LibraryPathKey.normalizedFilePath($0.key), $0.value) }) { $1 }
+        for (key, facts) in nextFacts where previousFacts[key] != facts { batch.setCameraFacts(facts, forFilePath: key) }
+        for key in previousFacts.keys where nextFacts[key] == nil { batch.removeCameraFacts(forFilePath: key) }
 
         var normalizedPreviousEnhance: [String: EnhanceRecord] = [:]
         for (rawPath, record) in previousSnapshot.enhanceByFile ?? [:] where !record.isEmpty {

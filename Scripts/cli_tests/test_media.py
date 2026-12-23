@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 
-from .fixtures import tiny_png, write_jpeg_with_camera, write_jpeg_with_gps, write_png
+from .fixtures import tiny_png, write_jpeg_with_camera, write_jpeg_with_gps, write_png, write_rated_photo
 from .harness import CHART, PHOTO, ROOT, SAMPLES, WARM, cli_path, digest, scenario
 from .test_storage import hold_lock
 
@@ -814,11 +814,20 @@ def cull(cli, root):
     interest_sorted = cli.call("media", "list", "--sort", "interest")
     assert interest_sorted["count"] == 4, interest_sorted
 
-    # Dry-run auto-pick writes nothing to the workspace and matches CullActions.autoPickPreview counts
+    # To Review: a burst is one entry with its best picture first, and what is blurred comes last.
+    review = cli.call("media", "cull", "list", "--filter", "review")
+    burst = next(item for item in review["items"] if len(item["members"]) > 1)
+    assert burst["file"] == pair_groups[0]["best"] == burst["members"][0], review
+    assert set(burst["members"]) == member_files and review["items"][-1]["file"] in {str(blurred), burst["file"]}, review
+    everything = cli.call("media", "cull", "list")
+    assert everything["sort"] == "pile" and [item["file"] for item in everything["items"]] == [
+        str(sharp_1), str(sharp_2), str(blurred), str(distinct)
+    ], everything
+
+    # Dry-run auto-pick writes nothing to the workspace. The rest of a burst is settled, not rejected.
     dry_pick = cli.call("media", "cull", "auto-pick", "--dry-run")
-    assert dry_pick["dryRun"] is True and dry_pick["changedCount"] >= 2, dry_pick
-    assert dry_pick["pickCount"] + dry_pick["rejectCount"] == dry_pick["changedCount"], dry_pick
-    assert dry_pick["pickCount"] >= 1 and dry_pick["rejectCount"] >= 1, dry_pick
+    assert dry_pick["dryRun"] is True and dry_pick["changedCount"] == grouped["groupCount"], dry_pick
+    assert dry_pick["pickCount"] == dry_pick["changedCount"] and dry_pick["clearedCount"] == 0, dry_pick
     assert digest(cli.workspace) == before_analyze
 
     # Real auto-pick applies marks as one undoable media history entry
@@ -826,7 +835,12 @@ def cull(cli, root):
     assert picked["dryRun"] is False and picked["changedCount"] == dry_pick["changedCount"], picked
     picks = cli.call("media", "list", "--mark", "pick")
     rejects = cli.call("media", "list", "--mark", "reject")
-    assert picks["count"] >= 1 and rejects["count"] >= 1, (picks, rejects)
+    assert picks["count"] == grouped["groupCount"] and rejects["count"] == 0, (picks, rejects)
+    assert {item["stars"] for item in picks["items"]} == {5}, picks
+    # A settled burst is not asked about again, and choosing again leaves it alone.
+    left = {item["file"] for item in cli.call("media", "cull", "list", "--filter", "review")["items"]}
+    assert not left & member_files, left
+    assert cli.call("media", "cull", "auto-pick")["changedCount"] == 0
 
     undone = cli.call("history", "undo", "--scope", "media")
     assert len(undone["edits"]) == 1 and undone["edits"][0]["command"] == "media cull auto-pick", undone
@@ -854,7 +868,7 @@ def cull(cli, root):
     assert undone_reject["edits"][0]["command"] == "media cull reject-flagged", undone_reject
     assert cli.call("media", "info", blurred)["mark"] == "unmarked"
 
-    # Headless UI action keyboard marking: P -> X -> undo restores Pick, and P is gated off Picture
+    # Headless UI action keyboard marking: P -> X -> undo restores the five stars, and P is gated off Picture
     cli.call("media", "select", sharp_1)
     key = lambda **value: {"action": "key", "value": value}
     mark_seq = [
@@ -864,7 +878,7 @@ def cull(cli, root):
     ]
     ui_marked = cli.call("ui", "action", "sequence", "--value", json.dumps(mark_seq))["state"]
     assert ui_marked["mark"] == "pick", ui_marked
-    assert [e["label"] for e in ui_marked["history"]] == ["Mark Pick", "Mark Reject"], ui_marked["history"]
+    assert [e["label"] for e in ui_marked["history"]] == ["Five Stars", "Reject"], ui_marked["history"]
     assert [e["isApplied"] for e in ui_marked["history"]] == [True, False], ui_marked["history"]
 
     picture_mark_seq = [
@@ -881,8 +895,8 @@ def cull(cli, root):
     browse_g = cli.call("ui", "action", "key", "--value", json.dumps({"key": "g"}))["state"]
     assert browse_g["cull"]["active"] is False and browse_g["cull"]["stacks"] is True, browse_g
     assert browse_g.get("shortcutAction") is None, browse_g
-    palette_stacks = cli.call("palette", "search", "Group Burst Stacks")
-    stacks_entry = next(e for e in palette_stacks if e["title"] == "Group Burst Stacks")
+    palette_stacks = cli.call("palette", "search", "Group Bursts")
+    stacks_entry = next(e for e in palette_stacks if e["title"] == "Group Bursts")
     assert stacks_entry["enabled"] is False and stacks_entry["disabledReason"] == "Only in Cull mode", stacks_entry
 
     cull_on = cli.call("ui", "action", "cull-mode", "--value", "on")["state"]
@@ -890,14 +904,18 @@ def cull(cli, root):
     assert cull_on["cull"]["groupCount"] == grouped["groupCount"], cull_on
     assert digest(cli.workspace) == before_ui
 
-    # Cull mode sequence: ⌥C -> P (marks sharp_1 Pick & advances past collapsed burst stack) -> X -> undo
+    # Cull opens on To Review with the best of the burst in view. P gives it five stars, which settles the burst, and
+    # moves on to the next picture that needs a decision. X -> undo brings the last one back.
+    best_file = pair_groups[0]["best"]
+    cli.call("media", "select", best_file)
+    before_ui = digest(cli.workspace)
     cull_p_seq = [
         key(key="c", option=True),
         key(key="p"),
     ]
     after_p = cli.call("ui", "action", "sequence", "--value", json.dumps(cull_p_seq))["state"]
     assert after_p["cull"]["active"] is True and after_p["cull"]["autoAdvance"] is True, after_p
-    assert after_p["marks"].get(str(sharp_1)) == "pick", after_p
+    assert after_p["marks"] == {best_file: "pick"}, after_p
     second_item = after_p["current"]
     assert second_item is not None and second_item not in member_files, (second_item, member_files)
 
@@ -908,29 +926,37 @@ def cull(cli, root):
         {"action": "history", "value": {"direction": "undo"}},
     ]
     after_undo = cli.call("ui", "action", "sequence", "--value", json.dumps(cull_pxu_seq))["state"]
-    assert after_undo["marks"] == {str(sharp_1): "pick"}, after_undo
-    assert [e["label"] for e in after_undo["history"]] == ["Mark Pick", "Mark Reject"], after_undo["history"]
+    assert after_undo["marks"] == {best_file: "pick"}, after_undo
+    assert [e["label"] for e in after_undo["history"]] == ["Five Stars", "Reject"], after_undo["history"]
     assert [e["isApplied"] for e in after_undo["history"]] == [True, False], after_undo["history"]
     assert digest(cli.workspace) == before_ui
 
-    # G toggles stacks only in Cull mode (turning stacks off steps to sharp_2 next); F and I toggle loupe and overlay
-    cull_toggles_seq = [
-        key(key="c", option=True),
-        key(key="g"),
-        key(key="f"),
-        key(key="i"),
-        key(key="p"),
-    ]
-    toggled = cli.call("ui", "action", "sequence", "--value", json.dumps(cull_toggles_seq))["state"]
+    # Rejecting a burst nobody opened rejects all of it as one step. Space and 0 stay on the picture, and 5 is P.
+    def keys(*presses):
+        return cli.call("ui", "action", "sequence", "--value",
+                        json.dumps([key(key="c", option=True)] + [key(**press) for press in presses]))["state"]
+
+    rejected = keys(dict(key="x"))
+    assert rejected["marks"] == {path: "reject" for path in member_files} and len(rejected["history"]) == 1, rejected
+    # An opened burst is marked one picture at a time.
+    opened = keys(dict(key="right", option=True), dict(key="left", option=True), dict(key="x"))
+    assert opened["marks"] == {best_file: "reject"}, opened
+    stays = keys(dict(key="space"))
+    assert stays["marks"] == {best_file: "pick"} and stays["current"] == best_file, stays
+    assert keys(dict(key="space"), dict(key="space"))["marks"] == {}
+    assert keys(dict(key="5"))["marks"] == {best_file: "pick"}
+    assert keys(dict(key="space"), dict(key="0"))["marks"] == {}
+    # 1, 2 and 3 open the piles.
+    assert [keys(dict(key=number))["cull"]["filter"] for number in "123"] == ["picks", "unreviewed", "all"]
+
+    # G turns bursts off only in Cull mode; F and I toggle the loupe and the label.
+    toggled = keys(dict(key="g"), dict(key="f"), dict(key="i"), dict(key="p"))
     assert toggled["cull"]["stacks"] is False, toggled
     assert toggled["cull"]["faceLoupe"] is False, toggled
     assert toggled["cull"]["overlay"] is False, toggled
-    assert toggled["current"] == str(sharp_2), toggled
-    assert toggled["marks"] == {str(sharp_1): "pick"}, toggled
+    assert toggled["marks"] == {best_file: "pick"}, toggled
 
     # ⌥Space is declined on the burst best, works after ⌥→/⌥← steps to another member in the group
-    best_file = pair_groups[0]["best"]
-    cli.call("media", "select", best_file)
     before_compare = digest(cli.workspace)
     compare_on_best = cli.call(
         "ui", "action", "sequence",
@@ -976,6 +1002,88 @@ def cull(cli, root):
     partial = cli.call("tutorial", "verify", "cull", cull_events, without_workspace=True)
     assert not partial["complete"] and partial["completedSteps"] == 2 and partial["ignoredEvents"] == 2, partial
     assert partial["nextStep"]["action"] == "mark:pick", partial
+
+
+@scenario(name="camera_stars", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("media", "cull", "project"))
+def camera_stars(cli, root):
+    """Five stars from the camera are a pick, once, and a RAW with its JPEG is one picture everywhere."""
+    shoot = root / "stars-shoot"
+    shoot.mkdir()
+    raw, jpeg = shoot / "DSC1.ARW", shoot / "DSC1.JPG"
+    three, alone = shoot / "DSC2.ARW", shoot / "DSC3.JPG"
+    write_rated_photo(raw, 5, "2026:05:02 10:00:00")
+    write_rated_photo(jpeg, 0, "2026:05:02 10:00:01")
+    write_rated_photo(three, 3, "2026:05:02 11:00:00")
+    write_rated_photo(alone, 0, "2026:05:02 12:00:00")
+
+    cli.call("workspace", "init")
+    proj = root / "Stars.luttyproj"
+    cli.call("project", "init", proj, "--kind", "edit", "--folder", shoot, without_workspace=True)
+
+    def workspace(*args, **options):
+        return cli.call(*args, **options)
+
+    def project(*args, **options):
+        return cli.call("--project", proj, *args, without_workspace=True, **options)
+
+    cli.call("media", "open", shoot)
+    for call in (workspace, project):
+        listed = call("media", "list")
+        assert [Path(item["path"]).name for item in listed["items"]] == ["DSC1.ARW", "DSC2.ARW", "DSC3.JPG"], listed
+        assert [(item["mark"], item["stars"]) for item in listed["items"]] == [("pick", 5), ("unmarked", 3), ("unmarked", 0)], listed
+        assert listed["items"][0]["pair"] == str(jpeg) and listed["items"][1]["pair"] is None, listed
+        # This is what the camera wrote, not an edit.
+        assert call("history", "list")["undo"] == []
+
+        assert [Path(item["path"]).name for item in call("media", "list", "--sort", "stars")["items"]] == [
+            "DSC1.ARW", "DSC2.ARW", "DSC3.JPG"]
+        assert call("media", "list", "--min-stars", "3")["count"] == 2
+        assert call("media", "list", "--mark", "pick")["count"] == 1
+        # The camera's three stars are asked about first.
+        review = call("media", "cull", "list", "--filter", "review")
+        assert [Path(item["file"]).name for item in review["items"]] == ["DSC2.ARW", "DSC3.JPG"], review
+        assert [item["stars"] for item in review["items"]] == [3, 0], review
+
+        # A mark covers both files, and clearing it sticks when the folder is read again.
+        call("media", "select", raw)
+        marked = call("media", "mark", "unmarked")
+        assert marked["files"] == [str(raw)], marked
+        assert call("media", "info", jpeg)["mark"] == "unmarked"
+        call("media", "open", shoot)
+        assert call("media", "list", "--mark", "pick")["count"] == 0
+        assert call("media", "info", raw)["stars"] == 0 and call("media", "info", raw)["cameraStars"] == 5
+        call("media", "mark", "5", "--scope", "all")
+        assert call("media", "info", jpeg)["mark"] == "pick" and call("media", "list", "--mark", "pick")["count"] == 3
+        # A project keeps no undo history between commands.
+        if call is workspace:
+            call("history", "undo", "--scope", "media")
+        else:
+            call("media", "mark", "unmarked", "--scope", "all")
+        assert call("media", "info", jpeg)["mark"] == "unmarked"
+
+        # The JPEG can be shown beside its RAW, and has edits of its own only when somebody edits it.
+        assert call("media", "pair", "both", "--file", raw)["pair"] == str(jpeg)
+        assert call("media", "list")["count"] == 4
+        call("media", "pair", "one", "--file", jpeg)
+        assert call("media", "list")["count"] == 3
+        call("picture", "set", json.dumps({"exposure": 0.5}), "--file", jpeg)
+        assert call("media", "list")["count"] == 4
+        assert call("media", "pair", "one", "--file", raw, expected=("E_MEDIA", 1))
+
+    # The same photos added one at a time: the JPEG joins the mark its RAW already has.
+    loose = root / "Loose.luttyproj"
+    cli.call("project", "init", loose, "--kind", "edit", without_workspace=True)
+    for path in (raw, jpeg):
+        cli.call("--project", loose, "project", "media", "add", path, without_workspace=True)
+    listed = cli.call("--project", loose, "media", "list", without_workspace=True)
+    assert listed["count"] == 1 and listed["items"][0]["mark"] == "pick", listed
+    assert cli.call("--project", loose, "media", "info", jpeg, without_workspace=True)["mark"] == "pick"
+    # Nothing is lost: both files are in the project, and a new Edit project takes both, where a Reel uses the RAW.
+    assert len(cli.call("--project", loose, "project", "media", "status", without_workspace=True)["items"]) == 2
+    for kind, count in (("edit", 2), ("reel", 1)):
+        spawned = cli.call("--project", loose, "project", "spawn", root / f"{kind}.luttyproj", "--kind", kind,
+                           "--scope", "picked", without_workspace=True)
+        assert spawned["mediaCount"] == count, spawned
 
 
 @scenario(name="media_preview_layout", tier="full", needs_samples=True, needs_extra_samples=True, needs_ffmpeg=False, tags=("layout",))

@@ -833,7 +833,7 @@ class Tour:
         self.move("Bass", 0.3)
         self.shot("complex-audio", "clip with stereo audio, Speech EQ and a bass cut", expand=True)
         # Marks, selection, Multi preview and Cull with edited files
-        for thumb, mark in (("Lavender · Rec.709", "Pick*"), ("Lavender · S-Log3", "Reject*"), ("Sony RX100 V · RAW", "Pick*")):
+        for thumb, mark in (("Lavender · Rec.709", "Five Stars*"), ("Lavender · S-Log3", "Reject*"), ("Sony RX100 V · RAW", "Five Stars*")):
             self.step(f"mark {mark}", s.pick(r"\|" + re.escape(thumb) + r"\|", mark))
         for thumb in ("Lavender · Rec.709", "Sony RX100 V · RAW", "Pacific Ocean · Stereo"):
             s.pick(r"\|" + re.escape(thumb) + r"\|", "Add to Selection*", settle=0.4)

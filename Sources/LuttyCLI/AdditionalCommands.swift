@@ -183,7 +183,7 @@ enum AdditionalCommands {
             state.files.removeAll { $0 == target }
             state.dropped.removeAll { $0 == target }
             state.selected.removeAll { $0 == target }
-            if state.current == target { state.current = state.files.first }
+            if state.current == target { state.current = state.pictures.first }
             state.decisions.removeValue(forKey: target)
             state.history?.removeReferences(to: target)
             state.inheritedDefaults?.removeValue(forKey: target)
@@ -191,6 +191,7 @@ enum AdditionalCommands {
             state.enhanceByFile?.removeValue(forKey: target)
             state.marks?.removeValue(forKey: target)
             state.postNotes?.removeValue(forKey: target)
+            state.cameraFacts?.removeValue(forKey: target)
             if var orders = state.profileGridOrder {
                 for (folderKey, list) in orders {
                     let filtered = list.filter { $0 != target }
@@ -206,6 +207,7 @@ enum AdditionalCommands {
         if state.enhanceByFile?.isEmpty == true { state.enhanceByFile = nil }
         if state.marks?.isEmpty == true { state.marks = nil }
         if state.postNotes?.isEmpty == true { state.postNotes = nil }
+        if state.cameraFacts?.isEmpty == true { state.cameraFacts = nil }
         if state.cameraLogTags?.isEmpty == true { state.cameraLogTags = nil }
         let remaining = missingPaths(in: state)
         return (["dismissed": targets, "remaining": remaining], targets.isEmpty ? nil : state)
@@ -313,6 +315,8 @@ enum AdditionalCommands {
         if let record = state.enhanceByFile?.removeValue(forKey: old) { state.enhanceByFile?[new] = record }
         if let mark = state.marks?.removeValue(forKey: old) { state.marks?[new] = mark }
         if let notes = state.postNotes?.removeValue(forKey: old) { state.postNotes?[new] = notes }
+        // With its stars known, the file is not new, so a mark that was cleared stays cleared.
+        if let facts = state.cameraFacts?.removeValue(forKey: old) { state.cameraFacts?[new] = facts }
         if var orders = state.profileGridOrder {
             for (folderKey, list) in orders {
                 orders[folderKey] = list.map { $0 == old ? new : $0 }
@@ -336,7 +340,7 @@ enum AdditionalCommands {
             "version": 1,
             "macOS": "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
             "workspace": [
-                "mediaCount": state.files.count,
+                "mediaCount": state.pictures.count,
                 "missingMediaCount": state.files.count { !manager.fileExists(atPath: $0) },
                 "selectionCount": state.selected.count,
                 "lookCount": state.looks.count,

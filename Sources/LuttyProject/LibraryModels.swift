@@ -483,6 +483,8 @@ public struct LibrarySnapshot: Sendable, Equatable {
     public var marks: [String: MediaMark]?
     public var profileGridOrder: [String: [String]]?
     public var postNotes: [String: PostNotes]?
+    /// What the camera wrote in each photo. A photo with an entry is never read again.
+    public var cameraFacts: [String: CameraFacts]?
 
     public init(
         edits: [String: Edit] = [:],
@@ -496,7 +498,8 @@ public struct LibrarySnapshot: Sendable, Equatable {
         placeNames: [String: String]? = nil,
         marks: [String: MediaMark]? = nil,
         profileGridOrder: [String: [String]]? = nil,
-        postNotes: [String: PostNotes]? = nil
+        postNotes: [String: PostNotes]? = nil,
+        cameraFacts: [String: CameraFacts]? = nil
     ) {
         self.edits = edits
         self.momentsByFile = momentsByFile
@@ -510,6 +513,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
         self.marks = marks
         self.profileGridOrder = profileGridOrder
         self.postNotes = postNotes
+        self.cameraFacts = cameraFacts
     }
 }
 
@@ -550,6 +554,8 @@ public struct LibraryFolderSlice: Equatable, Sendable {
     public var enhanceByFile: [String: EnhanceRecord]
     public var inheritedDefaults: [String: LibrarySnapshot.FolderSettings]
     public var postNotes: [String: PostNotes]
+    /// What the camera wrote in each photo. A photo with an entry is never read again.
+    public var cameraFacts: [String: CameraFacts]
 
     public init(
         edits: [String: LibrarySnapshot.Edit] = [:],
@@ -557,7 +563,8 @@ public struct LibraryFolderSlice: Equatable, Sendable {
         marks: [String: MediaMark] = [:],
         enhanceByFile: [String: EnhanceRecord] = [:],
         inheritedDefaults: [String: LibrarySnapshot.FolderSettings] = [:],
-        postNotes: [String: PostNotes] = [:]
+        postNotes: [String: PostNotes] = [:],
+        cameraFacts: [String: CameraFacts] = [:]
     ) {
         self.edits = edits
         self.momentsByFile = momentsByFile
@@ -565,6 +572,7 @@ public struct LibraryFolderSlice: Equatable, Sendable {
         self.enhanceByFile = enhanceByFile
         self.inheritedDefaults = inheritedDefaults
         self.postNotes = postNotes
+        self.cameraFacts = cameraFacts
     }
 
     public mutating func merge(_ other: LibraryFolderSlice) {
@@ -574,6 +582,7 @@ public struct LibraryFolderSlice: Equatable, Sendable {
         for (path, enhance) in other.enhanceByFile { enhanceByFile[path] = enhance }
         for (path, defaults) in other.inheritedDefaults { inheritedDefaults[path] = defaults }
         for (path, notes) in other.postNotes { postNotes[path] = notes }
+        for (path, facts) in other.cameraFacts { cameraFacts[path] = facts }
     }
 
     public func merged(with other: LibraryFolderSlice) -> LibraryFolderSlice {
@@ -653,6 +662,13 @@ public struct LibraryFolderSlice: Equatable, Sendable {
             } else {
                 result.postNotes[path] = notes
             }
+        }
+
+        for path in batch.deleteCameraFacts where accepts(path) {
+            result.cameraFacts.removeValue(forKey: path)
+        }
+        for (path, facts) in batch.upsertCameraFacts where accepts(path) {
+            result.cameraFacts[path] = facts
         }
 
         return result
@@ -739,6 +755,8 @@ public struct LibraryMutationBatch: Equatable, Sendable {
 
     public var upsertPostNotes: [String: PostNotes]
     public var deletePostNotes: Set<String>
+    public var upsertCameraFacts: [String: CameraFacts]
+    public var deleteCameraFacts: Set<String>
 
     public var upsertFolderDefaults: [String: LibrarySnapshot.FolderSettings]
     public var deleteFolderDefaults: Set<String>
@@ -765,6 +783,8 @@ public struct LibraryMutationBatch: Equatable, Sendable {
         deleteInheritedDefaults: Set<String> = [],
         upsertPostNotes: [String: PostNotes] = [:],
         deletePostNotes: Set<String> = [],
+        upsertCameraFacts: [String: CameraFacts] = [:],
+        deleteCameraFacts: Set<String> = [],
         upsertFolderDefaults: [String: LibrarySnapshot.FolderSettings] = [:],
         deleteFolderDefaults: Set<String> = [],
         replacePlaceNames: [String: String]?? = nil,
@@ -788,6 +808,8 @@ public struct LibraryMutationBatch: Equatable, Sendable {
         self.deleteInheritedDefaults = deleteInheritedDefaults
         self.upsertPostNotes = upsertPostNotes
         self.deletePostNotes = deletePostNotes
+        self.upsertCameraFacts = upsertCameraFacts
+        self.deleteCameraFacts = deleteCameraFacts
         self.upsertFolderDefaults = upsertFolderDefaults
         self.deleteFolderDefaults = deleteFolderDefaults
         self.replacePlaceNames = replacePlaceNames
@@ -813,6 +835,8 @@ public struct LibraryMutationBatch: Equatable, Sendable {
             deleteInheritedDefaults.isEmpty &&
             upsertPostNotes.isEmpty &&
             deletePostNotes.isEmpty &&
+            upsertCameraFacts.isEmpty &&
+            deleteCameraFacts.isEmpty &&
             upsertFolderDefaults.isEmpty &&
             deleteFolderDefaults.isEmpty &&
             replacePlaceNames == nil &&
@@ -922,6 +946,18 @@ public struct LibraryMutationBatch: Equatable, Sendable {
         deletePostNotes.insert(key)
     }
 
+    public mutating func setCameraFacts(_ facts: CameraFacts, forFilePath path: String) {
+        let key = LibraryPathKey.normalizedFilePath(path)
+        deleteCameraFacts.remove(key)
+        upsertCameraFacts[key] = facts
+    }
+
+    public mutating func removeCameraFacts(forFilePath path: String) {
+        let key = LibraryPathKey.normalizedFilePath(path)
+        upsertCameraFacts.removeValue(forKey: key)
+        deleteCameraFacts.insert(key)
+    }
+
     public mutating func setFolderDefaults(_ settings: LibrarySnapshot.FolderSettings, forFolderPath path: String) {
         let key = LibraryPathKey.normalizedFolderPath(path)
         deleteFolderDefaults.remove(key)
@@ -941,6 +977,7 @@ public struct LibraryMutationBatch: Equatable, Sendable {
         setEnhance(EnhanceRecord(), forFilePath: path)
         removeInheritedDefaults(forFilePath: path)
         removePostNotes(forFilePath: path)
+        removeCameraFacts(forFilePath: path)
     }
 
     public mutating func merge(_ newer: LibraryMutationBatch) {
@@ -990,6 +1027,13 @@ public struct LibraryMutationBatch: Equatable, Sendable {
         }
         for (path, notes) in newer.upsertPostNotes {
             setPostNotes(notes, forFilePath: path)
+        }
+
+        for path in newer.deleteCameraFacts {
+            removeCameraFacts(forFilePath: path)
+        }
+        for (path, facts) in newer.upsertCameraFacts {
+            setCameraFacts(facts, forFilePath: path)
         }
 
         for path in newer.deleteFolderDefaults {

@@ -40,7 +40,7 @@ private enum BatchApplyHelper {
     static func emptyScopeReason(for scope: BatchTargetScope) -> String {
         switch scope {
         case .selected: "Select files in the Media Tray first."
-        case .picked: "Mark files as Pick first."
+        case .picked: "Give files five stars first."
         case .shown: "No shown files match your filters."
         }
     }
@@ -205,7 +205,7 @@ struct BatchPrimaryActionHeader: View {
         let eligible = targetSummary.eligibleCount
         let scopeName: String = switch workspace.batchTargetScope {
         case .selected: eligible == 1 ? "selected file" : "selected files"
-        case .picked: eligible == 1 ? "picked file" : "picked files"
+        case .picked: eligible == 1 ? "five-star file" : "five-star files"
         case .shown: eligible == 1 ? "shown file" : "shown files"
         }
         let what: String = switch workspace.batchApplyKind {
@@ -330,7 +330,7 @@ struct BatchPrimaryActionHeader: View {
                 if !BatchApplyHelper.targets(in: workspace).isEmpty {
                     LuttyTitleMenu(
                         "Select…",
-                        detail: "Quickly select shown files, picks, all files, toggle current, clear selection, or show the Media Tray.",
+                        detail: "Quickly select shown files, five-star files, all files, toggle current, clear selection, or show the Media Tray.",
                         accessibilityLabel: "Select files"
                     ) {
                         Button("Select Shown (\(counts.shown))") {
@@ -339,7 +339,7 @@ struct BatchPrimaryActionHeader: View {
                         }
                         .disabled(workspace.visibleMedia.isEmpty)
 
-                        Button("Select Picks (\(counts.picked))") {
+                        Button("Select Five Stars (\(counts.picked))") {
                             workspace.batchTargetScope = .selected
                             workspace.selectPicks()
                         }
@@ -347,7 +347,7 @@ struct BatchPrimaryActionHeader: View {
 
                         Button("Select All (\(counts.total))") {
                             workspace.batchTargetScope = .selected
-                            workspace.batchSelection = Set(workspace.media)
+                            workspace.batchSelection = Set(workspace.pictures)
                         }
                         .disabled(workspace.media.isEmpty || counts.selected == counts.total)
 
@@ -414,8 +414,8 @@ private extension BatchPrimaryActionHeader {
                                     action: workspace.selectShown)
                 }
             case .picked:
-                LuttyIconButton(title: "Open Cull", systemImage: "flag",
-                                detail: "Go through the files one by one and mark the good ones Pick.",
+                LuttyIconButton(title: "Open Cull", systemImage: "star",
+                                detail: "Go through the files one by one and give the good ones five stars.",
                                 showsTitle: true) { workspace.setCullMode(true) }
             case .shown:
                 if workspace.activeFiltersIncludeCull {
@@ -948,7 +948,7 @@ struct BatchPanel: View {
         let targetCount = targets.count
         let scopeTitle: String = switch workspace.batchTargetScope {
         case .selected: "Export Selected (\(targetCount))"
-        case .picked: "Export Picked (\(targetCount))"
+        case .picked: "Export Five Stars (\(targetCount))"
         case .shown: "Export Shown (\(targetCount))"
         }
 

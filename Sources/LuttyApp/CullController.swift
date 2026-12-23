@@ -13,11 +13,13 @@ struct CullProgress: Equatable {
     var paused = false
 }
 
-/// Memoized Cull inspector and filter counts for the current library and analysis state.
+/// Memoized Cull inspector and pile counts for the current library and analysis state.
 struct CullSummary: Equatable {
     var picks = 0
     var rejects = 0
-    var unreviewed = 0
+    /// Rows in To Review, where a burst counts once.
+    var review = 0
+    var total = 0
     var flaggedCount = 0
     var bestCount = 0
     var issuesCount = 0
@@ -45,14 +47,21 @@ final class CullController: ObservableObject {
     @Published var isCullMode = false {
         didSet { if oldValue != isCullMode { modeChanged() } }
     }
-    @Published var filter = CullFilter.all
+    @Published var filter = CullFilter.unreviewed {
+        didSet {
+            guard oldValue != filter else { return }
+            // The other pile starts in its own order, and with a picture of its own.
+            cachedRows.removeAll()
+            workspace?.showPictureOfCullPile()
+        }
+    }
     @Published var stacksEnabled = true
     @Published var sensitivity = CullSensitivity.normal {
         didSet { if oldValue != sensitivity { regroup(immediate: true) } }
     }
-    /// Step to the next item after P, X or U. On by default in Cull mode.
+    /// Step to the next item after P or X. On by default in Cull mode.
     @Published var autoAdvance = true
-    /// The viewer HUD (I).
+    /// The label in the viewer when something is wrong with the picture (I).
     @Published var showOverlay = true
     /// The Eye Loupe (F). When off it still opens for eyes closed or a soft face, unless turned off on that file.
     @Published var showFaceLoupe = true
@@ -61,6 +70,10 @@ final class CullController: ObservableObject {
         didSet { if oldValue && !compareWithBest { cancelPreviewTasks() } }
     }
     @Published var expandedGroups: Set<String> = []
+    /// Z is held: the viewer shows the eyes, or the point the camera focused on, at actual pixels.
+    @Published private(set) var isLookingClosely = false
+    /// The file the close look is on. Another file is looked at closely as soon as its picture is there.
+    private var closeLookURL: URL?
     @Published private(set) var analyses: [URL: CullAnalysis] = [:]
     @Published private(set) var groups: [CullGroup] = []
     @Published private(set) var progress = CullProgress()
@@ -117,6 +130,8 @@ final class CullController: ObservableObject {
     private var faceCropFrameRevision: Int?
     private var dataRevision: UInt64 = 0
     private var mediaRevision: UInt64 = 0
+    private var bursts: [URL: String] = [:]
+    private var cachedRows: [RowsCacheEntry] = []
     private var cachedTilesToken: TilesCacheToken?
     private var cachedTiles: [TilesCacheEntry] = []
     private var cachedSummaryToken: SummaryCacheToken?
@@ -137,13 +152,27 @@ final class CullController: ObservableObject {
         }
     }
 
-    private struct TilesCacheToken: Equatable {
+    /// Everything the rows of a pile depend on besides the files and the pile.
+    private struct RowsToken: Equatable {
         let dataRevision: UInt64
+        let markRevision: Int
+    }
+
+    private struct RowsCacheEntry {
+        let order: [URL]
+        var token: RowsToken
+        var pictures: [PickCandidate<URL>]
+        var selection: URL?
+        /// Also what is on screen when the next rows are made, so nothing moves under the person.
+        var rows: [PickRow<URL>]
+    }
+
+    private struct TilesCacheToken: Equatable {
+        let rows: RowsToken
         let filter: CullFilter
         let stacksEnabled: Bool
         let expandedGroups: Set<String>
         let selection: URL?
-        let markRevision: Int
     }
 
     private struct TilesCacheEntry {
@@ -168,9 +197,10 @@ final class CullController: ObservableObject {
     init(workspace: Workspace) {
         self.workspace = workspace
         self.analysisGate = BackgroundAnalysisGate(workspace: workspace, respectScheduler: true)
-        workspace.$media
-            .sink { [weak self] urls in MainActor.assumeIsolated { self?.mediaChanged(urls) } }
+        workspace.pictureFacts.changed
+            .sink { [weak self] in MainActor.assumeIsolated { self?.picturesChanged() } }
             .store(in: &subscriptions)
+        mediaChanged(workspace.pictures)
         workspace.$selection
             .removeDuplicates()
             .receive(on: RunLoop.main)
@@ -213,8 +243,11 @@ final class CullController: ObservableObject {
 
     func isBest(_ url: URL) -> Bool { membership[url]?.bestURL == url }
 
+    /// Each picture of a burst by the burst's stable key.
+    var burstKeys: [URL: String] { bursts }
+
     var summary: CullSummary {
-        let urls = workspace?.media ?? analyzedMedia
+        let urls = workspace?.pictures ?? analyzedMedia
         let base = urls.withUnsafeBufferPointer(\.baseAddress)
         let token = SummaryCacheToken(
             dataRevision: dataRevision,
@@ -226,16 +259,17 @@ final class CullController: ObservableObject {
         if cachedSummaryToken == token {
             return cachedSummary
         }
-        var result = CullSummary(bestCount: groups.count)
+        var result = CullSummary(total: urls.count, bestCount: groups.count)
         if let workflow = workspace?.workflow {
             for url in urls {
                 switch workflow.mark(for: url) {
                 case .pick: result.picks += 1
                 case .reject: result.rejects += 1
-                case .unmarked: result.unreviewed += 1
+                case .unmarked: break
                 }
             }
         }
+        result.review = PickOrder.rows(.review, of: candidates(for: urls)).count
         for url in analyzedMedia {
             guard let analysis = analyses[url] else { continue }
             if analysis.analysisFailed {
@@ -260,46 +294,72 @@ final class CullController: ObservableObject {
 
     var issuesCount: Int { summary.issuesCount }
 
-    /// Shared dry-run preview counts for `Auto-Pick Best in Groups` (`UX-094`), using the exact same
-    /// `CullActions` logic as execution and `lutty-cli media cull auto-pick --dry-run`.
-    func autoPickPreview() -> CullActions.AutoPickPreview {
-        guard let workspace else { return CullActions.AutoPickPreview(picks: 0, rejects: 0) }
-        return CullActions.autoPickPreview(groups: groups, existingMarks: { workspace.workflow.mark(for: $0) })
+    /// What Five Stars for the Best of Each Burst would change, as `lutty-cli media cull auto-pick` does it.
+    func autoPickChanges() -> [URL: MediaMark] {
+        guard let workspace else { return [:] }
+        return CullActions.autoPickChanges(candidates(for: workspace.pictures))
     }
 
-    /// Shared dry-run count for `Reject Blurry & Utility` / `Reject Flagged` (`UX-094`), using the exact same
+    private func candidates(for order: [URL]) -> [PickCandidate<URL>] {
+        guard let workspace else { return [] }
+        return CullBrowsing.candidates(order, analyses: analyses, bursts: bursts, stars: workspace.cameraStars,
+                                       mark: { workspace.workflow.mark(for: $0) })
+    }
+
+    /// Shared dry-run count for `Reject Blurred and Screenshots` (`UX-094`), using the exact same
     /// `CullActions` logic as execution and `lutty-cli media cull reject-flagged --dry-run`.
     func rejectFlaggedCount(issues: Set<CullIssue> = CullActions.defaultRejectIssues) -> Int {
         guard let workspace else { return 0 }
         return CullActions.rejectFlaggedCount(
-            urls: workspace.media,
+            urls: workspace.pictures,
             analyses: analyses,
             issues: issues,
             existingMarks: { workspace.workflow.mark(for: $0) }
         )
     }
 
-    /// Whether a file passes the current filter. The file in the preview always does, so it stays in view
-    /// after it is marked until the person moves on.
-    func includes(_ url: URL) -> Bool {
-        guard let workspace else { return true }
-        if url == workspace.selection { return true }
-        return CullBrowsing.matches(url, filter: filter, mark: workspace.workflow.mark(for: url),
-                                    analysis: analyses[url], group: membership[url])
+    /// The rows of the open pile or list for `order`, as `PickOrder` sorts them. The picture in view and the next few keep
+    /// their places while scores arrive and marks change.
+    func rows(for order: [URL]) -> [PickRow<URL>] {
+        let token = rowsToken, selection = workspace?.selection
+        let index = cachedRows.firstIndex { $0.order == order }
+        if let index, cachedRows[index].token == token, cachedRows[index].selection == selection { return cachedRows[index].rows }
+        let known = index.map { cachedRows[$0] }
+        let pictures = known.flatMap { $0.token == token ? $0.pictures : nil } ?? candidates(for: order)
+        let rows = CullBrowsing.rows(filter, of: pictures, analyses: analyses, membership: membership,
+                                     shown: known?.rows ?? [], current: selection)
+        let entry = RowsCacheEntry(order: order, token: token, pictures: pictures, selection: selection, rows: rows)
+        if let index {
+            cachedRows[index] = entry
+        } else {
+            if cachedRows.count >= 32 { cachedRows.removeFirst() }
+            cachedRows.append(entry)
+        }
+        return rows
     }
 
-    /// The tiles Cull mode shows for `order`, with the filter and stacks applied. Pass `stacksEnabled: false`
-    /// for views that don't render stack chrome (such as Strip/Rows). Memoized per state revision.
+    private var rowsToken: RowsToken {
+        RowsToken(dataRevision: dataRevision, markRevision: workspace?.workflow.markRevision ?? 0)
+    }
+
+    /// What a mark on `url`, the picture in view, changes: the whole burst when it is rejected and not open.
+    func targets(_ mark: MediaMark, on url: URL, in order: [URL]) -> [URL] {
+        CullBrowsing.targets(mark, on: url, rows: rows(for: order), bursts: bursts, stacksEnabled: stacksEnabled,
+                             expanded: expandedGroups)
+    }
+
+    /// The next picture that still needs a decision once `targets` have `mark`.
+    func next(after url: URL, marking mark: MediaMark, targets: Set<URL>, in order: [URL]) -> URL? {
+        CullBrowsing.nextAfterMarking(url, tiles: tiles(for: order), bursts: bursts, marked: targets,
+                                      settledBurst: mark == .pick && filter == .unreviewed ? bursts[url] : nil)
+    }
+
+    /// The tiles Cull mode shows for `order`: the open pile's rows, with a burst that needs a decision as one tile until it
+    /// is opened. Pass `stacksEnabled: false` for the same files without bursts. Memoized per state revision.
     func tiles(for order: [URL], stacksEnabled override: Bool? = nil) -> [CullTile] {
         let effectiveStacks = override ?? stacksEnabled
-        let token = TilesCacheToken(
-            dataRevision: dataRevision,
-            filter: filter,
-            stacksEnabled: stacksEnabled,
-            expandedGroups: expandedGroups,
-            selection: workspace?.selection,
-            markRevision: workspace?.workflow.markRevision ?? 0
-        )
+        let token = TilesCacheToken(rows: rowsToken, filter: filter, stacksEnabled: stacksEnabled,
+                                    expandedGroups: expandedGroups, selection: workspace?.selection)
         if cachedTilesToken != token {
             cachedTilesToken = token
             cachedTiles.removeAll(keepingCapacity: true)
@@ -311,8 +371,8 @@ final class CullController: ObservableObject {
         }) {
             return hit.tiles
         }
-        let computed = CullBrowsing.tiles(order: order, membership: membership, stacksEnabled: effectiveStacks,
-                                          expanded: expandedGroups, include: includes)
+        let computed = CullBrowsing.tiles(rows(for: order), bursts: bursts, stacksEnabled: effectiveStacks,
+                                          expanded: expandedGroups)
         if cachedTiles.count >= 32 { cachedTiles.removeFirst() }
         cachedTiles.append(TilesCacheEntry(stacksEnabled: effectiveStacks, baseAddress: base, count: order.count,
                                            order: order, tiles: computed))
@@ -323,17 +383,10 @@ final class CullController: ObservableObject {
         if expandedGroups.contains(key) { expandedGroups.remove(key) } else { expandedGroups.insert(key) }
     }
 
-    /// One line for the inspector header, such as "Analysing 64/192 · 14 groups".
-    var statusLine: String {
-        let groupText = groups.isEmpty ? "no burst groups" : "\(groups.count) group\(groups.count == 1 ? "" : "s")"
-        if progress.total == 0 { return "No media to analyse" }
-        if progress.running {
-            let paused = progress.paused ? " · paused while playing or exporting" : ""
-            return "Analysing \(progress.completed)/\(progress.total) · \(groupText)\(paused)"
-        }
-        let flagged = flaggedCount
-        return "Analysed \(progress.completed)/\(progress.total) · \(groupText)"
-            + (flagged > 0 ? " · \(flagged) flagged" : "")
+    /// One line for the inspector while pictures are being checked, or nil.
+    var statusLine: String? {
+        guard progress.running, progress.total > 0 else { return nil }
+        return "Checking \(progress.completed) of \(progress.total)" + (progress.paused ? " · Paused while playing or exporting" : "")
     }
 
     // MARK: - Mode and library changes
@@ -343,6 +396,8 @@ final class CullController: ObservableObject {
             startAnalysis()
         } else {
             compareWithBest = false
+            endCloseLook()
+            cachedRows.removeAll()
             cancelAnalysis()
             cancelSecondaryWork(clearCaches: true)
             featurePrintCache.removeAll()
@@ -364,6 +419,15 @@ final class CullController: ObservableObject {
         faceCropFrameRevision = nil
         cancelPreviewTasks()
         if compareWithBest { compareWithBest = false }
+        endCloseLook()
+    }
+
+    private func picturesChanged() {
+        guard let workspace else { return }
+        // Camera stars and marks from the camera decide the order, so the lists are made again.
+        markDataChanged()
+        if isCullMode { objectWillChange.send() }
+        mediaChanged(workspace.pictures)
     }
 
     private func mediaChanged(_ urls: [URL]) {
@@ -379,6 +443,7 @@ final class CullController: ObservableObject {
         featurePrintCache.retain(only: current)
         if !groups.isEmpty { groups = [] }
         membership = [:]
+        bursts = [:]
         if !expandedGroups.isEmpty { expandedGroups = [] }
         if compareWithBest { compareWithBest = false }
         analysesDirtyForGrouping = false
@@ -445,17 +510,17 @@ final class CullController: ObservableObject {
     /// Starts background Cull quality analysis without entering Cull mode when the Media
     /// `Flag: Accidental` filter is active and unanalyzed library files remain.
     func ensureAnalyzedForAccidentalFilter() {
-        guard let workspace, !workspace.isCaptureSession, !workspace.media.isEmpty else { return }
+        guard let workspace, !workspace.isCaptureSession, !workspace.pictures.isEmpty else { return }
         guard !progress.running else { return }
-        guard workspace.media.contains(where: { analyses[$0] == nil }) else { return }
-        startAnalysis(retryFailed: false, urls: workspace.media)
+        guard workspace.pictures.contains(where: { analyses[$0] == nil }) else { return }
+        startAnalysis(retryFailed: false, urls: workspace.pictures)
     }
 
     /// Starts or restarts the folder's analysis. `retryFailed` analyses files that failed before again.
     func startAnalysis(retryFailed: Bool = false, urls explicitURLs: [URL]? = nil) {
         cancelAnalysis(restarting: true)
         guard let workspace else { return }
-        let urls = explicitURLs ?? workspace.media
+        let urls = explicitURLs ?? workspace.pictures
         let current = Set(urls)
         analyzedMedia = urls
         mediaRevision &+= 1
@@ -809,6 +874,7 @@ final class CullController: ObservableObject {
             objectWillChange.send()
         }
         membership = newMembership
+        bursts = CullBrowsing.burstKeys(result)
         if groupsChanged { groups = result }
         if expandedChanged { expandedGroups = kept }
         markDataChanged()
@@ -948,7 +1014,34 @@ final class CullController: ObservableObject {
         }
     }
 
+    // MARK: - Close look
+
+    /// Z is down: actual pixels around the eyes or the focus point. The next picture opens the same way while it is held.
+    func beginCloseLook() {
+        guard !isLookingClosely else { return }
+        isLookingClosely = true
+        lookCloselyIfReady()
+    }
+
+    /// Z is up, or its release will never come.
+    func endCloseLook() {
+        guard isLookingClosely else { return }
+        isLookingClosely = false
+        closeLookURL = nil
+        workspace?.fit()
+    }
+
+    private func lookCloselyIfReady() {
+        guard isLookingClosely, let workspace, let url = workspace.selection, closeLookURL != url,
+              workspace.sourceSize.width > 0, workspace.isVideo || workspace.stillImage != nil else { return }
+        closeLookURL = url
+        // A clip is scored on frames sampled from it, which may not be the one on screen.
+        let point = GradeEngine.isStill(url) ? analyses[url]?.comparisonPoint : nil
+        workspace.lookClosely(at: point ?? CGPoint(x: 0.5, y: 0.5))
+    }
+
     private func viewerFrameUpdated() {
+        lookCloselyIfReady()
         guard let workspace, workspace.cullActive,
               let url = faceCropRequestedURL, workspace.selection == url,
               !workspace.previewLoadFailed, let still = workspace.stillImage else { return }

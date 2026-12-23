@@ -4,17 +4,19 @@ import LuttyProject
 
 extension WorkspaceOperation {
     func mediaInfo(_ file: String) throws -> [String: Any] {
-        mediaInfo(file, selected: state.selected.contains(file), dropped: state.dropped.contains(file))
+        mediaInfo([file])[0]
     }
 
-    private func mediaInfo(_ file: String, selected: Bool, dropped: Bool) -> [String: Any] {
+    private func mediaInfo(_ file: String, selected: Bool, dropped: Bool, cameraStars: Int, pair: String?) -> [String: Any] {
         let url = URL(filePath: file, directoryHint: .notDirectory)
         let decision = state.decisions[file]
         return ["path": file, "name": url.lastPathComponent, "kind": GradeEngine.isVideo(url) ? "video" : "still",
                 "selected": selected, "dropped": dropped,
                 "missing": !FileManager.default.fileExists(atPath: file),
                 "input": decision?.input ?? AdditionalCommands.defaultInput(file, state: state), "edited": decision != nil,
-                "mark": state.mark(for: file).rawValue]
+                "mark": state.mark(for: file).rawValue,
+                "stars": state.mark(for: file).stars(camera: cameraStars), "cameraStars": cameraStars,
+                "pair": pair.map { $0 as Any } ?? NSNull()]
     }
 
     private func listing(_ filter: WorkspaceState.Filter? = nil) throws -> [String: Any] {
@@ -32,7 +34,11 @@ extension WorkspaceOperation {
 
     private func mediaInfo(_ files: [String]) -> [[String: Any]] {
         let (selected, dropped) = (Set(state.selected), Set(state.dropped))
-        return files.map { mediaInfo($0, selected: selected.contains($0), dropped: dropped.contains($0)) }
+        let (pairs, stars) = (state.picturePairs, state.cameraStars)
+        return files.map { file in
+            mediaInfo(file, selected: selected.contains(file), dropped: dropped.contains(file), cameraStars: stars[file] ?? 0,
+                      pair: pairs.mate(of: WorkspaceState.url(file))?.path)
+        }
     }
 
     /// The listing of grouped files with each group's own items, which are the same entries.
@@ -75,7 +81,11 @@ extension WorkspaceOperation {
         }
         filter.sort = "name"
         let files = state.filtered(using: filter).map { URL(fileURLWithPath: $0) }
-        let metadata = try await MediaMetadataReader.readCatalog(files)
+        // Stars, names and dates are known without reading every file's metadata.
+        let onlyStars = try metadataFilter == MediaGrouping.Filter(minStars: metadataFilter.minStars)
+        let needsMetadata = !onlyStars || extraFlag != nil || grouping != nil || groupByPlace || searchByPlace
+            || ![.name, .modified, .stars].contains(order)
+        let metadata = needsMetadata ? try await MediaMetadataReader.readCatalog(files) : [:]
         var extraFlagAllowedPaths: Set<String>?
         if let extraFlag {
             let stacks: [MediaVersions.Stack]
@@ -168,6 +178,7 @@ extension WorkspaceOperation {
                 cullMembership = CullBrowsing.membership(burstGroups)
             }
         }
+        let cameraStars = state.cameraStars
         var momentSignals: [URL: MomentSignalBundle] = [:]
         if needsMoments {
             let videos = files.filter { GradeEngine.isVideo($0) }
@@ -209,7 +220,8 @@ extension WorkspaceOperation {
                 interest: interest,
                 cullScore: cullScore,
                 burstGroupID: burstGroupID,
-                burstRank: burstRank
+                burstRank: burstRank,
+                stars: state.mark(for: file.path).stars(camera: cameraStars[file.path] ?? 0)
             )
         }.filter { item in
             guard metadataFilter.matches(item) else { return false }
@@ -289,13 +301,14 @@ extension WorkspaceOperation {
             }
             return parsed
         }
+        let minStars = try command["min-stars"].map { try command.integer($0, in: 1...5, label: "min-stars") }
         let minimum = try durationBound("min-seconds")
         let maximum = try durationBound("max-seconds")
         do {
             let filter = try MediaGrouping.Filter(orientation: orientation, minSeconds: minimum, maxSeconds: maximum,
                                                   hasAudio: command["has-audio"] != nil, hdr: command["hdr"] != nil,
                                                   hasLocation: command["has-location"] != nil, flag: metadataFlag,
-                                                  moments: momentsFilter)
+                                                  moments: momentsFilter, minStars: minStars)
             return (filter, extraFlag)
         } catch {
             throw CLIError.usage(error.localizedDescription)
@@ -330,10 +343,13 @@ extension WorkspaceOperation {
         default: break
         }
         // New media lists the input the app would open it with.
-        if ["media open", "media add", "media drop"].contains(id) { await state.refreshCameraLogTags() }
+        if ["media open", "media add", "media drop"].contains(id) {
+            await state.refreshCameraLogTags()
+            await state.readNewCameraFacts()
+        }
         if id == "media open", let folder = state.folder, state.folderDefaults?[folder]?.enhance == true {
             // Files from elsewhere stay in the workspace, but this is the folder's setting.
-            let folderFiles = state.files.filter { LibraryPathKey.isDescendant(filePath: $0, ofFolderPath: folder) }
+            let folderFiles = state.pictures.filter { LibraryPathKey.isDescendant(filePath: $0, ofFolderPath: folder) }
             let (_, updated) = try await runEnhance(folderFiles, steps: EnhanceStep.defaultSteps, unedited: true, dryRun: false)
             if let updated { state = updated }
         }
@@ -366,9 +382,9 @@ extension WorkspaceOperation {
             return (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
         }
         if id == "media open" || droppedDirectory {
-            return after.files.filter(isInOpenFolder)
+            return after.pictures.filter(isInOpenFolder)
         }
         let previousFiles = Set(before.files)
-        return after.files.filter { !previousFiles.contains($0) && isInOpenFolder($0) }
+        return after.pictures.filter { !previousFiles.contains($0) && isInOpenFolder($0) }
     }
 }

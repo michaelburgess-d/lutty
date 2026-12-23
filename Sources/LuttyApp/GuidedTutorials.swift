@@ -64,7 +64,7 @@ enum TutorialTarget: Hashable {
     case cullEnter
     /// Media marked (`mark:pick`, etc.).
     case mark(MediaMark)
-    /// Select Picks for Batch clicked (`cull:select-picks`). As the last step, it finishes the tutorial.
+    /// Style Photos clicked in Cull (`cull:select-picks`). As the last step, it finishes the tutorial.
     case cullSelectPicks
     /// Styles' Match to… opened its reference picker. Mark the Match to… button.
     case openMatchPicker

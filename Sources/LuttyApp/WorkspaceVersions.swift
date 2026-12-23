@@ -31,11 +31,11 @@ extension Workspace {
         guard let stack = versions.stack(for: url) else { return }
         let changes = MediaVersions.pickKeeperChanges(stack: stack, existingMarks: { workflow.mark(for: $0) })
         guard !changes.isEmpty else {
-            reportWorkflowStatus("Keeper is already marked Pick.")
+            reportWorkflowStatus("The keeper has five stars already.")
             return
         }
-        if applyMarkChanges(changes, label: "Pick Keeper") {
-            reportWorkflowStatus("Marked \(mediaTitle(stack.keeperURL)) Pick.")
+        if applyMarkChanges(changes, label: "Five Stars for the Keeper") {
+            reportWorkflowStatus("Gave \(mediaTitle(stack.keeperURL)) five stars.")
         }
     }
 
@@ -47,7 +47,7 @@ extension Workspace {
             overwrite: false
         )
         guard !changes.isEmpty else {
-            reportWorkflowStatus("No unmarked duplicates in this stack.")
+            reportWorkflowStatus("No duplicates without a mark in this stack.")
             return
         }
         if applyMarkChanges(changes, label: "Reject Duplicates in Stack") {
@@ -64,7 +64,7 @@ extension Workspace {
             overwrite: false
         )
         guard !changes.isEmpty else {
-            reportWorkflowStatus("No other unmarked versions in this stack.")
+            reportWorkflowStatus("No other versions without a mark in this stack.")
             return
         }
         if applyMarkChanges(changes, label: "Reject Other Versions") {
@@ -74,7 +74,7 @@ extension Workspace {
 
     func rejectVersionFlagged(_ category: MediaVersions.FlaggedCategory) {
         let changes = MediaVersions.rejectFlaggedChanges(
-            in: media,
+            in: pictures,
             catalog: mediaCatalog.entries,
             stacks: versions.stacks,
             cullAnalyses: cull.analyses,
@@ -83,7 +83,7 @@ extension Workspace {
             overwrite: false
         )
         guard !changes.isEmpty else {
-            reportWorkflowStatus("No unmarked \(category.title.lowercased()) items to reject.")
+            reportWorkflowStatus("No \(category.title.lowercased()) items without a mark to reject.")
             return
         }
         let label = category == .all ? "Reject Flagged Media" : "Reject Flagged (\(category.title))"

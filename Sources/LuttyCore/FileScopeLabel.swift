@@ -23,7 +23,7 @@ public struct FileScopeCounts: Equatable, Hashable, Sendable {
     public var selected: Int
     /// Number of files currently passing the active library filter.
     public var shown: Int
-    /// Number of files marked Pick across the library.
+    /// Number of five-star files across the library.
     public var picked: Int
     /// Total number of files in the open folder / library.
     public var total: Int
@@ -78,16 +78,16 @@ public enum FileScopeLabel {
         "Shown files (\(max(0, shown)) of \(max(0, total)))"
     }
 
-    /// `"Picked files (n)"`
+    /// `"Five-star files (n)"`
     public static func pickedFiles(_ count: Int) -> String {
-        "Picked files (\(max(0, count)))"
+        "Five-star files (\(max(0, count)))"
     }
 
     /// Formats one of the five approved scope phrases using live counts from the caller's resolver:
     /// - `.current` -> `"Current file"`
     /// - `.selected` -> `"Selected files (n)"`
     /// - `.shown` -> `"Shown files (x of y)"`
-    /// - `.picked` -> `"Picked files (n)"`
+    /// - `.picked` -> `"Five-star files (n)"`
     /// - `.wholeFolder` -> `"Whole folder"`
     public static func label(for scope: FileScope, counts: FileScopeCounts) -> String {
         switch scope {
@@ -126,7 +126,7 @@ public enum FileScopeLabel {
             }
             return .disabled(item: item, requirement: "clear filters to show files")
         case .picked:
-            return .disabled(item: item, requirement: "mark files as Pick first")
+            return .disabled(item: item, requirement: "give files five stars first")
         case .wholeFolder:
             return .disabled(item: item, requirement: "open a folder or add files first")
         }

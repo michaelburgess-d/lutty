@@ -1446,9 +1446,9 @@ private struct LibraryFilterSpecEditor: View {
                     ),
                     choices: [
                         .init("", "Any Mark"),
-                        .init(MediaMark.pick.rawValue, "Pick"),
+                        .init(MediaMark.pick.rawValue, "Five Stars"),
                         .init(MediaMark.reject.rawValue, "Reject"),
-                        .init(MediaMark.unmarked.rawValue, "Unmarked"),
+                        .init(MediaMark.unmarked.rawValue, "No Stars"),
                     ],
                     showsTitle: false
                 )

@@ -98,14 +98,13 @@ struct RecipeControls: View {
                             .help(shownAvailability.menuHelpTag ?? "Apply this recipe to every shown file.")
 
                             Button(pickedAvailability.inlineLabel(FileScopeLabel.pickedFiles(counts.picked))) {
-                                let picked = Set(workspace.media.filter { workspace.workflow.mark(for: $0) == .pick })
-                                apply(current, to: picked)
+                                apply(current, to: Set(workspace.pickedMedia))
                             }
                             .disabled(pickedAvailability.isDisabled)
-                            .help(pickedAvailability.menuHelpTag ?? "Apply this recipe to every file marked Pick.")
+                            .help(pickedAvailability.menuHelpTag ?? "Apply this recipe to every five-star file.")
 
                             Button(folderAvailability.inlineLabel(folderTitle)) {
-                                apply(current, to: Set(workspace.media))
+                                apply(current, to: Set(workspace.pictures))
                             }
                             .disabled(folderAvailability.isDisabled)
                             .help(folderAvailability.menuHelpTag ?? "Apply this recipe to every file in the folder.")

@@ -141,6 +141,8 @@ struct WorkspaceState: Codable {
     var momentsByFile: [String: ClipMoments]?
     var enhanceByFile: [String: EnhanceRecord]?
     var marks: [String: MediaMark]?
+    /// What the camera wrote in each photo, by file. A photo with an entry is never read again.
+    var cameraFacts: [String: CameraFacts]?
     /// Per-item Instagram caption and alt-text notes (plan 88), independent of visual `decisions`.
     var postNotes: [String: PostNotes]?
     /// Custom Profile Grid drag order keyed by folder path (plan 86).
@@ -163,7 +165,7 @@ struct WorkspaceState: Codable {
     enum CodingKeys: String, CodingKey {
         case folder, files, dropped, removed, selected, current, looks, decisions, history, momentsByFile, filter, view, transport, jobs
         case recentFolders, folderDefaults, inheritedDefaults, pausedExportVolumes, marks, cameraLogTags, enhanceByFile, placeNames
-        case postNotes, profileGridOrder, stream, compositeProject, recordAttachments
+        case postNotes, profileGridOrder, cameraFacts, stream, compositeProject, recordAttachments
         case storedLastExport = "lastExport"
     }
 
@@ -397,10 +399,19 @@ struct WorkspaceState: Codable {
 
     func mark(for file: String) -> MediaMark { marks?[file] ?? .unmarked }
 
+    /// Marks pictures. A mark on a RAW covers the JPEG that is the same picture.
     mutating func setMark(_ mark: MediaMark, files: [String]) {
-        var updated = marks ?? [:]
-        for file in files { updated[file] = mark == .unmarked ? nil : mark }
-        marks = updated
+        let pairs = picturePairs
+        for file in files {
+            setMarkOfFile(mark, file)
+            if let mate = pairs.mate(of: Self.url(file)) { setMarkOfFile(mark, mate.path) }
+        }
+    }
+
+    /// Marks one file by itself, as undo needs.
+    mutating func setMarkOfFile(_ mark: MediaMark, _ file: String) {
+        if marks == nil { marks = [:] }
+        marks?[file] = mark == .unmarked ? nil : mark
     }
 
     func postNotes(for file: String) -> PostNotes {
@@ -430,6 +441,8 @@ struct WorkspaceState: Codable {
 
     mutating func select(_ files: [String], extend: Bool = false) {
         if !extend { selected = [] }
+        let pairs = picturePairs
+        let files = pairs.isEmpty ? files : files.map { pairs.shown(Self.url($0)).path }
         var seen = Set(selected)
         for file in files where seen.insert(file).inserted { selected.append(file) }
         activate(files.last)
@@ -512,7 +525,7 @@ struct WorkspaceState: Codable {
         let library = filter.library
         let byDate = filter.sort == "modified"
         // Read each name and date once. The comparator runs about twelve times per file in a full library.
-        let candidates = files.compactMap { file -> (path: String, name: String, modified: Date?)? in
+        let candidates = pictures.compactMap { file -> (path: String, name: String, modified: Date?)? in
             let url = URL(filePath: file, directoryHint: .notDirectory)
             let name = url.lastPathComponent
             guard library.matches(name: name, isVideo: GradeEngine.isVideo(url), mark: mark(for: file)) else { return nil }
@@ -638,8 +651,8 @@ struct WorkspaceState: Codable {
         case "current": [try item()]
         case "selection": selected
         case "filtered": filtered()
-        case "picked": files.filter { mark(for: $0) == .pick }
-        case "all": files
+        case "picked": pictures.filter { mark(for: $0) == .pick }
+        case "all": pictures
         default: throw CLIError.usage("Scope must be current, selection, filtered, picked, or all.")
         }
     }

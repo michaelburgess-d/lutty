@@ -860,6 +860,7 @@ extension Workspace {
         if plan.shouldLeaveFullscreen { leavePreviewFullscreen() }
         // Check after switching pages so leaving auto-revealed Settings never closes the Inspector on the destination.
         if !layout.isShown(.inspector) { showLayoutRegion(.inspector) }
+        if let section = destination.sectionID { leaveCull(toShow: section) }
         paletteJump.begin(destination, page: resolvedTarget, selection: selection,
                           insideMask: drilledLocalMaskLayer != nil)
     }
@@ -945,7 +946,7 @@ extension Workspace {
         case .openInPicture:
             return projectNavigationUnavailableReason(forTab: .picture)
         case .toggleCullMode, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
-             .previousInGroup, .nextInGroup:
+             .previousInGroup, .nextInGroup, .cullPicks, .cullReview, .cullAll, .toggleFiveStars, .closeLook:
             return projectNavigationUnavailableReason(forTab: .cull)
         case .focusGenerationPrompt, .addGenerationReference, .reviewGeneration:
             return projectNavigationUnavailableReason(forTab: .generation)
@@ -1133,7 +1134,7 @@ extension Workspace {
             return workflowRecordingUnavailableReason
         case .selectPicks:
             if let reason = projectNavigationUnavailableReason(forTab: .cull) { return reason }
-            return fileScopeCounts.picked == 0 ? "Mark files as Pick in Media › Cull first" : nil
+            return fileScopeCounts.picked == 0 ? "Give files five stars in Media › Cull first" : nil
         case .findFrames, .goToTime:
             if !hasActiveProject { return "Open or start a project first" }
             guard selection != nil, isVideo, duration > 0 else { return "Needs a selected video clip" }
@@ -1346,8 +1347,8 @@ extension Workspace {
         let selectPicksEntry = PaletteEntry(
             id: "action.selectPicks",
             kind: .action,
-            title: "Select Picks",
-            keywords: ["select picks", "picks", "picked", "cull", "batch", "selection", "flag"],
+            title: "Select Five Stars",
+            keywords: ["select picks", "picks", "picked", "cull", "batch", "selection", "star", "rating"],
             suggestedAction: "Run",
             disabledReason: paletteUnavailableReason(.selectPicks)
         )
@@ -1598,7 +1599,7 @@ extension Workspace {
 
     private func paletteMediaSource() -> PaletteMediaSource {
         let limit = CommandPaletteModel.mediaIndexLimit
-        let files = media.prefix(limit)
+        let files = pictures.prefix(limit)
         let extra = showExamples ? examples.prefix(limit - files.count) : []
         return PaletteMediaSource(files: Array(files + extra), folder: currentFolder)
     }

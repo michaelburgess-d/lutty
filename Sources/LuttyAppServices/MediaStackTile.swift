@@ -2,34 +2,19 @@ import LuttyCore
 import SwiftUI
 import LuttyDesignSystem
 
-/// What a stack's head is, shown in its count pill: Cull's best shot, or (plan 53) a version stack's original.
-package enum MediaStackBadge: Equatable {
-    case best
-    case custom(title: String, systemImage: String, color: Color = .accentColor)
+/// What a stack's head is, shown in its count pill: a version stack's keeper (plan 53). A burst's head needs no badge,
+/// because it is always the best one.
+package struct MediaStackBadge: Equatable {
+    package let title: String
+    package let systemImage: String
 
-    package var title: String {
-        switch self {
-        case .best: "Best"
-        case .custom(let title, _, _): title
-        }
-    }
-
-    package var systemImage: String {
-        switch self {
-        case .best: "star.fill"
-        case .custom(_, let symbol, _): symbol
-        }
-    }
-
-    package var color: Color {
-        switch self {
-        case .best: .yellow
-        case .custom(_, _, let tint): tint
-        }
+    package init(title: String, systemImage: String) {
+        self.title = title
+        self.systemImage = systemImage
     }
 }
 
-/// Distinguishes Cull burst stacks (`⧉ N · ★ Best`) from Plan 53 version stacks (`Versions N`) (`UX-039`).
+/// Distinguishes Cull burst stacks (`⧉ N`) from Plan 53 version stacks (`Versions N`) (`UX-039`).
 package enum MediaStackKind: Equatable {
     case burst
     case version
@@ -52,7 +37,7 @@ package struct MediaStackTile<Content: View>: View {
     package let count: Int
     package let badge: MediaStackBadge?
     package let expanded: Bool
-    /// What VoiceOver says for the stack, such as "Burst of 5, best shot, picked".
+    /// What VoiceOver says for the stack, such as "Burst of 5, best shot, five stars".
     package let summary: String
     /// Explicit stack kind, or inferred from `badge`/`summary` for callers that omit it.
     package var kind: MediaStackKind? = nil
@@ -62,7 +47,7 @@ package struct MediaStackTile<Content: View>: View {
 
     private var resolvedKind: MediaStackKind {
         if let kind { return kind }
-        if case .custom(let title, let symbol, _) = badge, title == "Keeper" || symbol == "film.stack" {
+        if badge != nil {
             return .version
         }
         if summary.localizedCaseInsensitiveContains("version") || summary.localizedCaseInsensitiveContains("keeper") {
@@ -142,11 +127,10 @@ private struct MediaStackPill: View {
     let toggle: () -> Void
 
     var body: some View {
-        let isBest = !isVersion && badge == .best
         let fillColor: Color = isVersion ? LuttyTheme.raised.opacity(0.92) : Color.black.opacity(0.76)
         let strokeColor: Color = isVersion
             ? LuttyTheme.accent.opacity(0.7)
-            : (isBest ? LuttyTheme.warning.opacity(0.55) : LuttyTheme.divider)
+            : LuttyTheme.divider
         let accessibilityLabel = expanded
             ? (isVersion ? "Collapse version stack" : "Collapse burst stack")
             : (isVersion ? "Expand version stack" : "Expand burst stack")
@@ -164,11 +148,6 @@ private struct MediaStackPill: View {
                     Text("Versions \(count)").monospacedDigit().lineLimit(1)
                 } else {
                     Text("⧉ \(count)").monospacedDigit().lineLimit(1)
-                    if isBest {
-                        Text("·").foregroundStyle(LuttyTheme.secondary)
-                        Image(systemName: "star.fill").foregroundStyle(LuttyTheme.warning)
-                        Text("Best").lineLimit(1)
-                    }
                 }
                 Image(systemName: expanded ? "chevron.up" : "chevron.down")
                     .font(LuttyTheme.microFont.weight(.bold))
@@ -188,64 +167,5 @@ private struct MediaStackPill: View {
         .accessibilityLabel(accessibilityLabel)
         .accessibilityValue(accessibilityValue)
         .optionTooltip(tooltipTitle, detail: tooltipDetail)
-    }
-}
-
-/// Cull's quality badges on a tile: ★ Best in a burst, the first issue (with a count of more) and a failed
-/// analysis. Nothing until the file has been analysed.
-package struct CullQualityBadges: View {
-    package let analysis: CullAnalysis?
-    package let isBest: Bool
-    package var compact = false
-
-    package var body: some View {
-        if let analysis {
-            HStack(spacing: 3) {
-                if isBest && !analysis.analysisFailed {
-                    badge(symbol: "star.fill", text: compact ? nil : "Best", color: LuttyTheme.warning)
-                }
-                if analysis.analysisFailed {
-                    badge(symbol: "exclamationmark.triangle", text: nil, color: LuttyTheme.secondary)
-                        .optionTooltip("Analysis Failed", detail: analysis.failureReason ?? "This file couldn't be analysed.")
-                } else if let first = analysis.issues.first {
-                    let extra = analysis.issues.count - 1
-                    badge(symbol: "exclamationmark.triangle.fill",
-                          text: compact ? nil : first.title + (extra > 0 ? " +\(extra)" : ""), color: LuttyTheme.warning)
-                        .optionTooltip("Quality Issues", detail: analysis.issues.map(\.title).joined(separator: ", "))
-                }
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Self.description(analysis, isBest: isBest))
-        }
-    }
-
-    private func badge(symbol: String, text: String?, color: Color) -> some View {
-        HStack(spacing: 2) {
-            Image(systemName: symbol).foregroundStyle(color)
-            if let text { Text(text).lineLimit(1) }
-        }
-        .font(LuttyTheme.microFont.weight(.semibold))
-        .foregroundStyle(.white)
-        .padding(.horizontal, 4)
-        .padding(.vertical, 2)
-        .background(.black.opacity(0.7), in: Capsule())
-    }
-
-    package static func description(_ analysis: CullAnalysis, isBest: Bool) -> String {
-        if analysis.analysisFailed { return "Couldn't be analysed" }
-        var parts = ["Score \(CullBrowsing.displayScore(analysis))"]
-        if isBest { parts.append("best in group") }
-        parts += analysis.issues.map(\.title)
-        return parts.joined(separator: ", ")
-    }
-
-    package init(
-        analysis: CullAnalysis?,
-        isBest: Bool,
-        compact: Bool = false
-    ) {
-        self.analysis = analysis
-        self.isBest = isBest
-        self.compact = compact
     }
 }

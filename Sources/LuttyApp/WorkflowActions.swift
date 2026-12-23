@@ -9,9 +9,9 @@ extension Workspace {
         quickExportActiveProject()
     }
 
-    /// Makes the selection every file marked Pick, and only those.
+    /// Makes the selection every five-star file, and only those.
     func selectPicks() {
-        batchSelection = Set(media.filter { workflow.mark(for: $0) == .pick })
+        batchSelection = Set(pickedMedia)
         selectionAnchor = nil
     }
 
@@ -29,6 +29,7 @@ extension Workspace {
     /// Marks `markTargets` as one undo step and reports how many files changed.
     func markCurrent(_ mark: MediaMark) {
         guard libraryMarksLoaded, page == .media || page == .batch else { return }
+        if cullingFullSize { return markInCull(mark, stays: false) }
         let targets = markTargets
         guard !targets.isEmpty else { return }
         let changedCount = targets.count { workflow.mark(for: $0) != mark }
@@ -36,7 +37,6 @@ extension Workspace {
             reportWorkflowStatus(LibrarySelection.markStatus(mark, changed: changedCount))
         }
         tutorials.perform(.mark(mark))
-        afterMarkingCurrent(mark, targets: targets)
     }
 
     /// Saves the current graded video frame directly to the active project's configured `ProjectExportDestination`
@@ -219,17 +219,17 @@ struct MediaMarkMenu: View {
     /// The mark command without its key, for a title that adds a file count.
     static func name(for mark: MediaMark) -> String {
         switch mark {
-        case .pick: "Pick"
+        case .pick: "Give Five Stars to"
         case .reject: "Reject"
-        case .unmarked: "Clear Mark on"
+        case .unmarked: "Clear Stars on"
         }
     }
 
     static func actionTitle(for mark: MediaMark) -> String {
         switch mark {
-        case .pick: "Pick  P"
+        case .pick: "Five Stars  P"
         case .reject: "Reject  X"
-        case .unmarked: "Clear Mark  U"
+        case .unmarked: "Clear Stars  U"
         }
     }
 
@@ -249,7 +249,7 @@ struct MediaMarkMenu: View {
 ///
 /// Used identically across `MediaTile` in Media's catalogue and ready for Batch 2 wiring in `MediaSelector`
 /// (Strip, Grid, Batch and Cull), with fixed group order: Preview / Selection / Mark / Edits / Make,
-/// visible key hints (`Pick  P`, `Reject  X`, `Clear Mark  U`), and stable disabled-reason labels.
+/// visible key hints (`Five Stars  P`, `Reject  X`, `Clear Stars  U`), and stable disabled-reason labels.
 @MainActor
 enum CanonicalMediaThumbnailMenu {
     private static let rawExtensions: Set<String> = [
@@ -355,9 +355,9 @@ enum CanonicalMediaThumbnailMenu {
                 title = "\(base) (loading marks…)"
             } else if isCurrentMark {
                 switch mark {
-                case .pick: title = "\(base) (already picked)"
+                case .pick: title = "\(base) (already five stars)"
                 case .reject: title = "\(base) (already rejected)"
-                case .unmarked: title = "\(base) (not marked)"
+                case .unmarked: title = "\(base) (no stars)"
                 }
             } else {
                 title = base
@@ -375,24 +375,39 @@ enum CanonicalMediaThumbnailMenu {
             }
         }
 
+        if let companion = workspace.picturePairs.companion(of: url), let raw = workspace.picturePairs.raw(of: url) {
+            let isOne = workspace.picturePairs.isHidden(companion)
+            let problem = isOne ? nil : workspace.showAsOnePictureProblem(url)
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: isOne ? "Show Both Files" : "Show RAW and \(companion.pathExtension.uppercased()) as One Picture",
+                symbol: isOne ? "square.on.square" : "square",
+                enabled: problem == nil,
+                toolTip: problem ?? (isOne ? "Also lists \(companion.lastPathComponent), so you can use it on its own."
+                    : "Lists only \(raw.lastPathComponent). Both files stay in the project.")
+            ) {
+                workspace.setShowsBothFiles(isOne, of: url)
+            }
+        }
+
         if isCull {
             let group = cull.group(for: url)
             let bestPicked = group.map { workspace.workflow.mark(for: $0.bestURL) == .pick } ?? false
             let pickBestTitle: String = if group == nil {
-                "Pick Best in Group (not in a burst group)"
+                "Five Stars for the Best of the Burst (not in a burst)"
             } else if !marksLoaded {
-                "Pick Best in Group (loading marks…)"
+                "Five Stars for the Best of the Burst (loading marks…)"
             } else if bestPicked {
-                "Pick Best in Group (already picked)"
+                "Five Stars for the Best of the Burst (already five stars)"
             } else {
-                "Pick Best in Group"
+                "Five Stars for the Best of the Burst"
             }
             LuttyNativeMenu.addItem(
                 to: menu,
                 title: pickBestTitle,
                 symbol: "star",
                 enabled: group != nil && marksLoaded && !bestPicked,
-                toolTip: group == nil ? "This file is not in a burst group." : nil
+                toolTip: group == nil ? "This picture is not in a burst." : nil
             ) {
                 workspace.cullPickBest(inGroupOf: url)
             }
@@ -401,20 +416,20 @@ enum CanonicalMediaThumbnailMenu {
                 g.members.allSatisfy { $0 == url || workspace.workflow.mark(for: $0) == .reject }
             } ?? false
             let rejectOthersTitle: String = if group == nil {
-                "Reject Others in Group (not in a burst group)"
+                "Reject the Rest of the Burst (not in a burst)"
             } else if !marksLoaded {
-                "Reject Others in Group (loading marks…)"
+                "Reject the Rest of the Burst (loading marks…)"
             } else if othersRejected {
-                "Reject Others in Group (others already rejected)"
+                "Reject the Rest of the Burst (already rejected)"
             } else {
-                "Reject Others in Group"
+                "Reject the Rest of the Burst"
             }
             LuttyNativeMenu.addItem(
                 to: menu,
                 title: rejectOthersTitle,
                 symbol: "xmark.circle",
                 enabled: group != nil && marksLoaded && !othersRejected,
-                toolTip: group == nil ? "This file is not in a burst group." : nil
+                toolTip: group == nil ? "This picture is not in a burst." : nil
             ) {
                 workspace.cullRejectOthers(keeping: url)
             }
@@ -430,7 +445,7 @@ enum CanonicalMediaThumbnailMenu {
             let keeperPicked = workspace.workflow.mark(for: stack.keeperURL) == .pick
             LuttyNativeMenu.addItem(
                 to: menu,
-                title: keeperPicked ? "Pick Keeper (already picked)" : "Pick Keeper",
+                title: keeperPicked ? "Five Stars for the Keeper (already five stars)" : "Five Stars for the Keeper",
                 symbol: "film.stack",
                 enabled: marksLoaded && !keeperPicked
             ) {

@@ -70,6 +70,20 @@ struct InteractionReducerTests {
         #expect(compositeCtx.canPerformAppShortcut(.compositeNextFocus) == nil)
         #expect(compositeCtx.canPerformAppShortcut(.compositeCutScene) == nil)
 
+        // 2c. In Cull its own keys come first: Space, 0 and the numbers sort pictures there and play or zoom elsewhere.
+        let keys = ShortcutProfile()
+        for (key, inCull, outside) in [
+            ("space", ShortcutAction.toggleFiveStars, ShortcutAction.playPause), ("0", .clearMark, .toggleZoom), ("1", .cullPicks, .zoomFit),
+        ] {
+            for culls in [true, false] {
+                let scopes = ShortcutContext(page: "media", hasSelection: true, isVideo: true, cullMode: culls).activeScopes()
+                #expect(keys.matching(ShortcutChord(key), in: scopes) == (culls ? inCull : outside), "\(key)")
+            }
+        }
+        #expect(ShortcutAction.allCases.allSatisfy { action in
+            keys.bindings(for: action).allSatisfy { keys.conflicts(for: $0, assigning: action).isEmpty }
+        })
+
         // 3. Unify `.video` strictly follows `unifyHasPlan` regardless of `isVideo`.
         let unifyWithPlan = ShortcutContext(page: "unify", hasSelection: false, isVideo: false, unifyHasPlan: true)
         #expect(unifyWithPlan.activeScopes() == [.global, .browser, .video, .videoArrows])

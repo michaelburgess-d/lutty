@@ -30,10 +30,10 @@ struct SelectionActionBar: View {
 
             applyEdits(files)
 
-            command("Pick", detail: "Mark these \(count) files Pick. ⌘Z undoes it.", enabled: marksLoaded) {
+            command("Five Stars", detail: "Give these \(count) files five stars. ⌘Z undoes it.", enabled: marksLoaded) {
                 workspace.markSelection(.pick)
             }
-            command("Reject", detail: "Mark these \(count) files Reject. ⌘Z undoes it.", enabled: marksLoaded) {
+            command("Reject", detail: "Reject these \(count) files. ⌘Z undoes it.", enabled: marksLoaded) {
                 workspace.markSelection(.reject)
             }
             if (workspace.activeProject?.kind ?? .mediaEdit) == .mediaEdit {

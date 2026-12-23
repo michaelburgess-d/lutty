@@ -24,8 +24,8 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
         HelpTopic(
             id: "culling",
             title: "Culling & Burst Review",
-            summary: "Review burst stacks, mark picks and rejects, inspect eyes with Face Loupe, and compare against the best shot.",
-            keywords: ["cull", "culling", "burst", "stacks", "pick", "reject", "flag", "face loupe", "triage"]
+            summary: "Give the best photos five stars, reject the rest, settle bursts, look closely at the eyes, and compare with the best of a burst.",
+            keywords: ["cull", "culling", "burst", "stacks", "pick", "stars", "rating", "reject", "flag", "face loupe", "triage"]
         ),
         HelpTopic(
             id: "styles-looks",
@@ -536,16 +536,21 @@ package extension ShortcutAction {
         case .findSimilar: ["visual similarity", "similar photos", "matching shots"]
         case .selectVisible: ["select all shown", "select filtered", "highlight visible"]
         case .clearSelection: ["deselect all", "unselect", "empty selection"]
-        case .markPick: ["flag pick", "keep", "approve"]
+        case .markPick: ["pick", "star", "rate", "keep", "approve"]
         case .markReject: ["flag reject", "discard", "trash flag"]
-        case .clearMark: ["unflag", "unmark", "remove flag"]
+        case .clearMark: ["unflag", "unmark", "no stars", "remove stars"]
         case .toggleCullMode: ["culling", "review mode", "triage"]
         case .toggleGroupStacks: ["burst stacks", "collapse groups", "stack bursts"]
         case .toggleFaceLoupe: ["eye zoom", "face check", "focus loupe"]
-        case .toggleCullOverlay: ["quality hud", "scores overlay", "cull badges"]
+        case .toggleCullOverlay: ["quality hud", "problem label", "cull badges"]
         case .compareGroupBest: ["side by side best", "two up", "best shot"]
         case .previousInGroup: ["prev burst shot", "prior in stack", "previous take"]
         case .nextInGroup: ["next burst shot", "following in stack", "next take"]
+        case .cullPicks: ["picks", "cull pile", "starred"]
+        case .cullReview: ["unreviewed", "cull pile", "undecided"]
+        case .cullAll: ["everything", "cull pile"]
+        case .toggleFiveStars: ["star", "pick and stay", "rate"]
+        case .closeLook: ["zoom to eyes", "check focus", "loupe"]
         case .enhance: ["auto fix", "one press", "quick improve"]
         case .cycleMediaSelector: ["tray size", "filmstrip grid", "selector view"]
         case .toggleMediaSelector: ["hide tray", "show filmstrip", "media strip"]

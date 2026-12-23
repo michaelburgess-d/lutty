@@ -106,6 +106,7 @@ from .test_grading import (
 )
 from .test_media import (
     analyse_on_open,
+    camera_stars,
     concurrent,
     cull,
     custom_layout,
@@ -143,7 +144,7 @@ PROTOTYPE = [
     automation_moments, auto_moments, speed_ramps_conform, one_press_enhance, personal_auto_preferences,
     personal_auto_camera_tags, automation_enhance, automation_workflow_graph, crop_geometry_history,
     history_compound, media_places, media_versions, cli_parity, export_quick, export_sets,
-    photo_export_presets, cull, record_cli, record_tray_integration, composite_cli, composite_regions_cli,
+    photo_export_presets, cull, camera_stars, record_cli, record_tray_integration, composite_cli, composite_regions_cli,
     record_layout_studio_cli, stream_cli, models_store, text_tokens, smart_masks, depth_effects, settings,
     instagram_workflow, instagram_carousel, instagram_grid_cover_notes, adjustment_brushes, updates_cli,
     media_missing, stabilization, retouch_brushes, nle_timeline, project_lifecycle, project_relink_folder,

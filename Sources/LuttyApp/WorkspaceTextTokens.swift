@@ -119,7 +119,7 @@ extension Workspace {
     func textTokenIndex(for url: URL) -> Int? {
         if let index = visibleMedia.firstIndex(of: url) { return index + 1 }
         if let index = workflow.visibleMarkedMedia(visibleExamples).firstIndex(of: url) { return index + 1 }
-        if let index = media.firstIndex(of: url) { return index + 1 }
+        if let index = pictures.firstIndex(of: url) { return index + 1 }
         if let index = examples.firstIndex(of: url) { return index + 1 }
         return nil
     }

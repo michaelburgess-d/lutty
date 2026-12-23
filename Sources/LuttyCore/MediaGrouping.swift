@@ -3,7 +3,7 @@ import Foundation
 /// Filters, orders and groups media using facts already collected by the caller.
 public enum MediaGrouping {
     public enum Sort: String, CaseIterable, Sendable {
-        case name, modified, captured, duration, size, score, burst, interest, moments
+        case name, modified, captured, duration, size, score, burst, interest, moments, stars
     }
 
     public enum SortDirection: String, CaseIterable, Codable, Hashable, Sendable {
@@ -25,7 +25,7 @@ public enum MediaGrouping {
         switch order {
         case .name, .captured, .burst:
             return .ascending
-        case .modified, .duration, .size, .score, .interest, .moments:
+        case .modified, .duration, .size, .score, .interest, .moments, .stars:
             return .descending
         }
     }
@@ -69,7 +69,7 @@ public enum MediaGrouping {
     }
 
     /// Active conditions are combined with AND and require a known matching value.
-    public struct Filter: Sendable {
+    public struct Filter: Equatable, Sendable {
         public let orientation: MediaMetadata.Orientation?
         public let minSeconds: Double?
         public let maxSeconds: Double?
@@ -78,12 +78,15 @@ public enum MediaGrouping {
         public let hasLocation: Bool
         public let flag: MediaMetadata.Flag?
         public let moments: MomentFilter?
+        /// At least this many stars, five being a pick.
+        public let minStars: Int?
 
         /// Duration bounds are inclusive. A missing bound leaves that end open.
         public init(orientation: MediaMetadata.Orientation? = nil, minSeconds: Double? = nil,
                     maxSeconds: Double? = nil, hasAudio: Bool = false, hdr: Bool = false,
                     hasLocation: Bool = false, flag: MediaMetadata.Flag? = nil,
-                    moments: MomentFilter? = nil) throws {
+                    moments: MomentFilter? = nil, minStars: Int? = nil) throws {
+            if let minStars, !(1...5).contains(minStars) { throw LuttyError.message("Stars must be from 1 to 5.") }
             if let minSeconds, !minSeconds.isFinite || minSeconds < 0 {
                 throw LuttyError.message("Minimum duration must be a finite, nonnegative number of seconds.")
             }
@@ -101,10 +104,11 @@ public enum MediaGrouping {
             self.hasLocation = hasLocation
             self.flag = flag
             self.moments = moments
+            self.minStars = minStars
         }
 
         public var isEmpty: Bool {
-            orientation == nil && minSeconds == nil && maxSeconds == nil && !hasAudio && !hdr && !hasLocation && flag == nil && moments == nil
+            orientation == nil && minSeconds == nil && maxSeconds == nil && !hasAudio && !hdr && !hasLocation && flag == nil && moments == nil && minStars == nil
         }
 
         public func matches(_ item: Item) -> Bool {
@@ -121,6 +125,7 @@ public enum MediaGrouping {
             if hasAudio, metadata?.audioTracks?.isEmpty != false { return false }
             if hdr, metadata?.transfer?.isHDR != true { return false }
             if let flag, metadata?.flags.contains(flag) != true { return false }
+            if let minStars, item.stars < minStars { return false }
             if let moments {
                 switch moments {
                 case .hasMoments:
@@ -143,12 +148,14 @@ public enum MediaGrouping {
         public let cullScore: Double?
         public let burstGroupID: String?
         public let burstRank: Int?
+        /// The stars it shows: five for a pick, else what the camera gave.
+        public let stars: Int
         fileprivate let name: String
         fileprivate let path: String
 
         public init(url: URL, modificationDate: Date? = nil, metadata: MediaMetadata? = nil,
                     interest: ClipInterest? = nil, cullScore: Double? = nil,
-                    burstGroupID: String? = nil, burstRank: Int? = nil) {
+                    burstGroupID: String? = nil, burstRank: Int? = nil, stars: Int = 0) {
             self.url = url
             self.modificationDate = modificationDate
             self.metadata = metadata
@@ -156,6 +163,7 @@ public enum MediaGrouping {
             self.cullScore = cullScore
             self.burstGroupID = burstGroupID
             self.burstRank = burstRank
+            self.stars = stars
             name = url.lastPathComponent
             path = url.path
         }
@@ -487,6 +495,9 @@ public enum MediaGrouping {
             let primary = compare(leftScore, rightScore, descending: descending)
             if primary != .orderedSame { return primary }
             return compare(positiveMomentCount(left.interest), positiveMomentCount(right.interest), descending: descending)
+        case .stars:
+            // No stars is a missing value, so it comes last in either direction.
+            return compare(left.stars > 0 ? left.stars : nil, right.stars > 0 ? right.stars : nil, descending: descending)
         case .moments:
             let leftCount = positiveMomentCount(left.interest)
             let rightCount = positiveMomentCount(right.interest)

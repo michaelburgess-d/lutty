@@ -28,7 +28,7 @@ public struct LibraryFilter: Equatable, Sendable {
 }
 
 extension LibraryFilter {
-    /// What a filter leaves, for a closed section's header: "Photos · Pick · 12 of 240".
+    /// What a filter leaves, for a closed section's header: "Photos · Five Stars · 12 of 240".
     public static func summary(kind: String?, mark: String?, searching: Bool, others: Int,
                                shown: Int, total: Int) -> String {
         let parts = [kind, mark, searching ? "Search" : nil, others > 0 ? "\(others) more" : nil]
@@ -74,7 +74,7 @@ public enum LibrarySelection {
         return current.map { [$0] } ?? []
     }
 
-    /// What Pick, Reject and Clear Mark act on. The full-size Cull view shows one file at a time and decides on that
+    /// What five stars, reject and clear act on. The full-size Cull view shows one file at a time and decides on that
     /// one, so a selection left over from earlier is never marked out of sight.
     public static func markTargets<Item: Hashable>(current: Item?, selection: Set<Item>,
                                                    cullingFullSize: Bool) -> Set<Item> {
@@ -106,15 +106,15 @@ public enum LibrarySelection {
     public static func markStatus(_ mark: MediaMark, changed: Int) -> String {
         guard changed > 1 else {
             return switch mark {
-            case .pick: "Marked Pick"
-            case .reject: "Marked Reject"
-            case .unmarked: "Cleared mark"
+            case .pick: "Five stars"
+            case .reject: "Rejected"
+            case .unmarked: "Cleared the stars"
             }
         }
         return switch mark {
-        case .pick: "Marked \(changed) files Pick. Press ⌘Z to undo."
-        case .reject: "Marked \(changed) files Reject. Press ⌘Z to undo."
-        case .unmarked: "Cleared the marks on \(changed) files. Press ⌘Z to undo."
+        case .pick: "Gave \(changed) files five stars. Press ⌘Z to undo."
+        case .reject: "Rejected \(changed) files. Press ⌘Z to undo."
+        case .unmarked: "Cleared the stars on \(changed) files. Press ⌘Z to undo."
         }
     }
 

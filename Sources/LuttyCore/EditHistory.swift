@@ -377,6 +377,14 @@ public struct EditHistoryEntry: Identifiable, Sendable {
     public fileprivate(set) var label: String
     public fileprivate(set) var media: [URL]
     public fileprivate(set) var isApplied: Bool
+
+    /// The entry with the files a person sees: a RAW and its JPEG are one picture.
+    public func showing(_ shown: (URL) -> URL) -> Self {
+        guard media.count > 1 else { return self }
+        var result = self, seen: Set<URL> = []
+        result.media = media.map(shown).filter { seen.insert($0).inserted }
+        return result
+    }
 }
 
 /// The one Undo/Redo label convention (plan 65 UX-009, UXP-7): every surface that names the next step — the Edit
@@ -406,7 +414,7 @@ public enum EditHistoryLabelFormatter {
     }
 
     /// The History popover's header, naming the file and tab the next step acts on even when it is not on screen:
-    /// "Next Undo: Mark Pick · Sony-a7IV.ARW (Media)".
+    /// "Next Undo: Five Stars · Sony-a7IV.ARW (Media)".
     public static func nextHeader(for direction: EditDirection, entry: EditHistoryEntry) -> String {
         "Next \(direction.title): \(actionTitle(for: entry)) (\(entry.scope.title))"
     }
@@ -571,13 +579,16 @@ public struct EditHistory: Sendable {
     }
 
     /// A History row's second-line value detail, where the recorded payload already provides one in a form that
-    /// needs no interpretation: a mark change's before and after ("Unmarked → Pick"). Grade, moments and note
-    /// patches store whole-substruct before/after snapshots with no scalar values to quote, so they return nil
+    /// needs no interpretation: a mark change's before and after ("No Stars → Five Stars"), when every file had the
+    /// same. Grade, moments and note patches store whole-substruct before/after snapshots with no scalar values to quote, so they return nil
     /// rather than an invented summary; a per-field value formatter is a UX-009 follow-up (`FieldDelta` below).
     public func valueDetail(for entryID: UUID) -> String? {
         guard let transaction = transactions.first(where: { $0.entry.id == entryID }),
-              transaction.patches.count == 1, let patch = transaction.patches.first,
-              let mark = patch.mark, patch.deltas.isEmpty, patch.moments == nil, patch.notes == nil else {
+              let mark = transaction.patches.first?.mark,
+              transaction.patches.allSatisfy({
+                  $0.mark?.before == mark.before && $0.mark?.after == mark.after
+                      && $0.deltas.isEmpty && $0.moments == nil && $0.notes == nil
+              }) else {
             return nil
         }
         return "\(mark.before.title) → \(mark.after.title)"

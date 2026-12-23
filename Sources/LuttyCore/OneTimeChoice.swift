@@ -1,6 +1,6 @@
 import Foundation
 
-/// A choice another page made for the person, for one use: "Export 12 Picks" sets Export to Picked files, and
+/// A choice another page made for the person, for one use: "Export 12…" in Cull sets Export to five-star files, and
 /// afterwards Export goes back to what the person had chosen themselves.
 public struct OneTimeChoice<Value: Equatable>: Equatable {
     /// The value to go back to.

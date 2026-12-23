@@ -1407,9 +1407,9 @@ extension Workspace {
         if let urls {
             selectedURLs = urls
         } else if !batchSelection.isEmpty {
-            selectedURLs = media.filter { batchSelection.contains($0) }
+            selectedURLs = filesForNewProject(batchSelection, kind: kind)
         } else if let selection {
-            selectedURLs = [selection]
+            selectedURLs = filesForNewProject([selection], kind: kind)
         } else {
             selectedURLs = []
         }
@@ -1466,13 +1466,17 @@ extension Workspace {
         return await UnifyOptions.newReel(of: files.map { UnifySource(url: $0, grade: resolvedGrade(for: $0)) })
     }
 
+    /// An Edit project takes both files of a picture, and the others one file for each picture.
+    private func filesForNewProject(_ chosen: Set<URL>, kind: ProjectKind) -> [URL] {
+        let files = kind == .mediaEdit ? picturePairs.covering(chosen) : chosen
+        return media.filter(files.contains)
+    }
+
     /// Creates a new project of `kind` from the current Batch selection (or current file), copying
     /// their saved edits, then opens it.
     func spawnProjectFromSelection(kind: ProjectKind) async {
         guard !projectSession.isTransitioning, let project = projectSession.activeProject else { return }
-        let selectedURLs = !batchSelection.isEmpty
-            ? media.filter { batchSelection.contains($0) }
-            : (selection.map { [$0] } ?? [])
+        let selectedURLs = filesForNewProject(batchSelection.isEmpty ? Set([selection].compactMap { $0 }) : batchSelection, kind: kind)
         guard !selectedURLs.isEmpty else {
             status = "Select files first, then create a project from the selection."
             return

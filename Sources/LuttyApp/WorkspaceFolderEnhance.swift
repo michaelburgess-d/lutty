@@ -75,7 +75,7 @@ extension Workspace {
         let request = folderEnhanceRequest
         let scan = folderScanRequest
         folderEnhanceRecheck = false
-        let candidates = media.filter { folderEnhanceCandidate($0, in: folder) }
+        let candidates = pictures.filter { folderEnhanceCandidate($0, in: folder) }
         guard !candidates.isEmpty else { return }
         _ = jobs.startDelayed(
             after: .milliseconds(500),

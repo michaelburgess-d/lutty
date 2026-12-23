@@ -751,11 +751,11 @@ extension Workspace {
         // Selected files is the one selection, which a plain click no longer fills.
         if scope == .selected, batchSelection.isEmpty { return "Select files to export, or choose Current file." }
         if scope == .picked, pickedMedia.isEmpty {
-            return "Mark files Pick to export them, or choose another scope."
+            return "Give files five stars to export them, or choose another scope."
         }
         let scoped: [URL] = switch scope {
         case .current: [selection]
-        case .selected: media.filter { batchSelection.contains($0) }
+        case .selected: pictures.filter { batchSelection.contains($0) }
         case .filtered: visibleMedia
         case .picked: pickedMedia
         }
@@ -820,7 +820,7 @@ extension Workspace {
         let sources: [URL]
         switch scope {
         case .current: sources = [selection]
-        case .selected: sources = media.filter { batchSelection.contains($0) }
+        case .selected: sources = pictures.filter { batchSelection.contains($0) }
         case .filtered: sources = visibleMedia
         case .picked: sources = pickedMedia
         }
@@ -2081,7 +2081,7 @@ extension Workspace {
         case .current: "Open a photo or video to export"
         case .selected: "Select files in the Media Tray, or choose another group under Files"
         case .filtered: "No files are shown. Clear the filters, or choose another group under Files"
-        case .picked: "Mark files Pick with P, or choose another group under Files"
+        case .picked: "Give files five stars with P, or choose another group under Files"
         }
     }
 

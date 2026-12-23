@@ -83,23 +83,33 @@ struct MediaFilterState: Equatable {
     var hasAudio = false
     var hdr = false
     var hasLocation = false
+    /// At least this many stars, five being a pick. Zero shows every picture.
+    var minStars = 0
 
     var isEmpty: Bool {
-        orientation == .any && length == .any && flag == .any && moments == .any && !hasAudio && !hdr && !hasLocation
+        minStars == 0 && orientation == .any && length == .any && flag == .any && moments == .any && !hasAudio && !hdr && !hasLocation
     }
 
     /// The typed core filter, or nil when nothing is active. The bands always form a valid range.
     var filter: MediaGrouping.Filter? {
-        guard orientation != .any || length != .any || flag == .tooShort || moments != .any || hasAudio || hdr || hasLocation else {
+        guard orientation != .any || length != .any || flag == .tooShort || moments != .any || hasAudio || hdr || hasLocation
+            || minStars > 0 else {
             return nil
         }
         let bounds = length.bounds
         return try? MediaGrouping.Filter(orientation: orientation.value, minSeconds: bounds.min,
                                          maxSeconds: bounds.max, hasAudio: hasAudio, hdr: hdr,
                                          hasLocation: hasLocation, flag: flag == .tooShort ? .tooShort : nil,
-                                         moments: moments.value)
+                                         moments: moments.value, minStars: minStars > 0 ? minStars : nil)
     }
 
+    static func starsTitle(_ count: Int) -> String {
+        switch count {
+        case 0: "Any"
+        case 5: "★5"
+        default: "★\(count) or More"
+        }
+    }
 }
 
 extension MediaSort {
@@ -114,12 +124,14 @@ extension MediaSort {
         case .burst: .burst
         case .moments: .moments
         case .relevance: .score
+        case .stars: .stars
         }
     }
 
-    /// Name, Modified, Score, Burst, Moments and Relevance use facts already on hand. The other keys need the metadata catalog.
+    /// Name, Modified, Stars, Score, Burst, Moments and Relevance use facts already on hand. The other keys need the metadata catalog.
     var needsCatalog: Bool {
         self != .name && self != .modified && self != .interest && self != .burst && self != .moments && self != .relevance
+            && self != .stars
     }
 
     var isDateSort: Bool { self == .captured || self == .modified }
@@ -626,6 +638,7 @@ extension Workspace {
     /// needed or because Score/Burst/Moments/Stacks/reversed-direction ordering is handled by `MediaGrouping`.
     var mediaCatalogNeeded: Bool {
         mediaCatalogMetadataNeeded || mediaSort == .interest || mediaSort == .burst || mediaSort == .moments
+            || mediaSort == .stars
             || mediaGroup == .stacks || mediaCatalog.isSortDirectionOverridden(for: mediaSort)
     }
 
@@ -684,8 +697,8 @@ extension Workspace {
         let query = mediaSearch.trimmingCharacters(in: .whitespacesAndNewlines)
         if !query.isEmpty { parts.append("Search: \"\(query)\"") }
         if mediaKind != .all { parts.append("Kind: \(mediaKind.rawValue)") }
-        if cullActive && cull.filter != .all {
-            parts.append("Cull: \(cull.filter.title)")
+        if cullActive {
+            if cull.filter.pile == nil { parts.append("Cull: \(cull.filter.title)") }
         } else if let mark = workflow.mediaMarkFilter {
             parts.append("Mark: \(mark.title)")
         }
@@ -696,6 +709,7 @@ extension Workspace {
         if mediaFilter.hasAudio { parts.append("Has Audio") }
         if mediaFilter.hdr { parts.append("HDR") }
         if mediaFilter.hasLocation { parts.append("Has Location") }
+        if mediaFilter.minStars > 0 { parts.append("Stars: \(MediaFilterState.starsTitle(mediaFilter.minStars))") }
         return parts
     }
 
@@ -758,7 +772,8 @@ extension Workspace {
                 interest: moments.interest(for: url, committed: clipMoments(for: url)),
                 cullScore: score,
                 burstGroupID: groupID,
-                burstRank: rank
+                burstRank: rank,
+                stars: stars(of: url)
             )
         }
     }
@@ -829,7 +844,7 @@ extension Workspace {
                 let title: String
                 switch group.key {
                 case .burst(_, let bestURL):
-                    title = "Burst · ★ \(mediaTitle(bestURL))"
+                    title = "Burst · Best \(mediaTitle(bestURL))"
                 case .singles:
                     title = "Single Shots"
                 }
@@ -1293,7 +1308,9 @@ struct MediaSortPicker: View {
             detail: "Order files in the catalogue and Media Tray. Toggle direction in the menu.",
             accessibilityLabel: "Sort"
         ) {
-            ForEach(MediaSort.allCases.filter { $0 != .relevance || workspace.mediaSort == .relevance }, id: \.self) { choice in
+            ForEach(MediaSort.allCases.filter {
+                workspace.mediaSort == $0 || ($0 != .relevance && ($0 != .stars || workspace.hasCameraStars))
+            }, id: \.self) { choice in
                 let label = choice.displayTitle(hasCullAnalyses: hasCull, hasMomentAnalyses: hasMoments)
                 Button {
                     workspace.mediaSort = choice
@@ -1396,7 +1413,7 @@ struct MediaFilterControls: View {
     }
 
     private var hasStills: Bool {
-        workspace.media.contains { !GradeEngine.isVideo($0) }
+        workspace.pictures.contains { !GradeEngine.isVideo($0) }
     }
 
     var body: some View {
@@ -1442,6 +1459,16 @@ struct MediaFilterControls: View {
                 isActive: workspace.mediaFilter.moments != .any
             )
             .optionTooltip("Moments", detail: "Filter videos by whether moments were found or analysis has run.")
+
+            if workspace.hasCameraStars || workspace.mediaFilter.minStars > 0 {
+                LuttyPicker(
+                    "Stars",
+                    selection: $workspace.mediaFilter.minStars,
+                    choices: (0...5).map { .init($0, MediaFilterState.starsTitle($0)) },
+                    isActive: workspace.mediaFilter.minStars > 0
+                )
+                .optionTooltip("Stars", detail: "Show only pictures with this many stars or more. One to four come from the camera.")
+            }
 
             LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                 LuttyChip(
@@ -1511,7 +1538,7 @@ struct MediaFilterEmptyStatus: View {
         } else {
             let recipe = workspace.activeMediaFilterRecipe
             let summary = recipe.isEmpty
-                ? "0 shown"
+                ? emptyPile
                 : "0 shown · \(recipe.joined(separator: " · "))"
             LuttyEmptyState(summary, systemImage: "line.3.horizontal.decrease.circle") {
                 if workspace.activeFiltersIncludeCull {
@@ -1522,9 +1549,24 @@ struct MediaFilterEmptyStatus: View {
                         showsTitle: true,
                         action: workspace.clearAllMediaFilters
                     )
+                } else if workspace.cullActive, cull.filter != .all {
+                    LuttyIconButton(title: "Show All", systemImage: "square.grid.2x2",
+                                    detail: "Every picture, whatever you decided.", shortcut: .cullAll, showsTitle: true) {
+                        cull.filter = .all
+                    }
                 }
             }
             .accessibilityLabel(summary)
+        }
+    }
+
+    /// Why a pile is empty, which is good news for To Review.
+    private var emptyPile: String {
+        guard workspace.cullActive else { return "0 shown" }
+        return switch cull.filter {
+        case .unreviewed: "Nothing left to review."
+        case .picks: "No five-star pictures yet. Press P on the ones you want to keep."
+        default: "0 shown"
         }
     }
 }

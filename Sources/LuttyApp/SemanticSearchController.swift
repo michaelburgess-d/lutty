@@ -174,7 +174,7 @@ final class SemanticSearchController: ObservableObject {
         workspace.invalidateMediaLists()
         workspace.objectWillChange.send()
 
-        let candidates = workspace.media
+        let candidates = workspace.pictures
         searchTask = Task { [weak self] in
             let matches = await VisionSimilarity.shared.findSimilar(to: url, among: candidates, limit: nil)
             guard let self, !Task.isCancelled, self.generation == runGeneration else { return }
