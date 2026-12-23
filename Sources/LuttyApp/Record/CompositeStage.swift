@@ -116,8 +116,6 @@ struct CompositeStage: View {
                             studio: studio,
                             canvasSize: fittedSize,
                             interactive: !isExportPreview && titleTyping == nil,
-                            allowKeyboardCapture: !isExportPreview && titleTyping == nil,
-                            suppressTabKey: composite.isPlaying,
                             onInspectPart: { partID in
                                 composite.selectedStudioPartID = partID
                                 LuttySectionRegistry.open("record.composite.layoutParts")

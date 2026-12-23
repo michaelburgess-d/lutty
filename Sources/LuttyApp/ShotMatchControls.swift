@@ -14,7 +14,7 @@ import UniformTypeIdentifiers
 
 @MainActor
 extension Workspace {
-    /// Opens Styles' Match to… picker (`⌥M`, the palette and the tutorial use this too). Styles, its inspector and
+    /// Opens Styles' Match to… picker (its key, the palette and the tutorial use this too). Styles, its inspector and
     /// the Style Controls section are shown first, so the popover has its button to anchor to.
     func openMatchPicker(pendingReference: URL? = nil) {
         guard selection != nil else {

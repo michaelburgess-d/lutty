@@ -58,6 +58,11 @@ extension Workspace {
         let cullOn = cull.isCullMode
         let activeRecordSection: RecordSection? = isCompositeActive ? .composite : (page == .record ? (loadedRecord?.section ?? .capture) : nil)
         let activeRecordPhase: RecordPhaseKind? = page == .record ? (loadedRecord?.phase.kind ?? .idle) : nil
+        let step = escapeStep
+        guard !showsProjectHub else {
+            return ShortcutContext(page: ShortcutContext.hubPage,
+                                   fixedPlaces: projectSession.isTransitioning ? [] : [.hub], escapeStep: step)
+        }
         return ShortcutContext(
             page: page.automationName,
             hasSelection: selection != nil,
@@ -97,18 +102,23 @@ extension Workspace {
             compositeHasDuration: (loadedRecord?.composite.duration ?? 0) > 0,
             recordReviewHasMedia: loadedRecord?.reviewPlayback.isLoaded ?? false,
             hasBatchSelection: !batchSelection.isEmpty,
-            hasCompositeReturnTarget: compositeReturn.isActive || loadedRecord?.composite.activeEditorReturnContext != nil
+            hasCompositeReturnTarget: compositeReturn.isActive || loadedRecord?.composite.activeEditorReturnContext != nil,
+            gridShown: columnRegions.showsSelector && columnRegions.selector == .grid,
+            brushEditing: brushEditing,
+            fixedPlaces: fixedKeyPlaces,
+            escapeStep: step
         )
     }
+
+    /// The Hub, which is there until a project opens. Settings, Help and Updates open without one.
+    var showsProjectHub: Bool { !hasActiveProject && ![.settings, .help, .updates].contains(page) }
 
     /// Whether the person can see what is selected on the clip's timeline, so Delete never acts on something hidden.
     private var timelineItemsInView: Bool {
         columnRegions.transport == .clip && (columnRegions.showsLanes || page == .video || page == .videoEffects)
     }
 
-    var shortcutScopes: Set<ShortcutScope> {
-        shortcutContext.activeScopes()
-    }
+    var shortcutScopes: Set<ShortcutScope> { shortcutContext.activeScopes() }
 
     private func handleKey(_ event: NSEvent) -> Bool {
         // The saved copy is taking over. Quit, Hide and Minimise still work.
@@ -131,331 +141,57 @@ extension Workspace {
         if event.type == .keyDown, event.keyCode == 53, cancelTimelineDrag() { return true }
         // Any other key waits: an edit made now would move the footage under the pointer.
         if event.type == .keyDown, isDraggingOnTimeline { return true }
-        // A focused control has first refusal of its own keys.
-        if ShortcutRouter.focusOwns(event) { return false }
-        if event.type == .keyDown, event.keyCode == 53, !event.isARepeat,
-           event.window?.isSheet != true, event.window?.attachedSheet == nil {
-            if previewFullscreen, NSApp.modalWindow == nil { leavePreviewFullscreen(); return true }
-            if tutorials.expected != nil, NSApp.modalWindow == nil {
-                Task { @MainActor [weak self] in
-                    await self?.cancelIsolatedTutorial()
-                }
-                return true
-            }
-        }
-        if handleRetouchEditorKey(event) { return true }
-        // Escape ends the Shot Match reference comparison, smart-mask brush refinement, or click hover preview
-        // when visible and no text/IME edit is active.
-        if event.type == .keyDown, event.keyCode == 53, !event.isARepeat,
-           !LuttySettings.shared.isRecordingShortcut,
-           event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
-           let window = event.window, window === NSApp.mainWindow, window.isKeyWindow,
-           !(window is NSPanel), !window.isSheet, window.attachedSheet == nil, NSApp.modalWindow == nil {
-            let textual = window.firstResponder as? NSTextView
-            let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
-                || textual?.hasMarkedText() == true
-            if !editingText {
-                if goToTimePresented {
-                    goToTimePresented = false
-                    return true
-                }
-                if frameFinderOpen {
-                    closeFrameFinder()
-                    return true
-                }
-                if isWorkflowGraphCanvasActive, exitWorkflowGraphMode() {
-                    return true
-                }
-                if isEditingTextOnCanvas {
-                    isEditingTextOnCanvas = false
-                    requestViewerRedraw()
-                    return true
-                }
-                if isCompositeActive, let rec = loadedRecord, rec.composite.isEditingFocusRegion {
-                    rec.composite.cancelFocusRegionEditing()
-                    return true
-                }
-                if page == .record, let rec = loadedRecord, rec.isLayoutStudioOpen {
-                    rec.exitLayoutStudio()
-                    return true
-                }
-                if isComparingMatchReference, viewerReferenceCompareAllowed {
-                    endMatchReferenceComparison()
-                    return true
-                }
-                if activeSectionCompare != nil {
-                    clearSectionCompare()
-                    return true
-                }
-                if cinematicFocusOverlayActive {
-                    endChoosingCinematicFocus()
-                    return true
-                }
-                if frameFXPreview.isPlayingLoop {
-                    frameFXPreview.exitLoop(workspace: self)
-                    return true
-                }
-                if page == .touchUp, isPickingDepthFocus {
-                    endPickingDepthFocus()
-                    return true
-                }
-                if page == .looks, depthSession.depthMaskPickLayerID != nil {
-                    endPickingDepthMask()
-                    return true
-                }
-                if page == .looks, styleBrush.enabled {
-                    if cancelStickyBrushIfActive() { return true }
-                    endBrushing()
-                    return true
-                }
-                if page == .looks, clickMaskEditing {
-                    setClickMaskEditing(false)
-                    return true
-                }
-                if clickMaskOverlayActive, smartMaskSession.hoverPreviewMatte != nil {
-                    clearClickHoverPreview()
-                    return true
-                }
-                if styleHoverPreview != nil || hasPendingStylePreview {
-                    StyleTileHoverController.shared.cancel(in: self)
-                    return true
-                }
-                if TextPresetHoverPreviewHost.shared.hasActivePreview
-                    || TextPresetHoverPreviewHost.shared.scheduler.pending != nil {
-                    TextPresetHoverPreviewHost.shared.cancel()
-                    return true
-                }
-                if page == .looks || hasPhotoStyles {
-                    StyleTileHoverController.shared.cancel(in: self)
-                }
-                if semanticLoaded, semantic.similarAnchor != nil {
-                    semantic.clearSimilar()
-                    return true
-                }
-                // Last, so Escape steps out one level at a time.
-                if page == .looks, stylesDrilledMaskID != nil {
-                    exitLocalMaskDrillIn()
-                    return true
-                }
-                if cullActive {
-                    if cull.compareWithBest { toggleCompareWithBest() } else { setCullMode(false) }
-                    return true
-                }
-            }
-        }
-        // Style brush `[` / `]` (size) and `⇧[` / `⇧]` (hardness) stepping works on both stills and videos
-        // while painting, without adding new ShortcutActions or letting video playback speed hijack the keys.
-        if event.type == .keyDown, brushEditing,
-           !LuttySettings.shared.isRecordingShortcut,
-           let window = event.window, window === NSApp.mainWindow, window.isKeyWindow,
-           !(window is NSPanel), !window.isSheet, window.attachedSheet == nil, NSApp.modalWindow == nil {
-            let textual = window.firstResponder as? NSTextView
-            let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
-                || textual?.hasMarkedText() == true
-            let logical = ShortcutRouter.chord(event, physical: false)
-            let controlOwnsKey = window.firstResponder is NSControl
-                && logical.map {
-                    ($0.modifiers.isEmpty || $0.modifiers == .shift)
-                        && ["space", "return", "left", "right", "up", "down"].contains($0.key)
-                } == true
-            if !editingText, logical?.isReserved != true, !controlOwnsKey {
-                let chords = [
-                    ShortcutRouter.chord(event, physical: true),
-                    logical,
-                ].compactMap { $0 }
-                let smaller = LuttySettings.shared.shortcuts.bindings(for: .smallerRetouchBrush)
-                if chords.contains(where: { smaller.contains($0) }) {
-                    stepStyleBrushSize(by: -1)
-                    return true
-                }
-                let larger = LuttySettings.shared.shortcuts.bindings(for: .largerRetouchBrush)
-                if chords.contains(where: { larger.contains($0) }) {
-                    stepStyleBrushSize(by: 1)
-                    return true
-                }
-                let softer = LuttySettings.shared.shortcuts.bindings(for: .retouchSofterBrush)
-                if chords.contains(where: { softer.contains($0) }) {
-                    stepStyleBrushHardness(by: -1)
-                    return true
-                }
-                let harder = LuttySettings.shared.shortcuts.bindings(for: .retouchHarderBrush)
-                if chords.contains(where: { harder.contains($0) }) {
-                    stepStyleBrushHardness(by: 1)
-                    return true
-                }
-            }
-        }
-        // Workflow graph canvas shortcuts: Skip (S), Duplicate (⌘D), and Delete / Forward Delete
-        // (disconnects selected wire, or deletes selected non-input node with connection healing).
-        if event.type == .keyDown, !event.isARepeat, isWorkflowGraphCanvasEditable,
-           !LuttySettings.shared.isRecordingShortcut,
-           let window = event.window, window === NSApp.mainWindow, window.isKeyWindow,
-           !(window is NSPanel), !window.isSheet, window.attachedSheet == nil, NSApp.modalWindow == nil {
-            let textual = window.firstResponder as? NSTextView
-            let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
-                || textual?.hasMarkedText() == true
-            if !editingText, !(window.firstResponder is NSControl),
-               let logical = ShortcutRouter.chord(event, physical: false) {
-                if (logical.key == "delete" || logical.key == "forward-delete"), logical.modifiers.isEmpty {
-                    if let selectedEdgeID = automation.selectedEdgeID {
-                        automation.disconnectGraphEdge(selectedEdgeID)
-                        return true
-                    }
-                    if let selectedNodeID = automation.selectedNodeID,
-                       let node = automation.draft.effectiveGraph.node(id: selectedNodeID),
-                       !node.isInput {
-                        automation.deleteGraphNode(selectedNodeID, healConnections: true)
-                        return true
-                    }
-                }
-                if let selectedNodeID = automation.selectedNodeID,
-                   let node = automation.draft.effectiveGraph.node(id: selectedNodeID),
-                   !node.isInput {
-                    if logical.key == "s", logical.modifiers.isEmpty {
-                        if skipSelectedWorkflowNode() {
-                            return true
-                        }
-                    }
-                    if logical.key == "d", logical.modifiers == .command {
-                        automation.duplicateGraphNode(selectedNodeID)
-                        return true
-                    }
-                }
-            }
-        }
-        // Unify storyboard: Delete / Backspace removes the selected shot or title/end card from the reel (undoable with ⌘Z).
-        if event.type == .keyDown, !event.isARepeat,
-           page == .unify, !isCompositeActive,
-           !LuttySettings.shared.isRecordingShortcut,
-           let window = event.window, window === NSApp.mainWindow, window.isKeyWindow,
-           !(window is NSPanel), !window.isSheet, window.attachedSheet == nil, NSApp.modalWindow == nil {
-            let textual = window.firstResponder as? NSTextView
-            let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
-                || textual?.hasMarkedText() == true
-            if !editingText, !(window.firstResponder is NSTextField),
-               let logical = ShortcutRouter.chord(event, physical: false),
-               (logical.key == "delete" || logical.key == "forward-delete"),
-               logical.modifiers.isEmpty,
-               unify.inspectedSegment != nil,
-               unify.plan != nil {
-                unify.removeSelectedSegment()
-                return true
-            }
-        }
-        // UX-247: ⌘[ returns to Compose › Composite whenever editing a Composite source in another tab.
-        if event.type == .keyDown, !event.isARepeat,
-           !isCompositeActive,
-           loadedRecord?.composite.activeEditorReturnContext != nil,
-           !LuttySettings.shared.isRecordingShortcut,
-           let window = event.window, window === NSApp.mainWindow, window.isKeyWindow,
-           !(window is NSPanel), !window.isSheet, window.attachedSheet == nil, NSApp.modalWindow == nil {
-            let textual = window.firstResponder as? NSTextView
-            if textual?.hasMarkedText() != true,
-               let logical = ShortcutRouter.chord(event, physical: false),
-               logical.key == "[", logical.modifiers == .command {
-                completeReturnToCompositeFromEditor()
-                return true
-            }
-        }
-        // Project Hub (HCI-A13): unmodified 1–4 and ← / → select or cycle the project type immediately on launch,
-        // without requiring manual focus inside ProjectHubView.
-        if event.type == .keyDown, !hasActiveProject,
-           !(page == .settings || page == .help || page == .updates),
-           !projectSession.isTransitioning,
-           !LuttySettings.shared.isRecordingShortcut,
-           event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
-           let window = event.window, window === NSApp.mainWindow, window.isKeyWindow,
-           !(window is NSPanel), !window.isSheet, window.attachedSheet == nil, NSApp.modalWindow == nil {
-            let textual = window.firstResponder as? NSTextView
-            let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
-                || textual?.hasMarkedText() == true
-            if !editingText {
-                let kinds = ProjectKind.allCases
-                if event.keyCode == 123,
-                   let current = kinds.firstIndex(of: projectSession.selectedHubKind) {
-                    projectSession.selectedHubKind = kinds[(current - 1 + kinds.count) % kinds.count]
-                    return true
-                }
-                if event.keyCode == 124,
-                   let current = kinds.firstIndex(of: projectSession.selectedHubKind) {
-                    projectSession.selectedHubKind = kinds[(current + 1) % kinds.count]
-                    return true
-                }
-                if !event.isARepeat, let chars = event.charactersIgnoringModifiers {
-                    switch chars {
-                    case "1": projectSession.selectedHubKind = .mediaEdit; return true
-                    case "2": projectSession.selectedHubKind = .reel; return true
-                    case "3": projectSession.selectedHubKind = .composite; return true
-                    case "4": projectSession.selectedHubKind = .stream; return true
-                    default: break
-                    }
-                }
-            }
-        }
-        if let match = shortcuts.match(event, scopes: shortcutScopes, accepting: canPerformShortcut) {
-            if match.phase == .suppressedRepeat { return true }
-            if match.action == .closeLook {
-                if match.phase == .released { cull.endCloseLook() } else { cull.beginCloseLook() }
-                return true
-            }
-            if match.phase == .released {
-                if !releaseTimelineKey(match.action, at: event.timestamp) { compareMode = nil }
-                return true
-            }
-            if match.isHeld, holdTimelineKey(match.action, at: event.timestamp) { return true }
-            performShortcut(match.action)
+        // Letting go of Space ends the pan even when the keyboard has moved to a text field.
+        if event.type == .keyUp, event.keyCode == 49, retouchSession.spacePanHeld {
+            retouchSession.spacePanHeld = false
+            retouchSession.revision &+= 1
             return true
         }
-        // Composite transport fallback: runs AFTER `.composite` / active scopes so custom transport bindings
-        // never shadow `1`–`9`, `n`, or `b`, while routing Space / J / K / L / , / . / [ / ] deterministically
-        // without enabling clip `.video` editing scope.
-        if event.type == .keyDown, isCompositeActive,
-           !LuttySettings.shared.isRecordingShortcut,
-           let window = event.window, window.isKeyWindow, !(window is NSPanel), !window.isSheet,
-           window.attachedSheet == nil, NSApp.modalWindow == nil {
-            let textual = window.firstResponder as? NSTextView
-            let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
-                || textual?.hasMarkedText() == true
-            let logical = ShortcutRouter.chord(event, physical: false)
-            let controlOwnsKey = window.firstResponder is NSControl
-                && logical.map {
-                    ($0.modifiers.isEmpty || $0.modifiers == .shift)
-                        && ["space", "return", "left", "right", "up", "down"].contains($0.key)
-                } == true
-            if !editingText, logical?.isReserved != true, !controlOwnsKey {
-                let chords = [
-                    ShortcutRouter.chord(event, physical: true),
-                    logical,
-                ].compactMap { $0 }
-                let profile = LuttySettings.shared.shortcuts
-                for action in ShortcutContext.orderedTransportActions {
-                    let bindings = profile.bindings(for: action)
-                    if chords.contains(where: { bindings.contains($0) }), canPerformShortcut(action) {
-                        if event.isARepeat && !action.repeats { return true }
-                        performTransportShortcut(action)
-                        return true
-                    }
-                }
+        // A focused control has first refusal of its own keys.
+        if ShortcutRouter.focusOwns(event) { return false }
+        // These two come first, even while someone types.
+        if event.type == .keyDown, event.keyCode == 53, !event.isARepeat, NSApp.modalWindow == nil,
+           event.window?.isSheet != true, event.window?.attachedSheet == nil,
+           let step = escapeStep, [.leaveFullScreen, .leaveTutorial].contains(step) {
+            perform(step)
+            return true
+        }
+        guard let match = shortcuts.match(event, in: shortcutContext) else { return false }
+        switch (match.command, match.phase) {
+        // The brush's own canvas pans, and may see the key after this.
+        case (.fixed(.brushPan), _): return false
+        case (_, .suppressedRepeat): break
+        case (.fixed(let key), _): perform(key, chord: match.chord)
+        case (.action(.closeLook), .released): cull.endCloseLook()
+        case (.action(let action), .released):
+            if !releaseTimelineKey(action, at: event.timestamp) { compareMode = nil }
+        case (.action(let action), .pressed):
+            guard canPerformShortcut(action) else {
+                // The key still belongs to this command, so nothing else may run in its place.
+                shortcuts.forget(event)
+                if !event.isARepeat { reportUnavailable(action) }
+                break
+            }
+            if action == .closeLook {
+                cull.beginCloseLook()
+            } else if !(match.isHeld && holdTimelineKey(action, at: event.timestamp)) {
+                performShortcut(action)
             }
         }
-        // Unmodified Return keeps a selected suggested moment without requiring Tab focus on the lane marker,
-        // while preserving Media's `openInPicture` and Crop's `commitCrop`.
-        if event.type == .keyDown, !event.isARepeat, [36, 76].contains(event.keyCode),
-           !LuttySettings.shared.isRecordingShortcut,
-           event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
-           hasSelectedSuggestedMoment, page != .media, !cropEditing,
-           let selectedID = selectedMomentID,
-           let window = event.window, window === NSApp.mainWindow, window.isKeyWindow,
-           !(window is NSPanel), !window.isSheet, window.attachedSheet == nil, NSApp.modalWindow == nil {
-            let textual = window.firstResponder as? NSTextView
-            let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
-                || textual?.hasMarkedText() == true
-            if !editingText, !(window.firstResponder is NSControl) {
-                keepMoment(selectedID)
-                return true
-            }
-        }
-        return false
+        return true
+    }
+
+    /// Says why a key did nothing.
+    private func reportUnavailable(_ action: ShortcutAction) {
+        let reason = keyUnavailableReason(action) ?? "Not available here"
+        status = "\(action.title) isn’t available. \(reason)" + (reason.hasSuffix(".") ? "" : ".")
+    }
+
+    /// Why `action`'s key would do nothing now. Nil: it would run.
+    func keyUnavailableReason(_ action: ShortcutAction) -> String? {
+        guard !canPerformShortcut(action) else { return nil }
+        guard !action.holds else { return selection == nil ? "Select media first" : "Not available here" }
+        return paletteUnavailableReason(action) ?? "Not available here"
     }
 
     func canPerformShortcut(_ action: ShortcutAction) -> Bool {
@@ -504,7 +240,7 @@ extension Workspace {
         case .resetSegmentSpeed: speedTarget != nil
         case .detectShots: canDetectShots
         case .addMoment: canAddMoment
-        case .disableStyle, .moveStyleUp, .moveStyleDown:
+        case .toggleStyle, .moveStyleUp, .moveStyleDown:
             selectedStyleLayer.flatMap(displayedStyleLayer(withID:)) != nil
         case .toggleBrush:
             selectedStyleLayer.flatMap(displayedStyleLayer(withID:)).map { $0.enabled && $0.hasActiveContent } ?? false
@@ -544,13 +280,13 @@ extension Workspace {
             case .workflowGraph: automation.canRedoGraph
             case .edits: editHistory.availability(.redo).canApply
             }
+        case .firstPage, .secondPage, .thirdPage: tabPageUnavailableReason(action) == nil
+        case .applyBatch: batchApplyUnavailableReason == nil
         case .revealOutput: exportJobs.contains { $0.status == .done }
         case .reviewGeneration: generation.canReview
-        // Declined keys fall through to the focused control and the standard Edit menu.
         case .copyEdits: page.hasEditTargets && selection != nil
         case .pasteEdits, .pasteEditsSpecial, .sameAsPrevious:
             page.hasEditTargets && !editPasteTargets.isEmpty && !EditClipboard.shared.applying
-        // Declined off Media, Styles, Picture and Audio, so E reaches Text and other tabs' controls.
         case .enhance: enhanceUnavailableReason == nil
         case .retouch: retouchEditing || ((page == .touchUp || page == .picture) && retouchUnavailableReason == nil)
         case .nextRetouchSource:
@@ -577,9 +313,7 @@ extension Workspace {
         // Cull mode's single keys and ⌥ chords act only in Cull mode on Media (WorkspaceCull.swift);
         // G also toggles clip-version stacks on Media, Batch, or when the Grid selector is open.
         case .toggleGroupStacks:
-            context.canPerformCullShortcut(.toggleGroupStacks)
-                || (!context.cullActive && !versions.stacks.isEmpty
-                    && (page == .media || page == .batch || columnRegions.selector == .grid))
+            context.canPerformCullShortcut(.toggleGroupStacks) || (!context.cullActive && !versions.stacks.isEmpty)
         default: true
         }
     }
@@ -596,7 +330,7 @@ extension Workspace {
         case .settingsTab, .helpTab, .updatesTab:
             return nil
         case .mediaTab, .stylesTab, .pictureTab, .videoTab, .audioTab, .textTab, .exportTab,
-             .unifyTab, .batchTab, .generationTab, .automationTab, .workflowsTab,
+             .unifyTab, .batchTab, .generationTab, .automationTab,
              .recordTab, .recordCaptureTab, .recordCompositeTab, .recordStreamTab, .openInPicture:
             break
         default:
@@ -635,7 +369,7 @@ extension Workspace {
     private func performShortcut(_ action: ShortcutAction) {
         switch action {
         case .mediaTab, .stylesTab, .pictureTab, .videoTab, .audioTab, .textTab, .exportTab,
-             .unifyTab, .batchTab, .generationTab, .automationTab, .workflowsTab,
+             .unifyTab, .batchTab, .generationTab, .automationTab,
              .settingsTab, .helpTab, .updatesTab, .recordTab:
             if let blocked = tabShortcutBlockedReason(for: action) {
                 status = blocked
@@ -901,12 +635,15 @@ extension Workspace {
             } else {
                 grade.picture = PictureAdjustments()
             }
-        case .disableStyle:
-            if let id = selectedStyleLayer, displayedStyleLayer(withID: id) != nil {
-                _ = updateStyleLayer(id, "Disable Style Layer") { $0.enabled = false }
+        case .toggleStyle:
+            if let id = selectedStyleLayer, let layer = displayedStyleLayer(withID: id) {
+                let isOn = !layer.enabled
+                _ = updateStyleLayer(id, isOn ? "Turn On \(layer.name)" : "Turn Off \(layer.name)") { $0.enabled = isOn }
+                if !isOn {
+                    endBrushing()
+                    setClickMaskEditing(false)
+                }
             }
-            endBrushing()
-            setClickMaskEditing(false)
         case .toggleBrush:
             if let id = selectedStyleLayer,
                let layer = displayedStyleLayer(withID: id),
@@ -965,6 +702,10 @@ extension Workspace {
         case .deleteOverlay: if let selectedTextOverlay { deleteTextOverlay(selectedTextOverlay) }
         case .quickExport: quickExport()
         case .exportBatch: exportBatch()
+        case .applyBatch: applyToBatchTargets()
+        case .showShortcuts: toggleShortcutGuide()
+        case .firstPage, .secondPage, .thirdPage:
+            if let tabPage = TabPage.opened(by: action, from: page.automationName) { open(tabPage) }
         case .grabFrame: saveCurrentFrameToExports()
         case .copyFrame: copyCurrentFrame()
         case .revealOutput:
@@ -1045,11 +786,6 @@ extension Workspace {
         if let projectReason = projectShortcutPaletteUnavailableReason(for: action) {
             return projectReason
         }
-        if brushEditing,
-           action == .smallerRetouchBrush || action == .largerRetouchBrush
-               || action == .retouchSofterBrush || action == .retouchHarderBrush {
-            return nil
-        }
         if ShortcutContext.timelineViewActions.contains(action) { return timelineViewUnavailableReason(action) }
         if ShortcutAction.projectActions.contains(action) { return projectCommandUnavailableReason(action) }
         if action == .goToStart || action == .goToEnd, columnRegions.transport == .storyboard {
@@ -1063,7 +799,6 @@ extension Workspace {
             guard selection != nil, isVideo, duration > 0 else { return "Needs a video" }
             guard columnRegions.transport == .clip else { return "Open the video on an editing tab first" }
         }
-        if action.scope == .videoArrows { return nil }
         if ShortcutContext.transportActions.contains(action) {
             return switch columnRegions.transport {
             case .none:
@@ -1093,12 +828,15 @@ extension Workspace {
         guard action.scope == .global || scopes.contains(action.scope) else {
             if page == .unify, !isCompositeActive, action.scope == .video { return "Not used in a Reel" }
             return switch action.scope {
-            case .video, .videoArrows:
+            case .video, .playback, .timeline:
                 cropEditing || retouchEditing ? "Finish editing the picture first" : "Needs a video"
+            case .marks: "Only on the Media or Batch tab"
+            case .brush: "Open Styles › TouchUp › Retouch or paint with a style brush"
             case .asset: "Needs selected media on an editing tab"
             case .media: "Only on the Media tab"
             case .cull: "Only in Cull mode"
             case .browser: "Needs the library tray"
+            case .grid: "Open Media, Batch, or the Grid selector to toggle version stacks"
             case .picture: "Only on Styles › TouchUp or Frame"
             case .audio: "Only on the Audio tab"
             case .crop: "Only while editing a crop"
@@ -1146,7 +884,7 @@ extension Workspace {
         case .previousMoment, .nextMoment: "Needs a clip with moments"
         case .keepMoment: "Needs a selected suggested moment"
         case .keepOnlyMoments: "Needs a video with moments to keep"
-        case .disableStyle, .moveStyleUp, .moveStyleDown:
+        case .toggleStyle, .moveStyleUp, .moveStyleDown:
             "Needs a selected style layer"
         case .toggleBrush:
             selectedStyleLayer.flatMap(displayedStyleLayer(withID:)) == nil
@@ -1169,6 +907,8 @@ extension Workspace {
         case .undo: "Nothing to undo"
         case .redo: "Nothing to redo"
         case .revealOutput: "No finished export yet"
+        case .firstPage, .secondPage, .thirdPage: tabPageUnavailableReason(action)
+        case .applyBatch: batchApplyUnavailableReason
         case .addGenerationReference: "Needs a selected photo"
         case .reviewGeneration: "Nothing to review yet"
         case .copyEdits: "Needs selected media on an editing tab"
@@ -1193,13 +933,7 @@ extension Workspace {
         case .addSelectionToComposite: "Select media first"
         case .returnToComposite: "Open a Composite source in the editor first"
         case .switchTrayToTakes: "Only in Composite"
-        case .toggleGroupStacks:
-            cullActive ? nil
-                : (!versions.stacks.isEmpty
-                    ? ((page == .media || page == .batch || columnRegions.selector == .grid)
-                        ? nil
-                        : "Open Media, Batch, or the Grid selector to toggle version stacks")
-                    : "Only in Cull mode or when clip version stacks exist")
+        case .toggleGroupStacks: "Only in Cull mode or when clip version stacks exist"
         case .toggleCullMode, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
              .previousInGroup, .nextInGroup:
             shortcutContext.cullShortcutUnavailableReason(action)

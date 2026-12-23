@@ -83,7 +83,7 @@ struct ShotMatchWorkspaceState: Equatable {
     var showSpinner = false
     /// True while the user is clicking a Filmstrip/library tile to choose a match reference.
     var pickReferenceMode = false
-    /// Styles' Match to… popover is open (`openMatchPicker()`, `⌥M`, `ui action open-match-picker`).
+    /// Styles' Match to… popover is open (`openMatchPicker()`, `ui action open-match-picker`).
     var isPickerPresented = false
     /// A reference chosen with the media selector's Use as Match Reference, offered first in the picker.
     var pendingReference: URL?

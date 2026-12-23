@@ -1096,7 +1096,7 @@ extension Workspace {
         viewerRedraw.send()
     }
 
-    /// Toggles the mask overlay between `.off` and the last non-off overlay mode (shortcut `⇧⌥M`).
+    /// Toggles the mask overlay between `.off` and the last non-off overlay mode.
     func toggleSmartMaskOverlay() {
         let current = effectiveSmartMaskOverlayForControls
         if current == .off {

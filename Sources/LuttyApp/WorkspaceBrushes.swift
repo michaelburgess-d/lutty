@@ -267,16 +267,18 @@ extension Workspace {
         }
     }
 
+    var hasStickyBrushToCancel: Bool {
+        styleBrush.stickyObject
+            || !smartMaskSession.pendingStickyStrokes.isEmpty
+            || smartMaskSession.stickyCommitTask != nil
+            || smartMaskSession.isStickyRequestPending
+    }
+
     /// Cancels Sticky Object mode and pending sticky strokes back to Paint mode without modifying the edit.
     /// Returns `true` when sticky state was active and cancelled.
     @discardableResult
     func cancelStickyBrushIfActive() -> Bool {
-        guard styleBrush.stickyObject
-            || !smartMaskSession.pendingStickyStrokes.isEmpty
-            || smartMaskSession.stickyCommitTask != nil
-            || smartMaskSession.isStickyRequestPending else {
-            return false
-        }
+        guard hasStickyBrushToCancel else { return false }
         cancelPendingStickyStrokes(resetToPaint: true)
         return true
     }

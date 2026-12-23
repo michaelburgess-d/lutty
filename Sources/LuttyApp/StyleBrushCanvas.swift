@@ -863,7 +863,7 @@ struct StyleBrushCanvas: View {
                         || textual?.hasMarkedText() == true || window.firstResponder is NSControl {
                         return false
                     }
-                    guard event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                    guard ShortcutRouter.press(event)?.chords.contains(where: FixedKey.brushPan.chords.contains) == true,
                           canSpacePan() else {
                         return false
                     }

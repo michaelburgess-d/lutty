@@ -31,6 +31,7 @@ struct CompositeExportPinnedHeader: View {
         PrimaryActionHeader(
             title: compositeSettings.askDestinationEachTime ? "\(plan.actionTitle)…" : plan.actionTitle,
             systemImage: "square.and.arrow.up",
+            shortcut: .quickExport,
             consequence: plan.consequenceLine,
             blockedReason: composite.exportBlockedReason(missingFiles: composite.missingSourceCount) {
                 workspace.openCompositeTab()

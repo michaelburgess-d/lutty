@@ -764,11 +764,6 @@ struct UnifyNLETimelineView: View {
             }
             return .ignored
         }
-        .onKeyPress(keys: [.delete, .deleteForward]) { _ in
-            guard unify.inspectedSegment != nil, unify.plan != nil else { return .ignored }
-            unify.removeSelectedSegment()
-            return .handled
-        }
         .onChange(of: unify.selection) { _, _ in
             nleState.activeSnapGuide = nil
             nleState.drag.cancel()

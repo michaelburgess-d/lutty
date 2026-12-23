@@ -203,7 +203,7 @@ enum WorkspaceInteraction {
     case setArrangement(PreviewArrangement)
     case multiPage(MultiPageRequest)
     case openCleanup
-    /// Styles' Match to… picker (`⌥M`): opens Styles with the picker shown for the current file.
+    /// Styles' Match to… picker: opens Styles with the picker shown for the current file.
     case openMatchPicker
     /// The viewer's Shot Match reference comparison (`⌥V`): on when the current file has a Match Layer, or off.
     case toggleMatchReference
@@ -341,6 +341,8 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let playhead: Double
     let playing: Bool
     let shortcutAction: String?
+    /// The command the last key belongs to and why it couldn't run. Nothing else ran in its place.
+    let shortcutBlocked: String?
     let paletteDestination: String?
     let styleLayers: [StyleLayerDecision]
     let maskOverlay: MaskOverlayMode?
@@ -398,6 +400,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     private var nav = WorkspaceNavigationState()
     private var committedStyle = false
     private var shortcutAction: ShortcutAction?
+    private var shortcutBlocked: String?
     private var paletteDestination: PaletteDestination?
     private var settingsSection: String?
     private var selectedMoment: (file: String, id: UUID)?
@@ -603,6 +606,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             cropGeometry: nav.geometryDraft,
             stabilisation: stabilisation,
             playhead: state.transport.time, playing: state.transport.playing, shortcutAction: shortcutAction?.rawValue,
+            shortcutBlocked: shortcutBlocked,
             paletteDestination: paletteDestination?.entryID,
             styleLayers: layers, maskOverlay: maskOverlay, maskObjects: maskObjectsSnapshot, depthOverlay: depthOverlay,
             pickingFocusPoint: pickingFocusPoint,
@@ -733,7 +737,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             recordPhase: recordPhase,
             compositeHasDuration: state.compositeProject?.sources.isEmpty == false,
             hasBatchSelection: !state.selected.isEmpty,
-            hasCompositeReturnTarget: compositeReturnTarget
+            hasCompositeReturnTarget: compositeReturnTarget,
+            gridShown: state.view.layoutPreferences.selector == .grid
         )
     }
 
@@ -1135,6 +1140,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
 
     private mutating func handleKey(_ event: WorkspaceInteraction.Key) async throws {
         shortcutAction = nil
+        shortcutBlocked = nil
         if event.phase == .up {
             if event.chords.contains(where: { $0.key == compareKey }) ||
                 (comparePhysicalCode != nil && event.physicalCode == comparePhysicalCode) {
@@ -1162,23 +1168,13 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             }
         }
         let context = shortcutContext
-        let scopes = context.activeScopes()
-        var matched = event.chords.compactMap { chord in
-            shortcuts.matching(chord, in: scopes) { action in
-                guard context.canPerformHeadlessShortcut(action) else { return false }
-                return event.editingText != true || (chord.modifiers.contains(.command) && action.worksWhileTyping)
-            }
-        }.first
-        if matched == nil, state.view.page == "record", state.view.recordSection == "composite" {
-            matched = event.chords.compactMap { chord -> ShortcutAction? in
-                ShortcutContext.orderedTransportActions.first { action in
-                    guard shortcuts.bindings(for: action).contains(chord),
-                          context.canPerformHeadlessShortcut(action) else { return false }
-                    return event.editingText != true || (chord.modifiers.contains(.command) && action.worksWhileTyping)
-                }
-            }.first
+        guard case .action(let matched) = context.command(for: event.chords, in: shortcuts,
+                                                          typing: event.editingText == true)?.command,
+              event.isRepeat != true || matched.repeats else { return }
+        guard context.canPerformHeadlessShortcut(matched) else {
+            shortcutBlocked = "\(matched.rawValue): \(context.headlessKeyUnavailableReason(matched) ?? "Not available here")"
+            return
         }
-        guard let matched, event.isRepeat != true || matched.repeats else { return }
         try await runShortcut(matched, event: event)
     }
 
@@ -1186,6 +1182,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         shortcutAction = matched
         if ShortcutContext.shortcutPages[matched] != nil {
             try await applyNavigation(.tabShortcut(matched))
+            return
+        }
+        if let tabPage = TabPage.opened(by: matched, from: state.view.page) {
+            try await open(tabPage)
             return
         }
         let context = shortcutContext
@@ -1455,6 +1455,50 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             try await applyNavigation(.jumpToPaletteDestination(pageName: "settings"))
         default: break
         }
+    }
+
+    /// Opens a page named at the top of a tab. Cloud AI's and Export's pages are the app's own.
+    private mutating func open(_ tabPage: TabPage) async throws {
+        let page: String? = switch tabPage {
+        case .media, .cull: "media"
+        case .look: "looks"
+        case .touchUp: "touchup"
+        case .frame: "picture"
+        case .edit: "video"
+        case .effects: "video-effects"
+        case .audio: "audio"
+        case .capture, .stream, .composite: "record"
+        case .reel: "unify"
+        case .batch: "batch"
+        case .workflows: "automation"
+        case .help: "help"
+        case .updates: "updates"
+        case .generate, .cloudEdit, .files, .carousel, .sets: nil
+        }
+        guard let page else { return }
+        if tabPage == .media { try await applyNavigation(.setCullMode(.off)) }
+        if state.view.page != page { try await applyNavigation(.navigate(page: page)) }
+        if tabPage == .cull { try await applyNavigation(.setCullMode(.on)) }
+        if page == "record" { state.view.recordSection = tabPage.rawValue }
+    }
+
+    /// The places `shortcuts list --page` accepts besides the workspace's own pages.
+    static let guidePlaces = [ShortcutContext.hubPage, "cull", "composite", "stream"]
+
+    /// The rows of the shortcut guide on `place`.
+    mutating func shortcutGuide(on place: String) -> ShortcutGuide {
+        var context: ShortcutContext
+        if place == ShortcutContext.hubPage {
+            context = ShortcutContext(page: place, fixedPlaces: [.hub])
+        } else {
+            nav.cullMode = place == "cull"
+            state.view.page = place == "cull" ? "media" : ["composite", "stream"].contains(place) ? "record" : place
+            if state.view.page == "record" { state.view.recordSection = place == "record" ? "capture" : place }
+            context = shortcutContext
+            if place == "stream" { context.fixedPlaces.insert(.stream) }
+            if nav.cullMode { context.escapeStep = .leaveCull }
+        }
+        return ShortcutGuide(context: context, profile: shortcuts, reason: context.headlessKeyUnavailableReason)
     }
 
     func paletteResults(_ query: String, limit: Int) -> [PaletteEntry] {
@@ -1780,6 +1824,29 @@ extension AdditionalCommands {
             if let subtitle = entry.subtitle { item["subtitle"] = subtitle }
             return item
         }
+    }
+
+    /// `shortcuts list --page`: the rows the app's shortcut guide shows on that screen.
+    static func shortcutGuide(_ command: Invocation, page: String, profile: ShortcutProfile, state: WorkspaceState) throws -> [String: Any] {
+        let places = WorkspaceState.ViewState.pages + HeadlessWorkspaceInteraction.guidePlaces
+        let place = try command.choice(WorkspaceState.ViewState.page(named: page), from: places, label: "page")
+        var interaction = HeadlessWorkspaceInteraction(state: state, shortcuts: profile)
+        let guide = interaction.shortcutGuide(on: place)
+        func rows(_ sections: [ShortcutGuide.Section]) -> [[String: Any]] {
+            sections.map { section in
+                ["title": section.title, "rows": section.rows.map { row -> [String: Any] in
+                    var item: [String: Any] = ["title": row.title, "keys": row.keys.map { key in
+                        var item = ["id": key.command.id, "key": key.chord.display]
+                        if case .fixed = key.command { item["fixed"] = "true" }
+                        if let reason = key.unavailable { item["unavailable"] = reason }
+                        return item
+                    }]
+                    if let reason = row.unavailable { item["unavailable"] = reason }
+                    return item
+                }] as [String: Any]
+            }
+        }
+        return ["page": place, "title": guide.title, "onThisScreen": rows(guide.onScreen), "everywhere": rows(guide.everywhere)]
     }
 
     static func uiAction(_ command: Invocation, state: WorkspaceState? = nil) async throws -> [String: Any] {

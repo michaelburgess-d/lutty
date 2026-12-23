@@ -882,7 +882,8 @@ def cull(cli, root):
     assert [e["isApplied"] for e in ui_marked["history"]] == [True, False], ui_marked["history"]
 
     picture_mark_seq = [
-        key(key="3", command=True),
+        key(key="2", command=True),
+        key(key="3", control=True),
         key(key="p"),
     ]
     ui_picture = cli.call("ui", "action", "sequence", "--value", json.dumps(picture_mark_seq))["state"]
@@ -1132,7 +1133,7 @@ def media_preview_layout(cli, root):
     assert not paused["playing"] and paused["previewMode"] == "editor"
     playing = cli.call("ui", "action", "sequence", "--value", json.dumps([play, click]))["state"]
     assert playing["playing"] and playing["previewMode"] == "fullscreen"
-    assert cli.call("ui", "action", "key", "--value", '{"key":"0","command":true}')["state"]["page"] == "audio"
+    assert cli.call("ui", "action", "key", "--value", '{"key":"3","command":true}')["state"]["page"] == "video"
 
     # Still layout + gallery grid toggle + hover look non-mutation.
     cli.call("media", "select", photo)

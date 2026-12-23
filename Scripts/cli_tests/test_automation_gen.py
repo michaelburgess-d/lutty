@@ -786,24 +786,29 @@ def generation_contract(cli, root):
         action["id"]: action["bindings"]
         for action in cli.call("shortcuts", "list", without_workspace=True)["actions"]
     }
-    expected_scheme2_tabs = {
+    # ⌘1 to ⌘9 follow the sidebar, and ⌃1 to ⌃3 the pages inside a tab.
+    expected_tabs = {
         "mediaTab": ["⌘1"],
         "stylesTab": ["⌘2"],
-        "pictureTab": ["⌘3"],
-        "audioTab": ["⌘4"],
-        "textTab": ["⌘5"],
-        "recordTab": ["⌘6"],
-        "unifyTab": ["⌘7"],
-        "batchTab": ["⌘8"],
+        "videoTab": ["⌘3"],
+        "textTab": ["⌘4"],
+        "recordTab": ["⌘5"],
+        "unifyTab": ["⌘6"],
+        "batchTab": ["⌘7"],
+        "generationTab": ["⌘8"],
         "exportTab": ["⌘9"],
+        "firstPage": ["⌃1"],
+        "secondPage": ["⌃2"],
+        "thirdPage": ["⌃3"],
+        "showShortcuts": ["?"],
         "settingsTab": ["⌘,"],
         "helpTab": ["⌘?"],
-        "generationTab": ["⌥⌘1"],
-        "automationTab": ["⌥⌘8"],
-        "updatesTab": ["⌥⌘?"],
-        "workflowsTab": [],
+        "pictureTab": [],
+        "audioTab": [],
+        "automationTab": [],
+        "updatesTab": [],
     }
-    for action_id, expected_bindings in expected_scheme2_tabs.items():
+    for action_id, expected_bindings in expected_tabs.items():
         assert shortcuts_by_id.get(action_id) == expected_bindings, (action_id, shortcuts_by_id.get(action_id))
     assert generate("jobs") == {"jobs": []}
     generate("submit", "missing.json", expected=("E_USAGE", 2))

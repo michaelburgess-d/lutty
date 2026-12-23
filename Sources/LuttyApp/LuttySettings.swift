@@ -925,8 +925,8 @@ final class LuttySettings: ObservableObject {
         prefs.appearance = appearance
         prefs.developerMode = developerMode
         prefs.tooltipsProvider = { [weak self] in self?.tooltips ?? TooltipPreferences() }
-        prefs.shortcutDisplayProvider = { [weak self] action in
-            self?.shortcuts.bindings(for: action).first?.display
+        prefs.shortcutBindingsProvider = { [weak self] action in
+            self?.shortcuts.bindings(for: action) ?? []
         }
         prefs.stylePreviewDelayProvider = { [weak self] in
             self?.stylePreviewDelay ?? Self.defaultStylePreviewDelay

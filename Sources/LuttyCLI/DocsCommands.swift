@@ -74,6 +74,12 @@ enum DocsCommands {
             }
             lines.append("")
         }
+        lines += ["## Keys That Can’t Be Changed", "", "| Action | ID | Keys | Where |", "|---|---|---|---|"]
+        for key in FixedKey.allCases {
+            let keys = key.chords.map { "`\(escapeCell($0.display))`" }.joined(separator: ", ")
+            lines.append("| \(escapeCell(key.title)) | `\(key.rawValue)` | \(keys) | \(escapeCell(key.place.title)) |")
+        }
+        lines.append("")
         return lines.joined(separator: "\n")
     }
 

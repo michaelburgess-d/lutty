@@ -229,7 +229,7 @@ struct Command {
                        "stroke-color", "stroke-width", "shadow-opacity",
                        "enter-animation", "exit-animation", "enter-duration", "exit-duration", "file"]),
         .init("text remove ID [--file PATH]", 1...1, values: ["file"]),
-        .init("shortcuts list [--profile PATH]", values: ["profile"]),
+        .init("shortcuts list [--profile PATH] [--page PAGE]", values: ["profile", "page"]),
         .init("shortcuts validate PATH", 1...1),
         .init("shortcuts export OUTPUT [--profile PATH]", 1...1, values: ["profile"]),
         .init("palette search QUERY [--limit N]", 1...1, values: ["limit"]),

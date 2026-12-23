@@ -4,14 +4,21 @@ import SwiftUI
 
 extension View {
     package func optionTooltip(_ title: String, detail: String, placement: TooltipPlacement = .automatic,
-                               action: ShortcutAction? = nil) -> some View {
-        modifier(OptionTooltip(title: title, detail: detail, placement: placement, action: action))
+                               action: ShortcutAction? = nil, also: ShortcutAction? = nil) -> some View {
+        modifier(OptionTooltip(title: title, detail: detail, placement: placement,
+                               keys: [action, also].compactMap { $0.map { .action($0) } }))
     }
 
-    /// For a control that already draws its shortcut: the tooltip leaves it out, and VoiceOver still hears it.
-    func optionTooltip(_ title: String, detail: String, spokenShortcut: String?) -> some View {
-        modifier(OptionTooltip(title: title, detail: detail, placement: .automatic, action: nil,
-                               spokenShortcut: spokenShortcut))
+    /// For a control whose key isn't a command people can change.
+    package func optionTooltip(_ title: String, detail: String, placement: TooltipPlacement = .automatic,
+                               key: ControlKey?) -> some View {
+        modifier(OptionTooltip(title: title, detail: detail, placement: placement, keys: key.map { [$0] } ?? []))
+    }
+
+    /// For a control that already draws its key: the tooltip and the guide leave it out, and VoiceOver still hears it.
+    func optionTooltip(_ title: String, detail: String, drawnKey: ControlKey?) -> some View {
+        modifier(OptionTooltip(title: title, detail: detail, placement: .automatic, keys: drawnKey.map { [$0] } ?? [],
+                               drawsKey: true))
     }
 }
 
@@ -19,17 +26,21 @@ private struct OptionTooltip: ViewModifier {
     let title: String
     let detail: String
     let placement: TooltipPlacement
-    let action: ShortcutAction?
-    var spokenShortcut: String?
+    /// The keys that do what the control does.
+    let keys: [ControlKey]
+    var drawsKey = false
     @StateObject private var anchor = TooltipAnchor()
     @Environment(\.isFocused) private var focused
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.luttyTooltipsSuppressed) private var tooltipsSuppressed
     @Environment(\.luttyDisabledReason) private var disabledReason
+    @Environment(\.isEnabled) private var enabled
 
     func body(content: Content) -> some View {
         content
-            .background { TooltipAnchorView(anchor: anchor).allowsHitTesting(false) }
+            .background {
+                TooltipAnchorView(anchor: anchor, keys: drawsKey ? [] : keys, enabled: enabled).allowsHitTesting(false)
+            }
             .onHover { inside in
                 if inside { show(keyboard: false) }
                 else { anchor.dismiss(keyboard: false) }
@@ -39,13 +50,12 @@ private struct OptionTooltip: ViewModifier {
                 if !focused { anchor.dismiss(keyboard: true) }
             }
             .onDisappear { anchor.dismiss() }
-            .accessibilityHint(disabledReason ?? spokenHint)
+            .accessibilityHint(spokenHint)
     }
 
-    /// The detail with the shortcut in words, since the tooltip's drawn shortcut is never read out.
+    /// The detail, or why the control is off, with the key in words, since the drawn key is never read out.
     private var spokenHint: String {
-        SpokenShortcut.hint(detail, shortcut: spokenShortcut
-            ?? action.flatMap { LuttyDesignPreferences.shared.shortcutDisplay(for: $0) })
+        SpokenShortcut.hint(disabledReason ?? detail, shortcut: keys.lazy.compactMap(\.display).first)
     }
 
     private func show(keyboard: Bool) {
@@ -55,11 +65,11 @@ private struct OptionTooltip: ViewModifier {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasDistinctDetail = !trimmedDetail.isEmpty
             && trimmedDetail.caseInsensitiveCompare(trimmedTitle) != .orderedSame
-        guard hasDistinctDetail || action != nil else { return }
+        guard hasDistinctDetail || (!keys.isEmpty && !drawsKey) else { return }
         guard !tooltipsSuppressed, let view = anchor.view, let window = view.window else { return }
         OptionTooltips.controller(for: window).schedule(anchor.id, view: view, title: title,
             detail: hasDistinctDetail ? detail : "",
-            placement: placement, action: action, keyboard: keyboard, reduceMotion: reduceMotion)
+            placement: placement, keys: drawsKey ? [] : keys, keyboard: keyboard, reduceMotion: reduceMotion)
     }
 }
 
@@ -79,7 +89,7 @@ struct LuttyDisabledReasonTooltip: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .background { TooltipAnchorView(anchor: anchor).allowsHitTesting(false) }
+            .background { TooltipAnchorView(anchor: anchor, keys: [], enabled: true).allowsHitTesting(false) }
             .onHover { inside in
                 if inside { show() } else { anchor.dismiss(keyboard: false) }
             }
@@ -92,7 +102,7 @@ struct LuttyDisabledReasonTooltip: ViewModifier {
         guard let reason, !tooltipsSuppressed, let view = anchor.view, let window = view.window else { return }
         OptionTooltips.controller(for: window).schedule(
             anchor.id, view: view, title: title, detail: reason,
-            placement: .automatic, action: nil, keyboard: false, reduceMotion: reduceMotion)
+            placement: .automatic, keys: ShortcutAnchors.onlyKeys(inside: view), keyboard: false, reduceMotion: reduceMotion)
     }
 }
 
@@ -124,14 +134,15 @@ private final class TooltipAnchor: ObservableObject {
 
 private struct TooltipAnchorView: NSViewRepresentable {
     let anchor: TooltipAnchor
+    let keys: [ControlKey]
+    let enabled: Bool
 
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
+    func makeNSView(context: Context) -> ShortcutAnchorView { ShortcutAnchorView() }
+
+    func updateNSView(_ view: ShortcutAnchorView, context: Context) {
         anchor.view = view
-        return view
+        view.update(keys: keys, enabled: enabled)
     }
-
-    func updateNSView(_ view: NSView, context: Context) { anchor.view = view }
 }
 
 @MainActor
@@ -174,7 +185,7 @@ private final class OptionTooltipWindow {
     init(owner: NSWindow) { self.owner = owner }
 
     func schedule(_ id: UUID, view: NSView, title: String, detail: String, placement: TooltipPlacement,
-                  action: ShortcutAction?, keyboard: Bool, reduceMotion: Bool) {
+                  keys: [ControlKey], keyboard: Bool, reduceMotion: Bool) {
         let preferences = LuttyDesignPreferences.shared.tooltips
         guard preferences.visibility != .off else { return }
         if id == self.id && self.keyboard { return }
@@ -201,7 +212,7 @@ private final class OptionTooltipWindow {
         pending = Task { [weak self, weak view] in
             if !keyboard { try? await Task.sleep(for: .seconds(preferences.delay)) }
             guard !Task.isCancelled, let self, let view, self.id == id else { return }
-            let shortcut = action.flatMap { LuttyDesignPreferences.shared.shortcutDisplay(for: $0) }
+            let shortcut = keys.compactMap(\.display).joined(separator: "  ")
             guard self.show(view: view, title: title, detail: detail, shortcut: shortcut, placement: placement) else {
                 self.dismiss()
                 return
@@ -240,7 +251,7 @@ private final class OptionTooltipWindow {
         }
     }
 
-    private func show(view: NSView, title: String, detail: String, shortcut: String?,
+    private func show(view: NSView, title: String, detail: String, shortcut: String,
                       placement: TooltipPlacement) -> Bool {
         guard let owner, owner === view.window, owner.isKeyWindow, !view.bounds.isEmpty else { return false }
         let anchor = owner.convertToScreen(view.convert(view.bounds, to: nil))
@@ -255,7 +266,7 @@ private final class OptionTooltipWindow {
                 Text(title)
                     .font(LuttyTheme.secondaryFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.primary)
-                if let shortcut {
+                if !shortcut.isEmpty {
                     Text(shortcut)
                         .font(LuttyTheme.captionFont.weight(.medium).monospaced())
                         .foregroundStyle(LuttyTheme.accent)

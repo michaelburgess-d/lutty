@@ -1960,134 +1960,48 @@ extension Workspace {
 
     // MARK: Keys
 
-    /// Scoped Retouch canvas keyboard controls: `Space`, `\`, `X`, `1`–`9`/`0`, `Delete`, `Escape`, and `Return`.
-    /// Customizable `ShortcutAction` bindings (`[`, `]`, `⇧[`, `⇧]`, `/`, etc.) flow through `ShortcutRouter`.
-    func handleRetouchEditorKey(_ event: NSEvent) -> Bool {
-        // Release Space temporary pan cleanly on keyUp even if focus moved to a text field or panel.
-        if event.type == .keyUp, event.keyCode == 49, retouchSession.spacePanHeld {
-            retouchSession.spacePanHeld = false
-            retouchSession.revision &+= 1
-            return true
-        }
-        guard page == .touchUp, retouchEditing,
-              !LuttySettings.shared.isRecordingShortcut, let window = event.window, window.isKeyWindow,
-              !(window is NSPanel), !window.isSheet, window.attachedSheet == nil, NSApp.modalWindow == nil else {
-            return false
-        }
-        let textual = window.firstResponder as? NSTextView
-        if textual?.isEditable == true || textual?.isFieldEditor == true || textual?.hasMarkedText() == true {
-            return false
-        }
-
-        guard event.type == .keyDown else { return false }
-        // Command, Control and Option chords stay with menus and the shortcut registry.
-        guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
-        let shifted = event.modifierFlags.contains(.shift)
-        let focusedControl = window.firstResponder is NSControl
-        let canvasFocused = window.firstResponder is RetouchInputView.InputView
-
-        switch event.keyCode {
-        case 53: // Escape
-            guard !shifted else { return false }
-            if !event.isARepeat { stepBackInRetouch() }
-            return true
-        case 36, 76: // Return, Enter
-            guard !shifted, !focusedControl else { return false }
-            if !event.isARepeat { endRetouch(resumeCrop: false) }
-            return true
-        case 51, 117: // Delete, Forward Delete
-            guard !shifted, !focusedControl else { return false }
-            if let opID = selectedRetouchOperation {
-                if !event.isARepeat { deleteRetouchOperation(opID) }
-                return true
-            }
-            if let spotID = selectedRetouchSpot {
-                if !event.isARepeat { deleteRetouchSpot(spotID) }
-                return true
-            }
-            return false
-        case 123, 124, 125, 126: // Left, Right, Down, Up arrows: nudge selected spot (⇧ = 10×, UX-281)
-            guard !focusedControl else { return false }
-            let multiplier = shifted ? 10.0 : 1.0
-            let dx: Double = event.keyCode == 123 ? -multiplier : (event.keyCode == 124 ? multiplier : 0)
-            // Source normalised Y increases upward.
-            let dy: Double = event.keyCode == 126 ? multiplier : (event.keyCode == 125 ? -multiplier : 0)
-            return nudgeSelectedRetouchSpot(dxSteps: dx, dySteps: dy)
-        case 49: // Space: temporary pan when zoomed in (or on stills); video Play/Pause when fitted at zoom <= 1
-            guard !shifted, !focusedControl else { return false }
-            if zoom > 1 || !isVideo {
-                if !retouchSession.spacePanHeld {
-                    retouchSession.spacePanHeld = true
-                    retouchSession.revision &+= 1
-                }
-                return true
-            }
-            if let logical = ShortcutRouter.chord(event, physical: false),
-               LuttySettings.shared.shortcuts.bindings(for: .playPause).contains(logical) {
-                if !event.isARepeat { togglePlayback() }
-                return true
-            }
-            return false
-        default:
-            break
-        }
-
-        guard !shifted, !focusedControl,
-              let chars = event.charactersIgnoringModifiers, chars.count == 1 else {
-            return false
-        }
-        // Let any user-customized or built-in ShortcutAction in the active Retouch scopes take precedence.
-        if let logical = ShortcutRouter.chord(event, physical: false),
-           LuttySettings.shared.shortcuts.matching(logical, in: shortcutScopes, accepting: canPerformShortcut) != nil {
-            return false
-        }
-        let lower = chars.lowercased()
-        if lower == "\\" {
-            if !event.isARepeat { toggleRetouchTemporaryCompare() }
-            return true
-        }
-        if lower == "x" {
-            if !event.isARepeat { cycleOrResetRetouchSource() }
-            return true
-        }
-        // Digits 1-9, 0 set brush Opacity 10%-100% strictly when RetouchCanvas has focus
-        // so global 1/2/0 zoom shortcuts remain intact everywhere else.
-        if canvasFocused, let digit = lower.first, ("0"..."9").contains(digit) {
-            if !event.isARepeat {
-                let value = digit == "0" ? 1.0 : Double(String(digit))! / 10.0
-                setRetouchBrushOpacity(value)
-            }
-            return true
-        }
-
-        return false
+    /// Whether the arrow keys can move the selected retouch edit.
+    var canNudgeRetouchSpot: Bool {
+        if selectedRetouchSpot != nil { return true }
+        return grade.retouchOperations.first { $0.id == selectedRetouchOperation }.map(Self.isEditableSpotOperation) ?? false
     }
 
-    /// Escape in Retouch: cancel drag/patch draft, end compare, cancel searches/dust, clear selection, then leave Retouch.
-    func stepBackInRetouch() {
+    /// What Escape does next in Retouch: it undoes whatever is under way, clears the selection, then leaves.
+    var retouchEscapeStep: EscapeStep {
         let session = retouchSession
         if session.press != nil || session.donorDrag != nil || session.pointerState.activePatchContour != nil {
+            return .retouchDiscardDrag
+        }
+        if session.temporaryCompareActive { return .retouchStopComparing }
+        if session.searching { return .retouchCancelSearch }
+        if session.searchingDust { return .retouchCancelDust }
+        if !session.dustCandidates.isEmpty { return .retouchDismissDust }
+        return selectedRetouchOperation != nil || selectedRetouchSpot != nil ? .retouchDeselect : .leaveRetouch
+    }
+
+    func stepBackInRetouch(_ step: EscapeStep) {
+        let session = retouchSession
+        switch step {
+        case .retouchDiscardDrag:
             session.cancelPress()
             _ = RetouchPointerReducer.reduce(state: &session.pointerState, event: .cancel)
             session.revision &+= 1
             requestViewerRedraw()
-        } else if session.temporaryCompareActive {
+        case .retouchStopComparing:
             session.temporaryCompareActive = false
             session.revision &+= 1
             requestViewerRedraw()
-        } else if session.searching {
+        case .retouchCancelSearch:
             session.cancelSearch()
             reportRetouch("Cancelled the pending retouch search.")
-        } else if session.searchingDust {
+        case .retouchCancelDust:
             session.cancelDustSearch()
             reportRetouch("Cancelled dust scan.")
-        } else if !session.dustCandidates.isEmpty {
-            dismissAllDustCandidates()
-        } else if selectedRetouchOperation != nil || selectedRetouchSpot != nil {
+        case .retouchDismissDust: dismissAllDustCandidates()
+        case .retouchDeselect:
             selectedRetouchOperation = nil
             selectedRetouchSpot = nil
-        } else {
-            endRetouch(resumeCrop: false)
+        default: endRetouch(resumeCrop: false)
         }
     }
 }

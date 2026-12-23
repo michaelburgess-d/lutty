@@ -307,7 +307,7 @@ struct ExportPrimaryActionHeader: View {
         PrimaryActionHeader(
             title: primaryTitle,
             systemImage: "square.and.arrow.up",
-            shortcutHint: LuttyDesignPreferences.shared.shortcutDisplay(for: .quickExport),
+            shortcut: .quickExport,
             // The card below says it in full.
             consequence: "",
             blockedReason: primaryBlockedReason,

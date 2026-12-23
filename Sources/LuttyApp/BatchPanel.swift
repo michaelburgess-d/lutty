@@ -147,6 +147,23 @@ private enum BatchApplyHelper {
     }
 }
 
+extension Workspace {
+    /// Why Batch's main button can't run now. Nil: it can.
+    var batchApplyUnavailableReason: String? {
+        guard !isAnyBatchApplyRunning else { return "Wait for the running batch to finish." }
+        let targets = batchTargetURLs
+        if let reason = BatchApplyHelper.availability(workspace: self, targets: targets, clipboard: .shared,
+                                                      session: .shared).disabledReason { return reason }
+        let models = batchApplyModelPreflightReport(targets: targets)
+        return models.isFullyBlocked ? models.headerSummary ?? "Download the required on-device model first." : nil
+    }
+
+    /// What Batch's main button does.
+    func applyToBatchTargets() {
+        BatchApplyHelper.runApply(workspace: self, targets: batchTargetURLs, clipboard: .shared, session: .shared)
+    }
+}
+
 /// Pinned UXP-2 primary action header for Batch with inline Target Scope strip (Plan 116 §2.1).
 /// Mounted pinned above the inspector scroll view by `WorkspacePane` when `workspace.batchSection == .batch`.
 struct BatchPrimaryActionHeader: View {
@@ -272,17 +289,11 @@ struct BatchPrimaryActionHeader: View {
                 PrimaryActionHeader(
                     title: applyTitle,
                     systemImage: primaryActionSymbol(),
+                    shortcut: .applyBatch,
                     consequence: applyConsequenceLine(targets: targets),
                     blockedReason: applyBlockedReason,
                     identifier: "lutty.batch.primaryApply",
-                    action: {
-                        BatchApplyHelper.runApply(
-                            workspace: workspace,
-                            targets: targets,
-                            clipboard: clipboard,
-                            session: session
-                        )
-                    }
+                    action: { workspace.applyToBatchTargets() }
                 )
                 .topAccessory {
                     targetScopeStrip(disabled: false)

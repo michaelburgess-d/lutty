@@ -397,7 +397,8 @@ struct GenerationReviewButton: View {
                 .buttonStyle(LuttyButtonStyle(prominent: true))
                 .disabled(!enabled)
                 .accessibilityLabel("Review Cost")
-                .accessibilityHint(reason ?? "See the most this can cost before anything is sent.")
+                .optionTooltip("Review Cost", detail: reason ?? "See the most this can cost before anything is sent.",
+                               action: .reviewGeneration)
                 .accessibilityIdentifier(draft.cleanup ? "lutty.generation.cleanupReview" : "lutty.generation.review")
                 .optionTooltip(
                     "Review Cost…",

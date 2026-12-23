@@ -42,16 +42,6 @@ enum Page: String, CaseIterable {
         }
     }
 
-    var sectionPages: [Page] {
-        switch railPage {
-        case .looks: [.looks, .touchUp, .picture]
-        case .video: [.video, .videoEffects, .audio]
-        case .batch: [.batch, .automation]
-        case .help: [.help, .updates]
-        default: []
-        }
-    }
-
     /// Short caption drawn permanently beneath the rail icon (`IDEAS #2`).
     /// Keeps `rawValue` and `automationName` unchanged for CLI, Automation, and tests.
     var railLabel: String {
@@ -408,7 +398,6 @@ enum Page: String, CaseIterable {
         case .unify: .unifyTab
         case .batch: .batchTab
         case .generation: .generationTab
-        // Legacy `.workflowsTab` alias also resolves to this page for saved Scheme 1 shortcut profiles.
         case .automation: .automationTab
         case .settings: .settingsTab
         case .help: .helpTab

@@ -14,10 +14,6 @@ struct StreamStage: View {
     let workspace: Workspace
     @ObservedObject var record: RecordWorkspace
     @ObservedObject var stream: StreamWorkspace
-    @FocusState private var stageFocused: Bool
-
-    /// The same key as Next Focus in Composite. Tab stays the key that moves between controls.
-    static let focusKey = "N"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,13 +22,6 @@ struct StreamStage: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(LuttyTheme.canvas)
-        .focusable(true)
-        .focused($stageFocused)
-        .focusEffectDisabled()
-        .luttyKeyboardFocusRing(stageFocused, cornerRadius: 0)
-        .onKeyPress { press in
-            handleStageKeyPress(press)
-        }
         .onAppear {
             stream.setStreamStageVisible(true)
         }
@@ -95,7 +84,7 @@ struct StreamStage: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Layout")
             .accessibilityValue(record.layoutName)
-            .optionTooltip("Layout", detail: "Switch the Stream layout. Keys 1–9 switch it while the stage has focus.")
+            .optionTooltip("Layout", detail: "Switch the Stream layout. The keys 1 to 9 switch it too.")
 
             PreviewTopStripButton(
                 "Focus",
@@ -106,8 +95,7 @@ struct StreamStage: View {
                 stream.cycleFocus()
             }
             .fixedSize()
-            .optionTooltip("Cycle Focus",
-                           detail: "Feature the next source. \(Self.focusKey) does it while the stage has focus.")
+            .optionTooltip("Cycle Focus", detail: "Feature the next source.", key: .fixed(.streamNextFocus))
         } trailing: {
             PreviewTopStripButton(
                 "Safe Area",
@@ -213,26 +201,6 @@ struct StreamStage: View {
             if let fix, !fixes.contains(fix) { fixes.append(fix) }
         }
         return fixes
-    }
-
-    private func handleStageKeyPress(_ press: KeyPress) -> KeyPress.Result {
-        if let responder = NSApp.keyWindow?.firstResponder, responder is NSTextView {
-            return .ignored
-        }
-        guard press.modifiers.isEmpty else { return .ignored }
-        if press.key == .escape, stageFocused {
-            stageFocused = false
-            return .handled
-        }
-        if press.characters.uppercased() == Self.focusKey {
-            stream.cycleFocus()
-            return .handled
-        }
-        if let ch = press.characters.first, let num = Int(String(ch)), (1...9).contains(num) {
-            stream.selectLayout(number: num)
-            return .handled
-        }
-        return .ignored
     }
 }
 
@@ -545,13 +513,13 @@ struct StreamPanel: View {
                     return LuttyChoice(option.id, key.map { "\(option.name)  \($0)" } ?? option.name)
                 }
             )
-            .optionTooltip("Layout", detail: "Switch the Stream layout. Keys 1–9 switch it while the stage has focus.")
+            .optionTooltip("Layout", detail: "Switch the Stream layout. The keys 1 to 9 switch it too.")
 
             LuttyFormRow("Focus") {
                 LuttyIconButton(
                     title: "Cycle Focus",
                     systemImage: "arrow.triangle.2.circlepath",
-                    detail: "Feature the next source. \(StreamStage.focusKey) does it while the stage has focus.",
+                    detail: "Feature the next source. The N key does it too.",
                     prominent: stream.focusedRole != .focus,
                     showsTitle: true
                 ) {

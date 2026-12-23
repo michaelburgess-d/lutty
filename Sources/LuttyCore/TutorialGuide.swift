@@ -720,7 +720,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a sample video."),
         .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Load the sample video", "Click the highlighted sample to open it in the viewer."),
         .init(.init(.tab, "looks"), "Open Styles", "Click Styles to see Match to… beside Auto Adjust."),
-        .init(.init(.openMatchPicker), on: "looks", "Open Match to…", "Under Adjustments, click Match to… (or press ⌥M) to choose a reference frame."),
+        .init(.init(.openMatchPicker), on: "looks", "Open Match to…", "Under Adjustments, click Match to… (or press ⌥R) to choose a reference frame."),
         .init(.init(.selectMatchReference), on: "looks", samples: ["Sony-RX100V-Flower"], "Choose the reference", "Under From Library, click Sony RX100 V · RAW. The clip is matched to it and the viewer shows them side by side."),
         .init(.init(.adjustMatchStrength), on: "looks", "Ease the match", "In the Shot Match card under Adjustments, drag Strength to blend the correction. Undo restores the previous value.")
     ]
@@ -754,7 +754,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.tab, "looks"), "Open Styles", "Click Styles to work with masks."),
         .init(.init(.addStyleLayer), on: "looks", "Add a Subject mask", "Under Local Masks, click Add Mask and choose Subject. Lutty finds the flower on this Mac."),
         .init(.init(.maskSubject), on: "looks", "Choose Subject", "If the mask isn’t set to Subject yet, open Selection & Motion and choose Subject."),
-        .init(.init(.maskOverlay), on: "looks", "Show the mask", "Under Selection & Motion, click Edges… and choose a Mask Overlay (or press ⌥⇧M) to see what the mask covers."),
+        .init(.init(.maskOverlay), on: "looks", "Show the mask", "Under Selection & Motion, click Edges… and choose a Mask Overlay (or press O) to see what the mask covers."),
         .init(.init(.duplicateInvertedMask), on: "looks", "Mask the background too", "Under Selection & Motion, click Mask Opposite. It adds a second mask for everything except the flower."),
         .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose how to save your copy."),
         .init(.init(.preset, "instagram-feed"), on: "export", "Choose a photo preset", "Click Feed 4:5 for a shareable JPEG."),

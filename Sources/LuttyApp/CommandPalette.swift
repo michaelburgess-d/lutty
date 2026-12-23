@@ -953,10 +953,10 @@ extension Workspace {
             return projectNavigationUnavailableReason(forTab: .generation)
         case .quickExport:
             return projectNavigationUnavailableReason(forTab: .export)
-        case .exportBatch:
+        case .applyBatch, .exportBatch:
             return projectNavigationUnavailableReason(forTab: .batch)
         case .mediaTab, .stylesTab, .pictureTab, .videoTab, .audioTab, .textTab, .exportTab,
-             .unifyTab, .batchTab, .generationTab, .automationTab, .workflowsTab, .recordTab:
+             .unifyTab, .batchTab, .generationTab, .automationTab, .recordTab:
             guard let targetPage = ShortcutContext.shortcutPages[action],
                   let destination = Page.allCases.first(where: { $0.automationName == targetPage }) else {
                 return nil

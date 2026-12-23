@@ -57,6 +57,48 @@
     },
     {
       "kind": "shortcutAction",
+      "id": "firstPage",
+      "where": "Sources/LuttyCore/Shortcuts.swift:104",
+      "cli": [
+        "ui action",
+        "view page"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "secondPage",
+      "where": "Sources/LuttyCore/Shortcuts.swift:104",
+      "cli": [
+        "ui action",
+        "view page"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "thirdPage",
+      "where": "Sources/LuttyCore/Shortcuts.swift:104",
+      "cli": [
+        "ui action",
+        "view page"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
       "id": "stylesTab",
       "where": "Sources/LuttyCore/Shortcuts.swift:104",
       "cli": [
@@ -1214,7 +1256,7 @@
     },
     {
       "kind": "shortcutAction",
-      "id": "disableStyle",
+      "id": "toggleStyle",
       "where": "Sources/LuttyCore/Shortcuts.swift:113",
       "cli": [
         "style layers set"
@@ -1352,6 +1394,21 @@
       ],
       "status": "covered",
       "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "applyBatch",
+      "where": "Sources/LuttyCore/Shortcuts.swift:115",
+      "cli": [
+        "edit enhance",
+        "edit copy-from",
+        "edit recipe"
+      ],
+      "status": "covered",
+      "history": "recorded",
       "missing": "",
       "decision": "none",
       "reason": ""
@@ -1523,19 +1580,6 @@
     },
     {
       "kind": "shortcutAction",
-      "id": "workflowsTab",
-      "where": "Sources/LuttyCore/Shortcuts.swift:127",
-      "cli": [
-        "view page"
-      ],
-      "status": "covered",
-      "history": "n/a",
-      "missing": "",
-      "decision": "none",
-      "reason": ""
-    },
-    {
-      "kind": "shortcutAction",
       "id": "focusGenerationPrompt",
       "where": "Sources/LuttyCore/Shortcuts.swift:127",
       "cli": [],
@@ -1581,6 +1625,19 @@
       "cli": [
         "palette search",
         "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "showShortcuts",
+      "where": "Sources/LuttyCore/Shortcuts.swift:128",
+      "cli": [
+        "shortcuts list"
       ],
       "status": "covered",
       "history": "n/a",
