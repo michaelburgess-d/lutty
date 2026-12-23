@@ -943,7 +943,7 @@ private enum BrushKernels {
         }
         """)
 
-    static let borderMatchedHeal = CIColorKernel(source: """
+    static let borderMatchedHeal = CIColorKernel(source: RetouchKernels.healInRange + """
         kernel vec4 retouchBorderMatchedHeal(__sample dst, __sample donor, __sample mask,
                                              __sample dFine, __sample sFine,
                                              __sample dWide, __sample sWide,
@@ -971,7 +971,7 @@ private enum BrushKernels {
                 sSmooth = sRGB;
             }
 
-            vec3 healed = dSmooth + (sRGB - sSmooth);
+            vec3 healed = healInRange(dSmooth + (sRGB - sSmooth), min(min(sRGB, dSmooth), vec3(0.0)));
             vec3 outRGB = mix(dRGB, healed, effCov);
             return vec4(outRGB * dst.a, dst.a);
         }

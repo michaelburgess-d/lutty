@@ -141,6 +141,21 @@ struct RetouchBrushesTests {
         #expect(pixel(brightHealed, x: 18, y: 19) == SIMD4(2.125, 1.75, 1, 1))
         #expect(pixel(brightHealed, x: 19, y: 19) == SIMD4(1.5, 1.25, 0.75, 1))
 
+        // A dark speck in a bright green source, healed into dark grey, comes out dark. Red and green must not go below
+        // zero, which would leave a deep blue that is in neither place.
+        let leaf = makeImage(width: 64, height: 36) { x, y in
+            x < 32 ? SIMD4(0.2, 0.2, 0.25, 1) : x == 45 && y == 19 ? SIMD4(0.02, 0.02, 0.03, 1) : SIMD4(0.4, 0.6, 0.05, 1)
+        }
+        let leafStroke = try RetouchStroke(tool: .heal, points: [RetouchPoint(x: 18.5 / 64, y: 19.5 / 36)], radius: 5.0 / 64,
+                                           hardness: 0.9, sourceOffset: CGPoint(x: 27.0 / 64, y: 0))
+        for (name, image) in [
+            ("brush", engine.retouched(leaf, spots: [], operations: [.stroke(leafStroke)])),
+            ("spot", engine.retouched(leaf, spots: [try spot(mode: .heal, x: 18.5, y: 19.5, radius: 4, dx: 27)])),
+        ] {
+            let speck = pixel(image, x: 18, y: 19)
+            #expect(min(speck.x, speck.y, speck.z) >= 0 && max(speck.x, speck.y, speck.z) < 0.05, "\(name): \(speck)")
+        }
+
         // Heal at a low opacity removes that share of the blemish. The blemish never leaks into the repair.
         let blemish = makeImage(width: 64, height: 64) { x, y in
             Self.gray(hypot(Double(x - 20), Double(y - 32)) <= 2.5 ? 0.05 : 0.70)

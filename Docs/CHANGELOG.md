@@ -5,6 +5,7 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 ## Unreleased
 
 - **Older projects and styles** — Lutty no longer reads the library from version 1.1, or offers to bring in edits, styles, recipes and Talk projects saved before projects existed. Composite files and folders of Reel settings still open.
+- **Healing across strong edges** — Spot Heal and the Healing Brush no longer leave a deep blue patch where a dark detail is copied from a brightly coloured area.
 - **`project import`** — The command `project import-legacy` is now `project import`. It makes a project from a Composite file or a folder of Reel settings.
 
 ## v2.1.1 — 2026-12-23

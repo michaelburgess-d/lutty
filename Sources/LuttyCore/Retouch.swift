@@ -1365,9 +1365,24 @@ enum RetouchKernels {
         }
         """)
 
+    /// Healing adds a difference between two places to a colour, which can take a channel below zero and leave a vivid
+    /// colour that is in neither place. This fades such a colour towards a grey of the same brightness, just far enough.
+    /// `lowest` lets a wide-gamut picture keep the negative values it already has.
+    static let healInRange = """
+        vec3 healInRange(vec3 color, vec3 lowest) {
+            float grey = max(dot(color, vec3(0.2126, 0.7152, 0.0722)), 0.0);
+            float keep = 1.0;
+            if (color.r < lowest.r) { keep = min(keep, (grey - lowest.r) / (grey - color.r)); }
+            if (color.g < lowest.g) { keep = min(keep, (grey - lowest.g) / (grey - color.g)); }
+            if (color.b < lowest.b) { keep = min(keep, (grey - lowest.b) / (grey - color.b)); }
+            return keep < 1.0 ? mix(vec3(grey), color, keep) : color;
+        }
+
+        """
+
     // Patch alpha is brush coverage for source-over stacking. The RGB channels are already
     // weighted by the destination alpha as well as coverage. Restore source alpha after stacking.
-    private static let fill = CIKernel(source: """
+    private static let fill = CIKernel(source: healInRange + """
         kernel vec4 fillRetouchSpot(sampler target, sampler donor, sampler tone, sampler opacity,
                                     vec2 center, vec2 offset, vec3 brush, vec4 checks) {
             vec2 at = destCoord();
@@ -1382,7 +1397,8 @@ enum RetouchKernels {
             }
             vec4 p = sample(target, samplerTransform(target, at));
             vec4 q = sample(donor, samplerTransform(donor, at + offset));
-            return vec4((q.rgb + shift.rgb) * p.a * coverage, coverage);
+            vec3 filled = healInRange(q.rgb + shift.rgb, min(q.rgb, vec3(0.0)));
+            return vec4(filled * p.a * coverage, coverage);
         }
         """)
 
