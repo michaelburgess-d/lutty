@@ -129,6 +129,7 @@ extension Workspace {
         }
         // While the palette is open it owns the keyboard; no shortcut reaches the workspace (CommandPalette.swift).
         if commandPalette.isPresented, event.type == .keyDown { return handlePaletteKey(event) }
+        if shortcutGuide.takesEscape(event) { return true }
         // The camera desk covers the window and has its own keys (Camera/CameraDesk.swift).
         if let desk = CameraDesk.loaded, desk.isOpen, event.type == .keyDown, NSApp.modalWindow == nil,
            let window = event.window, window === desk.window, window.attachedSheet == nil { return desk.handle(event) }
@@ -161,7 +162,9 @@ extension Workspace {
         // The brush's own canvas pans, and may see the key after this.
         case (.fixed(.brushPan), _): return false
         case (_, .suppressedRepeat): break
-        case (.fixed(let key), _): perform(key, chord: match.chord)
+        case (.fixed(let key), _):
+            shortcutGuide.ran()
+            perform(key, chord: match.chord)
         case (.action(.closeLook), .released): cull.endCloseLook()
         case (.action(let action), .released):
             if !releaseTimelineKey(action, at: event.timestamp) { compareMode = nil }
@@ -172,6 +175,8 @@ extension Workspace {
                 if !event.isARepeat { reportUnavailable(action) }
                 break
             }
+            // First, so nothing that opens finds the guide in front of it.
+            shortcutGuide.ran(keepsOpen: ShortcutGuideModel.keepsOpen(action.rawValue))
             if action == .closeLook {
                 cull.beginCloseLook()
             } else if !(match.isHeld && holdTimelineKey(action, at: event.timestamp)) {
@@ -179,6 +184,18 @@ extension Workspace {
             }
         }
         return true
+    }
+
+    /// Runs a command clicked in the guide, as its key would.
+    func performShortcutFromGuide(_ action: ShortcutAction) {
+        if canPerformShortcut(action) { performShortcut(action) } else { reportUnavailable(action) }
+    }
+
+    /// Settings › Shortcuts.
+    func customiseShortcuts() {
+        requestedSettingsSection = .shortcuts
+        if page != .settings { page = .settings }
+        showLayoutRegion(.inspector)
     }
 
     /// Says why a key did nothing.

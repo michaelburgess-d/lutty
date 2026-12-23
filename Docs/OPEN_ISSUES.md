@@ -2,6 +2,15 @@
 
 This file tracks the v0.3.0 backlog and its verification. The numbered sections preserve the original requests and acceptance criteria. The execution record identifies measured results and outstanding release checks.
 
+## Shortcut guide (Plan 189) · 23 December 2026
+
+These need a person:
+
+- **VoiceOver:** open the guide with `?`, read the list, press `?` again and close it with Escape. Each step should be announced.
+- **A keyboard that isn't US:** `?`, `⌃1`–`⌃3` and the keys on their badges.
+- **`⌃1`–`⌃3` on a Mac that uses them to switch desktops:** macOS takes them first. Settings › Shortcuts can change them.
+- **The feel of it:** looking up a key and pressing it straight from the guide.
+
 ## Found while reducing the tests · 22 December 2026
 
 - **Place labels ignore distance:** `MediaPlaces.groupPlaceLabel` (`Sources/LuttyCore/MediaPlaces.swift`) joins a sea and a town as "Sea, near Town" without checking that they are close together.

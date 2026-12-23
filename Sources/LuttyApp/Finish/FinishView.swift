@@ -25,6 +25,11 @@ struct FinishView: View {
         }
         .background(LuttyTheme.canvas.ignoresSafeArea())
         .foregroundStyle(LuttyTheme.primary)
+        .overlay(alignment: .topTrailing) {
+            // Below the bar, which holds the way out.
+            ShortcutGuideFloat(model: workspace.shortcutGuide, place: .finish).padding(.top, 48)
+                .environmentObject(workspace)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.finish")
     }
@@ -35,7 +40,7 @@ struct FinishView: View {
         } else {
             DeskPanel(symbol: "star", title: "No five-star photos yet",
                       lines: ["Press P on the photos you like in Cull, or give them five stars on the camera."] + videoNote,
-                      actionTitle: "Open Cull", action: finish.goToPick)
+                      actionTitle: "Open Cull", action: finish.goToPick, actionKey: ControlKey.finish(.main))
         }
     }
 
@@ -79,8 +84,8 @@ private struct FinishTopBar: View {
                     .font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.muted).lineLimit(1)
             }
             check
-            LuttyCloseButton(label: "Leave Style & Send", detail: "Go to the editor. Everything you chose is in the project. Escape does the same.",
-                             accessibilityIdentifier: "lutty.finish.leave", action: finish.leave)
+            LuttyCloseButton(label: "Leave Style & Send", detail: "Go to the editor. Everything you chose is in the project.",
+                             accessibilityIdentifier: "lutty.finish.leave", key: ControlKey.finish(.leave), action: finish.leave)
         }
         .padding(.horizontal, 14)
         .frame(height: 48)
@@ -102,7 +107,7 @@ private struct FinishTopBar: View {
         let count = finish.problems.count
         if finish.checking != nil {
             LuttyChip("Show All \(finish.photos.count)", icon: "square.grid.2x2", detail: "Back to every photo.", isSelected: true,
-                      action: finish.toggleChecking)
+                      key: finish.backStep == .checking ? ControlKey.finish(.back) : nil, action: finish.toggleChecking)
                 .fixedSize()
                 .accessibilityIdentifier("lutty.finish.showAll")
         } else if count > 0 {
@@ -269,12 +274,14 @@ private struct FinishLarge: View {
         }
         .overlay(alignment: .topTrailing) {
             HStack(spacing: 8) {
-                LuttyIconButton(title: "Open in Editor", systemImage: "slider.horizontal.3", detail: "Every control for this photo. Press E.",
-                                showsTitle: true) { finish.openInEditor() }
+                LuttyIconButton(title: "Open in Editor", systemImage: "slider.horizontal.3", detail: "Every control for this photo.",
+                                key: ControlKey.finish(.openInEditor), showsTitle: true) { finish.openInEditor() }
                     .accessibilityIdentifier("lutty.finish.edit")
-                LuttyIconButton(title: "Leave Out", systemImage: "star.slash", detail: "Clears the stars. Press X.", showsTitle: true) { finish.remove() }
+                LuttyIconButton(title: "Leave Out", systemImage: "star.slash", detail: "Clears the stars.",
+                                key: ControlKey.finish(.remove), showsTitle: true) { finish.remove() }
                     .accessibilityIdentifier("lutty.finish.remove")
-                LuttyIconButton(title: "All Photos", systemImage: "square.grid.2x2", detail: "Back to the grid. Press Space.", showsTitle: true) {
+                LuttyIconButton(title: "All Photos", systemImage: "square.grid.2x2", detail: "Back to the grid.",
+                                key: ControlKey.finish(.large), showsTitle: true) {
                     finish.toggleLarge()
                 }
                 .accessibilityIdentifier("lutty.finish.grid")
@@ -367,7 +374,8 @@ private struct FinishBar: View {
         Group {
             if selected > 0 {
                 LuttyChip(scope, icon: "xmark.circle.fill", detail: "Choices change only these. Click to change all of them again.",
-                          isSelected: true, action: finish.clearSelection)
+                          isSelected: true, key: finish.backStep == .selection ? ControlKey.finish(.back) : nil,
+                          action: finish.clearSelection)
                     .accessibilityLabel("\(scope). Select none")
             } else {
                 Text(scope).font(LuttyTheme.secondaryFont.weight(.semibold)).foregroundStyle(LuttyTheme.secondary)
@@ -383,7 +391,7 @@ private struct FinishBar: View {
         }
         .toggleStyle(LuttyToggleStyle())
         .fixedSize()
-        .optionTooltip("Auto", detail: "Lutty measures each photo and corrects its light and colour. Press A.")
+        .optionTooltip("Auto", detail: "Lutty measures each photo and corrects its light and colour.", key: ControlKey.finish(.auto))
         .accessibilityLabel("Auto")
         .accessibilityValue(finish.choices.auto.map { $0 ? "On" : "Off" } ?? "On for some")
         .accessibilityIdentifier("lutty.finish.auto")
@@ -519,7 +527,7 @@ private struct FinishBar: View {
             Text(title + "  ↩").font(LuttyTheme.secondaryFont.weight(.semibold)).monospacedDigit().fixedSize()
         }
         .buttonStyle(LuttyButtonStyle(prominent: true))
-        .optionTooltip(title, detail: detail + " Press Return.")
+        .optionTooltip(title, detail: detail, key: ControlKey.finish(.main))
         .accessibilityLabel(title)
     }
 

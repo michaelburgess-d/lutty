@@ -188,7 +188,7 @@ struct InteractionReducerTests {
 
     // MARK: - Page layout
 
-    @Test func everyPageResolvesRegionsAndControlsConsistently() {
+    @Test func everyPageResolvesRegionsAndControlsConsistently() throws {
         let expectedPages: [(page: String, surface: WorkspaceSurface, role: TraySelectorRole,
                              clipTransport: TrayTransport, stillTransport: TrayTransport,
                              hasStyleShelf: Bool, showsPreviewControls: Bool)] = [
@@ -288,6 +288,7 @@ struct InteractionReducerTests {
                             "\(label): \(key.chord.display) isn’t \(key.title)")
                 case .fixed(.escape): #expect(context.escapeStep?.title == key.title, "\(label)")
                 case .fixed(let fixed): #expect(FixedKey.matching(key.chord, in: context.fixedPlaces) == fixed, "\(label)")
+                case nil: Issue.record("\(label): \(key.title) runs nothing")
                 }
             }
             // Nothing that works is missing.
@@ -299,6 +300,28 @@ struct InteractionReducerTests {
                 #expect(listed.isSuperset(of: own), "\(label): no \(action.title)")
             }
         }
+
+        // Its badges: a crowded row of small buttons, one at the window's edge, and a command with two controls.
+        let window = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let badge = CGSize(width: 32, height: 18)
+        func control(_ command: String, _ frame: CGRect) -> KeyBadgeLayout.Control { .init(command: command, frame: frame, badge: badge) }
+        let row = (0..<8).map { control("button\($0)", CGRect(x: 100 + CGFloat($0) * 30, y: 100, width: 26, height: 28)) }
+        let edge = control("edge", CGRect(x: 374, y: 0, width: 26, height: 28))
+        let frames = KeyBadgeLayout.frames(for: row + [edge], in: window)
+        let placed = frames.compactMap { $0 }
+        #expect(placed.count == 9, "every control has room for its key")
+        for (index, frame) in placed.enumerated() {
+            #expect(window.contains(frame), "\(frame) leaves the window")
+            #expect(!placed.dropFirst(index + 1).contains(where: frame.intersects), "\(frame) covers another key")
+        }
+        // A label keeps its middle clear, however many keys are round it.
+        let label = control("label", CGRect(x: 40, y: 200, width: 90, height: 28))
+        let own = try #require(KeyBadgeLayout.frames(for: [label], in: window)[0])
+        #expect(!own.intersects(label.frame.insetBy(dx: 12, dy: 7)) && own.intersects(label.frame))
+        let inner = control("label", label.frame.insetBy(dx: 4, dy: 2))
+        #expect(KeyBadgeLayout.frames(for: [label, inner], in: window).compactMap { $0 }.count == 1, "one command, one key")
+        let panel = CGRect(x: 0, y: 190, width: 400, height: 60)
+        #expect(KeyBadgeLayout.frames(for: [label], in: window, avoiding: [panel]) == [nil], "nothing over the panel")
     }
 
     // MARK: - WorkspaceNavigationReducer

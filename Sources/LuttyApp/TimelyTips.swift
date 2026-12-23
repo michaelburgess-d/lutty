@@ -3,7 +3,7 @@ import Foundation
 import LuttyCore
 import SwiftUI
 
-/// The 6 one-time contextual timely tips defined in Plan 98 `UX-129`.
+/// The one-time contextual timely tips defined in Plan 98 `UX-129`.
 ///
 /// Each tip appears once at its teachable moment, is individually dismissible, never auto-expands inspector
 /// sections uninvited, and is strictly suppressed while tips are off, a tutorial is running, Record/Stream is
@@ -15,6 +15,7 @@ enum TimelyTipKind: String, CaseIterable, Identifiable, Equatable, Hashable, Sen
     case multiPreview = "tip.multiPreview"
     case trayToggles = "tip.trayToggles"
     case commandPalette = "tip.commandPalette"
+    case shortcutGuide = "tip.shortcutGuide"
 
     var id: String { rawValue }
 }
@@ -30,7 +31,8 @@ struct TimelyTip: Identifiable, Equatable, Hashable, Sendable {
 
     var id: String { kind.rawValue }
 
-    static func tip(for kind: TimelyTipKind) -> TimelyTip {
+    /// `key` is the one that opens the shortcut guide.
+    static func tip(for kind: TimelyTipKind, key: String = "?") -> TimelyTip {
         switch kind {
         case .rememberTweaks:
             return TimelyTip(
@@ -86,6 +88,15 @@ struct TimelyTip: Identifiable, Equatable, Hashable, Sendable {
                 actionLabel: "Open Palette",
                 symbol: "magnifyingglass"
             )
+        case .shortcutGuide:
+            return TimelyTip(
+                kind: .shortcutGuide,
+                title: "Keyboard Shortcuts",
+                trayText: "Press \(key) to see the keys on this screen",
+                detail: "Every control with a key shows it, beside a list of all the keys that work here.",
+                actionLabel: "Show Keys",
+                symbol: "keyboard"
+            )
         }
     }
 }
@@ -127,6 +138,8 @@ struct TimelyTipContext: Equatable, Sendable {
     var page: Page
     var batchSelectionCount: Int
     var isMultiPreviewActive: Bool
+    /// The key that opens the shortcut guide. Nil: someone took it away.
+    var shortcutGuideKey: String?
 
     /// Strict gating invariant (`UX-129`): never surface onboarding prompts or timely tips while tips are off,
     /// any tutorial is running, Record/Stream is active, an on-canvas mode bar is active, or during a capture.
@@ -207,7 +220,7 @@ enum TimelyTipEngine {
             && !context.hasCompletedAnyTutorial
     }
 
-    /// Evaluates the 6 one-time contextual tips in priority order, returning the first eligible non-dismissed tip.
+    /// Evaluates the one-time contextual tips in priority order, returning the first eligible non-dismissed tip.
     static func activeTimelyTip(for context: TimelyTipContext) -> TimelyTip? {
         guard !context.isSuppressed else { return nil }
 
@@ -247,6 +260,12 @@ enum TimelyTipEngine {
         if context.hasCompletedInitialEdit,
            !context.dismissedTipIDs.contains(TimelyTipKind.commandPalette.rawValue) {
             return TimelyTip.tip(for: .commandPalette)
+        }
+
+        // 7. Once, when nothing else has anything to say and the tour has been taken or turned down -> the keys
+        if let key = context.shortcutGuideKey, !offersFirstRunTour(context),
+           !context.dismissedTipIDs.contains(TimelyTipKind.shortcutGuide.rawValue) {
+            return TimelyTip.tip(for: .shortcutGuide, key: key)
         }
 
         return nil
@@ -294,7 +313,8 @@ enum TimelyTipEngine {
             hasCompletedInitialEdit: settings.hasCompletedInitialEdit,
             page: workspace.page,
             batchSelectionCount: workspace.batchSelection.count,
-            isMultiPreviewActive: workspace.multiPreviewEffective
+            isMultiPreviewActive: workspace.multiPreviewEffective,
+            shortcutGuideKey: settings.shortcuts.bindings(for: .showShortcuts).first?.display
         )
     }
 
@@ -336,6 +356,8 @@ enum TimelyTipEngine {
                 break
             case .commandPalette:
                 workspace.openCommandPalette()
+            case .shortcutGuide:
+                workspace.toggleShortcutGuide()
             }
         }
     }

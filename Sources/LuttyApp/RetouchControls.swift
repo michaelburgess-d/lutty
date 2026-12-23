@@ -814,7 +814,7 @@ struct RetouchControls: View {
             }
             .disabled(selected == nil || session.searching)
             LuttyIconButton(title: "Delete Spot", systemImage: "trash",
-                            detail: "Remove the selected spot. Press Delete on the picture.",
+                            detail: "Remove the selected spot.",
                             role: .destructive, showsTitle: true) {
                 if let id = selected?.id { workspace.deleteRetouchSpot(id) }
             }

@@ -1836,7 +1836,7 @@ extension AdditionalCommands {
             sections.map { section in
                 ["title": section.title, "rows": section.rows.map { row -> [String: Any] in
                     var item: [String: Any] = ["title": row.title, "keys": row.keys.map { key in
-                        var item = ["id": key.command.id, "key": key.chord.display]
+                        var item = ["id": key.id, "key": key.chord.display]
                         if case .fixed = key.command { item["fixed"] = "true" }
                         if let reason = key.unavailable { item["unavailable"] = reason }
                         return item

@@ -479,6 +479,7 @@ private struct StylesLibrarySectionView: View {
                     showsTitle: true,
                     action: workspace.importLooks
                 )
+                .accessibilityIdentifier("lutty.styles.import")
             }
         }
 

@@ -186,6 +186,8 @@ struct DeskLookTile: View {
     let isSelected: Bool
     let photo: StyleThumbnailRenderer.Photo?
     let renderer: StyleThumbnailRenderer
+    /// The key that goes to this look from the chosen one.
+    var key: ControlKey?
     let click: () -> Void
 
     @StateObject private var hover = LuttyHoverBox()
@@ -234,7 +236,7 @@ struct DeskLookTile: View {
             guard let photo else { return }
             if let drawn = await renderer.image(for: look.cube, generation: 0, photo: photo) { image.value = drawn }
         }
-        .optionTooltip(look.title, detail: look.cube == nil ? "The picture as the camera made it." : "The look goes on every picture you send or style. ↑ and ↓ step through the looks.")
+        .optionTooltip(look.title, detail: look.cube == nil ? "The picture as the camera made it." : "The look goes on every picture you send or style.", key: key)
         .accessibilityLabel(isLast ? "\(look.title), last used" : look.title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("lutty.camera.look.\(look.id)")

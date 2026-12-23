@@ -427,9 +427,6 @@ struct CanvasModeBar: View {
             )
             .accessibilityLabel("Mask Overlay")
             .accessibilityValue(micro.overlayVisible ? "Shown" : "Hidden")
-            .accessibilityHint(micro.overlayVisible
-                               ? "Hide the mask overlay on the picture."
-                               : "Show the mask overlay on the picture.")
             .accessibilityAddTraits(micro.overlayVisible ? .isSelected : [])
             .accessibilityIdentifier("lutty.stage.modeBar.overlay")
         }

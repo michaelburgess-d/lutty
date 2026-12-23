@@ -99,7 +99,7 @@ struct ShootView: View {
         HStack(spacing: 8) {
             LuttySegments(title: "Photo or video", selection: Binding(get: { shoot.isVideo }, set: { shoot.setMode($0 ? .movie : .photo) }),
                           choices: [LuttyChoice(false, "Photo"), LuttyChoice(true, "Video")], showsTitle: true,
-                          detail: { $0 ? "The camera records video. Press R." : "The camera takes photos. Press Space." })
+                          detail: { $0 ? "The camera records video." : "The camera takes photos." })
                 .frame(width: 118)
                 .accessibilityIdentifier("lutty.camera.kind")
             LuttyPicker("Exposure mode", selection: Binding<ShootingMode.Program?>(
@@ -179,7 +179,8 @@ struct ShootView: View {
         .buttonStyle(LuttyButtonStyle(prominent: isShutterFirst))
         .fixedSize()
         .optionTooltip(shoot.isVideo ? "Record" : "Take Photo",
-                       detail: shoot.isVideo ? "Start or stop recording. Press R." : "Focus and take a photo. Press Space, or the camera's own button.")
+                       detail: shoot.isVideo ? "Start or stop recording." : "Focus and take a photo. The camera's own button works too.",
+                       key: ControlKey.camera(shoot.isVideo ? .record : .shutter))
         .accessibilityLabel(shoot.isRecording ? "Stop Recording" : shoot.isVideo ? "Record" : "Take Photo")
         .accessibilityIdentifier("lutty.camera.shutter")
     }

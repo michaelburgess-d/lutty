@@ -294,7 +294,7 @@ struct PicturePanel: View {
                     .buttonStyle(LuttyButtonStyle(prominent: workspace.cropDraftChanged))
                     .accessibilityLabel("Apply Crop")
                     .accessibilityValue(workspace.cropDraftChanged ? "Modified" : "Unchanged")
-                    .optionTooltip("Apply Crop", detail: "Commit the crop draft as one undoable step. Press Return to apply or Esc to cancel.", action: .commitCrop)
+                    .optionTooltip("Apply Crop", detail: "Commit the crop draft as one undoable step.", action: .commitCrop)
                     .tutorialTarget(.applyCrop)
                     Spacer(minLength: 0)
                 }

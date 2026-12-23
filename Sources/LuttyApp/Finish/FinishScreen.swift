@@ -158,6 +158,8 @@ final class FinishScreen: ObservableObject {
         note = nil
         isAway = false
         isOpen = true
+        // It covers whatever a guide that is still open lists.
+        workspace.shortcutGuide.close()
         observe()
         refresh()
     }
@@ -180,6 +182,7 @@ final class FinishScreen: ObservableObject {
     func leave() {
         guard isOpen || isAway else { return }
         isOpen = false
+        workspace.shortcutGuide.close(.finish)
         isAway = false
         isExportWaiting = false
         large = nil
@@ -573,6 +576,7 @@ final class FinishScreen: ObservableObject {
         guard let photo = photo ?? large?.photo ?? selection.current ?? shown.first else { return }
         selection.select(photo)
         isOpen = false
+        workspace.shortcutGuide.close(.finish)
         isAway = true
         rest()
         workspace.page = .looks
@@ -828,7 +832,13 @@ final class FinishScreen: ObservableObject {
                             command: flags.contains(.command), shift: flags.contains(.shift),
                             option: flags.contains(.option), control: flags.contains(.control))
         if let action = key.action {
+            // First, so nothing that opens finds the guide in front of it.
+            if workspace.shortcutGuide.isOpen, canRun(action) { workspace.shortcutGuide.ran() }
             perform(action, isRepeat: event.isARepeat)
+            return true
+        }
+        if workspace.isGuideKey(event) {
+            workspace.toggleShortcutGuide()
             return true
         }
         return !key.isForSystem
@@ -848,26 +858,59 @@ final class FinishScreen: ObservableObject {
         case .undo: undo(.undo)
         case .redo: undo(.redo)
         case .back:
-            if large != nil { toggleLarge() } else if !selection.selected.isEmpty { clearSelection() } else if checking != nil {
-                toggleChecking()
-            } else {
-                leave()
+            switch backStep {
+            case .large: toggleLarge()
+            case .selection: clearSelection()
+            case .checking: toggleChecking()
+            case .screen: leave()
             }
         case .leave: leave()
         case .fullScreen: window?.toggleFullScreen(nil)
         }
     }
 
-    /// Return presses the solid button.
+    /// Whether a key would do something now. The guide leaves out the ones that would not.
+    func canRun(_ action: FinishCommand) -> Bool {
+        switch action {
+        case .back, .leave, .fullScreen: true
+        case .main: solidButton != nil
+        case .move, .large, .openInEditor: !shown.isEmpty
+        case .remove: large != nil || !selection.selected.isEmpty
+        case .auto: !targets.isEmpty
+        case .selectAll: large == nil && !shown.isEmpty
+        case .undo: !pending.isEmpty || workspace.editHistory.availability(.undo).canApply
+        case .redo: workspace.editHistory.availability(.redo).canApply
+        }
+    }
+
+    /// What Escape steps out of now.
+    enum BackStep { case large, selection, checking, screen }
+
+    var backStep: BackStep {
+        if large != nil { return .large }
+        if !selection.selected.isEmpty { return .selection }
+        return checking != nil ? .checking : .screen
+    }
+
+    /// The one solid button on the screen, which Return presses.
+    enum SolidButton { case openCull, next, done, showInFinder, export }
+
+    /// Nil: there is none, or it can't be pressed now.
+    var solidButton: SolidButton? {
+        if photos.isEmpty { return isReading ? nil : .openCull }
+        if let large { return large.photo == shown.last ? .done : .next }
+        if isDone { return .showInFinder }
+        return isSending || sendable.isEmpty ? nil : .export
+    }
+
     func mainAction() {
-        if photos.isEmpty {
-            if !isReading { goToPick() }
-        } else if let large {
-            if large.photo == shown.last { toggleLarge() } else { move(.right, extending: false) }
-        } else if isDone {
-            showInFinder()
-        } else {
-            export()
+        switch solidButton {
+        case .openCull: goToPick()
+        case .next: move(.right, extending: false)
+        case .done: toggleLarge()
+        case .showInFinder: showInFinder()
+        case .export: export()
+        case nil: break
         }
     }
 }

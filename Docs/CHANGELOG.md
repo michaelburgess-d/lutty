@@ -4,6 +4,11 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **Press ? to see every key** — Every control shows its shortcut, and a panel lists all the keys that work on the screen you are on. Press or click one to use it, and Esc to close.
+- **Keys in order** — Tabs are ⌘1 to ⌘9 from top to bottom, and the pages inside a tab are ⌃1 to ⌃3. Z switches between fit and actual size, ⌘Return presses a tab's main button, and ⌥R matches to a reference.
+- **A key never does something else by surprise** — When a shortcut can't be used now, Lutty says why instead of running a different command. Keys you have changed keep working when a default clashes with them.
+- **More keys** — V switches the selected style off and on, O shows the mask, M mutes the microphone in Record, and R picks the next retouch tool.
+- **Keys on their controls** — Tooltips now show the shortcut on every control that has one, even while it is disabled.
 - **Style & Send** — Put one look, Auto and a crop on all your five-star photos at once, see each one as it will be sent, and export them with one button.
 - **Crops keep people in the frame** — Crops in Style & Send are placed around faces and people, and Check shows the photos where one doesn't fit.
 - **Exports keep the Mac awake** — The Mac no longer goes to sleep by itself during an export, and the display still can.

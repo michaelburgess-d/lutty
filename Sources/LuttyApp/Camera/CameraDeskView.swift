@@ -14,6 +14,11 @@ struct CameraDeskView: View {
         }
         .background(LuttyTheme.canvas.ignoresSafeArea())
         .foregroundStyle(LuttyTheme.primary)
+        .overlay(alignment: .topTrailing) {
+            // Below the bar, which holds the way out.
+            ShortcutGuideFloat(model: desk.workspace.shortcutGuide, place: .camera).padding(.top, 48)
+                .environmentObject(desk.workspace)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.camera.desk")
     }
@@ -112,8 +117,11 @@ private struct DeskTopBar: View {
             if desk.canSwitchScreen {
                 LuttySegments(title: "Camera", selection: Binding(get: { desk.screen != .pick }, set: { desk.show(shooting: $0) }),
                               choices: [LuttyChoice(false, "Pick"), LuttyChoice(true, "Shoot")], showsTitle: true,
-                              detail: { ($0 ? "Live view and the shutter." : "Choose pictures from the card.")
-                                  + (CameraDesk.tabSwitchesScreen ? " Tab switches." : "") })
+                              detail: { $0 ? "Live view and the shutter." : "Choose pictures from the card." },
+                              // Tab goes to the other one.
+                              key: { isShoot in
+                                  CameraDesk.tabSwitchesScreen && isShoot == (desk.screen == .pick) ? ControlKey.camera(.switchScreen) : nil
+                              })
                     .frame(width: 150)
                     .accessibilityIdentifier("lutty.camera.screens")
             } else {
@@ -124,8 +132,8 @@ private struct DeskTopBar: View {
             ReceiveControl(desk: desk, receiver: desk.receiver)
             if desk.screen == .pick, !desk.roll.items.isEmpty { piles }
             LuttyCloseButton(label: "Leave Camera",
-                             detail: "Go back to Lutty. The camera's settings go back too. Escape and ⌘W do the same.",
-                             accessibilityIdentifier: "lutty.camera.leave", action: desk.leave)
+                             detail: "Go back to Lutty. The camera's settings go back too.",
+                             accessibilityIdentifier: "lutty.camera.leave", key: ControlKey.camera(.leave), action: desk.leave)
         }
         .padding(.horizontal, 14)
         .frame(height: 48)
@@ -196,7 +204,8 @@ private struct DeskTopBar: View {
         HStack(spacing: 6) {
             ForEach(PickPile.allCases) { pile in
                 let count = desk.counts[pile] ?? 0
-                LuttyChip("\(pile.deskTitle) · \(count)", detail: tooltip(pile), isSelected: desk.pile == pile) { desk.choose(pile) }
+                LuttyChip("\(pile.deskTitle) · \(count)", detail: tooltip(pile), isSelected: desk.pile == pile,
+                          key: ControlKey.camera(.pile(pile))) { desk.choose(pile) }
                     .accessibilityLabel("\(pile == .picks ? "Five stars" : pile.deskTitle), \(count)")
                     .accessibilityIdentifier("lutty.camera.pile.\(pile)")
             }
@@ -207,9 +216,9 @@ private struct DeskTopBar: View {
 
     private func tooltip(_ pile: PickPile) -> String {
         switch pile {
-        case .picks: "Pictures with five stars, from the camera or from Lutty. New ones come first. Press 1."
-        case .review: "Not decided yet. Each burst is one picture, the best of it, and the blurred ones come last. Press 2."
-        case .all: "Everything on the card. Press 3."
+        case .picks: "Pictures with five stars, from the camera or from Lutty. New ones come first."
+        case .review: "Not decided yet. Each burst is one picture, the best of it, and the blurred ones come last."
+        case .all: "Everything on the card."
         }
     }
 }
@@ -255,6 +264,8 @@ struct DeskPanel<Extra: View>: View {
     var footnote: String?
     var actionTitle: String?
     var action: () -> Void = {}
+    /// Return presses the solid button. Each screen has its own name for that key.
+    var actionKey: ControlKey? = ControlKey.camera(.main)
     var others: [DeskChoice] = []
     @ViewBuilder var extra: () -> Extra
 
@@ -294,6 +305,7 @@ struct DeskPanel<Extra: View>: View {
                         .padding(.horizontal, 8)
                     }
                     .buttonStyle(LuttyButtonStyle(prominent: true))
+                    .optionTooltip(actionTitle, detail: title, key: actionKey)
                     .accessibilityLabel(actionTitle)
                     .accessibilityIdentifier("lutty.camera.panel.action")
                 }
@@ -314,8 +326,8 @@ struct DeskPanel<Extra: View>: View {
 
 extension DeskPanel where Extra == EmptyView {
     init(symbol: String, title: String, isWaiting: Bool = false, lines: [String], footnote: String? = nil, actionTitle: String? = nil,
-         action: @escaping () -> Void = {}, others: [DeskChoice] = []) {
+         action: @escaping () -> Void = {}, actionKey: ControlKey? = ControlKey.camera(.main), others: [DeskChoice] = []) {
         self.init(symbol: symbol, title: title, isWaiting: isWaiting, lines: lines, footnote: footnote, actionTitle: actionTitle,
-                  action: action, others: others) { EmptyView() }
+                  action: action, actionKey: actionKey, others: others) { EmptyView() }
     }
 }

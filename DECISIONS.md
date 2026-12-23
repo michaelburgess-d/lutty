@@ -91,6 +91,9 @@ Experimental work on `experiment/sony-a7c2`. Plan and research: [`Plans/sony-a7c
 - **Five stars is a pick (2026-12-23).** Lutty's pick and the camera's five stars are the same thing, and the app calls it five stars. Pictures starred on the camera come first and need no second choice. Build all of [Plan 188](Plans/188-pick-look-send-NEXT.md) now: pictures that appear at once for RAW and JPEG, choosing on the card, and one screen to style and send the picks.
 - **Make shortcuts easy to discover (2026-12-23).** Pressing `?` shows the key on every control that has one, and a panel over the inspector lists every shortcut that works on that screen or across the app. Build [Plan 189](Plans/189-shortcut-guide-NEXT.md) next, straight after Plan 188 and before the recording clock check.
 - **One rule for keys (2026-12-23).** The current mode wins, then the tab, then the whole app, so a letter may mean different things on different tabs. `⌘` keys and playback keep one meaning, `P` stays five stars, and a key that deletes or rejects never does something harmless elsewhere. Tabs are `⌘1`–`⌘9` in sidebar order, and pages inside a tab are `⌃1`–`⌃3`. Plan 189 lists every changed key.
+  - `⌘Return` presses the tab's main button, so on Batch it applies the edits. Exporting a batch has no key of its own.
+  - `⌘[` (Back to Composite) stays a command people can change, not a fixed key.
+  - The large main button of a tab draws its own key, so the guide puts no badge on it.
 - **Aim for the best workflow of any app:** quick and effective, without overwhelming anyone.
 
 ## 9. DJI Avata 2 (2026-12-23)

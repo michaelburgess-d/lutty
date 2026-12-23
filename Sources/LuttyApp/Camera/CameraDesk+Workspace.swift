@@ -175,12 +175,5 @@ extension DeskDestination {
 
 extension DeskDestination {
     /// The key that goes there from any picture.
-    var key: String? {
-        switch self {
-        case .whatsApp: "⌘C"
-        case .importFiles: "⌘S"
-        case .openInLutty: "⌘O"
-        default: nil
-        }
-    }
+    var key: String? { DeskKey.entry(for: .deliver(self))?.keys.first.map { ShortcutChord($0).display } }
 }

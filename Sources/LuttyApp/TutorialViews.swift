@@ -600,14 +600,11 @@ struct TutorialPanel: View {
             LuttyIconButton(
                 title: "Keyboard Shortcuts",
                 systemImage: "keyboard",
-                detail: "Browse, search, and customise keyboard shortcuts in Settings.",
-                showsTitle: true
-            ) {
-                OptionTooltips.dismissAll()
-                workspace.requestedSettingsSection = .shortcuts
-                if workspace.page != .settings { workspace.page = .settings }
-                workspace.showLayoutRegion(.inspector)
-            }
+                detail: "See every key that works on a screen. Settings › Shortcuts changes them.",
+                shortcut: .showShortcuts,
+                showsTitle: true,
+                action: workspace.toggleShortcutGuide
+            )
 
             LuttyIconButton(
                 title: "Settings",

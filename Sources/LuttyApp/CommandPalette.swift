@@ -450,13 +450,8 @@ extension Workspace {
             return
         }
         // A held compare key or a style audition would otherwise stay on while the palette has the keyboard.
-        shortcuts.cancelHeld()
-        compareMode = nil
-        StyleTileHoverController.shared.cancel(in: self)
-        TextPresetHoverPreviewHost.shared.cancel()
-        retouchSession.optionKeyHeld = false
-        retouchSession.spacePanHeld = false
-        OptionTooltips.dismissAll()
+        endHeldPreviews()
+        shortcutGuide.close()
         commandPalette.present(window: NSApp.keyWindow, entries: paletteEntries(),
                                media: paletteMediaSource(), selection: selection,
                                initialQuery: initialQuery)

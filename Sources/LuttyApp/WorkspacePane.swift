@@ -82,6 +82,7 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
                         inspectorWidth: width
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .modifier(ShortcutGuideCover(model: workspace.shortcutGuide))
                 } else {
                 HStack(alignment: .center, spacing: 8) {
                     LuttyPaneMasthead(title: title, page: page, inspectorWidth: width)
@@ -90,6 +91,7 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
                 .padding(.horizontal, LuttyTheme.paneInset)
                 .padding(.top, LuttyPaneMasthead.verticalPadding)
                 .padding(.bottom, 4)
+                VStack(spacing: 0) {
                 if page == .looks && workspace.showsStylesTargetHeader {
                     StylesEditingTargetHeader(workspace: workspace)
                         .padding(.horizontal, LuttyTheme.paneInset)
@@ -119,6 +121,8 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
                     inspectorScrollContainer
                         .tutorialViewport(.inspector)
                 }
+                }
+                .modifier(ShortcutGuideCover(model: workspace.shortcutGuide))
                 }
             }
             .frame(width: width)

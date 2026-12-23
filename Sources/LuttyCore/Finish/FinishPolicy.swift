@@ -414,45 +414,63 @@ public struct FinishKey: Equatable, Sendable {
         self.control = control
     }
 
+    public enum Group: String, Sendable {
+        case photos = "Photos"
+        case send = "Style & Send"
+        case screen = "This Screen"
+    }
+
     public struct Entry: Sendable {
-        public var action: FinishCommand
-        /// As it is shown, such as "↩".
-        public var display: String
+        /// The control that does the same has it too.
+        public var id: String
         public var title: String
-        fileprivate var codes: [UInt16] = []
-        fileprivate var character: String?
-        fileprivate var command = false, shift = false, control = false
+        public var group: Group
+        public var action: FinishCommand
+        public var chords: [ShortcutChord]
+        /// What it is called together with the ones beside it that have the same row.
+        public var row: String?
     }
 
     public static let list: [Entry] = [
-        .init(action: .main, display: "↩", title: "Export, or the next photo in the large view", codes: [36, 76]),
-        .init(action: .move(.left, extending: false), display: "←", title: "Previous photo", codes: [123]),
-        .init(action: .move(.right, extending: false), display: "→", title: "Next photo", codes: [124]),
-        .init(action: .move(.up, extending: false), display: "↑", title: "Row above", codes: [126]),
-        .init(action: .move(.down, extending: false), display: "↓", title: "Row below", codes: [125]),
-        .init(action: .move(.left, extending: true), display: "⇧←", title: "Select to the left", codes: [123], shift: true),
-        .init(action: .move(.right, extending: true), display: "⇧→", title: "Select to the right", codes: [124], shift: true),
-        .init(action: .move(.up, extending: true), display: "⇧↑", title: "Select to the row above", codes: [126], shift: true),
-        .init(action: .move(.down, extending: true), display: "⇧↓", title: "Select to the row below", codes: [125], shift: true),
-        .init(action: .large, display: "Space", title: "Show large, or back to the grid", codes: [49]),
-        .init(action: .openInEditor, display: "E", title: "Open in the editor", character: "e"),
-        .init(action: .remove, display: "X", title: "Clear the stars and leave it out", character: "x"),
-        .init(action: .auto, display: "A", title: "Auto on or off", character: "a"),
-        .init(action: .selectAll, display: "⌘A", title: "Select all", character: "a", command: true),
-        .init(action: .undo, display: "⌘Z", title: "Undo", character: "z", command: true),
-        .init(action: .redo, display: "⇧⌘Z", title: "Redo", character: "z", command: true, shift: true),
-        .init(action: .back, display: "Esc", title: "Back", codes: [53]),
-        .init(action: .leave, display: "⌘W", title: "Leave", character: "w", command: true),
-        .init(action: .fullScreen, display: "⌃⌘F", title: "Full screen", character: "f", command: true, control: true),
+        .init(id: "finish.previous", title: "Previous Photo", group: .photos, action: .move(.left, extending: false),
+              chords: [.init("left")], row: "Previous or Next Photo"),
+        .init(id: "finish.next", title: "Next Photo", group: .photos, action: .move(.right, extending: false),
+              chords: [.init("right")], row: "Previous or Next Photo"),
+        .init(id: "finish.rowAbove", title: "Row Above", group: .photos, action: .move(.up, extending: false),
+              chords: [.init("up")], row: "Row Above or Below"),
+        .init(id: "finish.rowBelow", title: "Row Below", group: .photos, action: .move(.down, extending: false),
+              chords: [.init("down")], row: "Row Above or Below"),
+        .init(id: "finish.extendLeft", title: "Extend Selection to the Left", group: .photos, action: .move(.left, extending: true),
+              chords: [.init("left", .shift)], row: "Extend Selection"),
+        .init(id: "finish.extendRight", title: "Extend Selection to the Right", group: .photos, action: .move(.right, extending: true),
+              chords: [.init("right", .shift)], row: "Extend Selection"),
+        .init(id: "finish.extendUp", title: "Extend Selection to the Row Above", group: .photos, action: .move(.up, extending: true),
+              chords: [.init("up", .shift)], row: "Extend Selection"),
+        .init(id: "finish.extendDown", title: "Extend Selection to the Row Below", group: .photos, action: .move(.down, extending: true),
+              chords: [.init("down", .shift)], row: "Extend Selection"),
+        .init(id: "finish.selectAll", title: "Select All", group: .photos, action: .selectAll, chords: [.init("a", .command)]),
+        .init(id: "finish.large", title: "Show Large", group: .photos, action: .large, chords: [.init("space")]),
+        .init(id: "finish.edit", title: "Open in Editor", group: .photos, action: .openInEditor, chords: [.init("e")]),
+        .init(id: "finish.remove", title: "Clear Stars and Leave Out", group: .photos, action: .remove, chords: [.init("x")]),
+
+        .init(id: "finish.auto", title: "Auto On or Off", group: .send, action: .auto, chords: [.init("a")]),
+        .init(id: "finish.main", title: "Press the Solid Button", group: .send, action: .main, chords: [.init("return")]),
+        .init(id: "finish.undo", title: "Undo", group: .send, action: .undo, chords: [.init("z", .command)], row: "Undo or Redo"),
+        .init(id: "finish.redo", title: "Redo", group: .send, action: .redo, chords: [.init("z", [.command, .shift])],
+              row: "Undo or Redo"),
+
+        .init(id: "finish.back", title: "Back", group: .screen, action: .back, chords: [.init("escape")]),
+        .init(id: "finish.leave", title: "Leave Style & Send", group: .screen, action: .leave, chords: [.init("w", .command)]),
+        .init(id: "finish.fullScreen", title: "Full Screen", group: .screen, action: .fullScreen,
+              chords: [.init("f", [.command, .control])]),
     ]
+
+    public static func entry(for action: FinishCommand) -> Entry? { list.first { $0.action == action } }
 
     /// Nil: the screen has no use for the key.
     public var action: FinishCommand? {
-        guard !option else { return nil }
-        return Self.list.first { entry in
-            entry.command == command && entry.shift == shift && entry.control == control
-                && (entry.codes.contains(code) || entry.character == character)
-        }?.action
+        let chord = ShortcutChord(code: code, character: character, command: command, shift: shift, option: option, control: control)
+        return Self.list.first { $0.chords.contains(chord) }?.action
     }
 
     /// ⌘ keys that still belong to macOS while the screen covers a project, as on the Camera page. Every other one could
@@ -461,5 +479,20 @@ public struct FinishKey: Equatable, Sendable {
         guard command, !control else { return false }
         if option { return !shift && character == "h" }
         return shift ? ["`", "~"].contains(character) : ["q", "h", "m", "`"].contains(character)
+    }
+}
+
+public extension ShortcutChord {
+    /// A press on a screen that handles its own keys, such as the Camera page. `character` is without modifiers.
+    init(code: UInt16, character: String, command: Bool = false, shift: Bool = false, option: Bool = false, control: Bool = false) {
+        let names: [UInt16: String] = [
+            36: "return", 76: "return", 48: "tab", 49: "space", 53: "escape", 123: "left", 124: "right", 125: "down", 126: "up",
+        ]
+        var modifiers: ShortcutModifiers = []
+        if command { modifiers.insert(.command) }
+        if shift { modifiers.insert(.shift) }
+        if option { modifiers.insert(.option) }
+        if control { modifiers.insert(.control) }
+        self.init(names[code] ?? character, modifiers)
     }
 }

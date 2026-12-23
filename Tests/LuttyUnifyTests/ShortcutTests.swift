@@ -33,9 +33,11 @@ struct ShortcutTests {
             }
         }
         // Every key of the finishing screen does what its table says, and none is there twice.
-        #expect(Set(FinishKey.list.map(\.display)).count == FinishKey.list.count)
+        let finishChords = FinishKey.list.flatMap(\.chords)
+        #expect(Set(finishChords).count == finishChords.count && Set(FinishKey.list.map(\.id)).count == FinishKey.list.count)
         for (key, action): (FinishKey, FinishCommand) in [
-            (.init(code: 36, character: "\r"), .main), (.init(code: 49, character: " "), .large), (.init(code: 53), .back),
+            (.init(code: 36, character: "\r"), .main), (.init(code: 76, character: "\u{3}"), .main),
+            (.init(code: 49, character: " "), .large), (.init(code: 53), .back),
             (.init(code: 124, shift: true), .move(.right, extending: true)), (.init(code: 0, character: "a"), .auto),
             (.init(code: 0, character: "a", command: true), .selectAll), (.init(code: 6, character: "z", command: true, shift: true), .redo),
             (.init(code: 7, character: "x"), .remove), (.init(code: 14, character: "e"), .openInEditor),
@@ -43,6 +45,14 @@ struct ShortcutTests {
             #expect(key.action == action)
         }
         #expect(FinishKey(code: 36, character: "\r", command: true).action == nil && FinishKey(code: 7, character: "x", command: true).action == nil)
+
+        // `?` opens the guide on both, so neither has another use for it.
+        for shift in [false, true] {
+            #expect(FinishKey(code: 44, character: "?", shift: shift).action == nil)
+            for screen: DeskScreen in [.connect, .pick, .shoot, .needsRemote, .webcam(deviceID: "1"), .transferOnly] {
+                #expect(DeskKey(code: 44, character: "?", shift: shift).command(on: screen) == nil)
+            }
+        }
 
         // The file commands and the camera keep the keys people know.
         let expected: [(ShortcutChord, ShortcutAction)] = [

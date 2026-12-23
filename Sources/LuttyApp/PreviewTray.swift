@@ -85,6 +85,7 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
     var onToggleTimeline: () -> Void = {}
     var onToggleMedia: () -> Void = {}
     var onShowInspector: () -> Void = {}
+    var onShowShortcuts: () -> Void = {}
     var onUndo: () -> Void = {}
     var onRedo: () -> Void = {}
     var onReturnToComposite: (() -> Void)? = nil
@@ -118,6 +119,7 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
         onToggleTimeline: @escaping () -> Void = {},
         onToggleMedia: @escaping () -> Void = {},
         onShowInspector: @escaping () -> Void = {},
+        onShowShortcuts: @escaping () -> Void = {},
         onUndo: @escaping () -> Void = {},
         onRedo: @escaping () -> Void = {},
         onReturnToComposite: (() -> Void)? = nil,
@@ -138,6 +140,7 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
         self.onToggleTimeline = onToggleTimeline
         self.onToggleMedia = onToggleMedia
         self.onShowInspector = onShowInspector
+        self.onShowShortcuts = onShowShortcuts
         self.onUndo = onUndo
         self.onRedo = onRedo
         self.onReturnToComposite = onReturnToComposite
@@ -253,6 +256,7 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
                     action: action(forToggleID: toggle.id)
                 )
             }
+            ShortcutsStatusItem(action: onShowShortcuts)
         }
     }
 
@@ -467,6 +471,7 @@ extension PreviewTray {
         onToggleTimeline: @escaping () -> Void = {},
         onToggleMedia: @escaping () -> Void = {},
         onShowInspector: @escaping () -> Void = {},
+        onShowShortcuts: @escaping () -> Void = {},
         onUndo: @escaping () -> Void = {},
         onRedo: @escaping () -> Void = {},
         onReturnToComposite: (() -> Void)? = nil,
@@ -485,6 +490,7 @@ extension PreviewTray {
             onToggleTimeline: onToggleTimeline,
             onToggleMedia: onToggleMedia,
             onShowInspector: onShowInspector,
+            onShowShortcuts: onShowShortcuts,
             onUndo: onUndo,
             onRedo: onRedo,
             onReturnToComposite: onReturnToComposite,
@@ -494,5 +500,16 @@ extension PreviewTray {
             jobsItem: { _ in jobsItem() },
             historyItem: historyItem
         )
+    }
+}
+
+/// Opens the shortcut guide, for someone who doesn't know its key yet.
+struct ShortcutsStatusItem: View {
+    let action: () -> Void
+
+    var body: some View {
+        StatusItem(id: "shortcuts", symbol: "keyboard", title: "Keyboard Shortcuts", showsTitle: false, active: false,
+                   tooltip: "Keyboard Shortcuts", detail: "Shows every key that works on this screen.",
+                   shortcut: .showShortcuts, action: action)
     }
 }

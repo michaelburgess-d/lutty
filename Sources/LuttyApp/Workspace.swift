@@ -218,6 +218,8 @@ final class Workspace: ObservableObject {
     let tutorials = GuidedTutorials()
     /// The ⌘K palette's search, results and local usage counts (CommandPalette.swift).
     let commandPalette = CommandPaletteModel()
+    /// Every key on this screen, opened with `?` (ShortcutGuidePanel.swift).
+    let shortcutGuide = ShortcutGuideModel()
     /// The palette's jump to a control or Settings section in progress (PaletteJump.swift).
     let paletteJump = PaletteJumpModel()
     /// Set once `frameFinder` exists so normal sessions avoid instantiating it eagerly.
@@ -484,7 +486,7 @@ final class Workspace: ObservableObject {
         pendingOpenBrushPresets = true
     }
     var previewFullscreen: Bool { !previewMode.showsEditorChrome }
-    private weak var previewWindow: NSWindow?
+    private(set) weak var previewWindow: NSWindow?
     private var requestedNativeFullscreen = false
     private var previewTransition: PreviewTransition?
     private var previewTransitionTimeout: Task<Void, Never>? {
