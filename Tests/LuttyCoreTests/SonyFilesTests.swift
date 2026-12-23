@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreMedia
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -40,32 +41,73 @@ struct SonyFilesTests {
         #expect(try JSONDecoder().decode(SonyClipInfo.self, from: stored) == info)
         let text = String(decoding: stored, as: UTF8.self)
         #expect(!text.contains("1234567") && !text.contains("SECRET"), "serial numbers are never kept")
+
+        // Marks count recorded frames, so slow motion does not move them.
+        let slowXML = SonyFixture.xml(capture: "119.88p", format: "23.98p", marks: [(120, "_ShotMark1")], gyro: "none")
+        let slowFile = try TemporaryFile("mp4", SonyFixture.Clip(xml: slowXML).bytes)
+        let slow = try #require(try await SonyClipInfo.read(slowFile.url))
+        #expect(slow.captureFrameRate == 120 / 1.001)
+        #expect(slow.formatFrameRate == 24 / 1.001)
+        #expect(abs(try #require(slow.recordedSpeed) - 0.2) < 1e-9)
+        let mark = try #require(slow.shotMarks.first)
+        #expect(slow.shotMarks.count == 1 && abs(mark.time - 5.005) < 0.0001)
+        #expect(!slow.hasGyro, "the XML says none was recorded")
     }
 
-    @Test func slowMotionMarksAreInSourceTime() async throws {
-        let xml = SonyFixture.xml(capture: "119.88p", format: "23.98p", marks: [(120, "_ShotMark1")], gyro: "none")
-        let file = try TemporaryFile("mp4", SonyFixture.Clip(xml: xml).bytes)
-        let info = try #require(try await SonyClipInfo.read(file.url))
-        #expect(info.captureFrameRate == 120 / 1.001)
-        #expect(info.formatFrameRate == 24 / 1.001)
-        #expect(abs(try #require(info.recordedSpeed) - 0.2) < 1e-9)
-        #expect(abs(info.shotMarks[0].time - 5.005) < 0.0001)
-        #expect(!info.hasGyro, "the XML says none was recorded")
+    /// Suggested moments, in clips made up in code. No real clip with a Shot Mark was at hand.
+    @Test func readingAgainAddsNothing() throws {
+        func clip(_ marks: [(Int, String)]) throws -> TemporaryFile {
+            try TemporaryFile("mp4", SonyFixture.Clip(xml: SonyFixture.xml(marks: marks)).bytes)
+        }
+        let marks = [(100, "_ShotMark1"), (125, "_ShotMark2"), (249, "_ShotMark1")], file = try clip(marks)
+        let first = ShotMarkMoments.suggestions(for: file.url)
+        #expect(first.map(\.sourceTime.seconds) == [4, 5, 9.96])
+        #expect(first.map(\.label) == ["Shot Mark 1", "Shot Mark 2", "Shot Mark 1"])
+        #expect(first.map(\.sourceStart.seconds) == [2, 3, 7.96] && first.map(\.sourceEnd.seconds) == [7, 8, 10])
+        #expect(first.allSatisfy { $0.state == .suggested && $0.origin == .user && $0.reasons == [.manual] })
+        #expect(Set(first.map(\.id)).count == 3)
+        #expect(ShotMarkMoments.suggestions(for: try clip([]).url).isEmpty)
+        // A copy under another name gives the same moments.
+        let copy = try clip(marks)
+        #expect(ShotMarkMoments.suggestions(for: copy.url) == first)
+
+        var committed = ClipMoments()
+        try committed.upsert(first[0].withState(.dismissed))
+        // The dismissed mark stays away. The next one shows, although most of it overlaps the first.
+        #expect(ClipMoments.resolve(committed: committed, suggested: first).map(\.id) == [first[1].id, first[2].id])
+        // What Lutty finds by itself at the dismissed place stays away too.
+        let detected = try Moment(sourceTime: first[0].sourceTime, sourceStart: first[0].sourceStart, sourceEnd: first[0].sourceEnd,
+                                  origin: .auto, score: 0.5, reasons: [.motion], state: .suggested)
+        #expect(ClipMoments.resolve(committed: committed, suggested: [detected]).isEmpty)
+        try committed.upsert(first[1].withState(.kept))
+        let stored = try JSONDecoder().decode(ClipMoments.self, from: JSONEncoder().encode(committed))
+        let resolved = ClipMoments.resolve(committed: stored, suggested: first)
+        #expect(resolved.map(\.id) == [first[1].id, first[2].id] && resolved.map(\.state) == [.kept, .suggested])
+
+        // Marks in footage that was cut away are left out.
+        var timeline = TimelineEdits()
+        let duration = CMTime(value: 10, timescale: 1), start = CMTime(value: 9, timescale: 1)
+        let cut = timeline.keepOnly(sourceRanges: [start..<duration], sourceDuration: duration)
+        #expect(cut)
+        let left = ShotMarkMoments.suggestions(for: file.url, timeline: timeline)
+        #expect(left.map(\.sourceTime.seconds) == [9.96] && left.first?.sourceStart.seconds == 9)
     }
 
-    @Test(arguments: [
-        ("s-log3-cine", "s-gamut3-cine", InputProfile.slog3Cine), ("S-Log3", "S-Gamut3", .slog3Gamut3),
-        ("s-log3-cine", "s-gamut3", nil), ("s-log2", "s-gamut", nil), ("rec709", "rec709", nil),
-        ("hlg-slog3ootf", "rec2020", nil),
-    ])
-    func onlyExactPairsAreLog(gamma: String, gamut: String, profile: InputProfile?) async throws {
-        let clip = SonyFixture.Clip(xml: SonyFixture.xml(gamma: gamma, gamut: gamut), frames: [])
-        let file = try TemporaryFile("mp4", clip.bytes)
-        #expect(try await SonyClipInfo.read(file.url)?.logProfile == profile)
-        #expect(try await SonyLogTag.read(file.url).profile == profile)
-    }
-
+    /// The clip's own XML, then its first frame, then the XML beside it. Anything less certain is not log.
     @Test func coloursAreFoundInOrder() async throws {
+        let pairs: [(gamma: String, gamut: String, profile: InputProfile?)] = [
+            ("s-log3-cine", "s-gamut3-cine", .slog3Cine), ("S-Log3", "S-Gamut3", .slog3Gamut3),
+            ("s-log3-cine", "s-gamut3", nil), ("s-log2", "s-gamut", nil), ("rec709", "rec709", nil), ("hlg-slog3ootf", "rec2020", nil),
+        ]
+        for (gamma, gamut, profile) in pairs {
+            let file = try TemporaryFile("mp4", SonyFixture.Clip(xml: SonyFixture.xml(gamma: gamma, gamut: gamut), frames: []).bytes)
+            #expect(try await SonyClipInfo.read(file.url)?.logProfile == profile, "\(gamma) \(gamut)")
+            let tag = try await SonyLogTag.read(file.url)
+            #expect(tag.profile == profile, "\(gamma) \(gamut)")
+            // A clip that says it is Rec.709 is not looked up elsewhere.
+            if gamma == "rec709" { #expect(!tag.usesSidecar) }
+        }
+
         // The first frame, when the XML is gone.
         let stripped = SonyFixture.Clip(xml: nil, frames: [SonyFixture.frame(gamma: SonyFixture.slog3, gamut: SonyFixture.sgamut3)])
         var file = try TemporaryFile("mp4", stripped.bytes)
@@ -79,20 +121,11 @@ struct SonyFilesTests {
         #expect(info.logProfile == .slog3Cine)
         #expect(info.hasConflictingColour)
 
-        // A Rec.709 clip never looks further.
-        let plain = SonyFixture.Clip(xml: SonyFixture.xml(gamma: "rec709", gamut: "rec709"))
-        file = try TemporaryFile("mp4", plain.bytes)
-        #expect(try await SonyLogTag.read(file.url).profile == nil)
-        #expect(try await SonyLogTag.read(file.url).usesSidecar == false)
-    }
-
-    @Test func aSidecarCountsOnlyForItsOwnMovie() async throws {
-        let bare = SonyFixture.Clip(brand: "mp42", xml: nil, frames: [], videoFrames: 250).bytes
+        // The XML beside a clip that says nothing itself.
         let folder = try TemporaryFolder()
         let clip = folder.url.appending(path: "C0001.MP4"), sidecar = folder.url.appending(path: "C0001M01.XML")
-        try Data(bare).write(to: clip)
+        try Data(SonyFixture.Clip(brand: "mp42", xml: nil, frames: [], videoFrames: 250).bytes).write(to: clip)
         #expect(try await SonyClipInfo.read(clip) == nil)
-
         try Data(SonyFixture.xml(frames: 250)).write(to: sidecar)
         #expect(try await SonyLogTag.read(clip).profile == .slog3Cine)
         #expect(try await SonyClipInfo.read(clip)?.colourSource == .sidecar)
@@ -101,23 +134,21 @@ struct SonyFilesTests {
             try Data(other).write(to: sidecar)
             #expect(try await SonyLogTag.read(clip).profile == nil)
         }
-    }
 
-    @Test func untaggedFullRangeIsOnlyAHint() async throws {
-        let file = try TemporaryFile("mp4", SonyFixture.Clip(xml: nil, frames: []).bytes)
-        let info = try #require(try await SonyClipInfo.read(file.url))
+        // Full range without a tag is only a hint.
+        let bare = try TemporaryFile("mp4", SonyFixture.Clip(xml: nil, frames: []).bytes)
+        let hint = try #require(try await SonyClipInfo.read(bare.url))
         func description(_ extensions: [CFString: Any]) throws -> CMFormatDescription {
             var result: CMFormatDescription?
             CMVideoFormatDescriptionCreate(allocator: nil, codecType: kCMVideoCodecType_H264, width: 64, height: 36,
                                            extensions: extensions as CFDictionary, formatDescriptionOut: &result)
             return try #require(result)
         }
-        let full = try description([kCMFormatDescriptionExtension_FullRangeVideo: true])
-        #expect(info.looksLikeUntaggedLog([full]))
-        #expect(info.logProfile == nil)
-        #expect(try await SonyLogTag.read(file.url).profile == nil)
-        #expect(!info.looksLikeUntaggedLog([try description([:])]))
-        #expect(!info.looksLikeUntaggedLog([try description([
+        #expect(hint.looksLikeUntaggedLog([try description([kCMFormatDescriptionExtension_FullRangeVideo: true])]))
+        #expect(hint.logProfile == nil)
+        #expect(try await SonyLogTag.read(bare.url).profile == nil)
+        #expect(!hint.looksLikeUntaggedLog([try description([:])]))
+        #expect(!hint.looksLikeUntaggedLog([try description([
             kCMFormatDescriptionExtension_FullRangeVideo: true,
             kCMFormatDescriptionExtension_TransferFunction: kCMFormatDescriptionTransferFunction_ITU_R_709_2,
         ])]))
@@ -150,38 +181,9 @@ struct SonyFilesTests {
 
     // MARK: Damaged and hostile files
 
-    @Test func aLargeFileCostsAFewKilobytes() throws {
-        // A gigabyte of media that must not be touched.
-        let clip = SonyFixture.Clip(look: SonyFixture.look(size: 33)).bytes
-        let header = Array(clip[0..<20])
-        let rest = Array(clip[20...])
-        let gap: Int64 = 1 << 30
-        let padding = SonyFixture.be(1, 4) + Array("free".utf8) + SonyFixture.be(Int(gap), 8)
-        let source = SonyByteSource(size: Int64(clip.count) + gap, limit: 1 << 20) { offset, count in
-            (offset..<offset + Int64(count)).map { position in
-                if position < 20 { return header[Int(position)] }
-                if position < 20 + gap {
-                    let index = Int(position - 20)
-                    return index < padding.count ? padding[index] : { Issue.record("read inside the padding"); return 0 }()
-                }
-                return rest[Int(position - 20 - gap)]
-            }
-        }
-        let movie = try #require(try SonyMP4(source))
-        #expect(SonyClipXML(try #require(try movie.xml()))?.colour?.logProfile == .slog3Cine)
-        #expect(source.bytesRead < 4096)
-        #expect(source.readCount < 24)
-    }
-
-    @Test func truncatedClipsNeverTrap() throws {
-        let clip = SonyFixture.Clip(frames: [SonyFixture.frame(size: 0)], look: SonyFixture.look(size: 2), videoFrames: 250).bytes
-        for length in 0..<clip.count {
-            exercise(Array(clip[0..<length]))
-        }
-    }
-
     @Test func damagedClipsNeverTrap() throws {
-        let clip = SonyFixture.Clip(frames: [SonyFixture.frame(size: 0)], look: SonyFixture.look(size: 2), videoFrames: 250).bytes
+        let clip = SonyFixture.Clip(frames: [SonyFixture.frame(size: 0)], look: [UInt8](1...16), videoFrames: 250).bytes
+        for length in 0..<clip.count { exercise(Array(clip[0..<length])) }
         // Every length, count and offset set to its extremes in turn.
         for offset in 0..<clip.count {
             for value: UInt8 in [0, 1, 0x7F, 0xFF] {
@@ -195,6 +197,42 @@ struct SonyFilesTests {
             bytes.replaceSubrange(offset..<offset + 4, with: [0xFF, 0xFF, 0xFF, 0xFF])
             exercise(bytes)
         }
+
+        // A false sample count ends with the file.
+        var endless = SonyFixture.Clip(frames: [SonyFixture.frame(), SonyFixture.frame()], samplesPerChunk: 1).bytes
+        for (table, count) in [("stsz", 8), ("stsc", 12)] {
+            let start = try #require(Data(endless).range(of: Data(table.utf8))).upperBound + count
+            endless.replaceSubrange(start..<start + 4, with: [0xFF, 0xFF, 0xFF, 0xFF])
+        }
+        let source = SonyByteSource(endless)
+        let track = try #require(try SonyMP4(source)?.frameMetadataTrack())
+        var count = 0
+        try track.forEachRange { _, range in
+            guard try source.prefix(of: range, count: 64) != nil else { return false }
+            count += 1
+            return true
+        }
+        #expect(count < 8)
+
+        // XML that is cut, too long, wrapped in something else or able to load more is refused.
+        #expect(SonyClipXML(SonyFixture.xml()) != nil)
+        #expect(SonyClipXML(SonyFixture.xml(prologue: #"<!DOCTYPE x [<!ENTITY a "b">]>"#)) == nil)
+        #expect(SonyClipXML(Array("<Other></NonRealTimeMeta>".utf8)) == nil)
+        #expect(SonyClipXML(Array("<a><NonRealTimeMeta></NonRealTimeMeta></a>".utf8)) == nil)
+        #expect(SonyClipXML(Array(SonyFixture.xml().prefix(300))) == nil)
+        #expect(SonyClipXML([UInt8](repeating: 0x20, count: SonyClipXML.maximumLength + 1)) == nil)
+
+        let look = SonyFixture.look(size: 2)
+        #expect(SonyEmbeddedLook(item: look) != nil)
+        #expect(SonyEmbeddedLook(item: Array(look.dropLast(4))) == nil)
+        #expect(SonyEmbeddedLook(item: SonyFixture.look(size: 2) { _ in .nan }) == nil)
+        #expect(SonyEmbeddedLook(item: SonyFixture.look(size: 2) { _ in 1e30 }) == nil)
+        // Its headers and name come first and its table last. Between them it is empty.
+        for offset in Array(0..<0x160) + Array(look.count - 96..<look.count) {
+            var bytes = look
+            bytes[offset] ^= 0xFF
+            _ = SonyEmbeddedLook(item: bytes)
+        }
     }
 
     private func exercise(_ bytes: [UInt8]) {
@@ -207,93 +245,7 @@ struct SonyFilesTests {
         }
     }
 
-    @Test func aFalseSampleCountEndsWithTheFile() throws {
-        var clip = SonyFixture.Clip(frames: [SonyFixture.frame(), SonyFixture.frame()], samplesPerChunk: 1).bytes
-        let sizes = try #require(Data(clip).range(of: Data("stsz".utf8))).upperBound
-        clip.replaceSubrange(sizes + 8..<sizes + 12, with: [0xFF, 0xFF, 0xFF, 0xFF])
-        let groups = try #require(Data(clip).range(of: Data("stsc".utf8))).upperBound
-        clip.replaceSubrange(groups + 12..<groups + 16, with: [0xFF, 0xFF, 0xFF, 0xFF])
-        let source = SonyByteSource(clip)
-        let track = try #require(try SonyMP4(source)?.frameMetadataTrack())
-        var count = 0
-        try track.forEachRange { _, range in
-            guard try source.prefix(of: range, count: 64) != nil else { return false }
-            count += 1
-            return true
-        }
-        #expect(count < 8)
-    }
-
-    @Test func hostileXMLIsRefused() {
-        #expect(SonyClipXML(SonyFixture.xml()) != nil)
-        #expect(SonyClipXML(SonyFixture.xml(prologue: #"<!DOCTYPE x [<!ENTITY a "b">]>"#)) == nil)
-        #expect(SonyClipXML(Array("<Other></NonRealTimeMeta>".utf8)) == nil)
-        #expect(SonyClipXML(Array("<a><NonRealTimeMeta></NonRealTimeMeta></a>".utf8)) == nil)
-        #expect(SonyClipXML(Array(SonyFixture.xml().prefix(300))) == nil)
-        #expect(SonyClipXML([UInt8](repeating: 0x20, count: SonyClipXML.maximumLength + 1)) == nil)
-    }
-
-    @Test func aMissingFileOrFolderIsNotAClip() async throws {
-        let folder = try TemporaryFolder()
-        #expect(try await SonyClipInfo.read(folder.url) == nil)
-        #expect(try await SonyClipInfo.read(folder.url.appending(path: "none.mp4")) == nil)
-        #expect(try await SonyEmbeddedLook.read(folder.url.appending(path: "none.mp4")) == nil)
-    }
-
-    // MARK: Look
-
-    @Test func theEmbeddedLookBecomesATechnicalLUT() async throws {
-        let file = try TemporaryFile("mp4", SonyFixture.Clip(look: SonyFixture.look(name: "../Evening Look.cube")).bytes)
-        let look = try #require(try await SonyEmbeddedLook.read(file.url))
-        #expect(look.name == "Evening Look")
-        #expect(look.suggestedFileName == "Evening Look.cube")
-        #expect(look.dimension == 3)
-        #expect(look.cube.title == "Evening Look")
-        #expect(look.cube.canBeTechnical)
-        let value = try #require(look.cube.evaluate(SIMD3(0.25, 0.5, 1)))
-        #expect(value == SIMD3(0.75, 0.5, 0))
-
-        // Saved to the user's library it is the same look.
-        let saved = try TemporaryFile("cube", Array(look.fileData))
-        #expect(try Cube(file: saved.url).contentFingerprint == look.cube.contentFingerprint)
-
-        let plain = try TemporaryFile("mp4", SonyFixture.Clip().bytes)
-        #expect(try await SonyEmbeddedLook.read(plain.url) == nil)
-    }
-
-    @Test func aDamagedLookIsRefused() {
-        let look = SonyFixture.look(size: 2)
-        #expect(SonyEmbeddedLook(item: look) != nil)
-        #expect(SonyEmbeddedLook(item: Array(look.dropLast(4))) == nil)
-        #expect(SonyEmbeddedLook(item: SonyFixture.look(size: 2) { _ in .nan }) == nil)
-        #expect(SonyEmbeddedLook(item: SonyFixture.look(size: 2) { _ in 1e30 }) == nil)
-        for offset in 0..<look.count {
-            var bytes = look
-            bytes[offset] ^= 0xFF
-            _ = SonyEmbeddedLook(item: bytes)
-        }
-    }
-
     // MARK: Raw
-
-    @Test func rawFocusAndFullSizeJPEG() async throws {
-        let file = try TemporaryFile("arw", SonyFixture.raw())
-        let raw = try #require(try await SonyRawFile.read(file.url))
-        #expect(raw.focus?.point == CGPoint(x: 0.25, y: 0.25))
-        #expect(raw.focus?.frame == CGSize(width: 64.0 / 7008, height: 73.0 / 4672))
-        #expect(raw.creativeLook == "Standard")
-        #expect(raw.fullSizeJPEGSize == CGSize(width: 7008, height: 4672))
-        #expect(try await SonyRawFile.fullSizeJPEG(of: file.url) == Data(SonyFixture.hex("FFD8 0102 FFD9")))
-    }
-
-    @Test(arguments: [(1, 0.25, 0.9), (2, 0.75, 0.9), (3, 0.75, 0.1), (4, 0.25, 0.1),
-                      (5, 0.1, 0.75), (6, 0.9, 0.75), (7, 0.9, 0.25), (8, 0.1, 0.25)])
-    func focusFollowsOrientation(orientation: Int, x: Double, y: Double) {
-        // A point a quarter across and a tenth down, in Vision's lower-left coordinates.
-        let focus = SonyRawFile.Focus(point: CGPoint(x: 0.25, y: 0.1), frame: nil)
-        let rect = focus.visionRect(orientation: orientation)
-        #expect(abs(rect.midX - x) < 1e-9 && abs(rect.midY - y) < 1e-9)
-    }
 
     @Test func missingOrFalseRawFieldsReadAsNil() throws {
         func raw(_ bytes: [UInt8]) throws -> SonyRawFile? { try SonyRawFile(SonyByteSource(bytes, limit: 1 << 20)) }

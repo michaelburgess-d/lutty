@@ -185,7 +185,7 @@ def main(argv=None) -> int:
         return 0
 
     if not PHOTO.is_file() and any(spec.needs_samples for spec in selected):
-        parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
+        parser.error("Run Scripts/samples/fetch-samples.sh to download and verify the CC0 RAW fixture.")
     if any(spec.needs_extra_samples for spec in selected) and not (SAMPLES / "Extra").is_dir():
         parser.error("Run Scripts/fetch-extra-samples.sh to download the extra media fixtures.")
     needs_ffmpeg = any(spec.needs_ffmpeg for spec in selected)

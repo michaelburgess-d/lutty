@@ -1,4 +1,4 @@
-"""Unified Swift Testing, Python CLI, parity, UI capture, and probe test orchestrator."""
+"""Unified Swift Testing, Python CLI, parity, and UI capture test orchestrator."""
 
 from __future__ import annotations
 
@@ -35,7 +35,6 @@ FAST_SERIAL_PATTERNS: tuple[str, ...] = (
     "RecordCaptureWriterTests",
     "RecordPlanTests",
     "AudioInfrastructureTests",
-    "AudioMatchProfilerTests",
     "AudioDeliveryMediaTests",
     "CameraLogDefaultsTests",
     "ExportPipelineTests",
@@ -60,23 +59,18 @@ FAST_SERIAL_PATTERNS: tuple[str, ...] = (
     "RetimedVideo",
     "RetimedPlayback",
     "VideoDecodeRangeTests",
-    "VideoTests",
     "ViewerParityTests",
-    "ViewerPlaybackTests",
     "ShotDetectionTests",
     "ShotGradingMediaParityTests",
     "ShotMatchTests",
     "AutomationShotMatchTests",
     "PhotosImportTests",
-    "RawFirstOpenProbeTests",
     "MediaMetadataTests",
     "MediaPlacesTests",
     "FolderAnalysisTests",
-    "RecipeFidelityTests",
     "ObjectTrackTests",
     "SemanticSearchTests",
     "CompositeRegionsTests",
-    "UnifyRenderTests",
     "UnifyParityTests",
     "UnifyExportSafetyTests",
     "UnifySoundtrackLoopTests",
@@ -87,17 +81,12 @@ FAST_SERIAL_PATTERNS: tuple[str, ...] = (
     "UnifyReleaseRecipeTests",
     "gopass",
     "exportStreamStopsOnCancel",
-    "cancellingFFmpeg",
     "openRouter",
     "generationPublication",
-    "generationCleanup",
     "generatedMediaDownloads",
     "productionStillExport",
-    "productionPresetEstimates",
     "customPNGPreservesAlpha",
-    "textCanvasScaleIsRenderedByStillExport",
     "exportPreviewAtViewerSize",
-    "complexityProbeDeadline",
     "autoFrame",
     "LookBakeTests",
     # The simulated camera answers against real deadlines, which a full parallel pass starves.
@@ -146,7 +135,7 @@ class TestUsageError(ValueError):
 
 
 def validate_swift_test_args(args: Sequence[str]) -> tuple[bool, bool]:
-    """Validate pass-through `swift test` options matching `Scripts/test.sh`.
+    """Validate options passed through to `swift test`.
 
     Returns `(can_split_fast, pass_no_parallel)`.
     """
@@ -206,8 +195,8 @@ def run_swift_tests(
     timeout: float | None = None,
     dry_run: bool = False,
 ) -> int:
-    """Build and run Swift Testing targets for `fast`, `media`, `all`, or `probes`."""
-    if tier not in {"fast", "media", "all", "probes"}:
+    """Build and run Swift Testing targets for `fast`, `media` or `all`."""
+    if tier not in {"fast", "media", "all"}:
         raise ValueError(f"Unsupported Swift test tier {tier!r}")
 
     can_split_fast, pass_no_parallel = validate_swift_test_args(extra_args)
@@ -215,39 +204,21 @@ def run_swift_tests(
     graph = parse_package_manifest(repo_root)
 
     env_extra = {"LUTTY_TEST_TIER": tier}
-    manifest_flags: list[str] = []
 
-    if tier == "probes":
-        if (repo_root / "Tests" / "LuttyProbesTests").is_dir() or "LuttyProbesTests" in graph.targets:
-            targets_to_build = ("LuttyProbesTests",)
-            probe_args = list(extra_args)
-            if not any(a == "--filter" or a.startswith("--filter=") for a in probe_args):
-                probe_args = ["--filter", r"^LuttyProbesTests\.", *probe_args]
-            env_extra["LUTTY_INCLUDE_PROBES"] = "1"
-            manifest_flags = ["--manifest-cache", "none"]
-        else:
-            targets_to_build = graph.non_probe_test_targets
-            probe_args = list(extra_args)
-            if not any(a == "--filter" or a.startswith("--filter=") for a in probe_args):
-                probe_args = ["--filter", "ProbeTests|SpikeTests", *probe_args]
-        can_split_fast = False
-        effective_extra = probe_args
-        env_extra["LUTTY_TEST_TIER"] = "all"
+    if changed:
+        changed_files = git_changed_files(repo_root, base_ref=base_ref)
+        affected = graph.affected_targets(changed_files)
+        targets_to_build = affected.affected_test_targets
+        if not targets_to_build:
+            print("[test] No Swift test targets affected by current changes.", file=sys.stderr)
+            return 0
+        print(
+            f"[test] --changed selected {len(targets_to_build)} test target(s): {', '.join(targets_to_build)}",
+            file=sys.stderr,
+        )
     else:
-        if changed:
-            changed_files = git_changed_files(repo_root, base_ref=base_ref)
-            affected = graph.affected_targets(changed_files)
-            targets_to_build = affected.affected_test_targets
-            if not targets_to_build:
-                print("[test] No Swift test targets affected by current changes.", file=sys.stderr)
-                return 0
-            print(
-                f"[test] --changed selected {len(targets_to_build)} test target(s): {', '.join(targets_to_build)}",
-                file=sys.stderr,
-            )
-        else:
-            targets_to_build = graph.non_probe_test_targets
-        effective_extra = list(extra_args)
+        targets_to_build = graph.test_targets
+    effective_extra = list(extra_args)
 
     use_native = _is_native_debug(config, backend)
     effective_timeout = float(timeout if timeout is not None else config.test.timeout_seconds)
@@ -262,7 +233,7 @@ def run_swift_tests(
             build_target = targets_to_build[0] if targets_to_build else "LuttyCoreTests"
             res = run_swift(
                 "build",
-                [*manifest_flags, "--target", build_target],
+                ["--target", build_target],
                 repo_root,
                 config,
                 configuration="debug",
@@ -278,12 +249,12 @@ def run_swift_tests(
                 print(res.stdout)
             elif res.returncode != 0:
                 return res.returncode
-            test_product_args = [*manifest_flags, "--test-product", build_target]
+            test_product_args = ["--test-product", build_target]
         else:
             for tgt in targets_to_build:
                 res = run_swift(
                     "build",
-                    [*manifest_flags, "--target", tgt],
+                    ["--target", tgt],
                     repo_root,
                     config,
                     configuration="debug",
@@ -299,12 +270,12 @@ def run_swift_tests(
                     print(res.stdout)
                 elif res.returncode != 0:
                     return res.returncode
-            test_product_args = list(manifest_flags)
+            test_product_args = []
 
         # If `--changed` selected a strict subset under native SwiftPM, narrow with `--filter`
         extra_with_scope = list(effective_extra)
         if changed and not any(a == "--filter" or a.startswith("--filter=") for a in extra_with_scope):
-            if set(targets_to_build) != set(graph.non_probe_test_targets):
+            if set(targets_to_build) != set(graph.test_targets):
                 pattern = "^(" + "|".join(re.escape(t) for t in targets_to_build) + ")\\."
                 extra_with_scope = ["--filter", pattern, *extra_with_scope]
                 can_split_local = False

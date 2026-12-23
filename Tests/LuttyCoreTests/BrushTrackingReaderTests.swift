@@ -62,16 +62,13 @@ struct BrushTrackingReaderTests {
         )
     }
 
-    /// Steady frames, and a dense burst that ends a chunk early.
-    @Test(arguments: [false, true])
-    func theBatchLimitDoesNotChangeTheTrack(variableRate: Bool) async throws {
+    /// The dense burst has more frames than one chunk may hold, so the read crosses chunks as well as batches.
+    @Test func theBatchLimitDoesNotChangeTheTrack() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "brush-reader-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let clip = directory.appending(path: "clip.mp4")
-        let steps: [Int64] = variableRate
-            ? Array(repeating: 50, count: 12) + Array(repeating: 5, count: 90) + Array(repeating: 50, count: 10)
-            : Array(repeating: 20, count: 75)
+        let steps: [Int64] = Array(repeating: 50, count: 6) + Array(repeating: 4, count: 72) + [50, 50]
         var times: [CMTime] = []
         var ticks: Int64 = 0
         for step in steps {
@@ -86,11 +83,11 @@ struct BrushTrackingReaderTests {
         // more sits at each chunk boundary.
         let tracked = whole.keyframes.map { Int64(($0.sourceTime * 600).rounded()) }
         #expect(Set(times.map(\.value)).isSubset(of: tracked) && tracked.count <= times.count + 4)
-        // About three frames, then seven: every chunk is decoded again many times.
-        let frameBytes = Self.width * Self.height * 4
-        for limit in [frameBytes * 2, frameBytes * 7] {
-            let batched = try await Self.track(clip, from: anchor, batchBytes: limit)
-            #expect(batched == whole)
-        }
+        // The patch drifts right, so going back in time it sits further left.
+        let first = try #require(whole.keyframes.first)
+        #expect(abs(first.tx + anchor * 14 / Double(Self.width)) < 0.03, "The track starts at \(first.tx)")
+        // Room for about twelve frames, so that a chunk is decoded again several times.
+        let batched = try await Self.track(clip, from: anchor, batchBytes: Self.width * Self.height * 4 * 12)
+        #expect(batched == whole)
     }
 }

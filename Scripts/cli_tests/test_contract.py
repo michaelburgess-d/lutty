@@ -10,7 +10,7 @@ import re
 import shutil
 import subprocess
 
-from .fixtures import tiny_png, write_png
+from .fixtures import inspect_still_metadata, tiny_png, write_jpeg_with_exif, write_png
 from .harness import ROOT, SAMPLES, digest, scenario
 
 
@@ -178,6 +178,31 @@ def hardening(cli, root):
     cli.call("export", "batch", root / "out", "--files-from", big_manifest, "--dry-run", expected=("E_USAGE", 2))
     cli.call("export", "batch", root / "out", "--files-from", "-", "--dry-run",
              stdin="a" * (16 * 1024 * 1024 + 1), expected=("E_USAGE", 2))
+
+
+@scenario(name="picture_privacy", tier="smoke", needs_samples=False, needs_ffmpeg=False, tags=("contract", "security"))
+def picture_privacy(cli, root):
+    """Every command that writes a picture leaves out where the photo was taken and with which camera."""
+    photo = root / "photo.jpg"
+    write_jpeg_with_exif(photo, latitude=51.5, longitude=-0.12, make="Test", model="Test Camera")
+    original = inspect_still_metadata([photo])[str(photo)]
+    assert original["hasGPS"] and original["model"] == "Test Camera", original
+    out = root / "out"
+    out.mkdir()
+    cli.call("workspace", "init")
+    cli.call("media", "add", photo)
+    cli.call("media", "select", photo)
+    cli.call("look", "preview", "warm", out / "look.jpg")
+    cli.call("look", "compare", "creative", out / "compare.jpg")
+    cli.call("view", "render", out / "view.jpg")
+    cli.call("export", "preview", out / "preview.jpg")
+    cli.call("frames", "treat", photo, out / "treat.jpg", without_workspace=True)
+    for command in ("frame", "export"):
+        subprocess.run([cli.binary, command, photo, out / f"{command}.jpg"], env=cli.env(), check=True, capture_output=True)
+    written = inspect_still_metadata(sorted(out.iterdir()))
+    assert len(written) == 7, written
+    leaks = {path: found for path, found in written.items() if found["hasGPS"] or "model" in found}
+    assert not leaks, leaks
 
 
 @scenario(name="settings", tier="smoke", needs_samples=False, needs_ffmpeg=False, tags=("contract", "settings"), legacy_suite="prototype")

@@ -912,11 +912,11 @@ final class CameraDesk: ObservableObject {
             let isHere = !outcome.ids.isEmpty && outcome.ids.allSatisfy(sources.isInPlace)
             text = isHere ? "Already on this Mac." : "Imported \(files.count == 1 ? files[0].lastPathComponent : "\(files.count) files") and checked."
         case .openInLutty:
-            finish(outcome.ids)
             guard !outcome.imports.isEmpty else {
                 fail(destination, FailureText(doing: doing, reason: outcome.failure ?? "Lutty cannot open this kind of file."))
                 return
             }
+            finish(outcome.ids)
             work = .idle
             settled(destination)
             // The hand-over leaves the desk, which cancels `workTask`. A cancelled task can't save or create a project.

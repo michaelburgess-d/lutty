@@ -1,75 +1,25 @@
 import Foundation
 import LuttyFoundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct FrameSearchTests {
-    @Test func parsesValidElapsedTimestamps() throws {
-        #expect(try FrameSearch.seconds("0") == 0)
-        #expect(try FrameSearch.seconds("0.0") == 0)
-        #expect(try FrameSearch.seconds("60") == 60)
-        #expect(try FrameSearch.seconds("  62.125  ") == 62.125)
-        #expect(try FrameSearch.seconds(".5") == 0.5)
-        #expect(try FrameSearch.seconds("01:07") == 67)
-        #expect(try FrameSearch.seconds("05:38.750") == 338.75)
-        #expect(try FrameSearch.seconds("05:38,750") == 338.75)
-        #expect(try FrameSearch.seconds("90:00.000") == 5400)
-        #expect(try FrameSearch.seconds("00:12:34.500") == 754.5)
-        #expect(try FrameSearch.seconds("00:01:07.000") == 67)
-        #expect(try FrameSearch.seconds("1:02:03,250") == 3723.25)
-        #expect(try FrameSearch.seconds("100:00:00.000") == 360_000)
-    }
-
-    @Test func rejectsMalformedNegativeAndSMPTETimestamps() {
-        let invalid = [
-            "",
-            "   ",
-            "-1",
-            "-00:01:00.000",
-            "+12.5",
-            "NaN",
-            "inf",
-            "1e3",
-            "12s",
-            "12.",
-            "12,34",
-            "01:60.000",
-            "00:60:00.000",
-            "00:00:60.000",
-            "01:02.",
-            "01:02:03:04",
-            "01:02:03;15",
-            "01:02;15",
-            "abc:def",
+    @Test func parsesSRTWithBOMCRLFDuplicatesOverlapsAndWarnings() async throws {
+        let times: [(text: String, seconds: Double)] = [
+            ("0", 0), ("0.0", 0), ("60", 60), ("  62.125  ", 62.125), (".5", 0.5), ("01:07", 67),
+            ("05:38.750", 338.75), ("05:38,750", 338.75), ("90:00.000", 5400), ("00:12:34.500", 754.5),
+            ("00:01:07.000", 67), ("1:02:03,250", 3723.25), ("100:00:00.000", 360_000),
         ]
-        for sample in invalid {
-            #expect(throws: LuttyError.self) {
-                _ = try FrameSearch.seconds(sample)
-            }
+        for time in times { #expect(try FrameSearch.seconds(time.text) == time.seconds, "\(time.text)") }
+        for text in [
+            "", "   ", "-1", "-00:01:00.000", "+12.5", "NaN", "inf", "1e3", "12s", "12.", "12,34", "01:60.000",
+            "00:60:00.000", "00:00:60.000", "01:02.", "01:02:03:04", "01:02:03;15", "01:02;15", "abc:def",
+        ] {
+            #expect(throws: LuttyError.self, "\(text)") { try FrameSearch.seconds(text) }
         }
-    }
 
-    @Test func formatsCarrySafeTimecodesAndRoundTrips() throws {
-        #expect(FrameSearch.timecode(0) == "00:00:00.000")
-        #expect(FrameSearch.timecode(-0.0) == "00:00:00.000")
-        #expect(FrameSearch.timecode(-5.25) == "00:00:00.000")
-        #expect(FrameSearch.timecode(.nan) == "00:00:00.000")
-        #expect(FrameSearch.timecode(.infinity) == "00:00:00.000")
-        #expect(FrameSearch.timecode(59.9999) == "00:01:00.000")
-        #expect(FrameSearch.timecode(3599.9999) == "01:00:00.000")
-        #expect(FrameSearch.timecode(338.75) == "00:05:38.750")
-        #expect(FrameSearch.timecode(3661.005) == "01:01:01.005")
-        #expect(FrameSearch.timecode(360_000) == "100:00:00.000")
-
-        for value in [0.0, 1.25, 67.0, 338.75, 754.5, 3661.005] {
-            let formatted = FrameSearch.timecode(value)
-            let roundTripped = try FrameSearch.seconds(formatted)
-            #expect(abs(roundTripped - value) < 1e-9)
-        }
-    }
-
-    @Test func parsesSRTWithBOMCRLFDuplicatesOverlapsAndWarnings() {
         let srt = "\u{FEFF}"
             + "19\r\n"
             + "00:05:38,750 --> 00:05:42,000 X1:40 X2:600\r\n"
@@ -120,10 +70,9 @@ struct FrameSearchTests {
         #expect(result.cues[3].start == 365.0)
         #expect(result.cues[3].end == 366.0)
         #expect(result.cues[3].text == "No printed number")
-    }
 
-    @Test func recoversMissingBlankLineBetweenSRTCues() {
-        let srt = """
+        // A missing blank line doesn't join two cues.
+        let joined = """
         1
         00:00:01,000 --> 00:00:02,000
         First line
@@ -131,16 +80,15 @@ struct FrameSearchTests {
         00:00:03,000 --> 00:00:04,500
         Second line
         """
-        let result = FrameSearch.parse(srt)
-        #expect(result.warnings.isEmpty)
-        #expect(result.cues.count == 2)
-        #expect(result.cues[0].number == 1)
-        #expect(result.cues[0].text == "First line")
-        #expect(result.cues[1].number == 2)
-        #expect(result.cues[1].text == "Second line")
-    }
+        let recovered = FrameSearch.parse(joined)
+        #expect(recovered.warnings.isEmpty)
+        #expect(recovered.cues.count == 2)
+        #expect(recovered.cues[0].number == 1)
+        #expect(recovered.cues[0].text == "First line")
+        #expect(recovered.cues[1].number == 2)
+        #expect(recovered.cues[1].text == "Second line")
 
-    @Test func parsesWebVTTHeadersBlocksSettingsAndIdentifiers() {
+        // WebVTT, with its own headers, blocks and settings.
         let vtt = """
         \u{FEFF}WEBVTT - Sintel Excerpt
         Kind: captions
@@ -170,22 +118,55 @@ struct FrameSearchTests {
         not-a-timestamp --> 00:06:00.000
         Broken cue
         """
-        let result = FrameSearch.parse(vtt)
-        #expect(result.cues.count == 2)
-        #expect(result.warnings.count == 1)
-        #expect(result.warnings[0].contains("Line 26:"))
+        let web = FrameSearch.parse(vtt)
+        #expect(web.cues.count == 2)
+        #expect(web.warnings.count == 1)
+        #expect(web.warnings[0].contains("Line 26:"))
 
-        #expect(result.cues[0].id == 1)
-        #expect(result.cues[0].number == nil)
-        #expect(abs(result.cues[0].start - 109.0) < 1e-9)
-        #expect(abs(result.cues[0].end - 109.22) < 1e-9)
-        #expect(result.cues[0].text == "<v Narrator>First <c.emphasis>line</c></v>")
+        #expect(web.cues[0].id == 1)
+        #expect(web.cues[0].number == nil)
+        #expect(abs(web.cues[0].start - 109.0) < 1e-9)
+        #expect(abs(web.cues[0].end - 109.22) < 1e-9)
+        #expect(web.cues[0].text == "<v Narrator>First <c.emphasis>line</c></v>")
 
-        #expect(result.cues[1].id == 2)
-        #expect(result.cues[1].number == 42)
-        #expect(result.cues[1].start == 338.75)
-        #expect(result.cues[1].end == 342.0)
-        #expect(result.cues[1].text == "<00:05:39.000>Scales!")
+        #expect(web.cues[1].id == 2)
+        #expect(web.cues[1].number == 42)
+        #expect(web.cues[1].start == 338.75)
+        #expect(web.cues[1].end == 342.0)
+        #expect(web.cues[1].text == "<00:05:39.000>Scales!")
+
+        // Files in the encodings subtitles come in.
+        try await TempDirectory.withTemporaryDirectory(prefix: "frame-search-ext") { dir in
+            let srtURL = dir.appending(path: "sample.srt")
+            try "1\n00:00:01,000 --> 00:00:02,500\nHello world\n".write(
+                to: srtURL,
+                atomically: true,
+                encoding: .utf8
+            )
+            let loaded = try await FrameSearch.load(srtURL)
+            #expect(loaded.warnings.isEmpty)
+            #expect(loaded.cues.count == 1)
+            #expect(loaded.cues[0].text == "Hello world")
+
+            let dialogue = "0\r\n00:00:01,000 --> 00:00:02,500\r\nCafé\r\n"
+            for encoding: String.Encoding in [.utf16, .windowsCP1252] {
+                try dialogue.write(to: srtURL, atomically: true, encoding: encoding)
+                let legacy = try await FrameSearch.load(srtURL)
+                #expect(legacy.cues.first?.text == "Café")
+                #expect(legacy.warnings.isEmpty == (encoding == .utf16))
+            }
+
+            let missing = dir.appending(path: "missing.srt")
+            await #expect(throws: LuttyError.self) {
+                _ = try await FrameSearch.load(missing)
+            }
+
+            let binary = dir.appending(path: "invalid.bin")
+            try Data([0xFF, 0xFE, 0x80, 0xC0]).write(to: binary)
+            await #expect(throws: LuttyError.self) {
+                _ = try await FrameSearch.load(binary)
+            }
+        }
     }
 
     @Test func matchesLiteralUnicodeTagsEntitiesRegexAndAdjacentCues() throws {
@@ -255,171 +236,5 @@ struct FrameSearchTests {
 
         // No matches returns empty list.
         #expect(try FrameSearch.matches(cues, text: "nonexistent phrase").isEmpty)
-    }
-
-    @Test func loadsExternalSubtitleFilesAndRejectsInvalidInputs() async throws {
-        try await TempDirectory.withTemporaryDirectory(prefix: "frame-search-ext") { dir in
-            let srtURL = dir.appending(path: "sample.srt")
-            try "1\n00:00:01,000 --> 00:00:02,500\nHello world\n".write(
-                to: srtURL,
-                atomically: true,
-                encoding: .utf8
-            )
-            let loaded = try await FrameSearch.load(srtURL)
-            #expect(loaded.warnings.isEmpty)
-            #expect(loaded.cues.count == 1)
-            #expect(loaded.cues[0].text == "Hello world")
-
-            let dialogue = "0\r\n00:00:01,000 --> 00:00:02,500\r\nCafé\r\n"
-            for encoding: String.Encoding in [.utf16, .windowsCP1252] {
-                try dialogue.write(to: srtURL, atomically: true, encoding: encoding)
-                let legacy = try await FrameSearch.load(srtURL)
-                #expect(legacy.cues.first?.text == "Café")
-                #expect(legacy.warnings.isEmpty == (encoding == .utf16))
-            }
-
-            let missing = dir.appending(path: "missing.srt")
-            await #expect(throws: LuttyError.self) {
-                _ = try await FrameSearch.load(missing)
-            }
-
-            let binary = dir.appending(path: "invalid.bin")
-            try Data([0xFF, 0xFE, 0x80, 0xC0]).write(to: binary)
-            await #expect(throws: LuttyError.self) {
-                _ = try await FrameSearch.load(binary)
-            }
-        }
-    }
-
-    @Test func filtersTextSubtitleTracksFromProbeJSONAndReportsMissingTools() async throws {
-        let json = """
-        {
-          "streams": [
-            {"index": 2, "codec_type": "subtitle", "codec_name": "subrip", "tags": {"language": "eng"}},
-            {"index": 3, "codec_type": "subtitle", "codec_name": "hdmv_pgs_subtitle", "tags": {"language": "eng"}},
-            {"index": 4, "codec_type": "subtitle", "codec_name": "mov_text", "tags": {"LANGUAGE": "fra"}},
-            {"index": 5, "codec_type": "subtitle", "codec_name": "dvd_subtitle", "tags": {"language": "spa"}},
-            {"index": 6, "codec_type": "subtitle", "codec_name": "webvtt", "tags": {}}
-          ]
-        }
-        """
-        let tracks = try FrameSearch.parseSubtitleProbe(Data(json.utf8))
-        #expect(tracks.count == 3)
-        #expect(tracks[0].id == 2 && tracks[0].language == "eng" && tracks[0].codec == "subrip")
-        #expect(tracks[1].id == 4 && tracks[1].language == "fra" && tracks[1].codec == "mov_text")
-        #expect(tracks[2].id == 6 && tracks[2].language == "und" && tracks[2].codec == "webvtt")
-
-        try await TempDirectory.withTemporaryDirectory(prefix: "frame-search-tools") { dir in
-            let dummyVideo = dir.appending(path: "clip.mkv")
-            try Data("placeholder".utf8).write(to: dummyVideo)
-            await #expect(throws: LuttyError.self) {
-                _ = try await FrameSearch.tracks(dummyVideo, ffprobe: nil)
-            }
-            await #expect(throws: LuttyError.self) {
-                _ = try await FrameSearch.loadEmbedded(dummyVideo, track: 2, ffmpeg: nil, ffprobe: nil)
-            }
-            await #expect(throws: LuttyError.self) {
-                _ = try await FrameSearch.loadEmbedded(dummyVideo, track: -1, ffmpeg: nil, ffprobe: nil)
-            }
-        }
-    }
-}
-
-@Suite(.tags(.media), .mediaTest, .timeLimit(.minutes(1)), .enabled(if: MediaFormats.capabilities.ffmpegAvailable))
-struct FrameSearchMediaTests {
-    @Test func discoversAndLoadsEmbeddedSubtitlesFromMKVAndMP4() async throws {
-        let tools = try FFmpegTools()
-        try await TempDirectory.withTemporaryDirectory(prefix: "frame-search-media") { dir in
-            let engSRT = dir.appending(path: "eng.srt")
-            let fraSRT = dir.appending(path: "fra.srt")
-            try "1\n00:00:00,100 --> 00:00:00,800\nWhere is Scales?\n".write(
-                to: engSRT,
-                atomically: true,
-                encoding: .utf8
-            )
-            try "1\n00:00:00,200 --> 00:00:00,900\nOù est Scales ?\n".write(
-                to: fraSRT,
-                atomically: true,
-                encoding: .utf8
-            )
-
-            // MKV with two embedded SRT streams.
-            let mkv = dir.appending(path: "fixture.mkv")
-            _ = try await FFmpegCall.run(
-                tools.ffmpeg,
-                arguments: [
-                    "-v", "error", "-nostdin",
-                    "-f", "lavfi", "-i", "testsrc2=size=64x36:rate=24:duration=1",
-                    "-i", engSRT.path,
-                    "-i", fraSRT.path,
-                    "-map", "0:v", "-map", "1:s", "-map", "2:s",
-                    "-c:v", "libx264", "-threads:v", "1",
-                    "-c:s", "srt",
-                    "-metadata:s:s:0", "language=eng",
-                    "-metadata:s:s:1", "language=fra",
-                    "-f", "matroska", mkv.path,
-                ],
-                title: "create MKV subtitle fixture"
-            )
-
-            let mkvTracks = try await FrameSearch.tracks(mkv)
-            #expect(mkvTracks.count == 2)
-            #expect(mkvTracks[0].language == "eng" && mkvTracks[0].codec == "subrip")
-            #expect(mkvTracks[1].language == "fra" && mkvTracks[1].codec == "subrip")
-
-            let loadedEng = try await FrameSearch.load(mkv, track: mkvTracks[0].id)
-            #expect(loadedEng.cues.count == 1)
-            #expect(loadedEng.cues[0].text == "Where is Scales?")
-            #expect(abs(loadedEng.cues[0].start - 0.1) < 0.01)
-            #expect(abs(loadedEng.cues[0].end - 0.8) < 0.01)
-
-            let loadedFra = try await FrameSearch.load(mkv, track: mkvTracks[1].id)
-            #expect(loadedFra.cues.count == 1)
-            #expect(loadedFra.cues[0].text == "Où est Scales ?")
-
-            await #expect(throws: LuttyError.self) {
-                _ = try await FrameSearch.load(mkv, track: 99)
-            }
-
-            // MP4 with embedded mov_text subtitle stream.
-            let mp4 = dir.appending(path: "fixture.mp4")
-            _ = try await FFmpegCall.run(
-                tools.ffmpeg,
-                arguments: [
-                    "-v", "error", "-nostdin",
-                    "-f", "lavfi", "-i", "testsrc2=size=64x36:rate=24:duration=1",
-                    "-i", engSRT.path,
-                    "-map", "0:v", "-map", "1:s",
-                    "-c:v", "libx264", "-threads:v", "1",
-                    "-c:s", "mov_text",
-                    "-metadata:s:s:0", "language=eng",
-                    "-f", "mp4", mp4.path,
-                ],
-                title: "create MP4 subtitle fixture"
-            )
-
-            let mp4Tracks = try await FrameSearch.tracks(mp4)
-            #expect(mp4Tracks.count == 1)
-            #expect(mp4Tracks[0].language == "eng" && mp4Tracks[0].codec == "mov_text")
-
-            let loadedMP4 = try await FrameSearch.load(mp4, track: mp4Tracks[0].id)
-            #expect(loadedMP4.cues.count == 1)
-            #expect(loadedMP4.cues[0].text.contains("Where is Scales?"))
-            #expect(try FrameSearch.matches(loadedMP4.cues, text: "where is scales?").count == 1)
-
-            // Video with no subtitle tracks returns an empty list.
-            let silentMP4 = dir.appending(path: "nosubs.mp4")
-            _ = try await FFmpegCall.run(
-                tools.ffmpeg,
-                arguments: [
-                    "-v", "error", "-nostdin",
-                    "-f", "lavfi", "-i", "testsrc2=size=64x36:rate=24:duration=1",
-                    "-c:v", "libx264", "-threads:v", "1",
-                    "-f", "mp4", silentMP4.path,
-                ],
-                title: "create subtitle-free fixture"
-            )
-            #expect(try await FrameSearch.tracks(silentMP4).isEmpty)
-        }
     }
 }

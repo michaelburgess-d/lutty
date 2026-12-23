@@ -116,9 +116,9 @@ struct Render {
         try folder.requireUnused(staging)
         switch extensionName {
         case "jpg", "jpeg":
-            try engine.context.writeJPEGRepresentation(of: image, to: staging, colorSpace: GradeEngine.sRGB)
+            try engine.context.writeJPEGRepresentation(of: image.withoutFileDetails, to: staging, colorSpace: GradeEngine.sRGB)
         case "png":
-            try engine.context.writePNGRepresentation(of: image, to: staging, format: .RGBA8,
+            try engine.context.writePNGRepresentation(of: image.withoutFileDetails, to: staging, format: .RGBA8,
                                                       colorSpace: GradeEngine.sRGB)
         default: throw CLIError.usage("Use a .jpg, .jpeg, or .png output path.")
         }

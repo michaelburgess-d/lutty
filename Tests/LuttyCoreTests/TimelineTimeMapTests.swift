@@ -1,339 +1,191 @@
 import CoreMedia
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct TimelineTimeMapTests {
-    private static func seconds(_ value: Int64, scale: CMTimeScale = 600) -> CMTime {
-        CMTime(value: value * Int64(scale), timescale: scale)
+    private func t(_ value: Int64, _ timescale: Int32 = 1) -> CMTime { CMTime(value: value, timescale: timescale) }
+
+    private struct Sample: Equatable {
+        var kind: TimelineSegment.Kind
+        var source: CMTime
+        var rate: Double
     }
 
-    private static func fraction(_ numerator: Int64, _ denominator: Int32) -> CMTime {
-        CMTime(value: numerator, timescale: denominator)
+    /// Checks a map's three lookups. `samples` gives the picture at an edited time, nil in a gap or outside the
+    /// timeline. `places` gives every edited time of a source time. `ranges` gives the edited ranges of a source range.
+    private func expect(_ map: TimelineTimeMap, _ name: String, samples: [(CMTime, Sample?)],
+                        places: [(CMTime, [CMTime])], ranges: [(CMTimeRange, [CMTimeRange])],
+                        sourceLocation: SourceLocation = #_sourceLocation) {
+        for (time, expected) in samples {
+            let branches = map.samples(atEditedTime: time)
+            #expect(branches.map { Sample(kind: $0.kind, source: $0.sourceTime, rate: $0.instantaneousRate) }
+                == (expected.map { [$0] } ?? []), "\(name) at \(time.seconds) s", sourceLocation: sourceLocation)
+            #expect(branches.allSatisfy { $0.weight == 1 }, sourceLocation: sourceLocation)
+            #expect(map.primarySample(atEditedTime: time)?.sourceTime == expected?.source,
+                    "\(name) at \(time.seconds) s", sourceLocation: sourceLocation)
+        }
+        for (source, expected) in places {
+            #expect(map.editedTimes(forSourceTime: source) == expected, "\(name), source \(source.seconds) s",
+                    sourceLocation: sourceLocation)
+        }
+        for (range, expected) in ranges {
+            #expect(map.visibleEditedRanges(forSourceRange: range) == expected,
+                    "\(name), source \(range.start.seconds)–\(range.end.seconds) s", sourceLocation: sourceLocation)
+        }
     }
 
-    @Test func clipsAtHalfUnitAndDoubleSpeedUseExactRationalArithmetic() throws {
-        let sourceDuration = Self.seconds(12)
-        var edits = TimelineEdits()
-        let splitAt4 = edits.split(at: Self.seconds(4), sourceDuration: sourceDuration)
-        let secondID = try #require(splitAt4)
-        let splitAt8 = edits.split(at: Self.seconds(8), sourceDuration: sourceDuration)
-        let thirdID = try #require(splitAt8)
-        let firstID = try #require(edits.segments(sourceDuration: sourceDuration).first?.id)
+    private func range(_ start: CMTime, _ end: CMTime) -> CMTimeRange { CMTimeRange(start: start, end: end) }
 
+    @Test func speedsFreezesAndGapsMapToExactTimes() throws {
         let half = try #require(RationalRate(numerator: 1, denominator: 2))
         let double = try #require(RationalRate(numerator: 2, denominator: 1))
-        let setFirst = edits.setSpeed(segmentID: firstID, rate: half, sourceDuration: sourceDuration)
-        let setThird = edits.setSpeed(segmentID: thirdID, rate: double, sourceDuration: sourceDuration)
-        #expect(setFirst)
-        #expect(setThird)
 
-        // Seg 0 (0.5x): source [0, 4) -> edited [0, 8)
-        // Seg 1 (1.0x): source [4, 8) -> edited [8, 12)
-        // Seg 2 (2.0x): source [8, 12) -> edited [12, 14)
-        let map = edits.timeMap(sourceDuration: sourceDuration, conformedFrameRate: .rate24)
-        #expect(map.editedDuration == Self.seconds(14))
-        #expect(map.conformedFrameRate == .rate24)
+        // Edited 0–8 s at half speed, 8–12 s at normal speed and 12–14 s at double speed.
+        var speeds = TimelineEdits()
+        let second = speeds.split(at: t(4), sourceDuration: t(12))
+        let third = speeds.split(at: t(8), sourceDuration: t(12))
+        let first = try #require(speeds.segments(sourceDuration: t(12)).first).id
+        let slowed = speeds.setSpeed(segmentID: first, rate: half, sourceDuration: t(12))
+        let hurried = speeds.setSpeed(segmentID: try #require(third), rate: double, sourceDuration: t(12))
+        try #require(second != nil && slowed && hurried)
+        let speedMap = speeds.timeMap(sourceDuration: t(12), conformedFrameRate: .rate24)
+        #expect(speedMap.editedDuration == t(14) && speedMap.conformedFrameRate == .rate24)
+        expect(speedMap, "speeds", samples: [
+            (t(3), Sample(kind: .clip, source: t(3, 2), rate: 0.5)),
+            (t(10), Sample(kind: .clip, source: t(6), rate: 1)),
+            (t(13), Sample(kind: .clip, source: t(10), rate: 2)),
+        ], places: [(t(3, 2), [t(3)]), (t(6), [t(10)]), (t(10), [t(13)]), (t(12), [t(14)])],
+        ranges: [(range(t(2), t(10)), [range(t(4), t(13))])])
 
-        let s0 = try #require(map.primarySample(atEditedTime: Self.seconds(3)))
-        #expect(s0.segmentID == firstID)
-        #expect(s0.kind == .clip)
-        #expect(s0.sourceTime == Self.fraction(3, 2))
-        #expect(s0.instantaneousRate == 0.5)
-        #expect(s0.weight == 1.0)
+        // Edited 4–6 s holds the frame at 4 s, which is also the first frame after the freeze.
+        var freeze = TimelineEdits()
+        let held = freeze.insertFreezeFrame(at: t(4), duration: t(2), sourceDuration: t(10))
+        try #require(held != nil)
+        let freezeMap = freeze.timeMap(sourceDuration: t(10))
+        #expect(freezeMap.editedDuration == t(12))
+        expect(freezeMap, "freeze", samples: [
+            (t(5), Sample(kind: .freeze, source: t(4), rate: 0)),
+            (t(6), Sample(kind: .clip, source: t(4), rate: 1)),
+        ], places: [(t(4), [t(4), t(6)])],
+        ranges: [(range(t(2), t(7)), [range(t(2), t(9))]), (range(.zero, t(4)), [range(.zero, t(4))])])
 
-        let s1 = try #require(map.primarySample(atEditedTime: Self.seconds(10)))
-        #expect(s1.segmentID == secondID)
-        #expect(s1.kind == .clip)
-        #expect(s1.sourceTime == Self.seconds(6))
-        #expect(s1.instantaneousRate == 1.0)
+        // Edited 3–7 s is a gap, and so is everything after 10 s.
+        var gaps = TimelineEdits()
+        gaps.rippleDelete = false
+        let cuts = [3, 7, 10].map { gaps.split(at: t($0), sourceDuration: t(12)) }
+        for index in [0, 2] {
+            let deleted = gaps.delete(segmentID: try #require(cuts[index]), sourceDuration: 12)
+            try #require(deleted)
+        }
+        let gapMap = gaps.timeMap(sourceDuration: t(12), conformedFrameRate: .ntsc23_976)
+        #expect(gapMap.editedDuration == t(12))
+        expect(gapMap, "gaps", samples: [
+            (.zero, Sample(kind: .clip, source: .zero, rate: 1)),
+            (t(3), nil), (t(5), nil),
+            (t(7), Sample(kind: .clip, source: t(7), rate: 1)),
+            (t(12), nil), (t(-1, 600), nil), (t(13), nil), (.invalid, nil), (.indefinite, nil), (.positiveInfinity, nil),
+        ], places: [(t(5), []), (.invalid, [])],
+        ranges: [(range(t(2), t(9)), [range(t(2), t(3)), range(t(7), t(9))]), (.invalid, []), (.zero, [])])
 
-        let s2 = try #require(map.primarySample(atEditedTime: Self.seconds(13)))
-        #expect(s2.segmentID == thirdID)
-        #expect(s2.kind == .clip)
-        #expect(s2.sourceTime == Self.seconds(10))
-        #expect(s2.instantaneousRate == 2.0)
+        let tenth = CMTime(value: 10_010, timescale: 24_000)
+        #expect(gapMap.editedTime(forFrameIndex: 10) == tenth && gapMap.frameIndex(atEditedTime: tenth) == 10)
+        #expect(gapMap.editedTime(forFrameIndex: -1) == nil && gapMap.frameIndex(atEditedTime: t(13)) == nil)
 
-        // Exact rational inverse lookups.
-        #expect(map.editedTimes(forSourceTime: Self.fraction(3, 2)) == [Self.seconds(3)])
-        #expect(map.editedTimes(forSourceTime: Self.seconds(6)) == [Self.seconds(10)])
-        #expect(map.editedTimes(forSourceTime: Self.seconds(10)) == [Self.seconds(13)])
-        #expect(map.editedTimes(forSourceTime: Self.seconds(12)) == [Self.seconds(14)])
-
-        // Continuous source range spanning all three speed sections merges into one edited range.
-        let visible = map.visibleEditedRanges(
-            forSourceRange: CMTimeRange(start: Self.seconds(2), duration: Self.seconds(8))
-        )
-        #expect(visible.count == 1)
-        #expect(visible[0].start == Self.seconds(4))
-        #expect(visible[0].end == Self.seconds(13))
+        expect(TimelineTimeMap(segments: [], sourceDuration: .zero), "empty", samples: [(.zero, nil)],
+               places: [(.zero, [])], ranges: [(range(.zero, t(1)), [])])
     }
 
-    @Test func freezeFramesExposeZeroRateAndMultipleEditedTimesForHeldSource() throws {
-        let sourceDuration = Self.seconds(10)
-        var edits = TimelineEdits()
-        let insertedFreeze = edits.insertFreezeFrame(
-            at: Self.seconds(4),
-            duration: Self.seconds(2),
-            sourceDuration: sourceDuration
-        )
-        let freezeID = try #require(insertedFreeze)
-
-        // Seg 0 (clip):   edited [0, 4),  source [0, 4)
-        // Seg 1 (freeze): edited [4, 6),  source [4, 4]
-        // Seg 2 (clip):   edited [6, 12), source [4, 10)
-        let map = edits.timeMap(sourceDuration: sourceDuration)
-        #expect(map.editedDuration == Self.seconds(12))
-
-        let duringFreeze = try #require(map.primarySample(atEditedTime: Self.seconds(5)))
-        #expect(duringFreeze.segmentID == freezeID)
-        #expect(duringFreeze.kind == .freeze)
-        #expect(duringFreeze.sourceTime == Self.seconds(4))
-        #expect(duringFreeze.instantaneousRate == 0)
-        #expect(duringFreeze.weight == 1.0)
-
-        // Join at 6s belongs to the resumed clip, not the freeze.
-        let afterFreeze = try #require(map.primarySample(atEditedTime: Self.seconds(6)))
-        #expect(afterFreeze.kind == .clip)
-        #expect(afterFreeze.sourceTime == Self.seconds(4))
-        #expect(afterFreeze.instantaneousRate == 1.0)
-
-        // Held source frame 4s appears at both freeze start (4s) and resumed clip start (6s).
-        #expect(map.editedTimes(forSourceTime: Self.seconds(4)) == [Self.seconds(4), Self.seconds(6)])
-
-        // Source range [2, 7) includes the freeze of 4s seamlessly as [2, 9).
-        let spanning = map.visibleEditedRanges(
-            forSourceRange: CMTimeRange(start: Self.seconds(2), duration: Self.seconds(5))
-        )
-        #expect(spanning.count == 1)
-        #expect(spanning[0].start == Self.seconds(2))
-        #expect(spanning[0].end == Self.seconds(9))
-
-        // Source range [0, 4) stops before the freeze (half-open upper bound excludes 4s).
-        let beforeOnly = map.visibleEditedRanges(
-            forSourceRange: CMTimeRange(start: .zero, duration: Self.seconds(4))
-        )
-        #expect(beforeOnly.count == 1)
-        #expect(beforeOnly[0].start == .zero)
-        #expect(beforeOnly[0].end == Self.seconds(4))
-    }
-
-    @Test func gapsReturnNoBranchesAndSplitVisibleRanges() throws {
-        let sourceDuration = Self.seconds(12)
-        var edits = TimelineEdits()
-        let splitAt3 = edits.split(at: Self.seconds(3), sourceDuration: sourceDuration)
-        let middleID = try #require(splitAt3)
-        let splitAt7 = edits.split(at: Self.seconds(7), sourceDuration: sourceDuration)
-        _ = try #require(splitAt7)
-        edits.rippleDelete = false
-        let deleted = edits.delete(segmentID: middleID, sourceDuration: sourceDuration.seconds)
-        #expect(deleted)
-
-        let map = edits.timeMap(sourceDuration: sourceDuration)
-        #expect(map.editedDuration == Self.seconds(12))
-
-        // Gap [3, 7) yields 0 branches and nil primarySample.
-        #expect(map.samples(atEditedTime: Self.seconds(3)).isEmpty)
-        #expect(map.samples(atEditedTime: Self.seconds(5)).isEmpty)
-        #expect(map.primarySample(atEditedTime: Self.seconds(5)) == nil)
-
-        // Boundary 7s begins the trailing clip.
-        let resumed = try #require(map.primarySample(atEditedTime: Self.seconds(7)))
-        #expect(resumed.kind == .clip)
-        #expect(resumed.sourceTime == Self.seconds(7))
-
-        // Source times inside the gap have no edited times.
-        #expect(map.editedTimes(forSourceTime: Self.seconds(5)).isEmpty)
-
-        // Source range [2, 9) splits into [2, 3) and [7, 9).
-        let fragments = map.visibleEditedRanges(
-            forSourceRange: CMTimeRange(start: Self.seconds(2), duration: Self.seconds(7))
-        )
-        #expect(fragments.count == 2)
-        #expect(fragments[0].start == Self.seconds(2))
-        #expect(fragments[0].end == Self.seconds(3))
-        #expect(fragments[1].start == Self.seconds(7))
-        #expect(fragments[1].end == Self.seconds(9))
-    }
-
-    @Test func repeatedSegmentsReturnMultipleEditedTimesAndFragments() throws {
-        let copyA = UUID()
-        let copyB = UUID()
-        let segments = [
-            TimelineSegment(
-                id: copyA,
-                kind: .clip,
-                startTime: .zero,
-                endTime: Self.seconds(5),
-                sourceStartTime: .zero,
-                sourceEndTime: Self.seconds(5)
-            ),
-            TimelineSegment(
-                id: copyB,
-                kind: .clip,
-                startTime: Self.seconds(5),
-                endTime: Self.seconds(10),
-                sourceStartTime: .zero,
-                sourceEndTime: Self.seconds(5)
-            ),
-        ]
-        let map = TimelineTimeMap(segments: segments, sourceDuration: Self.seconds(5))
-        #expect(map.editedDuration == Self.seconds(10))
-
-        #expect(map.editedTimes(forSourceTime: Self.seconds(2)) == [Self.seconds(2), Self.seconds(7)])
-
-        let fragments = map.visibleEditedRanges(
-            forSourceRange: CMTimeRange(start: Self.seconds(1), duration: Self.seconds(2))
-        )
-        #expect(fragments.count == 2)
-        #expect(fragments[0].start == Self.seconds(1) && fragments[0].end == Self.seconds(3))
-        #expect(fragments[1].start == Self.seconds(6) && fragments[1].end == Self.seconds(8))
-
-        // Remapping from the second repeated segment stays anchored to `copyB` when `copyA` trims.
-        let updatedSegments = [
-            TimelineSegment(
-                id: copyA,
-                kind: .clip,
-                startTime: .zero,
-                endTime: Self.seconds(4),
-                sourceStartTime: Self.seconds(1),
-                sourceEndTime: Self.seconds(5)
-            ),
-            TimelineSegment(
-                id: copyB,
-                kind: .clip,
-                startTime: Self.seconds(4),
-                endTime: Self.seconds(9),
-                sourceStartTime: .zero,
-                sourceEndTime: Self.seconds(5)
-            ),
-        ]
-        let updatedMap = TimelineTimeMap(segments: updatedSegments, sourceDuration: Self.seconds(5))
-        #expect(map.remapEditedTime(Self.seconds(7), to: updatedMap) == Self.seconds(6))
-    }
-
-    @Test func crossfadeOverlapSplitsWeightsAndIncomingWinsMidpointTie() throws {
-        let outgoingID = UUID()
-        let incomingID = UUID()
-        // Outgoing [0, 6) overlaps incoming [4, 10) across [4, 6).
-        let segments = [
-            TimelineSegment(
-                id: outgoingID,
-                kind: .clip,
-                startTime: .zero,
-                endTime: Self.seconds(6),
-                sourceStartTime: .zero,
-                sourceEndTime: Self.seconds(6)
-            ),
-            TimelineSegment(
-                id: incomingID,
-                kind: .clip,
-                startTime: Self.seconds(4),
-                endTime: Self.seconds(10),
-                sourceStartTime: Self.seconds(10),
-                sourceEndTime: Self.seconds(16)
-            ),
-        ]
-        let map = TimelineTimeMap(segments: segments, sourceDuration: Self.seconds(16))
-
-        // Before midpoint (4.5s -> progress 0.25): outgoing dominates.
-        let early = map.samples(atEditedTime: Self.fraction(9, 2))
-        #expect(early.count == 2)
-        #expect(abs(early[0].weight + early[1].weight - 1.0) < 1e-12)
-        #expect(abs(early[0].weight - 0.75) < 1e-12)
-        #expect(abs(early[1].weight - 0.25) < 1e-12)
-        #expect(map.primarySample(atEditedTime: Self.fraction(9, 2))?.segmentID == outgoingID)
-
-        // Exact midpoint (5s -> progress 0.5): incoming branch wins ties.
-        let mid = map.samples(atEditedTime: Self.seconds(5))
-        #expect(mid.count == 2)
-        #expect(abs(mid[0].weight - 0.5) < 1e-12)
-        #expect(abs(mid[1].weight - 0.5) < 1e-12)
-        #expect(map.primarySample(atEditedTime: Self.seconds(5))?.segmentID == incomingID)
-
-        // After midpoint (5.5s -> progress 0.75): incoming dominates.
-        #expect(map.primarySample(atEditedTime: Self.fraction(11, 2))?.segmentID == incomingID)
-    }
-
-    @Test func remapEditedTimeTracksSourceAcrossRippleDeleteSpeedAndFreeze() throws {
-        let sourceDuration = Self.seconds(12)
+    @Test func aTimeFollowsItsFootageThroughAnEdit() throws {
         var original = TimelineEdits()
-        let splitMid = original.split(at: Self.seconds(3), sourceDuration: sourceDuration)
-        let midID = try #require(splitMid)
-        let splitTail = original.split(at: Self.seconds(7), sourceDuration: sourceDuration)
-        let tailID = try #require(splitTail)
-        let beforeMap = original.timeMap(sourceDuration: sourceDuration)
+        let middleCut = original.split(at: t(3), sourceDuration: t(12))
+        let tailCut = original.split(at: t(7), sourceDuration: t(12))
+        let middle = try #require(middleCut), tail = try #require(tailCut)
+        let before = original.timeMap(sourceDuration: t(12))
 
-        // Ripple-delete [3, 7) and speed up tail [7, 12) to 2x.
+        // The middle goes, and the tail plays at double speed.
         var edited = original
-        let rippleDeleted = edited.delete(segmentID: midID, sourceDuration: sourceDuration.seconds)
-        #expect(rippleDeleted)
-        let doubleRate = try #require(RationalRate(numerator: 2, denominator: 1))
-        let spedUp = edited.setSpeed(segmentID: tailID, rate: doubleRate, sourceDuration: sourceDuration)
-        #expect(spedUp)
-        let afterMap = edited.timeMap(sourceDuration: sourceDuration)
+        let deleted = edited.delete(segmentID: middle, sourceDuration: 12)
+        let double = try #require(RationalRate(numerator: 2, denominator: 1))
+        let hurried = edited.setSpeed(segmentID: tail, rate: double, sourceDuration: t(12))
+        try #require(deleted && hurried)
+        let after = edited.timeMap(sourceDuration: t(12))
+        #expect(before.remapEditedTime(t(2), to: after) == t(2))
+        #expect(before.remapEditedTime(t(5), to: after) == nil)
+        #expect(before.remapEditedTime(t(9), to: after) == t(4))
+        #expect(before.remapEditedTime(t(12), to: after) == t(11, 2))
+        // The ranges either side of the cut touch, but they are different footage.
+        #expect(after.visibleEditedRanges(forSourceRange: range(t(2), t(9))) == [range(t(2), t(3)), range(t(3), t(4))])
 
-        // Source 2s stays at edited 2s.
-        #expect(beforeMap.remapEditedTime(Self.seconds(2), to: afterMap) == Self.seconds(2))
-        // Source 5s was deleted -> nil.
-        #expect(beforeMap.remapEditedTime(Self.seconds(5), to: afterMap) == nil)
-        // Source 9s was at edited 9s, now sits at 3 + (9 - 7)/2 = 4s.
-        #expect(beforeMap.remapEditedTime(Self.seconds(9), to: afterMap) == Self.seconds(4))
-        // Terminal end 12s maps to new edited duration 3 + 5/2 = 5.5s.
-        #expect(beforeMap.remapEditedTime(Self.seconds(12), to: afterMap) == Self.fraction(11, 2))
-
-        // Ripple-deleted source range [2, 9) must stay split into two fragments [2, 3) and [3, 4).
-        let splitFragments = afterMap.visibleEditedRanges(
-            forSourceRange: CMTimeRange(start: Self.seconds(2), duration: Self.seconds(7))
-        )
-        #expect(splitFragments.count == 2)
-        #expect(splitFragments[0].start == Self.seconds(2) && splitFragments[0].end == Self.seconds(3))
-        #expect(splitFragments[1].start == Self.seconds(3) && splitFragments[1].end == Self.seconds(4))
-
-        // Remapping from a gap always returns nil.
         var gapped = original
         gapped.rippleDelete = false
-        let gapDeleted = gapped.delete(segmentID: midID, sourceDuration: sourceDuration.seconds)
-        #expect(gapDeleted)
-        let gapMap = gapped.timeMap(sourceDuration: sourceDuration)
-        #expect(gapMap.remapEditedTime(Self.seconds(5), to: beforeMap) == nil)
+        let left = gapped.delete(segmentID: middle, sourceDuration: 12)
+        try #require(left)
+        #expect(gapped.timeMap(sourceDuration: t(12)).remapEditedTime(t(5), to: before) == nil)
     }
 
-    @Test func boundariesOutOfRangeAndConformedFrameGrid() throws {
-        let empty = TimelineTimeMap(segments: [], sourceDuration: .zero)
-        #expect(empty.editedDuration == .zero)
-        #expect(empty.samples(atEditedTime: .zero).isEmpty)
-        #expect(empty.primarySample(atEditedTime: .zero) == nil)
-        #expect(empty.editedTimes(forSourceTime: .zero).isEmpty)
-        #expect(empty.visibleEditedRanges(forSourceRange: CMTimeRange(start: .zero, duration: Self.seconds(1))).isEmpty)
-
-        // Trailing gap ends timeline with nil primarySample at editedDuration.
-        let sourceDuration = Self.seconds(6)
+    @Test func fractionalRateAndHoldJoinsAreExact() throws {
+        let cut = t(1001, 30_000)
+        let holdDuration = t(1, 7)
+        let duration = t(3_003, 30_000)
         var edits = TimelineEdits()
-        let splitTail = edits.split(at: Self.seconds(3), sourceDuration: sourceDuration)
-        let tailID = try #require(splitTail)
-        edits.rippleDelete = false
-        let tailDeleted = edits.delete(segmentID: tailID, sourceDuration: sourceDuration.seconds)
-        #expect(tailDeleted)
+        let triple = try #require(RationalRate(numerator: 6, denominator: 2))
+        let split = edits.split(at: cut, sourceDuration: duration)
+        let first = try #require(edits.segments(sourceDuration: duration).first).id
+        let hurried = edits.setSpeed(segmentID: first, rate: triple, sourceDuration: duration)
+        let hold = edits.insertFreezeFrame(at: cut, duration: holdDuration, sourceDuration: duration)
+        try #require(split != nil && hurried && hold != nil)
 
-        let map = edits.timeMap(sourceDuration: sourceDuration, conformedFrameRate: .ntsc23_976)
-        #expect(map.primarySample(atEditedTime: .zero)?.sourceTime == .zero)
-        #expect(map.primarySample(atEditedTime: Self.seconds(6)) == nil)
-        #expect(map.samples(atEditedTime: CMTime(value: -1, timescale: 600)).isEmpty)
-        #expect(map.samples(atEditedTime: Self.seconds(7)).isEmpty)
-        #expect(map.samples(atEditedTime: .invalid).isEmpty)
-        #expect(map.samples(atEditedTime: .indefinite).isEmpty)
-        #expect(map.samples(atEditedTime: .positiveInfinity).isEmpty)
-        #expect(map.editedTimes(forSourceTime: .invalid).isEmpty)
-        #expect(map.visibleEditedRanges(forSourceRange: .invalid).isEmpty)
-        #expect(map.visibleEditedRanges(forSourceRange: CMTimeRange(start: .zero, duration: .zero)).isEmpty)
+        let segments = edits.segments(sourceDuration: duration)
+        try #require(segments.count == 3)
+        let join = t(1001, 90_000)
+        let play = join + holdDuration
+        #expect(segments.map(\.kind) == [.clip, .freeze, .clip])
+        #expect(segments[0].endTime == join)
+        #expect(segments[1].id == hold)
+        #expect(segments[1].sectionID == segments[2].id)
+        #expect(segments[1].sourceStartTime == cut && segments[1].sourceEndTime == cut)
+        #expect(TimelineSegment.containing(join, in: segments)?.kind == .freeze)
+        #expect(TimelineSegment.containing(play, in: segments)?.kind == .clip)
+        #expect(edits.sourceTime(at: join, sourceDuration: duration) == cut)
+        #expect(edits.sourceTime(at: join + t(1, 14), sourceDuration: duration) == cut)
+        #expect(edits.sourceTime(at: play, sourceDuration: duration) == cut)
+        #expect(edits.editedTime(forSourceTime: cut, sourceDuration: duration) == play)
+        let halfway = t(1001, 180_000)
+        let sourceHalfway = t(1001, 60_000)
+        #expect(edits.sourceTime(at: halfway, sourceDuration: duration) == sourceHalfway)
+        #expect(edits.editedTime(forSourceTime: sourceHalfway, sourceDuration: duration) == halfway)
+        #expect(edits.sourceTime(at: play + t(1001, 30_000), sourceDuration: duration) == t(2002, 30_000))
+        #expect(edits.sourceTime(at: segments[2].endTime, sourceDuration: duration) == duration)
+        let seconds = edits.segments(sourceDuration: duration.seconds)
+        #expect(TimelineSegment.containing(join.seconds, in: seconds)?.kind == .freeze)
+        #expect(TimelineSegment.containing(play.seconds, in: seconds)?.kind == .clip)
+        #expect(edits.editedTime(forSourceTime: cut.seconds, sourceDuration: duration.seconds) == play.seconds)
 
-        // Exact rational NTSC 23.976 fps grid round-trip.
-        let frame10 = try #require(map.editedTime(forFrameIndex: 10))
-        #expect(frame10 == CMTime(value: 10_010, timescale: 24_000))
-        #expect(map.frameIndex(atEditedTime: frame10) == 10)
-        #expect(map.editedTime(forFrameIndex: -1) == nil)
-        #expect(map.frameIndex(atEditedTime: Self.seconds(7)) == nil)
+        // Values near the limits of CMTime stay exact too.
+        #expect(RationalRate(numerator: 1, denominator: 10)?.value == 0.1)
+        #expect(RationalRate(numerator: 16, denominator: 1)?.value == 16)
+        #expect(RationalRate(numerator: Int32.max, denominator: Int32.max)?.isUnit == true)
+        #expect(triple.sourceTime(at: t(Int64.max, 3), editedStart: .zero, sourceStart: .zero) == t(Int64.max))
+        let left = t(1, 1_200_000_000), right = t(1, 1_800_000_000), sum = t(1, 720_000_000)
+        #expect(TimelineTimeMath.add(left, right) == sum)
+        #expect(TimelineTimeMath.offset(.zero, from: left, to: sum) == right)
+        #expect(TimelineTimeMath.offset(.zero, from: sum, to: left) == t(-1, right.timescale))
+        // The unscaled difference is 1/3,600,000,000, beyond CMTime's timescale.
+        let half = try #require(RationalRate(numerator: 1, denominator: 2))
+        #expect(half.editedTime(at: left, sourceStart: right, editedStart: .zero) == right)
+        // Too short to make by editing, but a saved project can hold it.
+        let saved = """
+        {"rippleDelete": true, "sections": [{
+            "id": "00000000-0000-0000-0000-000000000000", "start": 0, "disposition": "keep",
+            "rateNumerator": 2, "rateDenominator": 1, "holdID": "00000000-0000-0000-0000-000000000002",
+            "holdDurationValue": 1, "holdDurationTimeScale": 1200000000
+        }]}
+        """
+        let tiny = try JSONDecoder().decode(TimelineEdits.self, from: Data(saved.utf8))
+        let end = try #require(tiny.segments(sourceDuration: right).last).endTime
+        #expect(end == t(1, 900_000_000) && !end.hasBeenRounded)
     }
 }

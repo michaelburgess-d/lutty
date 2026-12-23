@@ -5,7 +5,7 @@
 ## Quick start
 
 ```sh
-./Scripts/fetch-samples.sh
+./Scripts/samples/fetch-samples.sh
 ./Scripts/build-app.sh
 cli="$PWD/dist/lutty-cli"
 scratch=$(mktemp -d)
@@ -610,7 +610,7 @@ fixture="$scratch/unify-fixture"
 
 ## Parity inventory
 
-Plan 95 checks that every committed app edit is also available from the CLI. The full inventory is in `Tests/Resources/cli-parity.json`. It lists 335 app-side items (shortcut actions, `ui action` entries, workspace methods that record history, Automation step kinds, saved-edit fields and project types) against the 180 contract commands. Each row has a status (covered, partial or none), whether the CLI records undo history, and a proposed decision. Exemptions are proposals until the owner confirms them. Summary as of 5 December 2026:
+Plan 95 checks that every committed app edit is also available from the CLI. The full inventory is in `Tests/Resources/cli-parity.json`. It lists 536 app-side items (shortcut actions, `ui action` entries, workspace methods that record history, Automation step kinds, saved-edit fields and project types) against the 180 contract commands. Each row has a status (covered, partial or none), whether the CLI records undo history, and a proposed decision. Exemptions are proposals until the owner confirms them. Summary as of 5 December 2026:
 
 | Area | App action | CLI | Status | Decision |
 |---|---|---|---|---|
@@ -722,7 +722,7 @@ dist/lutty-cli updates show latest
 Requires the bundled video and LUTs, the checksum-verified Sony RAW fixture, and FFmpeg tools. The scripts use fresh temporary workspaces. Direct command tests and batch tests inspect actual media outputs.
 
 ```sh
-./Scripts/fetch-samples.sh
+./Scripts/samples/fetch-samples.sh
 swift test
 python3 Scripts/test_cli.py --suite prototype
 python3 Scripts/test_cli.py --suite full

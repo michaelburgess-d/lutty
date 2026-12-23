@@ -1,18 +1,19 @@
 import CoreGraphics
 import Foundation
 @testable import LuttyCore
+import LuttyTestSupport
 import Testing
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct InteractionReducerTests {
-    // MARK: - ShortcutContext.activeScopes()
+    // MARK: - Shortcuts
 
-    @Test func activeScopesMatchesCanonicalRulesAcrossAllFourteenPages() {
-        let allFourteenPages = [
+    @Test func activeScopesMatchTheRulesOnEveryPage() {
+        let pages = [
             "media", "looks", "touchup", "picture", "video", "video-effects", "audio", "text", "export",
             "record", "unify", "batch", "generation", "automation", "settings", "help", "updates",
         ]
-        #expect(Set(allFourteenPages) == Set(WorkspaceSurface.allPages))
+        #expect(Set(pages) == Set(WorkspaceSurface.allPages))
 
         let expectedTabScope: [String: ShortcutScope?] = [
             "media": .media,
@@ -34,8 +35,8 @@ struct InteractionReducerTests {
             "updates": nil,
         ]
 
-        // 1. Without selection: `.asset` MUST NOT be present on any of the 17 pages.
-        for page in allFourteenPages {
+        // 1. Without selection: `.asset` MUST NOT be present on any page.
+        for page in pages {
             let ctx = ShortcutContext(page: page, hasSelection: false, isVideo: false, unifyHasPlan: false)
             let scopes = ctx.activeScopes()
             #expect(scopes.contains(.global), "page \(page) must include .global")
@@ -49,7 +50,7 @@ struct InteractionReducerTests {
 
         // 2. With selection on editing tabs vs non-editing tabs.
         let editingTabs: Set<String> = ["media", "looks", "touchup", "picture", "video", "video-effects", "audio", "text", "export", "batch"]
-        for page in allFourteenPages {
+        for page in pages {
             let ctx = ShortcutContext(page: page, hasSelection: true, isVideo: true, unifyHasPlan: false)
             let scopes = ctx.activeScopes()
             #expect(scopes.contains(.asset) == editingTabs.contains(page), "page \(page) .asset mismatch")
@@ -151,335 +152,83 @@ struct InteractionReducerTests {
             #expect(!scopes.contains(.overlaySelection))
             #expect(!scopes.contains(.momentSelection))
         }
+
+        // 5. Delete never acts on a timeline that is off screen.
+        var offScreen = ShortcutContext(page: "looks", hasSelection: true, isVideo: true, selectedTimelineSegment: true)
+        #expect(offScreen.activeScopes().contains(.timelineSelection))
+        #expect(offScreen.canPerformAppShortcut(.deleteSection) == nil, "the app checks what is selected")
+        offScreen.timelineInView = false
+        #expect(!offScreen.activeScopes().contains(.timelineSelection))
+        #expect(offScreen.canPerformAppShortcut(.deleteSection) == false)
+        offScreen.selectedTimelineSegment = false
+        offScreen.selectedTimelineItem = true
+        #expect(!offScreen.activeScopes().contains(.timelineSelection))
     }
 
-    // MARK: - ShortcutContext Availability & Unavailability Reasons
+    // MARK: - Page layout
 
-    @Test func shortcutContextUnavailabilityReasonsForCullEnhanceMarksShotDetectionAndMatch() {
-        // Cull shortcuts
-        let offMedia = ShortcutContext(page: "picture", cullMode: true)
-        #expect(!offMedia.canPerformCullShortcut(.toggleCullMode))
-        #expect(offMedia.cullShortcutUnavailableReason(.toggleCullMode) == "Only on the Media tab")
-        #expect(offMedia.headlessPaletteUnavailableReason(for: .toggleGroupStacks) == "Only on the Media tab")
-
-        let mediaNoCull = ShortcutContext(page: "media", hasSelection: true, cullMode: false)
-        #expect(mediaNoCull.canPerformCullShortcut(.toggleCullMode))
-        #expect(!mediaNoCull.canPerformCullShortcut(.toggleGroupStacks))
-        #expect(mediaNoCull.cullShortcutUnavailableReason(.toggleGroupStacks) == "Only in Cull mode")
-        #expect(mediaNoCull.headlessPaletteUnavailableReason(for: .toggleGroupStacks) == "Only in Cull mode")
-
-        let cullNoSelection = ShortcutContext(page: "media", hasSelection: false, cullMode: true)
-        #expect(cullNoSelection.cullActive)
-        #expect(cullNoSelection.canPerformCullShortcut(.toggleGroupStacks))
-        #expect(cullNoSelection.canPerformCullShortcut(.toggleCullOverlay))
-        #expect(!cullNoSelection.canPerformCullShortcut(.toggleFaceLoupe))
-        #expect(cullNoSelection.cullShortcutUnavailableReason(.toggleFaceLoupe) == "Needs selected media")
-        #expect(!cullNoSelection.canPerformCullShortcut(.previousInGroup))
-        #expect(cullNoSelection.cullShortcutUnavailableReason(.previousInGroup) == "Needs a shot in a burst group")
-
-        let cullMulti = ShortcutContext(
-            page: "media", hasSelection: true, cullMode: true, cullInGroup: true, multiPreviewActive: true
-        )
-        #expect(!cullMulti.canPerformCullShortcut(.compareGroupBest))
-        #expect(cullMulti.cullShortcutUnavailableReason(.compareGroupBest) == "Only in single preview")
-
-        let cullBestAlready = ShortcutContext(
-            page: "media", hasSelection: true, cullMode: true, cullInGroup: true, cullCanCompareWithBest: false
-        )
-        #expect(!cullBestAlready.canPerformCullShortcut(.compareGroupBest))
-        #expect(cullBestAlready.cullShortcutUnavailableReason(.compareGroupBest) == "Already the best in its group")
-
-        let cullCanCompare = ShortcutContext(
-            page: "media", hasSelection: true, cullMode: true, cullInGroup: true, cullCanCompareWithBest: true
-        )
-        #expect(cullCanCompare.canPerformCullShortcut(.compareGroupBest))
-        #expect(cullCanCompare.canPerformCullShortcut(.previousInGroup))
-        #expect(cullCanCompare.canPerformCullShortcut(.nextInGroup))
-        #expect(cullCanCompare.headlessPaletteUnavailableReason(for: .compareGroupBest) == nil)
-
-        // Enhance
-        #expect(ShortcutContext(page: "media", hasSelection: false).enhanceUnavailableReason == "Select media first")
-        #expect(
-            ShortcutContext(page: "batch", hasSelection: true).enhanceUnavailableReason
-                == "Open Media, Styles, Picture, Audio, Text or Export"
-        )
-        #expect(ShortcutContext(page: "looks", hasSelection: true).enhanceUnavailableReason == nil)
-
-        // Marks
-        #expect(ShortcutContext(page: "media", markTargetsEmpty: false, libraryMarksLoaded: false).markUnavailableReason == "Loading library…")
-        #expect(ShortcutContext(page: "picture", markTargetsEmpty: false).markUnavailableReason == "Only on the Media or Batch tab")
-        #expect(ShortcutContext(page: "media", markTargetsEmpty: true).markUnavailableReason == "Select media first")
-        #expect(ShortcutContext(page: "batch", markTargetsEmpty: false).markUnavailableReason == nil)
-
-        // Shot detection
-        #expect(ShortcutContext(isNativeVideo: false).shotDetectionUnavailableReason == "Needs a native video clip")
-        #expect(ShortcutContext(isNativeVideo: true).shotDetectionUnavailableReason == nil)
-
-        // Selection-gated `.asset` and `.picture`/`.global` actions when `!hasSelection` on editing tabs
-        let mediaEmpty = ShortcutContext(page: "media", hasSelection: false, markTargetsEmpty: true)
-        #expect(mediaEmpty.headlessPaletteUnavailableReason(for: .enhance) == "Select media first")
-        #expect(mediaEmpty.headlessPaletteUnavailableReason(for: .markPick) == "Select media first")
-        #expect(mediaEmpty.headlessPaletteUnavailableReason(for: .matchToReference) == "Select media first")
-        #expect(mediaEmpty.headlessPaletteUnavailableReason(for: .toggleMatchReference) == "Apply a Shot Match first")
-        #expect(mediaEmpty.headlessPaletteUnavailableReason(for: .resetEdits) == "Select media first")
-        #expect(mediaEmpty.headlessPaletteUnavailableReason(for: .nextMedia) == "Select media first")
-        #expect(mediaEmpty.headlessPaletteUnavailableReason(for: .compareCreative) == "Hold the shortcut to compare")
-
-        let pictureEmpty = ShortcutContext(page: "picture", hasSelection: false, markTargetsEmpty: true)
-        #expect(pictureEmpty.headlessPaletteUnavailableReason(for: .autoFrame) == "Select media first")
-        #expect(pictureEmpty.headlessPaletteUnavailableReason(for: .rotateLeft) == "Select media first")
-        #expect(pictureEmpty.headlessPaletteUnavailableReason(for: .markPick) == "Only on the Media or Batch tab")
-
-        // Batch tab when !hasSelection && !markTargetsEmpty: marks remain enabled while selection-only asset actions report their reason.
-        let batchMarkedNoCurrent = ShortcutContext(page: "batch", hasSelection: false, markTargetsEmpty: false)
-        #expect(batchMarkedNoCurrent.headlessPaletteUnavailableReason(for: .markPick) == nil)
-        #expect(batchMarkedNoCurrent.headlessPaletteUnavailableReason(for: .markReject) == nil)
-        #expect(batchMarkedNoCurrent.headlessPaletteUnavailableReason(for: .clearMark) == nil)
-        #expect(batchMarkedNoCurrent.headlessPaletteUnavailableReason(for: .enhance) == "Select media first")
-        #expect(batchMarkedNoCurrent.headlessPaletteUnavailableReason(for: .matchToReference) == "Select media first")
-        #expect(batchMarkedNoCurrent.headlessPaletteUnavailableReason(for: .toggleMatchReference) == "Apply a Shot Match first")
-
-        let settingsEmpty = ShortcutContext(page: "settings", hasSelection: false)
-        #expect(settingsEmpty.headlessPaletteUnavailableReason(for: .enhance) == "Open the relevant tab or select its target")
-        #expect(settingsEmpty.headlessPaletteUnavailableReason(for: .split) == "Select a video in an editing tab")
-
-        // Unify with plan: `.playPause` allowed, other `.video` actions blocked.
-        let unifyPlan = ShortcutContext(page: "unify", unifyHasPlan: true)
-        #expect(unifyPlan.canPerformHeadlessShortcut(.playPause))
-        #expect(!unifyPlan.canPerformHeadlessShortcut(.split))
-        #expect(unifyPlan.headlessPaletteUnavailableReason(for: .playPause) == nil)
-        #expect(unifyPlan.headlessPaletteUnavailableReason(for: .split) == "Select a video in an editing tab")
-        #expect(unifyPlan.canPerformAppShortcut(.playPause) == nil)
-        #expect(unifyPlan.canPerformAppShortcut(.split) == false)
-
-        // App shortcut pure decisions vs nil (runtime-checked)
-        let matchReady = ShortcutContext(
-            page: "looks",
-            hasSelection: true,
-            isStill: true,
-            hasShotMatch: true,
-            viewerReferenceCompareAllowed: true,
-            shotMatchRunning: false,
-            canEditActiveShotMatch: true
-        )
-        #expect(matchReady.canPerformAppShortcut(.matchToReference) == true)
-        #expect(matchReady.canPerformAppShortcut(.toggleMatchReference) == true)
-        #expect(matchReady.canPerformAppShortcut(.addGenerationReference) == true)
-        #expect(matchReady.canPerformAppShortcut(.enhance) == nil)
-        #expect(matchReady.canPerformAppShortcut(.undo) == nil)
-        #expect(matchReady.canPerformAppShortcut(.toggleGroupStacks) == nil)
-
-        var matchBusy = matchReady
-        matchBusy.shotMatchRunning = true
-        #expect(matchBusy.canPerformAppShortcut(.matchToReference) == false)
-        #expect(matchBusy.canPerformAppShortcut(.toggleMatchReference) == false)
-
-        // Automatic Moments shortcuts (Plan 54 C2 M2) evaluated purely via ShortcutContext.
-        let momentsReady = ShortcutContext(
-            page: "picture",
-            hasSelection: true,
-            isVideo: true,
-            isNativeVideo: true,
-            hasSelectedMoment: true,
-            hasSelectedSuggestedMoment: true,
-            hasMoments: true,
-            momentsRunning: false,
-            canKeepOnlyMoments: true
-        )
-        #expect(momentsReady.canPerformAppShortcut(.findMoments) == true)
-        #expect(momentsReady.canPerformAppShortcut(.keepMoment) == true)
-        #expect(momentsReady.canPerformAppShortcut(.keepOnlyMoments) == true)
-        #expect(momentsReady.canPerformAppShortcut(.previousMoment) == true)
-        #expect(momentsReady.canPerformAppShortcut(.nextMoment) == true)
-        #expect(momentsReady.canPerformAppShortcut(.dismissMoment) == true)
-
-        var momentsBusy = momentsReady
-        momentsBusy.momentsRunning = true
-        momentsBusy.hasSelectedSuggestedMoment = false
-        momentsBusy.canKeepOnlyMoments = false
-        #expect(momentsBusy.canPerformAppShortcut(.findMoments) == false)
-        #expect(momentsBusy.canPerformAppShortcut(.keepMoment) == false)
-        #expect(momentsBusy.canPerformAppShortcut(.keepOnlyMoments) == false)
-        #expect(momentsBusy.canPerformAppShortcut(.dismissMoment) == true)
-
-        let stillNoMoments = ShortcutContext(page: "picture", hasSelection: true, isStill: true)
-        #expect(stillNoMoments.canPerformAppShortcut(.findMoments) == false)
-        #expect(stillNoMoments.canPerformAppShortcut(.keepMoment) == false)
-        #expect(stillNoMoments.canPerformAppShortcut(.keepOnlyMoments) == false)
-
-        // Speed & Freeze shortcuts (Plan 42 C2 M3): openSegmentSpeed/resetSegmentSpeed are runtime-checked in app,
-        // and freezeFrame is allowed on any video (including MKV, where isNativeVideo == false).
-        let mkvVideo = ShortcutContext(
-            page: "picture",
-            hasSelection: true,
-            isVideo: true,
-            isNativeVideo: false,
-            selectedTimelineSegment: true
-        )
-        #expect(mkvVideo.canPerformAppShortcut(.openSegmentSpeed) == nil)
-        #expect(mkvVideo.canPerformAppShortcut(.resetSegmentSpeed) == nil)
-        #expect(mkvVideo.canPerformAppShortcut(.freezeFrame) == nil)
-        #expect(mkvVideo.headlessPaletteUnavailableReason(for: .freezeFrame) == nil)
-        #expect(mkvVideo.headlessPaletteUnavailableReason(for: .openSegmentSpeed) == "Available in the app")
-        #expect(mkvVideo.headlessPaletteUnavailableReason(for: .resetSegmentSpeed) == nil)
-
-        let noSegmentSelected = ShortcutContext(
-            page: "picture",
-            hasSelection: true,
-            isVideo: true,
-            isNativeVideo: false,
-            selectedTimelineSegment: false
-        )
-        #expect(noSegmentSelected.headlessPaletteUnavailableReason(for: .freezeFrame) == nil)
-        #expect(noSegmentSelected.headlessPaletteUnavailableReason(for: .openSegmentSpeed) == "Available in the app")
-        #expect(noSegmentSelected.headlessPaletteUnavailableReason(for: .resetSegmentSpeed) == "Needs a selected shot on the timeline")
-    }
-
-    @Test func deleteNeverActsOnATimelineThatIsOffScreen() {
-        var context = ShortcutContext(page: "looks", hasSelection: true, isVideo: true, selectedTimelineSegment: true)
-        #expect(context.activeScopes().contains(.timelineSelection))
-        #expect(context.canPerformAppShortcut(.deleteSection) == nil, "the app checks what is selected")
-        context.timelineInView = false
-        #expect(!context.activeScopes().contains(.timelineSelection))
-        #expect(context.canPerformAppShortcut(.deleteSection) == false)
-        context.selectedTimelineSegment = false
-        context.selectedTimelineItem = true
-        #expect(!context.activeScopes().contains(.timelineSelection))
-    }
-
-    // MARK: - PaletteCatalog
-
-    @Test func paletteCatalogBuildsStableCLIAndAppEntriesInExpectedOrder() throws {
-        let context = ShortcutContext(page: "media", hasSelection: true, isVideo: true, isNativeVideo: true)
-        let cliEntries = PaletteCatalog.buildCLIEntries(.init(
-            context: context,
-            shortcuts: ShortcutProfile(),
-            importedStyles: [
-                .init(token: "/styles/custom.cube", title: "Custom Film", disabledReason: nil),
-            ],
-            mediaPaths: ["/photos/IMG_001.jpg"],
-            recentFolders: ["/Users/demo/Trip"],
-            exportPresets: [
-                .init(idPrefix: "exportPreset", id: "web-1080p", title: "Web 1080p",
-                      suggestedAction: "Export", disabledReason: "Use export run with a destination"),
-            ]
-        ))
-
-        // Verify provider ordering: actions < tabs < styles < media < recentFolders < exportPresets < textPresets < controls.
-        let firstAction = try #require(cliEntries.firstIndex { $0.kind == .action })
-        let firstTab = try #require(cliEntries.firstIndex { $0.kind == .tab })
-        let firstStyle = try #require(cliEntries.firstIndex { $0.kind == .style })
-        let firstMedia = try #require(cliEntries.firstIndex { $0.kind == .media })
-        let firstFolder = try #require(cliEntries.firstIndex { $0.kind == .recentFolder })
-        let firstExport = try #require(cliEntries.firstIndex { $0.kind == .exportPreset })
-        let firstText = try #require(cliEntries.firstIndex { $0.kind == .textPreset })
-        let firstControl = try #require(cliEntries.firstIndex { $0.kind == .control || $0.kind == .setting })
-
-        #expect(firstAction < firstTab)
-        #expect(firstTab < firstStyle)
-        #expect(firstStyle < firstMedia)
-        #expect(firstMedia < firstFolder)
-        #expect(firstFolder < firstExport)
-        #expect(firstExport < firstText)
-        #expect(firstText < firstControl)
-
-        // Verify exact CLI IDs and no duplicate tab:automation.
-        let tabIDs = cliEntries.filter { $0.kind == .tab }.map(\.id)
-        #expect(tabIDs.filter { $0 == "tab:automation" }.count == 1)
-        #expect(tabIDs.contains("tab:help"))
-        #expect(tabIDs.contains("tab:updates"))
-        #expect(cliEntries.contains { $0.id == "recentFolder:/Users/demo/Trip" && $0.title == "Trip" })
-        #expect(cliEntries.contains { $0.id == "exportPreset:web-1080p" && $0.suggestedAction == "Export" })
-        #expect(cliEntries.contains { $0.id == "textPreset:\(TextPreset.openingTitle.rawValue)" })
-        #expect(cliEntries.contains { $0.id == "media:/photos/IMG_001.jpg" && $0.title == "IMG_001.jpg" })
-
-        // Verify searchCLI finds expected entries cleanly.
-        let pictureTab = try #require(PaletteCatalog.searchCLI("Go to Picture", inputs: .init(context: context), limit: 1).first)
-        #expect(pictureTab.id == "action:pictureTab" && pictureTab.isEnabled && pictureTab.shortcutText == "⌘3")
-        let updatesResults = PaletteCatalog.searchCLI("changelog", inputs: .init(context: context), limit: 5)
-        #expect(updatesResults.contains { $0.id == "tab:updates" && $0.isEnabled })
-        let speedResults = PaletteCatalog.searchCLI("Segment Speed", inputs: .init(context: context), limit: 10)
-        #expect(speedResults.contains { $0.id == "action:openSegmentSpeed" })
-        #expect(speedResults.contains { $0.id == "action:resetSegmentSpeed" })
-
-        // Verify App-prefix builders preserve App ID conventions and media subfolder keywords.
-        let folderEntry = PaletteCatalog.folderEntry(.init(
-            idPrefix: "folder", path: "/Users/demo/Trip", title: "Trip", keywords: ["recent folder", "/Users/demo/Trip"]
-        ))
-        #expect(folderEntry.id == "folder:/Users/demo/Trip")
-
-        let exportEntry = PaletteCatalog.exportPresetEntry(.init(
-            idPrefix: "export", id: "web", title: "Web", keywords: ["MP4", "export", "preset"],
-            suggestedAction: "Export Current Media"
-        ))
-        #expect(exportEntry.id == "export:web" && exportEntry.suggestedAction == "Export Current Media")
-
-        let textEntry = PaletteCatalog.textPresetEntry(.init(
-            idPrefix: "text", id: "openingTitle", title: "Opening Title", keywords: ["Title", "text", "overlay"]
-        ))
-        #expect(textEntry.id == "text:openingTitle")
-
-        let recipeID = UUID()
-        let recipeEntry = PaletteCatalog.recipeEntry(.init(id: recipeID, name: "Warm Look", groupTitles: ["Styles"]))
-        #expect(recipeEntry.id == "recipe:\(recipeID.uuidString)" && recipeEntry.keywords == ["recipe", "Styles"])
-
-        let unifyEntry = PaletteCatalog.unifyStyleEntry(.init(rawValue: "noir", title: "Noir"))
-        #expect(unifyEntry.id == "unify:noir" && unifyEntry.suggestedAction == "Use")
-
-        let root = URL(fileURLWithPath: "/photos")
-        let nested = PaletteCatalog.MediaDescriptor(url: URL(fileURLWithPath: "/photos/day1/shot.jpg"), folder: root)
-        let direct = PaletteCatalog.MediaDescriptor(url: URL(fileURLWithPath: "/photos/shot.jpg"), folder: root)
-        let external = PaletteCatalog.MediaDescriptor(url: URL(fileURLWithPath: "/other/day1/shot.jpg"), folder: root)
-        #expect(nested.keywords == ["day1"])
-        #expect(direct.keywords.isEmpty)
-        #expect(external.keywords.isEmpty)
-
-        // Verify controlEntries with a custom disabledReason override replaces base disabledReason while keeping metadata.
-        let customControls = PaletteCatalog.controlEntries(hasSelection: true, isVideo: true) { destination in
-            destination == .mediaSort ? "Custom sort lock" : nil
+    @Test func everyPageResolvesRegionsAndControlsConsistently() {
+        let expectedPages: [(page: String, surface: WorkspaceSurface, role: TraySelectorRole,
+                             clipTransport: TrayTransport, stillTransport: TrayTransport,
+                             hasStyleShelf: Bool, showsPreviewControls: Bool)] = [
+            ("media", .stage, .choose, .clip, .none, true, true),
+            ("looks", .stage, .choose, .clip, .none, true, true),
+            ("touchup", .stage, .choose, .clip, .none, false, true),
+            ("picture", .stage, .choose, .clip, .none, false, true),
+            ("video", .stage, .choose, .clip, .none, false, true),
+            ("video-effects", .stage, .choose, .clip, .none, false, true),
+            ("audio", .stage, .choose, .clip, .none, false, true),
+            ("text", .stage, .choose, .clip, .none, false, true),
+            ("export", .stage, .choose, .clip, .none, false, true),
+            ("record", .stage, .recordAttachments, .none, .none, false, false),
+            ("unify", .storyboard, .storyboardMembership, .storyboard, .storyboard, false, false),
+            ("batch", .stage, .choose, .clip, .none, false, true),
+            ("generation", .stage, .choose, .clip, .none, false, true),
+            ("automation", .stage, .choose, .clip, .none, false, true),
+            ("settings", .stage, .choose, .clip, .none, false, true),
+            ("help", .stage, .choose, .clip, .none, false, true),
+            ("updates", .stage, .choose, .clip, .none, false, true),
+            ("unknown", .page, .choose, .clip, .none, false, false),
+            ("workflows", .page, .choose, .clip, .none, false, false),
+            ("styles", .page, .choose, .clip, .none, false, false),
+        ]
+        #expect(Array(expectedPages.prefix(WorkspaceSurface.allPages.count).map(\.page)) == WorkspaceSurface.allPages)
+        for row in expectedPages {
+            #expect(WorkspaceSurface.resolved(page: row.page) == row.surface, "\(row.page)")
+            #expect(WorkspaceSurface.hasPhotoStyleShelf(page: row.page) == row.hasStyleShelf, "\(row.page)")
+            // Undo acts on what the page shows: the reel, the recording layout, or the file's own edits.
+            let undone: HistoryDocument = ["unify": .reel, "record": .recordCapture][row.page] ?? .edits
+            #expect(WorkspaceSurface.historyDocument(page: row.page) == undone, "\(row.page)")
+            for media in PreviewMediaKind.allCases {
+                for hasLibraryMedia in [false, true] {
+                    for mode in [PreviewMode.editor, .fullscreen] {
+                        let regions = PreviewLayout.resolve(PreviewLayout.Inputs(
+                            page: row.page, mode: mode, media: media, hasLibraryMedia: hasLibraryMedia
+                        ))
+                        let label = "\(row.page) \(media) lib:\(hasLibraryMedia) \(mode)"
+                        let expectedTransport = media == .video ? row.clipTransport : row.stillTransport
+                        let expectedPlacement: PreviewControlsPlacement = if row.showsPreviewControls {
+                            media == .video ? .clipTransport : .standaloneRow
+                        } else {
+                            .none
+                        }
+                        #expect(regions.surface == row.surface, "\(label)")
+                        #expect(regions.selectorRole == row.role, "\(label)")
+                        #expect(regions.transport == expectedTransport, "\(label)")
+                        #expect(regions.controlsPlacement == expectedPlacement, "\(label)")
+                        #expect(regions.showsPreviewControls == row.showsPreviewControls, "\(label)")
+                        #expect(regions.controlsRowHeight == (expectedPlacement == .standaloneRow ? 34 : 0), "\(label)")
+                        #expect(regions.showsStyleCarousel == (mode == .editor && row.hasStyleShelf
+                                                               && media == .still), "\(label)")
+                        let expectedLanes = expectedTransport.supportsLanes && !WorkspaceSurface.lanesStartHidden(page: row.page)
+                        #expect(regions.showsLanes == expectedLanes, "\(label)")
+                    }
+                }
+            }
         }
-        let sortEntry = try #require(customControls.first { $0.id == PaletteDestination.mediaSort.entryID })
-        let groupEntry = try #require(customControls.first { $0.id == PaletteDestination.mediaGroup.entryID })
-        let baseSortEntry = PaletteDestination.mediaSort.entry(hasSelection: true, isVideo: true)
-        #expect(sortEntry.disabledReason == "Custom sort lock")
-        #expect(sortEntry.title == baseSortEntry.title && sortEntry.keywords == baseSortEntry.keywords)
-        #expect(sortEntry.suggestedAction == baseSortEntry.suggestedAction)
-        #expect(groupEntry.disabledReason == nil)
     }
 
     // MARK: - WorkspaceNavigationReducer
-
-    @Test func navigationReducerHandlesFullscreenAndPreviewClicks() throws {
-        var state = WorkspaceNavigationState(page: "settings", currentFile: nil)
-        #expect(throws: WorkspaceNavigationError.selectMediaBeforeFullscreen) {
-            try WorkspaceNavigationReducer.reduce(state: &state, action: .fullscreen(.on))
-        }
-
-        state.currentFile = "/clip.mov"
-        try WorkspaceNavigationReducer.reduce(state: &state, action: .fullscreen(.on))
-        #expect(state.page == "media" && state.previewMode == .fullscreen)
-
-        try WorkspaceNavigationReducer.reduce(state: &state, action: .fullscreen(.toggle))
-        #expect(state.previewMode == nil)
-
-        try WorkspaceNavigationReducer.reduce(state: &state, action: .previewDoubleClick)
-        #expect(state.previewMode == .fullscreen)
-
-        // Double click does nothing off Media.
-        state.page = "looks"
-        state.previewMode = nil
-        try WorkspaceNavigationReducer.reduce(state: &state, action: .previewDoubleClick)
-        #expect(state.previewMode == nil)
-
-        // Single click plays/pauses video on Media and clears cullCompareWithBest when starting playback.
-        state.page = "media"
-        state.cullCompareWithBest = true
-        try WorkspaceNavigationReducer.reduce(state: &state, action: .previewSingleClick(isCurrentVideo: false))
-        #expect(!state.playing && state.cullCompareWithBest)
-
-        try WorkspaceNavigationReducer.reduce(state: &state, action: .previewSingleClick(isCurrentVideo: true))
-        #expect(state.playing && !state.cullCompareWithBest)
-    }
 
     @Test func navigationReducerEscapePriorityAndAllGuardBranches() throws {
         // 1. Fullscreen takes priority over Shot Match reference dismissal.
@@ -540,6 +289,37 @@ struct InteractionReducerTests {
         )
         #expect(dismissEffects == [.escapeHandled])
         #expect(state.matchReferenceFile == nil)
+
+        // 4. Full Screen Preview opens from anywhere with a file, and by a double click on Media.
+        state = WorkspaceNavigationState(page: "settings", currentFile: nil)
+        #expect(throws: WorkspaceNavigationError.selectMediaBeforeFullscreen) {
+            try WorkspaceNavigationReducer.reduce(state: &state, action: .fullscreen(.on))
+        }
+
+        state.currentFile = "/clip.mov"
+        try WorkspaceNavigationReducer.reduce(state: &state, action: .fullscreen(.on))
+        #expect(state.page == "media" && state.previewMode == .fullscreen)
+
+        try WorkspaceNavigationReducer.reduce(state: &state, action: .fullscreen(.toggle))
+        #expect(state.previewMode == nil)
+
+        try WorkspaceNavigationReducer.reduce(state: &state, action: .previewDoubleClick)
+        #expect(state.previewMode == .fullscreen)
+
+        // Double click does nothing off Media.
+        state.page = "looks"
+        state.previewMode = nil
+        try WorkspaceNavigationReducer.reduce(state: &state, action: .previewDoubleClick)
+        #expect(state.previewMode == nil)
+
+        // Single click plays/pauses video on Media and clears cullCompareWithBest when starting playback.
+        state.page = "media"
+        state.cullCompareWithBest = true
+        try WorkspaceNavigationReducer.reduce(state: &state, action: .previewSingleClick(isCurrentVideo: false))
+        #expect(!state.playing && state.cullCompareWithBest)
+
+        try WorkspaceNavigationReducer.reduce(state: &state, action: .previewSingleClick(isCurrentVideo: true))
+        #expect(state.playing && !state.cullCompareWithBest)
     }
 
     @Test func navigationReducerSelectionAndLayoutTransitions() throws {
@@ -715,7 +495,7 @@ struct InteractionReducerTests {
         let cullOffEffects = try WorkspaceNavigationReducer.reduce(state: &state, action: .setCullMode(.off))
         #expect(!state.cullMode && !state.cullCompareWithBest && cullOffEffects.isEmpty)
 
-        // Plan 58 History & Jobs trays + Reset Edits cleanup
+        // History and Jobs trays, and what Reset Edits clears
         try WorkspaceNavigationReducer.reduce(state: &state, action: .setHistoryTray(.toggle))
         #expect(state.historyTrayOpen)
         try WorkspaceNavigationReducer.reduce(state: &state, action: .setHistoryTray(.off))

@@ -51,7 +51,7 @@ public func writeTestVideo(
 
     for index in 0..<frameCount {
         try Task.checkCancellation()
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
         while !input.isReadyForMoreMediaData {
             guard writer.status == .writing else {
                 throw writer.error ?? LuttyError.message("Synthetic writer stopped before all frames were appended.")

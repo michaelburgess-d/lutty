@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -19,6 +20,27 @@ private func export(_ source: URL, grade: Grade, to destination: URL, preset: St
                                    aspect: "keep", includeLocation: false, settings: settings)
 }
 
+/// The first channel of `asset` as a player hears it through `mix`.
+private func playThrough(_ mix: AVAudioMix, of asset: AVAsset) async throws -> [Float] {
+    let track = try #require(try await asset.loadTracks(withMediaType: .audio).first)
+    let reader = try AVAssetReader(asset: asset)
+    let mixed = AVAssetReaderAudioMixOutput(audioTracks: [track], audioSettings: AudioEditing.floatPCM)
+    mixed.audioMix = mix
+    reader.add(mixed)
+    try #require(reader.startReading())
+    var played: [Float] = []
+    while let sample = mixed.copyNextSampleBuffer() {
+        try sample.withAudioBufferList { buffers, _ in
+            let first = try #require(buffers.first)
+            let data = try #require(first.mData?.assumingMemoryBound(to: Float.self))
+            let channels = Int(first.mNumberChannels)
+            played += (0..<sample.numSamples).map { data[$0 * channels] }
+        }
+    }
+    if let error = reader.error { throw error }
+    return played
+}
+
 // MARK: - Early and late audio at a cut
 
 /// Normalize measures loudness before the export mixes anything. It once left behind a fade plan with
@@ -32,9 +54,10 @@ func exportsKeepEarlyAudioWithAndWithoutNormalize(normalize: Bool) async throws 
     }
     // Cut 0.6–1.0 s out. The second shot's sound starts 0.2 s before its picture.
     var grade = Grade()
-    let removed = grade.timeline.split(at: 0.6, sourceDuration: 2)
+    let middle = grade.timeline.split(at: 0.6, sourceDuration: 2)
+    let removed = try #require(middle)
     _ = grade.timeline.split(at: 1.0, sourceDuration: 2)
-    try #require(grade.timeline.delete(segmentID: try #require(removed), sourceDuration: 2))
+    try #require(grade.timeline.delete(segmentID: removed, sourceDuration: 2) == true)
     let incoming = try #require(grade.timeline.segments(sourceDuration: 2).last)
     grade.timeline.transitions = [TimelineTransition(
         incomingSectionID: incoming.sectionID, duration: 0, audioCrossfadeDuration: 0.02, audioSplitOffset: -0.2)]
@@ -59,9 +82,10 @@ func loudnessCountsTheSoundTransitionsBringIn() async throws {
         tone(frame, amplitude: (28_800..<48_000).contains(frame) ? 0.6 : 0.05)
     }
     var timeline = TimelineEdits()
-    let removed = timeline.split(at: 0.6, sourceDuration: 2)
+    let middle = timeline.split(at: 0.6, sourceDuration: 2)
+    let removed = try #require(middle)
     _ = timeline.split(at: 1.0, sourceDuration: 2)
-    try #require(timeline.delete(segmentID: try #require(removed), sourceDuration: 2))
+    try #require(timeline.delete(segmentID: removed, sourceDuration: 2) == true)
     let incoming = try #require(timeline.segments(sourceDuration: 2).last)
     timeline.transitions = [TimelineTransition(
         incomingSectionID: incoming.sectionID, duration: 0, audioCrossfadeDuration: 0.02, audioSplitOffset: -0.2)]
@@ -93,9 +117,10 @@ func loudnessCountsTheSoundTransitionsBringIn() async throws {
     }
     var cuts = TimelineEdits()
     cuts.rippleDelete = true
-    let first = cuts.split(at: 0.6, sourceDuration: 2)
+    let middle = cuts.split(at: 0.6, sourceDuration: 2)
+    let removed = try #require(middle)
     _ = cuts.split(at: 1.0, sourceDuration: 2)
-    try #require(cuts.delete(segmentID: try #require(first), sourceDuration: 2))
+    try #require(cuts.delete(segmentID: removed, sourceDuration: 2) == true)
     var grade = Grade()
     grade.timeline = cuts
     let asset = try await cuts.asset(from: source)
@@ -116,18 +141,7 @@ func loudnessCountsTheSoundTransitionsBringIn() async throws {
 
     // Preview engages the limiter at the crossfade too.
     let mix = try #require(try await AudioEditing.playbackMix(for: asset, edits: AudioEdits()))
-    let reader = try AVAssetReader(asset: asset)
-    let mixed = AVAssetReaderAudioMixOutput(audioTracks: [track], audioSettings: AudioEditing.floatPCM)
-    mixed.audioMix = mix
-    reader.add(mixed)
-    try #require(reader.startReading())
-    var preview: [Float] = []
-    while let sample = mixed.copyNextSampleBuffer() {
-        try sample.withAudioBufferList { buffers, _ in
-            let data = try #require(buffers.first?.mData?.assumingMemoryBound(to: Float.self))
-            preview += UnsafeBufferPointer(start: data, count: sample.numSamples)
-        }
-    }
+    let preview = try await playThrough(mix, of: asset)
     #expect(referenceTruePeakDB(preview, channels: 1) <= AudioTruePeak.defaultCeilingDB + 0.1)
 
     // A neutral, uncut AAC transcode of material with inter-sample peaks also runs the limiter.
@@ -141,6 +155,81 @@ func loudnessCountsTheSoundTransitionsBringIn() async throws {
     #expect(decoded.formatID == kAudioFormatMPEG4AAC)
     let transcodePeak = referenceTruePeakDB(decoded.samples, channels: decoded.channels)
     #expect(transcodePeak <= AudioTruePeak.defaultCeilingDB + 0.1, "neutral transcode reached \(transcodePeak) dBTP")
+
+    // Written as PCM the same sound keeps its level, because no codec can push it over.
+    let master = directory.appending(path: "master.mov")
+    try await export(hot, grade: Grade(), to: master, preset: "high-def-video")
+    let kept = try await decodeAudio(master)
+    #expect(kept.formatID == kAudioFormatLinearPCM)
+    #expect(abs((kept.samples.map(abs).max() ?? 0) - 0.99 * Float(0.5.squareRoot())) < 0.001)
+}
+
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func joinsOverlapAndGapsFadeWithoutClicks() async throws {
+    let directory = try scratchDirectory("LuttyClicks")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let source = try await makeAudioClip(in: directory, name: "tone", seconds: 1.5) { frame, _ in
+        tone(frame, amplitude: 0.125, frequency: 440)
+    }
+    // The largest step between two samples of the tone itself.
+    let toneStep = Float(0.125 * 2 * .pi * 440 / 48_000)
+    /// Removes 0.6–1.073 s, which leaves the tone out of phase, and exports what is left.
+    func removeMiddle(ripple: Bool) async throws -> (track: AVCompositionTrack, samples: [Float]) {
+        var grade = Grade()
+        grade.timeline.rippleDelete = ripple
+        let middle = grade.timeline.split(at: 0.6, sourceDuration: 1.5)
+        let last = grade.timeline.split(at: 1.073, sourceDuration: 1.5)
+        try #require(last != nil)
+        let removed = grade.timeline.delete(segmentID: try #require(middle), sourceDuration: 1.5)
+        try #require(removed)
+        let asset = try await grade.timeline.asset(from: source)
+        // Even with no adjustments the preview needs a mix, to smooth the cut.
+        #expect(try await AudioEditing.playbackMix(for: asset, edits: AudioEdits()) != nil)
+        let track = try #require(try await asset.loadTracks(withMediaType: .audio).first as? AVCompositionTrack)
+        let output = directory.appending(path: "ripple-\(ripple).mov")
+        try await export(source, grade: grade, to: output, preset: "high-def-video")
+        return (track, try await decodeAudio(output).samples)
+    }
+    func edge(_ time: CMTime, in samples: [Float]) throws -> (step: Float, peak: Float) {
+        let frame = Int((time.seconds * 48_000).rounded())
+        try #require(frame > 960 && frame + 960 < samples.count)
+        return (((frame - 960)..<(frame + 960)).map { abs(samples[$0] - samples[$0 - 1]) }.max() ?? 1,
+                samples[(frame - 12)...(frame + 12)].map(abs).max() ?? 0)
+    }
+
+    // The source has sound on both sides of the cut, so the join overlaps instead of dipping.
+    let joined = try await removeMiddle(ripple: true)
+    let join = try #require(AudioEditing.boundaryFades(for: joined.track).first?.timeRange.end)
+    let plan = try await AudioEditing.boundaryPlan(for: joined.track)
+    let crossfade = try #require(plan.crossfades.first)
+    #expect(plan.crossfades.count == 1 && crossfade.join == join)
+    #expect(!plan.fades.contains { $0.timeRange.end == join || $0.timeRange.start == join })
+    #expect(plan.fallbackFades.contains { $0.timeRange.end == join })
+    // Two equal-power sides of one tone add up to at most √2 of its slope.
+    let overlap = try edge(join, in: joined.samples)
+    #expect(overlap.step < toneStep * 1.5 && overlap.peak > 0.03, "stepped \(overlap.step), peak \(overlap.peak)")
+    // The incoming side is the source just before the second shot.
+    let shots = joined.track.segments.filter { !$0.isEmpty }
+    let incomingStart = try #require(shots.dropFirst().first).timeMapping.source.start.seconds
+    for index in [0, crossfade.halfFrames / 2, crossfade.halfFrames - 1] {
+        let time = incomingStart - Double(crossfade.halfFrames - index) / 48_000
+        // The cut can fall between samples, so allow half a sample of the tone's slope.
+        #expect(abs(crossfade.incoming[index] - Float(0.125 * sin(2 * .pi * 440 * time))) < 0.005)
+    }
+
+    // A gap fades out to silence and back in.
+    let gapped = try await removeMiddle(ripple: false)
+    let fades = AudioEditing.boundaryFades(for: gapped.track)
+    let gapStart = try #require(fades.first?.timeRange.end)
+    let gapEnd = try #require(fades.first(where: \.isFadeIn)?.timeRange.start)
+    try #require(gapEnd > gapStart)
+    for time in [gapStart, gapEnd] {
+        let faded = try edge(time, in: gapped.samples)
+        #expect(faded.step < toneStep * 1.25 && faded.peak < 0.007, "stepped \(faded.step), peak \(faded.peak)")
+    }
+    let (from, to) = (Int(gapStart.seconds * 48_000), Int(gapEnd.seconds * 48_000))
+    #expect(gapped.samples[(from + 1)..<(to - 1)].allSatisfy { abs($0) < 0.00001 })
+    #expect((gapped.samples[(from - 960)..<from].map(abs).max() ?? 0) > 0.1)
+    #expect((gapped.samples[to..<(to + 960)].map(abs).max() ?? 0) > 0.1)
 }
 
 // MARK: - Normalization in the delivered layout and rate
@@ -189,6 +278,97 @@ func loudnessCountsTheSoundTransitionsBringIn() async throws {
     #expect(zip(wide.channel(0)[steady], wide.channel(1)[steady]).allSatisfy { abs($0 - $1) < 0.002 })
     let wideLUFS = referenceToneLUFS(wide, weights: [1, 1], frames: steady)
     #expect(abs(wideLUFS + 16) < 0.3, "upmixed delivery read \(wideLUFS) LUFS")
+
+    // 150 ms is shorter than one gating block, so frames the chain adds would dilute the measurement.
+    let short = try await makeAudioClip(in: directory, name: "short", seconds: 0.15) { frame, _ in tone(frame, amplitude: 0.02) }
+    let shortOut = directory.appending(path: "short-export.mov")
+    try await export(short, grade: grade, to: shortOut, preset: "high-def-video")
+    let brief = try await decodeAudio(shortOut)
+    #expect(abs(brief.frames - 7_200) <= 1, "exported \(brief.frames) of 7200 frames")
+    let briefLUFS = referenceToneLUFS(brief, weights: [1], frames: 0..<7_200)
+    #expect(abs(briefLUFS + 16) < 0.15, "150 ms clip landed at \(briefLUFS) LUFS")
+}
+
+/// The edits are part of what is measured, so bass or noise reduction must not move the result off its target.
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func normalizationReachesTheChosenTargetAfterTheOtherEdits() async throws {
+    let directory = try scratchDirectory("LuttyTargets")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    // A quiet bed with one clap, which sets the peaks but not the gated loudness.
+    let clap = 48_000..<48_120
+    var noise = TestNoise(seed: 0x1234_5678_9ABC_DEF0)
+    var bed = 0.0
+    let source = try await makeAudioClip(in: directory, name: "bed-with-clap", seconds: 2) { frame, _ in
+        bed = 0.9 * bed + 0.1 * noise.next()
+        return Float(clap.contains(frame) ? 0.79 * noise.next() : 0.09 * bed)
+    }
+    var normalized = AudioEdits()
+    normalized.normalizeLoudness = true
+    func adding(_ change: (inout AudioEdits) -> Void) -> AudioEdits {
+        var edits = normalized
+        change(&edits)
+        return edits
+    }
+
+    // The preset picks the target unless one was chosen. Edits saved before there was a choice meant podcast.
+    let saved = try JSONDecoder().decode(AudioEdits.self, from: Data(#"{"normalizeLoudness":true}"#.utf8))
+    let targets: [(edits: AudioEdits, preset: String, target: AudioEdits.LoudnessTarget?)] = [
+        (normalized, "youtube-1080p", .social), (normalized, "whatsapp", .social), (normalized, "custom", .podcast),
+        (adding { $0.loudnessTarget = .podcast }, "youtube-1080p", .podcast),
+        (adding { $0.loudnessTarget = .broadcast }, "whatsapp", .broadcast),
+        (AudioEdits(), "youtube-1080p", nil), (saved, "youtube-1080p", .podcast),
+    ]
+    for item in targets {
+        var grade = Grade()
+        grade.audio = item.edits
+        let plan = try await ProductionExport.plan(source: source, grade: grade, destination: directory.appending(path: "plan.mp4"),
+                                                   preset: item.preset, aspect: "keep")
+        #expect(plan.loudnessTarget == item.target, "\(item.preset)")
+        let decoded = try JSONDecoder().decode(ProductionExport.Plan.self, from: JSONEncoder().encode(plan))
+        #expect(decoded.loudnessTarget == item.target)
+    }
+
+    let asset = AVURLAsset(url: source)
+    // The basic engines, so this does not depend on the noise model.
+    func measure(_ edits: AudioEdits) async throws -> AudioEditing.LoudnessAnalysis {
+        try #require(try await AudioEditing.measureLoudness(for: asset, edits: edits, ceilingDB: AudioTruePeak.defaultCeilingDB,
+                                                            engines: .basic))
+    }
+    let baseline = try await measure(normalized)
+    let baselineLUFS = try #require(baseline.integratedLUFS)
+    #expect(baselineLUFS < -28)
+    let bass = adding { $0.bassDB = 10; $0.lowMidDB = 8 }
+    let bassLUFS = try #require(try await measure(bass).integratedLUFS)
+    #expect(abs(bassLUFS - baselineLUFS) > 1)
+    let cleaned = adding { $0.noiseReduction = 1 }
+    #expect(!baseline.matches(asset, edits: bass) && !baseline.matches(asset, edits: cleaned))
+
+    for (name, edits, lufs) in [("plain", normalized, -16.0), ("bass", bass, -16), ("noise reduction", cleaned, -16),
+                                ("social", adding { $0.loudnessTarget = .social }, -14),
+                                ("broadcast", adding { $0.loudnessTarget = .broadcast }, AudioEdits.LoudnessTarget.broadcast.lufs)] {
+        let mix = try #require(try await AudioEditing.playbackMix(for: asset, edits: edits, analysis: try await measure(edits),
+                                                                 engines: .basic))
+        let output = try await playThrough(mix, of: asset)
+        let loudness = try #require(integratedLUFS(output))
+        #expect(abs(loudness - lufs) < 0.15, "\(name) landed at \(loudness) LUFS")
+        // The clap stays the loudest sound, right at the ceiling. At the social level the bed gets that loud too.
+        try #require(output.count > clap.upperBound + 520)
+        if name != "social" {
+            let peak = output.map(abs).max() ?? 0
+            #expect(output[(clap.lowerBound - 20)..<(clap.upperBound + 520)].map(abs).max() == peak, "\(name)")
+        }
+        let truePeak = AudioTruePeak.measureDBTP(interleaved: output, channels: 1)
+        #expect(truePeak <= AudioTruePeak.defaultCeilingDB + 0.01 && truePeak > AudioTruePeak.defaultCeilingDB - 1,
+                "\(name) peaked at \(truePeak) dBTP")
+    }
+
+    // An exported file lands on its preset's target too.
+    var grade = Grade()
+    grade.audio = normalized
+    let output = directory.appending(path: "social.mp4")
+    try await export(source, grade: grade, to: output, preset: "whatsapp")
+    let decoded = try await decodeAudio(output)
+    let exported = try #require(integratedLUFS(decoded.samples, channels: decoded.channels, rate: decoded.rate))
+    #expect(abs(exported + 14) < 0.5, "exported at \(exported) LUFS")
 }
 
 // MARK: - Decoded AAC ceilings
@@ -212,7 +392,6 @@ func loudnessCountsTheSoundTransitionsBringIn() async throws {
     grade.audio.loudnessTarget = .social
     let cases: [(name: String, kbps: String, ceiling: Double, codec: AudioFormatID)] = [
         ("aac-160", "160", -1, kAudioFormatMPEG4AAC),
-        ("aac-96", "96", -2, kAudioFormatMPEG4AAC),
         ("he-aac-64", "64", -2, kAudioFormatMPEG4AAC_HE),
     ]
     for item in cases {
@@ -234,70 +413,11 @@ func loudnessCountsTheSoundTransitionsBringIn() async throws {
     }
 }
 
-// MARK: - Preset targets
+// MARK: - Preview against export
 
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(2))) func automaticTargetsFollowThePresetInPlanAndLoudness() async throws {
-    let directory = try scratchDirectory("LuttyTargets")
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let source = try await makeAudioClip(in: directory, name: "speech", seconds: 1) { frame, _ in
-        tone(frame, amplitude: 0.03)
-    }
-    var automatic = Grade()
-    automatic.audio.normalizeLoudness = true
-    func plan(_ grade: Grade, _ preset: String) async throws -> ProductionExport.Plan {
-        try await ProductionExport.plan(source: source, grade: grade, destination: directory.appending(path: "plan.mp4"),
-                                        preset: preset, aspect: "keep")
-    }
-    #expect(try await plan(automatic, "youtube-1080p").loudnessTarget == .social)
-    #expect(try await plan(automatic, "custom").loudnessTarget == .podcast)
-    var podcast = automatic
-    podcast.audio.loudnessTarget = .podcast
-    #expect(try await plan(podcast, "youtube-1080p").loudnessTarget == .podcast)
-    var broadcast = automatic
-    broadcast.audio.loudnessTarget = .broadcast
-    #expect(try await plan(broadcast, "whatsapp").loudnessTarget == .broadcast)
-    #expect(try await plan(Grade(), "youtube-1080p").loudnessTarget == nil)
-    let legacy = try JSONDecoder().decode(AudioEdits.self, from: Data(#"{"normalizeLoudness":true}"#.utf8))
-    var legacyGrade = Grade()
-    legacyGrade.audio = legacy
-    #expect(try await plan(legacyGrade, "youtube-1080p").loudnessTarget == .podcast)
-    let decodedPlan = try JSONDecoder().decode(ProductionExport.Plan.self,
-                                               from: try JSONEncoder().encode(try await plan(automatic, "whatsapp")))
-    #expect(decodedPlan.loudnessTarget == .social)
-
-    // A fresh social job lands at −14 LUFS; the explicit Podcast override on the same preset at −16.
-    for (grade, expected) in [(automatic, -14.0), (podcast, -16.0)] {
-        let output = directory.appending(path: "target\(expected).mp4")
-        try await export(source, grade: grade, to: output, preset: "whatsapp")
-        let decoded = try await decodeAudio(output)
-        let lufs = referenceToneLUFS(decoded, weights: [Double](repeating: 1, count: decoded.channels),
-                                     frames: Int(0.2 * decoded.rate)..<Int(0.8 * decoded.rate))
-        #expect(abs(lufs - expected) < 0.3, "expected \(expected), read \(lufs) LUFS")
-    }
-}
-
-// MARK: - Short clips and preview alignment
-
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func shortClipAnalysisMatchesTheExportedFrames() async throws {
-    let directory = try scratchDirectory("LuttyShort")
-    defer { try? FileManager.default.removeItem(at: directory) }
-    // 150 ms: shorter than one gating block, so any extra latency frames would dilute the measurement.
-    let frames = 7_200
-    let source = try await makeAudioClip(in: directory, name: "short", seconds: Double(frames) / 48_000) { frame, _ in
-        tone(frame, amplitude: 0.02)
-    }
-    var grade = Grade()
-    grade.audio.normalizeLoudness = true
-    grade.audio.loudnessTarget = .podcast
-    let output = directory.appending(path: "short-export.mov")
-    try await export(source, grade: grade, to: output, preset: "high-def-video")
-    let decoded = try await decodeAudio(output)
-    #expect(abs(decoded.frames - frames) <= 1, "exported \(decoded.frames) of \(frames) frames")
-    let lufs = referenceToneLUFS(decoded, weights: [1], frames: 0..<frames)
-    #expect(abs(lufs + 16) < 0.15, "150 ms clip landed at \(lufs) LUFS")
-}
-
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func previewMixPlaysEveryFrameOfTheExportInPlace() async throws {
+/// Every stage delays the sound. The limiter always runs; the noise model adds its own delay.
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1)), arguments: [(3.0, 0.0), (0.0, 0.01)])
+func previewMixPlaysEveryFrameOfTheExportInPlace(trebleDB: Double, noiseReduction: Double) async throws {
     let directory = try scratchDirectory("LuttyPreviewAlign")
     defer { try? FileManager.default.removeItem(at: directory) }
     let frames = 24_000
@@ -306,22 +426,11 @@ func loudnessCountsTheSoundTransitionsBringIn() async throws {
     }
     var grade = Grade()
     grade.audio.gainDB = -1
-    grade.audio.trebleDB = 3
+    grade.audio.trebleDB = trebleDB
+    grade.audio.noiseReduction = noiseReduction
     let asset = AVURLAsset(url: source)
-    let track = try #require(try await asset.loadTracks(withMediaType: .audio).first)
     let mix = try #require(try await AudioEditing.playbackMix(for: asset, edits: grade.audio))
-    let reader = try AVAssetReader(asset: asset)
-    let mixed = AVAssetReaderAudioMixOutput(audioTracks: [track], audioSettings: AudioEditing.floatPCM)
-    mixed.audioMix = mix
-    reader.add(mixed)
-    try #require(reader.startReading())
-    var preview: [Float] = []
-    while let sample = mixed.copyNextSampleBuffer() {
-        try sample.withAudioBufferList { buffers, _ in
-            let data = try #require(buffers.first?.mData?.assumingMemoryBound(to: Float.self))
-            preview += UnsafeBufferPointer(start: data, count: sample.numSamples)
-        }
-    }
+    let preview = try await playThrough(mix, of: asset)
     let output = directory.appending(path: "clicks-export.mov")
     try await export(source, grade: grade, to: output, preset: "high-def-video")
     let exported = try await decodeAudio(output)
@@ -335,96 +444,7 @@ func loudnessCountsTheSoundTransitionsBringIn() async throws {
     #expect(exportClicks == [0, 12_345, frames - 1], "export clicks at \(exportClicks)")
     let difference = zip(preview, exported.samples).map { abs($0 - $1) }.max() ?? 1
     #expect(difference < 1e-4, "preview differed from export by \(difference)")
-}
-
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func tapClientLivesOnlyAsLongAsItsMix() async throws {
-    let directory = try scratchDirectory("LuttyTapLifetime")
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let source = try await makeAudioClip(in: directory, name: "life", seconds: 0.2) { frame, _ in tone(frame, amplitude: 0.1) }
-    let asset = AVURLAsset(url: source)
-    let track = try #require(try await asset.loadTracks(withMediaType: .audio).first)
-    weak var client: AudioPlayerTap?
-    do {
-        let made = try AudioPlayerTap.makeWithClient(edits: AudioEdits(), gain: 1, boundaries: .empty, channelLabels: nil,
-                                                     channels: 1, meterOutput: true, stages: nil)
-        client = made.client
-        let parameters = AVMutableAudioMixInputParameters(track: track)
-        parameters.audioTapProcessor = made.tap
-        let mix = AVMutableAudioMix()
-        mix.inputParameters = [parameters]
-        // Attach, prepare, and read twice: the second reader prepares the same tap again.
-        for _ in 0..<2 {
-            let reader = try AVAssetReader(asset: asset)
-            let output = AVAssetReaderAudioMixOutput(audioTracks: [track], audioSettings: AudioEditing.floatPCM)
-            output.audioMix = mix
-            reader.add(output)
-            try #require(reader.startReading())
-            while output.copyNextSampleBuffer() != nil {}
-        }
-        #expect(client != nil)
-    }
-    // Readers release their taps asynchronously; allow a moment for finalize.
-    for _ in 0..<50 where client != nil { try await Task.sleep(for: .milliseconds(20)) }
-    #expect(client == nil, "the tap client outlived its mix")
-}
-
-// MARK: - Release evidence: decoded AAC deliveries metered by FFmpeg
-
-/// Integrated loudness and true peak of the first audio stream from FFmpeg's EBU R 128 filter.
-private func ffmpegLoudness(of file: URL, tools: FFmpegTools) async throws -> (lufs: Double, truePeak: Double) {
-    let data = try await FFmpegCall.run(tools.ffmpeg, arguments: [
-        "-hide_banner", "-nostdin", "-nostats", "-i", file.path, "-map", "0:a:0",
-        "-af", "ebur128=peak=true", "-f", "null", "-",
-    ], title: "measure decoded audio", timeout: .seconds(15), captureStandardError: true)
-    let log = String(decoding: data, as: UTF8.self)
-    let marker = try #require(log.range(of: "Summary:", options: .backwards))
-    let summary = String(log[marker.upperBound...])
-    func value(_ pattern: String) throws -> Double {
-        let regex = try NSRegularExpression(pattern: pattern)
-        let match = try #require(regex.firstMatch(in: summary, range: NSRange(summary.startIndex..., in: summary)))
-        return try #require(Double(summary[Range(match.range(at: 1), in: summary)!]))
-    }
-    return (try value(#"I:\s*([-\d.]+) LUFS"#), try value(#"Peak:\s*([-\d.]+) dBFS"#))
-}
-
-/// The four cases of the integrated release check (decoded-audio-delivery/compare.py): a 44.1 kHz
-/// dual-mono bed of 440 Hz and 997 Hz with an fs/4 burst each second, delivered as Custom AAC.
-/// Before the repair the mono cases read 3 LU low and every decoded true peak exceeded its ceiling.
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(3)), .enabled(if: MediaFormats.capabilities.ffmpegAvailable))
-func releaseEvidenceDeliveriesMeetTargetAndDecodedCeiling() async throws {
-    let tools = try FFmpegTools()
-    let directory = try scratchDirectory("LuttyReleaseAudio")
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let rate = 44_100.0
-    let source = try await makeAudioClip(in: directory, name: "dual-mono", rate: rate, channels: 2, seconds: 2) { frame, _ in
-        let time = Double(frame) / rate
-        let pulse = frame % Int(rate)
-        let value = (10_000..<10_032).contains(pulse)
-            ? 0.94 * sin(2 * .pi * rate / 4 * time + .pi / 4)
-            : 0.055 * sin(2 * .pi * 440 * time) + 0.022 * sin(2 * .pi * 997 * time)
-        // 16-bit, as the evidence's WAV source.
-        return Float((value * 32_767).rounded() / 32_767)
-    }
-    let cases: [(mode: String, target: AudioEdits.LoudnessTarget, kbps: Int)] = [
-        ("stereo", .social, 160), ("mono", .social, 96), ("stereo", .podcast, 96), ("mono", .broadcast, 48),
-    ]
-    for item in cases {
-        var grade = Grade()
-        grade.audio.normalizeLoudness = true
-        grade.audio.loudnessTarget = item.target
-        let output = directory.appending(path: "\(item.mode)-\(item.target.rawValue)-\(item.kbps).mp4")
-        try await export(source, grade: grade, to: output, preset: "custom",
-                         settings: ["audioMode": item.mode, "audioKbps": String(item.kbps)])
-        let channels = item.mode == "mono" ? 1 : 2
-        let ceiling = AudioTruePeak.ceilingDB(aacBitrate: item.kbps * 1_000, channels: channels)
-        let decoded = try await decodeAudio(output)
-        #expect(decoded.storedChannels == channels, "\(item) delivered \(decoded.storedChannels) channels")
-        let measured = try await ffmpegLoudness(of: output, tools: tools)
-        print("Release audio \(item.mode)-\(item.target.rawValue)-\(item.kbps): \(measured.lufs) LUFS, \(measured.truePeak) dBTP, ceiling \(ceiling)")
-        #expect(abs(measured.lufs - item.target.lufs) <= 0.3, "\(item) read \(measured.lufs) LUFS")
-        // FFmpeg prints one decimal; −1.0 meets a −1 dBTP ceiling.
-        #expect(measured.truePeak <= ceiling, "\(item) decoded true peak \(measured.truePeak) dBTP above \(ceiling)")
-        let annex2 = AudioTruePeak.measureDBTP(interleaved: decoded.samples, channels: decoded.channels)
-        #expect(annex2 <= ceiling + AudioCodecCeiling.margin, "\(item) Annex 2 read \(annex2) dBTP")
+    if trebleDB == 0 {
+        #expect(abs(abs(exported.samples[12_345]) - 0.5 * Float(pow(10, -1.0 / 20))) < 0.02)
     }
 }

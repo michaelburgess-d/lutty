@@ -1,94 +1,86 @@
 @preconcurrency import AVFoundation
 import CoreVideo
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
-/// The streaming sampler must choose the frame that decoding a window around each target would choose.
+/// During a transition, each side must show the frame nearest in time, however the frames are spaced.
 @Suite(.serialized, .tags(.media), .mediaTest, .timeLimit(.minutes(1)))
 struct TransitionBranchSamplerTests {
-    private static var settings: [String: Any] {
-        [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
-    }
-    private static let frameDuration = CMTime(value: 1, timescale: 30)
-
-    @Test func farCutMatchesTheWindowSamplerItReplaced() async throws {
-        try await withTrack(frameTimes: (0..<120).map { $0 * 20 }) { asset, track in
-            // Both sides of a far cut shared one window, so each lookup decoded its own.
-            let window = WindowSampler(asset: asset, track: track)
-            let outgoing = sampler(asset, track)
-            let incoming = sampler(asset, track)
+    @Test func bothSidesOfACutShowTheNearestFrame() async throws {
+        let steady = (0..<120).map { $0 * 20 }
+        try await withTrack(frameTimes: steady) { asset, track in
+            // A far cut, read by two samplers in turn, and then cuts and transitions of different lengths.
+            let outgoing = sampler(asset, track), incoming = sampler(asset, track)
             for step in 0..<15 {
-                let offset = CMTime(value: Int64(step), timescale: 30)
-                for (side, start) in [(outgoing, 0.75), (incoming, 2.9)] {
-                    let target = CMTime(seconds: start, preferredTimescale: 600) + offset
-                    let expected = try #require(pixels(window.pixelBuffer(at: target)))
-                    #expect(pixels(side.pixelBuffer(at: target)) == expected, "\(target.seconds)")
+                try expectNearest(outgoing, at: 0.75 + Double(step) / 30, frameTimes: steady)
+                try expectNearest(incoming, at: 2.9 + Double(step) / 30, frameTimes: steady)
+            }
+            let runs: [(start: Double, step: Double, count: Int)] = [(1, 1.0 / 24, 12), (1.3, 1.0 / 24, 12), (0.4, 0.1, 33)]
+            for run in runs {
+                let stream = sampler(asset, track)
+                for index in 0..<run.count {
+                    try expectNearest(stream, at: run.start + Double(index) * run.step, frameTimes: steady)
                 }
             }
         }
-    }
 
-    @Test func nearCutsAndLongTransitionsMatchAFreshWindow() async throws {
-        try await withTrack(frameTimes: (0..<120).map { $0 * 20 }) { asset, track in
-            // Sides 0.3 seconds apart, then one transition of 3.2 seconds, longer than a window.
-            try compare(asset, track, targets: (0..<12).map { 1 + Double($0) / 24 })
-            try compare(asset, track, targets: (0..<12).map { 1.3 + Double($0) / 24 })
-            try compare(asset, track, targets: (0..<33).map { 0.4 + Double($0) * 0.1 })
-        }
-    }
-
-    @Test func variableFrameRateGapsSeeksAndEndsMatchAFreshWindow() async throws {
         // Uneven steps, with gaps of 0.4 and 1.75 seconds that no frame is close enough to fill.
-        var times: [Int] = []
+        var uneven: [Int] = []
         var time = 0
         for index in 0..<70 {
-            times.append(time)
+            uneven.append(time)
             time += index == 25 ? 240 : index == 45 ? 1_050 : [10, 20, 35, 20, 15][index % 5]
         }
         let end = Double(time) / 600
-        try await withTrack(frameTimes: times) { asset, track in
-            try compare(asset, track, targets: stride(from: 0, to: end + 0.3, by: 0.09).map { $0 })
-            // Backwards, repeated, far ahead and past the end.
-            try compare(asset, track, targets: [0.5, 0.45, 0.45, 2.4, 0.1, end - 0.01, end, end + 1, 0.2])
-        }
-    }
-
-    @Test func stoppingStartsAgain() async throws {
-        try await withTrack(frameTimes: (0..<30).map { $0 * 20 }) { asset, track in
+        try await withTrack(frameTimes: uneven) { [uneven] asset, track in
             let stream = sampler(asset, track)
-            let target = CMTime(value: 300, timescale: 600)
-            let first = try #require(pixels(stream.pixelBuffer(at: target)))
-            stream.stop()
-            #expect(pixels(stream.pixelBuffer(at: target)) == first)
-            #expect(stream.pixelBuffer(at: .invalid) == nil)
+            for target in stride(from: 0, to: end, by: 0.09) { try expectNearest(stream, at: target, frameTimes: uneven) }
+            // Backwards, repeated, far ahead and past the end.
+            for target in [0.5, 0.45, 0.45, 2.4, 0.1, end - 0.01] {
+                try expectNearest(stream, at: target, frameTimes: uneven)
+            }
+            #expect(stream.pixelBuffer(at: CMTime(seconds: end + 1, preferredTimescale: 600)) == nil)
+            try expectNearest(stream, at: 0.2, frameTimes: uneven)
         }
     }
 
     private func sampler(_ asset: AVAsset, _ track: AVAssetTrack) -> TransitionBranchSampler {
-        TransitionBranchSampler(asset: asset, track: track, decodeSettings: Self.settings, frameDuration: Self.frameDuration)
+        TransitionBranchSampler(asset: asset, track: track,
+                                decodeSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA],
+                                frameDuration: CMTime(value: 1, timescale: 30))
     }
 
-    private func compare(_ asset: AVURLAsset, _ track: AVAssetTrack, targets: [Double]) throws {
-        let stream = sampler(asset, track)
-        for seconds in targets {
-            let target = CMTime(seconds: seconds, preferredTimescale: 600)
-            let expected = pixels(WindowSampler(asset: asset, track: track).pixelBuffer(at: target))
-            #expect(pixels(stream.pixelBuffer(at: target)) == expected, "\(seconds)")
+    /// Expects the nearest frame of the 1.6 seconds that start 0.15 seconds before the target. If none is close,
+    /// expects the last frame of them, or nothing when even that one is over well before the target.
+    private func expectNearest(_ sampler: TransitionBranchSampler, at seconds: Double, frameTimes: [Int]) throws {
+        let target = CMTime(seconds: seconds, preferredTimescale: 600)
+        let shown = try frameIndex(sampler.pixelBuffer(at: target))
+        let times = frameTimes.map { Double($0) / 600 }
+        let start = max(0, target.seconds - 0.15)
+        // A frame still on screen at the start counts from there.
+        let last = try #require(times.lastIndex { $0 < start + 1.6 })
+        let distances = times.map { abs($0 - target.seconds) }
+        let nearest = try #require(distances.min())
+        if nearest <= 1 / 12 {
+            let index = try #require(shown, "\(seconds) s")
+            try #require(times.indices.contains(index))
+            #expect(abs(distances[index] - nearest) < 1e-9, "\(seconds) s shows frame \(index)")
+        } else {
+            #expect(shown == (max(times[last], start) + 1 / 30 < target.seconds ? nil : last), "\(seconds) s")
         }
     }
 
-    private func pixels(_ buffer: CVPixelBuffer?) -> Data? {
+    /// Reads back the index that `withTrack` paints as two shades of grey, which survive encoding.
+    private func frameIndex(_ buffer: CVPixelBuffer?) throws -> Int? {
         guard let buffer else { return nil }
         CVPixelBufferLockBaseAddress(buffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
-        let rowBytes = CVPixelBufferGetBytesPerRow(buffer)
-        var data = Data()
-        for row in 0..<CVPixelBufferGetHeight(buffer) {
-            data.append(Data(bytes: base + row * rowBytes, count: CVPixelBufferGetWidth(buffer) * 4))
-        }
-        return data
+        let base = try #require(CVPixelBufferGetBaseAddress(buffer))
+        let row = base.assumingMemoryBound(to: UInt8.self) + 18 * CVPixelBufferGetBytesPerRow(buffer)
+        func digit(_ value: UInt8) -> Int { Int(((Double(value) - 16) / 18).rounded()) }
+        return digit(row[16 * 4]) + 12 * digit(row[48 * 4])
     }
 
     /// Writes a 64×36 clip whose frames all differ, at the given times in 600ths of a second.
@@ -124,9 +116,8 @@ struct TransitionBranchSamplerTests {
                 for y in 0..<36 {
                     for x in 0..<64 {
                         let pixel = bytes + y * rowBytes + x * 4
-                        pixel[0] = UInt8(16 + index % 12 * 18)
-                        pixel[1] = UInt8(16 + index / 12 * 18)
-                        pixel[2] = UInt8(x * 4)
+                        let shade = UInt8(16 + (x < 32 ? index % 12 : index / 12) * 18)
+                        for channel in 0..<3 { pixel[channel] = shade }
                         pixel[3] = 255
                     }
                 }
@@ -140,68 +131,5 @@ struct TransitionBranchSamplerTests {
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
         try body(asset, track)
-    }
-}
-
-/// The sampler that `TransitionBranchSampler` replaced: it decodes 1.6 seconds and answers from them while it can.
-private final class WindowSampler {
-    private let asset: AVURLAsset
-    private let track: AVAssetTrack
-    private let frameDuration = CMTime(value: 1, timescale: 30)
-    private var cache: [(time: CMTime, buffer: CVPixelBuffer)] = []
-    private var cachedWindow: CMTimeRange?
-
-    init(asset: AVURLAsset, track: AVAssetTrack) {
-        self.asset = asset
-        self.track = track
-    }
-
-    func pixelBuffer(at sourceTime: CMTime) -> CVPixelBuffer? {
-        if let hit = nearestCached(to: sourceTime) { return hit }
-        decodeWindow(around: sourceTime)
-        return nearestCached(to: sourceTime)
-    }
-
-    private func nearestCached(to target: CMTime) -> CVPixelBuffer? {
-        guard let cachedWindow,
-              target >= cachedWindow.start - frameDuration,
-              target <= cachedWindow.end + frameDuration,
-              !cache.isEmpty else { return nil }
-        var best: (delta: Double, buffer: CVPixelBuffer)?
-        for entry in cache {
-            let delta = abs((entry.time - target).seconds)
-            if delta < (best?.delta ?? .infinity) { best = (delta, entry.buffer) }
-        }
-        let tolerance = max(0.08, frameDuration.seconds * 2.5)
-        if let best, best.delta <= tolerance { return best.buffer }
-        return cache.last?.buffer
-    }
-
-    private func decodeWindow(around center: CMTime) {
-        let start = CMTime(seconds: max(0, center.seconds - 0.15), preferredTimescale: TimelineEdits.timeScale)
-        let span = CMTime(seconds: 1.6, preferredTimescale: TimelineEdits.timeScale)
-        guard let reader = try? AVAssetReader(asset: asset) else { return }
-        reader.timeRange = CMTimeRange(start: start, duration: span)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-        ])
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else { return }
-        reader.add(output)
-        guard reader.startReading() else { return }
-        var decoded: [(time: CMTime, buffer: CVPixelBuffer)] = []
-        while let sample = output.copyNextSampleBuffer() {
-            guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else { continue }
-            let time = CMSampleBufferGetOutputPresentationTimeStamp(sample)
-            if time.isNumeric {
-                decoded.append((time, pixelBuffer))
-                if decoded.count >= 180 { break }
-            }
-        }
-        reader.cancelReading()
-        if let first = decoded.first?.time, let last = decoded.last?.time {
-            cache = decoded
-            cachedWindow = CMTimeRange(start: first, end: max(first, last))
-        }
     }
 }

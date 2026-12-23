@@ -6,12 +6,15 @@
 Each workload runs twice with the old build and once with the new one. "same" is a bit-exact match, and "rounding"
 means that only audio samples differ, by at most one 24-bit step. Where the old
 build doesn't repeat itself, the largest difference is reported next to the old build's own.
+Apple's voice isolation gives one of two slightly different results for the same sound, so a
+workload that uses it only has to match in level.
 """
 from __future__ import annotations
 
 import argparse
 import array
 import json
+import math
 import re
 import subprocess
 import sys
@@ -24,6 +27,8 @@ from benchmark_perf_suite import ROOT, Box, retouch
 
 CASES = []
 ROUNDING = "audio within one 24-bit step"
+SAME_LEVEL = "audio at the same level"
+ONLY_LEVEL_REPEATS = {"video.audio-voice"}
 PRORES = '{"codec":"prores-422-hq","container":"mov"%s}'
 GRADE = ("picture", "set", '{"exposure":0.3,"contrast":0.2,"definition":0.3}')
 
@@ -155,11 +160,17 @@ def samples(path: Path) -> array.array:
     return array.array("f", data)
 
 
-def audio_note(a: Path, b: Path) -> str:
+def level(sound: array.array) -> float:
+    return 10 * math.log10(sum(v * v for v in sound) / max(len(sound), 1) + 1e-12)
+
+
+def audio_note(a: Path, b: Path, only_level: bool) -> str:
     x, y = samples(a), samples(b)
     if len(x) != len(y):
         return f"{len(x)} and {len(y)} samples"
     peak = max((abs(p - q) for p, q in zip(x, y)), default=0)
+    if peak > 2 ** -23 and only_level and abs(level(x) - level(y)) <= 0.1:
+        return SAME_LEVEL
     return ROUNDING if peak <= 2 ** -23 else f"largest difference {peak:.2g}"
 
 
@@ -170,7 +181,7 @@ def worst(a: Path, b: Path) -> str:
     return f"PSNR avg {found[1]} min {found[2]}" if found else "not comparable"
 
 
-def differences(a: list[Path], b: list[Path]) -> list[str]:
+def differences(a: list[Path], b: list[Path], only_level: bool) -> list[str]:
     if [p.name for p in a] != [p.name for p in b]:
         return [f"files {[p.name for p in a]} and {[p.name for p in b]}"]
     found = []
@@ -182,7 +193,7 @@ def differences(a: list[Path], b: list[Path]) -> list[str]:
             if left[key] != right[key]:
                 bad = [i for i, (p, q) in enumerate(zip(left[key], right[key])) if p != q]
                 if key == "audio":
-                    found.append(audio_note(x, y))
+                    found.append(audio_note(x, y, only_level))
                     continue
                 note = f", {worst(x, y)}" if key == "frames" else ""
                 found.append(f"{x.name}: {len(bad)} of {len(left[key])}/{len(right[key])} {key} differ, first {bad[:3]}{note}")
@@ -207,11 +218,14 @@ def main() -> int:
             boxes = [Box(cli, perf_corpus_dir) for cli in (options.before, options.before, options.after)]
             try:
                 old, again, new = (fn(b) for b in boxes)
-                changed, noise = differences(old, new), differences(old, again)
+                only_level = name in ONLY_LEVEL_REPEATS
+                changed, noise = differences(old, new, only_level), differences(old, again, only_level)
                 if not changed:
                     print(f"same     {name} ({len(old)} file(s))", flush=True)
                 elif changed == [ROUNDING]:
                     print(f"rounding {name}: {ROUNDING}", flush=True)
+                elif changed == [SAME_LEVEL]:
+                    print(f"level    {name}: {SAME_LEVEL}", flush=True)
                 elif noise:
                     print(f"unstable {name}: new {changed}; old build against itself {noise}", flush=True)
                 else:

@@ -214,6 +214,41 @@ class TestReleasePreflightAndGh(unittest.TestCase):
             # Never runs `git push`!
             self.assertFalse(any(c[:2] == ["git", "push"] for c in recorded_cmds))
 
+    def test_release_runs_every_test_and_stops_at_the_first_failure(self) -> None:
+        def tiers_run(failing: str | None) -> list[str]:
+            ran: list[str] = []
+
+            def tests(*_, tier: str) -> int:
+                ran.append(tier)
+                return int(tier == failing)
+
+            with (
+                tempfile.TemporaryDirectory() as tmp,
+                mock.patch("lutty_dev.release.check_required_tools", return_value=[]),
+                mock.patch("lutty_dev.release.platform.system", return_value="Darwin"),
+                mock.patch("lutty_dev.release.platform.machine", return_value="arm64"),
+            ):
+                root = self._make_fake_repo(tmp, "## v2.0.0 — 2026-12-08\n\n- **One** — Change.\n")
+                args = dict(
+                    mode="local",
+                    tag="v2.0.0",
+                    runner=lambda *a, **kw: BoundedResult(0, "", "", 0.0),
+                    toolchain_verifier=_fake_toolchain_ok,
+                    checks_runner=lambda *a, **kw: 0,
+                    swift_tests_runner=tests,
+                    cli_tests_runner=tests,
+                )
+                if failing is None:
+                    run_preflight(root, load_config(root, env={}), **args)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        run_preflight(root, load_config(root, env={}), **args)
+            return ran
+
+        self.assertEqual(tiers_run(None), ["fast", "media", "full"])
+        self.assertEqual(tiers_run("media"), ["fast", "media"])
+        self.assertEqual(tiers_run("full"), ["fast", "media", "full"])
+
     def test_release_notes_embeds_changelog_bullets(self) -> None:
         notes = generate_release_notes(
             "v2.0.0-rc4",

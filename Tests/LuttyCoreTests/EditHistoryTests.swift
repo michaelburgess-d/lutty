@@ -1,35 +1,108 @@
 import CoreMedia
 import Foundation
 import LuttyCore
+import LuttyTestSupport
 import Testing
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct EditHistoryTests {
     private let asset = URL(fileURLWithPath: "/clips/one.mov")
     private let other = URL(fileURLWithPath: "/clips/two.mov")
+    private let moved = URL(fileURLWithPath: "/moved/one.mov")
 
-    @Test func tabUndoLeavesLaterIndependentFieldsUnchanged() throws {
-        let initial = Grade()
-        var styled = initial
+    /// A history with the state of the files it changes, so each step replays on what the last one left.
+    private struct Session {
+        var history = EditHistory()
+        var grades: [URL: Grade] = [:]
+        var moments: [URL: ClipMoments] = [:]
+        var marks: [URL: MediaMark] = [:]
+        var notes: [URL: PostNotes] = [:]
+
+        @discardableResult
+        mutating func record(_ change: EditHistoryChange, label: String, scope: EditScope, coalescingKey: String? = nil,
+                             gesture: UInt64? = nil, at time: ContinuousClock.Instant = .now,
+                             sourceLocation: SourceLocation = #_sourceLocation) -> UUID {
+            let recorded = history.record([change], label: label, scope: scope, coalescingKey: coalescingKey,
+                                          gesture: gesture, at: time)
+            #expect(recorded, sourceLocation: sourceLocation)
+            grades[change.media] = change.after
+            if change.beforeMoments != change.afterMoments { moments[change.media] = change.afterMoments }
+            return history.entries.last?.id ?? UUID()
+        }
+
+        mutating func replay(_ direction: EditDirection, scope: EditScope? = nil, through: UUID? = nil,
+                             sourceLocation: SourceLocation = #_sourceLocation) throws -> EditHistoryApplication {
+            let (grades, moments, marks, notes) = (grades, moments, marks, notes)
+            let result = history.perform(
+                direction, scope: scope, through: through, current: { grades[$0] ?? Grade() },
+                currentMoments: { moments[$0] ?? ClipMoments() }, currentMark: { marks[$0] ?? .unmarked },
+                currentNotes: { notes[$0] ?? PostNotes() })
+            let step = try #require(result, sourceLocation: sourceLocation)
+            self.grades.merge(step.grades) { $1 }
+            self.moments.merge(step.moments) { $1 }
+            self.marks.merge(step.marks) { $1 }
+            self.notes.merge(step.notes) { $1 }
+            // The step the menus name must be the one the list offers first.
+            for next in [EditDirection.undo, .redo] {
+                #expect(history.availability(next).entry?.id == history.choices(next).first?.id, sourceLocation: sourceLocation)
+            }
+            return step
+        }
+
+        mutating func relink(from old: URL, to new: URL) {
+            history.relink(from: old, to: new)
+            grades[new] = grades.removeValue(forKey: old)
+            moments[new] = moments.removeValue(forKey: old)
+            marks[new] = marks.removeValue(forKey: old)
+            notes[new] = notes.removeValue(forKey: old)
+        }
+    }
+
+    @Test func undoingOneTabOrOneStepLeavesEverythingElseUnchanged() throws {
+        let kept = try makeMoments()
+        let edited = try makeMoments(updating: kept, label: "Edited")
+        var styled = Grade()
         styled.styleLayers = [.init(name: "Warm", styleKey: "warm", strength: 0.42)]
         var cropped = styled
         cropped.crop = .square
-        var history = EditHistory()
-        let appliedStyle = history.record([.init(media: asset, before: initial, after: styled)], label: "Apply Warm", scope: .styles)
-        let appliedCrop = history.record([.init(media: asset, before: styled, after: cropped)], label: "Square Crop", scope: .picture)
-        #expect(appliedStyle)
-        #expect(appliedCrop)
+        var cut = cropped
+        #expect(cut.timeline.split(at: 1, sourceDuration: 6) != nil)
 
-        let undo = try #require(history.perform(.undo, scope: .styles, current: { _ in cropped }) { _ in .unmarked })
-        let unstyled = try #require(undo.grades[asset])
-        #expect(unstyled.styleLayers.isEmpty)
-        #expect(unstyled.crop == .square)
-        #expect(history.availability(.undo).entry?.label == "Square Crop")
-        #expect(history.availability(.redo, scope: .styles).canApply)
+        var session = Session()
+        session.record(.init(media: asset, before: Grade(), after: styled), label: "Apply Warm", scope: .styles)
+        let add = session.record(.init(media: asset, before: styled, after: styled, afterMoments: kept),
+                                     label: "Add Moment", scope: .timeline)
+        session.record(.init(media: asset, before: styled, after: cropped), label: "Crop", scope: .picture)
+        let split = session.record(.init(media: asset, before: cropped, after: cut), label: "Split", scope: .timeline)
+        let edit = session.record(.init(media: asset, before: cut, after: cut, beforeMoments: kept, afterMoments: edited),
+                                      label: "Edit Moment", scope: .timeline)
+        session.record(.init(media: other, before: Grade(), after: Grade(), afterMoments: kept),
+                       label: "Other Moment", scope: .timeline)
 
-        let redo = try #require(history.perform(.redo, scope: .styles, current: { _ in unstyled }) { _ in .unmarked })
-        #expect(redo.grades[asset]?.styleLayers == styled.styleLayers)
-        #expect(redo.grades[asset]?.crop == .square)
+        // One tab's Undo skips the later steps made on the others.
+        let unstyled = try session.replay(.undo, scope: .styles)
+        #expect(unstyled.grades[asset]?.styleLayers.isEmpty == true)
+        #expect(unstyled.grades[asset]?.crop == .square)
+        #expect(unstyled.grades[asset]?.timeline == cut.timeline)
+        #expect(session.history.availability(.undo).entry?.label == "Other Moment")
+        #expect(session.history.availability(.redo, scope: .styles).canApply)
+        let restyled = try session.replay(.redo, scope: .styles)
+        #expect(restyled.grades[asset]?.styleLayers == styled.styleLayers)
+        #expect(restyled.grades[asset]?.crop == .square)
+
+        // One step chosen from the list goes back alone, unless a later step on the same moment needs it.
+        #expect(session.history.availability(.undo, scope: .timeline, target: add).reason?.contains("Edit Moment") == true)
+        let cutUndo = try session.replay(.undo, scope: .timeline, through: split)
+        #expect(cutUndo.moments.isEmpty)
+        #expect(cutUndo.grades[asset]?.crop == .square)
+        #expect(cutUndo.grades[asset]?.timeline.hasEdits == false)
+        #expect(try session.replay(.undo, scope: .timeline, through: edit).moments == [asset: kept])
+        let addUndo = try session.replay(.undo, scope: .timeline, through: add)
+        #expect(addUndo.grades.isEmpty)
+        #expect(addUndo.moments == [asset: ClipMoments()])
+        #expect(session.history.choices(.undo).map(\.label) == ["Other Moment", "Crop", "Apply Warm"])
+        #expect(session.history.choices(.redo, scope: .timeline).map(\.label) == ["Add Moment", "Edit Moment", "Split"])
+        #expect(session.history.availability(.redo, scope: .timeline, target: edit).reason?.contains("Add Moment") == true)
     }
 
     @Test func timelineAndTimedTextAreHistoryDependenciesInBothDirections() throws {
@@ -85,57 +158,6 @@ struct EditHistoryTests {
         #expect(history.choices(.redo).isEmpty)
     }
 
-    @Test func coalescingPreservesOriginalValueAndBoundsTheJournal() throws {
-        var history = EditHistory(limit: 2)
-        let initial = Grade()
-        var first = initial
-        first.picture.exposure = 0.2
-        var last = first
-        last.picture.exposure = 0.7
-        let start = ContinuousClock.now
-
-        history.record([.init(media: asset, before: initial, after: first)], label: "Exposure", scope: .picture,
-                       coalescingKey: "exposure", at: start)
-        history.record([.init(media: asset, before: first, after: last)], label: "Exposure", scope: .picture,
-                       coalescingKey: "exposure", at: start.advanced(by: .milliseconds(180)))
-        #expect(history.entries.count == 1)
-        let undo = try #require(history.perform(.undo, current: { _ in last }) { _ in .unmarked })
-        #expect(undo.grades[asset]?.picture == initial.picture)
-        let redo = try #require(history.perform(.redo, current: { undo.grades[$0] }) { _ in .unmarked })
-        #expect(redo.grades[asset]?.picture == last.picture)
-
-        var cropped = last
-        cropped.crop = .square
-        var titled = cropped
-        titled.textOverlays = [TextOverlay(kind: .title)]
-        history.record([.init(media: asset, before: last, after: cropped)], label: "Crop", scope: .picture)
-        history.record([.init(media: asset, before: cropped, after: titled)], label: "Title", scope: .text)
-        #expect(history.entries.map(\.label) == ["Crop", "Title"])
-    }
-
-    @Test func aDragThatReachesATitleIsStillOneStep() throws {
-        let initial = Grade()
-        var trimmed = initial
-        #expect(trimmed.timeline.split(at: 1, sourceDuration: 4) != nil)
-        var reached = trimmed
-        #expect(reached.timeline.split(at: 2, sourceDuration: 4) != nil)
-        reached.textOverlays = [TextOverlay(kind: .title)]
-        var past = reached
-        #expect(past.timeline.split(at: 3, sourceDuration: 4) != nil)
-
-        var history = EditHistory()
-        let start = ContinuousClock.now
-        for (step, change) in [(initial, trimmed), (trimmed, reached), (reached, past)].enumerated() {
-            history.record([.init(media: asset, before: change.0, after: change.1)], label: "Trim Shot", scope: .timeline,
-                           coalescingKey: "trim", gesture: 1, at: start.advanced(by: .milliseconds(step * 40)))
-        }
-        #expect(history.entries.count == 1)
-        let undo = try #require(history.perform(.undo, current: { _ in past }) { _ in .unmarked })
-        #expect(undo.grades[asset]?.timeline == initial.timeline && undo.grades[asset]?.textOverlays.isEmpty == true)
-        let redo = try #require(history.perform(.redo, current: { undo.grades[$0] }) { _ in .unmarked })
-        #expect(redo.grades[asset]?.timeline == past.timeline && redo.grades[asset]?.textOverlays == past.textOverlays)
-    }
-
     @Test func aCutWaitsForLaterKeyframesAndCoversItMoves() throws {
         let initial = Grade()
         var cut = initial
@@ -158,47 +180,55 @@ struct EditHistoryTests {
         #expect(!holdsBackTheCut { $0.reelCover = ReelCover(timeSeconds: 2, sourceTimeSeconds: 2) })
     }
 
-    @Test func sliderGesturesBoundUndoEntriesWhateverTheirTiming() throws {
-        var history = EditHistory()
-        var grade = Grade()
+    @Test func eachDragIsOneStepWhateverItsTiming() throws {
+        var session = Session()
         let start = ContinuousClock.now
-        func drag(to value: Double, gesture: UInt64?, after milliseconds: Int) {
-            var next = grade
-            next.picture.exposure = value
-            history.record([.init(media: asset, before: grade, after: next)], label: "Adjust Style Controls",
+        func setExposure(_ value: Double, gesture: UInt64?, after milliseconds: Int) {
+            let before = session.grades[asset] ?? Grade()
+            var after = before
+            after.picture.exposure = value
+            session.record(.init(media: asset, before: before, after: after), label: "Adjust Style Controls",
                            scope: .styles, coalescingKey: "picture.exposure", gesture: gesture,
                            at: start.advanced(by: .milliseconds(milliseconds)))
-            grade = next
         }
         // Two completed drags 100 ms apart are two entries, though the time rule alone would merge them.
-        drag(to: 0.1, gesture: 1, after: 0)
-        drag(to: 0.2, gesture: 1, after: 50)
-        drag(to: 0.4, gesture: 2, after: 150)
+        setExposure(0.1, gesture: 1, after: 0)
+        setExposure(0.2, gesture: 1, after: 50)
+        setExposure(0.4, gesture: 2, after: 150)
         // One held drag that pauses 700 ms between values stays one entry.
-        drag(to: 0.5, gesture: 3, after: 300)
-        drag(to: 0.9, gesture: 3, after: 1000)
-        #expect(history.entries.count == 3)
-
-        var restored: [Double] = []
-        var current = grade
-        for _ in 0..<3 {
-            let undo = try #require(history.perform(.undo, current: { _ in current }) { _ in .unmarked })
-            current = try #require(undo.grades[asset])
-            restored.append(current.picture.exposure)
+        setExposure(0.5, gesture: 3, after: 300)
+        setExposure(0.9, gesture: 3, after: 1000)
+        // Without a gesture, keys and other inputs merge while they are less than 650 ms apart.
+        setExposure(1.1, gesture: nil, after: 1200)
+        setExposure(1.2, gesture: nil, after: 1400)
+        setExposure(1.3, gesture: nil, after: 2200)
+        #expect(session.history.entries.count == 5)
+        for expected in [1.2, 0.9, 0.4, 0.2, 0] {
+            #expect(try session.replay(.undo).grades[asset]?.picture.exposure == expected)
         }
-        #expect(restored == [0.4, 0.2, 0])
-
-        // Without a gesture, keys and other inputs keep the 650 ms rule.
-        var keys = EditHistory()
-        var keyed = Grade()
-        for (index, milliseconds) in [0, 200, 1000].enumerated() {
-            var next = keyed
-            next.picture.exposure = Double(index + 1) / 10
-            keys.record([.init(media: asset, before: keyed, after: next)], label: "Adjust Style Controls",
-                        scope: .styles, coalescingKey: "picture.exposure", at: start.advanced(by: .milliseconds(milliseconds)))
-            keyed = next
+        for expected in [0.2, 0.4, 0.9, 1.2, 1.3] {
+            #expect(try session.replay(.redo).grades[asset]?.picture.exposure == expected)
         }
-        #expect(keys.entries.count == 2)
+
+        // A drag that begins to change a second kind of edit, as when a trim reaches a title, is still one step.
+        let initial = Grade()
+        var trimmed = initial
+        #expect(trimmed.timeline.split(at: 1, sourceDuration: 4) != nil)
+        var reached = trimmed
+        #expect(reached.timeline.split(at: 2, sourceDuration: 4) != nil)
+        reached.textOverlays = [TextOverlay(kind: .title)]
+        var past = reached
+        #expect(past.timeline.split(at: 3, sourceDuration: 4) != nil)
+        var trim = Session()
+        for (step, change) in [(initial, trimmed), (trimmed, reached), (reached, past)].enumerated() {
+            trim.record(.init(media: asset, before: change.0, after: change.1), label: "Trim Shot", scope: .timeline,
+                        coalescingKey: "trim", gesture: 1, at: start.advanced(by: .milliseconds(step * 40)))
+        }
+        #expect(trim.history.entries.count == 1)
+        let undo = try trim.replay(.undo)
+        #expect(undo.grades[asset]?.timeline == initial.timeline && undo.grades[asset]?.textOverlays.isEmpty == true)
+        let redo = try trim.replay(.redo)
+        #expect(redo.grades[asset]?.timeline == past.timeline && redo.grades[asset]?.textOverlays == past.textOverlays)
     }
 
     @Test func replayPreservesRuntimeStylesAndRipplePreference() throws {
@@ -228,281 +258,231 @@ struct EditHistoryTests {
     @Test func removingFilesUndoesAndRedoesWithoutTouchingTheirEdits() throws {
         var edited = Grade()
         edited.crop = .square
-        var history = EditHistory()
-        history.record([.init(media: asset, before: Grade(), after: edited)], label: "Square Crop", scope: .picture)
-        history.record([
+        var session = Session()
+        let crop = session.record(.init(media: asset, before: Grade(), after: edited), label: "Square Crop", scope: .picture)
+        session.history.record([
             .init(media: other, isAdded: false, position: 4), .init(media: asset, isAdded: false, position: 1),
         ], label: "Remove from Project")
 
-        let undo = try #require(history.perform(.undo, current: { _ in edited }) { _ in .unmarked })
+        let undo = try session.replay(.undo)
         #expect(undo.membership == [
             .init(media: asset, isAdded: true, position: 1), .init(media: other, isAdded: true, position: 4),
         ])
         #expect(undo.grades.isEmpty && undo.marks.isEmpty)
-        let redo = try #require(history.perform(.redo, current: { _ in edited }) { _ in .unmarked })
-        #expect(redo.membership.map(\.isAdded) == [false, false])
+        #expect(try session.replay(.redo).membership.map(\.isAdded) == [false, false])
 
         // Going back past both puts the file back and undoes its edit.
-        let first = try #require(history.entries.first?.id)
-        let both = try #require(history.perform(.undo, through: first, current: { _ in edited }) { _ in .unmarked })
+        let both = try session.replay(.undo, through: crop)
         #expect(both.grades[asset]?.crop == Grade().crop)
         #expect(both.membership.count == 2)
+
+        // A file relinked while it is out of the project comes back at its new place.
+        let removal = try #require(session.history.choices(.redo).last?.id)
+        _ = try session.replay(.redo, through: removal)
+        session.history.relink(from: asset, to: moved)
+        #expect(try session.replay(.undo).membership == [
+            .init(media: moved, isAdded: true, position: 1), .init(media: other, isAdded: true, position: 4),
+        ])
     }
 
-    @Test func aRelinkedFileCanStillBePutBack() throws {
-        var history = EditHistory()
-        history.record([.init(media: asset, isAdded: false, position: 0)], label: "Remove from Project")
-        history.relink(from: asset, to: other)
-        let undo = try #require(history.perform(.undo, current: { _ in nil }) { _ in nil })
-        #expect(undo.membership == [.init(media: other, isAdded: true, position: 0)])
-    }
-
-    @Test func momentEditsUndoAndRedoThroughTheSameHistory() throws {
-        let grade = Grade()
-        let empty = ClipMoments()
+    @Test func aStepThatNoLongerMatchesAnyFileChangesNothing() throws {
         let kept = try makeMoments()
-        let original = try #require(kept.moments.first)
-        var adjusted = try original.adjusted(start: CMTime(value: 1, timescale: 1), end: CMTime(value: 4, timescale: 1),
-                                             timeline: grade.timeline, sourceDuration: CMTime(value: 6, timescale: 1))
-        adjusted.label = "Edited"
-        var edited = kept
-        try edited.upsert(adjusted)
-        adjusted.state = .dismissed
-        var dismissed = edited
-        try dismissed.upsert(adjusted)
-        var removed = dismissed
-        removed.remove(id: original.id)
-        #expect(removed == empty)
-
+        var cut = Grade()
+        #expect(cut.timeline.split(at: 1, sourceDuration: 6) != nil)
+        let cutWithMoment = EditHistoryChange(media: asset, before: Grade(), after: cut, afterMoments: kept)
+        #expect(cutWithMoment.inferredScope == .timeline)
+        #expect(cutWithMoment.inferredLabel == "Edit Timeline")
         var history = EditHistory()
-        let states = [empty, kept, edited, dismissed, removed]
-        let labels = ["Add Moment", "Edit Moment", "Dismiss Moment", "Remove Moment"]
-        for index in labels.indices {
-            let change = EditHistoryChange(media: asset, before: grade, after: grade,
-                                           beforeMoments: states[index], afterMoments: states[index + 1])
-            #expect(change.inferredScope == .timeline)
-            #expect(change.inferredLabel == "Edit Moments")
-            let recorded = history.record([change], label: labels[index], scope: .timeline)
-            #expect(recorded)
-        }
-        #expect(history.choices(.undo, scope: .timeline).map(\.label) == Array(labels.reversed()))
-
-        var current = removed
-        for index in labels.indices.reversed() {
-            let undoResult = history.perform(.undo, scope: .timeline, current: { _ in nil },
-                                             currentMoments: { _ in current }, currentMark: { _ in .unmarked })
-            let undo = try #require(undoResult)
-            #expect(undo.entries.map(\.label) == [labels[index]])
-            #expect(undo.grades.isEmpty)
-            #expect(undo.moments == [asset: states[index]])
-            current = try #require(undo.moments[asset])
-        }
-        #expect(history.choices(.redo).map(\.label) == labels)
-        for index in labels.indices {
-            let redoResult = history.perform(.redo, current: { _ in nil }, currentMoments: { _ in current },
-                                             currentMark: { _ in .unmarked })
-            let redo = try #require(redoResult)
-            #expect(redo.entries.map(\.label) == [labels[index]])
-            #expect(redo.grades.isEmpty)
-            #expect(redo.moments == [asset: states[index + 1]])
-            current = try #require(redo.moments[asset])
-        }
-
-        let first = try #require(history.entries.first?.id)
-        let undoAllResult = history.perform(.undo, through: first, current: { _ in nil },
-                                            currentMoments: { _ in current }, currentMark: { _ in .unmarked })
-        let undoAll = try #require(undoAllResult)
-        #expect(undoAll.entries.map(\.label) == Array(labels.reversed()))
-        #expect(undoAll.moments == [asset: empty])
-    }
-
-    @Test func missingOrStaleMomentsRejectAMixedBatchAndTheEntireHistorySelection() throws {
-        let base = Grade()
-        var cropped = base
-        cropped.crop = .square
-        let empty = ClipMoments()
-        let kept = try makeMoments()
-        var history = EditHistory()
-        history.record([
-            .init(media: asset, before: base, after: cropped),
-            .init(media: other, before: base, after: base, afterMoments: kept)
-        ], label: "Batch", scope: .batch)
+        history.record([cutWithMoment, .init(media: other, before: Grade(), after: Grade(), afterMoments: kept)],
+                       label: "Batch", scope: .batch)
         let batch = try #require(history.entries.last?.id)
-        var styled = cropped
-        styled.picture.exposure = 0.2
-        history.record([.init(media: asset, before: cropped, after: styled)], label: "Exposure", scope: .styles)
+        var exposed = cut
+        exposed.picture.exposure = 0.2
+        history.record([.init(media: asset, before: cut, after: exposed)], label: "Exposure", scope: .styles)
 
-        #expect(history.perform(.undo, through: batch, current: { _ in styled }, currentMark: { _ in .unmarked }) == nil)
-        #expect(history.perform(.undo, through: batch, current: { _ in styled },
-                                currentMoments: { _ in empty }, currentMark: { _ in .unmarked }) == nil)
-        #expect(history.choices(.redo).isEmpty)
-        #expect(history.choices(.undo).map(\.label) == ["Exposure", "Batch"])
+        var uncut = exposed
+        uncut.timeline = Grade().timeline
 
-        let undoResult = history.perform(.undo, through: batch, current: { $0 == asset ? styled : nil },
-                                         currentMoments: { $0 == other ? kept : nil }, currentMark: { _ in .unmarked })
-        let undo = try #require(undoResult)
+        func undoBoth(grade: Grade, moments: [URL: ClipMoments]) -> EditHistoryApplication? {
+            history.perform(.undo, through: batch, current: { $0 == asset ? grade : nil }, currentMoments: { moments[$0] },
+                            currentMark: { _ in nil })
+        }
+        let states: [(name: String, grade: Grade, moments: [URL: ClipMoments])] = [
+            ("one file's moments can't be read", exposed, [asset: kept]),
+            ("one file's moments have changed", exposed, [asset: kept, other: ClipMoments()]),
+            ("the cut file's moments have changed", exposed, [asset: ClipMoments(), other: kept]),
+            ("the cut has changed", uncut, [asset: kept, other: kept]),
+        ]
+        for state in states {
+            let undo = undoBoth(grade: state.grade, moments: state.moments)
+            #expect(undo == nil, "\(state.name)")
+            #expect(history.choices(.undo).map(\.label) == ["Exposure", "Batch"], "\(state.name)")
+        }
+
+        let undone = undoBoth(grade: exposed, moments: [asset: kept, other: kept])
+        let undo = try #require(undone)
         #expect(undo.entries.map(\.label) == ["Exposure", "Batch"])
         #expect(Set(undo.grades.keys) == [asset])
-        #expect(undo.grades[asset]?.crop == base.crop)
-        #expect(undo.grades[asset]?.picture == base.picture)
-        #expect(undo.moments == [other: empty])
-        #expect(history.perform(.redo, current: { undo.grades[$0] }, currentMoments: { _ in kept },
-                                currentMark: { _ in .unmarked }) == nil)
+        #expect(undo.grades[asset]?.timeline == Grade().timeline)
+        #expect(undo.grades[asset]?.picture == Grade().picture)
+        #expect(undo.moments == [asset: ClipMoments(), other: ClipMoments()])
+
+        let stale = history.perform(.redo, current: { undo.grades[$0] }, currentMoments: { _ in kept }, currentMark: { _ in nil })
+        #expect(stale == nil)
         #expect(history.choices(.redo).map(\.label) == ["Batch", "Exposure"])
-    }
-
-    @Test func combinedCutAndMomentEditReplaysAtomically() throws {
-        let initial = Grade()
-        var cut = initial
-        #expect(cut.timeline.split(at: 1, sourceDuration: 6) != nil)
-        let empty = ClipMoments()
-        let kept = try makeMoments()
-        let change = EditHistoryChange(media: asset, before: initial, after: cut, afterMoments: kept)
-        #expect(change.inferredScope == .timeline)
-        #expect(change.inferredLabel == "Edit Timeline")
-
-        var history = EditHistory()
-        history.record([change], label: "Cut and Add Moment", scope: .timeline)
-        #expect(history.perform(.undo, current: { _ in initial }, currentMoments: { _ in kept }, currentMark: { _ in .unmarked }) == nil)
-        #expect(history.perform(.undo, current: { _ in cut }, currentMoments: { _ in empty }, currentMark: { _ in .unmarked }) == nil)
-        #expect(history.entries.last?.isApplied == true)
-
-        let undoResult = history.perform(.undo, current: { _ in cut }, currentMoments: { _ in kept }, currentMark: { _ in .unmarked })
-        let undo = try #require(undoResult)
-        #expect(undo.grades[asset]?.timeline == initial.timeline)
-        #expect(undo.moments == [asset: empty])
-        let redoResult = history.perform(.redo, current: { undo.grades[$0] }, currentMoments: { undo.moments[$0] }, currentMark: { _ in .unmarked })
-        let redo = try #require(redoResult)
+        let redone = history.perform(.redo, current: { undo.grades[$0] }, currentMoments: { undo.moments[$0] },
+                                     currentMark: { _ in nil })
+        let redo = try #require(redone)
         #expect(redo.grades[asset]?.timeline == cut.timeline)
-        #expect(redo.moments == [asset: kept])
+        #expect(redo.moments == [asset: kept, other: kept])
     }
 
-    @Test func selectiveMomentHistoryKeepsCutsAndOtherClipsIndependent() throws {
-        let initial = Grade()
-        let empty = ClipMoments()
-        let kept = try makeMoments()
-        let edited = try makeMoments(updating: kept, label: "Edited")
-        var history = EditHistory()
-        history.record([.init(media: asset, before: initial, after: initial, afterMoments: kept)],
-                       label: "Add Moment", scope: .timeline)
-        let add = try #require(history.entries.last?.id)
-        var cropped = initial
-        cropped.crop = .square
-        history.record([.init(media: asset, before: initial, after: cropped)], label: "Crop", scope: .picture)
-        var cut = cropped
-        #expect(cut.timeline.split(at: 1, sourceDuration: 6) != nil)
-        history.record([.init(media: asset, before: cropped, after: cut)], label: "Split", scope: .timeline)
-        let split = try #require(history.entries.last?.id)
-        history.record([.init(media: asset, before: cut, after: cut, beforeMoments: kept, afterMoments: edited)],
-                       label: "Edit Moment", scope: .timeline)
-        let edit = try #require(history.entries.last?.id)
-        history.record([.init(media: other, before: initial, after: initial, afterMoments: kept)],
-                       label: "Other Moment", scope: .timeline)
-
-        #expect(history.availability(.undo, scope: .timeline, target: add).reason?.contains("Edit Moment") == true)
-        let cutUndo = try #require(history.perform(.undo, scope: .timeline, through: split, current: { _ in cut }) { _ in .unmarked })
-        #expect(cutUndo.moments.isEmpty)
-        #expect(cutUndo.grades[asset]?.crop == .square)
-        #expect(cutUndo.grades[asset]?.timeline.hasEdits == false)
-        let editUndoResult = history.perform(.undo, scope: .timeline, through: edit,
-                                             current: { cutUndo.grades[$0] }, currentMoments: { _ in edited },
-                                             currentMark: { _ in .unmarked })
-        let editUndo = try #require(editUndoResult)
-        #expect(editUndo.moments == [asset: kept])
-        let addUndoResult = history.perform(.undo, scope: .timeline, through: add,
-                                            current: { cutUndo.grades[$0] }, currentMoments: { editUndo.moments[$0] },
-                                            currentMark: { _ in .unmarked })
-        let addUndo = try #require(addUndoResult)
-        #expect(addUndo.grades.isEmpty)
-        #expect(addUndo.moments == [asset: empty])
-        #expect(history.choices(.undo).map(\.label) == ["Other Moment", "Crop"])
-        #expect(history.choices(.redo, scope: .timeline).map(\.label) == ["Add Moment", "Edit Moment", "Split"])
-        #expect(history.availability(.redo, scope: .timeline, target: edit).reason?.contains("Add Moment") == true)
-    }
-
-    @Test func coalescedMomentEditsReplayAtTheRelinkedURL() throws {
-        let grade = Grade()
-        let empty = ClipMoments()
-        let kept = try makeMoments()
-        let edited = try makeMoments(updating: kept, label: "Edited")
+    @Test func everyKindOfStepReplaysAloneAndFollowsARelinkedFile() throws {
         let start = ContinuousClock.now
-        var history = EditHistory()
-        history.record([.init(media: asset, before: grade, after: grade, afterMoments: kept)],
-                       label: "Set Moment", scope: .timeline, coalescingKey: "moment", at: start)
-        history.record([.init(media: asset, before: grade, after: grade, beforeMoments: kept, afterMoments: edited)],
-                       label: "Set Moment", scope: .timeline, coalescingKey: "moment",
-                       at: start.advanced(by: .milliseconds(100)))
-        #expect(history.entries.count == 1)
-        history.relink(from: asset, to: other)
-        #expect(history.entries.last?.media == [other])
-        let undoResult = history.perform(.undo, current: { _ in nil }, currentMoments: { $0 == other ? edited : nil },
-                                         currentMark: { _ in .unmarked })
-        let undo = try #require(undoResult)
-        #expect(undo.moments == [other: empty])
-        let redoResult = history.perform(.redo, current: { _ in nil }, currentMoments: { undo.moments[$0] },
-                                         currentMark: { _ in .unmarked })
-        let redo = try #require(redoResult)
-        #expect(redo.moments == [other: edited])
+        var exposed = Grade()
+        exposed.picture.exposure = 0.75
+        let kept = try makeMoments()
+        let edited = try makeMoments(updating: kept, label: "Edited")
+        // Notes of only spaces count as empty, but going back to them must still work.
+        let blankNotes = PostNotes(caption: "   \n")
+
+        var session = Session()
+        let mark = session.history.record([.init(media: asset, before: MediaMark.unmarked, after: .pick)],
+                                          label: "Mark Pick", scope: .media)
+        #expect(mark)
+        session.marks[asset] = .pick
+        for (index, change) in [(PostNotes(), PostNotes(caption: "Hello")), (PostNotes(caption: "Hello"), blankNotes)].enumerated() {
+            session.history.record([EditHistoryNoteChange(media: asset, before: change.0, after: change.1)],
+                                   label: "Edit Post Notes", scope: .media, coalescingKey: "notes",
+                                   at: start.advanced(by: .milliseconds(index * 100)))
+            session.notes[asset] = change.1
+        }
+        session.record(.init(media: asset, before: Grade(), after: exposed), label: "Exposure", scope: .styles)
+        for (index, change) in [(ClipMoments(), kept), (kept, edited)].enumerated() {
+            let step = EditHistoryChange(media: asset, before: exposed, after: exposed,
+                                         beforeMoments: change.0, afterMoments: change.1)
+            #expect(step.inferredScope == .timeline)
+            #expect(step.inferredLabel == "Edit Moments")
+            session.record(step, label: "Set Moment", scope: .timeline, coalescingKey: "moment",
+                           at: start.advanced(by: .milliseconds(index * 100)))
+        }
+        session.record(.init(media: asset, before: exposed, after: exposed, beforeMoments: edited), label: "Remove Moment",
+                       scope: .timeline)
+        // Typing and dragging each left one step.
+        let labels = ["Mark Pick", "Edit Post Notes", "Exposure", "Set Moment", "Remove Moment"]
+        #expect(session.history.entries.map(\.label) == labels)
+
+        // The mark goes back alone, past the later steps on the same file.
+        let markStep = try #require(session.history.entries.first?.id)
+        let unmarked = try session.replay(.undo, scope: .media, through: markStep)
+        #expect(unmarked.grades.isEmpty && unmarked.notes.isEmpty)
+        #expect(unmarked.marks == [asset: .unmarked])
+        _ = try session.replay(.redo, scope: .media)
+
+        // Each step takes back its own kind of edit and no other.
+        let undone = try labels.map { _ in try session.replay(.undo) }
+        #expect(undone.map(\.moments) == [[asset: edited], [asset: ClipMoments()], [:], [:], [:]])
+        #expect(undone.map(\.notes) == [[:], [:], [:], [asset: PostNotes()], [:]])
+        #expect(undone.map(\.marks) == [[:], [:], [:], [:], [asset: .unmarked]])
+        #expect(undone.map { $0.grades[asset]?.picture.exposure } == [nil, nil, 0, nil, nil])
+
+        session.relink(from: asset, to: moved)
+        let redone = try labels.map { _ in try session.replay(.redo) }
+        #expect(redone.map { $0.entries.map(\.label) } == labels.map { [$0] })
+        #expect(redone.allSatisfy { $0.entries.first?.media == [moved] })
+        #expect(redone.map(\.marks) == [[moved: .pick], [:], [:], [:], [:]])
+        #expect(redone.map(\.notes) == [[:], [moved: blankNotes], [:], [:], [:]])
+        #expect(redone.map(\.moments) == [[:], [:], [:], [moved: edited], [moved: ClipMoments()]])
+        #expect(redone.map { Array($0.grades.keys) } == [[], [], [moved], [], []])
+        #expect(redone[2].grades[moved]?.picture.exposure == 0.75)
     }
 
-    @Test func theNextStepIsTheFirstChoice() {
-        let files = (0..<4).map { URL(fileURLWithPath: "/clips/\($0).mov") }
-        let scopes: [EditScope] = [.media, .styles, .picture]
-        var marks: [URL: MediaMark] = [:]
-        var history = EditHistory(markLimit: 6)
-        func check() {
-            for direction in [EditDirection.undo, .redo] {
-                #expect(history.availability(direction).entry?.id == history.choices(direction).first?.id)
+    @Test func marksUndoAndRedoWithTheirTable() throws {
+        let third = moved, unmarked = URL(fileURLWithPath: "/clips/four.mov")
+        var table = MediaMarkTable()
+        var session = Session()
+        func apply(_ marks: [URL: MediaMark], label: String) -> [URL: MediaMark] {
+            let previous = table.applyMarks(marks)
+            session.history.record(previous.map { EditHistoryMarkChange(media: $0.key, before: $0.value, after: marks[$0.key] ?? .unmarked) },
+                                   label: label, scope: .media)
+            return previous
+        }
+        #expect(apply([asset: .pick], label: "Mark Pick") == [asset: .unmarked])
+        // Only files whose mark changes are part of the step.
+        let bulk: [URL: MediaMark] = [asset: .reject, other: .pick, third: .reject, unmarked: .unmarked]
+        #expect(apply(bulk, label: "Auto-Pick Best in Groups") == [asset: .pick, other: .unmarked, third: .unmarked])
+        #expect(table.applyMarks(bulk).isEmpty)
+        #expect(session.history.entries.count == 2)
+
+        func replay(_ direction: EditDirection) throws -> [URL: MediaMark] {
+            session.marks = [asset, other, third].reduce(into: [:]) { $0[$1] = table.mark(for: $1) }
+            let marks = try session.replay(direction).marks
+            table.applyMarks(marks)
+            return marks
+        }
+        #expect(try replay(.undo) == [asset: .pick, other: .unmarked, third: .unmarked])
+        #expect(try replay(.undo) == [asset: .unmarked])
+        #expect(table.isEmpty)
+        #expect(try replay(.redo) == [asset: .pick])
+        #expect(try replay(.redo) == [asset: .reject, other: .pick, third: .reject])
+
+        // Relinking to a file with its own mark is refused, so neither mark is lost.
+        let collided = table.relink(from: asset, to: other)
+        #expect(!collided)
+        #expect(table.mark(for: asset) == .reject && table.mark(for: other) == .pick)
+        let relinked = table.relink(from: asset, to: unmarked)
+        #expect(relinked)
+        #expect(table.mark(for: asset) == .unmarked && table.mark(for: unmarked) == .reject)
+    }
+
+    @Test func marksAndEditsAreCappedSeparately() throws {
+        var exposures = [Grade()]
+        for value in [0.1, 0.2, 0.3] {
+            var next = Grade()
+            next.picture.exposure = value
+            exposures.append(next)
+        }
+        func markFiles(_ count: Int, in history: inout EditHistory) {
+            for index in 0..<count {
+                history.record([.init(media: URL(fileURLWithPath: "/shoot/\(index).jpg"), before: MediaMark.unmarked, after: .pick)],
+                               label: "Mark \(index)", scope: .media)
             }
         }
-        func step(_ direction: EditDirection, scope: EditScope?) {
-            let current = marks
-            let result = history.perform(direction, scope: scope, current: { _ in nil },
-                                         currentMark: { current[$0] ?? .unmarked })
-            #expect(result != nil)
-            marks.merge(result?.marks ?? [:]) { $1 }
-            check()
-        }
-        check()
-        for (index, file) in (files + files).enumerated() {
-            let before = marks[file] ?? .unmarked
-            let after: MediaMark = before == .pick ? .reject : .pick
-            history.record([EditHistoryMarkChange(media: file, before: before, after: after)],
-                           label: "Mark \(index)", scope: scopes[index % 3])
-            marks[file] = after
-            check()
-        }
-        step(.undo, scope: nil)
-        step(.undo, scope: .styles)
-        step(.undo, scope: .media)
-        #expect(history.choices(.redo).count == 3)
-        step(.redo, scope: nil)
-        step(.redo, scope: nil)
-        step(.undo, scope: nil)
+        // Marking more files than the edit history holds must not push out an edit.
+        var session = Session()
+        session.record(.init(media: asset, before: exposures[0], after: exposures[1]), label: "Exposure", scope: .styles)
+        markFiles(150, in: &session.history)
+        #expect(session.history.entries.count == 151)
+        #expect(try session.replay(.undo, scope: .styles).grades[asset]?.picture == exposures[0].picture)
+
+        var bounded = Session(history: EditHistory(limit: 2, markLimit: 3))
+        bounded.record(.init(media: asset, before: exposures[0], after: exposures[1]), label: "Edit 1", scope: .styles)
+        markFiles(5, in: &bounded.history)
+        bounded.record(.init(media: asset, before: exposures[1], after: exposures[2]), label: "Edit 2", scope: .styles)
+        #expect(bounded.history.entries.map(\.label) == ["Edit 1", "Mark 2", "Mark 3", "Mark 4", "Edit 2"])
+        bounded.record(.init(media: asset, before: exposures[2], after: exposures[3]), label: "Edit 3", scope: .styles)
+        #expect(bounded.history.entries.map(\.label) == ["Mark 2", "Mark 3", "Mark 4", "Edit 2", "Edit 3"])
     }
 
-    @Test func mergingKeepsTheSameEntries() {
-        var history = EditHistory()
-        var grade = Grade()
-        func drag(to value: Double, gesture: UInt64) {
-            var next = grade
-            next.picture.exposure = value
-            history.record([.init(media: asset, before: grade, after: next)], label: "Exposure", scope: .picture,
-                           coalescingKey: "exposure", gesture: gesture)
-            grade = next
-        }
-        let empty = history
-        drag(to: 0.1, gesture: 1)
-        #expect(!history.hasSameEntries(as: empty))
-        let started = history
-        drag(to: 0.2, gesture: 1)
-        #expect(history.hasSameEntries(as: started))
-        drag(to: 0.3, gesture: 2)
-        #expect(!history.hasSameEntries(as: started))
-        // Dragging back to where the gesture began removes its entry.
-        let second = history
-        drag(to: 0.2, gesture: 2)
-        #expect(!history.hasSameEntries(as: second))
+    @Test func undoKeepsStylesWhoseFilesAreMissing() throws {
+        var original = Grade()
+        original.unresolvedCreativeStyle = "/styles/creative.cube"
+        original.unresolvedTechnicalStyle = "/styles/input.cube"
+        var adjusted = original
+        adjusted.picture.exposure = 0.5
+        var cleared = adjusted
+        cleared.look = nil
+        cleared.technicalLook = nil
+        var session = Session()
+        session.record(.init(media: asset, before: original, after: adjusted), label: "Exposure", scope: .styles)
+        session.record(.init(media: asset, before: adjusted, after: cleared), label: "Clear Styles", scope: .styles)
+
+        let undone = try #require(try session.replay(.undo).grades[asset])
+        #expect(undone.unresolvedCreativeStyle == original.unresolvedCreativeStyle)
+        #expect(undone.unresolvedTechnicalStyle == original.unresolvedTechnicalStyle)
+        #expect(undone.picture.exposure == 0.5)
+        let redone = try #require(try session.replay(.redo).grades[asset])
+        #expect(redone.unresolvedCreativeStyle == nil && redone.unresolvedTechnicalStyle == nil)
     }
 
     private func makeMoments() throws -> ClipMoments {

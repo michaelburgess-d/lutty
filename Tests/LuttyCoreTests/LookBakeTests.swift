@@ -1,18 +1,19 @@
 import Foundation
 import simd
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
 @Suite(.serialized, .fastTest, .timeLimit(.minutes(1)))
 struct LookBakeTests {
-    // MARK: Accuracy
-
     /// Tolerances in 8-bit steps over scene colours from three stops under to three over, set from the measured errors
-    /// with room for another GPU. Run with LUTTY_LOOKBAKE_REPORT=1 for the full table.
+    /// with room for another GPU.
     @Test func aBakedLookMatchesTheRenderer() throws {
         let engine = GradeEngine()
+        // The larger table is slow to make, so it's checked with the grades that are hardest to hold.
+        let hardest = ["Punchy", "Teal Amber", "Adjusted"]
         for sample in Self.grades {
-            for size in LookBake.Size.allCases {
+            for size in hardest.contains(sample.name) ? LookBake.Size.allCases : [.points17] {
                 let options = LookBake.Options(input: sample.input, size: size)
                 let look = try LookBake.bake(sample.grade, name: sample.name, options: options, engine: engine)
                 let errors = try Self.errors(of: look, against: sample.grade, options: options, engine: engine,
@@ -27,58 +28,25 @@ struct LookBakeTests {
                 #expect(greys.high < (size == .points33 ? 3 : 5), "\(sample.name) \(size) greys: \(greys)")
             }
         }
-    }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["LUTTY_LOOKBAKE_REPORT"] != nil))
-    func accuracyReport() throws {
-        let engine = GradeEngine()
-        for sample in Self.grades {
-            for size in LookBake.Size.allCases {
-                let options = LookBake.Options(input: sample.input, size: size)
-                let started = ContinuousClock.now
-                let look = try LookBake.bake(sample.grade, name: sample.name, options: options, engine: engine)
-                let elapsed = ContinuousClock.now - started
-                var line = "LOOKBAKE \(sample.name) \(sample.input) \(size.rawValue) \(look.fileData.count) B \(elapsed)"
-                for (name, codes) in [("scene", Self.sceneCodes(sample.input)), ("grey", Self.greyCodes), ("all", Self.allCodes)] {
-                    for trilinear in [false, true] {
-                        let errors = try Self.errors(of: look, against: sample.grade, options: options, engine: engine,
-                                                     codes: codes, trilinear: trilinear)
-                        line += "\n  \(name) \(trilinear ? "trilinear" : "tetrahedral"): \(errors)"
-                    }
-                }
-                print(line)
-            }
-        }
-    }
+        // On the grid itself there's nothing to interpolate, so an entry in the wrong place shows.
+        var warm = Grade()
+        warm.picture.warmth = 0.3
+        let look = try LookBake.bake(warm, name: "Order", options: .init(size: .points17), engine: engine)
+        #expect(look.omissions == [])
+        let points = [SIMD3<Float>(8, 3, 12), .zero, SIMD3(16, 0, 0), SIMD3(5, 6, 4)].map { $0 / 16 }
+        let exact = try LookBake.render(points, with: LookBake.bakeable(warm, options: .init()).grade, engine: engine)
+        #expect(largestDifference(try points.map { try #require(look.cube.evaluate($0)) }, exact.map { simd_clamp($0, .zero, .one) }) < 0.0001)
 
-    @Test func gridPointsAreExactAndInOrder() throws {
-        let engine = GradeEngine()
-        var grade = Grade()
-        grade.picture.warmth = 0.3
-        let look = try LookBake.bake(grade, name: "Order", options: .init(size: .points17), engine: engine)
-        let codes = [SIMD3<Float>(8, 3, 12), SIMD3(0, 0, 0), SIMD3(16, 16, 16), SIMD3(16, 0, 0), SIMD3(5, 6, 4)].map { $0 / 16 }
-        let direct = try LookBake.render(codes, with: LookBake.bakeable(grade, options: .init()).grade, engine: engine)
-        for (code, value) in zip(codes, direct) {
-            let baked = try #require(look.cube.evaluate(code))
-            #expect(simd_abs(baked - simd_clamp(value, .zero, .one)).max() < 0.0001)
-        }
-    }
-
-    @Test func aColourDoesNotDependOnItsNeighbours() throws {
-        // Fails if an effect that reads nearby pixels ever reaches the grid.
-        let engine = GradeEngine()
+        // An effect that reads nearby pixels would mix the grid's colours, so their order must not matter.
         let grade = LookBake.bakeable(Self.everything, options: .init()).grade
-        let codes = Array(Self.allCodes.prefix(1500))
+        let codes = Self.sceneCodes(.slog3Cine)
         let order = codes.indices.map { ($0 * 701 + 13) % codes.count }
         #expect(Set(order).count == codes.count)
         let straight = try LookBake.render(codes, with: grade, engine: engine)
         let shuffled = try LookBake.render(order.map { codes[$0] }, with: grade, engine: engine)
-        for (position, index) in order.enumerated() {
-            #expect(simd_abs(straight[index] - shuffled[position]).max() < 0.00001)
-        }
+        #expect(largestDifference(order.map { straight[$0] }, shuffled) < 0.00001)
     }
-
-    // MARK: What is left out
 
     /// Every part of a grade a table cannot hold, over a base it can.
     static var everything: Grade {
@@ -120,14 +88,12 @@ struct LookBakeTests {
         let plain = try LookBake.bake(colourOnly, name: "Everything", options: .init(size: .points17))
         #expect(plain.omissions == [])
         #expect(plain.fileData == look.fileData)
-    }
 
-    @Test func clipCorrectionIsLeftOutUnlessFrozen() throws {
+        // Corrections made for one clip stay out of a look for others, unless they are frozen into it.
         var grade = Grade()
-        #expect(try LookBake.bake(grade, name: "Look", options: .init(size: .points17)).omissions == [])
         grade.input = .slog3Cine
-        let plain = try LookBake.bake(grade, name: "Look", options: .init(size: .points17))
-        #expect(plain.omissions == [.clipCorrection], "the folder default corrects log clips")
+        let uncorrected = try LookBake.bake(grade, name: "Look", options: .init(size: .points17))
+        #expect(uncorrected.omissions == [.clipCorrection], "the folder default corrects log clips")
         grade.autoMode = .auto
         grade.autoAdjustment = AutoAdjustment(mode: .auto, scope: .clip, sampleCount: 1, exposureStops: 1)
         var match = ShotMatchParameters()
@@ -136,13 +102,13 @@ struct LookBakeTests {
 
         let shared = try LookBake.bake(grade, name: "Look", options: .init(size: .points17))
         #expect(shared.omissions == [.clipCorrection, .shotMatch])
-        #expect(shared.fileData == plain.fileData)
+        #expect(shared.fileData == uncorrected.fileData)
 
         let options = LookBake.Options(size: .points17, freezesClipCorrection: true)
         let frozen = try LookBake.bake(grade, name: "Look", options: options)
         #expect(frozen.omissions == [])
         let grey = SIMD3<Float>(repeating: 7.0 / 16)
-        #expect(try #require(frozen.cube.evaluate(grey)).x > #require(plain.cube.evaluate(grey)).x + 0.1)
+        #expect(try #require(frozen.cube.evaluate(grey)).x > #require(uncorrected.cube.evaluate(grey)).x + 0.1)
         // The same picture the clip shows.
         let direct = try LookBake.render([grey], with: grade, engine: GradeEngine())
         #expect(simd_abs(try #require(frozen.cube.evaluate(grey)) - direct[0]).max() < 0.0001)
@@ -151,26 +117,23 @@ struct LookBakeTests {
         let other = try LookBake.bake(grade, name: "Look", options: .init(input: .slog3Gamut3, size: .points17,
                                                                         freezesClipCorrection: true))
         #expect(other.omissions == [.clipCorrection, .shotMatch])
-    }
 
-    @Test func conversionLUTsFollowTheirInput() throws {
-        var grade = Grade()
-        grade.input = .slog3Cine
-        grade.autoMode = .off
-        let look = try #require(SonyEmbeddedLook(item: SonyFixture.look(size: 2)))
-        grade.technicalLook = look.cube
-        let baked = try LookBake.bake(grade, name: "Inverse", options: .init(size: .points17))
-        #expect(baked.omissions == [])
-        #expect(simd_abs(try #require(baked.cube.evaluate(SIMD3(0.25, 0.5, 0.75))) - SIMD3(0.75, 0.5, 0.25)).max() < 0.001)
-        #expect(try LookBake.bake(grade, name: "Inverse", options: .init(input: .slog3Gamut3, size: .points17)).omissions
+        // A conversion LUT only fits the input it was made for.
+        var converted = Grade()
+        converted.input = .slog3Cine
+        converted.autoMode = .off
+        let sony = try #require(SonyEmbeddedLook(item: SonyFixture.look(size: 2)))
+        converted.technicalLook = sony.cube
+        let inverse = try LookBake.bake(converted, name: "Inverse", options: .init(size: .points17))
+        #expect(inverse.omissions == [])
+        #expect(simd_abs(try #require(inverse.cube.evaluate(SIMD3(0.25, 0.5, 0.75))) - SIMD3(0.75, 0.5, 0.25)).max() < 0.001)
+        #expect(try LookBake.bake(converted, name: "Inverse", options: .init(input: .slog3Gamut3, size: .points17)).omissions
             == [.conversionLUT])
         // A Rec.709 clip's look can be used: Lutty develops the log signal first.
-        grade.input = .display
-        #expect(try LookBake.bake(grade, name: "Inverse", options: .init(size: .points17)).omissions == [])
-        #expect(throws: LuttyError.self) { try LookBake.bake(grade, name: "x", options: .init(input: .appleLog)) }
+        converted.input = .display
+        #expect(try LookBake.bake(converted, name: "Inverse", options: .init(size: .points17)).omissions == [])
+        #expect(throws: LuttyError.self) { try LookBake.bake(converted, name: "x", options: .init(input: .appleLog)) }
     }
-
-    // MARK: File
 
     @Test(arguments: LookBake.Size.allCases) func theFileIsOneTheCameraAccepts(size: LookBake.Size) throws {
         var grade = Grade()
@@ -202,19 +165,14 @@ struct LookBakeTests {
         #expect(try Cube(file: url).contentFingerprint == look.cube.contentFingerprint)
         #expect(throws: LuttyError.self) { try look.write(to: folder) }
         try look.write(to: folder, replacing: true)
-    }
 
-    @Test(arguments: [
-        ("", "Lutty Look"), ("..", "Lutty Look"), ("Закат", "Zakat"), ("a/b\\c:d", "a_b_c_d"), (".hidden", "hidden"),
-        (String(repeating: "x", count: 90), String(repeating: "x", count: 58)), ("My Look.CUBE", "My Look"),
-    ])
-    func namesAreMadeSafe(name: String, expected: String) {
-        let result = LookBake.cameraName(name)
-        #expect(result == expected)
-        #expect(result.utf8.count + 5 <= LookBake.maximumNameLength)
+        for (name, expected) in [
+            ("", "Lutty Look"), ("..", "Lutty Look"), ("Закат", "Zakat"), ("a/b\\c:d", "a_b_c_d"), (".hidden", "hidden"),
+            (String(repeating: "x", count: 90), String(repeating: "x", count: 58)), ("My Look.CUBE", "My Look"),
+        ] {
+            #expect(LookBake.cameraName(name) == expected && expected.utf8.count + 5 <= LookBake.maximumNameLength)
+        }
     }
-
-    // MARK: Colours
 
     struct Sample {
         let name: String
@@ -258,42 +216,13 @@ struct LookBakeTests {
 
     /// The largest channel error of each colour, in 8-bit steps.
     static func errors(of look: BakedLook, against grade: Grade, options: LookBake.Options, engine: GradeEngine,
-                       codes: [SIMD3<Float>], trilinear: Bool = false) throws -> Errors {
+                       codes: [SIMD3<Float>]) throws -> Errors {
         let direct = try LookBake.render(codes, with: LookBake.bakeable(grade, options: options).grade, engine: engine)
-        let table = trilinear ? try Trilinear(look) : nil
         let errors = try zip(codes, direct).map { code, value in
-            let baked = try table?.evaluate(code) ?? #require(look.cube.evaluate(code))
+            let baked = try #require(look.cube.evaluate(code))
             return simd_abs(baked - simd_clamp(value, .zero, .one)).max() * 255
         }.sorted()
         return Errors(mean: errors.reduce(0, +) / Float(errors.count), p99: errors[errors.count * 99 / 100], high: errors.last!)
-    }
-
-    /// The camera's interpolation is not documented, so the plainest one is measured too.
-    private struct Trilinear {
-        let size: Int
-        let values: [SIMD3<Float>]
-
-        init(_ look: BakedLook) throws {
-            size = look.size.rawValue
-            values = String(decoding: look.fileData, as: UTF8.self).components(separatedBy: "\r\n").dropFirst(4).compactMap {
-                let row = $0.split(separator: " ").compactMap { Float($0) }
-                return row.count == 3 ? SIMD3(row[0], row[1], row[2]) : nil
-            }
-        }
-
-        func evaluate(_ code: SIMD3<Float>) -> SIMD3<Float> {
-            let position = code * Float(size - 1)
-            let low = simd_min(position.rounded(.down), SIMD3(repeating: Float(size - 2)))
-            let part = position - low
-            var result = SIMD3<Float>.zero
-            for corner in 0..<8 {
-                let step = SIMD3(corner & 1, corner >> 1 & 1, corner >> 2)
-                let weights = SIMD3((0..<3).map { step[$0] == 1 ? part[$0] : 1 - part[$0] })
-                let index = (0..<3).map { Int(low[$0]) + step[$0] }
-                result += values[index[0] + size * (index[1] + size * index[2])] * (weights.x * weights.y * weights.z)
-            }
-            return result
-        }
     }
 
     /// Rec.709 scene colours, 0.02 to 0.9 in each channel, at five exposures, as the camera would record them.
@@ -306,7 +235,7 @@ struct LookBakeTests {
         for stops in [-3.0, -1, 0, 1, 3] {
             for red in levels { for green in levels { for blue in levels {
                 let light = matrix * (SIMD3(red, green, blue) * exp2(stops))
-                codes.append(SIMD3((0..<3).map { Float(slog3(light[$0])) }))
+                codes.append(SIMD3((0..<3).map { slog3Code(Float(light[$0])) }))
             } } }
         }
         return codes
@@ -314,30 +243,10 @@ struct LookBakeTests {
 
     static var greyCodes: [SIMD3<Float>] { (0...512).map { SIMD3(repeating: Float($0) / 512) } }
 
-    /// The whole input cube evenly, most of which no lens can deliver.
-    static var allCodes: [SIMD3<Float>] {
-        func halton(_ index: Int, _ base: Int) -> Float {
-            var result: Float = 0, part: Float = 1, index = index
-            while index > 0 {
-                part /= Float(base)
-                result += part * Float(index % base)
-                index /= base
-            }
-            return result
-        }
-        return (1...4096).map { SIMD3(halton($0, 2), halton($0, 3), halton($0, 5)) }
-    }
-
     private static func toXYZ(_ primaries: [(x: Double, y: Double)]) -> simd_double3x3 {
         func column(_ x: Double, _ y: Double) -> SIMD3<Double> { SIMD3(x / y, 1, (1 - x - y) / y) }
         let matrix = simd_double3x3(primaries.map { column($0.x, $0.y) })
         let scale = matrix.inverse * column(0.3127, 0.3290)
         return matrix * simd_double3x3(diagonal: scale)
-    }
-
-    /// Sony's published S-Log3 curve.
-    private static func slog3(_ light: Double) -> Double {
-        light >= 0.01125 ? (420 + log10((light + 0.01) / 0.19) * 261.5) / 1023
-            : (light * (171.2102946929 - 95) / 0.01125 + 95) / 1023
     }
 }

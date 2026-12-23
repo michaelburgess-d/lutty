@@ -36,19 +36,6 @@ def resolve_cli_path(explicit):
     for candidate in candidates:
         if candidate.is_file():
             return candidate.resolve()
-    build_script = repo_root / "Scripts" / "build.sh"
-    if build_script.is_file():
-        proc = subprocess.run(
-            [str(build_script), "cli", "--print-bin-path"],
-            cwd=repo_root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode == 0:
-            found = Path(proc.stdout.strip())
-            if found.is_file():
-                return found.resolve()
     return candidates[0]
 
 
@@ -76,7 +63,7 @@ def main():
         "--cli",
         type=Path,
         default=None,
-        help="Path to lutty-cli binary (defaults to probing .build and Scripts/build.sh).",
+        help="Path to lutty-cli binary (defaults to the debug build in .build).",
     )
     parser.add_argument("--recursive", action="store_true", help="Scan subfolders as well.")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Print raw JSON result.")

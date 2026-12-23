@@ -330,17 +330,3 @@ let package = Package(
         ),
     ]
 )
-
-if ProcessInfo.processInfo.environment["LUTTY_INCLUDE_PROBES"] == "1" {
-    package.targets.append(
-        .testTarget(
-            name: "LuttyProbesTests",
-            dependencies: [
-                "LuttyFoundation",
-                "LuttyCore",
-                "LuttyComposite",
-                "LuttyTestSupport",
-            ]
-        )
-    )
-}

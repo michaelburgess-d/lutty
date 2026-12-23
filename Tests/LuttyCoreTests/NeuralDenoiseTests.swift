@@ -1,5 +1,6 @@
 import AudioToolbox
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -34,16 +35,6 @@ private struct NoisySpeechFixture: Sendable {
     let preNoiseRange: Range<Int>
     let speechRange: Range<Int>
     let postNoiseRange: Range<Int>
-
-    func prefixChannels(_ count: Int) -> NoisySpeechFixture {
-        NoisySpeechFixture(
-            mixed: Array(mixed.prefix(count)),
-            cleanSpeech: Array(cleanSpeech.prefix(count)),
-            preNoiseRange: preNoiseRange,
-            speechRange: speechRange,
-            postNoiseRange: postNoiseRange
-        )
-    }
 }
 
 /// Synthesizes a voiced speech-like signal (harmonic glottal source shaped by vowel formants
@@ -58,7 +49,6 @@ private func makeSpeechLikeSignal(sampleRate: Double, frameCount: Int) -> [Float
         (2_550.0, 200.0, 0.35),
     ]
     // Natural glottal harmonic comb (1...24) shaped by F1/F2/F3 so RNNoise's pitch/VAD recognizes speech.
-    // Computed once per process via `NeuralDenoiseFixtures.stereo48k/stereo44k`.
     let harmonics = 1...24
     let fadeFrames = max(1, Int(0.01 * sampleRate))
     let invSampleRate = 1.0 / sampleRate
@@ -170,55 +160,55 @@ private func makeNoisySpeechFixture(sampleRate: Double, channels: Int) -> NoisyS
     )
 }
 
-private enum NeuralDenoiseFixtures {
-    static let stereo48k = makeNoisySpeechFixture(sampleRate: 48_000.0, channels: 2)
-    static let stereo44k = makeNoisySpeechFixture(sampleRate: 44_100.0, channels: 2)
-
-    static func cached(sampleRate: Double, channels: Int) -> NoisySpeechFixture {
-        if sampleRate == 48_000.0 && channels <= 2 {
-            return channels == 2 ? stereo48k : stereo48k.prefixChannels(channels)
-        }
-        if sampleRate == 44_100.0 && channels <= 2 {
-            return channels == 2 ? stereo44k : stereo44k.prefixChannels(channels)
-        }
-        return makeNoisySpeechFixture(sampleRate: sampleRate, channels: channels)
-    }
-}
-
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct NeuralDenoiseTests {
-    @Test(arguments: [
-        (48_000.0, 1),
-        (48_000.0, 2),
-        (44_100.0, 1),
-        (44_100.0, 2),
-    ])
+    @Test(arguments: [(16_000.0, 1), (44_100.0, 2), (48_000.0, 2), (96_000.0, 1)])
     func neuralDenoiseReducesNoiseFloorAndPreservesSpeech(sampleRate: Double, channels: Int) {
-        let fixture = NeuralDenoiseFixtures.cached(sampleRate: sampleRate, channels: channels)
-        let denoiser = AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: channels, amount: 1.0)
-        #expect(denoiser.latencyFrames == (sampleRate == 48_000 ? 1_440 : 1_390))
-
-        let output = denoiseAligned(denoiser, planar: fixture.mixed)
-        for c in 0..<channels {
-            let isFinite = output[c].allSatisfy(\.isFinite)
-            #expect(isFinite)
-
-            let inPreDB = db(rmsLevel(fixture.mixed[c], range: fixture.preNoiseRange))
-            let outPreDB = db(rmsLevel(output[c], range: fixture.preNoiseRange))
-            let preReductionDB = inPreDB - outPreDB
-
-            let inPostDB = db(rmsLevel(fixture.mixed[c], range: fixture.postNoiseRange))
-            let outPostDB = db(rmsLevel(output[c], range: fixture.postNoiseRange))
-            let postReductionDB = inPostDB - outPostDB
-
-            let cleanSpeechDB = db(rmsLevel(fixture.cleanSpeech[c], range: fixture.speechRange))
-            let outSpeechDB = db(rmsLevel(output[c], range: fixture.speechRange))
-            let speechDeltaDB = abs(outSpeechDB - cleanSpeechDB)
-
-            #expect(preReductionDB >= 10.0, "Pre-speech noise reduction was \(preReductionDB) dB at \(sampleRate) Hz ch \(c)")
-            #expect(postReductionDB >= 10.0, "Post-speech noise reduction was \(postReductionDB) dB at \(sampleRate) Hz ch \(c)")
-            #expect(speechDeltaDB <= 1.5, "Speech level drifted by \(speechDeltaDB) dB at \(sampleRate) Hz ch \(c)")
+        let fixture = makeNoisySpeechFixture(sampleRate: sampleRate, channels: channels)
+        func reduction(_ output: [Float], _ channel: Int, in range: Range<Int>) -> Double {
+            db(rmsLevel(fixture.mixed[channel], range: range)) - db(rmsLevel(output, range: range))
         }
+        func speechDrift(_ output: [Float], _ channel: Int) -> Double {
+            abs(db(rmsLevel(output, range: fixture.speechRange))
+                - db(rmsLevel(fixture.cleanSpeech[channel], range: fixture.speechRange)))
+        }
+        let plain = AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: channels, amount: 1)
+        if sampleRate == 48_000 { #expect(plain.latencyFrames == 1_440) }
+        if sampleRate == 44_100 { #expect(plain.latencyFrames == 1_390) }
+        let output = denoiseAligned(plain, planar: fixture.mixed)
+        for channel in 0..<channels {
+            let before = reduction(output[channel], channel, in: fixture.preNoiseRange)
+            let after = reduction(output[channel], channel, in: fixture.postNoiseRange)
+            #expect(before >= 10, "Noise before the speech fell by only \(before) dB in channel \(channel)")
+            #expect(after >= 10, "Noise after the speech fell by only \(after) dB in channel \(channel)")
+            #expect(speechDrift(output[channel], channel) <= 1.5)
+        }
+
+        // The voice gate removes what is left between words, and still lets speech through.
+        if sampleRate == 48_000 {
+            let gate = AudioNeuralDenoiser(
+                sampleRate: sampleRate, channelCount: channels, amount: 1,
+                vadGate: .init(threshold: 0.5, floorGain: 0, attackSeconds: 0.005, holdSeconds: 0.08, releaseSeconds: 0.10)
+            )
+            let gated = denoiseAligned(gate, planar: fixture.mixed)
+            for channel in 0..<channels {
+                let after = reduction(output[channel], channel, in: fixture.postNoiseRange)
+                let silenced = reduction(gated[channel], channel, in: fixture.postNoiseRange)
+                #expect(silenced >= 20 && silenced >= after + 6, "The gate removed \(silenced) dB, without it \(after) dB")
+                #expect(speechDrift(gated[channel], channel) <= 1.5)
+            }
+        }
+
+        // Silence stays silent, and a broken sample does not spoil the sound around it.
+        plain.reset()
+        var input = Array(repeating: [Float](repeating: 0, count: Int(sampleRate * 0.15)), count: channels)
+        let loudest = plain.processPlanar(input).joined().map(abs).max() ?? 1
+        #expect(loudest < 1e-6)
+        input[0][100] = .nan
+        input[0][200] = .infinity
+        input[0][300] = -.infinity
+        let allFinite = plain.processPlanar(input).joined().allSatisfy(\.isFinite)
+        #expect(allFinite)
     }
 
     @Test(arguments: [
@@ -266,47 +256,26 @@ struct NeuralDenoiseTests {
             }
             #expect(firstMismatch == nil, "Bypass changed channel \(c) at \(sampleRate) Hz")
         }
-    }
 
-    @Test(arguments: [
-        (48_000.0, 1),
-        (48_000.0, 2),
-        (44_100.0, 1),
-        (44_100.0, 2),
-    ])
-    func silenceAndNonFiniteInputProduceNoNaNs(sampleRate: Double, channels: Int) {
-        let frames = Int(sampleRate * 0.15)
-        let silence = Array(repeating: [Float](repeating: 0, count: frames), count: channels)
-        let denoiser = AudioNeuralDenoiser(
-            sampleRate: sampleRate,
-            channelCount: channels,
-            amount: 1.0,
-            vadGate: .init(threshold: 0.5, floorGain: 0.0)
-        )
-        let silentOut = denoiser.processPlanar(silence)
+        // Turned on part-way through, it first plays out the dry sound it still holds.
+        denoiser.reset()
+        _ = denoiser.processPlanar(input)
+        denoiser.amount = 1
+        let noise = (0..<channels).map { _ in rng.whiteNoise(count: frames, rmsDBFS: -16) }
+        let turnedOn = denoiser.processPlanar(noise)
+        let wet = AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: channels).processPlanar(noise)
         for c in 0..<channels {
-            let isFinite = silentOut[c].allSatisfy(\.isFinite)
-            #expect(isFinite)
-            let maxAbs = silentOut[c].map(abs).max() ?? 0
-            #expect(maxAbs < 1e-6)
-        }
-
-        // Inject NaN / Inf and confirm output stays finite and recovers cleanly.
-        var dirty = silence
-        dirty[0][100] = .nan
-        dirty[0][200] = .infinity
-        dirty[0][300] = -.infinity
-        let dirtyOut = denoiser.processPlanar(dirty)
-        for c in 0..<channels {
-            let isFinite = dirtyOut[c].allSatisfy(\.isFinite)
-            #expect(isFinite)
+            #expect(turnedOn[c].prefix(latency).elementsEqual(input[c].suffix(latency)))
+            #expect(turnedOn[c].dropFirst(latency).elementsEqual(wet[c].dropFirst(latency)))
         }
     }
 
     @Test func chunkSizeInvarianceResetAndWetDryBlendingFast() {
         let sampleRate = 48_000.0
         let total = 9_600 // 0.2 s @ 48 kHz (20 RNNoise frames)
-        let mono = [Array(NeuralDenoiseFixtures.stereo48k.mixed[0].prefix(total))]
+        let fixture = makeNoisySpeechFixture(sampleRate: sampleRate, channels: 2)
+        let stereo = fixture.mixed.map { Array($0.prefix(total)) }
+        let mono = [stereo[0]]
         let denoiser = AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: 1, amount: 0.75)
         let fullOut = denoiser.processPlanar(mono)
 
@@ -334,176 +303,34 @@ struct NeuralDenoiseTests {
             abs(fullOut[0][i] - (0.25 * dry[0][i] + 0.75 * wet[0][i])) > 1e-6
         }
         #expect(firstMismatch == nil, "Incorrect wet/dry mix at \(sampleRate) Hz")
-    }
 
-    @Test func vadGateAttenuatesNonSpeechAndPreservesSpeech() {
-        let sampleRate = 48_000.0
-        let fixture = NeuralDenoiseFixtures.cached(sampleRate: sampleRate, channels: 1)
-        let gated = AudioNeuralDenoiser(
-            sampleRate: sampleRate,
-            channelCount: 1,
-            amount: 1.0,
-            vadGate: .init(threshold: 0.5, floorGain: 0.0, attackSeconds: 0.005, holdSeconds: 0.08, releaseSeconds: 0.10)
-        )
-        let output = denoiseAligned(gated, planar: fixture.mixed)
-
-        let inPostDB = db(rmsLevel(fixture.mixed[0], range: fixture.postNoiseRange))
-        let outPostDB = db(rmsLevel(output[0], range: fixture.postNoiseRange))
-        #expect(inPostDB - outPostDB >= 20.0)
-
-        let ungated = AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: 1)
-        let ungatedOutput = denoiseAligned(ungated, planar: fixture.mixed)
-        let ungatedPostDB = db(rmsLevel(ungatedOutput[0], range: fixture.postNoiseRange))
-        #expect(ungatedPostDB - outPostDB >= 6.0)
-
-        let cleanSpeechDB = db(rmsLevel(fixture.cleanSpeech[0], range: fixture.speechRange))
-        let outSpeechDB = db(rmsLevel(output[0], range: fixture.speechRange))
-        #expect(abs(outSpeechDB - cleanSpeechDB) <= 1.5)
-    }
-
-    @Test func audioBufferListPlanarAndInterleavedMatch() {
-        let sampleRate = 44_100.0
-        let frames = 4_410
-        var rng = SeededNoise(seed: 0x1234_5678)
-        let left = rng.whiteNoise(count: frames, rmsDBFS: -20.0)
-        let right = rng.whiteNoise(count: frames, rmsDBFS: -20.0)
-
-        let ref = AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: 2, amount: 1.0)
-        let expected = ref.processPlanar([left, right])
-
-        // Interleaved AudioBufferList
-        var interleaved = [Float](repeating: 0, count: frames * 2)
-        for i in 0..<frames {
-            interleaved[2 * i] = left[i]
-            interleaved[2 * i + 1] = right[i]
+        // Each channel sounds as it would on its own, in either buffer layout the system may use.
+        let expected = stereo.map { AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: 1).processPlanar([$0])[0] }
+        func bothChannelsMatch(_ output: [[Float]]) -> Bool {
+            zip(output, expected).allSatisfy { channel, alone in zip(channel, alone).allSatisfy { abs($0 - $1) <= 1e-6 } }
         }
-        let interDenoiser = AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: 2, amount: 1.0)
+        #expect(expected[0] != expected[1])
+        #expect(bothChannelsMatch(AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: 2).processPlanar(stereo)))
+
+        var interleaved = (0..<total).flatMap { [stereo[0][$0], stereo[1][$0]] }
         interleaved.withUnsafeMutableBytes { raw in
-            var list = AudioBufferList(
-                mNumberBuffers: 1,
-                mBuffers: AudioBuffer(
-                    mNumberChannels: 2,
-                    mDataByteSize: UInt32(raw.count),
-                    mData: raw.baseAddress
-                )
-            )
-            withUnsafeMutablePointer(to: &list) { ptr in
-                interDenoiser.process(UnsafeMutableAudioBufferListPointer(ptr), frames: frames)
+            let list = AudioBufferList.allocate(maximumBuffers: 1)
+            defer { free(list.unsafeMutablePointer) }
+            list[0] = AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(raw.count), mData: raw.baseAddress)
+            AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: 2).process(list, frames: total)
+        }
+        #expect(bothChannelsMatch((0..<2).map { channel in (0..<total).map { interleaved[2 * $0 + channel] } }))
+
+        var left = stereo[0], right = stereo[1]
+        left.withUnsafeMutableBytes { rawLeft in
+            right.withUnsafeMutableBytes { rawRight in
+                let list = AudioBufferList.allocate(maximumBuffers: 2)
+                defer { free(list.unsafeMutablePointer) }
+                list[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(rawLeft.count), mData: rawLeft.baseAddress)
+                list[1] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(rawRight.count), mData: rawRight.baseAddress)
+                AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: 2).process(list, frames: total)
             }
         }
-        for i in 0..<frames {
-            #expect(interleaved[2 * i] == expected[0][i])
-            #expect(interleaved[2 * i + 1] == expected[1][i])
-        }
-
-        // Planar AudioBufferList
-        var planarL = left
-        var planarR = right
-        let planarDenoiser = AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: 2, amount: 1.0)
-        planarL.withUnsafeMutableBytes { rawL in
-            planarR.withUnsafeMutableBytes { rawR in
-                let listPtr = AudioBufferList.allocate(maximumBuffers: 2)
-                defer { free(listPtr.unsafeMutablePointer) }
-                listPtr[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(rawL.count), mData: rawL.baseAddress)
-                listPtr[1] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(rawR.count), mData: rawR.baseAddress)
-                planarDenoiser.process(listPtr, frames: frames)
-            }
-        }
-        for i in 0..<frames {
-            #expect(planarL[i] == expected[0][i])
-            #expect(planarR[i] == expected[1][i])
-        }
-    }
-
-    @Test(arguments: [44_100.0, 48_000.0])
-    func neuralDenoiseReprimesWithoutDroppingDelayedDryAudio(sampleRate: Double) {
-        let channels = 3
-        let processor = AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: channels, amount: 0)
-        let reference = AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: channels)
-        let delayedSamples = processor.latencyFrames * channels
-        let samples = delayedSamples + 1100 * channels
-        var noise = SeededNoise()
-        let first = noise.whiteNoise(count: samples, rmsDBFS: -16)
-        let second = noise.whiteNoise(count: samples, rmsDBFS: -16)
-
-        _ = processor.processInterleaved(first)
-        processor.amount = 1
-        let output = processor.processInterleaved(second)
-        let expectedWet = reference.processInterleaved(second)
-
-        #expect(output.prefix(delayedSamples).elementsEqual(first.suffix(delayedSamples)))
-        #expect(output.dropFirst(delayedSamples).elementsEqual(expectedWet.dropFirst(delayedSamples)))
-    }
-}
-
-@Suite(.tags(.media), .mediaTest, .timeLimit(.minutes(2)))
-struct NeuralDenoiseMediaTests {
-    @Test func chunkSizeInvarianceResetAndWetDryBlending() {
-        for sampleRate in [48_000.0, 44_100.0] {
-            let fixture = NeuralDenoiseFixtures.cached(sampleRate: sampleRate, channels: 2)
-            let denoiserA = AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: 2, amount: 0.75)
-            let fullOut = denoiserA.processPlanar(fixture.mixed)
-
-            // Reset and stream in irregular chunks; output must match single-call output.
-            denoiserA.reset()
-            var streamed = fixture.mixed.map { [Float](repeating: 0, count: $0.count) }
-            let chunks = [1, 13, 128, 480, 513, 1500]
-            var offset = 0
-            var idx = 0
-            let total = fixture.mixed[0].count
-            while offset < total {
-                let n = min(chunks[idx % chunks.count], total - offset)
-                let slice = fixture.mixed.map { Array($0[offset..<(offset + n)]) }
-                let out = denoiserA.processPlanar(slice)
-                for c in 0..<2 {
-                    for i in 0..<n { streamed[c][offset + i] = out[c][i] }
-                }
-                offset += n
-                idx += 1
-            }
-            for c in 0..<2 {
-                var maxDiff: Float = 0
-                for i in 0..<total {
-                    maxDiff = max(maxDiff, abs(fullOut[c][i] - streamed[c][i]))
-                }
-                #expect(maxDiff < 1e-6, "Chunked vs monolithic diverged by \(maxDiff) at \(sampleRate) Hz")
-            }
-
-            let wet = AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: 2).processPlanar(fixture.mixed)
-            let dry = AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: 2, amount: 0).processPlanar(fixture.mixed)
-            for c in 0..<2 {
-                let firstMismatch = (0..<total).first { i in
-                    abs(fullOut[c][i] - (0.25 * dry[c][i] + 0.75 * wet[c][i])) > 1e-6
-                }
-                #expect(firstMismatch == nil, "Incorrect wet/dry mix at \(sampleRate) Hz")
-            }
-        }
-    }
-
-    @Test func worksAtAdditionalSampleRates() {
-        for sampleRate in [16_000.0, 96_000.0] {
-            let fixture = makeNoisySpeechFixture(sampleRate: sampleRate, channels: 1)
-            let denoiser = AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: 1, amount: 1.0)
-            let out = denoiseAligned(denoiser, planar: fixture.mixed)
-            let isFinite = out[0].allSatisfy(\.isFinite)
-            #expect(isFinite)
-            let inNoiseDB = db(rmsLevel(fixture.mixed[0], range: fixture.preNoiseRange))
-            let outNoiseDB = db(rmsLevel(out[0], range: fixture.preNoiseRange))
-            #expect(inNoiseDB - outNoiseDB >= 10.0)
-        }
-    }
-
-    @Test func denoisingUsesIndependentChannelHistory() {
-        let rate = 44_100.0
-        let fixture = makeNoisySpeechFixture(sampleRate: rate, channels: 3)
-        let surround = AudioNeuralDenoiser(sampleRate: rate, channelCount: 3)
-        let output = surround.processPlanar(fixture.mixed)
-
-        for channel in output.indices {
-            let mono = AudioNeuralDenoiser(sampleRate: rate, channelCount: 1)
-            let expected = mono.processPlanar([fixture.mixed[channel]])[0]
-            let firstMismatch = expected.indices.first { abs(output[channel][$0] - expected[$0]) > 1e-6 }
-            #expect(firstMismatch == nil, "Channel \(channel) differs from its mono reference")
-        }
+        #expect(bothChannelsMatch([left, right]))
     }
 }

@@ -2,8 +2,8 @@ import CoreGraphics
 import CoreImage
 import Foundation
 import ImageIO
+import LuttyTestSupport
 import Testing
-import UniformTypeIdentifiers
 @testable import LuttyCore
 
 /// Work shared between target-size attempts and carousel slides must not change the files.
@@ -13,29 +13,13 @@ struct StillExportReuseTests {
 
     /// A detailed JPEG with camera tags, stored on its side when `orientation` is 6.
     private func writeSource(to url: URL, width: Int, height: Int, orientation: Int = 1) throws {
-        var bytes = [UInt8](repeating: 255, count: width * height * 4)
-        for y in 0..<height {
-            for x in 0..<width {
-                let offset = (y * width + x) * 4
-                bytes[offset] = UInt8((x * 255) / width)
-                bytes[offset + 1] = UInt8((y * 255) / height)
-                bytes[offset + 2] = UInt8((x * 31 + y * 17) % 256)
-            }
+        let picture = try makePicture(width: width, height: height) { x, y in
+            (UInt8((x * 255) / width), UInt8((y * 255) / height), UInt8((x * 31 + y * 17) % 256))
         }
-        let provider = try #require(CGDataProvider(data: Data(bytes) as CFData))
-        let image = try #require(CGImage(
-            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
-            space: GradeEngine.sRGB, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
-            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
-        let writer = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
-        let properties: [CFString: Any] = [
-            kCGImagePropertyOrientation: orientation,
-            kCGImageDestinationLossyCompressionQuality: 0.8,
-            kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: "2025:04:03 12:00:00"],
-            kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFMake: "Test", kCGImagePropertyTIFFModel: "Camera"],
-        ]
-        CGImageDestinationAddImage(writer, image, properties as CFDictionary)
-        try #require(CGImageDestinationFinalize(writer))
+        var properties = cameraTags()
+        properties[kCGImagePropertyOrientation] = orientation
+        properties[kCGImageDestinationLossyCompressionQuality] = 0.8
+        try writePicture(picture, to: url, properties: properties)
     }
 
     @Test(.fastTest) func targetSizeAttemptsReuseThePictureUntilItsSizeChanges() throws {

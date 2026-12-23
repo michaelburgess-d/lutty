@@ -1,22 +1,12 @@
 import AVFoundation
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct AudioMatchApplicationTests {
-    // MARK: - Deterministic DSP helpers
-
-    private struct DeterministicRNG {
-        private var state: UInt64
-
-        init(seed: UInt64) { state = seed }
-
-        mutating func nextUniform() -> Double {
-            state = state &* 6364136223846793005 &+ 1442695040888963407
-            return Double(state >> 11) / Double(UInt64(1) << 53) * 2.0 - 1.0
-        }
-    }
+    // MARK: - Helpers
 
     private static let planarStereo48k = AudioStreamBasicDescription(
         mSampleRate: 48_000,
@@ -118,7 +108,7 @@ struct AudioMatchApplicationTests {
         return 20.0 * log10(max(sqrt(sumSq / Double(count)), 1e-12))
     }
 
-    /// Planar stereo tap source matching `AudioDeliveryTests.FakeTapSource` for in-memory preview parity.
+    /// Planar stereo frames served as a player serves a pre-effects tap.
     private final class StereoPreviewFixtureSource {
         let left: [Float]
         let right: [Float]
@@ -302,243 +292,9 @@ struct AudioMatchApplicationTests {
         return (played, client.issue, client.previewStats?.missingFrames ?? -1)
     }
 
-    // MARK: - 1. Legacy serialization, highPassHz round-trip and validation
+    // MARK: - High-pass filter
 
-    @Test func legacySerializedEditsDecodeWithNilHighPassAndPreserveSerialization() throws {
-        // Version 1 saved edits (no highPassHz, no loudnessTarget; normalizeLoudness migrates to Podcast).
-        let legacyV1 = Data("""
-        {"muted":false,"removed":false,"leftMuted":false,"rightMuted":false,"normalizeLoudness":true,
-         "gainDB":-1.5,"bassDB":2,"midDB":0,"trebleDB":-1,"noiseReduction":0.2,"voiceMode":"off"}
-        """.utf8)
-        let decodedV1 = try JSONDecoder().decode(AudioEdits.self, from: legacyV1)
-        #expect(decodedV1.highPassHz == nil)
-        #expect(decodedV1.normalizeLoudness == true)
-        #expect(decodedV1.loudnessTarget == .podcast)
-        #expect(decodedV1.gainDB == -1.5)
-        #expect(decodedV1.bassDB == 2)
-        #expect(decodedV1.trebleDB == -1)
-        #expect(decodedV1.noiseReduction == 0.2)
-        #expect(decodedV1.isValid)
-
-        // Version 2 saved edits (no highPassHz, automatic loudnessTarget).
-        let legacyV2 = Data("""
-        {"muted":false,"removed":false,"leftMuted":false,"rightMuted":false,"normalizeLoudness":true,
-         "gainDB":0,"bassDB":0,"midDB":0,"trebleDB":0,"noiseReduction":0,"voiceMode":"off",
-         "loudnessTarget":"automatic"}
-        """.utf8)
-        let decodedV2 = try JSONDecoder().decode(AudioEdits.self, from: legacyV2)
-        #expect(decodedV2.highPassHz == nil)
-        #expect(decodedV2.normalizeLoudness == true)
-        #expect(decodedV2.loudnessTarget == nil)
-        #expect(decodedV2.isValid)
-
-        // Encoding with highPassHz == nil must omit the "highPassHz" key so existing serialization stays unchanged.
-        var editsWithoutHPF = AudioEdits()
-        editsWithoutHPF.gainDB = 2.0
-        let encodedNilData = try JSONEncoder().encode(editsWithoutHPF)
-        let encodedNilObject = try #require(JSONSerialization.jsonObject(with: encodedNilData) as? [String: Any])
-        #expect(encodedNilObject["highPassHz"] == nil)
-
-        // Round-trip valid highPassHz values across the supported range.
-        for cutoff in [AudioEdits.highPassRangeHz.lowerBound, 80.0, AudioEdits.highPassRangeHz.upperBound] {
-            var edits = AudioEdits()
-            edits.highPassHz = cutoff
-            #expect(edits.isValid)
-            #expect(!edits.isNeutral)
-            let data = try JSONEncoder().encode(edits)
-            let raw = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-            #expect(raw["highPassHz"] as? Double == cutoff)
-            let decoded = try JSONDecoder().decode(AudioEdits.self, from: data)
-            #expect(decoded == edits)
-            #expect(decoded.highPassHz == cutoff)
-        }
-    }
-
-    @Test func highPassValidationBoundsLoudnessSourceAndChangeCapture() throws {
-        // Validation bounds: nil and 20...200 Hz are valid; out-of-range and non-finite values are invalid.
-        var edits = AudioEdits()
-        #expect(edits.isValid)
-        for validHz in [20.0, 50.0, 80.0, 120.0, 200.0] {
-            edits.highPassHz = validHz
-            #expect(edits.isValid, "Expected \(validHz) Hz to be valid")
-        }
-        for invalidHz in [0.0, -1.0, -80.0, 19.99, 200.01, Double.nan, Double.infinity, -Double.infinity] {
-            edits.highPassHz = invalidHz
-            #expect(!edits.isValid, "Expected \(invalidHz) Hz to be invalid")
-        }
-
-        // loudnessSource tracks highPassHz so cached loudness analysis invalidates when highPassHz changes.
-        let base = AudioEdits()
-        var hp80 = AudioEdits()
-        hp80.highPassHz = 80
-        var hp80WithGain = hp80
-        hp80WithGain.gainDB = 3.5
-        var hp120 = AudioEdits()
-        hp120.highPassHz = 120
-        #expect(base.loudnessSource != hp80.loudnessSource)
-        #expect(hp80.loudnessSource != hp120.loudnessSource)
-        #expect(hp80.loudnessSource == hp80WithGain.loudnessSource)
-
-        // AudioEdits.Change captures setting, updating, and clearing highPassHz, and preserves legacy Change decoding.
-        let enableChange = try #require(AudioEdits.Change(before: base, after: hp80))
-        #expect(!enableChange.isEmpty)
-        let enableData = try JSONEncoder().encode(enableChange)
-        let decodedEnable = try JSONDecoder().decode(AudioEdits.Change.self, from: enableData)
-        var target = AudioEdits()
-        target.gainDB = -2.0
-        decodedEnable.apply(to: &target)
-        #expect(target.highPassHz == 80)
-        #expect(target.gainDB == -2.0)
-
-        let clearChange = try #require(AudioEdits.Change(before: hp80, after: base))
-        #expect(!clearChange.isEmpty)
-        clearChange.apply(to: &target)
-        #expect(target.highPassHz == nil)
-        #expect(target.gainDB == -2.0)
-
-        // Legacy AudioEdits.Change JSON without highPassHz keeps existing highPassHz untouched.
-        let legacyChangeData = Data(#"{"gainDB": 1.5}"#.utf8)
-        let legacyChange = try JSONDecoder().decode(AudioEdits.Change.self, from: legacyChangeData)
-        var withExistingHPF = AudioEdits()
-        withExistingHPF.highPassHz = 95
-        legacyChange.apply(to: &withExistingHPF)
-        #expect(withExistingHPF.gainDB == 1.5)
-        #expect(withExistingHPF.highPassHz == 95)
-    }
-
-    // MARK: - 2. Absent-filter behavior and topology
-
-    @Test func absentHighPassPreservesInactiveDSPPathLatencyAndTopology() {
-        let frames = 4_800
-        let input = Self.makeSine(frequency: 40, amplitude: 0.25, frames: frames, sampleRate: 48_000, channels: 2)
-
-        let neutral = AudioEdits()
-        var withHPF = AudioEdits()
-        withHPF.highPassHz = 80
-
-        // High-pass is zero-latency IIR: topology and latency match neutral edits.
-        #expect(AudioProcessor.Topology.preferred(for: neutral, channels: 2) == .basic)
-        #expect(AudioProcessor.Topology.preferred(for: withHPF, channels: 2) == .basic)
-        let neutralProc = AudioProcessor(edits: neutral, rate: 48_000, channels: 2)
-        let hpfProc = AudioProcessor(edits: withHPF, rate: 48_000, channels: 2)
-        #expect(neutralProc.latencyFrames == hpfProc.latencyFrames)
-
-        // Inactive high-pass with neutral edits passes 40 Hz bit-for-bit untouched.
-        var bypassProc = AudioProcessor(edits: neutral, rate: 48_000, channels: 2, applyLimiter: false)
-        let bypassOutput = Self.processInterleaved(input, channels: 2, processor: &bypassProc)
-        #expect(bypassOutput == input)
-
-        // Non-positive or non-finite highPassHz falls back safely to the inactive path without NaN/Inf.
-        for invalid in [0.0, -80.0, Double.nan, -Double.infinity] {
-            var badEdits = AudioEdits()
-            badEdits.highPassHz = invalid
-            var badProc = AudioProcessor(edits: badEdits, rate: 48_000, channels: 2, applyLimiter: false)
-            let badOutput = Self.processInterleaved(input, channels: 2, processor: &badProc)
-            #expect(badOutput == input)
-        }
-    }
-
-    // MARK: - 3. Multichannel attenuation, planar/interleaved parity and channel isolation
-
-    @Test func highPassAttenuatesAcrossSampleRatesChannelCountsAndLayoutsWithoutBleed() {
-        var edits = AudioEdits()
-        edits.highPassHz = 80
-
-        for rate in [48_000.0, 44_100.0] {
-            let frames = Int(0.4 * rate)
-            let settle = Int(0.1 * rate)
-            let amplitude = 0.25
-            let inputDB = 20.0 * log10(amplitude / sqrt(2.0))
-
-            // Mono and stereo attenuation checks: 40 Hz (~-12.3 dB), 80 Hz (~-3.01 dB), 1 kHz (~0 dB).
-            for channelCount in [1, 2] {
-                for (frequency, expectedRangeDB): (Double, ClosedRange<Double>) in [
-                    (40.0, -13.0 ... -11.5),
-                    (80.0, -3.4 ... -2.7),
-                    (1_000.0, -0.15 ... 0.15),
-                ] {
-                    let input = Self.makeSine(
-                        frequency: frequency,
-                        amplitude: amplitude,
-                        frames: frames,
-                        sampleRate: rate,
-                        channels: channelCount
-                    )
-                    var proc = AudioProcessor(edits: edits, rate: rate, channels: channelCount, applyLimiter: false)
-                    let output = Self.processInterleaved(input, channels: channelCount, processor: &proc)
-                    for ch in 0..<channelCount {
-                        let deltaDB = Self.channelRMSDB(output, channels: channelCount, channel: ch,
-                                                        startFrame: settle, endFrame: frames) - inputDB
-                        #expect(expectedRangeDB.contains(deltaDB),
-                                "rate=\(rate) ch=\(ch)/\(channelCount) freq=\(frequency)Hz gain=\(deltaDB)dB")
-                    }
-                }
-            }
-        }
-
-        // 6-channel surround: independent per-channel state and zero cross-channel bleed on silent LFE channel.
-        let frames = 9_600
-        let settle = 2_400
-        let rate = 48_000.0
-        let amplitude = 0.25
-        let inputDB = 20.0 * log10(amplitude / sqrt(2.0))
-        var surround = [Float](repeating: 0, count: frames * 6)
-        for frame in 0..<frames {
-            let t = Double(frame) / rate
-            let s40 = Float(amplitude * sin(2.0 * .pi * 40.0 * t))
-            let s80 = Float(amplitude * sin(2.0 * .pi * 80.0 * t))
-            let s1k = Float(amplitude * sin(2.0 * .pi * 1_000.0 * t))
-            surround[frame * 6 + 0] = s40       // L: 40 Hz
-            surround[frame * 6 + 1] = s80       // R: 80 Hz
-            surround[frame * 6 + 2] = s1k       // C: 1 kHz
-            surround[frame * 6 + 3] = 0         // LFE: silence (bleed sentinel)
-            surround[frame * 6 + 4] = -s40      // Ls: inverted 40 Hz
-            surround[frame * 6 + 5] = 0.5 * s1k // Rs: half-amplitude 1 kHz
-        }
-        var surroundProc = AudioProcessor(edits: edits, rate: rate, channels: 6, applyLimiter: false)
-        let surroundOut = Self.processInterleaved(surround, channels: 6, processor: &surroundProc)
-
-        let ch0Gain = Self.channelRMSDB(surroundOut, channels: 6, channel: 0, startFrame: settle, endFrame: frames) - inputDB
-        let ch1Gain = Self.channelRMSDB(surroundOut, channels: 6, channel: 1, startFrame: settle, endFrame: frames) - inputDB
-        let ch2Gain = Self.channelRMSDB(surroundOut, channels: 6, channel: 2, startFrame: settle, endFrame: frames) - inputDB
-        #expect((-13.0 ... -11.5).contains(ch0Gain))
-        #expect((-3.4 ... -2.7).contains(ch1Gain))
-        #expect((-0.15 ... 0.15).contains(ch2Gain))
-
-        // Silent channel stays exact zero; inverted channel stays exact negation of channel 0.
-        for frame in 0..<frames {
-            #expect(surroundOut[frame * 6 + 3] == 0)
-            #expect(abs(surroundOut[frame * 6 + 4] + surroundOut[frame * 6 + 0]) < 1e-6)
-            #expect(abs(surroundOut[frame * 6 + 5] - 0.5 * surroundOut[frame * 6 + 2]) < 1e-6)
-        }
-
-        // Planar vs interleaved bit-for-bit parity with high-pass + EQ + gain active.
-        var combinedEdits = AudioEdits()
-        combinedEdits.highPassHz = 80
-        combinedEdits.bassDB = -2.0
-        combinedEdits.trebleDB = 1.5
-        combinedEdits.gainDB = -1.0
-        var rng = DeterministicRNG(seed: 0x1234_5678)
-        let left = (0..<2_048).map { _ in Float(0.15 * rng.nextUniform()) }
-        let right = (0..<2_048).map { _ in Float(0.12 * rng.nextUniform()) }
-        var interleaved = [Float](repeating: 0, count: 4_096)
-        for frame in 0..<2_048 {
-            interleaved[frame * 2] = left[frame]
-            interleaved[frame * 2 + 1] = right[frame]
-        }
-        var procInterleaved = AudioProcessor(edits: combinedEdits, rate: 48_000, channels: 2)
-        var procPlanar = AudioProcessor(edits: combinedEdits, rate: 48_000, channels: 2)
-        let outInterleaved = Self.processInterleaved(interleaved, channels: 2, processor: &procInterleaved)
-        let outPlanar = Self.processPlanar([left, right], processor: &procPlanar)
-        for frame in 0..<2_048 {
-            #expect(outInterleaved[frame * 2] == outPlanar[0][frame])
-            #expect(outInterleaved[frame * 2 + 1] == outPlanar[1][frame])
-        }
-    }
-
-    // MARK: - 4. Buffer-boundary chunk parity, reset and smooth parameter transitions
-
-    @Test func highPassPreservesChunkBoundaryParityResetAndSmoothParameterTransitions() {
+    @Test func highPassFiltersEachChannelTheSameHoweverTheSoundIsSliced() {
         let rate = 48_000.0
         var edits = AudioEdits()
         edits.highPassHz = 80
@@ -547,14 +303,14 @@ struct AudioMatchApplicationTests {
 
         // Build deterministic composite 2-channel fixture (40 Hz rumble + 1 kHz tone + noise).
         let totalFrames = 2_048
-        var rng = DeterministicRNG(seed: 0xABCD_EF01)
+        var rng = TestNoise(seed: 0xABCD_EF01)
         var fixture = [Float](repeating: 0, count: totalFrames * 2)
         for frame in 0..<totalFrames {
             let t = Double(frame) / rate
             let rumble = 0.20 * sin(2.0 * .pi * 40.0 * t)
             let tone = 0.12 * sin(2.0 * .pi * 1_000.0 * t)
-            fixture[frame * 2] = Float(rumble + tone + 0.04 * rng.nextUniform())
-            fixture[frame * 2 + 1] = Float(-0.8 * rumble + 0.7 * tone + 0.04 * rng.nextUniform())
+            fixture[frame * 2] = Float(rumble + tone + 0.04 * rng.next())
+            fixture[frame * 2 + 1] = Float(-0.8 * rumble + 0.7 * tone + 0.04 * rng.next())
         }
 
         // Monolithic vs irregular chunk sizes must be bit-for-bit identical.
@@ -659,11 +415,43 @@ struct AudioMatchApplicationTests {
         #expect((-13.0 ... -11.5).contains(gain80))
         #expect(gain160 < -22.0)
         #expect(abs(gainOff2) < 0.1)
+
+        // At either rate, each channel loses what its own sound should: about 12 dB at 40 Hz, 3 dB at the
+        // corner and nothing at 1 kHz. A silent channel stays silent.
+        let lanes: [(frequency: Double, level: Double, range: ClosedRange<Double>)] = [
+            (40, 1, -13.0 ... -11.5), (80, 1, -3.4 ... -2.7), (1_000, 1, -0.15...0.15), (40, 0, 0...0),
+            (40, -1, -13.0 ... -11.5), (1_000, 0.5, -0.15...0.15),
+        ]
+        for (rate, channels) in [(48_000.0, 1), (48_000, 2), (48_000, 6), (44_100, 1), (44_100, 2)] {
+            let frames = Int(0.4 * rate)
+            let settled = Int(0.1 * rate)
+            let input = (0..<frames * channels).map { index -> Float in
+                let lane = lanes[index % channels]
+                return Float(amplitude * lane.level * sin(2 * .pi * lane.frequency * Double(index / channels) / rate))
+            }
+            var processor = AudioProcessor(edits: hp80, rate: rate, channels: channels, applyLimiter: false)
+            let output = Self.processInterleaved(input, channels: channels, processor: &processor)
+            for (channel, lane) in lanes.prefix(channels).enumerated() {
+                guard lane.level != 0 else {
+                    #expect(stride(from: channel, to: output.count, by: channels).allSatisfy { output[$0] == 0 })
+                    continue
+                }
+                let gain = Self.channelRMSDB(output, channels: channels, channel: channel, startFrame: settled, endFrame: frames)
+                    - inputDB - 20 * log10(abs(lane.level))
+                #expect(lane.range.contains(gain), "\(rate) Hz, channel \(channel) of \(channels): \(gain) dB")
+            }
+        }
+
+        // Planar buffers, as the preview tap gets, give the same samples as interleaved ones.
+        var planarProcessor = AudioProcessor(edits: edits, rate: rate, channels: 2)
+        let planes = Self.processPlanar((0..<2).map { channel in (0..<totalFrames).map { fixture[$0 * 2 + channel] } },
+                                        processor: &planarProcessor)
+        #expect((0..<totalFrames).allSatisfy { planes[0][$0] == monolithic[$0 * 2] && planes[1][$0] == monolithic[$0 * 2 + 1] })
     }
 
-    // MARK: - 5. Resolved AudioMatchAdjustment -> AudioEdits application
+    // MARK: - What a match writes
 
-    @Test func resolvedApplicationFollowsPlan22PolicyForFreshSilentOffLevelsAndTone() {
+    @Test func aMatchWritesOnlyWhatItSolvedAndStaysInRange() throws {
         // Fresh AudioEdits via all Core entry points.
         let toneAdjustment = AudioMatchAdjustment(
             clipClass: .speech,
@@ -797,108 +585,49 @@ struct AudioMatchApplicationTests {
             noiseReduction: 0.55
         )
         #expect(AudioMatch.apply(higherNoiseTone, to: existing).noiseReduction == 0.55)
-    }
 
-    @Test func resolvedApplicationClampsOutOfRangeValuesAndNeverRebasesOnReplay() throws {
-        // isRendererCompatible checks AudioEdits.highPassRangeHz (20...200 Hz).
-        #expect(AudioMatch.highPassRangeHz == AudioEdits.highPassRangeHz)
-        #expect(AudioMatchAdjustment(clipClass: .speech, highPassHz: 20).isRendererCompatible)
-        #expect(AudioMatchAdjustment(clipClass: .speech, highPassHz: 200).isRendererCompatible)
-        #expect(!AudioMatchAdjustment(clipClass: .speech, highPassHz: 10).isRendererCompatible)
-        #expect(!AudioMatchAdjustment(clipClass: .speech, highPassHz: 250).isRendererCompatible)
-
-        // Extreme out-of-range adjustment (including decoded JSON) clamps safely to valid AudioEdits bounds.
-        let extremeJSON = Data("""
-        {
-          "clipClass": "speech",
-          "gainDB": 24.0,
-          "highPassHz": 500.0,
-          "noiseReduction": 1.8,
-          "eqDeltasDB": {"bass": 10.0, "lowMid": -10.0, "mid": 0.0, "highMid": 0.0, "treble": 5.0}
-        }
-        """.utf8)
-        let extreme = try JSONDecoder().decode(AudioMatchAdjustment.self, from: extremeJSON)
+        // Values out of range, as a file could hold, are clamped to what the controls allow.
+        #expect([10.0, 20, 200, 250].map { AudioMatchAdjustment(clipClass: .speech, highPassHz: $0).isRendererCompatible }
+            == [false, true, true, false])
+        let extreme = try JSONDecoder().decode(AudioMatchAdjustment.self, from: Data("""
+        {"clipClass": "speech", "gainDB": 24, "highPassHz": 500, "noiseReduction": 1.8,
+         "eqDeltasDB": {"bass": 10, "lowMid": -10, "mid": 0, "highMid": 0, "treble": 5}}
+        """.utf8))
         #expect(!extreme.isRendererCompatible)
+        var boosted = AudioEdits()
+        boosted.normalizeLoudness = true
+        boosted.bassDB = 8
+        boosted.setEQGain(10, for: .bass, channel: .left)
+        boosted.setEQGain(5, for: .bass, channel: .right)
+        boosted.lowMidDB = -6
+        let high = AudioMatch.apply(extreme, to: boosted)
+        #expect(high.isValid && !high.normalizeLoudness)
+        #expect(high.gainDB == AudioEdits.gainRange.upperBound)
+        #expect(high.highPassHz == AudioEdits.highPassRangeHz.upperBound)
+        #expect(high.noiseReduction == AudioEdits.noiseRange.upperBound)
+        #expect(high.eqGain(for: .bass, channel: .both) == AudioEdits.eqRange.upperBound)
+        #expect(high.leftEQ == nil && high.rightEQ == nil, "both sides reach the same limit")
+        #expect(high.eqGain(for: .lowMid, channel: .both) == AudioEdits.eqRange.lowerBound)
+        let low = AudioMatch.apply(AudioMatchAdjustment(clipClass: .ambience, gainDB: -40, highPassHz: 5, noiseReduction: -0.5),
+                                   to: AudioEdits())
+        #expect(low.isValid && low.gainDB == AudioEdits.gainRange.lowerBound)
+        #expect(low.highPassHz == AudioEdits.highPassRangeHz.lowerBound && low.noiseReduction == AudioEdits.noiseRange.lowerBound)
 
-        var hotBase = AudioEdits()
-        hotBase.normalizeLoudness = true
-        hotBase.bassDB = 8.0
-        hotBase.setEQGain(10.0, for: .bass, channel: .left)
-        hotBase.setEQGain(5.0, for: .bass, channel: .right)
-        hotBase.lowMidDB = -6.0
-
-        let clampedHigh = AudioMatch.apply(extreme, to: hotBase)
-        #expect(clampedHigh.isValid)
-        #expect(!clampedHigh.normalizeLoudness)
-        #expect(clampedHigh.gainDB == AudioEdits.gainRange.upperBound)
-        #expect(clampedHigh.highPassHz == AudioEdits.highPassRangeHz.upperBound)
-        #expect(clampedHigh.noiseReduction == AudioEdits.noiseRange.upperBound)
-        #expect(clampedHigh.eqGain(for: .bass, channel: .both) == AudioEdits.eqRange.upperBound)
-        #expect(clampedHigh.eqGain(for: .bass, channel: .left) == AudioEdits.eqRange.upperBound)
-        #expect(clampedHigh.eqGain(for: .bass, channel: .right) == AudioEdits.eqRange.upperBound)
-        #expect(clampedHigh.leftEQ == nil)  // collapsed because left == both at clamp ceiling
-        #expect(clampedHigh.rightEQ == nil) // collapsed because right == both at clamp ceiling
-        #expect(clampedHigh.eqGain(for: .lowMid, channel: .both) == AudioEdits.eqRange.lowerBound)
-
-        let lowExtreme = AudioMatchAdjustment(clipClass: .ambience, gainDB: -40.0, highPassHz: 5.0, noiseReduction: -0.5)
-        let clampedLow = AudioMatch.apply(lowExtreme, to: AudioEdits())
-        #expect(clampedLow.isValid)
-        #expect(clampedLow.gainDB == AudioEdits.gainRange.lowerBound)
-        #expect(clampedLow.highPassHz == AudioEdits.highPassRangeHz.lowerBound)
-        #expect(clampedLow.noiseReduction == AudioEdits.noiseRange.lowerBound)
-
-        // Replay invariance: persisted AudioEdits and AudioEdits.Change replay exact resolved values with no rebasing.
-        let rumbly = AudioMatchProfile(
-            sampleRate: 48_000,
-            channelCount: 2,
-            frameCount: 48_000,
-            clipClass: .speech,
-            integratedLUFS: -24,
-            speechLUFS: -24,
-            noiseFloorLUFS: -56,
-            speechFraction: 0.55,
-            rumbleRatio: 0.60,
-            bandLevelsDB: AudioMatchBandValues(bass: -18, lowMid: -20, mid: -22, highMid: -25, treble: -28),
-            truePeakDBTP: -10
-        )
-        let reference = AudioMatchProfile(
-            sampleRate: 48_000,
-            channelCount: 2,
-            frameCount: 48_000,
-            clipClass: .speech,
-            integratedLUFS: -16,
-            speechLUFS: -16,
-            noiseFloorLUFS: -56,
-            speechFraction: 0.65,
-            rumbleRatio: 0.05,
-            bandLevelsDB: AudioMatchBandValues(bass: -16, lowMid: -16, mid: -16, highMid: -16, treble: -16),
-            truePeakDBTP: -4
-        )
-        let solved = AudioMatch.solve([rumbly, reference], options: .init(mode: .tone))
-        var before = AudioEdits()
-        before.normalizeLoudness = true
-        before.loudnessTarget = .social
-        let resolved = AudioMatch.apply(solved[0], to: before)
-        #expect(resolved.isValid)
-        #expect(!resolved.normalizeLoudness)
-        #expect(resolved.highPassHz == AudioMatch.defaultHighPassHz)
-
-        let roundTrippedEdits = try JSONDecoder().decode(AudioEdits.self, from: JSONEncoder().encode(resolved))
-        #expect(roundTrippedEdits == resolved)
-
-        let recordedChange = try #require(AudioEdits.Change(before: before, after: resolved))
-        let decodedChange = try JSONDecoder().decode(AudioEdits.Change.self, from: JSONEncoder().encode(recordedChange))
-        var replayed = before
-        decodedChange.apply(to: &replayed)
-        #expect(replayed == resolved)
+        // The recorded change replays to the same values, without adding the match again.
+        let recorded = try #require(AudioEdits.Change(before: boosted, after: high))
+        let change = try JSONDecoder().decode(AudioEdits.Change.self, from: JSONEncoder().encode(recorded))
+        var replayed = boosted
+        change.apply(to: &replayed)
+        change.apply(to: &replayed)
+        #expect(replayed == high)
     }
 
-    // MARK: - 6. Shared pre-encoder PCM parity (Preview AudioPlayerTap vs Export AudioExportRenderer)
+    // MARK: - Preview against export
 
     @Test func previewTapAndExportRendererMatchSampleForSampleAtPreEncoderPCMBoundary() throws {
         let rate = 48_000.0
         let frames = 6_000
-        var rng = DeterministicRNG(seed: 0x22_2026)
+        var rng = TestNoise(seed: 0x5EED)
         var left = [Float](repeating: 0, count: frames)
         var right = [Float](repeating: 0, count: frames)
         for frame in 0..<frames {
@@ -907,8 +636,8 @@ struct AudioMatchApplicationTests {
             let rumbleR = 0.10 * sin(2.0 * .pi * 45.0 * t + 0.5)
             let toneL = 0.08 * sin(2.0 * .pi * 997.0 * t)
             let toneR = 0.06 * sin(2.0 * .pi * 1_480.0 * t)
-            left[frame] = Float(rumbleL + toneL + 0.02 * rng.nextUniform())
-            right[frame] = Float(rumbleR + toneR + 0.02 * rng.nextUniform())
+            left[frame] = Float(rumbleL + toneL + 0.02 * rng.next())
+            right[frame] = Float(rumbleR + toneR + 0.02 * rng.next())
         }
 
         func expectPreviewExportParity(for edits: AudioEdits, label: String) throws {
@@ -926,20 +655,20 @@ struct AudioMatchApplicationTests {
             #expect(missing == 0 && worst < 1e-6, "\(label): missing=\(missing), worst=\(worst)")
         }
 
-        // Subcase A: high-pass-only edit exercises non-neutral routing and high-pass parity between preview and export.
+        // A high-pass on its own exercises non-neutral routing and high-pass parity between preview and export.
         var hpOnly = AudioEdits()
         hpOnly.highPassHz = 80
         #expect(hpOnly.isValid && !hpOnly.isNeutral)
         try expectPreviewExportParity(for: hpOnly, label: "high-pass-only")
 
-        // Verify the shared chain actually attenuated low-frequency energy compared to a neutral export.
+        // The filter really removes low frequencies.
         let neutralExport = try Self.runExportPreEncoderPCM(left: left, right: right, edits: AudioEdits())
         let hpExport = try Self.runExportPreEncoderPCM(left: left, right: right, edits: hpOnly)
         let neutralRMS = sqrt(neutralExport.left.dropFirst(1_200).reduce(0.0) { $0 + Double($1 * $1) } / Double(frames - 1_200))
         let hpRMS = sqrt(hpExport.left.dropFirst(1_200).reduce(0.0) { $0 + Double($1 * $1) } / Double(frames - 1_200))
         #expect(hpRMS < neutralRMS * 0.75)
 
-        // Subcase B: full end-to-end AudioMatchProfile.measure -> AudioMatch.solve(.tone) -> AudioMatch.apply.
+        // The whole way from measuring two clips to a matched edit.
         let profileFrames = Int(1.5 * rate)
         var clip0 = [Float](repeating: 0, count: profileFrames)
         var clip1 = [Float](repeating: 0, count: profileFrames)

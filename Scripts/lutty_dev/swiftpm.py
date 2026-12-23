@@ -250,10 +250,6 @@ class PackageGraph:
     def test_targets(self) -> tuple[str, ...]:
         return tuple(name for name, spec in self.targets.items() if spec.is_test)
 
-    @property
-    def non_probe_test_targets(self) -> tuple[str, ...]:
-        return tuple(name for name in self.test_targets if name != "LuttyProbesTests")
-
     def reverse_adjacency(self) -> dict[str, list[str]]:
         rev: dict[str, list[str]] = {name: [] for name in self.targets}
         for name, spec in self.targets.items():
@@ -278,7 +274,7 @@ class PackageGraph:
         if raw in self.targets:
             return ("target", raw)
 
-        # Common short aliases preserved from Scripts/build.sh
+        # Common short aliases
         alias_map: dict[str, tuple[str, str]] = {
             "cli": ("product", "lutty-cli"),
             "lutty-cli": ("product", "lutty-cli"),
@@ -335,7 +331,7 @@ class PackageGraph:
 
         if manifest_changed:
             all_targets = tuple(self.targets.keys())
-            all_tests = tuple(self.non_probe_test_targets)
+            all_tests = self.test_targets
             all_products = tuple(self.products.keys())
             return AffectedGraph(
                 directly_changed_targets=all_targets,
@@ -358,7 +354,7 @@ class PackageGraph:
         ordered_direct = tuple(n for n in self.targets if n in direct)
         ordered_affected = tuple(n for n in self.targets if n in visited)
         ordered_tests = tuple(
-            n for n in self.non_probe_test_targets if n in visited
+            n for n in self.test_targets if n in visited
         )
         affected_products = tuple(
             pname

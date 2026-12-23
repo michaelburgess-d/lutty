@@ -51,7 +51,8 @@ struct ProjectPackageStoreTests {
             exportConfig.mediaEdit.dpi = 300
 
             let unifyState = ProjectUnifyState(
-                commit: UnifyCommit(files: [photoURL], options: UnifyOptions())
+                commit: UnifyCommit(files: [photoURL], options: UnifyOptions()),
+                canvasFollowsMedia: true
             )
             let compositeProject = CompositeProject(
                 name: "Summer Talk",
@@ -324,7 +325,7 @@ struct ProjectPackageStoreTests {
 
     // MARK: - Spawn & Save As
 
-    @Test func spawnReelProjectCopiesSelectedEditsAndSeedsUnifyState() async throws {
+    @Test func spawnReelProjectCopiesEverythingKeptForTheSelectedFiles() async throws {
         try await TempDirectory.withTemporaryDirectory(prefix: "lutty-proj-spawn") { root in
             let mediaDir = root.appending(path: "Shoot", directoryHint: .isDirectory)
             let fileA = mediaDir.appending(path: "a.png")
@@ -344,11 +345,24 @@ struct ProjectPackageStoreTests {
             )
             let source = try await ProjectPackageStore.create(at: sourceURL, manifest: sourceManifest)
 
+            // Everything that is kept for a file, and for the folder it is in.
+            let edit = LibrarySnapshot.Edit(look: "look-a", strength: 0.7, stabilisation: StabilisationSettings(enabled: true))
+            let moments = LibrarySnapshot.MomentRecord(moments: try .sample())
+            let enhance = EnhanceRecord.declining(.audio)
+            let inherited = LibrarySnapshot.FolderSettings(input: InputProfile.slog3Cine.rawValue)
+            let notes = PostNotes(caption: "Launch day", altText: "Studio shot")
+            let folderDefault = LibrarySnapshot.FolderSettings(
+                input: InputProfile.slog3Cine.rawValue, auto: AutoMode.auto.rawValue, enhance: true)
             var batch = LibraryMutationBatch()
-            batch.setEdit(LibrarySnapshot.Edit(look: "look-a", strength: 0.7), forFilePath: fileA.path)
-            batch.setEdit(LibrarySnapshot.Edit(look: "look-b", strength: 0.5), forFilePath: fileB.path)
-            batch.setEdit(LibrarySnapshot.Edit(look: "look-c", strength: 0.3), forFilePath: fileC.path)
+            batch.setEdit(edit, forFilePath: fileA.path)
+            batch.setMoments(moments, forFilePath: fileA.path)
             batch.setMark(.pick, forFilePath: fileA.path)
+            batch.setEnhance(enhance, forFilePath: fileA.path)
+            batch.setInheritedDefaults(inherited, forFilePath: fileA.path)
+            batch.setPostNotes(notes, forFilePath: fileA.path)
+            batch.setFolderDefaults(folderDefault, forFolderPath: mediaDir.path)
+            batch.merge(.edit("look-b", for: fileB))
+            batch.merge(.edit("look-c", for: fileC))
             try await source.libraryStore.saveMutations(batch)
 
             let reelURL = root.appending(path: "Highlights.luttyproj", directoryHint: .isDirectory)
@@ -364,19 +378,23 @@ struct ProjectPackageStoreTests {
             #expect(spawned.manifest.kind == .reel)
             #expect(spawned.manifest.name == "Highlights Reel")
             #expect(spawned.manifest.mediaItems.count == 2)
-            #expect(spawned.unifyState?.commit.files.map(\.path) == [
-                LibraryPathKey.normalizedFilePath(fileA.path),
-                LibraryPathKey.normalizedFilePath(fileB.path),
-            ])
+            #expect(spawned.unifyState?.commit.files.map(\.path) == [fileA.libraryKey, fileB.libraryKey])
 
-            let keyA = LibraryPathKey.normalizedFilePath(fileA.path)
-            let keyB = LibraryPathKey.normalizedFilePath(fileB.path)
-            let keyC = LibraryPathKey.normalizedFilePath(fileC.path)
-            let spawnedSlice = try await spawned.libraryStore.loadFiles([keyA, keyB, keyC])
-            #expect(spawnedSlice.edits[keyA]?.look == "look-a")
+            let keyA = fileA.libraryKey
+            let spawnedSlice = try await spawned.libraryStore.loadFiles([keyA, fileB.libraryKey, fileC.libraryKey])
+            #expect(spawnedSlice.edits[keyA] == edit)
+            #expect(spawnedSlice.momentsByFile[keyA] == moments)
             #expect(spawnedSlice.marks[keyA] == .pick)
-            #expect(spawnedSlice.edits[keyB]?.look == "look-b")
-            #expect(spawnedSlice.edits[keyC] == nil)
+            #expect(spawnedSlice.enhanceByFile[keyA] == enhance)
+            #expect(spawnedSlice.inheritedDefaults[keyA] == inherited)
+            #expect(spawnedSlice.postNotes[keyA] == notes)
+            #expect(spawnedSlice.edits[fileB.libraryKey]?.look == "look-b")
+            // Not in the selection.
+            #expect(spawnedSlice.edits[fileC.libraryKey] == nil)
+            let global = try await spawned.libraryStore.loadGlobalState()
+            #expect(global.defaults[LibraryPathKey.normalizedFolderPath(mediaDir.path)] == folderDefault)
+            // A version of Lutty without stabilisation must not open it and drop that part of the edit.
+            #expect(global.requiredCapabilities.contains(LibraryCapability.stabilisationV1))
 
             // Also verify Save As clones cleanly with a new ID and excludes lock/WAL files.
             let lock = try ProjectPackageStore.acquireLock(for: reelURL, exclusive: false)
@@ -392,8 +410,8 @@ struct ProjectPackageStoreTests {
             #expect(copied.manifest.id != spawned.manifest.id)
             #expect(copied.manifest.name == "Highlights Copy")
             #expect(!FileManager.default.fileExists(atPath: copyURL.appending(path: ProjectPackageLayout.lockFileName).path))
-            let copiedSlice = try await copied.libraryStore.loadFiles([keyA])
-            #expect(copiedSlice.edits[keyA]?.look == "look-a")
+            let copiedLook = try await copied.libraryStore.look(of: fileA)
+            #expect(copiedLook == "look-a")
 
             await source.libraryStore.close()
             await copied.libraryStore.close()
@@ -404,16 +422,31 @@ struct ProjectPackageStoreTests {
 
     @Test func securityAndErrorPaths() async throws {
         try await TempDirectory.withTemporaryDirectory(prefix: "lutty-proj-security") { root in
-            // 1. Package-relative path validation
-            #expect(ProjectPathResolver.isSafePackageRelativePath("media/IMG_001.ARW") == true)
-            #expect(ProjectPathResolver.isSafePackageRelativePath("../outside.png") == false)
-            #expect(ProjectPathResolver.isSafePackageRelativePath("media/../../outside.png") == false)
-            #expect(ProjectPathResolver.isSafePackageRelativePath("/etc/passwd") == false)
-            #expect(ProjectPathResolver.isSafePackageRelativePath("media/bad\0name.png") == false)
-            #expect(ProjectPathResolver.isSafePackageRelativePath("") == false)
-            #expect(ProjectPathResolver.isSafePackageRelativePath(".") == false)
+            // Only paths that stay inside the package are accepted.
+            func manifest(naming path: String?, sibling: String? = nil) -> ProjectManifest {
+                ProjectManifest(name: "Paths", kind: .mediaEdit, mediaItems: [ProjectMediaRef(
+                    packageRelativePath: path, siblingRelativePath: sibling, absolutePath: "/Shoot/Beach.mov")])
+            }
+            for path in ["../outside.png", "media/../../outside.png", "media/sub/../escape.mov", "/etc/passwd"] {
+                #expect(!ProjectPathResolver.isSafePackageRelativePath(path), "\(path)")
+                #expect(throws: ProjectError.self, "\(path)") { try manifest(naming: path).validated() }
+            }
+            for path in ["media/bad\0name.png", "", "."] {
+                #expect(!ProjectPathResolver.isSafePackageRelativePath(path), "\(path)")
+            }
+            #expect(ProjectPathResolver.isSafePackageRelativePath("media/IMG_001.ARW"))
+            #expect(throws: Never.self) { try manifest(naming: "media/IMG_001.ARW").validated() }
+            // Footage beside the project is outside the package, and allowed to be.
+            #expect(throws: Never.self) { try manifest(naming: nil, sibling: "../Shoot/Beach.mov").validated() }
 
-            // 2. Real project for symlink, schema, capability, and lock tests
+            func refusal(of package: URL) async -> ProjectError? {
+                do {
+                    let opened = try await ProjectPackageStore.open(at: package)
+                    await opened.libraryStore.close()
+                    return nil
+                } catch { return error as? ProjectError }
+            }
+
             let realPackageURL = root.appending(path: "Valid.luttyproj", directoryHint: .isDirectory)
             let opened = try await ProjectPackageStore.create(
                 at: realPackageURL,
@@ -424,12 +457,8 @@ struct ProjectPackageStoreTests {
             // Symlink package directory rejected
             let symlinkPackageURL = root.appending(path: "Link.luttyproj")
             try FileManager.default.createSymbolicLink(at: symlinkPackageURL, withDestinationURL: realPackageURL)
-            do {
-                _ = try await ProjectPackageStore.open(at: symlinkPackageURL)
-                Issue.record("Expected symlink package to be rejected.")
-            } catch let error as ProjectError {
-                #expect(error == .symlinkRejected(symlinkPackageURL.standardizedFileURL.path))
-            }
+            let linkedPackage = await refusal(of: symlinkPackageURL)
+            #expect(linkedPackage == .symlinkRejected(symlinkPackageURL.standardizedFileURL.path))
 
             // Symlink project.json inside package rejected via O_NOFOLLOW
             let symlinkManifestPackageURL = root.appending(path: "LinkManifest.luttyproj", directoryHint: .isDirectory)
@@ -439,12 +468,8 @@ struct ProjectPackageStoreTests {
                 at: linkedManifest,
                 withDestinationURL: realPackageURL.appending(path: ProjectPackageLayout.manifestFileName)
             )
-            do {
-                _ = try await ProjectPackageStore.open(at: symlinkManifestPackageURL)
-                Issue.record("Expected symlink project.json to be rejected.")
-            } catch let error as ProjectError {
-                #expect(error == .symlinkRejected(linkedManifest.standardizedFileURL.path))
-            }
+            let linkedFile = await refusal(of: symlinkManifestPackageURL)
+            #expect(linkedFile == .symlinkRejected(linkedManifest.standardizedFileURL.path))
 
             // Symlink escape inside media/ rejected by resolver and validator
             let outsideSecret = root.appending(path: "outside.png")
@@ -476,117 +501,39 @@ struct ProjectPackageStoreTests {
             // Restore clean manifest before lock test
             try ProjectPackageStore.saveManifest(opened.manifest, in: realPackageURL)
 
-            // 3. Exclusive lock contention
+            // Only one copy of Lutty can have a project open for editing.
             let lockHandle = try ProjectPackageStore.acquireLock(for: realPackageURL, exclusive: true, timeout: .milliseconds(50))
             #expect(ProjectPackageStore.isLockedExclusively(at: realPackageURL) == true)
-            do {
+            #expect(throws: ProjectError.projectLocked(realPackageURL.lastPathComponent)) {
                 _ = try ProjectPackageStore.acquireLock(for: realPackageURL, exclusive: true, timeout: .milliseconds(30))
-                Issue.record("Expected exclusive lock contention to throw projectLocked.")
-            } catch let error as ProjectError {
-                #expect(error == .projectLocked(realPackageURL.lastPathComponent))
             }
             lockHandle.release()
             #expect(ProjectPackageStore.isLockedExclusively(at: realPackageURL) == false)
 
-            // 4. Unsupported schema version & capability rejection
-            let futureSchemaURL = root.appending(path: "FutureSchema.luttyproj", directoryHint: .isDirectory)
-            try FileManager.default.createDirectory(at: futureSchemaURL, withIntermediateDirectories: true)
-            let futureSchemaJSON = """
-            {
-              "schemaVersion": 99,
-              "id": "\(UUID().uuidString)",
-              "name": "Future",
-              "kind": "mediaEdit",
-              "createdAt": "2026-12-07T09:00:00Z",
-              "modifiedAt": "2026-12-07T09:00:00Z",
-              "mediaStorageMode": "referenced",
-              "mediaItems": [],
-              "includesExamples": false,
-              "tabOverrides": {},
-              "viewState": {},
-              "requiredCapabilities": ["project.v1"]
+            // The same project with one thing changed in its file.
+            func refusal(changing key: String, to value: Any) async throws -> ProjectError? {
+                let package = root.appending(path: "Changed-\(UUID().uuidString).luttyproj", directoryHint: .isDirectory)
+                try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+                let saved = try Data(contentsOf: realPackageURL.appending(path: ProjectPackageLayout.manifestFileName))
+                var object = try #require(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+                object[key] = value
+                try JSONSerialization.data(withJSONObject: object)
+                    .write(to: package.appending(path: ProjectPackageLayout.manifestFileName))
+                return await refusal(of: package)
             }
-            """
-            try futureSchemaJSON.write(
-                to: futureSchemaURL.appending(path: ProjectPackageLayout.manifestFileName),
-                atomically: true,
-                encoding: .utf8
-            )
-            do {
-                _ = try await ProjectPackageStore.open(at: futureSchemaURL)
-                Issue.record("Expected unsupported schema version error.")
-            } catch let error as ProjectError {
-                #expect(error == .unsupportedSchemaVersion(found: 99, maxSupported: ProjectManifest.currentSchemaVersion))
-            }
-
-            let futureCapURL = root.appending(path: "FutureCap.luttyproj", directoryHint: .isDirectory)
-            try FileManager.default.createDirectory(at: futureCapURL, withIntermediateDirectories: true)
-            let futureCapJSON = """
-            {
-              "schemaVersion": 1,
-              "id": "\(UUID().uuidString)",
-              "name": "Future Cap",
-              "kind": "reel",
-              "createdAt": "2026-12-07T09:00:00Z",
-              "modifiedAt": "2026-12-07T09:00:00Z",
-              "mediaStorageMode": "referenced",
-              "mediaItems": [],
-              "includesExamples": false,
-              "tabOverrides": {},
-              "viewState": {},
-              "requiredCapabilities": ["project.v1", "future.feature.v9"]
-            }
-            """
-            try futureCapJSON.write(
-                to: futureCapURL.appending(path: ProjectPackageLayout.manifestFileName),
-                atomically: true,
-                encoding: .utf8
-            )
-            do {
-                _ = try await ProjectPackageStore.open(at: futureCapURL)
-                Issue.record("Expected unsupported capabilities error.")
-            } catch let error as ProjectError {
-                #expect(error == .unsupportedCapabilities(["future.feature.v9"]))
-            }
-
-            // 5. Unsafe `..` path inside project.json rejected on open
-            let traversalURL = root.appending(path: "Traversal.luttyproj", directoryHint: .isDirectory)
-            try FileManager.default.createDirectory(at: traversalURL, withIntermediateDirectories: true)
-            let traversalJSON = """
-            {
-              "schemaVersion": 1,
-              "id": "\(UUID().uuidString)",
-              "name": "Bad Path",
-              "kind": "mediaEdit",
-              "createdAt": "2026-12-07T09:00:00Z",
-              "modifiedAt": "2026-12-07T09:00:00Z",
-              "mediaStorageMode": "managed",
-              "mediaItems": [{
-                "id": "\(UUID().uuidString)",
-                "packageRelativePath": "../outside.png",
-                "absolutePath": "\(outsideSecret.path)",
-                "addedAt": "2026-12-07T09:00:00Z"
-              }],
-              "includesExamples": false,
-              "tabOverrides": {},
-              "viewState": {},
-              "requiredCapabilities": ["project.v1"]
-            }
-            """
-            try traversalJSON.write(
-                to: traversalURL.appending(path: ProjectPackageLayout.manifestFileName),
-                atomically: true,
-                encoding: .utf8
-            )
-            do {
-                _ = try await ProjectPackageStore.open(at: traversalURL)
-                Issue.record("Expected unsafe packageRelativePath to fail open.")
-            } catch let error as ProjectError {
-                if case .invalidPackage = error {
-                    // Expected
-                } else {
-                    Issue.record("Expected ProjectError.invalidPackage, got \(error).")
-                }
+            let unchanged = try await refusal(changing: "name", to: "Renamed")
+            #expect(unchanged == nil)
+            let newer = try await refusal(changing: "schemaVersion", to: 99)
+            #expect(newer == .unsupportedSchemaVersion(found: 99, maxSupported: ProjectManifest.currentSchemaVersion))
+            let capable = try await refusal(changing: "requiredCapabilities", to: ["project.v1", "future.feature.v9"])
+            #expect(capable == .unsupportedCapabilities(["future.feature.v9"]))
+            let escaping = try await refusal(changing: "mediaItems", to: [[
+                "id": UUID().uuidString, "packageRelativePath": "../outside.png",
+                "absolutePath": outsideSecret.path, "addedAt": "2026-12-07T09:00:00Z",
+            ]])
+            guard case .invalidPackage = escaping else {
+                Issue.record("Expected the path to be refused, got \(String(describing: escaping)).")
+                return
             }
         }
     }
@@ -603,6 +550,13 @@ struct ProjectPackageStoreTests {
             let untouched = try await ScratchProjectManager.createScratch(kind: .mediaEdit, root: scratchRoot)
             await untouched.libraryStore.checkpointAndClose()
             #expect(ScratchProjectManager.discoverRecoverableScratchProjects(in: scratchRoot).isEmpty)
+            // It stays while it is the open project, and is cleared once another one took its place.
+            let isOpen = await ScratchProjectManager.settleNewScratch(
+                at: untouched.packageURL, openProject: untouched.packageURL, root: scratchRoot)
+            #expect(isOpen && FileManager.default.fileExists(atPath: untouched.packageURL.path))
+            let isStillOpen = await ScratchProjectManager.settleNewScratch(
+                at: untouched.packageURL, openProject: root.appending(path: "Other.luttyproj"), root: scratchRoot)
+            #expect(!isStillOpen && !FileManager.default.fileExists(atPath: untouched.packageURL.path))
 
             // Mutated scratch project 1 (older)
             var scratch1 = try await ScratchProjectManager.createScratch(
@@ -614,9 +568,7 @@ struct ProjectPackageStoreTests {
             scratch1.manifest.modifiedAt = Date(timeIntervalSince1970: 1_765_001_000)
             try ProjectPackageStore.saveManifest(scratch1.manifest, in: scratch1.packageURL)
 
-            var batch = LibraryMutationBatch()
-            batch.setEdit(LibrarySnapshot.Edit(look: "scratch-grade", strength: 0.6), forFilePath: photoURL.path)
-            try await scratch1.libraryStore.saveMutations(batch)
+            try await scratch1.libraryStore.saveMutations(.edit("scratch-grade", for: photoURL))
 
             // While locked exclusively, discovery must ignore scratch1.
             let activeLock = try ProjectPackageStore.acquireLock(for: scratch1.packageURL, exclusive: true)
@@ -651,17 +603,21 @@ struct ProjectPackageStoreTests {
             )
             #expect(promoted.manifest.name == "Final Reel")
             #expect(!FileManager.default.fileExists(atPath: scratch1.packageURL.path))
-            let key = LibraryPathKey.normalizedFilePath(photoURL.path)
-            let promotedSlice = try await promoted.libraryStore.loadFiles([key])
-            #expect(promotedSlice.edits[key]?.look == "scratch-grade")
+            let promotedLook = try await promoted.libraryStore.look(of: photoURL)
+            #expect(promotedLook == "scratch-grade")
 
-            // Discard scratch2 inside scratchRoot removes it; discarding outside scratchRoot is a safe no-op.
-            await ScratchProjectManager.discardScratch(
+            // Discarding says whether the project is gone: not while it is in use, and never outside the unsaved folder.
+            let otherLock = try ProjectPackageStore.acquireLock(for: scratch2.packageURL, exclusive: true)
+            let whileInUse = await ScratchProjectManager.discardScratch(
+                at: scratch2.packageURL, libraryStore: nil, root: scratchRoot)
+            #expect(!whileInUse && FileManager.default.fileExists(atPath: scratch2.packageURL.path))
+            otherLock.release()
+            let afterwards = await ScratchProjectManager.discardScratch(
                 at: scratch2.packageURL,
                 libraryStore: scratch2.libraryStore,
                 root: scratchRoot
             )
-            #expect(!FileManager.default.fileExists(atPath: scratch2.packageURL.path))
+            #expect(afterwards && !FileManager.default.fileExists(atPath: scratch2.packageURL.path))
 
             await ScratchProjectManager.discardScratch(
                 at: promotedURL,

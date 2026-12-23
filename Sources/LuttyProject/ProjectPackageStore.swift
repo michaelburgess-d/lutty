@@ -1191,21 +1191,15 @@ public enum ProjectPackageStore: Sendable {
         return try await complete(created) { opened in
             guard !canonicalURLs.isEmpty else { return }
             let paths = canonicalURLs.map(\.path)
+            let parentFolders = Set(paths.map(LibraryPathKey.parentDirectoryPath(forFilePath:)))
             let slice: LibraryFolderSlice
+            let folderDefaults: [String: LibrarySnapshot.FolderSettings]
             do {
                 slice = try await sourceLibraryStore.loadFiles(paths)
+                folderDefaults = try await sourceLibraryStore.loadGlobalState().defaults
+                    .filter { parentFolders.contains($0.key) }
             } catch {
                 throw ProjectError.ioFailed("Could not read edits from source project: \(error.localizedDescription)")
-            }
-
-            var folderDefaults: [String: LibrarySnapshot.FolderSettings] = [:]
-            if let sourceGlobal = try? await sourceLibraryStore.loadGlobalState() {
-                let parentFolders = Set(paths.map(LibraryPathKey.parentDirectoryPath(forFilePath:)))
-                for folder in parentFolders {
-                    if let settings = sourceGlobal.defaults[folder] {
-                        folderDefaults[folder] = settings
-                    }
-                }
             }
 
             do {

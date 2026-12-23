@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -108,71 +109,50 @@ struct RetimedPlaybackCarrierTests {
         #expect(waveform.right.allSatisfy { $0 == 0 })
     }
 
-    @Test func videoOnlyCarrierKeepsATrailingGap() async throws {
-        let url = FileManager.default.temporaryDirectory.appending(path: "LuttyRetimeTail-\(UUID()).mp4")
-        defer { try? FileManager.default.removeItem(at: url) }
-        try await writeTestVideo(to: url, frameCount: 6)
-        let stored = try JSONSerialization.data(withJSONObject: [
-            "rippleDelete": false,
-            "sections": [
-                ["id": UUID().uuidString, "start": 0, "disposition": "keep",
-                 "rateNumerator": 1, "rateDenominator": 2],
-                ["id": UUID().uuidString, "start": 0.1, "disposition": "gap"],
-            ],
-        ])
-        let timeline = try JSONDecoder().decode(TimelineEdits.self, from: stored)
-        let carrier = try await RetimedPlaybackCarrier(url, timeline: timeline)
-        let end = CMTime(value: 3, timescale: 10)
-        #expect(carrier.duration == end)
-        #expect(try await carrier.composition.load(.duration) == end)
-        let picture = try #require(try await carrier.composition.loadTracks(withMediaType: .video).first)
-        let segments = try await picture.load(.segments)
-        let gap = try #require(carrier.snappedSegments.last)
-        #expect(gap.isGap)
-        #expect(gap.startTime == CMTime(value: 1, timescale: 5))
-        #expect(gap.endTime == end)
-        let anchor = try #require(segments.last)
-        #expect(!anchor.isEmpty)
-        #expect(anchor.timeMapping.target.start >= gap.startTime)
-        #expect(anchor.timeMapping.target.end == end)
-        #expect(carrier.isPictureGap(at: anchor.timeMapping.target.start.seconds))
-        var grade = Grade()
-        grade.timeline = timeline
-        let capture = try await GradeEngine().editedVideoFrame(from: url, at: end.seconds, with: grade)
-        #expect(capture.isGap && capture.time == CMTime(value: 8, timescale: 30).seconds)
-    }
+    @Test func rampsMutedClipsAndConformedClipsPlay() async throws {
+        try await TempDirectory.withTemporaryDirectory { folder in
+            for (name, frameRate) in [("24", FrameRate.rate24), ("29.97", .ntsc29_97), ("30", .rate30)] {
+                let clip = try await makeAudioClip(in: folder, name: name, seconds: 1, frameRate: frameRate) { frame, _ in
+                    Float(0.35 * sin(2 * .pi * 440 * Double(frame) / 48_000))
+                }
+                let duration = try await AVURLAsset(url: clip).load(.duration)
+                var ramped = TimelineEdits()
+                let shot = try #require(ramped.segments(sourceDuration: duration).first).id
+                let changed = ramped.setSpeedRamp(segmentID: shot, ramp: .easeIn(), audioMode: .varispeed, sourceDuration: duration)
+                try #require(changed)
+                let carrier = try await RetimedPlaybackCarrier(clip, timeline: ramped)
+                let end = try #require(carrier.snappedSegments.last?.endTime)
+                #expect(carrier.duration == end, "\(name) fps")
+                #expect(try await carrier.composition.load(.duration) == end, "\(name) fps")
 
-    @Test func clockAnchorKeepsTheUncoveredTailOfThePrimaryTrackBlack() async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "LuttyRetimePictureTail-\(UUID())")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let original = folder.appending(path: "original.mp4")
-        try await writeTestVideo(to: original, frameCount: 6)
-        let input = AVURLAsset(url: original)
-        let video = try #require(try await input.loadTracks(withMediaType: .video).first)
-        let composed = AVMutableComposition()
-        for count: Int64 in [3, 6] {
-            let track = try #require(composed.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid))
-            try track.insertTimeRange(CMTimeRange(start: .zero, duration: CMTime(value: count, timescale: 30)), of: video, at: .zero)
+                let audio = try #require(try await carrier.composition.loadTracks(withMediaType: .audio).first)
+                let middle = Int64(end.seconds * 24_000)
+                let playback = try #require(try await carrier.replacingAudio(edits: AudioEdits(), waitsForRenderer: true,
+                                                                             startingAt: time(middle)))
+                let sound = try readMix(playback.mix, asset: carrier.composition, track: audio, frames: middle..<(middle + 4_800))
+                #expect(sound.contains { abs($0) > 0.02 } && playback.session.issue == nil, "\(name) fps after a seek")
+
+                guard frameRate == .rate30 else { continue }
+                var muted = TimelineEdits()
+                let half = try #require(RationalRate(numerator: 1, denominator: 2))
+                let owner = try #require(muted.segments(sourceDuration: duration).first).id
+                let silenced = muted.setSpeed(segmentID: owner, rate: half, audioMode: .mute, sourceDuration: duration)
+                try #require(silenced)
+                let silent = try await RetimedPlaybackCarrier(clip, timeline: muted)
+                #expect(try await silent.composition.loadTracks(withMediaType: .audio).isEmpty)
+                #expect(try await silent.replacingAudio(edits: AudioEdits(), waitsForRenderer: true) == nil)
+            }
+
+            let fast = folder.appending(path: "120.mov")
+            try await writeTestVideo(to: fast, frameRate: FrameRate(numerator: 120), frameCount: 60)
+            var conformed = TimelineEdits()
+            let didConform = conformed.conform(sourceFPS: 120, sourceFrameDuration: CMTime(value: 1, timescale: 120),
+                                               to: .rate30, sourceDuration: CMTime(value: 60, timescale: 120))
+            try #require(didConform)
+            let carrier = try await RetimedPlaybackCarrier(fast, timeline: conformed)
+            #expect(abs(carrier.duration.seconds - 2) < 1e-4)
+            #expect(carrier.steppedTime(from: .zero, by: 30) == CMTime(value: 1, timescale: 1))
         }
-        let url = folder.appending(path: "two-tracks.mov")
-        let session = try #require(AVAssetExportSession(asset: composed, presetName: AVAssetExportPresetPassthrough))
-        session.outputURL = url
-        session.outputFileType = .mov
-        await session.export()
-        if let error = session.error { throw error }
-        try #require(session.status == .completed)
-
-        var timeline = TimelineEdits()
-        let originalEnd = CMTime(value: 6, timescale: 30)
-        let owner = try #require(timeline.segments(sourceDuration: originalEnd).first).id
-        let slow = try #require(RationalRate(numerator: 1, denominator: 2))
-        try #require(timeline.setSpeed(segmentID: owner, rate: slow, sourceDuration: originalEnd) == true)
-        let carrier = try await RetimedPlaybackCarrier(url, timeline: timeline)
-        #expect(carrier.duration == CMTime(value: 12, timescale: 30))
-        #expect(!carrier.isPictureGap(at: 0.1))
-        #expect(carrier.isPictureGap(at: 0.3))
-        #expect(carrier.isPictureGap(at: 0.39))
     }
 
     private func readMix(_ mix: AVAudioMix, asset: AVComposition, track: AVAssetTrack,

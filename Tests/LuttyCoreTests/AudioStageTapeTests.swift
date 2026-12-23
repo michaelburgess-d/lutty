@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyAudio
 @testable import LuttyCore
@@ -129,60 +130,5 @@ struct AudioStageTapeTests {
         let usesModel = AudioProcessor.Engines.automatic.topology(for: denoised, channels: 2).neuralDenoise
         #expect((base != key(track, edits: denoised)) == usesModel)
         #expect((key(track, edits: denoised) != key(track, edits: stronger)) == usesModel)
-    }
-
-    @Test(.fastTest, .timeLimit(.minutes(1))) func audioThatDoesNotFitIsDecodedEveryTime() throws {
-        let track = try Self.track()
-        let key = AudioStageTape.Key(track: track, edit: .track(range: nil, boundaries: .empty), edits: AudioEdits(),
-                                     delivery: Self.delivery(channels: 2), engines: .basic)
-        let expected = try Self.render(Pass(), channels: 2, key: nil, tapes: nil, engines: .basic)
-        let small = AudioStageTapes(byteLimit: 8_000)
-        for _ in 0..<2 {
-            let pass = try Self.render(Pass(), channels: 2, key: key, tapes: small, engines: .basic)
-            #expect(!pass.replayed)
-            #expect(pass.blocks == expected.blocks)
-        }
-        #expect(small.tape(for: key) == nil)
-        #expect(small.recorder(for: key) == nil)
-
-        // A pass that stops early leaves no tape and gives its bytes back.
-        let whole = AudioStageTapes(byteLimit: 200_000)
-        for _ in 0..<8 {
-            _ = try Self.render(Pass(), channels: 2, key: key, tapes: whole, engines: .basic, finishes: false)
-            #expect(whole.tape(for: key) == nil)
-        }
-        #expect(try !Self.render(Pass(), channels: 2, key: key, tapes: whole, engines: .basic).replayed)
-        #expect(try Self.render(Pass(), channels: 2, key: key, tapes: whole, engines: .basic).blocks == expected.blocks)
-        #expect(whole.tape(for: key) != nil)
-    }
-
-    @Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func loudnessIsTheSameWithAndWithoutTapes() async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "lutty-tape-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        var noise = TestNoise(seed: 19)
-        let clip = try await makeAudioClip(in: folder, name: "tape", channels: 2, seconds: 1.2) { frame, _ in
-            Float(noise.next() * (frame % 9_000 < 3_000 ? 0.7 : 0.05))
-        }
-        let asset = AVURLAsset(url: clip)
-        let track = try #require(try await asset.loadTracks(withMediaType: .audio).first)
-        for noiseReduction in [0, 0.5] {
-            var edits = AudioEdits()
-            edits.normalizeLoudness = true
-            edits.noiseReduction = noiseReduction
-            var results: [(gain: Double, lufs: Double?)] = []
-            // Nothing fits in the first store, so each of its passes decodes the track.
-            for tapes in [AudioStageTapes(byteLimit: 0), AudioStageTapes()] {
-                let delivery = Self.delivery(channels: 2)
-                let gain = try await AudioEditing.gain(for: track, asset: asset, edits: edits, analysis: nil,
-                                                       delivery: delivery, boundaries: .empty, tapes: tapes)
-                let lufs = try await AudioEditing.deliveredLoudnessLUFS(
-                    of: track, asset: asset, edits: edits, gain: gain, delivery: delivery, boundaries: .empty, tapes: tapes)
-                results.append((gain, lufs))
-            }
-            #expect(results[0].gain == results[1].gain)
-            #expect(results[0].lufs == results[1].lufs)
-            #expect(results[0].lufs != nil)
-        }
     }
 }

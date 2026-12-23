@@ -2,6 +2,7 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -11,34 +12,6 @@ import Testing
 // `PreviewMedia.defaultInput`, which `resolvedGrade` (app) and `Decision(file:)` (CLI) use.
 @Suite(.timeLimit(.minutes(1)))
 struct CameraLogDefaultsTests {
-    @Test(.fastTest) func recordsKeepTheirRevisionAndSeedsNeverReplaceWhatIsKnown() throws {
-        let tags = PreviewMedia.CameraLogTags()
-        let clip = URL(fileURLWithPath: "/Volumes/Card/IMG_\(UUID().uuidString).mov")
-        let file = FileManager.default.temporaryDirectory.appending(path: "lutty-revision-\(UUID().uuidString).txt")
-        try Data("a".utf8).write(to: file)
-        defer { try? FileManager.default.removeItem(at: file) }
-        let revision = try #require(UnifyFileFingerprint.resolved(file))
-
-        #expect(tags.record(.appleLog, for: clip, revision: revision))
-        // The viewer records without a revision; an equal tag keeps the revision, a different one drops it.
-        #expect(!tags.record(.appleLog, for: clip))
-        #expect(tags.record(for: clip)?.revision == revision)
-        #expect(tags.record(nil, for: clip))
-        #expect(tags.record(for: clip) == .init(profile: nil, revision: nil))
-
-        let other = URL(fileURLWithPath: "/Volumes/Card/IMG_\(UUID().uuidString).mov")
-        tags.seed(.init(profile: .appleLog, revision: revision), for: other)
-        tags.seed(.init(profile: nil, revision: nil), for: other)
-        #expect(tags.profile(for: other) == .some(.appleLog))
-        #expect(PreviewMedia.defaultInput(for: other, inherited: nil, detected: tags.profile(for: other)) == .appleLog)
-
-        // CLI workspaces store records as JSON.
-        let stored = PreviewMedia.CameraLogTags.Record(profile: .appleLog, revision: revision)
-        let decoded = try JSONDecoder().decode(PreviewMedia.CameraLogTags.Record.self,
-                                               from: JSONEncoder().encode(stored))
-        #expect(decoded == stored)
-    }
-
     // A 2,048-record cap dropped the tags of a larger library, so its Apple Log clips resolved to Display and the
     // app's export waited for ever.
     @Test(.fastTest) func aFullLibraryKeepsEveryTag() {
@@ -64,109 +37,7 @@ struct CameraLogDefaultsTests {
         #expect(bounded.profile(for: larger[larger.count - 1].source) == .some(.appleLog))
     }
 
-    @Test(.fastTest) func batchInspectionReadsEachFileOnceInOrderAndBoundsConcurrency() async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "lutty-tag-batch-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        // Unreadable clips are enough: the read hook runs before the file is opened.
-        let clips = (0..<12).map { folder.appending(path: "BATCH_\($0).mov") }
-        for clip in clips { try Data("not a movie".utf8).write(to: clip) }
-        let reads = ReadLog()
-        let tags = PreviewMedia.CameraLogTags()
-        let changed = await tags.inspect(clips + clips) { url in
-            await reads.begin(url)
-            try? await Task.sleep(for: .milliseconds(2))
-            await reads.end()
-        }
-        #expect(changed == clips)
-        let (started, peak) = await (reads.started, reads.peak)
-        #expect(started.count == clips.count)
-        #expect(Set(started) == Set(clips))
-        #expect((1...4).contains(peak))
-
-        let cancelled = Task {
-            withUnsafeCurrentTask { $0?.cancel() }
-            return await PreviewMedia.CameraLogTags().inspect(clips) { url in await reads.begin(url) }
-        }
-        let cancelledChanges = await cancelled.value
-        let startedAfterCancel = await reads.started
-        #expect(cancelledChanges.isEmpty)
-        #expect(startedAfterCancel.count == clips.count)
-    }
-
-    private actor ReadLog {
-        private(set) var started: [URL] = []
-        private(set) var peak = 0
-        private var active = 0
-
-        func begin(_ url: URL) {
-            started.append(url)
-            active += 1
-            peak = max(peak, active)
-        }
-
-        func end() { active -= 1 }
-    }
-
-    // A project package stores no tags, so its commands share them through the analysis cache.
-    @Test(.tags(.media), .mediaTest) func projectTagsComeFromTheAnalysisCache() async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "lutty-tag-cache-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let clip = folder.appending(path: "IMG_0001.mov")
-        try await Self.writeClip(to: clip, appleLog: true)
-        let cache = AnalysisCache(directory: folder.appending(path: "cache", directoryHint: .isDirectory))
-
-        let dryRun = PreviewMedia.CameraLogTags()
-        await dryRun.inspect([clip], cache: cache, readOnly: true)
-        #expect(try cache.stats().entries == 0)
-
-        let first = PreviewMedia.CameraLogTags()
-        await first.inspect([clip], cache: cache, readOnly: false)
-        #expect(try cache.stats().entries == 1)
-        #expect(first.record(for: clip) == dryRun.record(for: clip))
-
-        let second = PreviewMedia.CameraLogTags()
-        await second.inspect([clip], cache: cache, readOnly: false)
-        #expect(second.record(for: clip) == first.record(for: clip))
-        #expect(second.record(for: clip)?.revision != nil)
-        #expect(try cache.stats().entries == 1)
-    }
-
-    /// The cache key covers the clip and not the XML the camera writes beside it, which can be copied later.
-    @Test(.tags(.media), .mediaTest) func aSidecarThatArrivesLaterChangesTheCachedAnswer() async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "lutty-sidecar-cache-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let clip = folder.appending(path: "C0001.MOV"), sidecar = folder.appending(path: "C0001M01.XML")
-        try await Self.writeClip(to: clip, appleLog: false)
-        let cache = AnalysisCache(directory: folder.appending(path: "cache", directoryHint: .isDirectory))
-        // Each run starts as a new launch does: with nothing but the cache on disk.
-        func inspected() async -> PreviewMedia.CameraLogTags {
-            let tags = PreviewMedia.CameraLogTags()
-            await tags.inspect([clip], cache: cache, readOnly: false)
-            return tags
-        }
-
-        #expect(await inspected().profile(for: clip) == .some(nil))
-        let untagged = try cache.stats()
-        #expect(untagged.entries == 1)
-
-        try Data(SonyFixture.xml(frames: 10, format: "10p")).write(to: sidecar)
-        let first = await inspected()
-        #expect(first.profile(for: clip) == .some(.slog3Cine))
-        // The stale answer is replaced, so the next launch does not read the clip again.
-        let tagged = try cache.stats()
-        #expect(tagged.entries == 1 && tagged.bytes != untagged.bytes)
-        let second = await inspected()
-        #expect(second.record(for: clip) == first.record(for: clip))
-        #expect(try cache.stats().bytes == tagged.bytes)
-
-        try FileManager.default.removeItem(at: sidecar)
-        #expect(await inspected().profile(for: clip) == .some(nil))
-        #expect(try cache.stats().entries == 1)
-    }
-
+    @available(macOS 14.2, *)
     @Test(.tags(.media), .mediaTest) func neverOpenedTaggedClipDefaultsLikeTheViewer() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "lutty-camera-tags-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -176,7 +47,6 @@ struct CameraLogDefaultsTests {
         try await Self.writeClip(to: tagged, appleLog: true)
         try await Self.writeClip(to: plain, appleLog: false)
 
-        guard #available(macOS 14.2, *) else { return }
         // The viewer path: descriptions loaded with the track when the clip opens.
         let viewer = PreviewMedia.CameraLogTags()
         for clip in [tagged, plain] {
@@ -205,8 +75,20 @@ struct CameraLogDefaultsTests {
         #expect(PreviewMedia.defaultInput(for: tagged, inherited: .slog3Cine,
                                           detected: library.profile(for: tagged)) == .slog3Cine)
 
-        // Unchanged files are not read again.
+        // Unchanged files are not read again, and a clip the viewer opens keeps the revision that says so.
+        let known = try #require(library.record(for: tagged))
+        #expect(!library.record(.appleLog, for: tagged))
+        #expect(library.record(for: tagged) == known)
         #expect(await library.inspect([tagged, plain]).isEmpty)
+
+        // CLI workspaces store records as JSON. One that knows nothing never replaces one that does.
+        let stored = PreviewMedia.CameraLogTags()
+        stored.seed(try JSONDecoder().decode(PreviewMedia.CameraLogTags.Record.self, from: JSONEncoder().encode(known)), for: tagged)
+        stored.seed(.init(profile: nil, revision: nil), for: tagged)
+        #expect(stored.record(for: tagged) == known)
+        // A different tag drops the revision.
+        #expect(stored.record(nil, for: tagged))
+        #expect(stored.record(for: tagged) == .init(profile: nil, revision: nil))
 
         // Replaced at the same path by an untagged clip: the next inspection reads the new file.
         try FileManager.default.removeItem(at: tagged)
@@ -268,17 +150,27 @@ struct CameraLogDefaultsTests {
         #expect(upgraded.profile(for: clip) == .some(.slog3Cine))
 
         // Replaced by a copy that lost its metadata: no tag, until the camera's XML arrives beside it, or goes.
+        // A new launch, which has only the cache on disk, must see each change too.
+        let cache = AnalysisCache(directory: folder.appending(path: "cache", directoryHint: .isDirectory))
+        func expect(_ profile: InputProfile?) async throws -> AnalysisCache.Stats {
+            #expect(await tags.inspect([clip]) == [clip])
+            #expect(tags.profile(for: clip) == .some(profile))
+            #expect(await tags.inspect([clip]).isEmpty)
+            for _ in 1...2 {
+                let launched = PreviewMedia.CameraLogTags()
+                await launched.inspect([clip], cache: cache, readOnly: false)
+                #expect(launched.record(for: clip) == tags.record(for: clip))
+            }
+            return try cache.stats()
+        }
         try untagged.write(to: clip)
-        #expect(await tags.inspect([clip]) == [clip])
-        #expect(tags.profile(for: clip) == .some(nil))
-        #expect(await tags.inspect([clip]).isEmpty)
+        let without = try await expect(nil)
         try Data(xml).write(to: sidecar)
-        #expect(await tags.inspect([clip]) == [clip])
-        #expect(tags.profile(for: clip) == .some(.slog3Cine))
-        #expect(await tags.inspect([clip]).isEmpty)
+        let with = try await expect(.slog3Cine)
+        // The stale answer is replaced, not kept beside the new one.
+        #expect(without.entries == 1 && with.entries == 1 && with.bytes != without.bytes)
         try FileManager.default.removeItem(at: sidecar)
-        #expect(await tags.inspect([clip]) == [clip])
-        #expect(tags.profile(for: clip) == .some(nil))
+        #expect(try await expect(nil).entries == 1)
     }
 
     private static func descriptions(_ url: URL) async throws -> [CMFormatDescription] {

@@ -10,11 +10,23 @@ struct CardFixture {
     var dcim: URL { root.appending(path: "DCIM/100MSDCF") }
     var clips: URL { root.appending(path: "PRIVATE/M4ROOT/CLIP") }
 
-    init(_ name: String = UUID().uuidString) throws {
-        root = FileManager.default.temporaryDirectory.appending(path: "lutty-card-\(name)", directoryHint: .isDirectory)
+    init() throws {
+        root = FileManager.default.temporaryDirectory.appending(path: "lutty-card-\(UUID().uuidString)", directoryHint: .isDirectory)
         for folder in [dcim, clips, root.appending(path: "PRIVATE/M4ROOT/SUB"), root.appending(path: "PRIVATE/M4ROOT/THMBNL")] {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         }
+    }
+
+    /// Every file on the card with its bytes.
+    func contents() throws -> [String: Data] {
+        var files: [String: Data] = [:]
+        for path in try FileManager.default.subpathsOfDirectory(atPath: root.path) {
+            var isFolder: ObjCBool = false
+            let url = root.appending(path: path)
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder), !isFolder.boolValue else { continue }
+            files[path] = try Data(contentsOf: url)
+        }
+        return files
     }
 
     func remove() { try? FileManager.default.removeItem(at: root) }
@@ -23,34 +35,31 @@ struct CardFixture {
 
     /// `time` is Exif text, such as `2026:12:22 10:43:37`. The file's date follows it unless `modified` is given.
     @discardableResult
-    func jpeg(_ name: String, _ time: String?, fraction: String = "250", stars: Stars? = nil, orientation: Int = 1,
-              hasPreview: Bool = true, in folder: URL? = nil, modified: Date? = nil) throws -> URL {
+    func jpeg(_ name: String, _ time: String?, fraction: String = "250", stars: Stars? = nil,
+              in folder: URL? = nil, modified: Date? = nil) throws -> URL {
         var data = Self.picture(width: 96, height: 64)
         var blocks = Data()
-        if let time { blocks += Self.block(0xE1, Data("Exif\0\0".utf8) + Self.tiff(time: time, fraction: fraction, orientation: orientation)) }
+        if let time { blocks += Self.block(0xE1, Data("Exif\0\0".utf8) + Self.tiff(time: time, fraction: fraction)) }
         if let stars { blocks += Self.block(0xE1, Data("http://ns.adobe.com/xap/1.0/\0".utf8) + Self.xmp(stars)) }
-        if hasPreview {
-            let preview = Self.picture(width: 48, height: 32)
-            // The list's offsets count from its TIFF start, 8 bytes into the block.
-            let length = 4 + 4 + 8 + 2 + 12 + 4 + 32
-            let base = 2 + blocks.count + 8, end = 2 + blocks.count + length + (data.count - 2)
-            var list = Self.little(0x2A4949, 4) + Self.little(8, 4) + Self.little(1, 2)
-            list += Self.little(0xB002, 2) + Self.little(7, 2) + Self.little(32, 4) + Self.little(26, 4) + Self.little(0, 4)
-            list += Self.little(0, 4) + Self.little(end, 4) + Self.little(0, 8)
-            list += Self.little(0, 4) + Self.little(preview.count, 4) + Self.little(end - base, 4) + Self.little(0, 4)
-            blocks += Self.block(0xE2, Data("MPF\0".utf8) + list)
-            data += preview
-        }
+        let preview = Self.picture(width: 48, height: 32)
+        // The list's offsets count from its TIFF start, 8 bytes into the block.
+        let length = 4 + 4 + 8 + 2 + 12 + 4 + 32
+        let base = 2 + blocks.count + 8, end = 2 + blocks.count + length + (data.count - 2)
+        var list = Self.little(0x2A4949, 4) + Self.little(8, 4) + Self.little(1, 2)
+        list += Self.little(0xB002, 2) + Self.little(7, 2) + Self.little(32, 4) + Self.little(26, 4) + Self.little(0, 4)
+        list += Self.little(0, 4) + Self.little(end, 4) + Self.little(0, 8)
+        list += Self.little(0, 4) + Self.little(preview.count, 4) + Self.little(end - base, 4) + Self.little(0, 4)
+        blocks += Self.block(0xE2, Data("MPF\0".utf8) + list)
+        data += preview
         data = data.prefix(2) + blocks + data.dropFirst(2)
         return try write(data, name, folder ?? dcim, modified ?? time.flatMap(Self.date))
     }
 
     /// A RAW as far as Lutty reads one by itself: the first directory, its Exif part, a rating and a preview.
     @discardableResult
-    func raw(_ name: String, _ time: String, stars: Stars? = nil, orientation: Int = 1, modified: Date? = nil) throws -> URL {
-        let data = Self.tiff(time: time, fraction: "250", orientation: orientation, xmp: stars.map(Self.xmp),
-                             preview: Self.picture(width: 48, height: 32))
-        return try write(data + Data(count: 5_000), name, dcim, modified ?? Self.date(time))
+    func raw(_ name: String, _ time: String, stars: Stars? = nil) throws -> URL {
+        let data = Self.tiff(time: time, fraction: "250", xmp: stars.map(Self.xmp), preview: Self.picture(width: 48, height: 32))
+        return try write(data + Data(count: 5_000), name, dcim, Self.date(time))
     }
 
     @discardableResult
@@ -111,12 +120,12 @@ struct CardFixture {
 
     static func little(_ value: Int, _ bytes: Int) -> Data { Data((0..<bytes).map { UInt8(truncatingIfNeeded: value >> (8 * $0)) }) }
 
-    private static func tiff(time: String, fraction: String, orientation: Int, xmp: Data? = nil, preview: Data? = nil) -> Data {
+    private static func tiff(time: String, fraction: String, xmp: Data? = nil, preview: Data? = nil) -> Data {
         let count = 2 + (xmp == nil ? 0 : 1) + (preview == nil ? 0 : 2)
         let exif = 8 + 2 + count * 12 + 4, texts = exif + 2 + 2 * 12 + 4
         let packet = texts + 20 + 4, picture = packet + (xmp?.count ?? 0)
         func entry(_ tag: Int, _ type: Int, _ count: Int, _ value: Int) -> Data { little(tag, 2) + little(type, 2) + little(count, 4) + little(value, 4) }
-        var data = little(0x2A4949, 4) + little(8, 4) + little(count, 2) + entry(0x112, 3, 1, orientation)
+        var data = little(0x2A4949, 4) + little(8, 4) + little(count, 2) + entry(0x112, 3, 1, 1)
         if let preview { data += entry(0x201, 4, 1, picture) + entry(0x202, 4, 1, preview.count) }
         if let xmp { data += entry(700, 1, xmp.count, packet) }
         data += entry(0x8769, 4, 1, exif) + little(0, 4)
@@ -131,11 +140,4 @@ func all(_ roll: any CameraRoll) async throws -> [RollItem] {
     var last: [RollItem]?
     for try await items in roll.items() { last = items }
     return last ?? []
-}
-
-/// Tags and size of an encoded picture.
-func describe(_ data: Data) -> (width: Int, height: Int, orientation: Int) {
-    let tags = CGImageSourceCreateWithData(data as CFData, nil).flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }
-    return (tags?[kCGImagePropertyPixelWidth] as? Int ?? 0, tags?[kCGImagePropertyPixelHeight] as? Int ?? 0,
-            tags?[kCGImagePropertyOrientation] as? Int ?? 1)
 }

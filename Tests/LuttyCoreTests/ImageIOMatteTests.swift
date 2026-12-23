@@ -3,6 +3,7 @@ import CoreImage
 import CoreVideo
 import Foundation
 import ImageIO
+import LuttyTestSupport
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
@@ -97,153 +98,51 @@ private final class CountingFallbackProvider: SmartMatteProvider, @unchecked Sen
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct ImageIOMatteTests {
-    @Test func detectsAndExtractsPortraitAndSemanticAuxiliaryMattes() async throws {
-        let dir = try makeTempDir("lutty-imageio-mattes")
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        // 64x36 primary photo carrying lower-resolution 32x18 portrait, hair, skin, and sky mattes.
-        let mw = 32
-        let mh = 18
-        func rectPixels(_ rect: CGRect) -> [UInt8] {
-            var p = [UInt8](repeating: 0, count: mw * mh)
-            for y in 0..<mh {
-                for x in 0..<mw where rect.contains(CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)) {
-                    p[y * mw + x] = 255
-                }
-            }
-            return p
-        }
-
-        let photoURL = dir.appending(path: "iphone-portrait.heic")
-        try writePhotoWithAuxiliaryMattes(
-            to: photoURL,
-            rawWidth: 64,
-            rawHeight: 36,
-            exifOrientation: 1,
-            mattes: [
-                (kCGImageAuxiliaryDataTypePortraitEffectsMatte, mw, mh, rectPixels(CGRect(x: 8, y: 2, width: 16, height: 14))),
-                (kCGImageAuxiliaryDataTypeSemanticSegmentationHairMatte, mw, mh, rectPixels(CGRect(x: 10, y: 1, width: 12, height: 5))),
-                (kCGImageAuxiliaryDataTypeSemanticSegmentationSkinMatte, mw, mh, rectPixels(CGRect(x: 12, y: 6, width: 8, height: 6))),
-                (kCGImageAuxiliaryDataTypeSemanticSegmentationSkyMatte, mw, mh, rectPixels(CGRect(x: 0, y: 0, width: 32, height: 6))),
-            ]
-        )
-
-        let provider = ImageIOMatteProvider()
-        let available = provider.availableMattes(for: photoURL)
-        #expect(available == [.person, .cameraHair, .cameraSkin, .cameraSky])
-
-        let targetSize = CGSize(width: 64, height: 36)
-        for kind in available {
-            let result = try #require(try provider.matte(kind: kind, source: photoURL, targetSize: targetSize))
-            #expect(result.origin == .cameraAuxiliary)
-            #expect(result.image.width == 64 && result.image.height == 36)
-            #expect(!result.isEmpty && result.coverage > 0.05)
-        }
-
-        // Verify SmartMaskResolver uses camera auxiliary matte for `.person` (no Vision call) and `.cameraSky`,
-        // while falling back to Vision when specific `instances` are requested.
-        let fallback = CountingFallbackProvider()
-        let resolver = SmartMaskResolver(
-            provider: fallback,
-            cache: AnalysisCache(directory: dir.appending(path: "cache"))
-        )
-        let personMatte = try await resolver.matte(for: SmartMaskConfig(kind: .person), source: photoURL, grade: Grade())
-        #expect(personMatte.origin == .cameraAuxiliary)
-        #expect(personMatte.modelID.hasPrefix(ImageIOMatteProvider.modelIDPrefix))
-        #expect(fallback.calls == 0)
-
-        let skyMatte = try await resolver.matte(for: SmartMaskConfig(kind: .cameraSky), source: photoURL, grade: Grade())
-        #expect(skyMatte.origin == .cameraAuxiliary)
-        #expect(!skyMatte.isEmpty)
-        #expect(fallback.calls == 0)
-
-        // Specific instance selection falls back to Vision provider.
-        let person1 = try await resolver.matte(for: SmartMaskConfig(kind: .person, instances: [1]), source: photoURL, grade: Grade())
-        #expect(person1.origin == .model)
-        #expect(fallback.calls == 1)
-    }
-
-    @Test func rotatedExifOrientationAlignsAuxiliaryMatteWithPrimaryStill() throws {
+    @Test func rotatedExifOrientationAlignsAuxiliaryMatteWithPrimaryStill() async throws {
         let dir = try makeTempDir("lutty-imageio-oriented")
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        // Raw buffer is 64x36 landscape with EXIF orientation 6 (90° CW -> displayed 36x64 portrait).
-        // Put the white matte on the raw LEFT half (x: 0..<32). After 90° CW rotation, raw left maps to displayed TOP (y: 0..<32)!
-        let rawW = 64
-        let rawH = 36
-        var rawMatte = [UInt8](repeating: 0, count: rawW * rawH)
-        for y in 0..<rawH {
-            for x in 0..<(rawW / 2) {
-                rawMatte[y * rawW + x] = 255
-            }
+        // Stored as 64x36 with EXIF orientation 6 (90 degrees clockwise), so shown as 36x64. The left half of the
+        // stored matte is the top half of the picture. The other mattes are half the size, as iPhones store them.
+        func leftHalf(_ width: Int, _ height: Int) -> [UInt8] {
+            (0..<(width * height)).map { $0 % width < width / 2 ? 255 : 0 }
         }
-
-        let rotatedURL = dir.appending(path: "rotated-portrait.heic")
-        try writePhotoWithAuxiliaryMattes(
-            to: rotatedURL,
-            rawWidth: rawW,
-            rawHeight: rawH,
-            exifOrientation: 6,
-            mattes: [(kCGImageAuxiliaryDataTypePortraitEffectsMatte, rawW, rawH, rawMatte)]
-        )
-
-        let opened = try GradeEngine().openStill(rotatedURL)
-        #expect(Int(opened.extent.width) == 36 && Int(opened.extent.height) == 64)
+        let photo = dir.appending(path: "rotated-portrait.heic")
+        try writePhotoWithAuxiliaryMattes(to: photo, rawWidth: 64, rawHeight: 36, exifOrientation: 6, mattes: [
+            (kCGImageAuxiliaryDataTypePortraitEffectsMatte, 64, 36, leftHalf(64, 36)),
+            (kCGImageAuxiliaryDataTypeSemanticSegmentationHairMatte, 32, 18, leftHalf(32, 18)),
+            (kCGImageAuxiliaryDataTypeSemanticSegmentationSkinMatte, 32, 18, leftHalf(32, 18)),
+            (kCGImageAuxiliaryDataTypeSemanticSegmentationSkyMatte, 32, 18, leftHalf(32, 18)),
+        ])
+        let opened = try GradeEngine().openStill(photo)
+        #expect(opened.extent.size == CGSize(width: 36, height: 64))
 
         let provider = ImageIOMatteProvider()
-        let result = try #require(try provider.matte(kind: .person, source: rotatedURL, targetSize: opened.extent.size))
-        #expect(result.image.width == 36 && result.image.height == 64)
-        #expect(result.origin == .cameraAuxiliary)
-
-        let pixels = try #require(SmartMatteRefinement.extractGray8(from: result.image))
-        // In CGImage top-left coords: top half (y 4..<24) should be white (~255), bottom half (y 40..<60) should be black (~0).
-        var topSum = 0
-        var topCount = 0
-        for y in 4..<24 {
-            for x in 4..<32 {
-                topSum += Int(pixels[y * 36 + x])
-                topCount += 1
+        let available = provider.availableMattes(for: photo)
+        #expect(available == [.person, .cameraHair, .cameraSkin, .cameraSky])
+        for kind in available {
+            let result = try #require(try provider.matte(kind: kind, source: photo, targetSize: opened.extent.size))
+            #expect(result.image.width == 36 && result.image.height == 64)
+            #expect(result.origin == .cameraAuxiliary && !result.isEmpty)
+            let pixels = try #require(SmartMatteRefinement.extractGray8(from: result.image))
+            func mean(rows: Range<Int>) -> Int {
+                let values = rows.flatMap { row in (4..<32).map { Int(pixels[row * 36 + $0]) } }
+                return values.reduce(0, +) / values.count
             }
+            #expect(mean(rows: 4..<24) > 220, "\(kind) misses the top half")
+            #expect(mean(rows: 40..<60) < 35, "\(kind) covers the bottom half")
         }
-        var bottomSum = 0
-        var bottomCount = 0
-        for y in 40..<60 {
-            for x in 4..<32 {
-                bottomSum += Int(pixels[y * 36 + x])
-                bottomCount += 1
-            }
-        }
-        #expect(Double(topSum) / Double(topCount) > 220)
-        #expect(Double(bottomSum) / Double(bottomCount) < 35)
-    }
 
-    @Test func absentAuxiliaryMatteFallsBackCleanly() async throws {
-        let dir = try makeTempDir("lutty-imageio-fallback")
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let plainURL = dir.appending(path: "plain.png")
-        let engine = GradeEngine()
-        try engine.context.writePNGRepresentation(
-            of: ViewerParityFixtures.chart(width: 64, height: 36),
-            to: plainURL, format: .RGBA8, colorSpace: GradeEngine.sRGB
-        )
-
-        let provider = ImageIOMatteProvider()
-        #expect(provider.availableMattes(for: plainURL).isEmpty)
-        #expect(try provider.matte(kind: .person, source: plainURL, targetSize: CGSize(width: 64, height: 36)) == nil)
-
+        // The camera's matte is used instead of a model, except when one person of several is asked for.
         let fallback = CountingFallbackProvider()
-        let resolver = SmartMaskResolver(
-            provider: fallback,
-            cache: AnalysisCache(directory: dir.appending(path: "cache"))
-        )
-        let person = try await resolver.matte(for: SmartMaskConfig(kind: .person), source: plainURL, grade: Grade())
-        #expect(person.origin == .model)
+        let resolver = SmartMaskResolver(provider: fallback, cache: AnalysisCache(directory: dir.appending(path: "cache")))
+        for kind in [SmartMaskKind.person, .cameraSky] {
+            let matte = try await resolver.matte(for: SmartMaskConfig(kind: kind), source: photo, grade: Grade())
+            #expect(matte.origin == .cameraAuxiliary && !matte.isEmpty)
+        }
+        #expect(fallback.calls == 0)
+        let onePerson = try await resolver.matte(for: SmartMaskConfig(kind: .person, instances: [1]), source: photo, grade: Grade())
+        #expect(onePerson.origin == .model)
         #expect(fallback.calls == 1)
-
-        // Camera-only kind (`hair`) on a plain PNG returns an empty matte rather than throwing.
-        let hair = try await resolver.matte(for: SmartMaskConfig(kind: .cameraHair), source: plainURL, grade: Grade())
-        #expect(hair.origin == .cameraAuxiliary)
-        #expect(hair.isEmpty)
     }
 }

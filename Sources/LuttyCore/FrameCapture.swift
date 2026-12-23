@@ -245,9 +245,9 @@ public extension GradeEngine {
         try folder.requireUnused(staging)
         let dithered = ExportDither.apply8Bit(image, seed: 0)
         if ext == "png" {
-            try context.writePNGRepresentation(of: dithered, to: staging, format: .RGBA8, colorSpace: Self.sRGB)
+            try context.writePNGRepresentation(of: dithered.withoutFileDetails, to: staging, format: .RGBA8, colorSpace: Self.sRGB)
         } else {
-            try context.writeJPEGRepresentation(of: dithered, to: staging, colorSpace: Self.sRGB)
+            try context.writeJPEGRepresentation(of: dithered.withoutFileDetails, to: staging, colorSpace: Self.sRGB)
         }
         try folder.recordWritten(staging)
         try folder.publish(staging, to: destination)

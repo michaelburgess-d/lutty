@@ -2,6 +2,16 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
+## v2.1.1 — 2026-12-23
+
+- **Pictures sent to Cloud AI carry no hidden details** — A RAW photo sent as a reference kept its camera details, and its location if it had one, even with Strip Metadata on. Every picture is now sent without them.
+- **Previews and frames leave out the location** — Pictures written by the command line's `look preview`, `look compare`, `view render`, `export preview`, `frames treat`, `frame` and short `export` commands kept the photo's location, camera and photographer. They no longer do. Normal exports already left the location out.
+- **Covered regions are fully hidden** — Covering a region of a recording in Composite left its four corners showing, in the preview and in the exported movie. The cover now hides the whole region, so export again any movie that relied on it.
+- **Long recordings keep the voice** — When a microphone's clock ran slightly slow, its recording stopped for the rest of the take once it was half a second behind. Lutty now adds a short silence to catch up, and carries on.
+- **Exports survive sleep** — A video export that was running when the Mac went to sleep could fail as stalled when it woke. It now carries on.
+- **Photos Lutty can't open stay new** — When Open in Lutty can't open any of the photos chosen on the Camera page, they now stay marked as new.
+- **Missing folder settings are reported** — Making a new project from chosen files now says when the folder's default settings can't be read, instead of leaving them out.
+
 ## v2.1.0 — 2026-12-22
 
 - **The picture fills the viewer** — Photos and clips open fitted to the viewer instead of at actual size, and Full Screen Preview fills the screen. Percentages always mean actual pixels, and pinch or ⌘-scroll zooms at the pointer. Choose the opening zoom in Settings.

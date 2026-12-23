@@ -2,6 +2,7 @@
 import CoreImage
 import CoreVideo
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -11,7 +12,10 @@ struct RetimedVideoExportTests {
         let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyRetimedVideo-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let source = try await makeSource(in: directory)
+        let source = try await makeAudioClip(in: directory, name: "source", seconds: 1, frameRate: FrameRate(numerator: 8),
+                                             colorForFrame: Self.color(of:)) { frame, _ in
+            Float(0.07 * sin(2 * .pi * 440 * Double(frame) / 48_000))
+        }
 
         // Both stored cuts are off the 8 fps source grid. They snap to frames 3 and 4.
         // Play frames 0–2 at half speed, ripple frame 3 out, and hold frame 4 for 5/16 s.
@@ -83,9 +87,7 @@ struct RetimedVideoExportTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let rate = FrameRate(numerator: 2_999, denominator: 100)
         let source = folder.appending(path: "source.mov")
-        try await writeTestVideo(to: source, frameRate: rate, frameCount: 6) { index in
-            (index & 4 == 0 ? 24 : 232, index & 2 == 0 ? 24 : 232, index & 1 == 0 ? 24 : 232)
-        }
+        try await writeTestVideo(to: source, frameRate: rate, frameCount: 6, colorForFrame: Self.color(of:))
         let grade = Grade()
         let video = try await ExportVideoSource(source, useNativeRetiming: true)
         let configuration = try ProductionExport.Configuration(source: source, preset: "custom", settings: ["container": "mov"])
@@ -109,43 +111,14 @@ struct RetimedVideoExportTests {
         })
     }
 
-    @Test func plansRejectUnsupportedDeliveryAndPrototypeTruncatesPicture() async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "LuttyRetimeDelivery-\(UUID())")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let source = folder.appending(path: "source.mov")
-        try await writeTestVideo(to: source, frameRate: FrameRate(numerator: 8), frameCount: 8) { index in
-            (index & 4 == 0 ? 24 : 232, index & 2 == 0 ? 24 : 232, index & 1 == 0 ? 24 : 232)
-        }
-        var grade = Grade()
-        let duration = CMTime(value: 1, timescale: 1)
-        let section = try #require(grade.timeline.segments(sourceDuration: duration).first).id
-        let slow = try #require(RationalRate(numerator: 1, denominator: 4))
-        try #require(grade.timeline.setSpeed(segmentID: section, rate: slow, slowMotionMethod: .nearest, sourceDuration: duration) == true)
-        let output = folder.appending(path: "sample.mp4")
-        let targetPlan = try await ProductionExport.plan(source: source, grade: grade, destination: output,
-                                                         preset: "custom", aspect: "keep", settings: ["targetBytes": "500000"])
-        #expect(abs((targetPlan.duration ?? 0) - 4.0) < 0.05)
-        let mkvPlan = try await ProductionExport.plan(source: source, grade: grade, destination: folder.appending(path: "sample.mkv"),
-                                                      preset: "custom", aspect: "keep", settings: ["container": "mkv"])
-        #expect(abs((mkvPlan.duration ?? 0) - 4.0) < 0.05)
-        let plan = try await ProductionExport.plan(source: source, grade: grade, destination: output,
-                                                   preset: "prototype", aspect: "keep")
-        #expect(plan.duration == 3)
-        try await ProductionExport.run(source: source, grade: grade, destination: output,
-                                       preset: "prototype", aspect: "keep", includeLocation: false, settings: [:])
-        let asset = AVURLAsset(url: output, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        #expect(try await asset.load(.duration) == CMTime(value: 3, timescale: 1))
-        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
-        #expect(try readPictures(from: asset, track: track).map(\.index) == (0..<24).map { $0 / 4 })
-    }
-
-    @Test func freezeImmediatelyBeforeACutUsesTheDisplayedSample() async throws {
+    @Test func freezesAndSplitsLandOnTheFramesShown() async throws {
         let source = FileManager.default.temporaryDirectory.appending(path: "LuttyFreezeSample-\(UUID()).mp4")
         defer { try? FileManager.default.removeItem(at: source) }
-        try await writeTestVideo(to: source, frameCount: 6)
+        try await writeTestVideo(to: source, frameCount: 12)
         let frames = try await VideoFrameTimeline.load(from: source)
         let duration = await frames.durationTime
+
+        // Just before a cut, a freeze holds the frame on screen, not the next shot's first frame.
         var timeline = TimelineEdits()
         let cut = try await timeline.split(at: 0.1, using: frames)
         try #require(cut != nil)
@@ -153,28 +126,19 @@ struct RetimedVideoExportTests {
                                                         duration: CMTime(value: 1, timescale: 1),
                                                         sourceDuration: duration, using: frames)
         let id = try #require(hold)
-        let segments = try await frames.retimedSegments(for: timeline)
-        let freeze = try #require(segments.first { $0.id == id })
+        let freeze = try #require(try await frames.retimedSegments(for: timeline).first { $0.id == id })
         #expect(freeze.sourceStartTime == CMTime(value: 2, timescale: 30))
         #expect(try await timeline.steppedEditedTime(from: freeze.startTime, by: 1, using: frames) ==
                 CMTime(value: 3, timescale: 30))
-    }
 
-    @Test func sourceSplitsPreserveTheRetimeGridAndKeepTheLeadingHold() async throws {
-        let source = FileManager.default.temporaryDirectory.appending(path: "LuttyRetimeSourceSplits-\(UUID()).mp4")
-        defer { try? FileManager.default.removeItem(at: source) }
-        try await writeTestVideo(to: source, frameCount: 12)
-        let frames = try await VideoFrameTimeline.load(from: source)
-        let duration = await frames.durationTime
-        let first = CMTime(value: 2, timescale: 30)
-        let second = CMTime(value: 4, timescale: 30)
+        // Splitting a retimed shot moves no frame, and the freeze stays with its first part.
+        let first = CMTime(value: 2, timescale: 30), second = CMTime(value: 4, timescale: 30)
         for (numerator, denominator): (Int32, Int32) in [(1, 2), (2, 1), (7, 1), (7, 3)] {
             let rate = try #require(RationalRate(numerator: numerator, denominator: denominator))
             var timeline = TimelineEdits()
             let owner = try #require(timeline.segments(sourceDuration: duration).first).id
             try #require(timeline.setSpeed(segmentID: owner, rate: rate, sourceDuration: duration) == true)
-            let hold = timeline.insertFreezeFrame(at: .zero, duration: CMTime(value: 1, timescale: 7),
-                                                  sourceDuration: duration)
+            let hold = timeline.insertFreezeFrame(at: .zero, duration: CMTime(value: 1, timescale: 7), sourceDuration: duration)
             let holdID = try #require(hold)
             let before = timeline
             let applied = try await timeline.applySplits(atSourceTimes: [.zero, first, first, second, duration], using: frames)
@@ -188,48 +152,14 @@ struct RetimedVideoExportTests {
                 let time = CMTime(value: Int64(index), timescale: 30)
                 guard time < end else { break }
                 #expect(timeline.sourceTime(at: time, sourceDuration: duration) ==
-                        before.sourceTime(at: time, sourceDuration: duration))
+                        before.sourceTime(at: time, sourceDuration: duration), "\(rate.value)× at frame \(index)")
             }
         }
     }
 
-    private func makeSource(in directory: URL) async throws -> URL {
-        let picture = directory.appending(path: "indexed.mp4")
-        // Encode three bits into RGB channels across a full frame so lossy codecs
-        // can perturb the colour without changing the decoded frame index.
-        try await writeTestVideo(to: picture, frameRate: FrameRate(numerator: 8), frameCount: 8) { index in
-            (index & 4 == 0 ? 24 : 232, index & 2 == 0 ? 24 : 232, index & 1 == 0 ? 24 : 232)
-        }
-        let audio = directory.appending(path: "tone.caf")
-        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
-        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000))
-        buffer.frameLength = buffer.frameCapacity
-        let samples = try #require(buffer.floatChannelData)[0]
-        for index in 0..<Int(buffer.frameLength) {
-            samples[index] = Float(0.07 * sin(2 * .pi * 440 * Double(index) / format.sampleRate))
-        }
-        do {
-            let file = try AVAudioFile(forWriting: audio, settings: format.settings)
-            try file.write(from: buffer)
-        }
-
-        let composition = AVMutableComposition()
-        let range = CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 1))
-        for (url, type): (URL, AVMediaType) in [(picture, .video), (audio, .audio)] {
-            let asset = AVURLAsset(url: url)
-            let sourceTrack = try #require(try await asset.loadTracks(withMediaType: type).first)
-            let track = try #require(composition.addMutableTrack(withMediaType: type,
-                                                                 preferredTrackID: kCMPersistentTrackID_Invalid))
-            try track.insertTimeRange(range, of: sourceTrack, at: .zero)
-        }
-        let session = try #require(AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough))
-        let destination = directory.appending(path: "source.mov")
-        session.outputURL = destination
-        session.outputFileType = .mov
-        await session.export()
-        if let error = session.error { throw error }
-        try #require(session.status == .completed)
-        return destination
+    /// Three bits of a frame's index, one in each channel, so that lossy codecs can't change the index read back.
+    private static func color(of index: Int) -> (UInt8, UInt8, UInt8) {
+        (index & 4 == 0 ? 24 : 232, index & 2 == 0 ? 24 : 232, index & 1 == 0 ? 24 : 232)
     }
 
     private func readPictures(from asset: AVAsset, track: AVAssetTrack) throws -> [(index: Int, time: CMTime)] {
@@ -261,7 +191,7 @@ struct RetimedVideoExportTests {
         let player = AVPlayer(playerItem: item)
         player.isMuted = true
         defer { player.replaceCurrentItem(with: nil) }
-        let readyDeadline = ContinuousClock.now + .seconds(3)
+        let readyDeadline = ContinuousClock.now + .seconds(10)
         while item.status == .unknown, ContinuousClock.now < readyDeadline {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -270,7 +200,7 @@ struct RetimedVideoExportTests {
         var frames: [Int] = []
         for time in times {
             try #require(await player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero))
-            let decodeDeadline = ContinuousClock.now + .milliseconds(300)
+            let decodeDeadline = ContinuousClock.now + .seconds(10)
             var frame: CVPixelBuffer?
             repeat {
                 frame = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil)

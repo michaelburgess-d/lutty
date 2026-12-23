@@ -192,7 +192,7 @@ extension Workspace {
                     } else {
                         try await engine.captureVideoFrame(from: source, at: fallbackTime, with: renderGrade)
                     }
-                    guard let bytes = engine.context.pngRepresentation(of: frame.image, format: .RGBA8,
+                    guard let bytes = engine.context.pngRepresentation(of: frame.image.withoutFileDetails, format: .RGBA8,
                                                                        colorSpace: GradeEngine.sRGB) else {
                         throw LuttyError.message("Could not encode the captured frame.")
                     }

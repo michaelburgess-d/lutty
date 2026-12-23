@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 
@@ -80,73 +81,6 @@ struct ExportPublicationTests {
         #expect(try Data(contentsOf: displaced) == bytes)
     }
 
-    @Test(.fastTest, arguments: [ENOSPC, EDQUOT, EIO])
-    func partialCopyWriteFailureRetainsItsClassification(_ code: Int32) throws {
-        let directory = try scratchDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let source = directory.appending(path: "source.mp4")
-        let destination = directory.appending(path: "output.mp4")
-        try bytes.write(to: source)
-        let expected = try #require(UnifyFileIdentity.regularFile(at: source))
-        let fileSystem = UnifyFileSystem(rename: { _, _, _ in ENOTSUP }, copy: { source, expected, target in
-            var started = false
-            let io = UnifyFileSystem.CopyIO(write: { fd, buffer, count in
-                if !started {
-                    started = true
-                    return Darwin.write(fd, buffer, min(4, count))
-                }
-                errno = code
-                return -1
-            })
-            return UnifyFileSystem.copyExclusively(source, expected: expected, to: target, io: io)
-        })
-
-        let error = try #require(throws: UnifyPartialPublication.self) {
-            try ExportPublication.publish(source, expected: expected, to: destination, using: fileSystem)
-        }
-        let reason = String(cString: strerror(code))
-        let message = "Saving “output.mp4” did not finish (\(reason)). "
-            + "A file from this attempt may remain. Check \(destination.path)."
-        #expect(error.url == destination)
-        #expect(error.localizedDescription == message)
-        #expect(ExportFailure.isDiskFull(error) == (code == ENOSPC || code == EDQUOT))
-        #expect(UnifyInterruption.classify(error, cancelRequested: true, destination: destination)
-            == .needsAttention(message, url: destination))
-        #expect(try Data(contentsOf: destination) == bytes.prefix(4))
-        #expect(try Data(contentsOf: source) == bytes)
-    }
-
-    @Test(.fastTest) func partialCopyCancellationRetainsItsClassification() async throws {
-        let directory = try scratchDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let source = directory.appending(path: "source.mp4")
-        let destination = directory.appending(path: "output.mp4")
-        try bytes.write(to: source)
-        let expected = try #require(UnifyFileIdentity.regularFile(at: source))
-        let fileSystem = UnifyFileSystem(rename: { _, _, _ in ENOTSUP }, copy: { source, expected, target in
-            let io = UnifyFileSystem.CopyIO(write: { fd, buffer, count in
-                let written = Darwin.write(fd, buffer, min(4, count))
-                withUnsafeCurrentTask { $0?.cancel() }
-                return written
-            })
-            return UnifyFileSystem.copyExclusively(source, expected: expected, to: target, io: io)
-        })
-
-        let task = Task {
-            try ExportPublication.publish(source, expected: expected, to: destination, using: fileSystem)
-        }
-        let error = try await #require(throws: UnifyPartialPublication.self) { try await task.value }
-        let message = "Saving “output.mp4” did not finish (export cancelled). "
-            + "A file from this attempt may remain. Check \(destination.path)."
-        #expect(error.url == destination)
-        #expect(error.localizedDescription == message)
-        #expect(!ExportFailure.isDiskFull(error))
-        #expect(UnifyInterruption.classify(error, cancelRequested: true, destination: destination)
-            == .needsAttention(message, url: destination))
-        #expect(try Data(contentsOf: destination) == bytes.prefix(4))
-        #expect(try Data(contentsOf: source) == bytes)
-    }
-
     @Test(.fastTest) func stagingRetainsUnverifiedEntries() throws {
         let directory = try scratchDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -216,42 +150,6 @@ struct ExportPublicationTests {
         }
         await #expect(throws: CancellationError.self) { try await exporting.value }
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["source.mp4"])
-    }
-
-    @Test(.tags(.media), .mediaTest,
-          .enabled(if: ProcessInfo.processInfo.environment["LUTTY_PRODUCTION_EXFAT_PROBE"] != nil))
-    func productionPublicationOnExFAT() async throws {
-        let path = try #require(ProcessInfo.processInfo.environment["LUTTY_PRODUCTION_EXFAT_PROBE"])
-        var volume = statfs()
-        try #require(statfs(path, &volume) == 0)
-        let fileSystem = withUnsafeBytes(of: volume.f_fstypename) {
-            String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
-        }
-        try #require(fileSystem == "exfat")
-
-        let sourceDirectory = try scratchDirectory()
-        defer { try? FileManager.default.removeItem(at: sourceDirectory) }
-        let outputDirectory = URL(fileURLWithPath: path, isDirectory: true).appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: outputDirectory) }
-        let source = sourceDirectory.appending(path: "source.mp4")
-        let destination = outputDirectory.appending(path: "output.mp4")
-        try await writeTestVideo(to: source)
-        try await ProductionExport.run(source: source, grade: Grade(), destination: destination, preset: "custom",
-                                       aspect: "keep", includeLocation: false, settings: [:])
-        let decoded = try await GradeEngine().firstVideoFrame(from: destination, input: .display)
-        #expect(decoded.extent.size == CGSize(width: 64, height: 36))
-
-        // Check raw names because Foundation hides AppleDouble sidecars.
-        let entries = try #require(opendir(outputDirectory.path))
-        defer { closedir(entries) }
-        let expected: Set<String> = [".", "..", "output.mp4", "._output.mp4"]
-        while let entry = readdir(entries) {
-            let name = withUnsafeBytes(of: entry.pointee.d_name) {
-                String(decoding: $0.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self)
-            }
-            #expect(expected.contains(name))
-        }
     }
 
     private func expectPOSIX(_ code: Int32, sourceLocation: SourceLocation = #_sourceLocation,

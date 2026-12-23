@@ -2,6 +2,7 @@ import AVFoundation
 import CoreImage
 import CoreVideo
 import Foundation
+import LuttyTestSupport
 import Testing
 import simd
 @testable import LuttyCore
@@ -142,74 +143,6 @@ private func firstFrameLumaCodes(from url: URL, columns: [Int], row: Int = 100) 
 }
 
 @Suite(.timeLimit(.minutes(1))) struct VideoDecodeRangeTests {
-    @Test(.fastTest) func sonyColorDecodeMirrorsVideoRangeAffine() {
-        let cases: [(code: Float, expected: Float)] = [
-            (95, 0.0),
-            (420, 0.18),
-            (598, 0.90084),
-            (940, 18.49467),
-            (1000, 31.37534),
-            (1019, 37.09091),
-        ]
-        for (code, expected) in cases {
-            let fullRangeValue = code / 1023
-            let videoRangeValue = (code - 64) / 876
-            let fromFull = SonyColor.decode(fullRangeValue, videoRange: false)
-            let fromVideo = SonyColor.decode(videoRangeValue, videoRange: true)
-            #expect(abs(fromFull - fromVideo) < 0.0001)
-            let tolerance: Float = expected > 1 ? 0.05 : 0.001
-            #expect(abs(fromVideo - expected) < tolerance)
-        }
-    }
-
-    @Test(.tags(.media), .mediaTest) func tvFlaggedMovingChartFixtureMatchesPcTwin() async throws {
-        let repoRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let pcClip = repoRoot.appending(path: "Samples/Media/SLog3-Cine-MovingChart.mp4")
-        let tvClip = repoRoot.appending(path: "Samples/Fixtures/SLog3-Cine-MovingChart-TV.mp4")
-        try #require(FileManager.default.isReadableFile(atPath: tvClip.path))
-
-        let pcTrack = try #require(try await AVURLAsset(url: pcClip).loadTracks(withMediaType: .video).first)
-        let tvTrack = try #require(try await AVURLAsset(url: tvClip).loadTracks(withMediaType: .video).first)
-        #expect(try await GradeEngine.isFullRangeVideo(pcTrack) == true)
-        #expect(try await GradeEngine.isFullRangeVideo(tvTrack) == false)
-
-        let pcSettings = try await GradeEngine.videoPixelSettings(for: pcTrack)
-        let tvSettings = try await GradeEngine.videoPixelSettings(for: tvTrack)
-        #expect(pcSettings[kCVPixelBufferPixelFormatTypeKey as String]?.uint32Value == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange)
-        #expect(tvSettings[kCVPixelBufferPixelFormatTypeKey as String]?.uint32Value == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
-
-        let engine = GradeEngine()
-        var grade = Grade()
-        grade.input = .slog3Cine
-        grade.rendering = .neutral
-        grade.autoMode = .off
-
-        let pcFrame = try await engine.firstVideoFrame(from: pcClip, input: .slog3Cine)
-        let tvFrame = try await engine.firstVideoFrame(from: tvClip, input: .slog3Cine)
-        let pcRendered = engine.render(pcFrame, with: grade)
-        let tvRendered = engine.render(tvFrame, with: grade)
-
-        // Top row of patches in CIImage coordinates (origin at bottom-left, height 360):
-        // 6 neutral patches at y ≈ 300: 0.0, 0.03, 0.09, 0.18, 0.45, 0.90.
-        let patchXs: [CGFloat] = [53, 160, 266, 373, 480, 586]
-        var previousLuma: Float = -1
-        for x in patchXs {
-            let point = CGPoint(x: x, y: 300)
-            let pcRGB = renderWorkingRGB(pcRendered, at: point, engine: engine)
-            let tvRGB = renderWorkingRGB(tvRendered, at: point, engine: engine)
-            #expect(simd_reduce_max(simd_abs(pcRGB - tvRGB)) < 0.008)
-            #expect(tvRGB.y > previousLuma + 0.025)
-            previousLuma = tvRGB.y
-        }
-        for x in patchXs {
-            let point = CGPoint(x: x, y: 180)
-            let pcRGB = renderWorkingRGB(pcRendered, at: point, engine: engine)
-            let tvRGB = renderWorkingRGB(tvRendered, at: point, engine: engine)
-            #expect(simd_reduce_max(simd_abs(pcRGB - tvRGB)) < 0.012)
-        }
-    }
-
     @Test(.tags(.media), .mediaTest, .enabled(if: MediaFormats.capabilities.ffmpegAvailable))
     func slog3TvAndPcTwinsDecodeExactSceneLinearAndPreserveSuperWhites() async throws {
         let tools = try FFmpegTools()
@@ -319,6 +252,16 @@ private func firstFrameLumaCodes(from url: URL, columns: [Int], row: Int = 100) 
         #expect(abs(white - 1.0) < 0.001)
         #expect(superWhite > 1.07)
 
+        // Scrubbing and posters read the file their own ways and must show the same levels.
+        let scrubbed = try await VideoScrubber(source: source, longEdge: width, input: .display).frame(at: 0, precision: .exact).image
+        let poster = try await PreviewMedia.poster(from: source, longEdge: width).image
+        for column in columns[2...7] {
+            let point = CGPoint(x: column, y: 100)
+            let expected = renderWorkingRGB(decoded, at: point, engine: engine)
+            #expect(simd_reduce_max(simd_abs(renderWorkingRGB(scrubbed, at: point, engine: engine) - expected)) < 0.001)
+            #expect(simd_reduce_max(simd_abs(renderWorkingRGB(poster, at: point, engine: engine) - expected)) < 0.001)
+        }
+
         // Ungraded 10-bit HEVC identity export preserves 420 / 512 / 940 within ±1 code.
         let exported = scratch.appending(path: "identity_hevc10.mp4")
         var grade = Grade()
@@ -423,101 +366,5 @@ private func firstFrameLumaCodes(from url: URL, columns: [Int], row: Int = 100) 
         // has less red after conversion to the Rec.709 working primaries.
         #expect(rgb709.x > 0.25)
         #expect(rgb2020.x < rgb709.x - 0.15)
-    }
-
-    @Test(.tags(.media), .mediaTest, .enabled(if: MediaFormats.capabilities.ffmpegAvailable))
-    func posterAndVideoScrubberMatchReaderPath() async throws {
-        let tools = try FFmpegTools()
-        let scratch = try makeScratchDirectory("LuttyPosterMatch")
-        defer { try? FileManager.default.removeItem(at: scratch) }
-
-        let width = 640
-        let height = 368
-        let codes: [UInt16] = [4, 64, 95, 171, 420, 512, 598, 940, 1000, 1019]
-        let columns = (0..<codes.count).map { $0 * 64 + 32 }
-
-        let rawYUV = scratch.appending(path: "gray.yuv")
-        try writeSyntheticYUV10(to: rawYUV, width: width, height: height, codes: codes)
-        let clip = scratch.appending(path: "gray_tv_709.mp4")
-        try await encodeLosslessHEVC10(rawYUV: rawYUV, to: clip, width: width, height: height, range: "tv", tools: tools)
-
-        let engine = GradeEngine()
-        let readerFrame = try await engine.firstVideoFrame(from: clip, input: .display)
-        let scrubberFrame = try await VideoScrubber(source: clip, longEdge: width, input: .display).frame(at: 0, precision: .exact)
-        let poster = try await PreviewMedia.poster(from: clip, longEdge: width)
-
-        for index in 2...7 {
-            let point = CGPoint(x: columns[index], y: 100)
-            let readerRGB = renderWorkingRGB(readerFrame, at: point, engine: engine)
-            let scrubberRGB = renderWorkingRGB(scrubberFrame.image, at: point, engine: engine)
-            let posterRGB = renderWorkingRGB(poster.image, at: point, engine: engine)
-            #expect(simd_reduce_max(simd_abs(scrubberRGB - readerRGB)) < 0.001)
-            #expect(simd_reduce_max(simd_abs(posterRGB - readerRGB)) < 0.001)
-        }
-    }
-
-    @Test(.fastTest) func matroskaDiskCacheEvictsLRUAndDeletesMissingSources() throws {
-        let scratch = try makeScratchDirectory("LuttyMatroskaCache")
-        defer { try? FileManager.default.removeItem(at: scratch) }
-
-        let sourcesDir = scratch.appending(path: "sources")
-        let cacheDir = scratch.appending(path: "cache")
-        try FileManager.default.createDirectory(at: sourcesDir, withIntermediateDirectories: true)
-
-        let cache = MatroskaDiskCache(directory: cacheDir, byteLimit: 250)
-        func key(_ hexChar: Character) -> String { String(repeating: hexChar, count: 64) }
-        func makeSource(_ name: String) throws -> URL {
-            let url = sourcesDir.appending(path: name)
-            try Data([1, 2, 3]).write(to: url)
-            return url
-        }
-        func writeEntry(_ id: String, bytes: Int, source: URL, date: Date) throws {
-            try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
-            let staging = cacheDir.appending(path: "staging.mov")
-            try Data(repeating: 0xAA, count: bytes).write(to: staging)
-            try cache.install(staging, key: id, source: source)
-            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: cache.outputURL(for: id).path)
-        }
-
-        let s1 = try makeSource("a.mkv ")
-        let s2 = try makeSource("b.mkv")
-        let s3 = try makeSource("c.mkv")
-        let s4 = try makeSource("d.mkv")
-
-        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
-        let k1 = key("1")
-        let k2 = key("2")
-        let k3 = key("3")
-        let k4 = key("4")
-
-        // Populate two entries (200 bytes <= 250 limit).
-        try writeEntry(k1, bytes: 100, source: s1, date: t0)
-        try writeEntry(k2, bytes: 100, source: s2, date: t0.addingTimeInterval(10))
-        #expect(FileManager.default.fileExists(atPath: cache.outputURL(for: k1).path))
-        #expect(FileManager.default.fileExists(atPath: cache.outputURL(for: k2).path))
-
-        // Touch k1 so k2 becomes the least-recently-used entry, then insert k3 (total 300 > 250).
-        #expect(cache.reuse(key: k1, source: s1))
-        try writeEntry(k3, bytes: 100, source: s3, date: t0.addingTimeInterval(30))
-        #expect(FileManager.default.fileExists(atPath: cache.outputURL(for: k1).path))
-        #expect(!FileManager.default.fileExists(atPath: cache.outputURL(for: k2).path))
-        #expect(!FileManager.default.fileExists(atPath: cache.sourceURL(for: k2).path))
-        #expect(FileManager.default.fileExists(atPath: cache.outputURL(for: k3).path))
-
-        // A cache hit also prunes a deleted source, even below the byte limit.
-        try FileManager.default.removeItem(at: s3)
-        #expect(cache.reuse(key: k1, source: s1))
-        #expect(FileManager.default.fileExists(atPath: cache.outputURL(for: k1).path))
-        #expect(!FileManager.default.fileExists(atPath: cache.outputURL(for: k3).path))
-        #expect(!FileManager.default.fileExists(atPath: cache.sourceURL(for: k3).path))
-
-        // The file being handed to a caller is protected even when it alone exceeds the budget.
-        try writeEntry(k4, bytes: 300, source: s4, date: t0.addingTimeInterval(40))
-        #expect(!FileManager.default.fileExists(atPath: cache.outputURL(for: k1).path))
-        #expect(FileManager.default.fileExists(atPath: cache.outputURL(for: k4).path))
-
-        try writeEntry(k1, bytes: 100, source: s1, date: t0.addingTimeInterval(50))
-        #expect(!FileManager.default.fileExists(atPath: cache.outputURL(for: k4).path))
-        #expect(FileManager.default.fileExists(atPath: cache.outputURL(for: k1).path))
     }
 }

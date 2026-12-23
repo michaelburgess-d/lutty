@@ -66,7 +66,7 @@ def discover_cli(explicit: Path | None) -> Path:
     if in_path:
         return Path(in_path)
     raise FileNotFoundError(
-        "Could not locate lutty-cli. Pass --cli PATH or build with `LUTTY_NATIVE_DEBUG=1 Scripts/build.sh cli`."
+        "Could not locate lutty-cli. Pass --cli PATH or build with `Scripts/dev build --profile cli`."
     )
 
 

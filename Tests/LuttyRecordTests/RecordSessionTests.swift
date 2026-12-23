@@ -1,6 +1,7 @@
 import CoreMedia
 import Darwin
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
 @testable import LuttyRecord
@@ -146,183 +147,6 @@ struct RecordSessionTests {
             return Darwin.lstat(path, &info)
         }
         return result == 0 ? (info.st_mode & S_IFMT) : nil
-    }
-
-    @Test func roundTripLeanMultiStreamManifestDuplicateAudioMetadataAndCanonicalDateEncoding() throws {
-        let scratch = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: scratch) }
-        let sessionDir = scratch.appendingPathComponent("Talk 2026-12-04", isDirectory: true)
-
-        let owner = try RecordTakeOwner.claimNextTake(in: sessionDir)
-        defer { owner.close() }
-        #expect(owner.takeNumber == 1)
-        #expect(owner.directoryURL.lastPathComponent == "Take 1")
-
-        let origin: Int64 = 100_000_000_000
-        let end: Int64 = 130_500_000_000
-        let clock = try RecordClock(kind: .hostMonotonic, originNanoseconds: origin, endNanoseconds: end)
-
-        let camera = try makeCompletedCamera(
-            originNanoseconds: origin,
-            firstSampleNanoseconds: 100_016_666_667,
-            lastSampleNanoseconds: 130_483_333_333,
-            durationNanoseconds: 30_500_000_000,
-            audio: RecordAudioMetadata(
-                content: .microphone,
-                codec: .aac,
-                sampleRate: 48_000,
-                channels: 1,
-                duplicateOf: .microphone
-            )
-        )
-        let screen = try makeCompletedScreen(
-            originNanoseconds: origin,
-            firstSampleNanoseconds: 100_040_000_000,
-            lastSampleNanoseconds: 130_400_000_000,
-            durationNanoseconds: 30_460_000_000,
-            audio: RecordAudioMetadata(
-                content: .systemAudio,
-                codec: .aac,
-                sampleRate: 48_000,
-                channels: 2
-            )
-        )
-        let microphone = try makeCompletedMicrophone(
-            originNanoseconds: origin,
-            firstSampleNanoseconds: 100_002_000_000,
-            lastSampleNanoseconds: 130_498_000_000,
-            durationNanoseconds: 30_498_000_000
-        )
-
-        // Fractional seconds in createdAt normalize to whole-second UTC ISO-8601.
-        let session = try RecordSession(
-            name: "Talk",
-            takeNumber: 1,
-            createdAt: Date(timeIntervalSince1970: 1_796_398_200.75),
-            status: .completed,
-            clock: clock,
-            streams: RecordStreams(camera: camera, microphone: microphone, screen: screen)
-        )
-
-        try owner.publishInitial(session)
-        let entries = try FileManager.default.contentsOfDirectory(atPath: owner.directoryURL.path)
-        #expect(entries == [RecordSession.manifestFileName])
-
-        let loadedViaOwner = try owner.loadManifest()
-        let loadedReadOnly = try RecordSession.load(fromTakeDirectory: owner.directoryURL)
-        #expect(loadedViaOwner == session)
-        #expect(loadedReadOnly == session)
-        #expect(loadedReadOnly.version == RecordSession.currentVersion)
-        #expect(loadedReadOnly.clock.durationNanoseconds == 30_500_000_000)
-        // Duplicate-audio metadata is preserved as declarative metadata without automatic suppression.
-        #expect(loadedReadOnly.streams.camera?.audio?.duplicateOf == .microphone)
-        #expect(loadedReadOnly.streams.microphone?.audio?.duplicateOf == nil)
-
-        // One canonical UTC date encoding completely independent of caller encoder/decoder strategies.
-        let strategies: [(JSONEncoder.DateEncodingStrategy, JSONDecoder.DateDecodingStrategy)] = [
-            (.deferredToDate, .deferredToDate),
-            (.secondsSince1970, .secondsSince1970),
-            (.millisecondsSince1970, .millisecondsSince1970),
-            (.iso8601, .iso8601),
-        ]
-        var encodedOutputs: [String] = []
-        for (encodeStrategy, decodeStrategy) in strategies {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-            encoder.dateEncodingStrategy = encodeStrategy
-            let encoded = try encoder.encode(session)
-            let jsonText = try #require(String(data: encoded, encoding: .utf8))
-            #expect(jsonText.contains(#""createdAt":"2026-12-04T15:30:00Z""#))
-            encodedOutputs.append(jsonText)
-
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = decodeStrategy
-            let decoded = try decoder.decode(RecordSession.self, from: encoded)
-            #expect(decoded == session)
-        }
-        #expect(Set(encodedOutputs).count == 1)
-
-        // Rejects non-canonical date formats (fractional seconds, non-UTC offset, numeric date).
-        let canonicalJSON = try #require(encodedOutputs.first)
-        for badDateReplacement in [
-            #""createdAt":"2026-12-04T15:30:00.500Z""#,
-            #""createdAt":"2026-12-04T16:30:00+01:00""#,
-            #""createdAt":1796398200"#,
-        ] {
-            let mutated = canonicalJSON.replacingOccurrences(
-                of: #""createdAt":"2026-12-04T15:30:00Z""#,
-                with: badDateReplacement
-            )
-            #expect(mutated != canonicalJSON)
-            #expect(throws: RecordSessionError.self) {
-                _ = try RecordSession.decode(from: Data(mutated.utf8))
-            }
-        }
-
-        // Optional source subsets and duplicate-audio referential validation.
-        let micOnly = try RecordSession(
-            name: "Voice Memo",
-            takeNumber: 1,
-            status: .completed,
-            clock: clock,
-            streams: RecordStreams(microphone: microphone)
-        )
-        #expect(micOnly.streams.all.map(\.kind) == [.microphone])
-
-        let screenOnly = try RecordSession(
-            name: "Screen Only",
-            takeNumber: 1,
-            status: .completed,
-            clock: clock,
-            streams: RecordStreams(screen: screen)
-        )
-        #expect(screenOnly.streams.all.map(\.kind) == [.screen])
-
-        // Rejects empty streams, dangling duplicateOf, mismatched audio duplicateOf, and circular duplicateOf.
-        #expect(throws: RecordSessionError.self) {
-            _ = try RecordSession(name: "Empty", takeNumber: 1, status: .completed, clock: clock, streams: RecordStreams())
-        }
-        #expect(throws: RecordSessionError.self) {
-            _ = try RecordSession(
-                name: "MissingDup",
-                takeNumber: 1,
-                status: .completed,
-                clock: clock,
-                streams: RecordStreams(camera: camera)
-            )
-        }
-        let mismatchedDupCamera = try makeCompletedCamera(
-            originNanoseconds: origin,
-            firstSampleNanoseconds: origin,
-            audio: RecordAudioMetadata(content: .microphone, codec: .aac, sampleRate: 48_000, channels: 1, duplicateOf: .screen)
-        )
-        #expect(throws: RecordSessionError.self) {
-            _ = try RecordSession(
-                name: "MismatchedDup",
-                takeNumber: 1,
-                status: .completed,
-                clock: clock,
-                streams: RecordStreams(camera: mismatchedDupCamera, screen: screen)
-            )
-        }
-        let circularMic = RecordStream(
-            kind: .microphone,
-            status: .completed,
-            writerOutcome: .finalized,
-            fileName: "voice.wav",
-            container: .wav,
-            timing: try RecordStreamTiming(firstSampleNanoseconds: origin, relativeTo: origin),
-            audio: RecordAudioMetadata(content: .microphone, codec: .pcm, sampleRate: 48_000, channels: 1, duplicateOf: .camera)
-        )
-        #expect(throws: RecordSessionError.self) {
-            _ = try RecordSession(
-                name: "CircularDup",
-                takeNumber: 1,
-                status: .completed,
-                clock: clock,
-                streams: RecordStreams(camera: camera, microphone: circularMic)
-            )
-        }
     }
 
     @Test func monotonicNanosecondsNormalization48kHzSubNanosecondBoundariesAndOverflow() throws {
@@ -887,77 +711,6 @@ struct RecordSessionTests {
         #expect(try Data(contentsOf: corruptManifest) == corruptBytes)
     }
 
-    @Test func distinguishesDeclaredWriterOutcomeObservedFileAndCodecPlayability() throws {
-        let scratch = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: scratch) }
-        let sessionDir = scratch.appendingPathComponent("InspectionCheck", isDirectory: true)
-
-        let owner = try RecordTakeOwner.claimNextTake(in: sessionDir)
-        defer { owner.close() }
-
-        let origin: Int64 = 5_000_000_000
-        let clock = try RecordClock(kind: .hostMonotonic, originNanoseconds: origin, endNanoseconds: 15_000_000_000)
-        let session = try RecordSession(
-            name: "Inspect",
-            takeNumber: 1,
-            status: .completed,
-            clock: clock,
-            streams: RecordStreams(
-                camera: try makeCompletedCamera(originNanoseconds: origin, firstSampleNanoseconds: origin),
-                microphone: try makeCompletedMicrophone(originNanoseconds: origin, firstSampleNanoseconds: origin),
-                screen: try makeCompletedScreen(originNanoseconds: origin, firstSampleNanoseconds: origin)
-            )
-        )
-        try owner.publishInitial(session)
-
-        // Disk reality diverges from declared finalized outcomes:
-        // - camera.mov: non-empty regular file (arbitrary bytes, not verified playable)
-        // - screen.mov: missing on disk
-        // - voice.wav: empty 0-byte regular file
-        try Data("not-decoded-yet!!".utf8).write(to: owner.directoryURL.appendingPathComponent("camera.mov"))
-        try Data().write(to: owner.directoryURL.appendingPathComponent("voice.wav"))
-
-        // Disk-only inspection never infers playable from the manifest or from a readable regular file alone.
-        let diskOnly = try RecordSession.inspect(takeDirectory: owner.directoryURL)
-        #expect(diskOnly[.camera]?.stream.writerOutcome == .finalized)
-        #expect(diskOnly[.camera]?.fileObservation == .regularReadable(RecordObservedRegularFile(fileName: "camera.mov", byteCount: 17)))
-        #expect(diskOnly[.camera]?.hasReadableRegularFile == true)
-        #expect(diskOnly[.camera]?.codecPlayability == .unverified)
-        #expect(diskOnly[.camera]?.isVerifiedPlayable == false)
-
-        #expect(diskOnly[.screen]?.stream.writerOutcome == .finalized)
-        #expect(diskOnly[.screen]?.fileObservation == .missing)
-        #expect(diskOnly[.screen]?.hasReadableRegularFile == false)
-        #expect(diskOnly[.screen]?.codecPlayability == .unverified)
-        #expect(diskOnly[.screen]?.isVerifiedPlayable == false)
-
-        #expect(diskOnly[.microphone]?.stream.writerOutcome == .finalized)
-        #expect(diskOnly[.microphone]?.fileObservation == .regularReadable(RecordObservedRegularFile(fileName: "voice.wav", byteCount: 0)))
-        #expect(diskOnly[.microphone]?.codecPlayability == .unverified)
-        #expect(diskOnly[.microphone]?.isVerifiedPlayable == false)
-
-        // Independent codec verifier runs ONLY on observed non-empty regular files.
-        var verifiedKinds: [RecordStreamKind] = []
-        let failedCodecCheck = try owner.inspect { stream, _ in
-            verifiedKinds.append(stream.kind)
-            return .unplayable("missing moov atom")
-        }
-        #expect(verifiedKinds == [.camera])
-        #expect(failedCodecCheck[.camera]?.codecPlayability == .unplayable("missing moov atom"))
-        #expect(failedCodecCheck[.camera]?.isVerifiedPlayable == false)
-        #expect(failedCodecCheck[.screen]?.codecPlayability == .unverified)
-        if case .unplayable = failedCodecCheck[.microphone]?.codecPlayability {
-            // Empty 0-byte file is explicitly unplayable when codec verification runs.
-        } else {
-            Issue.record("Expected 0-byte voice.wav to be unplayable when codec verifier is active.")
-        }
-
-        let passedCodecCheck = try owner.inspect { _, _ in .playable }
-        #expect(passedCodecCheck[.camera]?.isVerifiedPlayable == true)
-        #expect(passedCodecCheck[.screen]?.isVerifiedPlayable == false)
-        #expect(passedCodecCheck[.microphone]?.isVerifiedPlayable == false)
-    }
-
     @Test func validatesTakeStreamAndRecoveryStatesAndPersistsPartialRecovery() throws {
         let scratch = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: scratch) }
@@ -1217,309 +970,97 @@ struct RecordSessionTests {
         #expect(throws: RecordSessionError.self) {
             _ = try RecordSession(name: "Bad", takeNumber: 1, status: .failed, clock: unfinishedClock, streams: RecordStreams(microphone: fabricatedPathOnAbsent))
         }
-    }
 
-    @Test func singlePassBoundedDecodeUnsupportedVersionsAndMalformedManifests() throws {
-        let scratch = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: scratch) }
-
-        // Older unsupported version (0).
-        let legacyError = try #require(throws: RecordSessionError.self) {
-            _ = try RecordSession.decode(from: Data(#"{"version": 0}"#.utf8))
-        }
-        #expect(legacyError == .unsupportedVersion(found: 0, supported: RecordSession.supportedVersions))
-
-        // Newer unsupported version (currentVersion + 1) with unfamiliar schema yields unsupportedVersion in a single pass.
-        let futureVersion = RecordSession.currentVersion + 1
-        let futureError = try #require(throws: RecordSessionError.self) {
-            _ = try RecordSession.decode(from: Data(#"{"version": \#(futureVersion), "futureSchema": {"enabled": true}}"#.utf8))
-        }
-        #expect(futureError == .unsupportedVersion(found: futureVersion, supported: RecordSession.supportedVersions))
-
-        // Empty and corrupt manifests yield malformedManifest.
-        for badPayload in [Data(), Data("{not json".utf8), Data(#"{"id":"not-a-uuid"}"#.utf8)] {
-            let error = try #require(throws: RecordSessionError.self) {
-                _ = try RecordSession.decode(from: badPayload)
-            }
-            guard case .malformedManifest = error else {
-                Issue.record("Expected malformedManifest, got \(error)")
-                return
-            }
-        }
-
-        // Enforced byte size bound on both in-memory decode and anchored disk load.
-        let oversizedInMemory = Data(repeating: 0x20, count: RecordSession.maxManifestBytes + 1)
-        let memoryLimitError = try #require(throws: RecordSessionError.self) {
-            _ = try RecordSession.decode(from: oversizedInMemory)
-        }
-        #expect(memoryLimitError == .payloadTooLarge(
-            byteCount: RecordSession.maxManifestBytes + 1,
-            limit: RecordSession.maxManifestBytes
-        ))
-
-        let takeDir = scratch.appendingPathComponent("OversizedTake", isDirectory: true)
-        try FileManager.default.createDirectory(at: takeDir, withIntermediateDirectories: true)
-        let customLimit = 256
-        try Data(repeating: 0x20, count: customLimit + 1)
-            .write(to: takeDir.appendingPathComponent(RecordSession.manifestFileName))
-        let diskLimitError = try #require(throws: RecordSessionError.self) {
-            _ = try RecordSession.load(fromTakeDirectory: takeDir, maxBytes: customLimit)
-        }
-        #expect(diskLimitError == .payloadTooLarge(byteCount: customLimit + 1, limit: customLimit))
-    }
-
-    @Test func layoutAttachmentsAndCuesRoundTripAndValidate() throws {
-        let origin: Int64 = 50_000_000_000
-        let end: Int64 = 60_000_000_000
-        let clock = try RecordClock(kind: .hostMonotonic, originNanoseconds: origin, endNanoseconds: end)
-        let mic = try makeCompletedMicrophone(
-            originNanoseconds: origin,
-            firstSampleNanoseconds: origin + 1_000_000,
-            lastSampleNanoseconds: end - 1_000_000,
-            durationNanoseconds: end - origin
-        )
-
-        let attachments = [
-            RecordSessionAttachment(
-                role: .background,
-                index: 0,
-                originalPath: "/Users/test/Movies/beach.mp4",
-                copiedFileName: "attachments/beach.mp4",
-                copyError: nil
-            ),
-            RecordSessionAttachment(
-                role: .content,
-                index: 0,
-                originalPath: "/Users/test/Slides/deck.mp4",
-                copiedFileName: "attachments/deck.mp4",
-                copyError: nil
-            ),
-            RecordSessionAttachment(
-                role: .content,
-                index: 1,
-                originalPath: "/Users/test/Missing/demo.mov",
-                copiedFileName: nil,
-                copyError: "Attachment file not found"
-            ),
-        ]
-        let cues = [
-            RecordCue(kind: .mark, clockNanoseconds: origin),
-            RecordCue(kind: .layout(number: 3), clockNanoseconds: origin + 2_000_000_000),
-            RecordCue(kind: .focusNext, clockNanoseconds: origin + 2_000_000_000),
-            RecordCue(kind: .contentStart(index: 0), clockNanoseconds: origin + 5_000_000_000),
-            RecordCue(kind: .redoFromHere, clockNanoseconds: end),
-        ]
-
-        let session = try RecordSession(
-            name: "V2 Manifest",
-            takeNumber: 1,
-            createdAt: Date(timeIntervalSince1970: 1_796_398_200),
+        // 11. Completed take whose camera lost its microphone part-way. The same take is valid once it says so.
+        let voiceLost = RecordStream(
+            kind: .camera,
             status: .completed,
-            clock: clock,
-            streams: RecordStreams(microphone: mic),
-            layoutID: "presenter",
-            attachments: attachments,
-            cues: cues
+            writerOutcome: .finalized,
+            fileName: "camera.mov",
+            container: .mov,
+            isFragmented: true,
+            timing: try RecordStreamTiming(
+                firstSampleNanoseconds: origin + 10_000_000,
+                lastSampleNanoseconds: end - 10_000_000,
+                relativeTo: origin,
+                durationNanoseconds: end - origin,
+                clockDriftPPM: -42.5,
+                clockRateRatio: 0.9999575,
+                droppedVideoFrameCount: 3
+            ),
+            video: RecordVideoMetadata(
+                width: 1920, height: 1080, nominalFrameRate: 30, codec: .hevc, colorPrimaries: "ITU_R_709_2",
+                transferFunction: "ITU_R_709_2", yCbCrMatrix: "ITU_R_709_2", bitDepth: 10
+            ),
+            audio: RecordAudioMetadata(content: .microphone, codec: .aac, sampleRate: 48_000, channels: 1),
+            embeddedAudioInterruption: try RecordInterruption(
+                reason: .deviceDisconnected, at: origin + 2_000_000_000, relativeTo: origin, detail: "USB mic unplugged"
+            )
         )
-        #expect(session.version == RecordSession.currentVersion)
-        #expect(RecordSession.currentVersion == 2)
+        func makeVoiceLostTake(_ status: RecordTakeStatus, pointerLog: String) throws -> RecordSession {
+            try RecordSession(name: "Voice Lost", takeNumber: 1, status: status, clock: finishedClock,
+                              streams: RecordStreams(camera: voiceLost), pointerLogFileName: pointerLog)
+        }
+        #expect(throws: RecordSessionError.self) { try makeVoiceLostTake(.completed, pointerLog: "pointer.jsonl") }
+        let voiceLostTake = try makeVoiceLostTake(.interrupted, pointerLog: "pointer.jsonl")
+        #expect(try RecordSession.decode(from: voiceLostTake.encode()) == voiceLostTake)
 
-        let encoded = try session.encode()
-        let decoded = try RecordSession.decode(from: encoded)
-        #expect(decoded == session)
-        #expect(decoded.layoutID == "presenter")
-        #expect(decoded.attachments == attachments)
-        #expect(decoded.cues == cues)
-
-        // Reject unsorted cues.
-        #expect(throws: RecordSessionError.self) {
-            _ = try RecordSession(
-                name: "UnsortedCues",
-                takeNumber: 1,
-                status: .completed,
-                clock: clock,
-                streams: RecordStreams(microphone: mic),
-                cues: [
-                    RecordCue(kind: .mark, clockNanoseconds: origin + 3_000_000_000),
-                    RecordCue(kind: .focusNext, clockNanoseconds: origin + 1_000_000_000),
-                ]
-            )
-        }
-        // Reject cue before clock origin.
-        #expect(throws: RecordSessionError.self) {
-            _ = try RecordSession(
-                name: "EarlyCue",
-                takeNumber: 1,
-                status: .completed,
-                clock: clock,
-                streams: RecordStreams(microphone: mic),
-                cues: [RecordCue(kind: .mark, clockNanoseconds: origin - 1)]
-            )
-        }
-        // Reject cue after clock end.
-        #expect(throws: RecordSessionError.self) {
-            _ = try RecordSession(
-                name: "LateCue",
-                takeNumber: 1,
-                status: .completed,
-                clock: clock,
-                streams: RecordStreams(microphone: mic),
-                cues: [RecordCue(kind: .mark, clockNanoseconds: end + 1)]
-            )
-        }
-        // Reject invalid layout cue number and contentStart index.
-        #expect(throws: RecordSessionError.self) {
-            _ = try RecordSession(
-                name: "BadLayoutCue",
-                takeNumber: 1,
-                status: .completed,
-                clock: clock,
-                streams: RecordStreams(microphone: mic),
-                cues: [RecordCue(kind: .layout(number: 0), clockNanoseconds: origin)]
-            )
-        }
-        #expect(throws: RecordSessionError.self) {
-            _ = try RecordSession(
-                name: "BadContentCue",
-                takeNumber: 1,
-                status: .completed,
-                clock: clock,
-                streams: RecordStreams(microphone: mic),
-                cues: [RecordCue(kind: .contentStart(index: -1), clockNanoseconds: origin)]
-            )
-        }
-        // Reject unsafe or duplicate copiedFileName on attachments.
-        #expect(throws: RecordSessionError.self) {
-            _ = try RecordSession(
-                name: "BadAttachmentPath",
-                takeNumber: 1,
-                status: .completed,
-                clock: clock,
-                streams: RecordStreams(microphone: mic),
-                attachments: [
-                    RecordSessionAttachment(
-                        role: .background,
-                        index: 0,
-                        originalPath: "/tmp/a.mp4",
-                        copiedFileName: "../escape.mp4"
-                    ),
-                ]
-            )
-        }
-        #expect(throws: RecordSessionError.self) {
-            _ = try RecordSession(
-                name: "DupAttachmentPath",
-                takeNumber: 1,
-                status: .completed,
-                clock: clock,
-                streams: RecordStreams(microphone: mic),
-                attachments: [
-                    RecordSessionAttachment(role: .content, index: 0, originalPath: "/tmp/a.mp4", copiedFileName: "attachments/same.mp4"),
-                    RecordSessionAttachment(role: .content, index: 1, originalPath: "/tmp/b.mp4", copiedFileName: "attachments/SAME.mp4"),
-                ]
-            )
+        // 12. A pointer log outside the take folder, or named like another of its files.
+        for name in ["../escape.jsonl", "sub/pointer.jsonl", ".hidden.jsonl", "session.json", "camera.mov"] {
+            #expect(throws: RecordSessionError.self) { try makeVoiceLostTake(.interrupted, pointerLog: name) }
         }
     }
 
-    @Test func decodesOlderVersion1ManifestWithoutNewFields() throws {
-        let v1JSON = """
-        {
-          "version": 1,
-          "id": "11111111-2222-3333-4444-555555555555",
-          "name": "Legacy Take",
-          "takeNumber": 2,
-          "createdAt": "2026-12-04T15:30:00Z",
-          "status": "completed",
-          "clock": {
-            "kind": "host-monotonic",
-            "originNanoseconds": 1000000000,
-            "endNanoseconds": 4000000000
-          },
-          "streams": {
-            "microphone": {
-              "kind": "microphone",
-              "status": "completed",
-              "writerOutcome": "finalized",
-              "fileName": "voice.wav",
-              "container": "wav",
-              "isFragmented": false,
-              "timing": {
-                "firstSampleNanoseconds": 1005000000,
-                "lastSampleNanoseconds": 3995000000,
-                "startOffsetNanoseconds": 5000000,
-                "durationNanoseconds": 2990000000,
-                "isVariableFrameRate": false
-              },
-              "audio": {
-                "content": "microphone",
-                "codec": "pcm",
-                "sampleRate": 48000,
-                "channels": 1
-              }
-            }
-          }
-        }
-        """
+    /// Runs every task on one queue, so `settle` returns once each of them has gone as far as it can.
+    @available(macOS 15.0, *)
+    private final class SerialTaskExecutor: TaskExecutor {
+        private let queue = DispatchQueue(label: "RecordSessionTests.serial")
 
-        let decoded = try RecordSession.decode(from: Data(v1JSON.utf8))
-        #expect(decoded.version == 1)
-        #expect(decoded.name == "Legacy Take")
-        #expect(decoded.takeNumber == 2)
-        #expect(decoded.layoutID == nil)
-        #expect(decoded.attachments.isEmpty)
-        #expect(decoded.cues.isEmpty)
-        #expect(decoded.streams.microphone?.fileName == "voice.wav")
+        func enqueue(_ job: consuming ExecutorJob) {
+            let job = UnownedJob(job)
+            queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
+        }
+
+        func settle() {
+            // A task may be queued again when it changes function, so one pass isn't always enough.
+            for _ in 0..<8 { queue.sync {} }
+        }
     }
 
+    @available(macOS 15.0, *)
     @Test func asyncSerialGateCancelsQueuedWaiterPromptlyWithoutDeadlockingNextWaiter() async throws {
         let gate = RecordAsyncSerialGate()
-        let (holderEntered, holderEnteredCont) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let (releaseHolder, releaseHolderCont) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let executor = SerialTaskExecutor()
+        let (releaseHolder, releaseHolderCont) = AsyncStream<Void>.makeStream()
+        let (events, eventsCont) = AsyncStream<String>.makeStream()
 
-        let holder = Task {
+        let holder = Task(executorPreference: executor) {
             await gate.withLock {
-                holderEnteredCont.yield(())
-                holderEnteredCont.finish()
-                var iter = releaseHolder.makeAsyncIterator()
-                _ = await iter.next()
+                eventsCont.yield("holder in")
+                for await _ in releaseHolder {}
+                eventsCont.yield("holder out")
             }
         }
-        var enteredIter = holderEntered.makeAsyncIterator()
-        _ = await enteredIter.next()
-
-        let cancelledWaiter = Task {
-            try await gate.withLockCancellable {
-                Issue.record("Cancelled waiter must not enter critical section.")
-                return 1
-            }
+        executor.settle()
+        let cancelledWaiter = Task(executorPreference: executor) {
+            try await gate.withLockCancellable { _ = eventsCont.yield("cancelled waiter in") }
         }
-        // Yield briefly so cancelledWaiter parks in the queue behind holder.
-        try await Task.sleep(for: .milliseconds(20))
-
-        let secondWaiter = Task {
-            try await gate.withLockCancellable {
-                return 42
-            }
+        let secondWaiter = Task(executorPreference: executor) {
+            try await gate.withLockCancellable { _ = eventsCont.yield("second waiter in") }
         }
-        try await Task.sleep(for: .milliseconds(20))
+        executor.settle()
 
-        let clock = ContinuousClock()
-        let cancelStart = clock.now
+        // The cancelled waiter gives up while the holder still has the gate. Otherwise this never returns.
         cancelledWaiter.cancel()
-        do {
-            _ = try await cancelledWaiter.value
-            Issue.record("Expected cancelled queued waiter to throw CancellationError.")
-        } catch is CancellationError {
-            // Expected.
-        }
-        #expect(cancelStart.duration(to: clock.now) < .seconds(1))
+        await #expect(throws: CancellationError.self) { try await cancelledWaiter.value }
 
-        // Release holder: secondWaiter must acquire cleanly without deadlock.
-        releaseHolderCont.yield(())
         releaseHolderCont.finish()
         await holder.value
-        let secondResult = try await secondWaiter.value
-        #expect(secondResult == 42)
+        try await secondWaiter.value
+        eventsCont.finish()
+        var order: [String] = []
+        for await event in events { order.append(event) }
+        #expect(order == ["holder in", "holder out", "second waiter in"])
     }
 
     @Test func exFATPublishExclusivelyFallbackAndPostRenameFileIdentity() throws {
@@ -1612,103 +1153,6 @@ struct RecordSessionTests {
                 // Expected.
             } else {
                 Issue.record("Expected RecordSessionError.invalidTarget, got \(error).")
-            }
-        }
-    }
-
-    @Test func additiveNCLCDriftDroppedFramesEmbeddedAudioInterruptionAndPointerLogRoundTrip() throws {
-        let origin: Int64 = 100_000_000_000
-        let end: Int64 = 105_000_000_000
-        let clock = try RecordClock(kind: .hostMonotonic, originNanoseconds: origin, endNanoseconds: end)
-
-        let embeddedAudioFault = try RecordInterruption(
-            reason: .deviceDisconnected,
-            at: origin + 2_000_000_000,
-            relativeTo: origin,
-            detail: "USB mic unplugged mid-take"
-        )
-        let cameraStream = RecordStream(
-            kind: .camera,
-            status: .completed,
-            writerOutcome: .finalized,
-            fileName: "camera.mov",
-            container: .mov,
-            isFragmented: true,
-            timing: try RecordStreamTiming(
-                firstSampleNanoseconds: origin + 10_000_000,
-                lastSampleNanoseconds: end - 10_000_000,
-                relativeTo: origin,
-                durationNanoseconds: end - origin,
-                isVariableFrameRate: false,
-                clockDriftPPM: -42.5,
-                clockRateRatio: 0.9999575,
-                droppedVideoFrameCount: 3
-            ),
-            video: RecordVideoMetadata(
-                width: 1920,
-                height: 1080,
-                nominalFrameRate: 30,
-                codec: .hevc,
-                colorSpace: .deviceNative,
-                rotationDegrees: 0,
-                colorPrimaries: "ITU_R_709_2",
-                transferFunction: "ITU_R_709_2",
-                yCbCrMatrix: "ITU_R_709_2",
-                bitDepth: 10
-            ),
-            audio: RecordAudioMetadata(
-                content: .microphone,
-                codec: .aac,
-                sampleRate: 48_000,
-                channels: 1
-            ),
-            embeddedAudioInterruption: embeddedAudioFault
-        )
-
-        // Take with embeddedAudioInterruption must be .interrupted (not .completed).
-        #expect(throws: RecordSessionError.self) {
-            _ = try RecordSession(
-                name: "BadCompletedWithEmbeddedFault",
-                takeNumber: 1,
-                status: .completed,
-                clock: clock,
-                streams: RecordStreams(camera: cameraStream)
-            )
-        }
-
-        let session = try RecordSession(
-            name: "V2 Additive Fields",
-            takeNumber: 1,
-            createdAt: Date(timeIntervalSince1970: 1_796_398_200),
-            status: .interrupted,
-            clock: clock,
-            streams: RecordStreams(camera: cameraStream),
-            pointerLogFileName: "pointer.jsonl"
-        )
-        let encoded = try session.encode()
-        let decoded = try RecordSession.decode(from: encoded)
-        #expect(decoded == session)
-        #expect(decoded.pointerLogFileName == "pointer.jsonl")
-        #expect(decoded.streams.camera?.video?.colorPrimaries == "ITU_R_709_2")
-        #expect(decoded.streams.camera?.video?.transferFunction == "ITU_R_709_2")
-        #expect(decoded.streams.camera?.video?.yCbCrMatrix == "ITU_R_709_2")
-        #expect(decoded.streams.camera?.video?.bitDepth == 10)
-        #expect(decoded.streams.camera?.timing.clockDriftPPM == -42.5)
-        #expect(decoded.streams.camera?.timing.clockRateRatio == 0.9999575)
-        #expect(decoded.streams.camera?.timing.droppedVideoFrameCount == 3)
-        #expect(decoded.streams.camera?.embeddedAudioInterruption == embeddedAudioFault)
-
-        // Reject path traversal and colliding filenames in pointerLogFileName.
-        for badPointerName in ["../escape.jsonl", "sub/pointer.jsonl", ".hidden.jsonl", "session.json", "camera.mov"] {
-            #expect(throws: RecordSessionError.self) {
-                _ = try RecordSession(
-                    name: "BadPointerLog",
-                    takeNumber: 1,
-                    status: .interrupted,
-                    clock: clock,
-                    streams: RecordStreams(camera: cameraStream),
-                    pointerLogFileName: badPointerName
-                )
             }
         }
     }

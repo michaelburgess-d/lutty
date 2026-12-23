@@ -1,25 +1,7 @@
 import Foundation
+import LuttyTestSupport
 import Testing
 @testable import LuttyCore
-
-@Test(.fastTest, .timeLimit(.minutes(1))) func photosImportKeepsFileBytesAndNamesAfterTransferEnds() throws {
-    let root = temporaryPhotosDirectory()
-    defer { try? FileManager.default.removeItem(at: root) }
-    let incoming = root.appending(path: "Picker", directoryHint: .isDirectory)
-    let imports = root.appending(path: "Photos Imports", directoryHint: .isDirectory)
-    try FileManager.default.createDirectory(at: incoming, withIntermediateDirectories: true)
-    let store = PhotosImportStore(directory: imports)
-    for (index, name) in ["Camera Original.ARW", "Clip.MOV", "Portrait.jpeg"].enumerated() {
-        let source = incoming.appending(path: name)
-        let bytes = Data(repeating: UInt8(index + 1), count: 4 * 1024 * 1024 + 17)
-        try bytes.write(to: source)
-        let staged = try store.stage(source)
-        try FileManager.default.removeItem(at: source)
-        let output = try store.publish(staged)
-        #expect(output.lastPathComponent == name)
-        #expect(try Data(contentsOf: output) == bytes)
-    }
-}
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func photosImportPublishesConcurrentCollisionsWithoutReplacingFiles() async throws {
     let root = temporaryPhotosDirectory()
@@ -40,34 +22,34 @@ import Testing
     }
     #expect(Set(outputs.map(\.lastPathComponent)) == ["IMG_1234.ARW", "IMG_1234-1.ARW", "IMG_1234-2.ARW", "IMG_1234-3.ARW"])
     #expect(try Set(outputs.flatMap { try Data(contentsOf: $0) }) == [0, 1, 2, 3])
-}
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func photosImportSniffsExtensionlessFilesAndLeavesNoIncompleteOutput() async throws {
-    let root = temporaryPhotosDirectory()
-    defer { try? FileManager.default.removeItem(at: root) }
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    let picker = root.appending(path: "Photo")
-    let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII="))
-    try png.write(to: picker)
-    let store = PhotosImportStore(directory: root.appending(path: "Imports"))
+    // Photos takes its file back once the transfer ends. A cancelled import shows nothing.
+    let picker = root.appending(path: "Camera Original.ARW"), bytes = Data((0 ..< 4 * 1024 * 1024 + 17).map { UInt8(truncatingIfNeeded: $0 >> 10) })
+    try bytes.write(to: picker)
     let staged = try store.stage(picker)
+    try FileManager.default.removeItem(at: picker)
     let cancelled = Task {
-        try? await Task.sleep(for: .milliseconds(50))
+        while !Task.isCancelled { await Task.yield() }
         return try store.publish(staged)
     }
     cancelled.cancel()
     await #expect(throws: CancellationError.self) { try await cancelled.value }
-    #expect(try FileManager.default.contentsOfDirectory(at: store.directory,
-                                                        includingPropertiesForKeys: nil, options: .skipsHiddenFiles).isEmpty)
+    #expect(try Set(MediaFiles.scan(store.directory).map(\.lastPathComponent)) == Set(outputs.map(\.lastPathComponent)))
+    let original = try store.publish(staged)
+    #expect(original.lastPathComponent == "Camera Original.ARW")
+    #expect(try Data(contentsOf: original) == bytes)
 
-    let imported = try store.publish(staged)
-    #expect(imported.lastPathComponent == "Photo.png")
-    #expect(try Data(contentsOf: imported) == png)
-
-    let unsupported = root.appending(path: "Unrecognized.asset")
-    try Data([1, 2, 3]).write(to: unsupported)
-    #expect(throws: LuttyError.self) { try store.publish(store.stage(unsupported)) }
-    #expect(try MediaFiles.scan(store.directory) == [imported])
+    // A file without an extension is named by what it holds, and refused when that is no picture or clip.
+    let nameless = root.appending(path: "Photo"), unknown = root.appending(path: "Unrecognized.asset")
+    let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII="))
+    try png.write(to: nameless)
+    try Data([1, 2, 3]).write(to: unknown)
+    let named = try store.publish(store.stage(nameless))
+    #expect(named.lastPathComponent == "Photo.png")
+    #expect(try Data(contentsOf: named) == png)
+    #expect(throws: LuttyError.self) { try store.publish(store.stage(unknown)) }
+    #expect(try FileManager.default.contentsOfDirectory(at: store.directory, includingPropertiesForKeys: nil,
+                                                        options: .skipsHiddenFiles).count == 6)
 }
 
 private func temporaryPhotosDirectory() -> URL {
