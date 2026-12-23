@@ -54,6 +54,7 @@ public final class FinishPictures: Sendable {
     private let engine: GradeEngine
     private let limit: Int
     private let store = OSAllocatedUnfairLock(uncheckedState: Store())
+    private let colours = CameraColours.shared
 
     public init(engine: GradeEngine = GradeEngine()) {
         self.engine = engine
@@ -66,29 +67,65 @@ public final class FinishPictures: Sendable {
     public struct Quick: @unchecked Sendable {
         /// What is in the photo, for its crop.
         public let subjects: CropSubjects
-        fileprivate let picture: CIImage
+        fileprivate let photo: URL
+        /// In the camera's colours. Nil for a RAW without one that shows all of it.
+        fileprivate let picture: CIImage?
+        /// The size of `picture` relative to the photo.
+        fileprivate let scale: CGFloat
+        /// How the camera drew a RAW, for `CameraColours`.
+        fileprivate let rendering: String?
     }
 
     /// The camera's own small picture, and who is in it.
     public func quick(_ photo: URL, geometry: PictureGeometry) throws -> Quick {
-        let picture = try engine.smallPicture(of: photo, longEdge: GradeEngine.subjectLongEdge)
+        let decoded = engine.decodedSmallPicture(of: photo, longEdge: GradeEngine.subjectLongEdge)
+        let picture = try decoded?.image ?? engine.openStill(photo, preview: true)
         try Task.checkCancellation()
         let subjects = engine.cropSubjects(in: picture, geometry: geometry)
         try Task.checkCancellation()
+        guard let full = decoded?.fullSize else {
+            return Quick(subjects: subjects, photo: photo, picture: nil, scale: 1, rendering: nil)
+        }
+        // Exactly as large as the photo's own tile will be.
+        let size = Self.fitted(Self.fitted(full, to: Self.largeLongEdge), to: Self.tileLongEdge)
+        let small = PreviewMedia.downscale(picture, scaleX: size.width / picture.extent.width,
+                                           scaleY: size.height / picture.extent.height, targetSize: size)
         // Drawn once, so that the file and the larger decode can go.
-        let small = PreviewMedia.scaled(picture, longEdge: Self.tileLongEdge)
-        return Quick(subjects: subjects, picture: CIImage(cgImage: try draw(small)))
+        return Quick(subjects: subjects, photo: photo, picture: CIImage(cgImage: try draw(small)),
+                     scale: min(1, max(size.width, size.height) / max(full.width, full.height)),
+                     rendering: StillPreview.isRaw(photo) ? CameraPicture.rendering(ofRaw: photo) : nil)
     }
 
-    /// The camera's picture with the look and the crop, until the photo is developed. Auto and masks are left out.
-    public func draw(_ quick: Quick, with grade: Grade) throws -> CGImage {
-        var plain = grade
-        plain.input = .display
-        plain.autoMode = .off
-        plain.autoAdjustment = nil
+    /// As `PreviewMedia.scaled` rounds it.
+    private static func fitted(_ size: CGSize, to longEdge: Int) -> CGSize {
+        let scale = min(1, CGFloat(longEdge) / max(1, max(size.width, size.height)))
+        return CGSize(width: max(1, (size.width * scale).rounded()), height: max(1, (size.height * scale).rounded()))
+    }
+
+    /// Whether `draw(_:with:)` can show the camera's picture without a change of colour afterwards. macOS develops a RAW
+    /// in other colours than the camera, so this is false until a photo drawn the same way has been developed, and when the
+    /// lens is not corrected, which the camera always does.
+    public func canDraw(_ quick: Quick, with grade: Grade) -> Bool {
+        guard quick.picture != nil else { return false }
+        guard StillPreview.isRaw(quick.photo) else { return true }
+        return grade.geometry.rawLensCorrection && match(quick, grade) != nil
+    }
+
+    private func match(_ quick: Quick, _ grade: Grade) -> CameraColourMatch? {
+        quick.rendering.flatMap { colours.match(for: $0, input: grade.input.supported(for: quick.photo)) }
+    }
+
+    /// The camera's picture in the colours of the developed photo, with Auto, the look and the crop, until the photo is
+    /// developed. Masks are left out, because finding them is slow. Nil when `canDraw(_:with:)` is false.
+    public func draw(_ quick: Quick, with grade: Grade) throws -> CGImage? {
+        guard canDraw(quick, with: grade), var picture = quick.picture else { return nil }
+        if let match = match(quick, grade) { picture = match.apply(to: picture) ?? picture }
+        var plain = Self.resolved(grade, quick.photo)
+        plain.autoAdjustment = plain.autoMode == .off ? nil : autoAdjustment(for: quick.photo, with: grade)
+            ?? engine.measureAuto(picture, with: plain, mode: plain.autoMode, scope: .still)
         plain.styleLayers.removeAll(where: \.isLocalMask)
         plain.picture.depth = nil
-        return try draw(engine.render(quick.picture, with: plain))
+        return try draw(engine.render(picture, with: plain, sourceScale: quick.scale))
     }
 
     /// The camera's picture, for showing what the looks do.
@@ -169,6 +206,7 @@ public final class FinishPictures: Sendable {
         let preview = try develop(photo, grade, longEdge: CGFloat(Self.largeLongEdge), oversampling: 1)
         try Task.checkCancellation()
         measure(photo, grade, from: preview)
+        learnColours(of: key, from: preview)
         func reduced(_ picture: Developed, to longEdge: Int) throws -> Developed {
             let image = PreviewMedia.scaled(picture.image, longEdge: longEdge)
             let share = max(image.extent.width, image.extent.height) / max(1, max(picture.image.extent.width, picture.image.extent.height))
@@ -182,6 +220,13 @@ public final class FinishPictures: Sendable {
             if store.tiles.count > limit { store.tiles.removeFirst(store.tiles.count - limit) }
         }
         return picture
+    }
+
+    /// The first development teaches the camera's colours, so that the other photos can show at once.
+    private func learnColours(of key: Key, from picture: Developed) {
+        let input: InputProfile = key.isScene ? .cameraRaw : .display
+        guard StillPreview.isRaw(key.photo), key.lensCorrection, !colours.knows(key.photo, input: input) else { return }
+        colours.learn(from: key.photo, input: input, exact: picture.image, using: engine)
     }
 
     private func large(_ photo: URL, _ grade: Grade) throws -> Developed {

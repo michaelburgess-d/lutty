@@ -647,8 +647,9 @@ final class FinishScreen: ObservableObject {
         } else if isShown, state.drawn?.revision != state.revision || state.drawn?.isExact == false {
             if pictures.isReady(photo, with: state.grade) {
                 work = .redraw
-            } else if state.quick != nil {
-                work = state.drawn?.revision == state.revision ? .exact : .redraw
+            } else if let quick = state.quick {
+                // The camera's picture shows first, unless it would change colour when the exact one comes.
+                work = state.drawn?.revision != state.revision && pictures.canDraw(quick, with: state.grade) ? .redraw : .exact
             } else {
                 work = state.drawn == nil ? .quick : .exact
             }
@@ -690,7 +691,9 @@ final class FinishScreen: ObservableObject {
             switch work {
             case .quick: return .quick(try pictures.quick(photo, geometry: grade.geometry))
             case .redraw:
-                if let quick, !pictures.isReady(photo, with: grade) { return .drawn(try pictures.draw(quick, with: grade), isExact: false) }
+                if let quick, !pictures.isReady(photo, with: grade), let first = try pictures.draw(quick, with: grade) {
+                    return .drawn(first, isExact: false)
+                }
                 return .drawn(try await pictures.draw(photo, with: grade), isExact: true)
             case .exact: return .drawn(try await pictures.draw(photo, with: grade), isExact: true)
             case .check: return .checked(try await pictures.light(photo, with: grade).problem)

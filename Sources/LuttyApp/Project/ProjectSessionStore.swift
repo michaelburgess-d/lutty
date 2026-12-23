@@ -43,6 +43,16 @@ struct ActiveProject: Equatable {
         let trimmed = manifest.name.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? manifest.kind.untitledName : trimmed
     }
+
+    /// Whether every view shows the two alike. They may differ in when they were saved, in the tab and the picture that
+    /// open with the project, and in the bookmark of the same linked folder.
+    func looksLike(_ other: ActiveProject) -> Bool {
+        var same = self
+        same.manifest.modifiedAt = other.manifest.modifiedAt
+        same.manifest.viewState = other.manifest.viewState
+        same.manifest.linkedFolder?.bookmarkData = other.manifest.linkedFolder?.bookmarkData
+        return same == other
+    }
 }
 
 /// Per-window project session state (Plan 101.2): the active project, its project-scoped library store and
@@ -53,7 +63,14 @@ struct ActiveProject: Equatable {
 /// re-render the media grid, storyboard, or Batch inspector.
 @MainActor @Observable
 final class ProjectSessionStore {
-    var activeProject: ActiveProject? = nil
+    var activeProject: ActiveProject? {
+        get {
+            access(keyPath: \.activeProject)
+            return mountedProject
+        }
+        set { withMutation(keyPath: \.activeProject) { mountedProject = newValue } }
+    }
+    @ObservationIgnored private var mountedProject: ActiveProject?
     var activeLibraryStore: LibraryStore? = nil
     var lockHandle: ProjectPackageLockHandle? = nil
     var recentProjects: [ResolvedRecentProject] = []
@@ -125,6 +142,17 @@ final class ProjectSessionStore {
 
     var representedURL: URL? {
         activeProject.flatMap { $0.isScratch ? nil : $0.packageURL }
+    }
+
+    /// Takes what an autosave folded into the project. Most of the views read the project, and an autosave follows every
+    /// mark, so they are only told when they would show something else. Project Settings also shows the size on disk,
+    /// which changes with every save.
+    func keepFolded(_ project: ActiveProject) {
+        if !showingProjectSettings, let mountedProject, project.looksLike(mountedProject) {
+            self.mountedProject = project
+        } else {
+            activeProject = project
+        }
     }
 
     /// Records a user-visible change in the active project. Only the first mutation of a scratch project

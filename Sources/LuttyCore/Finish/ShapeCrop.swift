@@ -126,6 +126,13 @@ public extension GradeEngine {
     /// A small upright picture of a photo as fast as it can be had: the one the camera put in a RAW, or a reduced
     /// decode. It has no edits, and a RAW's has the camera's colours, so it is for looking and never for measuring.
     func smallPicture(of photo: URL, longEdge: Int) throws -> CIImage {
+        try decodedSmallPicture(of: photo, longEdge: longEdge)?.image
+            ?? PreviewMedia.scaled(try openStill(photo, preview: true), longEdge: longEdge)
+    }
+
+    /// `smallPicture` without developing, and the upright size of the whole photo. Nil for a RAW whose built-in picture is
+    /// too small or shows only a part.
+    func decodedSmallPicture(of photo: URL, longEdge: Int) -> (image: CIImage, fullSize: CGSize)? {
         let isRaw = photo.pathExtension.lowercased() == "arw"
         if let source = CGImageSourceCreateWithURL(photo as CFURL, nil) {
             let index = CGImageSourceGetPrimaryImageIndex(source)
@@ -136,18 +143,24 @@ public extension GradeEngine {
                 kCGImageSourceShouldCacheImmediately: true,
             ] as CFDictionary)
             if let picture, max(picture.width, picture.height) >= min(longEdge, 480) || !isRaw,
-               !isRaw || Self.hasShape(picture, of: source, index) {
-                return CIImage(cgImage: picture)
+               let full = Self.uprightSize(of: source, index), !isRaw || Self.hasShape(picture, of: full) {
+                return (CIImage(cgImage: picture), full)
             }
         }
-        return PreviewMedia.scaled(try openStill(photo, preview: true), longEdge: longEdge)
+        return nil
+    }
+
+    private static func uprightSize(of source: CGImageSource, _ index: Int) -> CGSize? {
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
+        func number(_ key: CFString) -> Double { (properties?[key] as? NSNumber)?.doubleValue ?? 0 }
+        let size = CGSize(width: number(kCGImagePropertyPixelWidth), height: number(kCGImagePropertyPixelHeight))
+        guard size.width > 0, size.height > 0 else { return nil }
+        return number(kCGImagePropertyOrientation) > 4 ? CGSize(width: size.height, height: size.width) : size
     }
 
     /// A camera set to 16:9 shows its picture with bars or cut, while the RAW holds all of it.
-    private static func hasShape(_ picture: CGImage, of source: CGImageSource, _ index: Int) -> Bool {
-        let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
-        let sides = [kCGImagePropertyPixelWidth, kCGImagePropertyPixelHeight].map { (properties?[$0] as? NSNumber)?.doubleValue ?? 0 }
-        guard let long = sides.max(), let short = sides.min(), short > 0 else { return false }
-        return abs(Double(max(picture.width, picture.height)) / Double(min(picture.width, picture.height)) / (long / short) - 1) < 0.015
+    private static func hasShape(_ picture: CGImage, of full: CGSize) -> Bool {
+        let shape = max(full.width, full.height) / min(full.width, full.height)
+        return abs(CGFloat(max(picture.width, picture.height)) / CGFloat(min(picture.width, picture.height)) / shape - 1) < 0.015
     }
 }

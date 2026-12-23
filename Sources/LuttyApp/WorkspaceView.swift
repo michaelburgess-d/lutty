@@ -851,6 +851,7 @@ private struct InfoTrayHost: View {
         }
         let enhanceNotice = isProjectHub ? nil : EnhancePresentation.confirmation(in: workspace.lastCommandNotice)
         info.notice = enhanceNotice ?? notices.result
+        let problem = FailureLine(workspace)
         return InfoTray(
             model: info,
             isProjectHub: isProjectHub,
@@ -865,7 +866,7 @@ private struct InfoTrayHost: View {
             },
             onRecoveryAction: onRecoveryAction,
             onNoticeDetails: enhanceNotice == nil ? nil : workspace.showEnhanceDetails,
-            problem: FailureLine(workspace),
+            problem: problem,
             onTapVersion: {
                 workspace.openInspectorSection("updates.whatsNew")
             },
@@ -877,8 +878,10 @@ private struct InfoTrayHost: View {
                     TimelyTipEngine.dismiss(tip)
                 }
             },
-            showsHints: settings.showTimelyTips && tutorials.run == nil
+            showsHints: settings.showTimelyTips && tutorials.run == nil,
+            isSettled: problem == nil && enhanceNotice == nil
         )
+        .equatable()
         .devLabel("InfoTray")
     }
 }

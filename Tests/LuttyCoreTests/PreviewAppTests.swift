@@ -198,11 +198,26 @@ struct PreviewAppTests {
         #expect(early.fullSize == exact.fullSize && early.image.extent == exact.image.extent)
         #expect(difference(early.image, exact.image) < 0.02)
         // The viewer waits a moment for it, and gets it afterwards when the disk is slow.
-        #expect(store.provisional(request, within: .seconds(20)) { _ in Issue.record("It came twice.") } != nil)
-        let late = await withCheckedContinuation { continuation in
-            #expect(store.provisional(request, within: .nanoseconds(0)) { continuation.resume(returning: $0) } == nil)
+        guard case .ready = store.provisional(request, within: .seconds(20), late: { _ in Issue.record("It came twice.") }) else {
+            Issue.record("The camera's picture did not come.")
+            return
         }
-        #expect(late.image.extent == exact.image.extent)
+        let late = await withCheckedContinuation { (continuation: CheckedContinuation<StillPreview?, Never>) in
+            let found = store.provisional(request, within: .nanoseconds(0)) { continuation.resume(returning: $0) }
+            if case .reading = found { return }
+            continuation.resume(returning: nil)
+        }
+        #expect(late?.image.extent == exact.image.extent)
+        // For the pictures ahead it is read before anyone asks, so it is there at once however slow developing is.
+        let slow = RawPreviewStore(byteLimit: 1) { _, _, _, _ in throw CancellationError() }
+        slow.prepare([request], using: engine)
+        let limit = ContinuousClock.now + .seconds(20)
+        var isAhead = false
+        while !isAhead, ContinuousClock.now < limit {
+            if case .ready = slow.provisional(request, within: .nanoseconds(0), late: { _ in }) { isAhead = true }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(isAhead)
         // One that shows another part of the scene would jump.
         #expect(try store.provisional(.init(photo("b.jpg", preview: scene(1_200, 800)))) == nil)
 

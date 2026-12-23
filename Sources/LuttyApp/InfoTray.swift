@@ -168,6 +168,11 @@ struct InfoTray: View {
     var onDismissTip: (() -> Void)? = nil
     /// Show short hints for whatever the pointer rests on. They stay away while something more important shows.
     var showsHints = false
+    /// No failure shows, whose next step can change with the same words, and no result with a Details button. Then an equal
+    /// tray is not drawn again.
+    var isSettled = false
+    /// `LuttyTheme` colours read it.
+    private let appearance = LuttyDesignPreferences.shared.appearance
 
     @StateObject private var popoverState = InfoTrayPopoverState()
 
@@ -249,13 +254,16 @@ struct InfoTray: View {
                     fixedWidth: true
                 )
 
-                // 2. Truncated Identity + single status slot, with the whole tip and then with a short one.
-                trayRow(
-                    compactIdentity: true,
-                    truncateIdentity: true,
-                    compactTip: false,
-                    fixedWidth: true
-                )
+                // 2. Truncated Identity + single status slot, with the whole tip and then with a short one. Without a tip
+                // the two are the same, and every row here is built and measured each time.
+                if problem == nil, primaryStatusSlot == .tip {
+                    trayRow(
+                        compactIdentity: true,
+                        truncateIdentity: true,
+                        compactTip: false,
+                        fixedWidth: true
+                    )
+                }
                 trayRow(
                     compactIdentity: true,
                     truncateIdentity: true,
@@ -778,5 +786,15 @@ struct InfoTray: View {
             .accessibilitySortPriority(InfoSlotKind.version.accessibilitySortPriority)
             .accessibilityIdentifier("lutty.status.version")
         }
+    }
+}
+
+/// The window redraws on every step to another picture, and measuring this row takes longer than building its model. The
+/// actions are not compared, because they do the same as long as the model is the same.
+extension InfoTray: Equatable {
+    nonisolated static func == (left: InfoTray, right: InfoTray) -> Bool {
+        left.isSettled && right.isSettled && left.model == right.model && left.isProjectHub == right.isProjectHub
+            && left.projectContext == right.projectContext && left.showsHints == right.showsHints
+            && left.appearance == right.appearance
     }
 }

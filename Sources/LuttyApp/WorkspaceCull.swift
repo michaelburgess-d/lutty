@@ -190,7 +190,7 @@ extension Workspace {
         guard let current = selection, let group = cull.group(for: current) else { return }
         let files = visibleMedia
         guard let target = CullBrowsing.stepInBurst(
-            from: current, rows: cull.rows(for: files), group: group,
+            from: current, rows: cull.row(of: current, in: files).map { [$0] } ?? [], group: group,
             order: cull.tiles(for: files, stacksEnabled: false).map(\.url), step: step) else { return }
         let key = CullBrowsing.groupKey(group)
         if cull.stacksEnabled, !cull.expandedGroups.contains(key) { cull.expandedGroups.insert(key) }
@@ -201,7 +201,7 @@ extension Workspace {
     func cullBurstPosition(_ url: URL) -> String? {
         guard let group = cull.group(for: url) else { return nil }
         let files = visibleMedia
-        let members = CullBrowsing.burstMembers(around: url, rows: cull.rows(for: files), group: group,
+        let members = CullBrowsing.burstMembers(around: url, rows: cull.row(of: url, in: files).map { [$0] } ?? [], group: group,
                                                 order: cull.tiles(for: files, stacksEnabled: false).map(\.url))
         guard members.count > 1, let index = members.firstIndex(of: url) else {
             return "In a burst of \(group.members.count)"

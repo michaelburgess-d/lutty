@@ -49,6 +49,12 @@ public struct PickCandidate<ID: Hashable & Sendable>: Sendable {
         self.isWeak = isWeak
         self.isHandled = isHandled
     }
+
+    /// The same picture under another name, such as its place in a list, which is much quicker to look up than a file.
+    public func identified<Other>(as other: Other) -> PickCandidate<Other> {
+        PickCandidate<Other>(other, mark: mark, cameraStars: cameraStars, burst: burst, score: score, isWeak: isWeak,
+                             isHandled: isHandled)
+    }
 }
 
 /// One place in a pile: a picture, or the best of a burst standing for the rest of it.
@@ -64,6 +70,8 @@ public struct PickRow<ID: Hashable & Sendable>: Equatable, Sendable {
 }
 
 /// The order of the piles and what a mark on a burst settles. Shared by the camera, Cull and the command line.
+/// Cull names pictures by their places in a list. The versions made for that are ten times as quick as the general ones,
+/// which matters on every step through a whole shoot.
 public enum PickOrder {
     /// How many pictures after the one in view keep their place while scores are still arriving.
     public static let steadyAhead = 8
@@ -77,6 +85,7 @@ public enum PickOrder {
     ///
     /// `shown` and `current` are the rows on screen and the picture in view. Rows up to it, and the next few, stay where
     /// they are, so nothing moves under the person's hands.
+    @specialized(where ID == Int)
     public static func rows<ID>(_ pile: PickPile, of pictures: [PickCandidate<ID>], shown: [PickRow<ID>] = [],
                                 current: ID? = nil) -> [PickRow<ID>] {
         switch pile {
@@ -87,6 +96,7 @@ public enum PickOrder {
     }
 
     /// The rows of the review pile in their own order, before anything keeps its place.
+    @specialized(where ID == Int)
     public static func review<ID>(_ pictures: [PickCandidate<ID>]) -> [PickRow<ID>] {
         let settled = settledBursts(pictures)
         // Works with places instead of copies, because this runs after every mark on a whole shoot.
@@ -114,19 +124,27 @@ public enum PickOrder {
     }
 
     /// `sorted` with the rows up to the picture in view, and the next few, where they were in `shown`.
+    @specialized(where ID == Int)
     public static func steady<ID>(_ sorted: [PickRow<ID>], shown: [PickRow<ID>], current: ID?) -> [PickRow<ID>] {
         guard let current, let now = shown.firstIndex(where: { $0.members.contains(current) }) else { return sorted }
 
         let steady = shown[...min(shown.count - 1, now + steadyAhead)].map(\.id)
-        var byMember: [ID: PickRow<ID>] = [:]
-        for row in sorted { for member in row.members { byMember[member] = row } }
-        var placed: Set<ID> = []
-        var result = steady.compactMap { byMember[$0] }.filter { placed.insert($0.id).inserted }
-        result += sorted.filter { placed.insert($0.id).inserted }
+        // Works with places instead of copies, because this runs on every step through a whole shoot.
+        var places: [ID: Int] = [:]
+        places.reserveCapacity(sorted.count)
+        for (place, row) in sorted.enumerated() { for member in row.members { places[member] = place } }
+        var isPlaced = Array(repeating: false, count: sorted.count), result: [PickRow<ID>] = []
+        result.reserveCapacity(sorted.count)
+        for place in steady.lazy.compactMap({ places[$0] }) where !isPlaced[place] {
+            isPlaced[place] = true
+            result.append(sorted[place])
+        }
+        for place in sorted.indices where !isPlaced[place] { result.append(sorted[place]) }
         return result
     }
 
     /// Bursts with at least one five-star picture. The rest of such a burst needs no decision, and is not rejected.
+    @specialized(where ID == Int)
     public static func settledBursts<ID>(_ pictures: [PickCandidate<ID>]) -> Set<String> {
         Set(pictures.lazy.filter { $0.mark == .pick }.compactMap(\.burst))
     }

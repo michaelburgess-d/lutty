@@ -122,7 +122,18 @@ public enum CullBrowsing {
     public static func rows(_ filter: CullFilter, of pictures: [PickCandidate<URL>], analyses: [URL: CullAnalysis],
                             membership: [URL: CullGroup], shown: [PickRow<URL>] = [],
                             current: URL? = nil, review: [PickRow<URL>]? = nil) -> [PickRow<URL>] {
-        var rows: [PickRow<URL>]
+        rows(filter, of: pictures, isBest: { membership[$0]?.bestURL == $0 },
+             hasProblem: { analyses[$0].map { $0.analysisFailed || !$0.issues.isEmpty } ?? false },
+             shown: shown, current: current, review: review)
+    }
+
+    /// As above, for pictures known by any name. The app uses their places in the list, because comparing the files of a
+    /// whole shoot on every step takes too long.
+    @specialized(where ID == Int)
+    public static func rows<ID>(_ filter: CullFilter, of pictures: [PickCandidate<ID>], isBest: (ID) -> Bool,
+                                hasProblem: (ID) -> Bool, shown: [PickRow<ID>] = [], current: ID? = nil,
+                                review: [PickRow<ID>]? = nil) -> [PickRow<ID>] {
+        var rows: [PickRow<ID>]
         if filter == .unreviewed {
             // When the best of a burst is rejected, the next one takes over its place.
             let open = Set(pictures.lazy.filter { $0.mark == .unmarked }.map(\.id))
@@ -134,8 +145,8 @@ public enum CullBrowsing {
             rows = pictures.filter { picture in
                 switch filter {
                 case .rejects: picture.mark == .reject
-                case .best: membership[picture.id]?.bestURL == picture.id
-                default: analyses[picture.id].map { $0.analysisFailed || !$0.issues.isEmpty } ?? false
+                case .best: isBest(picture.id)
+                default: hasProblem(picture.id)
                 }
             }.map { PickRow(id: $0.id, members: [$0.id]) }
         }
@@ -149,15 +160,42 @@ public enum CullBrowsing {
     /// The tiles for `rows`. A burst's row is one tile until the person opens it, and then its other pictures follow.
     public static func tiles(_ rows: [PickRow<URL>], bursts: [URL: String], stacksEnabled: Bool,
                              expanded: Set<String>) -> [CullTile] {
-        rows.flatMap { row -> [CullTile] in
-            let key = bursts[row.id]
+        tiles(rows, url: { $0 }, burst: { bursts[$0] }, stacksEnabled: stacksEnabled, expanded: expanded)
+    }
+
+    /// As above, for pictures known by any name.
+    @specialized(where ID == Int)
+    public static func tiles<ID>(_ rows: [PickRow<ID>], url: (ID) -> URL, burst: (ID) -> String?, stacksEnabled: Bool,
+                                 expanded: Set<String>) -> [CullTile] {
+        var tiles: [CullTile] = []
+        tiles.reserveCapacity(rows.count)
+        for row in rows {
+            let key = burst(row.id)
             guard stacksEnabled, row.members.count > 1, let key else {
-                return row.members.map { CullTile(url: $0, groupKey: key) }
+                for member in row.members { tiles.append(CullTile(url: url(member), groupKey: key)) }
+                continue
             }
             let isExpanded = expanded.contains(key)
-            let head = CullTile(url: row.id, groupKey: key, memberCount: row.members.count, isStackHead: true, isExpanded: isExpanded)
-            return [head] + (isExpanded ? row.members.dropFirst().map { CullTile(url: $0, groupKey: key) } : [])
+            tiles.append(CullTile(url: url(row.id), groupKey: key, memberCount: row.members.count, isStackHead: true,
+                                  isExpanded: isExpanded))
+            guard isExpanded else { continue }
+            for member in row.members.dropFirst() { tiles.append(CullTile(url: url(member), groupKey: key)) }
         }
+        return tiles
+    }
+
+    /// The place in `tiles`, made from `rows`, of each of `count` pictures known by their places in a list. Nil for one that
+    /// has no tile of its own.
+    public static func tilePlaces(_ tiles: [CullTile], of rows: [PickRow<Int>], count: Int) -> [Int?] {
+        var places = [Int?](repeating: nil, count: count), tile = 0
+        for row in rows {
+            let isClosed = tiles[tile].isStackHead && !tiles[tile].isExpanded
+            for member in row.members.prefix(isClosed ? 1 : row.members.count) {
+                places[member] = tile
+                tile += 1
+            }
+        }
+        return places
     }
 
     /// What a mark on `url`, the picture in view, changes. Only a closed burst with its best picture in view is marked
@@ -199,17 +237,20 @@ public enum CullBrowsing {
 
     /// The picture `step` places after or before `current` in its burst, so ⌥← and ⌥→ walk an open burst as it is drawn.
     /// Pictures that `order` leaves out are skipped. Nil at either end.
-    public static func stepInBurst(from current: URL, rows: [PickRow<URL>], group: CullGroup, order: [URL],
+    public static func stepInBurst(from current: URL, rows: [PickRow<URL>], group: CullGroup, order: @autoclosure () -> [URL],
                                    step: Int) -> URL? {
-        let members = burstMembers(around: current, rows: rows, group: group, order: order)
+        let members = burstMembers(around: current, rows: rows, group: group, order: order())
         guard let index = members.firstIndex(of: current), members.indices.contains(index + step) else { return nil }
         return members[index + step]
     }
 
     /// A burst's pictures as they are drawn: the best first when the pile shows it as one, otherwise in display order.
-    public static func burstMembers(around current: URL, rows: [PickRow<URL>], group: CullGroup, order: [URL]) -> [URL] {
-        rows.first { $0.members.count > 1 && $0.members.contains(current) }?.members
-            ?? { let burst = Set(group.members); return order.filter(burst.contains) }()
+    /// `order` is only worked out in the second case.
+    public static func burstMembers(around current: URL, rows: [PickRow<URL>], group: CullGroup,
+                                    order: @autoclosure () -> [URL]) -> [URL] {
+        if let row = rows.first(where: { $0.members.count > 1 && $0.members.contains(current) }) { return row.members }
+        let burst = Set(group.members)
+        return order().filter(burst.contains)
     }
 
     /// The next `limit` items to analyse: outward from `around` in `order` (the item, then its neighbours on
