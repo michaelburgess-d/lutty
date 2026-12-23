@@ -3,31 +3,67 @@
 /// Each key is looked up as a key press is, so a row never names a key that another command would take.
 public struct ShortcutGuide: Equatable, Sendable {
     public struct Key: Hashable, Sendable {
-        public let command: KeyCommand
+        /// A `KeyCommand`'s id, or the name of a key on a screen with keys of its own. A `ControlKey` has the same one.
+        public let id: String
+        /// Nil on a screen with keys of its own, such as the Camera page.
+        public let command: KeyCommand?
         public let chord: ShortcutChord
         public let title: String
+        /// It works only while it is held.
+        public let holds: Bool
         /// Why the key can't run now.
         public let unavailable: String?
+
+        init(command: KeyCommand, chord: ShortcutChord, title: String, unavailable: String?) {
+            id = command.id
+            self.command = command
+            self.chord = chord
+            self.title = title
+            holds = if case .action(let action) = command { action.holds } else { false }
+            self.unavailable = unavailable
+        }
+
+        public init(id: String, chord: ShortcutChord, title: String, holds: Bool = false) {
+            self.id = id
+            command = nil
+            self.chord = chord
+            self.title = title
+            self.holds = holds
+            unavailable = nil
+        }
     }
 
     /// One command, or a few that belong together.
     public struct Row: Identifiable, Equatable, Sendable {
         public let title: String
         public let keys: [Key]
-        public var id: String { keys[0].command.id + " " + keys[0].chord.display }
+        public var id: String { keys[0].id + " " + keys[0].chord.display }
         public var unavailable: String? {
             keys.allSatisfy { $0.unavailable != nil } ? keys[0].unavailable : nil
         }
-        /// The command, when the row has only one.
-        public var command: KeyCommand? {
-            Set(keys.map(\.command)).count == 1 && (keys.count == 1 || keys[0].command.isAction) ? keys[0].command : nil
+        /// The key a click on the row stands for. Nil when its keys do different things, or work only while held.
+        public var single: Key? {
+            guard !keys[0].holds, Set(keys.map(\.id)).count == 1 else { return nil }
+            // One fixed key can mean several things, such as the digits that choose a project type.
+            if keys.count > 1, case .fixed? = keys[0].command { return nil }
+            return keys[0]
+        }
+
+        public init(title: String, keys: [Key]) {
+            self.title = title
+            self.keys = keys
         }
     }
 
     public struct Section: Identifiable, Equatable, Sendable {
         public let title: String
-        public fileprivate(set) var rows: [Row]
+        public let rows: [Row]
         public var id: String { title }
+
+        public init(title: String, rows: [Row]) {
+            self.title = title
+            self.rows = rows
+        }
     }
 
     /// "Shortcuts in Video".
@@ -37,6 +73,13 @@ public struct ShortcutGuide: Equatable, Sendable {
     public let everywhere: [Section]
 
     public var rows: [Row] { (onScreen + everywhere).flatMap(\.rows) }
+
+    /// For a screen with keys of its own, which cover the window and everyone else's keys.
+    public init(title: String, onScreen: [Section]) {
+        self.title = title
+        self.onScreen = onScreen
+        everywhere = []
+    }
 
     /// - Parameters:
     ///   - place: What the screen is called, such as "Video". Nil: the page's own name.
@@ -210,8 +253,4 @@ public struct ShortcutGuide: Equatable, Sendable {
         ("Save Project or Save As", [.saveProject, .saveProjectAs]),
         ("New or Open Project", [.newProject, .openProject]),
     ]
-}
-
-extension KeyCommand {
-    var isAction: Bool { if case .action = self { true } else { false } }
 }
