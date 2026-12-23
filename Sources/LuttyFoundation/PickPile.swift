@@ -1,0 +1,127 @@
+import Foundation
+
+/// What a person decided about a photo or clip. A pick is a five-star picture, as it is on the camera.
+public enum MediaMark: String, CaseIterable, Codable, Sendable {
+    case unmarked, pick, reject
+
+    public var title: String {
+        switch self {
+        case .unmarked: "No Stars"
+        case .pick: "Five Stars"
+        case .reject: "Reject"
+        }
+    }
+
+    /// What counts when the person chose nothing in Lutty: five stars given on the camera are a pick.
+    public init(chosen: MediaMark?, cameraStars: Int) {
+        self = chosen ?? (cameraStars >= 5 ? .pick : .unmarked)
+    }
+}
+
+/// The three piles a shoot is sorted into. The raw values are the keys that open them.
+public enum PickPile: Int, CaseIterable, Identifiable, Sendable {
+    case picks = 1, review, all
+    public var id: Self { self }
+}
+
+/// What sorting needs to know about one picture, whether it is a file, or still on the card.
+public struct PickCandidate<ID: Hashable & Sendable>: Sendable {
+    public var id: ID
+    public var mark: MediaMark
+    /// Stars given on the camera, 0 to 5. Lutty shows them and never changes them.
+    public var cameraStars: Int
+    /// The burst it belongs to, or nil.
+    public var burst: String?
+    /// How good it looks, higher is better. Nil until it is scored.
+    public var score: Float?
+    /// Blurred, badly exposed or not really a photo.
+    public var isWeak: Bool
+    /// Already delivered or imported, so it is not asked about again.
+    public var isHandled: Bool
+
+    public init(_ id: ID, mark: MediaMark = .unmarked, cameraStars: Int = 0, burst: String? = nil, score: Float? = nil,
+                isWeak: Bool = false, isHandled: Bool = false) {
+        self.id = id
+        self.mark = mark
+        self.cameraStars = cameraStars
+        self.burst = burst
+        self.score = score
+        self.isWeak = isWeak
+        self.isHandled = isHandled
+    }
+}
+
+/// One place in a pile: a picture, or the best of a burst standing for the rest of it.
+public struct PickRow<ID: Hashable & Sendable>: Equatable, Sendable {
+    public var id: ID
+    /// The pictures it stands for, itself first. Marks made on a burst nobody opened apply as `PickOrder` says.
+    public var members: [ID]
+}
+
+/// The order of the piles and what a mark on a burst settles. Shared by the camera, Cull and the command line.
+public enum PickOrder {
+    /// How many pictures after the one in view keep their place while scores are still arriving.
+    public static let steadyAhead = 8
+
+    /// The rows of a pile, for `pictures` in display order.
+    ///
+    /// - Picks are in display order.
+    /// - Review holds what is still undecided. A burst is one row, and leaves once one of its pictures has five stars.
+    ///   Pictures with one to four camera stars come first, most stars first, and weak ones come last.
+    /// - All holds everything, each picture by itself.
+    ///
+    /// `shown` and `current` are the rows on screen and the picture in view. Rows up to it, and the next few, stay where
+    /// they are, so nothing moves under the person's hands.
+    public static func rows<ID>(_ pile: PickPile, of pictures: [PickCandidate<ID>], shown: [PickRow<ID>] = [],
+                                current: ID? = nil) -> [PickRow<ID>] {
+        switch pile {
+        case .all: return pictures.map { PickRow(id: $0.id, members: [$0.id]) }
+        case .picks: return pictures.filter { $0.mark == .pick }.map { PickRow(id: $0.id, members: [$0.id]) }
+        case .review: break
+        }
+        let settled = settledBursts(pictures)
+        let open = pictures.filter { $0.mark == .unmarked && !$0.isHandled && !($0.burst.map(settled.contains) ?? false) }
+        var bursts: [String: [PickCandidate<ID>]] = [:]
+        for picture in open { if let burst = picture.burst { bursts[burst, default: []].append(picture) } }
+
+        // Zero is the main part. One to four camera stars come before it and weak pictures after it.
+        var tiers: [Int: [PickRow<ID>]] = [:], seen: Set<String> = []
+        for picture in open {
+            var head = picture, members = [picture.id]
+            if let burst = picture.burst, let all = bursts[burst] {
+                guard seen.insert(burst).inserted else { continue }
+                head = all.reduce(all[0]) { isBetter($1, than: $0) ? $1 : $0 }
+                members = [head.id] + all.map(\.id).filter { $0 != head.id }
+            }
+            let tier = head.cameraStars > 0 ? -min(4, head.cameraStars) : head.isWeak ? 1 : 0
+            tiers[tier, default: []].append(PickRow(id: head.id, members: members))
+        }
+        let sorted = tiers.keys.sorted().flatMap { tiers[$0] ?? [] }
+        guard let current, let now = shown.firstIndex(where: { $0.members.contains(current) }) else { return sorted }
+
+        let steady = shown[...min(shown.count - 1, now + steadyAhead)].map(\.id)
+        var byMember: [ID: PickRow<ID>] = [:]
+        for row in sorted { for member in row.members { byMember[member] = row } }
+        var placed: Set<ID> = []
+        var result = steady.compactMap { byMember[$0] }.filter { placed.insert($0.id).inserted }
+        result += sorted.filter { placed.insert($0.id).inserted }
+        return result
+    }
+
+    /// Bursts with at least one five-star picture. The rest of such a burst needs no decision, and is not rejected.
+    public static func settledBursts<ID>(_ pictures: [PickCandidate<ID>]) -> Set<String> {
+        Set(pictures.lazy.filter { $0.mark == .pick }.compactMap(\.burst))
+    }
+
+    /// What a mark on `row` changes. Rejecting a burst that was not opened rejects all of it, because its best was on
+    /// screen. Five stars and clearing always mean the one picture in view.
+    public static func targets<ID>(_ mark: MediaMark, on row: PickRow<ID>, isOpen: Bool) -> [ID] {
+        mark == .reject && !isOpen ? row.members : [row.id]
+    }
+
+    private static func isBetter<ID>(_ one: PickCandidate<ID>, than other: PickCandidate<ID>) -> Bool {
+        if one.cameraStars != other.cameraStars { return one.cameraStars > other.cameraStars }
+        if one.isWeak != other.isWeak { return other.isWeak }
+        return (one.score ?? -1) > (other.score ?? -1)
+    }
+}

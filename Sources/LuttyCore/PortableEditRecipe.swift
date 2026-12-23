@@ -33,12 +33,6 @@ public enum RecipeGroup: String, CaseIterable, Codable, Hashable, Sendable {
     }
 }
 
-public enum MediaMark: String, CaseIterable, Codable, Sendable {
-    case unmarked, pick, reject
-
-    public var title: String { rawValue.capitalized }
-}
-
 public struct PortableEditRecipe: Codable, Equatable, Identifiable, Sendable {
     /// Source profile payload for version 10 `.source` recipes (Input Profile, Log Rendering, Technical Look LUT).
     public struct SourcePayload: Codable, Equatable, Sendable {
