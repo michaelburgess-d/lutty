@@ -456,19 +456,14 @@ enum ProjectCommands {
                 if opened.manifest.kind == .reel {
                     let addedPictures = addedURLs.filter { pictures.contains($0.path) }
                     var unify = opened.unifyState ?? ProjectUnifyState()
-                    let untouched = await newReelState([]).commit
-                    if opened.unifyState == nil || unify.commit == untouched {
-                        // The first media sets the shape of a new, untouched Reel, as it does in the app.
-                        unify.commit = await newReelState(addedPictures.map { UnifySource(url: $0) }).commit
-                    } else {
-                        let files = unify.commit.files + addedPictures
-                        var options = unify.commit.options
-                        if unify.canvasFollowsMedia {
-                            options.canvas = await newReelState(files.map { UnifySource(url: $0) }).commit.options.canvas
-                        }
-                        unify.commit = UnifyCommit(files: files, options: options)
+                    let files = unify.commit.files + addedPictures
+                    var options = unify.commit.options
+                    // The first media sets the shape of a new Reel, as it does in the app, unless someone picked one.
+                    if !addedPictures.isEmpty, opened.unifyState == nil || unify.canvasFollowsMedia {
+                        options.canvas = await newReelState(files.map { UnifySource(url: $0) }).commit.options.canvas
+                        unify.canvasFollowsMedia = false
                     }
-                    unify.canvasFollowsMedia = false
+                    unify.commit = UnifyCommit(files: files, options: options)
                     try ProjectPackageStore.saveUnifyState(unify, in: opened.packageURL)
                     opened.unifyState = unify
                 }
@@ -640,37 +635,7 @@ enum ProjectCommands {
             if !mapping.isEmpty {
                 remappedEditCount = try await opened.libraryStore.remapFilePaths(mapping)
 
-                if var unify = opened.unifyState {
-                    var changed = false
-                    let remappedFiles = unify.commit.files.map { fileURL -> URL in
-                        let key = LibraryPathKey.normalizedFilePath(fileURL.path)
-                        if let replacement = mapping[key], replacement != key {
-                            changed = true
-                            return URL(fileURLWithPath: replacement)
-                        }
-                        return fileURL
-                    }
-                    if changed {
-                        unify.commit = UnifyCommit(files: remappedFiles, options: unify.commit.options)
-                        try ProjectPackageStore.saveUnifyState(unify, in: opened.packageURL)
-                        opened.unifyState = unify
-                    }
-                }
-
-                if var composite = opened.compositeProject {
-                    var changed = false
-                    for idx in composite.sources.indices {
-                        let key = LibraryPathKey.normalizedFilePath(composite.sources[idx].path)
-                        if let replacement = mapping[key], replacement != key {
-                            composite.sources[idx].path = replacement
-                            changed = true
-                        }
-                    }
-                    if changed {
-                        try ProjectPackageStore.saveCompositeProject(composite, in: opened.packageURL)
-                        opened.compositeProject = composite
-                    }
-                }
+                try relinkCompositions(ProjectPathRemap(files: mapping), in: &opened)
             }
 
             return [
@@ -679,6 +644,20 @@ enum ProjectCommands {
                 "new": newNormalized,
                 "remappedEditCount": remappedEditCount,
             ]
+        }
+    }
+
+    /// Points a project's Reel and Composite at files that were relinked, as the app does, and saves them.
+    static func relinkCompositions(_ moves: ProjectPathRemap, in opened: inout OpenedProjectPackage) throws {
+        if let unify = opened.unifyState, let relinked = try moves.updated(unify) {
+            try ProjectPackageStore.saveUnifyState(relinked, in: opened.packageURL)
+            opened.unifyState = relinked
+        }
+        if let composite = opened.compositeProject,
+           let relinked = try moves.updated(composite, relativeTo: effectiveCompositeBaseDirectory(
+               for: composite, packageURL: opened.packageURL)) {
+            try ProjectPackageStore.saveCompositeProject(relinked, in: opened.packageURL)
+            opened.compositeProject = relinked
         }
     }
 
@@ -1661,9 +1640,10 @@ enum ProjectCommands {
         return .feed4x5
     }
 
-    /// A new Reel of `sources`, whose shape follows them as it does in the app.
+    /// A new Reel of `sources`, whose shape follows them as it does in the app. An empty one waits for its first media.
     private static func newReelState(_ sources: [UnifySource]) async -> ProjectUnifyState {
-        ProjectUnifyState(commit: UnifyCommit(files: sources.map(\.url), options: await UnifyOptions.newReel(of: sources)))
+        ProjectUnifyState(commit: UnifyCommit(files: sources.map(\.url), options: await UnifyOptions.newReel(of: sources)),
+                          canvasFollowsMedia: sources.isEmpty)
     }
 
     /// `files` with the project's edits, since a crop can turn a wide picture upright.

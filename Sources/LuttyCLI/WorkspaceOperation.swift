@@ -48,6 +48,9 @@ struct WorkspaceOperation {
         if id == "shots split" {
             return try await ShotCommands.split(command, state: state)
         }
+        if id == "shots grade list" || id == "shots grade show" {
+            return try await ShotGradingCommands.run(command, state: state)
+        }
         if id == "media versions" {
             return try await MediaVersionsCommands.run(command, state: state)
         }
@@ -107,6 +110,8 @@ struct WorkspaceOperation {
             return try PictureCommands.run(command, state: state)
         case "picture stabilize":
             return try await StabilisationCommands.run(command, state: state)
+        case "shots grade set", "shots grade reset":
+            return try await ShotGradingCommands.run(command, state: state)
         case "text add", "text set", "text remove":
             return try await TextCommands.run(command, state: state)
         case "style layers add", "style layers add-adjustment", "style layers move-adjustments",
@@ -376,6 +381,8 @@ struct WorkspaceOperation {
             return try await editGeometry()
         case "style auto":
             return try await autoStyleControls()
+        case "auto bias clear":
+            return try AutoBiasCommands.clear(command, state: state)
         case "auto bias update":
             return try await AutoBiasCommands.updateWithMetadata(command, state: state)
         case "grade analyze":

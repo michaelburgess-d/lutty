@@ -464,12 +464,7 @@ extension Workspace {
                     recentFolders.removeAll { $0 == folder }
                     recentFolders.insert(folder, at: 0)
                     recentFolders = Array(recentFolders.prefix(LuttySettings.shared.recentFoldersLimit))
-                    let normalizedRecents = recentFolders.map { LibraryPathKey.normalizedFolderPath($0.path) }
-                    if libraryGlobal.recentFolders != normalizedRecents {
-                        libraryGlobal.recentFolders = normalizedRecents
-                        pendingLibraryMutations.recentFolders = normalizedRecents
-                        scheduleLibraryWrite()
-                    }
+                    saveRecentFolder(folder)
                     mediaDates = [:]
                     posterCache.clearEntries()
                     posters.reset()

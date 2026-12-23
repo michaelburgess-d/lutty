@@ -332,7 +332,17 @@ extension WorkspaceOperation {
         case "media open": try state.open(args[0], recursive: command["recursive"] != nil)
         case "media add", "media drop": try state.add(args, drop: id == "media drop")
         case "media filter": try state.filter.update(command)
-        case "media select": try state.select(state.items(args), extend: command["extend"] != nil)
+        case "media select":
+            let clears = command["clear"] != nil
+            guard clears == args.isEmpty, !(clears && command["extend"] != nil) else {
+                throw CLIError.usage("Name the files to select, or use --clear by itself.")
+            }
+            if clears {
+                // The current file stays, as it does in the app.
+                state.selected = []
+            } else {
+                try state.select(state.items(args), extend: command["extend"] != nil)
+            }
         case "media move":
             let direction = try command.choice(args[0], from: ["previous", "next"], label: "direction")
             let files = state.filtered()

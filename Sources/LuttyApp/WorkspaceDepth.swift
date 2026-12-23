@@ -103,7 +103,7 @@ enum DepthStatus: Equatable {
     case failed(String)
 }
 
-/// Edited-timeline coverage spans, shot boundaries, and `DepthFocusKeyframe` markers for `TimelineEditor`.
+/// Edited-timeline coverage spans, shot boundaries, and `DepthFocusKeyframe` markers for the timeline.
 struct DepthTimelineCoverage: Equatable {
     struct Span: Equatable, Identifiable {
         let id: Int
@@ -558,7 +558,7 @@ extension Workspace {
         return depthSession.status
     }
 
-    /// Edited-timeline depth coverage and `DepthFocusKeyframe` markers rendered in `TimelineEditor`.
+    /// Edited-timeline depth coverage and `DepthFocusKeyframe` markers rendered in the timeline.
     var depthTimelineCoverage: DepthTimelineCoverage? {
         guard isVideo, duration > 0, sourceDuration > 0 else { return nil }
         let track = grade.depthMap?.track

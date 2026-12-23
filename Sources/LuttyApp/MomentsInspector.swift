@@ -4,7 +4,7 @@ import SwiftUI
 // Single-clip Moments timeline cutting (`media.moments`) lives in `Video › Edit` (`VideoEditPanel`, Plan 109)
 // rather than `MediaPanel` (Plan 119 boundary). Media keeps folder/clip-level discovery (`MomentHeatStripView`,
 // `Sort: Score/Moments`, `Filter: Moments`, and `Library › Find Moments in Videos`), while `VideoEditPanel` and
-// `TimelineEditor` share `MomentsInspectorSection`, `MomentActionMenuItems`, and the availability predicates below.
+// the timeline share `MomentsInspectorSection`, `MomentActionMenuItems`, and the availability predicates below.
 
 /// `Video › Edit` inspector disclosure (`media.moments`) for running Automatic Moments and reviewing,
 /// keeping, dismissing, or cutting to the current video's resolved moments.
@@ -302,7 +302,7 @@ struct MomentHeatStripView: View {
     }
 }
 
-/// Shared menu items mounted in `TimelineEditor`'s Timeline Sections menu.
+/// Shared menu items mounted in the timeline's Sections menu.
 /// Every item's enabled state and its reason come from the one `ActionAvailability` per action
 /// (`UX-010`): the reason rides in the item's help tag and, for Keep Only, inline in parentheses.
 /// When one cause — no moments yet — blocks the playback group, a single unselectable header

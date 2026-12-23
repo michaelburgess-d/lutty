@@ -230,6 +230,23 @@ struct StabilisationTests {
         #expect(abs(shift.dx - 3.0) < 0.75)
         #expect(abs(shift.dy - 2.0) < 0.75)
 
+        // A hard shake moves further than Vision's own search reaches, with or without a turn.
+        for (tx, ty, degrees) in [(25.0, 0.0, 0.0), (-24, 14, 1)] {
+            let radians = degrees * .pi / 180
+            let large = try Self.makeBuffer(width: 640, height: 360) {
+                Self.scenePixel($0, $1, width: 640, height: 360)
+            }
+            let shaken = try Self.makeBuffer(width: 640, height: 360) {
+                Self.scenePixel($0, $1, width: 640, height: 360, tx: tx, ty: ty, angleRadians: radians)
+            }
+            let shake = StabilisationAnalyzer.registerPair(
+                previous: large, current: shaken, sourceDimensions: CGSize(width: 1920, height: 1080)
+            )
+            #expect(shake.confidence > 0)
+            #expect(abs(shake.dx - tx * 3) < 2 && abs(shake.dy - ty * 3) < 2, "Read \(shake.dx), \(shake.dy)")
+            #expect(abs(shake.dAngle - radians) < 0.005)
+        }
+
         // Three degrees anticlockwise.
         let angle = 3.0 * Double.pi / 180.0
         let rotated = try Self.makeBuffer(width: width, height: height) {

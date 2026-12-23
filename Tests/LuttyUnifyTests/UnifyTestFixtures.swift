@@ -100,8 +100,13 @@ func writeMovie(_ url: URL, videoSeconds: Double, sounds: [MovieSound]) async th
         writer.add(video)
     }
     let formats = try sounds.map { sound in
-        try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(sound.rate),
-                                   channels: AVAudioChannelCount(sound.channels), interleaved: true))
+        // Four channels need a layout, and one that folds down to stereo, or their sound would never be heard.
+        if sound.channels == 4, let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_Quadraphonic) {
+            return AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(sound.rate), interleaved: true,
+                                 channelLayout: layout)
+        }
+        return try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(sound.rate),
+                                          channels: AVAudioChannelCount(sound.channels), interleaved: true))
     }
     let inputs = zip(sounds, formats).map { sound, format in
         AVAssetWriterInput(mediaType: .audio, outputSettings: sound.pcm ? nil : [

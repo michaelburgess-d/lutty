@@ -102,14 +102,12 @@ public enum QuickDelivery {
         let canvas = photo.canvas, part = crop(photo, target: target, engine: engine)
         let crop = CropGeometry.pixels(part, in: canvas)
         let size = size(of: crop.size, target: target)
-        let fillsFrame = size == target.frame
         let plan = ProductionExport.Plan(
             width: Int(size.width), height: Int(size.height), crop: crop,
             normalizedCrop: CarouselSplitPlan.clampedUnitRect(x: (crop.minX - canvas.minX) / canvas.width,
                                                               y: (crop.minY - canvas.minY) / canvas.height,
                                                               width: crop.width / canvas.width, height: crop.height / canvas.height),
-            // Any other name than `imageio` lets a crop that is a pixel off cover its frame instead of leaving a line.
-            codec: "jpeg", container: "jpeg", backend: fillsFrame ? "quick-delivery" : "imageio", preservesAlpha: false,
+            codec: "jpeg", container: "jpeg", backend: "imageio", preservesAlpha: false,
             jpegBackground: nil, framesPerSecond: nil, frameRate: nil, regridsFrameRate: false, duration: nil, videoBitrate: nil,
             audioBitrate: nil, audioMode: .none, jpegQuality: target.quality, estimatedBytes: nil, targetBytes: nil,
             compressionRatio: nil, qualityLoss: nil, warnings: [], stillBitDepth: 8)

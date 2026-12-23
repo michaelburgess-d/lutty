@@ -24,6 +24,8 @@ public enum PlaceLookupError: Error, Equatable, Sendable {
 /// persistent saved-name storage and serial opt-in lookup coordination shared by app and CLI.
 public enum MediaPlaces {
     public static let clusterRadiusKilometers = 2.0
+    /// How far a town may be from a sea for a group's label to say "Sea, near Town".
+    static let nearbyTownKilometers = 25.0
     public static let earthRadiusKilometers = 6_371.0
     public static let noLocationTitle = "No location"
 
@@ -566,21 +568,31 @@ public enum MediaPlaces {
     }
 
     /// Summarizes saved place names across a group's coordinates without returning raw coordinates.
+    /// A sea is joined to a town only when the group has a place in each that are close together.
     public static func groupPlaceLabel(
         for coordinates: [Coordinate],
         savedNames: SavedNames,
         withinKilometers: Double = clusterRadiusKilometers
     ) -> String? {
         var unique: [String] = []
-        var seenLowercased: Set<String> = []
+        var found: [String: [Coordinate]] = [:]
         for coordinate in coordinates {
             guard let raw = savedNames.nearestName(for: coordinate, withinKilometers: withinKilometers) else {
                 continue
             }
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
-            if seenLowercased.insert(trimmed.lowercased()).inserted {
+            if found[trimmed.lowercased()] == nil {
                 unique.append(trimmed)
+            }
+            found[trimmed.lowercased(), default: []].append(coordinate)
+        }
+
+        func isTown(_ name: String, near ocean: String) -> Bool {
+            guard !isSeaOrOceanName(name), !isQualifiedPlaceName(name) else { return false }
+            let shore = found[name.lowercased()] ?? []
+            return (found[ocean.lowercased()] ?? []).contains { sea in
+                shore.contains { isWithinDistance(sea, $0, kilometers: nearbyTownKilometers) }
             }
         }
 
@@ -595,14 +607,14 @@ public enum MediaPlaces {
             if firstIsOcean != secondIsOcean {
                 let ocean = firstIsOcean ? unique[0] : unique[1]
                 let town = firstIsOcean ? unique[1] : unique[0]
-                if !isQualifiedPlaceName(town) {
+                if isTown(town, near: ocean) {
                     return "\(ocean), near \(town)"
                 }
             }
             return "\(unique[0]), \(unique[1])"
         default:
             if isSeaOrOceanName(unique[0]),
-               let town = unique.dropFirst().first(where: { !isSeaOrOceanName($0) && !isQualifiedPlaceName($0) }) {
+               let town = unique.dropFirst().first(where: { isTown($0, near: unique[0]) }) {
                 return "\(unique[0]), near \(town) +\(unique.count - 2)"
             }
             return "\(unique[0]) +\(unique.count - 1)"

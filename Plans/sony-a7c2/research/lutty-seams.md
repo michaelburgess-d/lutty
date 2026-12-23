@@ -248,7 +248,7 @@ Then `engine.context.render(_:to:bounds:colorSpace:)` into an IOSurface-backed b
 
 PTP live view is JPEG. Decode with `CIImage(data:)` and use `.display`. If the camera sends S-Log3 codes without its own display assist, force `[.colorSpace: GradeEngine.rec709]` and use `.slog3Cine`. Which one the camera sends must be tested on hardware **(unverified)**. Rendering a log look over an already display-rendered image would double the transform.
 
-**Cost: an estimate, not a measurement.** At about 1024×680, the graph should take a few milliseconds of GPU time, and JPEG decode and USB transfer will probably dominate. The nearest evidence is a composite playback benchmark that held 30 fps at 1080p and 4K with three or four sources, in `Docs/OPEN_ISSUES.md:490`. Strip spatial effects from the live grade, or pre-bake the look to a `Cube` once per change for a predictable cost. The baker gives you that for free. Never call Auto analysis per frame.
+**Cost: an estimate, not a measurement.** At about 1024×680, the graph should take a few milliseconds of GPU time, and JPEG decode and USB transfer will probably dominate. The nearest evidence is a composite playback benchmark that held 30 fps at 1080p and 4K with three or four sources. Strip spatial effects from the live grade, or pre-bake the look to a `Cube` once per change for a predictable cost. The baker gives you that for free. Never call Auto analysis per frame.
 
 ### Tests
 

@@ -170,59 +170,6 @@ public struct SystemRecordCaptureBackendFactory: RecordCaptureBackendFactory {
 
 // MARK: - Adapter Configuration
 
-/// Configuration for an active camera and/or microphone capture take.
-public struct RecordAVCaptureConfiguration: Equatable, Sendable {
-    public let sessionDirectory: URL
-    public let name: String
-    public let id: UUID
-    public let createdAt: Date?
-    public let clockKind: RecordClock.Kind
-    public let createSessionDirectory: Bool
-    public let camera: RecordCaptureVideoConfig?
-    public let cameraDeviceID: String?
-    public let microphone: RecordCaptureAudioConfig?
-    public let microphoneDeviceID: String?
-    public let permissionPolicy: RecordCapturePermissionPolicy
-    public let operationTimeout: Duration
-    public let maxAudioGapDuration: Duration
-    public let videoBufferCapacity: Int
-    public let audioBufferCapacity: Int
-
-    public init(
-        sessionDirectory: URL,
-        name: String,
-        id: UUID = UUID(),
-        createdAt: Date? = nil,
-        clockKind: RecordClock.Kind = .hostMonotonic,
-        createSessionDirectory: Bool = true,
-        camera: RecordCaptureVideoConfig? = nil,
-        cameraDeviceID: String? = nil,
-        microphone: RecordCaptureAudioConfig? = nil,
-        microphoneDeviceID: String? = nil,
-        permissionPolicy: RecordCapturePermissionPolicy = .checkOnly,
-        operationTimeout: Duration = .seconds(15),
-        maxAudioGapDuration: Duration = .seconds(5),
-        videoBufferCapacity: Int = 128,
-        audioBufferCapacity: Int = 256
-    ) {
-        self.sessionDirectory = sessionDirectory
-        self.name = name
-        self.id = id
-        self.createdAt = createdAt
-        self.clockKind = clockKind
-        self.createSessionDirectory = createSessionDirectory
-        self.camera = camera
-        self.cameraDeviceID = cameraDeviceID
-        self.microphone = microphone
-        self.microphoneDeviceID = microphoneDeviceID
-        self.permissionPolicy = permissionPolicy
-        self.operationTimeout = operationTimeout
-        self.maxAudioGapDuration = maxAudioGapDuration
-        self.videoBufferCapacity = videoBufferCapacity
-        self.audioBufferCapacity = audioBufferCapacity
-    }
-}
-
 /// Configuration for file-free microphone audio level monitoring.
 public struct RecordAVMonitorConfiguration: Equatable, Sendable {
     public let microphone: RecordCaptureAudioConfig
@@ -246,16 +193,14 @@ public struct RecordAVMonitorConfiguration: Equatable, Sendable {
     }
 }
 
-// MARK: - Capture Controller
+// MARK: - Microphone Meter
 
-/// Orchestrates permission-gated camera and microphone capture (delegating recording lifecycle to
-/// `RecordLiveCaptureCoordinator`) and file-free microphone audio level monitoring.
+/// Runs permission-gated, file-free microphone audio level monitoring before a take.
+/// `RecordLiveCaptureCoordinator` records the take itself.
 public final class RecordAVCaptureController: @unchecked Sendable {
-    public enum State: Equatable, Sendable {
+    private enum State {
         case idle
-        case recording
         case monitoring
-        case finished
         case cancelled
     }
 
@@ -274,32 +219,20 @@ public final class RecordAVCaptureController: @unchecked Sendable {
 
     private let authorizer: any RecordCapturePermissionAuthorizer
     private let backendFactory: any RecordCaptureBackendFactory
-    private let hostClock: any RecordCaptureHostClock
-    private let sinkFactory: @Sendable (RecordCaptureConfiguration) throws -> any RecordCaptureSampleSink
     private let gate = RecordAsyncSerialGate()
 
     private var lifecycle: State = .idle
-    private var activeCoordinator: RecordLiveCaptureCoordinator?
     private var activeMonitoring: ActiveMonitoring?
-    private var cachedFinalSession: RecordSession?
-    private var cachedDriftSnapshot = RecordLiveCaptureDriftSnapshot()
 
     public init(
         authorizer: any RecordCapturePermissionAuthorizer = SystemRecordCapturePermissionAuthorizer(),
-        backendFactory: any RecordCaptureBackendFactory = SystemRecordCaptureBackendFactory(),
-        hostClock: any RecordCaptureHostClock = SystemRecordCaptureHostClock(),
-        sinkFactory: (@Sendable (RecordCaptureConfiguration) throws -> any RecordCaptureSampleSink)? = nil
+        backendFactory: any RecordCaptureBackendFactory = SystemRecordCaptureBackendFactory()
     ) {
         self.authorizer = authorizer
         self.backendFactory = backendFactory
-        self.hostClock = hostClock
-        self.sinkFactory = sinkFactory ?? { config in
-            try RecordCaptureWriter.start(configuration: config)
-        }
     }
 
     deinit {
-        activeCoordinator = nil
         let monitoring = activeMonitoring
         activeMonitoring = nil
 
@@ -322,103 +255,6 @@ public final class RecordAVCaptureController: @unchecked Sendable {
                     }
                 }
             }
-        }
-    }
-
-    public func currentState() async -> State {
-        await gate.withLock {
-            self.lifecycle
-        }
-    }
-
-    public func currentSession() async -> RecordSession? {
-        await gate.withLock {
-            if let coordinator = self.activeCoordinator {
-                return await coordinator.currentSession()
-            }
-            return self.cachedFinalSession
-        }
-    }
-
-    public func activeTakeDirectory() async -> URL? {
-        await gate.withLock {
-            if let coordinator = self.activeCoordinator {
-                return await coordinator.activeTakeDirectory()
-            }
-            return nil
-        }
-    }
-
-    internal func clockDriftSnapshot() async -> RecordLiveCaptureDriftSnapshot {
-        await gate.withLock {
-            if let coordinator = self.activeCoordinator {
-                return await coordinator.clockDriftSnapshot()
-            }
-            return self.cachedDriftSnapshot
-        }
-    }
-
-    /// Gates permissions, prepares and starts camera/microphone backends, opens the capture sink,
-    /// and begins serialized per-stream ingestion via `RecordLiveCaptureCoordinator`.
-    public func start(
-        configuration: RecordAVCaptureConfiguration,
-        onAudioLevel: (@Sendable (RecordAudioMeterReading) -> Void)? = nil,
-        onStreamFault: (@Sendable (RecordStreamKind, RecordInterruption) -> Void)? = nil
-    ) async throws {
-        try await gate.withLock {
-            guard self.lifecycle == .idle else {
-                throw RecordCaptureAdapterError.invalidState(
-                    "Cannot start capture while controller is in state '\(self.lifecycle)'."
-                )
-            }
-
-            let coordinator = RecordLiveCaptureCoordinator(
-                authorizer: self.authorizer,
-                avBackendFactory: self.backendFactory,
-                screenBackendFactory: SystemRecordScreenCaptureBackendFactory(
-                    authorizer: self.authorizer,
-                    hostClock: self.hostClock
-                ),
-                hostClock: self.hostClock,
-                sinkFactory: self.sinkFactory
-            )
-            let liveConfiguration = RecordLiveCaptureConfiguration(
-                sessionDirectory: configuration.sessionDirectory,
-                name: configuration.name,
-                id: configuration.id,
-                createdAt: configuration.createdAt,
-                clockKind: configuration.clockKind,
-                createSessionDirectory: configuration.createSessionDirectory,
-                camera: configuration.camera,
-                cameraDeviceID: configuration.cameraDeviceID,
-                microphone: configuration.microphone,
-                microphoneDeviceID: configuration.microphoneDeviceID,
-                screen: nil,
-                screenOptions: nil,
-                permissionPolicy: configuration.permissionPolicy,
-                operationTimeout: configuration.operationTimeout,
-                maxAudioGapDuration: configuration.maxAudioGapDuration,
-                videoBufferCapacity: configuration.videoBufferCapacity,
-                audioBufferCapacity: configuration.audioBufferCapacity
-            )
-            let adaptedAudioLevel: (@Sendable (RecordAudioMeterSource, RecordAudioMeterReading) -> Void)?
-            if let onAudioLevel {
-                adaptedAudioLevel = { @Sendable source, reading in
-                    if source == .microphone {
-                        onAudioLevel(reading)
-                    }
-                }
-            } else {
-                adaptedAudioLevel = nil
-            }
-
-            try await coordinator.start(
-                configuration: liveConfiguration,
-                onAudioLevel: adaptedAudioLevel,
-                onStreamFault: onStreamFault
-            )
-            self.activeCoordinator = coordinator
-            self.lifecycle = .recording
         }
     }
 
@@ -551,114 +387,25 @@ public final class RecordAVCaptureController: @unchecked Sendable {
         }
     }
 
-    /// Stops active microphone monitoring cleanly and returns the controller to `.idle`. Idempotent.
-    public func stopMonitoring() async {
+    /// Immediately cancels monitoring and stops its backend within `operationTimeout`. Idempotent.
+    public func cancel() async {
         await gate.withLock {
-            guard self.lifecycle == .monitoring, let monitoring = self.activeMonitoring else {
-                return
-            }
+            self.lifecycle = .cancelled
+            guard let monitoring = self.activeMonitoring else { return }
             self.activeMonitoring = nil
-            self.lifecycle = .idle
-
-            if !monitoring.pipeline.gate.isFaultedOrStopInitiated {
+            monitoring.pipeline.gate.closeNormally()
+            monitoring.pipeline.consumerTask.cancel()
+            if !monitoring.pipeline.gate.hasFaultStopInitiated {
                 _ = await RecordBoundedOperation.runBoundedCleanup(
                     monitoring.operationTimeout,
-                    operationName: "stopMonitorBackend",
+                    operationName: "cancelMonitorBackend",
                     stream: .microphone
                 ) {
                     await monitoring.pipeline.backend.stop()
                 }
             }
-            monitoring.pipeline.gate.closeNormally()
-            let drained = await RecordBoundedOperation.runBoundedCleanup(
-                monitoring.operationTimeout,
-                operationName: "drainMonitorConsumer",
-                stream: .microphone
-            ) {
-                await monitoring.pipeline.consumerTask.value
-            }
-            if !drained {
-                monitoring.pipeline.consumerTask.cancel()
-            }
             monitoring.meterContinuation?.finish()
-            if let meterTask = monitoring.meterTask {
-                let meterDrained = await RecordBoundedOperation.runBoundedCleanup(
-                    monitoring.operationTimeout,
-                    operationName: "drainMonitorMeter",
-                    stream: .microphone
-                ) {
-                    await meterTask.value
-                }
-                if !meterDrained {
-                    meterTask.cancel()
-                }
-            }
-        }
-    }
-
-    /// Stops all active capture streams, drains queued samples, finalizes the capture sink, and
-    /// releases exclusive take ownership. Idempotent once finished.
-    @discardableResult
-    public func stop(interruption: RecordInterruption? = nil) async throws -> RecordSession {
-        try await gate.withLock {
-            if self.lifecycle == .finished, let cached = self.cachedFinalSession {
-                return cached
-            }
-            guard self.lifecycle == .recording, let coordinator = self.activeCoordinator else {
-                throw RecordCaptureAdapterError.invalidState(
-                    "Cannot stop capture while controller is in state '\(self.lifecycle)'."
-                )
-            }
-
-            self.activeCoordinator = nil
-            do {
-                let session = try await coordinator.stop(interruption: interruption)
-                self.cachedFinalSession = session
-                self.cachedDriftSnapshot = await coordinator.clockDriftSnapshot()
-                self.lifecycle = .finished
-                return session
-            } catch {
-                self.cachedDriftSnapshot = await coordinator.clockDriftSnapshot()
-                self.lifecycle = .cancelled
-                throw error
-            }
-        }
-    }
-
-    /// Immediately cancels active capture or monitoring, stops backends within `operationTimeout`,
-    /// abandons any open take sink to release `RecordTakeOwner`, and remains idempotent.
-    public func cancel() async {
-        await gate.withLock {
-            if let monitoring = self.activeMonitoring {
-                self.activeMonitoring = nil
-                self.lifecycle = .cancelled
-                monitoring.pipeline.gate.closeNormally()
-                monitoring.pipeline.consumerTask.cancel()
-                if !monitoring.pipeline.gate.hasFaultStopInitiated {
-                    _ = await RecordBoundedOperation.runBoundedCleanup(
-                        monitoring.operationTimeout,
-                        operationName: "cancelMonitorBackend",
-                        stream: .microphone
-                    ) {
-                        await monitoring.pipeline.backend.stop()
-                    }
-                }
-                monitoring.meterContinuation?.finish()
-                monitoring.meterTask?.cancel()
-                return
-            }
-
-            guard let coordinator = self.activeCoordinator else {
-                if self.lifecycle == .idle {
-                    self.lifecycle = .cancelled
-                }
-                return
-            }
-
-            self.activeCoordinator = nil
-            self.lifecycle = .cancelled
-            await coordinator.cancel()
-            self.cachedDriftSnapshot = await coordinator.clockDriftSnapshot()
+            monitoring.meterTask?.cancel()
         }
     }
 
@@ -719,38 +466,6 @@ public final class RecordAVCaptureController: @unchecked Sendable {
         guard configuration.audioBufferCapacity > 0 else {
             throw RecordCaptureAdapterError.invalidConfiguration("Audio buffer capacity must be positive.")
         }
-    }
-
-    // MARK: - Bounded Async Execution Forwarders
-
-    /// Forwards to `RecordBoundedOperation.runBoundedOperation` for source compatibility.
-    internal static func runBoundedOperation<T: Sendable>(
-        _ timeout: Duration,
-        operationName: String,
-        stream: RecordStreamKind? = nil,
-        operation: @escaping @Sendable () async throws -> T
-    ) async throws -> T {
-        try await RecordBoundedOperation.runBoundedOperation(
-            timeout,
-            operationName: operationName,
-            stream: stream,
-            operation: operation
-        )
-    }
-
-    /// Forwards to `RecordBoundedOperation.runBoundedCleanup` for source compatibility.
-    internal static func runBoundedCleanup(
-        _ timeout: Duration,
-        operationName: String,
-        stream: RecordStreamKind? = nil,
-        operation: @escaping @Sendable () async -> Void
-    ) async -> Bool {
-        await RecordBoundedOperation.runBoundedCleanup(
-            timeout,
-            operationName: operationName,
-            stream: stream,
-            operation: operation
-        )
     }
 }
 

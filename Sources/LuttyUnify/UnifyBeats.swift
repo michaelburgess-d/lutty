@@ -16,7 +16,7 @@ public extension Unify {
         let tracks: [AVAssetTrack]
         do {
             duration = try await asset.load(.duration)
-            tracks = try await asset.loadTracks(withMediaType: .audio)
+            tracks = try await UnifySoundTracks.played(in: asset)
         } catch {
             try Task.checkCancellation()
             throw LuttyError.message("Could not read the soundtrack \(url.lastPathComponent).")

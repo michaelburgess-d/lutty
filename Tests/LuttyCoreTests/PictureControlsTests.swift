@@ -190,9 +190,9 @@ private struct Bitmap {
     private let engine = GradeEngine()
 
     private func plan(source: URL = video, preset: String, settings: [String: String] = [:], bounds: CGRect,
-                      ext: String? = nil) throws -> ProductionExport.Plan {
+                      grade: Grade = Grade(), ext: String? = nil) throws -> ProductionExport.Plan {
         try ProductionExport.Configuration(source: source, preset: preset, settings: settings)
-            .resolve(bounds: bounds, grade: Grade(), aspect: "keep", ext: ext ?? (source == Self.video ? "mp4" : "jpg"))
+            .resolve(bounds: bounds, grade: grade, aspect: "keep", ext: ext ?? (source == Self.video ? "mp4" : "jpg"))
     }
 
     private func exported(_ image: CIImage, _ plan: ProductionExport.Plan, _ grade: Grade = Grade()) -> Bitmap {
@@ -233,6 +233,22 @@ private struct Bitmap {
             let near = try plan(preset: "whatsapp-480p", settings: ["fill": fill], bounds: hd.extent)
             #expect(near.width == 854 && near.height == 480)
             #expect(exported(hd, near).darkestBorder >= 250)
+        }
+
+        // A 4:5 crop lands on whole pixels, up to two off the frame's shape. It fills the frame in the photo and in a
+        // smaller preview, and only a crop of another shape is padded.
+        for (width, height, fills) in [(1500, 1873, true), (900, 1123, true), (700, 874, true), (900, 1110, false)] {
+            var grade = Grade()
+            grade.cropRectangle = CGRect(x: 0.1, y: 0.1, width: Double(width) / 6000, height: Double(height) / 4000)
+            let feed = try plan(source: Self.still, preset: "instagram-feed", bounds: large.extent, grade: grade)
+            #expect(feed.crop.size == CGSize(width: width, height: height) && feed.padsPicture == !fills)
+            let preview = ProductionExport.renderPreview(large, plan: feed, grade: grade, engine: engine,
+                                                         size: CGSize(width: 540, height: 675))
+            for picture in [exported(large, feed, grade), Bitmap(preview, engine: engine)] {
+                #expect((picture.darkestBorder >= 250) == fills, "\(width) x \(height) in \(picture.width)")
+            }
+            #expect(InstagramPreflight.contentRect(sourceCropSize: feed.crop.size, outputSize: CGSize(width: 1080, height: 1350),
+                                                   aspect: "keep", fill: feed.fill).height == (fills ? 1350 : 1332))
         }
 
         // A dark picture, enlarged or reduced: its first and last pixels are as dark as its middle, next to pure fill.

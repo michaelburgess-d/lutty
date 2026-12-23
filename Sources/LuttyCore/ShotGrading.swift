@@ -858,13 +858,15 @@ extension ShotGrades {
             shotGrades = next
         }
 
+        /// Solves the recorded matches again, and returns why any of them couldn't be.
         package func applyResolvingShotMatch(
             to grade: inout Grade,
             source: URL,
             engine: () -> GradeEngine,
             referenceGrade: (@Sendable (URL) -> Grade?)? = nil,
             cache: AnalysisCache? = AnalysisCache.shared
-        ) async throws {
+        ) async throws -> [String] {
+            var warnings: [String] = []
             let spans = grade.timeline.keptSectionSpans
             for change in sections {
                 guard let match = change.shotMatch, match.replayMode == .resolveWhenAvailable else { continue }
@@ -879,8 +881,10 @@ extension ShotGrades {
                     referenceGrade: referenceGrade,
                     cache: cache
                 )
-                grade.shotGrades.setShotMatch(resolved, for: target.id)
+                grade.shotGrades.setShotMatch(resolved.layer, for: target.id)
+                if let warning = resolved.warning { warnings.append(warning) }
             }
+            return warnings
         }
     }
 }

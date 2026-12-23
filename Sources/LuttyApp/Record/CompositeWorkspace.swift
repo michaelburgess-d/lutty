@@ -8,6 +8,7 @@ import os
 import SwiftUI
 import UniformTypeIdentifiers
 import LuttyComposite
+import LuttyProject
 import LuttyWorkflow
 
 /// Scope controlling whether region edits in the Regions inspector apply to the active stretch or every stretch.
@@ -1040,6 +1041,27 @@ final class CompositeWorkspace: ObservableObject {
         project = saved
         repairSelection()
         replan(notifyPersistence: false)
+        probeAllSources()
+    }
+
+    /// Files have been relinked, so the project and every step to undo use the new ones. That is no step of its own.
+    func relink(_ moves: ProjectPathRemap) {
+        let folder = baseDirectory
+        func moved(_ project: CompositeProject) -> CompositeProject {
+            (try? moves.updated(project, relativeTo: folder)) ?? project
+        }
+        func movedSnapshot(_ snapshot: HistorySnapshot) -> HistorySnapshot {
+            HistorySnapshot(project: moved(snapshot.project), selectedSceneID: snapshot.selectedSceneID,
+                            selectedSourceID: snapshot.selectedSourceID)
+        }
+        history.updateSnapshots(movedSnapshot)
+        titleTypingStart?.history.updateSnapshots(movedSnapshot)
+        offsetDragBaselineProject = offsetDragBaselineProject.map(moved)
+        studioDragBaselineProject = studioDragBaselineProject.map(moved)
+        let relinked = moved(project)
+        guard relinked != project else { return }
+        project = relinked
+        replan(notifyPersistence: true)
         probeAllSources()
     }
 

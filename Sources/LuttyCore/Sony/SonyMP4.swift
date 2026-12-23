@@ -1,7 +1,8 @@
 import Foundation
 
 /// The parts of an MP4 or QuickTime file that hold Sony's metadata. AVFoundation hides both the file-level `meta`
-/// box and the `rtmd` track, so they are read directly. Every size and count comes from an untrusted file.
+/// box and the `rtmd` track, so they are read directly. `MP4Location` reads the movie's user data through it as well.
+/// Every size and count comes from an untrusted file.
 struct SonyMP4 {
     struct Box {
         let type: String
@@ -69,6 +70,12 @@ struct SonyMP4 {
     private static func handler(in range: Range<Int64>, of source: SonyByteSource) throws -> String? {
         guard let box = try boxes(in: range, of: source).first(where: { $0.type == "hdlr" }) else { return nil }
         return try source.prefix(of: box.payload, count: 12)?.asciiText(8, 4)
+    }
+
+    /// The start of the first box of this type in the movie's user data.
+    func userData(_ type: String, limit: Int) throws -> [UInt8]? {
+        guard let movie, let box = try child("udta", type, in: movie) else { return nil }
+        return try source.prefix(of: box, count: limit)
     }
 
     // MARK: File-level metadata

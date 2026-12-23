@@ -861,9 +861,6 @@ private struct InfoTrayHost: View {
             onOpenSection: { sectionID in workspace.openInspectorSection(sectionID) },
             onTapMode: onTapMode,
             onTapRecording: onTapRecording,
-            onTapProgress: {
-                workspace.jobs.requestShowActivity()
-            },
             onRecoveryAction: onRecoveryAction,
             onNoticeDetails: enhanceNotice == nil ? nil : workspace.showEnhanceDetails,
             problem: problem,

@@ -66,6 +66,23 @@ public enum ProjectRunningWork: Equatable, Sendable {
     case finishingRecording
     case onAir
     case exporting
+    /// Its folder is still being read, or the files just chosen for it are still on their way.
+    case loadingMedia
+
+    /// What to wait for, or nil when nothing is in the way.
+    /// - Parameter copiesMedia: the files are copied in as well. One that isn't in the project yet would be left out,
+    ///   and a new Reel or Talk would start without it.
+    public init?(
+        isFinishingRecording: Bool = false, isRecording: Bool = false, isOnAir: Bool = false, isExporting: Bool = false,
+        isLoadingMedia: Bool, copiesMedia: Bool
+    ) {
+        if isFinishingRecording { self = .finishingRecording }
+        else if isRecording { self = .recording }
+        else if isOnAir { self = .onAir }
+        else if isExporting { self = .exporting }
+        else if isLoadingMedia, copiesMedia { self = .loadingMedia }
+        else { return nil }
+    }
 
     /// Why the project can't be saved elsewhere, renamed, duplicated or filled with its media yet.
     public var reasonToWait: String {
@@ -74,6 +91,7 @@ public enum ProjectRunningWork: Equatable, Sendable {
         case .finishingRecording: "Wait for the recording to finish saving."
         case .onAir: "Go off air first."
         case .exporting: "Wait for the export to finish, or cancel it first."
+        case .loadingMedia: "Wait for the photos and videos to finish loading."
         }
     }
 }
@@ -145,6 +163,20 @@ public struct LiveWorkQuestion: Equatable, Sendable {
     public let message: String
     public let confirmTitle: String
     public let cancelTitle: String
+
+    /// Asked before quitting stops originals being copied from a camera or card.
+    public static let copyingFromCamera = LiveWorkQuestion(
+        title: "Quit before all the pictures are copied?",
+        message: "The ones copied so far stay on this Mac. The rest are still on the card.",
+        confirmTitle: "Stop Copying and Quit",
+        cancelTitle: "Keep Copying")
+
+    private init(title: String, message: String, confirmTitle: String, cancelTitle: String) {
+        self.title = title
+        self.message = message
+        self.confirmTitle = confirmTitle
+        self.cancelTitle = cancelTitle
+    }
 
     /// Returns nil when nothing is live, so there is nothing to ask.
     public init?(action: Action, recording: Recording, isOnAir: Bool) {

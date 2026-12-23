@@ -962,7 +962,6 @@ struct ExportVideoSource {
                     opaque: true,
                     time: time.seconds,
                     sourceIsHDR: sourceIsHDR,
-                    skipSpatialNoiseReduction: temporalApplied,
                     clipDuration: duration.seconds,
                     enhanceGraded: srEnhance
                 )
@@ -1040,7 +1039,9 @@ struct ExportVideoSource {
             ]
             let location = metadata.first { $0.identifier.map(locations.contains) == true }
                 ?? common.first { $0.identifier == .commonIdentifierLocation }
-            if let location, let value = try? await location.load(.stringValue) {
+            var value = try? await location?.load(.stringValue)
+            if value == nil { value = try? MP4Location.read(original.url) }
+            if let value {
                 export.append(metadataItem(.quickTimeMetadataLocationISO6709, value: value))
             }
         }

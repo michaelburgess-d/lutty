@@ -17,16 +17,16 @@ enum UnifyCommands {
         if command.command.id == "unify run" {
             return try await withRunSignals {
                 let input = try await Input(command, workspace: workspace).applyingWorkflowGrades()
-                return try await input.reportingUnsavedMoments(in: render(command, input: input))
+                return try await input.reportingWorkflow(in: render(command, input: input))
             }
         }
         let input = try await Input(command, workspace: workspace).applyingWorkflowGrades()
         switch command.command.id {
         case "unify plan":
             let project = try await prepareCollectingIssues(input)
-            return try input.reportingUnsavedMoments(in: describe(input, project: project))
+            return try input.reportingWorkflow(in: describe(input, project: project))
         case "unify frame":
-            return try await input.reportingUnsavedMoments(in: frame(command, input: input))
+            return try await input.reportingWorkflow(in: frame(command, input: input))
         default:
             throw CLIError.usage("Unsupported Unify command.")
         }
@@ -84,6 +84,10 @@ enum UnifyCommands {
         private let moments: [ClipMoments]
         private let enhanceDeclines: [Set<EnhanceStep>]
         private let skippedMomentOperations: Int
+        /// The saved edits of the workflow's Shot Match references.
+        private let referenceGrade: (@Sendable (URL) -> Grade?)?
+        /// What the workflow couldn't do as recorded, by file.
+        private let workflowWarnings: [String]
 
         init(_ command: Invocation, workspace: String?) async throws {
             let id = command.command.id
@@ -179,12 +183,15 @@ enum UnifyCommands {
             let enhanceDeclines = files.map { state?.enhanceRecord(for: $0).declined ?? [] }
             self.init(sources: sources, options: options, workflow: workflow, preflightIssues: preflightIssues,
                       decisions: decisions, library: library, moments: moments, enhanceDeclines: enhanceDeclines,
-                      skippedMomentOperations: 0)
+                      skippedMomentOperations: 0, referenceGrade: workflow.flatMap { workflow in
+                          state.flatMap { AutomationCommands.referenceGradeLookup(for: workflow, in: $0) }
+                      })
         }
 
         private init(sources: [UnifySource], options: UnifyOptions, workflow: AutomationWorkflow?,
                      preflightIssues: [UnifyPlan.ItemIssue], decisions: [Decision], library: [URL],
-                     moments: [ClipMoments], enhanceDeclines: [Set<EnhanceStep>], skippedMomentOperations: Int) {
+                     moments: [ClipMoments], enhanceDeclines: [Set<EnhanceStep>], skippedMomentOperations: Int,
+                     referenceGrade: (@Sendable (URL) -> Grade?)?, workflowWarnings: [String] = []) {
             self.sources = sources
             self.options = options
             self.workflow = workflow
@@ -194,11 +201,15 @@ enum UnifyCommands {
             self.moments = moments
             self.enhanceDeclines = enhanceDeclines
             self.skippedMomentOperations = skippedMomentOperations
+            self.referenceGrade = referenceGrade
+            self.workflowWarnings = workflowWarnings
         }
 
-        func reportingUnsavedMoments(in output: [String: Any]) -> [String: Any] {
-            guard let workflow, workflow.hasMomentSteps else { return output }
+        /// The output with what the workflow left out: moments it would have saved, and matches it couldn't solve again.
+        func reportingWorkflow(in output: [String: Any]) -> [String: Any] {
             var result = output
+            if !workflowWarnings.isEmpty { result["warnings"] = workflowWarnings }
+            guard let workflow, workflow.hasMomentSteps else { return result }
             result["unsavedMomentSteps"] = workflow.momentStepCount
             result["skippedMomentOperations"] = skippedMomentOperations
             return result
@@ -213,15 +224,18 @@ enum UnifyCommands {
             }
             let effectiveSteps = workflow.graph?.linearEquivalence() ?? workflow.steps
             guard !effectiveSteps.isEmpty else { return self }
-            let replay = try AutomationCommands.Replay(workflow: workflow, library: library, allowingUnifyOnly: true)
+            let replay = try AutomationCommands.Replay(workflow: workflow, library: library, allowingUnifyOnly: true,
+                                                       referenceGrade: referenceGrade)
             var graded: [UnifySource] = []
             var skippedMoments = 0
+            var warnings: [String] = []
             for (index, source) in sources.enumerated() {
                 try Task.checkCancellation()
                 do {
                     let applied = try await replay.apply(to: decisions[index], file: source.url.path, moments: moments[index],
                                                          enhanceDeclined: enhanceDeclines[index])
                     skippedMoments += applied.skippedMomentOperations
+                    warnings += applied.warnings.map { "\(source.url.lastPathComponent): \($0)" }
                     graded.append(UnifySource(url: source.url, grade: try applied.decision.grade(library: library)))
                 } catch is CancellationError {
                     throw CancellationError()
@@ -231,7 +245,7 @@ enum UnifyCommands {
             }
             return Input(sources: graded, options: options, workflow: workflow, preflightIssues: preflightIssues,
                          decisions: decisions, library: library, moments: moments, enhanceDeclines: enhanceDeclines,
-                         skippedMomentOperations: skippedMoments)
+                         skippedMomentOperations: skippedMoments, referenceGrade: referenceGrade, workflowWarnings: warnings)
         }
     }
 

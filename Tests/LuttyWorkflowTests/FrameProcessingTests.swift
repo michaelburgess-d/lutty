@@ -305,20 +305,35 @@ struct FrameProcessingTests {
         let source = folder.appending(path: "noisy.mp4")
         try await Self.writeNoisyGradient(to: source)
 
-        func noise(_ name: String, reduction: Double, temporal: Bool) async throws -> Double {
+        /// The fifth frame, which is halfway through the dissolve when there is one.
+        func exported(_ name: String, reduction: Double, temporal: Bool, dissolves: Bool = false) async throws -> [UInt8] {
             var grade = Grade()
             grade.picture.noiseReduction = reduction
             grade.picture.temporalNoiseReduction = temporal
+            if dissolves {
+                let cut = grade.timeline.split(at: 0.16, sourceDuration: 0.32)
+                grade.timeline.setTransition(TimelineTransition(incomingSectionID: try #require(cut), duration: 0.2))
+            }
             let result = try await Self.readFrames(of: try await Self.export(source, grade, as: name), at: [4])
             #expect(result.count == 8)
-            return Self.columnDetrendedLumaVariance(try #require(result.frames[4]).rgba, width: 320,
-                                                    xRange: 16..<304, yRange: 16..<164)
+            return try #require(result.frames[4]).rgba
         }
-        let untouched = try await noise("untouched", reduction: 0, temporal: false)
-        let spatial = try await noise("spatial", reduction: 0.5, temporal: false)
-        let temporal = try await noise("temporal", reduction: 0.5, temporal: true)
-        #expect(temporal <= untouched * 0.65)
-        #expect(temporal <= spatial * 1.05)
+        func noise(_ frame: [UInt8]) -> Double {
+            Self.columnDetrendedLumaVariance(frame, width: 320, xRange: 16..<304, yRange: 16..<164)
+        }
+        let untouched = try await exported("untouched", reduction: 0, temporal: false)
+        let spatial = try await exported("spatial", reduction: 0.5, temporal: false)
+        let temporal = try await exported("temporal", reduction: 0.5, temporal: true)
+        #expect(noise(temporal) <= noise(untouched) * 0.65)
+        #expect(noise(temporal) <= noise(spatial) * 1.05)
+
+        // The two pictures of a transition get no temporal noise reduction, so they still get the spatial kind.
+        let dissolve = try await exported("dissolve", reduction: 0.5, temporal: true, dissolves: true)
+        func difference(from other: [UInt8]) -> Double {
+            Self.meanAbsoluteByteDiff(dissolve, other, width: 320, xRange: 16..<304, yRange: 16..<164)
+        }
+        #expect(difference(from: spatial) < difference(from: untouched) / 2,
+                "\(difference(from: spatial)) from spatial, \(difference(from: untouched)) from untouched")
     }
 
     enum Effect: String, CaseIterable, CustomTestStringConvertible {

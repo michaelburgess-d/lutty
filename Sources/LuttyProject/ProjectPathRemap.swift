@@ -73,6 +73,18 @@ public struct ProjectPathRemap: Codable, Equatable, Sendable {
         return try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(next))
     }
 
+    /// The same for a Composite, whose sources may be named by their place in `folder`, the take they came from.
+    public func updated(_ composite: CompositeProject, relativeTo folder: URL?) throws -> CompositeProject? {
+        guard !isEmpty else { return nil }
+        var next = composite
+        for index in next.sources.indices where !next.sources[index].path.hasPrefix("/") {
+            if let path = newPath(for: next.sources[index].resolvedURL(relativeTo: folder).path) {
+                next.sources[index].path = path
+            }
+        }
+        return try updated(next) ?? (next == composite ? nil : next)
+    }
+
     private func moved(_ value: LibraryJSONValue) -> LibraryJSONValue? {
         switch value {
         case .string(let text):

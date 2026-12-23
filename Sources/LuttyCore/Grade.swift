@@ -460,6 +460,8 @@ public struct GradeEngine: Sendable {
     /// Renders a live cut-boundary transition between two source frames (`outgoing` and `incoming`), grading
     /// each side with its respective `pictureOwner` and `sourceTime`, blending in extended linear light via
     /// `TransitionCompositor`, applying film grain once post-transition, and compositing text overlays on top.
+    /// Both sides come straight from the decoder, so `skipSpatialNoiseReduction` has no effect: temporal noise reduction
+    /// only ever cleans the frame of an ordinary cut.
     public func renderTransition(
         outgoing: CIImage,
         incoming: CIImage,
@@ -482,14 +484,14 @@ public struct GradeEngine: Sendable {
             outgoing, with: grade, at: time, showFullCanvas: showFullCanvas,
             sourceScale: sourceScale, pictureOwner: outgoingOwner,
             sourceTime: outgoingSourceTime, sourceIsHDR: sourceIsHDR,
-            skipSpatialNoiseReduction: skipSpatialNoiseReduction,
+            skipSpatialNoiseReduction: false,
             clipDuration: clipDuration
         )
         let renderedB = renderPicture(
             incoming, with: grade, at: time, showFullCanvas: showFullCanvas,
             sourceScale: sourceScale, pictureOwner: incomingOwner,
             sourceTime: incomingSourceTime, sourceIsHDR: sourceIsHDR,
-            skipSpatialNoiseReduction: skipSpatialNoiseReduction,
+            skipSpatialNoiseReduction: false,
             clipDuration: clipDuration
         )
         let canvasExtent = renderedA.picture.extent

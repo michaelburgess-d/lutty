@@ -274,6 +274,19 @@ def personal_auto_preferences(cli, root):
     assert digest(cli.workspace) == before
     cli.call("auto", "bias", "update", "--scope", "all")
     assert cli.call("grade", "show", "--file", photo)["autoBias"] == {"contrast": -0.25}
+    assert cli.call("auto", "bias", "clear", photo)["cleared"] is True
+    assert "autoBias" not in cli.call("grade", "show", "--file", photo)
+    assert len(cli.call("auto", "bias", "list", without_workspace=True)["entries"]) == 2
+    assert cli.call("history", "undo", "--scope", "styles")["edits"][0]["label"] == "Turn Off Remembered Tweaks for This File"
+    assert cli.call("grade", "show", "--file", photo)["autoBias"] == {"contrast": -0.25}
+
+    # Clearing the selection keeps the file on screen.
+    cli.call("media", "select", photo, other)
+    cli.call("media", "select", "--clear")
+    status = cli.call("workspace", "status")
+    assert status["selected"] == [] and status["current"], status
+    for invalid in ((), ("--clear", photo), ("--clear", "--extend")):
+        cli.call("media", "select", *invalid, expected=("E_USAGE", 2))
 
     cli.call("media", "select", photo)
     cli.call("edit", "recipe", '{"picture":{"warmth":0.25}}')
@@ -726,10 +739,33 @@ def shot_match(cli, root):
     )
     batch_match = resolve_batch["jobs"][0]["recipe"]["decision"]["shotMatch"]
     assert batch_match == preview_match, (batch_match, preview_match)
+    assert "warnings" not in resolve_preview["items"][0] and "warnings" not in resolve_batch, resolve_batch
+    reel = json.dumps({"styling": "keep-edits", "draft": True, "motion": "none"})
+    cli.call("unify", "frame", root / "reel-workflow.png", second, "--options", reel, "--workflow", resolve_wf_path)
+
+    # Without its reference the recorded match is used, and every command that replays it says so.
+    gone_wf_path = root / "shot-match-gone.json"
+    gone_layer = json.loads(json.dumps(stale_layer))
+    gone_layer["reference"]["path"] = str(root / "gone.png")
+    gone_step = {**resolve_wf_payload["steps"][0], "shotMatch": {"layer": gone_layer, "replayMode": "resolveWhenAvailable"}}
+    gone_wf_path.write_text(json.dumps({**resolve_wf_payload, "steps": [gone_step]}), encoding="utf-8")
+    gone = "Shot Match used the recorded match: the reference “gone.png” is missing or can’t be read."
+    row = cli.call("automation", "preview", gone_wf_path, "--file", second)["items"][0]
+    assert row["warnings"] == [gone] and row["decision"]["shotMatch"]["parameters"]["exposureEV"] == -1.5, row
+    batch = cli.call("export", "batch", root / "gone-out", "--scope", "current", "--preset", "prototype",
+                     "--workflow-file", gone_wf_path, "--dry-run")
+    assert batch["warnings"] == [f"{second.name}: {gone}"], batch
+    planned = cli.call("unify", "plan", second, "--workflow", gone_wf_path)
+    assert planned["warnings"] == [f"{second.name}: {gone}"], planned
 
     cli.call("automation", "apply", resolve_wf_path, "--file", second)
     apply_match = cli.call("grade", "match", "show", "--file", second)["match"]
     assert apply_match == preview_match, (apply_match, preview_match)
+    # A reel with the workflow is the reel of the edits the workflow saves, reference and all.
+    cli.call("unify", "frame", root / "reel-applied.png", second, "--options", reel)
+    assert decode_rgb24(root / "reel-workflow.png") == decode_rgb24(root / "reel-applied.png")
+    assert cli.call("automation", "apply", gone_wf_path, "--file", second)["items"][0]["warnings"] == [gone]
+    cli.call("history", "undo")
 
     # 10. UI parity actions: open-match-picker reveals Styles + inspector, toggle-match-reference toggles comparison,
     # Escape ends comparison, and Option+V is declined when the current item has no Match Layer.

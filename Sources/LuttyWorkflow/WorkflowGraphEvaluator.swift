@@ -839,6 +839,8 @@ public enum WorkflowGraphEvaluator {
         public let grade: Grade
         public let moments: ClipMoments
         public let skippedMomentOperations: Int
+        /// What the replay couldn't do as recorded, such as match to a missing reference. `trace` lists them too.
+        public let warnings: [String]
         public let filteredOut: Bool
         public let scheduledExports: [WorkflowScheduledExport]
         public let trace: WorkflowItemTrace
@@ -847,6 +849,7 @@ public enum WorkflowGraphEvaluator {
             grade: Grade,
             moments: ClipMoments,
             skippedMomentOperations: Int,
+            warnings: [String] = [],
             filteredOut: Bool,
             scheduledExports: [WorkflowScheduledExport] = [],
             trace: WorkflowItemTrace
@@ -854,6 +857,7 @@ public enum WorkflowGraphEvaluator {
             self.grade = grade
             self.moments = moments
             self.skippedMomentOperations = skippedMomentOperations
+            self.warnings = warnings
             self.filteredOut = filteredOut
             self.scheduledExports = scheduledExports
             self.trace = trace
@@ -1201,7 +1205,7 @@ public enum WorkflowGraphEvaluator {
             droppedByFilterNodeID: droppedByFilterNodeID,
             exportTargets: droppedByFilterNodeID == nil ? exportTargets : [],
             nodeTraces: nodeTraces,
-            warnings: warnings,
+            warnings: warnings + state.warnings,
             error: nil
         )
 
@@ -1222,6 +1226,7 @@ public enum WorkflowGraphEvaluator {
             grade: state.grade,
             moments: state.moments,
             skippedMomentOperations: state.skippedMomentOperations,
+            warnings: state.warnings,
             filteredOut: false,
             scheduledExports: scheduledExports,
             trace: trace

@@ -66,7 +66,7 @@ Each needs an extension, an entitlement or Xcode's build step, none of which the
 | Finder Quick Actions | Right-click files in Finder and export with a Lutty preset | An app extension |
 | Photos editing extension | "Edit in Lutty" inside Photos | An app extension |
 
-They join the virtual camera (plan 83) as things a Developer ID signature would unlock. That signing decision is open in `OPEN_ISSUES.md` section 5.
+They join the virtual camera (plan 83) as things a Developer ID signature would unlock. That signing decision is open in `OPEN_ISSUES.md`.
 
 ## Items specified here
 
@@ -127,12 +127,23 @@ These are measurements, not tests. Their results are recorded in this plan and d
 
 ### What the SDK confirmed
 
-Checked against the macOS 27.2 SDK headers and Swift interfaces on 5 December 2026. Results from running the probes are in `OPEN_ISSUES.md`.
+Checked against the macOS 27.2 SDK headers and Swift interfaces on 5 December 2026.
 
 - **Text recognition.** `VNRecognizeTextRequest` revision 3, with automatic language detection, works from macOS 13, so it covers Lutty's macOS 14 floor. The Swift `RecognizeTextRequest` needs macOS 15. `RecognizeDocumentsRequest`, which returns a document's title, paragraphs and tables directly, needs macOS 26; it suits naming scenes from slide titles where available.
 - **Depth and mattes.** All ImageIO auxiliary types Lutty needs (depth, disparity, portrait matte, skin, hair, teeth, glasses and sky mattes) are available well below macOS 14. Only the ISO gain map needs macOS 15.
 - **Cinematic.** `CNAssetInfo`, `CNScript`, `CNDecision` and `CNRenderingSession` are macOS 14. `CNAssetInfo.isCinematic(asset:)` is deprecated in macOS 27 in favour of `cinematicCapability(for:)`, which needs an availability check.
 - **Spatial audio mix.** macOS 26 only, through `Cinematic.CNAssetSpatialAudioInfo` and `AUAudioMix`, as noted above.
+
+### What the probes found
+
+The Spotlight probe, on macOS 26.6.2, found dates, durations, sizes, codecs and pixel dimensions for every video in a 59-file folder, coordinates for 53, and no camera make or model. The dates matched Lutty's own reading on every clip. A pass took 22 to 58 ms. Folders Spotlight doesn't index, and removable drives, are untested.
+
+The remaining four Plan 94 probes now exist, run on macOS 26.6.2 with the 27.2 SDK. Each compiles a small Swift helper into `.build/probes/`, prints what is available on this Mac, and anonymises file names. No real iPhone Portrait photos, Cinematic clips or spatial-audio clips are on this Mac, so three of the probes were checked on the bundled samples, plus throwaway synthetic files for the positive paths.
+- `Scripts/probe_text.py` read five frames of a 20.5-second, 1560 × 972 screen recording. Accurate mode took 378 ms a frame on average (283–298 ms warm) and found 36–69 lines a frame. Fast mode took 58 ms a frame (48–51 ms warm), with lower confidence on small interface text. `RecognizeDocumentsRequest` took 318–363 ms on one frame and returned a title, paragraphs and a table.
+- `Scripts/probe_auxiliary.py` found no depth or mattes in the three bundled photos (144 ms). A synthetic HEIC confirmed that it reports a disparity map and a portrait matte with their sizes.
+- `Scripts/probe_cinematic.py` reported the four bundled clips as not Cinematic (32 ms). `CNObjectTracker` is supported on this Mac.
+- `Scripts/probe_spatial_audio.py` listed tracks, channel layouts and the default track for the four bundled clips (48 ms). A synthetic MOV with a quad track and a stereo track confirmed that it reports track order, layouts and the default track correctly. The system spatial mix is available on this Mac (macOS 26).
+- Still open: runs on real Portrait photos, Cinematic clips (focus events) and spatial-audio clips from the 59-clip reference folder; recordings with slides and name labels; and runs on macOS 14 and 15.
 
 ## Verification
 

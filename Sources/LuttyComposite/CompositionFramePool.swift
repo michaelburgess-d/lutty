@@ -79,6 +79,8 @@ public final class CompositionSourceReaderPool: @unchecked Sendable {
         var next: DecodedFrame?
         var reachedEOF = false
         var hasAdvancedPastFirstFrame = false
+        /// Whether the reader began at the start of the clip, so nothing comes before its first frame.
+        var startedAtZero = true
         var decodedFrames = 0
         var cacheHits = 0
         var closed = false
@@ -108,10 +110,13 @@ public final class CompositionSourceReaderPool: @unchecked Sendable {
                 return nil
             }
 
-            // Backward seek past the currently cached frame: recreate the sequential reader at `sourceTime`.
-            if let existing = current, sourceTime < existing.pts, hasAdvancedPastFirstFrame {
+            // Backward seek past the currently cached frame: recreate the sequential reader just before `sourceTime`.
+            if let existing = current, sourceTime < existing.pts, hasAdvancedPastFirstFrame || !startedAtZero {
                 resetReader()
-                try startReader(from: sourceTime, engine: engine)
+                if !startReader(near: sourceTime, margins: [0.25, 1, 8], engine: engine) {
+                    resetReader()
+                    try startReader(from: .zero, engine: engine)
+                }
             } else if reader == nil, !reachedEOF {
                 if !skipAhead(to: sourceTime, engine: engine) {
                     try startReader(from: .zero, engine: engine)
@@ -149,28 +154,15 @@ public final class CompositionSourceReaderPool: @unchecked Sendable {
 
         /// Reaches a much later frame without decoding everything before it. Leaves the slot as it was and returns
         /// false when that isn't worthwhile or can't be shown to find the frame that sequential decoding finds.
-        ///
-        /// That frame is the last one starting at or before `sourceTime`. A reader opened part way through may give
-        /// its first frame a clipped time or leave out the frame already on screen, so only a frame that follows
-        /// another one counts. Long holds in screen recordings have none nearby, hence the wider second try.
         private func skipAhead(to sourceTime: CMTime, past position: CMTime = .zero, engine: GradeEngine) -> Bool {
-            let target = trackEnd.isNumeric ? min(sourceTime, trackEnd) : sourceTime
-            guard (target - position).seconds > 4 else { return false }
+            guard (clampedToTrack(sourceTime) - position).seconds > 4 else { return false }
             let (oldReader, oldOutput, oldCurrent, oldNext) = (reader, output, current, next)
-            let hadAdvanced = hasAdvancedPastFirstFrame
-            for margin in [1.0, 8.0] {
-                let start = target - CMTime(seconds: margin, preferredTimescale: 600)
-                guard start > position else { break }
-                reader = nil
-                output = nil
-                // A read error is left for sequential decoding to meet and report.
-                if (try? startReader(from: start, engine: engine)) != nil,
-                   (try? advance(to: sourceTime, engine: engine)) != nil,
-                   hasAdvancedPastFirstFrame {
-                    if let oldReader, oldReader.status == .reading { oldReader.cancelReading() }
-                    return true
-                }
-                releaseReader()
+            let (hadAdvanced, hadStartedAtZero) = (hasAdvancedPastFirstFrame, startedAtZero)
+            reader = nil
+            output = nil
+            if startReader(near: sourceTime, margins: [1, 8], past: position, engine: engine) {
+                if let oldReader, oldReader.status == .reading { oldReader.cancelReading() }
+                return true
             }
             reader = oldReader
             output = oldOutput
@@ -178,7 +170,35 @@ public final class CompositionSourceReaderPool: @unchecked Sendable {
             next = oldNext
             reachedEOF = false
             hasAdvancedPastFirstFrame = hadAdvanced
+            startedAtZero = hadStartedAtZero
             return false
+        }
+
+        /// Opens a reader a little before `sourceTime` and advances to the frame that sequential decoding finds there.
+        /// Returns false when no margin, in seconds, can be shown to find it.
+        ///
+        /// That frame is the last one starting at or before `sourceTime`. A reader opened part way through may give
+        /// its first frame a clipped time or leave out the frame already on screen, so only a frame that follows
+        /// another one counts. Long holds in screen recordings have none nearby, hence the wider margins.
+        private func startReader(
+            near sourceTime: CMTime, margins: [Double], past position: CMTime = .zero, engine: GradeEngine
+        ) -> Bool {
+            for margin in margins {
+                let start = clampedToTrack(sourceTime) - CMTime(seconds: margin, preferredTimescale: 600)
+                guard start > position else { break }
+                // A read error is left for sequential decoding to meet and report.
+                if (try? startReader(from: start, engine: engine)) != nil,
+                   (try? advance(to: sourceTime, engine: engine)) != nil,
+                   hasAdvancedPastFirstFrame {
+                    return true
+                }
+                releaseReader()
+            }
+            return false
+        }
+
+        private func clampedToTrack(_ time: CMTime) -> CMTime {
+            trackEnd.isNumeric ? min(time, trackEnd) : time
         }
 
         private func startReader(from startTime: CMTime, engine: GradeEngine) throws {
@@ -200,6 +220,7 @@ public final class CompositionSourceReaderPool: @unchecked Sendable {
             output = trackOutput
             reachedEOF = false
             hasAdvancedPastFirstFrame = false
+            startedAtZero = startTime <= .zero
             current = try decodeNextFrame(engine: engine)
             if current != nil {
                 next = try decodeNextFrame(engine: engine)
@@ -276,6 +297,7 @@ public final class CompositionSourceReaderPool: @unchecked Sendable {
             next = nil
             reachedEOF = false
             hasAdvancedPastFirstFrame = false
+            startedAtZero = true
         }
 
         private func releaseReader() {

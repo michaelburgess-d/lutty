@@ -275,7 +275,7 @@ public enum MediaMetadataReader {
     private static func catalogKeys(for files: [URL]) -> CatalogKeys {
         let os = ProcessInfo.processInfo.operatingSystemVersion
         // Bump the reader revision when derivation or payload semantics change.
-        let version = "macOS-\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)-rev2"
+        let version = "macOS-\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)-rev3"
         var keys: CatalogKeys = [:]
         keys.reserveCapacity(files.count)
         for start in stride(from: 0, to: files.count, by: 256) {
@@ -410,10 +410,15 @@ public enum MediaMetadataReader {
         let asset = AVURLAsset(url: file, options: [
             AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue,
         ])
-        let result = await withTaskCancellationHandler {
+        var result = await withTaskCancellationHandler {
             await readVideo(asset, startingWith: metadata)
         } onCancel: {
             asset.cancelLoading()
+        }
+        if result.latitude == nil, !Task.isCancelled, let text = try? MP4Location.read(file),
+           let location = iso6709Location(text) {
+            result.latitude = location.latitude
+            result.longitude = location.longitude
         }
         // AVFoundation names no camera for a Sony clip.
         guard result.make == nil, !Task.isCancelled, let sony = try? await SonyClipInfo.read(file) else { return result }

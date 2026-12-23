@@ -96,6 +96,11 @@ final class ProjectSessionStore {
     /// Changes when another project takes the workspace over. The project's own ID also changes when it is saved
     /// somewhere else, although the person goes on working in it.
     @ObservationIgnored var mountID = UUID()
+    /// The `mountID` of a new project whose first files are being put in its Reel or Talk.
+    @ObservationIgnored var startingMedia: UUID?
+    /// Missing files relinked since this project opened. Opening a project takes a moment, so its Reel and Composite may
+    /// only be read after one of them.
+    @ObservationIgnored var relinks = ProjectPathRemap()
     /// What failed while this project was open, in the words given to `FailureText`. It is over once the project closes.
     @ObservationIgnored var failedActions: Set<String> = []
     /// Files the project lists that aren't in the Media Tray, so saving doesn't drop them.
@@ -216,6 +221,7 @@ final class ProjectSessionStore {
         activeLibraryStore = nil
         unresolvedMedia = UnresolvedProjectMedia()
         mountID = UUID()
+        relinks = ProjectPathRemap()
         activeProject = nil
         preparedMediaRefs = nil
     }

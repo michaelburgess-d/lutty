@@ -143,6 +143,17 @@ public struct UnifyHistory: Sendable {
         redoStack = redoStack.map(settled)
     }
 
+    /// Files the reel uses have been relinked. That is no step of its own, and undoing an earlier change doesn't bring
+    /// a missing file back.
+    public mutating func relink(_ relinked: (UnifyCommit) -> UnifyCommit) {
+        func moved(_ entry: Entry) -> Entry {
+            Entry(state: relinked(entry.state), label: entry.label, time: entry.time,
+                  canvasFollowsMedia: entry.canvasFollowsMedia)
+        }
+        undoStack = undoStack.map(moved)
+        redoStack = redoStack.map(moved)
+    }
+
     private mutating func push(_ entry: Entry) {
         undoStack.append(entry)
         if undoStack.count > Self.limit { undoStack.removeFirst(undoStack.count - Self.limit) }

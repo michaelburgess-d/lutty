@@ -89,6 +89,14 @@ extension Workspace {
         return true
     }
 
+    /// Recent folders are Lutty's, not the open project's, so they go to the shared library, which launch reads.
+    func saveRecentFolder(_ folder: URL) {
+        libraryGlobal.recentFolders = recentFolders.map { LibraryPathKey.normalizedFolderPath($0.path) }
+        guard !isCaptureSession else { return }
+        let limit = LuttySettings.shared.recentFoldersLimit
+        Task { try? await LibraryStore.shared.recordRecentFolder(folder, limit: limit) }
+    }
+
     // MARK: - Folder- & File-Scoped Slice Loading
 
     /// Fetches per-file library state for the opened folder (plus examples, composite sources, unresolved sample
@@ -1410,53 +1418,19 @@ extension Workspace {
               canonicalMissing != canonicalReplacement else {
             return Self.relinkKindProblem
         }
-        let sourceKey = LibraryPathKey.normalizedFilePath(canonicalMissing.path)
-        let targetKey = LibraryPathKey.normalizedFilePath(canonicalReplacement.path)
-        let effective = effectivePendingLibraryMutations
-
+        guard let relink = LibraryRelink(from: canonicalMissing, to: canonicalReplacement) else {
+            return Self.relinkKindProblem
+        }
         let sourceDefaults: LibrarySnapshot.FolderSettings? = if let sourceDefaultsOverride {
             sourceDefaultsOverride
         } else {
-            librarySlice.inheritedDefaults[sourceKey]
+            librarySlice.inheritedDefaults[relink.from]
         }
-        let targetDefaults: LibrarySnapshot.FolderSettings?
-        if effective.deleteInheritedDefaults.contains(targetKey) {
-            targetDefaults = nil
-        } else {
-            targetDefaults = effective.upsertInheritedDefaults[targetKey]
-                ?? librarySlice.inheritedDefaults[targetKey]
-                ?? targetPresence?.inheritedDefaults
-        }
-        let hasDifferentDefaults = targetDefaults != nil
-            && targetDefaults != LibrarySnapshot.FolderSettings()
-            && sourceDefaults != targetDefaults
-
-        let targetHasEdit = effective.upsertEdits[targetKey] != nil
-            || librarySlice.edits[targetKey] != nil
-            || ((targetPresence?.hasEdit ?? false) && !effective.deleteEdits.contains(targetKey))
-        let targetHasMoments = effective.upsertMoments[targetKey] != nil
-            || librarySlice.momentsByFile[targetKey] != nil
-            || ((targetPresence?.hasMoments ?? false) && !effective.deleteMoments.contains(targetKey))
-        let targetHasEnhance = effective.upsertEnhance[targetKey] != nil
-            || librarySlice.enhanceByFile[targetKey] != nil
-            || ((targetPresence?.hasEnhance ?? false) && !effective.deleteEnhance.contains(targetKey))
-        let targetHasMark = workflow.mark(for: canonicalReplacement) != .unmarked
-            || (effective.upsertMarks[targetKey] != nil
-                && effective.upsertMarks[targetKey] != .unmarked)
-            || librarySlice.marks[targetKey] != nil
-            || ((targetPresence?.hasMark ?? false) && !effective.deleteMarks.contains(targetKey))
-        let targetHasPostNotes = effective.upsertPostNotes[targetKey] != nil
-            || librarySlice.postNotes[targetKey] != nil
-            || ((targetPresence?.hasPostNotes ?? false) && !effective.deletePostNotes.contains(targetKey))
-
-        guard !targetHasEdit,
-              !targetHasMoments,
-              !targetHasEnhance,
+        guard !relink.replacementHasOwnWork(in: librarySlice, pending: effectivePendingLibraryMutations,
+                                            saved: targetPresence, movingDefaults: sourceDefaults),
               !decisions.keys.contains(where: { $0.standardizedFileURL == canonicalReplacement }),
               !editHistory.entries.contains(where: { $0.media.contains(canonicalReplacement) }),
-              !targetHasMark,
-              !targetHasPostNotes,
-              !hasDifferentDefaults else {
+              workflow.mark(for: canonicalReplacement) == .unmarked else {
             return "\(canonicalReplacement.lastPathComponent) already has edits or marks of its own, so it can’t replace a missing file."
         }
         return nil
@@ -1465,10 +1439,9 @@ extension Workspace {
     private func applyRelink(_ missing: URL, to replacement: URL, bookmark: Data?) {
         let canonicalMissing = missing.standardizedFileURL
         let canonicalReplacement = replacement.standardizedFileURL
-        let sourceKey = LibraryPathKey.normalizedFilePath(canonicalMissing.path)
-        let destKey = LibraryPathKey.normalizedFilePath(canonicalReplacement.path)
-        libraryBookmarkTasks.removeValue(forKey: sourceKey)?.task.cancel()
-        libraryBookmarkTasks.removeValue(forKey: destKey)?.task.cancel()
+        guard let relink = LibraryRelink(from: canonicalMissing, to: canonicalReplacement) else { return }
+        libraryBookmarkTasks.removeValue(forKey: relink.from)?.task.cancel()
+        libraryBookmarkTasks.removeValue(forKey: relink.to)?.task.cancel()
         if selection == canonicalReplacement {
             select(nil)
             decisions[canonicalReplacement] = nil
@@ -1476,48 +1449,36 @@ extension Workspace {
             select(nil)
         }
         editHistory.relink(from: canonicalMissing, to: canonicalReplacement)
-        if var edit = librarySlice.edits.removeValue(forKey: sourceKey) {
-            edit.bookmark = bookmark ?? edit.bookmark
-            librarySlice.edits[destKey] = edit
-            pendingLibraryMutations.removeEdit(forFilePath: sourceKey)
-            pendingLibraryMutations.setEdit(edit, forFilePath: destKey)
-        } else {
-            pendingLibraryMutations.removeEdit(forFilePath: sourceKey)
-        }
-        if var record = librarySlice.momentsByFile.removeValue(forKey: sourceKey) {
-            record.bookmark = bookmark ?? record.bookmark
-            librarySlice.momentsByFile[destKey] = record
-            pendingLibraryMutations.removeMoments(forFilePath: sourceKey)
-            pendingLibraryMutations.setMoments(record, forFilePath: destKey)
-        } else {
-            pendingLibraryMutations.removeMoments(forFilePath: sourceKey)
-        }
         if let decision = decisions.removeValue(forKey: canonicalMissing) {
             decisions[canonicalReplacement] = decision
         }
-        if let inherited = librarySlice.inheritedDefaults.removeValue(forKey: sourceKey) {
-            librarySlice.inheritedDefaults[destKey] = inherited
-            pendingLibraryMutations.removeInheritedDefaults(forFilePath: sourceKey)
-            pendingLibraryMutations.setInheritedDefaults(inherited, forFilePath: destKey)
-        } else {
-            pendingLibraryMutations.removeInheritedDefaults(forFilePath: sourceKey)
+        let movesEnhance = librarySlice.enhanceByFile[relink.from] != nil
+        let movesNotes = librarySlice.postNotes[relink.from] != nil
+        let movesFacts = librarySlice.cameraFacts[relink.from] != nil
+        let mark = workflow.mark(for: canonicalMissing)
+        if mark != .unmarked { librarySlice.marks[relink.from] = mark }
+        relink.apply(to: &librarySlice, pending: &pendingLibraryMutations, bookmark: bookmark)
+        loadedLibraryFiles.insert(relink.to)
+        if movesEnhance { enhancePreferenceRevision += 1 }
+        if movesNotes { postNotesRevision += 1 }
+        if movesFacts { picturesChanged() }
+        workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
+        if let orders = libraryGlobal.profileGridOrder, let moved = relink.updated(profileGridOrder: orders) {
+            libraryGlobal.profileGridOrder = moved
+            pendingLibraryMutations.profileGridOrder = .some(moved)
+            profileGridOrderRevision += 1
         }
-        // Enhance preferences follow the file. `relinkProblemLocal` rejects a destination that already has its own.
-        if let record = librarySlice.enhanceByFile.removeValue(forKey: sourceKey) {
-            librarySlice.enhanceByFile[destKey] = record
-            pendingLibraryMutations.setEnhance(EnhanceRecord(), forFilePath: sourceKey)
-            pendingLibraryMutations.setEnhance(record, forFilePath: destKey)
-            enhancePreferenceRevision += 1
-        } else {
-            pendingLibraryMutations.setEnhance(EnhanceRecord(), forFilePath: sourceKey)
-        }
-        loadedLibraryFiles.insert(destKey)
         enhanceReceipts[canonicalMissing] = nil
         resetTextTokenMetadata(for: canonicalMissing)
         resetTextTokenMetadata(for: canonicalReplacement)
-        relinkMark(from: canonicalMissing, to: canonicalReplacement)
-        relinkPostNotes(from: canonicalMissing, to: canonicalReplacement)
-        relinkProfileGridOrder(from: canonicalMissing, to: canonicalReplacement)
+        relinkCompositions(relink.pathRemap)
+    }
+
+    /// Points the project's Reel and Composite at the new files, along with the steps to undo in them.
+    private func relinkCompositions(_ moves: ProjectPathRemap) {
+        projectSession.relinks = projectSession.relinks.followed(by: moves)
+        if unifyLoaded { unify.relink(moves) }
+        loadedRecord?.composite.relink(moves)
     }
 }
 

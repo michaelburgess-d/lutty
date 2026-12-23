@@ -166,6 +166,18 @@ struct CompositeFastPathTestsMedia {
                 _ = try late.frame(for: "clip", at: time(102))
                 #expect(try #require(late.stats(for: "clip")).decodedFrames < decodedInAll / 2)
             }
+
+            // Going backwards, step after step, finds the same frames without reading from the start each time.
+            let backwards = try await CompositionSourceReaderPool.open(sources: [source], engine: engine)
+            defer { backwards.close() }
+            for tick in clip.ticks.reversed() {
+                let before = try #require(backwards.stats(for: "clip")).decodedFrames
+                #expect(try bytes(try backwards.frame(for: "clip", at: time(tick)), engine) == sequentialFrames[tick],
+                        "\(clip.name) back to \(time(tick).seconds)")
+                if clip.name == "steady" {
+                    #expect(try #require(backwards.stats(for: "clip")).decodedFrames - before < decodedInAll / 3)
+                }
+            }
         }
     }
 

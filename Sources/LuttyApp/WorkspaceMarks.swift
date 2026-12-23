@@ -17,34 +17,6 @@ extension Workspace {
         scheduleLibraryWrite(byPerson: !pictureFacts.isMarkingFromCamera)
     }
 
-    /// Moves a file's mark and camera stars during relink in `WorkflowStore`, the active slice, and the dirty mutation batch.
-    func relinkMark(from missing: URL, to replacement: URL) {
-        let sourceKey = LibraryPathKey.normalizedFilePath(missing.path)
-        let destKey = LibraryPathKey.normalizedFilePath(replacement.path)
-        guard sourceKey != destKey else { return }
-        // With its stars known, the file is not new, so a mark the person cleared stays cleared.
-        if let facts = librarySlice.cameraFacts.removeValue(forKey: sourceKey) {
-            librarySlice.cameraFacts[destKey] = facts
-            pendingLibraryMutations.removeCameraFacts(forFilePath: sourceKey)
-            pendingLibraryMutations.setCameraFacts(facts, forFilePath: destKey)
-            picturesChanged()
-        }
-        if workflow.relinkMark(from: missing, to: replacement) {
-            let mark = workflow.mark(for: replacement)
-            librarySlice.marks.removeValue(forKey: sourceKey)
-            librarySlice.marks[destKey] = mark == .unmarked ? nil : mark
-            pendingLibraryMutations.setMark(.unmarked, forFilePath: sourceKey)
-            pendingLibraryMutations.setMark(mark, forFilePath: destKey)
-        } else if let mark = librarySlice.marks.removeValue(forKey: sourceKey),
-                  mark != .unmarked,
-                  librarySlice.marks[destKey] == nil {
-            librarySlice.marks[destKey] = mark
-            pendingLibraryMutations.setMark(.unmarked, forFilePath: sourceKey)
-            pendingLibraryMutations.setMark(mark, forFilePath: destKey)
-            workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
-        }
-    }
-
     /// Marks one or more items through the undoable history path. Rapid repeated marks on the same single
     /// item within 650 ms coalesce into one undo step; marks on different items or multiple items stay separate.
     @discardableResult

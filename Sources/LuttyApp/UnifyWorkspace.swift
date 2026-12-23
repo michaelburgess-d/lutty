@@ -2320,6 +2320,22 @@ extension UnifyWorkspace {
         scheduleRefresh(after: .zero)
     }
 
+    /// Files have been relinked, so the reel and every step to undo use the new ones. That is no step of its own.
+    func relink(_ moves: ProjectPathRemap) {
+        func moved(_ state: UnifyCommit) -> UnifyCommit { (try? moves.updated(state)) ?? state }
+        history.relink(moved)
+        if let stashed = stashedTutorialReel {
+            let state = moved(UnifyCommit(files: stashed.selection, options: stashed.options))
+            var history = stashed.history
+            history.relink(moved)
+            stashedTutorialReel = (selection: state.files, options: state.options, history: history)
+        }
+        let relinked = moved(commit)
+        guard relinked != commit else { return }
+        restore(relinked)
+        onStateChanged?()
+    }
+
     var canvasFollowsMedia: Bool { history.canvasFollowsMedia }
 
     /// Starts a new Reel project upright. Its first media sets the shape unless someone picks one before that.

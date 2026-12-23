@@ -111,6 +111,65 @@ import Testing
             $0.identifier == .quickTimeMetadataCreationDate || $0.identifier == .isoUserDataDate
         })
     }
+
+    // An MP4 keeps its place in user data that AVFoundation doesn't report: ffmpeg's `loci`, with a plain or a UTF-16
+    // name, or QuickTime's `©xyz`.
+    let place: [UInt8] = [0] + [0xFF85_94A3, 0x0025_C65F, 0].flatMap { bigEndian($0) } + Array("earth\0\0".utf8)
+    let mp4 = directory.appending(path: "plain.mp4")
+    try await writeTestVideo(to: mp4, width: 64, height: 36, frameRate: .rate24, frameCount: 4)
+    for (name, box) in [
+        ("loci", ("loci", [0, 0, 0, 0, 0, 0] + Array("Home\0".utf8) + place)),
+        ("utf16", ("loci", [0, 0, 0, 0, 0, 0, 0xFE, 0xFF, 0x01, 0x00, 0, 0] + place)),
+        ("xyz", ("\u{A9}xyz", [0, 18, 0x15, 0xC7] + Array("+37.7749-122.4194/".utf8))),
+        ("damaged", ("loci", [0, 0, 0, 0, 0, 0] + Array("Home".utf8))),
+    ] {
+        let tagged = directory.appending(path: "\(name).mp4")
+        try addUserData(box.0, box.1, to: mp4, as: tagged)
+        #expect(try await !movieHasLocation(tagged), "AVFoundation reports \(name) by itself now")
+        let read = try await MediaMetadataReader.read(tagged)
+        guard name != "damaged" else {
+            #expect(read.latitude == nil && read.longitude == nil)
+            continue
+        }
+        let latitude = try #require(read.latitude), longitude = try #require(read.longitude)
+        #expect(abs(latitude - 37.7749) < 0.0001 && abs(longitude + 122.4194) < 0.0001)
+        for asked in [true, false] {
+            let destination = directory.appending(path: "\(name)-\(asked).mp4")
+            try await ProductionExport.run(source: tagged, grade: Grade(), destination: destination, preset: "custom",
+                                           aspect: "keep", includeLocation: asked, settings: [:])
+            #expect(try await movieHasLocation(destination) == asked, "\(name)")
+            let written = try await MediaMetadataReader.read(destination)
+            #expect((written.latitude != nil) == asked, "\(name)")
+        }
+    }
+}
+
+private func bigEndian(_ value: UInt32) -> [UInt8] {
+    withUnsafeBytes(of: value.bigEndian) { Array($0) }
+}
+
+/// Copies an MP4 with one more box in the movie's user data. The longer `moov` box goes at the end, so that the frames
+/// stay where it says they are.
+private func addUserData(_ type: String, _ payload: [UInt8], to source: URL, as destination: URL) throws {
+    func box(_ type: String, _ payload: [UInt8]) throws -> [UInt8] {
+        bigEndian(UInt32(payload.count + 8)) + [UInt8](try #require(type.data(using: .isoLatin1))) + payload
+    }
+    var bytes = [UInt8](try Data(contentsOf: source))
+    var offset = 0
+    var movie: Range<Int>?
+    while movie == nil, offset + 8 <= bytes.count {
+        func integer(_ range: Range<Int>) -> Int { bytes[range].reduce(0) { $0 << 8 | Int($1) } }
+        var size = integer(offset..<offset + 4)
+        // A size of 1 says that the real one follows in 64 bits.
+        if size == 1 { size = integer(offset + 8..<offset + 16) }
+        try #require(size >= 8 && offset + size <= bytes.count)
+        if bytes[offset + 4..<offset + 8].elementsEqual("moov".utf8) { movie = offset + 8..<offset + size }
+        offset += size
+    }
+    let old = try #require(movie)
+    let longer = try box("moov", Array(bytes[old]) + box("udta", box(type, payload)))
+    bytes.replaceSubrange(old.lowerBound - 4..<old.lowerBound, with: "free".utf8)
+    try Data(bytes + longer).write(to: destination)
 }
 
 private actor ExportProgressRecorder {
