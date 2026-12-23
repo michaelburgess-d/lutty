@@ -55,7 +55,7 @@ Setting **When a camera connects**: Open Camera · Show a notice · Do nothing. 
 └───────────────────────────────────────────────────────────┘
 ```
 
-- **What is shown first:** new five-star photos if there are any, else everything new, else the latest session. The newest is selected. The filter chips show counts, and the choice is visible, never hidden.
+- **What is shown first:** new five-star photos if there are any, else To Review, else All. The newest is selected. The filter chips show counts, and the choice is visible, never hidden.
 - **"New"** means not yet delivered, imported or dismissed by Lutty. It is remembered on this Mac by name and capture time, so it survives a mode change.
 - **Look tiles** show this photo. The last look used is already on. Choosing a tile applies to every picked photo.
 - **Auto** is Lutty's existing automatic correction, measured per photo. It is on for RAW and log, off for camera JPEGs, and shows its state.
@@ -74,9 +74,9 @@ Setting **When a camera connects**: Open Camera · Show a notice · Do nothing. 
 | Open in Lutty | Import, then a project with the look and crop already set, everything undoable |
 
 - **Clean files:** no location, serial numbers, owner name or maker notes. Capture time stays.
-- **Several photos:** Space picks, Shift extends, and the button says "Copy 3 for WhatsApp".
+- **Several photos:** a pick is five stars. The solid button styles all of them in a project ([188](../188-pick-look-send-NEXT.md)). Shift extends a range for a quick copy, and the quiet button says "Copy 3 for WhatsApp".
 
-Keys: ← → move · Space pick · ↑ ↓ look · A Auto · 1 2 3 filters · Return main button · ⌘C copy for WhatsApp · ⌘S import · ⌘O open in Lutty · Tab Pick/Shoot · Esc leave.
+Keys: ← → move · ⌥← ⌥→ inside a burst · P or 5 five stars · X reject · U or 0 clear · Space switch five stars · hold Z look closely · ⌘Z undo · ↑ ↓ look · A Auto · 1 2 3 piles (★5, To Review, All) · Return main button · ⌘C copy for WhatsApp · ⌘S import · ⌘O open in Lutty · Tab Pick/Shoot · Esc leave.
 
 ## Shoot
 

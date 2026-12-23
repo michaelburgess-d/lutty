@@ -29,6 +29,8 @@ enum CameraCommands {
         .init("camera card list \(selectors)", values: common + selectorValues, flags: selectorFlags, nameWords: 3),
         .init("camera card pull DIR [NAME...] \(selectors) [--files all|raw|jpeg|movie] [--dry-run]", 1...200,
               values: common + selectorValues + ["files"], flags: selectorFlags + ["dry-run"], nameWords: 3),
+        .init("camera card mark pick|5|reject|unmarked|camera NAME... [--date YYYY-MM-DD | --from DATE --to DATE] [--dry-run]", 2...200,
+              values: common + ["date", "from", "to"], flags: ["dry-run"], nameWords: 3),
         .init("camera card thumbnail NAME FILE.jpg [--date YYYY-MM-DD] [--large]", 2...2, values: common + ["date"],
               flags: ["large"], nameWords: 3),
         latestCommand,
@@ -72,6 +74,7 @@ enum CameraCommands {
                 return Report(["entries": entries, "count": contents.count])
             }
         case "camera card pull": return try await pull(command)
+        case "camera card mark": return try await mark(command)
         case "camera card thumbnail": return try await thumbnail(command)
         case "camera looks list":
             return try await withCamera(command) { session, _ in Report(["slots": try await session.lookSlots().map(slotJSON)]) }
@@ -397,6 +400,38 @@ enum CameraCommands {
                     && (!isProtected || content.isProtected) && (!isMarked || content.shotMarks > 0)
                     && (names.isEmpty || content.files.contains { names.contains($0.name) || names.contains($0.stem) })
             }.prefix(limit))
+        }
+    }
+
+    /// Marks pictures as the Camera page does: on this Mac, and never on the card. `camera` forgets the choice.
+    private static func mark(_ c: Invocation) async throws -> Any {
+        let name = try c.choice(c.arguments[0], from: ["pick", "5", "reject", "unmarked", "camera"], label: "mark")
+        let mark = name == "5" ? .pick : MediaMark(rawValue: name)
+        var selection = try Selection(c)
+        selection.names = Set(c.arguments.dropFirst())
+        let isDryRun = c["dry-run"] != nil
+        return try await withCamera(c) { [selection] session, _ in
+            let contents = try await selection.contents(session)
+            let found = Set(contents.flatMap { $0.files.flatMap { [$0.name, $0.stem] } })
+            let missing = selection.names.subtracting(found).sorted()
+            guard missing.isEmpty else {
+                throw CameraError.card("Not on the card for the chosen dates: \(missing.joined(separator: ", ")).")
+            }
+            let ids = contents.map { RollItem.id(name: $0.stem, taken: $0.created) }
+            if !isDryRun {
+                try await withCheckedThrowingContinuation { (saved: CheckedContinuation<Void, any Error>) in
+                    // A failed save is tried again later and reports again, which a command does not wait for.
+                    let once = OSAllocatedUnfairLock(initialState: Optional(saved))
+                    RollMarkStore.standard.save(Dictionary(ids.map { ($0, mark) }, uniquingKeysWith: { $1 })) { error in
+                        once.withLock { waiting in
+                            defer { waiting = nil }
+                            return waiting
+                        }?.resume(with: error.map(Result.failure) ?? .success(()))
+                    }
+                }
+            }
+            return Report(["mark": name == "5" ? "pick" : name, "names": contents.compactMap { $0.files.first?.stem }, "count": ids.count,
+                           "dryRun": isDryRun])
         }
     }
 

@@ -35,6 +35,8 @@ A pick is a five-star picture, on the camera and in Lutty. Photos you gave five 
 
 To choose from a whole shoot, open **Cull** at the top of the Media inspector or press ⌥C. It has three piles: **★5**, **To Review** and **All**, on **1**, **2** and **3**. To Review starts with pictures that have one to four camera stars and ends with blurred and badly exposed ones. A burst shows as its best picture and is asked about once. **P** or **5** gives five stars and moves on, which settles the burst. **X** rejects and moves on, and rejects the whole burst when it is closed. **U** or **0** clears, **Space** switches five stars and stays, ⌥← and ⌥→ step inside a burst, and holding **Z** looks closely at the eyes or the point the camera focused on. Lutty checks sharpness, exposure, faces and closed eyes on the device, and says something only when there is a problem. Rejects, the best of each burst and pictures with problems are in the quiet menu. Finish with **Style Photos**.
 
+The **Camera** page works the same way straight from the card, before anything is copied. A card with new five-star photos opens on ★5, and Return styles all of them. Their files are fetched in the background while you look, and your choices are kept on this Mac when you leave or unplug. **⌘C** copies the picture in view for WhatsApp.
+
 A RAW and the JPEG taken with it are one picture. The RAW is the one shown and edited, and a mark covers both. Choose **Show Both Files** from its menu to see them separately.
 
 Media lists reuse capture metadata, including any stored coordinates, from a local analysis cache. Clear the stored records from **Lutty Tools → Empty Analysis Cache**.

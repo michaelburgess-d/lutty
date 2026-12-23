@@ -480,10 +480,12 @@ Lutty puts every setting it changed back when a command ends. The exceptions say
 | Photos | `camera shoot [DIR] [--count N \| --burst S \| --watch S] [--originals none\|raw\|jpeg\|all] [--save-proofs] [--no-focus]`. `--watch` collects photos taken with the camera's own button. `--no-focus` uses manual focus for these photos, then puts the focus mode back. |
 | Clips | `camera record [DIR] --seconds S [--log on\|off]` |
 | Focus | `camera focus [X Y] [--frame FILE.jpg]`, with X and Y from 0 to 1 and the origin at the top left |
-| Card | `camera card days`, `camera card list` and `camera card pull DIR [NAME...]`, filtered with `--date`, `--from`, `--to`, `--kind`, `--min-rating`, `--protected`, `--marked` and `--limit`. `camera card thumbnail NAME FILE.jpg [--large]` saves one small picture. |
+| Card | `camera card days`, `camera card list`, `camera card mark pick\|5\|reject\|unmarked\|camera NAME...` and `camera card pull DIR [NAME...]`, filtered with `--date`, `--from`, `--to`, `--kind`, `--min-rating`, `--protected`, `--marked` and `--limit`. `camera card thumbnail NAME FILE.jpg [--large]` saves one small picture. |
 | Newest photo | `camera latest DIR [--card VOLUME] [--look … \| --recipe-file …] [--target whatsapp\|whatsapp-hd\|instagram-feed\|instagram-story\|full-size] [--count N] [--new] [--newest] [--raw]` |
 | Looks in the camera | `camera looks list`, `camera looks send FILE.cube`, `camera looks bake DIR`, `camera looks monitor SLOT` and `camera looks remove SLOT` |
 | Wireless | `camera receive setup`, `camera receive DIR --seconds S`, `camera receive status` and `camera receive off` |
+
+Marks from the Camera page, or from `camera card mark`, are kept on this Mac and win over the camera's stars. Nothing is written to the card, and `camera` forgets the choice. For `--min-rating`, five stars given in Lutty count as 5, and a reject or cleared stars as 0. `camera card list` shows such a choice as `mark`. `camera latest` counts those stars, leaves rejects out, and gives each photo's `mark`.
 
 `camera latest` takes the newest five-star photos first and the newest photo of any kind when there is none. `chosen` in the result says which. `--new` skips photos it has already delivered, and `--newest` ignores stars. The finished files hold no location, serial number or owner name.
 

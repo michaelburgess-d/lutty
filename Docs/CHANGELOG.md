@@ -6,6 +6,7 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 - **Camera stars** — Photos you gave five stars on the camera are already ★5 when you add them.
 - **Faster Cull** — Three piles, bursts that count once, and one button to style your five-star photos.
+- **Pick on the card** — Sort a card by keyboard with P and X, see each burst as its best picture, and open all your five-star photos with one press of Return.
 - **RAW and JPEG together** — A RAW and its JPEG show as one picture, and both files are kept.
 - **Older projects and styles** — Lutty no longer reads the library from version 1.1, or offers to bring in edits, styles, recipes and Talk projects saved before projects existed. Composite files and folders of Reel settings still open.
 - **Healing across strong edges** — Spot Heal and the Healing Brush leave fewer vivid patches, such as deep blue, where a dark detail is copied from a brightly coloured area.

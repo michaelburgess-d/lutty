@@ -154,16 +154,22 @@ def camera_desk(cli, root):
         taken = datetime.fromisoformat(listed[name]["taken"]).replace(tzinfo=timezone.utc)
         return f"{name}-{int(taken.timestamp())}"
     marks = root / "chosen" / "camera-marks.json"
-    chosen = [{"id": item("DSC90001"), "mark": "reject"}, {"id": item("DSC90002"), "mark": "pick"}]
     marks.parent.mkdir(parents=True, exist_ok=True)
-    marks.write_text(json.dumps({"version": 1, "marks": chosen}))
     own = {"LUTTY_CAMERA": "simulated", "LUTTY_STATE_DIR": str(marks.parent)}
     call = lambda *args: cli.call("camera", *args, without_workspace=True, env_overrides=own)
+    call("card", "mark", "unmarked", "DSC90001", "--dry-run")
+    assert not marks.exists()
+    call("card", "mark", "reject", "DSC90001")
+    assert call("card", "mark", "5", "DSC90002")["names"] == ["DSC90002"]
+    assert {row["id"]: row["mark"] for row in json.loads(marks.read_text())["marks"]} == {
+        item("DSC90001"): "reject", item("DSC90002"): "pick"}
     picked = call("card", "list", "--min-rating", "5")["entries"]
     assert [(row["name"], row["rating"], row["mark"]) for row in picked] == [("DSC90002", listed["DSC90002"]["rating"], "pick")], picked
     marked = call("latest", share)
     assert (marked["chosen"], marked["files"][0]["name"], marked["files"][0]["mark"]) == ("five-stars", "DSC90002", "pick"), marked
     assert [f["name"] for f in call("latest", share, "--count", "9", "--newest")["files"]] == ["DSC90002"]
+    call("card", "mark", "camera", "DSC90001")
+    assert "DSC90001" in [row["name"] for row in call("card", "list", "--min-rating", "5")["entries"]]
 
     for kind in ("simulated-transfer", "simulated-streaming"):
         assert "USB Connection Mode" in camera(cli, "latest", share, expected=("E_CAMERA", 1), kind=kind)

@@ -9209,6 +9209,11 @@
       "inCLIdoc": true
     },
     {
+      "id": "camera card mark",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "camera card pull",
       "inCapabilities": true,
       "inCLIdoc": true
