@@ -1,10 +1,58 @@
 import Foundation
+import LuttyCore
 
-/// The finishing screen (plan 188): every five-star picture with one look, Auto and crop, and one button to send them.
+/// The finishing screen (plan 188): every five-star photo with one look, Auto and crop, and one button to send them.
 @MainActor
 extension Workspace {
-    /// Opens it for the open project's five-star pictures. The camera and Cull both end here.
+    /// Opens it for the open project's five-star photos. The Camera page and Cull both end here.
     func openFinish() {
-        exportPicks()
+        // The Camera page hands over while its files are still being added to the project.
+        finish.open(from: projectSession.isTransitioning ? .camera : .project)
     }
+
+    /// Why Style & Send cannot open, or nil.
+    var finishUnavailableReason: String? {
+        guard hasActiveProject else { return "Open or start a project first" }
+        return media.isEmpty ? "Add photos first" : nil
+    }
+}
+
+/// The looks a set of photos can get, in the order the Camera page shows them: as shot, the last one, then the rest.
+@MainActor
+struct FinishLooks {
+    /// The Camera page and the finishing screen share one last look.
+    private static let key = "LuttyCameraDeskLook.v1"
+
+    private(set) var all = [DeskLook.none]
+    /// The look the last visit ended with, which has its own place in the row.
+    private(set) var lastID: String?
+
+    init() {}
+
+    init(_ workspace: Workspace, defaults: UserDefaults?) {
+        // The bundled example styles repeat two of the stock ones.
+        let stock = Set(workspace.stockStyles.map(\.title)), bundle = Bundle.main.bundlePath
+        let own = workspace.looks.filter { look in
+            look.suggestedRole != "input"
+                && !(stock.contains(look.title) && workspace.styleToken(look)?.hasPrefix(bundle) == true)
+        }
+        var list = (own + workspace.stockStyles).compactMap { cube in
+            workspace.styleToken(cube).map {
+                DeskLook(id: $0, title: cube.kind != .stock && stock.contains(cube.title) ? "\(cube.title) · Yours" : cube.title, cube: cube)
+            }
+        }
+        let last = defaults?.string(forKey: Self.key)
+        lastID = list.contains { $0.id == last } ? last : nil
+        if let index = list.firstIndex(where: { $0.id == lastID }) { list.insert(list.remove(at: index), at: 0) }
+        all = [.none] + list
+    }
+
+    var last: DeskLook? { all.first { $0.id == lastID } }
+
+    static func remember(_ look: DeskLook, in defaults: UserDefaults?) { defaults?.set(look.id, forKey: key) }
+}
+
+extension DeskLook {
+    /// As an edit. A style that cannot be saved in a project is not in the row.
+    var edit: FinishEdit.Look { .init(cube.map { ($0, id) }) }
 }

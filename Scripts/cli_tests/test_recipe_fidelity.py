@@ -233,13 +233,36 @@ def preset_lut_content(cli, root):
 
 @scenario(name="recipe-fidelity-auto-frame-json", tier="smoke", needs_samples=False, needs_ffmpeg=False, tags=("recipe",), legacy_suite="extension")
 def auto_frame_json(cli, root):
-    """F12: Auto Frame with the old debug variable set prints only the JSON envelope, even for a tiny still."""
+    """F12: Auto Frame with the old debug variable set prints only the JSON envelope, even for a tiny still.
+
+    A recipe with a look, Auto and a crop does to every five-star photo what Style & Send does, as one step to undo.
+    """
     still = root / "halves.png"
     halves(still)
     cli.call("workspace", "init")
     cli.call("media", "add", still)
     result = cli.call("picture", "auto-frame", "--dry-run", env_overrides={"LUTTY_AUTOFRAME_DEBUG": "1"})
     assert isinstance(result, dict), result
+
+    other = root / "other.png"
+    halves(other)
+    cli.call("media", "add", other)
+    cli.call("media", "mark", "5", "--scope", "all")
+    cli.call("edit", "recipe", dumps({"picture": {"contrast": 0.2}}), "--scope", "picked")
+    before = cli.call("grade", "show")
+    edits = cli.call("edit", "recipe", dumps({"look": "warm", "auto": True, "crop": "4:5"}), "--scope", "picked")["edits"]
+    assert len(edits) == 2, edits
+    for edit in edits:
+        x, y, width, height = edit["rectangle"]
+        assert edit["look"] == "warm" and edit["auto"] == "auto" and edit["crop"] == "4:5", edit
+        assert abs(width * 64 / (height * 36) - 0.8) < 0.03 and height == 1 and 0 <= x <= 1 - width, edit
+        assert edit["picture"]["contrast"] == 0.2, "the photo's own edits stay"
+    shaped = cli.call("picture", "auto-frame", "--aspect", "1:1", "--mode", "shape", "--dry-run")["decision"]
+    assert shaped["crop"] == "1:1" and abs(shaped["rectangle"][2] - 36 / 64) < 0.03, shaped
+    cli.call("history", "undo")
+    assert cli.call("grade", "show") == before
+    cli.call("edit", "recipe", dumps({"crop": "wide"}), expected=("E_USAGE", 2))
+    cli.call("edit", "recipe", dumps({"auto": 1}), expected=("E_USAGE", 2))
 
 
 def scenarios():

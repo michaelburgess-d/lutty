@@ -132,6 +132,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case openModels
     /// The desk for a connected camera.
     case openCamera
+    /// The screen that styles and sends the five-star photos.
+    case styleAndSend
     /// Plan 57 UX-024: Go to Help (`⌘?`) and Go to Updates (`⌥⌘?`).
     case helpTab, updatesTab
     case previousMedia, nextMedia, extendPreviousMedia, extendNextMedia, openInPicture, focusSearch, findSimilar, selectVisible, clearSelection
@@ -155,7 +157,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
 
     public var worksWhileTyping: Bool {
         switch self {
-        case .openFolder, .importMedia, .importStyles, .settingsTab, .openModels, .openCamera, .helpTab, .updatesTab,
+        case .openFolder, .importMedia, .importStyles, .settingsTab, .openModels, .openCamera, .styleAndSend, .helpTab, .updatesTab,
              .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab,
              .unifyTab, .batchTab, .generationTab, .automationTab, .workflowsTab, .focusGenerationPrompt, .reviewGeneration, .focusSearch,
              .recordTab, .startRecording, .videoTab, .fullScreenPreview,
@@ -245,7 +247,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     public var group: Group {
         switch self {
         case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
-             .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .openModels, .openCamera, .helpTab, .updatesTab, .commandPalette, .toggleInspector,
+             .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .openModels, .openCamera, .styleAndSend, .helpTab, .updatesTab, .commandPalette, .toggleInspector,
              .resetUI, .recordTab, .videoTab,
              .newProject, .openProject, .saveProject, .saveProjectAs, .closeProject, .projectSettings:
             .navigation
@@ -318,6 +320,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .settingsTab: "Go to Settings"
         case .openModels: "Open On-Device Models"
         case .openCamera: "Open Camera"
+        case .styleAndSend: "Style & Send"
         case .helpTab: "Go to Help"
         case .updatesTab: "Go to Updates"
         case .previousMedia: "Previous Media"
@@ -551,7 +554,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
              .compositeNextFocus, .compositeCutScene:
             .composite
         case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
-             .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .openModels, .openCamera, .helpTab, .updatesTab, .focusSearch, .findSimilar, .revealOutput,
+             .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .openModels, .openCamera, .styleAndSend, .helpTab, .updatesTab, .focusSearch, .findSimilar, .revealOutput,
              .undo, .redo, .showHistory, .resetEdits, .commandPalette, .cycleMediaSelector, .toggleMediaSelector,
              .toggleInspector, .toggleTimelineLanes, .resetUI, .recordTab, .recordCompositeTab, .toggleSafeZoneGuide,
              .toggleProfileGrid, .shareLastExport,

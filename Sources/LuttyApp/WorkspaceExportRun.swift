@@ -1,4 +1,6 @@
 import AppKit
+import Combine
+import LuttyAppServices
 import LuttyCore
 import LuttyProject
 import SwiftUI
@@ -12,6 +14,51 @@ struct ExportRunResult: Identifiable {
     let jobIDs: [UUID]
     let canRetry: Bool
     let projectID: UUID?
+}
+
+/// Keeps the Mac awake while anything exports: photos, videos, Reels and Composites. The display may still sleep.
+@MainActor
+final class ExportWake {
+    private var activity: (any NSObjectProtocol)?
+    private var observer: AnyCancellable?
+    private var isPending = false
+
+    /// Every export says in Activity when it starts and ends, so nothing else has to remember to let go.
+    init(_ workspace: Workspace) {
+        observer = workspace.jobs.$entries.sink { [weak self, weak workspace] _ in
+            MainActor.assumeIsolated {
+                // Later in this turn, when the queue has settled.
+                guard let self, !self.isPending else { return }
+                self.isPending = true
+                Task { @MainActor in
+                    self.isPending = false
+                    self.keepAwake(workspace?.isExportingAnything ?? false)
+                }
+            }
+        }
+    }
+
+    private func keepAwake(_ on: Bool) {
+        if on, activity == nil {
+            activity = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled, reason: "Exporting")
+        } else if !on, let held = activity {
+            ProcessInfo.processInfo.endActivity(held)
+            activity = nil
+        }
+    }
+}
+
+extension Workspace {
+    /// Files are being made, or will be without anyone doing anything. Exports that wait for the person to free some
+    /// disk space do not count, because that could take all night.
+    fileprivate var isExportingAnything: Bool {
+        if !exportTasks.isEmpty { return true }
+        let isWaiting = exportJobs.contains { job in
+            job.status == .waiting && (job.missingFacts != nil || !ExportFailure.Storage(destination: job.destination)
+                .isPaused(in: pausedExportVolumes, retrying: exportSpaceRetries[job.id] ?? []))
+        }
+        return isWaiting || jobs.entries.contains { [.unify, .composite].contains($0.kind) && $0.state.isActive }
+    }
 }
 
 /// One press of Export is one thing: one progress, one Cancel, one notice, one reveal and one caption, however many

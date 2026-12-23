@@ -555,7 +555,12 @@ public extension GradeEngine {
     /// timeline; without it the middle of the edited timeline is used, so cuts and gaps move the default frame.
     func estimateStyleControls(source: URL, grade: Grade, method: StyleAutoMethod = .standard,
                                editedTime: Double? = nil) async throws -> StyleAutoEstimate {
-        let measured = Self.styleControlMeasurementGrade(grade)
+        try await estimateStyleControls(source: source, grade: grade, method: method, editedTime: editedTime, stills: HeldStills())
+    }
+
+    internal func estimateStyleControls(source: URL, grade: Grade, method: StyleAutoMethod, editedTime: Double? = nil,
+                                        stills: HeldStills) async throws -> StyleAutoEstimate {
+        var measured = Self.styleControlMeasurementGrade(grade)
         let image: CIImage
         if Self.isVideo(source) {
             let time: Double
@@ -567,10 +572,17 @@ public extension GradeEngine {
             }
             image = try await captureVideoFrame(from: source, at: time, with: measured).image
         } else {
-            let prepared = try await preparedGrade(for: source, with: measured)
             // Develop the RAW for the measured input, as the viewer and Auto do: scene RAW develops linear.
-            let still = try openStill(source, preview: true, lensCorrection: prepared.geometry.rawLensCorrection,
-                                      input: prepared.input)
+            let input = measured.input.supported(for: source)
+            if input != measured.input { measured.autoAdjustment = nil }
+            measured.input = input
+            let still = try stills.open(source, lensCorrection: measured.geometry.rawLensCorrection, input: measured.input, engine: self)
+            let mode = measured.autoMode.resolved(for: source, input: measured.input)
+            if mode != .off, measured.autoAdjustment?.mode != mode {
+                measured.technicalLook = nil
+                measured.autoAdjustment = measureAuto(still, with: measured, mode: mode, scope: .still)
+            }
+            let prepared = try await preparedGrade(for: source, with: measured)
             image = render(still, with: prepared, includeText: false)
         }
         try Task.checkCancellation()

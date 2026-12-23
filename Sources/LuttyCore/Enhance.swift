@@ -178,12 +178,20 @@ public enum Enhance {
         }
 
         public static func live(engine: GradeEngine) -> Self {
-            Self(
+            let stills = HeldStills()
+            return Self(
                 estimateStyleControls: { source, grade, method in
-                    try await engine.estimateStyleControls(source: source, grade: grade, method: method)
+                    try await engine.estimateStyleControls(source: source, grade: grade, method: method, stills: stills)
                 },
                 frameAdvice: { source, grade, mode in
-                    try await engine.frameAdvice(for: source, grade: grade, mode: mode)
+                    guard GradeEngine.isStill(source), mode != .shape else {
+                        return try await engine.frameAdvice(for: source, grade: grade, mode: mode)
+                    }
+                    let still = try stills.open(source, lensCorrection: grade.geometry.rawLensCorrection, input: .display, engine: engine)
+                    let advice = engine.frameAdvice(for: still, grade: grade, mode: mode)
+                    // An interrupted analysis returns early, which must not read as "no change".
+                    try Task.checkCancellation()
+                    return advice
                 },
                 measureLoudness: { source, timeline, edits in
                     let asset = try await timeline.asset(from: source)

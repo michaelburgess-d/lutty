@@ -47,6 +47,19 @@ struct CopyEditsRecipeTests {
         #expect(pasted.crop == target.crop)
         #expect(pasted.audio == target.audio && pasted.textOverlays == target.textOverlays)
         #expect(pasted.timeline == target.timeline)
+
+        // Style & Send puts a look, Auto and a crop on a whole set. It replaces the look and keeps the person's own work.
+        var worked = source
+        worked.retouch = [try .init(center: .init(x: 0.5, y: 0.5), radius: 0.05, sourceOffset: .init(x: 0.2, y: 0))]
+        worked.cropVariants = ["1:1": CGRect(x: 0.1, y: 0, width: 0.5, height: 1)]
+        let look = Cube(stock: .warm)
+        let styled = FinishEdit(look: .init((look, StockLook.warm.rawValue)), auto: true, crop: .square).applied(to: worked, subjects: nil)
+        #expect(styled.styleLayers.map(\.styleKey) == [StockLook.warm.rawValue, StockLook.warm.rawValue])
+        #expect(styled.styleLayers.last == source.styleLayers[0] && styled.finishLook { _ in nil } == .one(StockLook.warm.rawValue))
+        #expect(styled.picture == source.picture && styled.retouch == worked.retouch && styled.textOverlays == source.textOverlays)
+        #expect(styled.autoMode == .tone && styled.crop == .square && styled.cropRectangle == worked.cropVariants["1:1"])
+        let plain = FinishEdit(look: .init(nil), auto: false, crop: .full).applied(to: styled, subjects: nil)
+        #expect(plain.styleLayers == [source.styleLayers[0]] && plain.autoMode == .off && plain.finishCrop == .full)
     }
 
     @Test func specialPasteRefitsCropAndSkipsAudioOnStills() throws {

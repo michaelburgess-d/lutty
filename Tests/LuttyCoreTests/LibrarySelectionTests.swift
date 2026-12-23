@@ -36,7 +36,45 @@ struct LibrarySelectionTests {
         }
     }
 
+    /// The grid of Style & Send, whose choices change what is selected, or all of it.
+    private func finishingChangesWhatIsSelected() {
+        let photos = Array(1...10)
+        var selection = FinishSelection<Int>()
+        #expect(selection.targets(in: photos) == photos)
+        selection.move(1, in: photos)
+        #expect(selection.targets(in: photos) == [1])
+        // Four in a row: down twice reaches the last, short row, and no further.
+        for expected in [5, 9, 9] {
+            selection.move(4, in: photos)
+            #expect(selection.current == expected)
+        }
+        selection.select(7)
+        selection.move(4, in: photos)
+        #expect(selection.current == 10)
+        selection.move(-4, extending: true, in: photos)
+        #expect(selection.targets(in: photos) == [6, 7, 8, 9, 10])
+        selection.toggle(8)
+        #expect(selection.targets(in: photos) == [6, 7, 9, 10])
+        // Leaving one out goes on to the next one, and never widens a choice to all of them.
+        selection.select(3)
+        selection.settle(in: photos.filter { $0 != 3 }, before: photos)
+        #expect(selection.current == 4 && selection.targets(in: photos) == [4])
+        selection.select(10)
+        selection.settle(in: photos.filter { $0 != 10 }, before: photos)
+        #expect(selection.targets(in: photos) == [9])
+
+        // What is on screen comes first, then crops that wait, and slow work never fills every slot.
+        let needs: [FinishQueue.Need<Int>] = [.init(1, .check), .init(2, .exact), .init(3, .redraw), .init(9, .quick, isAwaited: true), .init(5, .quick)]
+        func next(_ visible: Set<Int>, heavy: Bool = true) -> Int? {
+            FinishQueue.next(needs, visible: visible, near: FinishQueue.near(visible, in: photos), heavy: heavy)?.id
+        }
+        #expect(next([1, 2, 3]) == 3 && next([1, 2]) == 9 && next([5, 3]) == 5)
+        #expect(FinishQueue.next(Array(needs.prefix(2)), visible: [2], near: [], heavy: false) == nil)
+        #expect(FinishQueue.next(Array(needs.prefix(2)), visible: [1, 2], near: [], heavy: true)?.id == 2)
+    }
+
     @Test func commandsAndMarksActOnTheRightFiles() {
+        finishingChangesWhatIsSelected()
         // A command from the menu acts on the selection, or on the file on screen when nothing is selected.
         #expect(LibrarySelection.targets(current: nil as String?, selection: []).isEmpty)
         #expect(LibrarySelection.targets(current: nil, selection: ["a"]) == ["a"])

@@ -331,7 +331,7 @@ struct Command {
         .init("picture nudge EDGE [--dx PIXELS] [--dy PIXELS]", 1...1, values: ["dx", "dy"]),
         .init("picture rotate left|right|90|180|270 [--scope SCOPE]", 1...1, values: ["scope"]),
         .init("picture flip horizontal|vertical [--scope SCOPE]", 1...1, values: ["scope"]),
-        .init("picture auto-frame [--file PATH] [--aspect ASPECT] [--mode auto|level|frame|compose] [--dry-run]", 0...0, values: ["file", "aspect", "mode"], flags: ["dry-run"]),
+        .init("picture auto-frame [--file PATH] [--aspect ASPECT] [--mode auto|level|frame|compose|shape] [--dry-run]", 0...0, values: ["file", "aspect", "mode"], flags: ["dry-run"]),
         .init("picture straighten DEGREES [--scope SCOPE]", 1...1, values: ["scope"]),
         .init("picture perspective [--vertical DEGREES] [--horizontal DEGREES] [--focal MM] [--scope SCOPE]",
               values: ["vertical", "horizontal", "focal", "scope"]),

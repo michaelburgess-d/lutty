@@ -593,7 +593,7 @@ extension Workspace {
             return true
         case .action(let action):
             return [.openFolder, .importMedia, .importStyles, .fullScreenPreview, .openSegmentSpeed, .pasteEditsSpecial, .showHistory, .focusSearch,
-                    .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch, .openModels, .openCamera].contains(action)
+                    .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch, .openModels, .openCamera, .styleAndSend].contains(action)
         case .recentFolder, .control, .inspectorSection, .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew,
              .findFrames, .goToTime:
             // A jump needs the palette gone to show the control, setting or help view it opens.
@@ -932,6 +932,7 @@ extension Workspace {
              .toggleRecordMicrophoneMute,
              .newProject, .openProject, .saveProject, .saveProjectAs, .projectSettings, .closeProject:
             return nil
+        case .styleAndSend: return finishUnavailableReason
         case .recordCaptureTab:
             return projectNavigationUnavailableReason(forTab: .recordCapture)
         case .recordStreamTab:

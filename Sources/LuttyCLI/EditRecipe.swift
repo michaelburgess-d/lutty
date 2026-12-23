@@ -20,7 +20,7 @@ struct EditRecipe {
             self.fields = [:]
         } else {
             guard groups == nil else { throw CLIError.usage("--groups requires a portable edit recipe.") }
-            try Self.checkKeys(fields, allowed: ["look", "strength", "picture", "geometry", "stabilisation", "clipMotion", "videoFX", "styleLayers", "textOverlays", "audio", "shotMatch"])
+            try Self.checkKeys(fields, allowed: ["look", "strength", "auto", "crop", "picture", "geometry", "stabilisation", "clipMotion", "videoFX", "styleLayers", "textOverlays", "audio", "shotMatch"])
             self.fields = fields
             portable = nil
         }
@@ -77,7 +77,20 @@ struct EditRecipe {
         })
     }
 
-    func apply(to input: Decision, state: WorkspaceState, file: String, isVideo: Bool = true) async throws -> Decision {
+    /// Finds the people in the photos of `files`, a few at once, when the recipe has a crop to place around them.
+    func subjects(in files: [String], state: WorkspaceState) -> [String: CropSubjects] {
+        guard let crop = fields["crop"] as? String, crop != "original" else { return [:] }
+        let photos = files.map { (file: $0, geometry: state.decision($0).geometry ?? PictureGeometry()) }
+            .filter { GradeEngine.isStill(URL(fileURLWithPath: $0.file)) }
+        let engine = GradeEngine(context: SharedCIContexts.working)
+        let found = concurrentMap(photos, width: 4, minimumCount: 2) { photo in
+            autoreleasepool { try? engine.cropSubjects(for: URL(fileURLWithPath: photo.file), geometry: photo.geometry) }
+        }
+        return Dictionary(zip(photos, found).compactMap { photo, subjects in subjects.map { (photo.file, $0) } }, uniquingKeysWith: { $1 })
+    }
+
+    func apply(to input: Decision, state: WorkspaceState, file: String, isVideo: Bool = true,
+               subjects: CropSubjects? = nil) async throws -> Decision {
         if let portable {
             let sourceURL = URL(fileURLWithPath: file)
             let groups = portable.applicableGroups(isVideo: isVideo, sourceURL: sourceURL)
@@ -217,6 +230,44 @@ struct EditRecipe {
                 } catch {
                     throw CLIError.usage("Invalid videoFX in recipe: \(error.localizedDescription)")
                 }
+            }
+        }
+        if let auto = fields["auto"] {
+            let mode: AutoMode? = switch auto {
+            case let isOn as NSNumber where CFGetTypeID(isOn) == CFBooleanGetTypeID(): isOn.boolValue ? .auto : .off
+            case let name as String: AutoMode(rawValue: name)
+            default: nil
+            }
+            guard let mode else { throw CLIError.usage("Recipe auto must be true, false, auto, color, tone, off or default.") }
+            result.auto = mode.rawValue
+        }
+        if let crop = fields["crop"] {
+            guard let name = crop as? String else { throw CLIError.usage("Recipe crop must be original or a shape such as 4:5.") }
+            result.rectangle = nil
+            result.customCropRatio = nil
+            if name == "original" {
+                result.crop = name
+            } else {
+                if let shape = FrameCrop(rawValue: name), shape.ratio != nil {
+                    result.crop = shape.rawValue
+                } else if let ratio = FrameCrop.parseRatio(name) {
+                    result.crop = FrameCrop.custom.rawValue
+                    result.customCropRatio = ratio
+                } else {
+                    throw CLIError.usage("Recipe crop must be original or a shape such as 4:5.")
+                }
+                // Each file gets its own place for the crop, so that people stay in it, as Style & Send does.
+                let source = URL(fileURLWithPath: file), grade = try result.grade(library: state.styleURLs)
+                let engine = GradeEngine(context: SharedCIContexts.working)
+                let area: CGRect?
+                if isVideo {
+                    area = try await engine.autoFramed(grade, source: source, mode: .shape).cropRectangle
+                } else {
+                    // The recipe itself may have turned the picture.
+                    let known = subjects.flatMap { $0.geometry == grade.geometry.normalized ? $0 : nil }
+                    area = FinishEdit.area(of: grade, subjects: try known ?? engine.cropSubjects(for: source, geometry: grade.geometry))
+                }
+                result.rectangle = area.map { [$0.minX, $0.minY, $0.width, $0.height] }
             }
         }
         if let audio = fields["audio"] {

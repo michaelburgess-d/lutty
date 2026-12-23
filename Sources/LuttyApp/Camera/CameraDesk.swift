@@ -65,7 +65,7 @@ final class CameraDesk: ObservableObject {
 
     private(set) static weak var loaded: CameraDesk?
     /// For the views that watch keys by themselves. The desk leaves them in place underneath, where nobody sees them.
-    static var coversWindow: Bool { loaded?.isOpen == true }
+    static var coversWindow: Bool { loaded?.isOpen == true || FinishScreen.coversWindow }
 
     unowned let workspace: Workspace
     let services: CameraDeskServices
