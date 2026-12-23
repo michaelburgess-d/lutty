@@ -150,15 +150,17 @@ class Session:
 
     def menu(self, pattern: str, name: str, index=0) -> str | None:
         (self.raw / "menuname").write_text(name)
-        self.ax("menu", pattern, str(index))
         target = self.raw / f"{name}__menu.txt"
-        t0 = time.time()
-        while time.time() - t0 < 0.9:
-            if target.exists():
-                text = target.read_text()
-                shutil.move(str(target), self.out / "menus" / f"{name}.txt")
-                return text
-            time.sleep(0.05)
+        for attempt in (("menu", pattern, str(index)), ("perform", pattern, "Name:Show Menu", str(index))):
+            if "-> 0" not in self.ax(*attempt):  # thumbnails answer the first without a menu, and offer it by name
+                continue
+            t0 = time.time()
+            while time.time() - t0 < 0.9:
+                if target.exists():
+                    text = target.read_text()
+                    shutil.move(str(target), self.out / "menus" / f"{name}.txt")
+                    return text
+                time.sleep(0.05)
         (self.raw / "menuname").unlink(missing_ok=True)
         return None
 
@@ -229,7 +231,14 @@ class Session:
         require_unlocked()
         for p in self.raw.glob(f"{name}__w*.png"):
             p.unlink()
-        self.cmd(f"snap {name}")
+        for attempt in range(6):
+            self.cmd(f"snap {name}")
+            if (self.raw / f"{name}__windows.txt").read_text().strip():
+                break
+            # macOS now and then lists no windows for an app whose window is open. The next look finds it.
+            print(f"    no windows listed for {name}, look {attempt + 1}", flush=True)
+            time.sleep(0.5 * (attempt + 1))
+            require_unlocked()
         shot = self.composite(name)
         if ax_dump:
             dump = self.ax("dump")
@@ -631,7 +640,7 @@ class Tour:
         # multi-selection and multi preview
         thumbs = [field(l, 2) for l in s.labels(r"h=.*Click to preview")]
         for t in thumbs[:3]:
-            s.perform(r"\|" + re.escape(t) + r"\|", "Select:", settle=0.4)
+            s.pick(r"\|" + re.escape(t) + r"\|", "Add to Selection*", settle=0.4)
         self.state("tray-three-selected", "three files selected (single preview)", expand=False, menus_region="tray")
         if s.press(r"\|Multi Preview\|", settle=1.5):
             self.state("tray-multi-preview", "Multi preview with three selected files", expand=False, menus_region=None)
@@ -678,9 +687,11 @@ class Tour:
             self.s.press(r"lutty\.inspector\.allSections", settle=0.8)
 
     def expand_all(self) -> None:
-        t = self.s.labels(r"lutty\.inspector\.allSections")
-        if t and "Expand" in t[0]:
-            self.s.press(r"lutty\.inspector\.allSections", settle=1.0)
+        toggle = r"lutty\.inspector\.allSections"
+        for _ in range(2):  # it says Collapse All while any section is open, so it can take a press to close them first
+            if not self.s.labels(r"\|lutty\.disclosure\.\w+\.\w+\|.*v=Collapsed"):
+                return
+            self.s.press(toggle, settle=1.0)
 
     def expand_nested(self) -> None:
         inside = self.in_inspector()
@@ -702,7 +713,7 @@ class Tour:
             f = self.s.element_frame(pattern)
             if f and top + 110 < f[1] and f[1] + f[3] < top + height - 60:
                 return True
-            self.s.cmd(f"scroll {page / 10}")
+            self.s.cmd(f"scroll {page}")
             time.sleep(0.4)
         return False
 
@@ -715,7 +726,9 @@ class Tour:
     def add_brush_mask(self, preset: str) -> None:
         s = self.s
         self.expand_all()  # capturing with every section expanded leaves them all closed
-        s.press(r"lutty\.styles\.localMasks\.(addButton|addEmpty)\|", settle=1.0)
+        add = r"lutty\.styles\.localMasks\.(addButton|addEmpty)\|"
+        self.reveal(add)  # the menu doesn't open while its button is scrolled out of sight
+        s.press(add, settle=1.0)
         s.press(r"lutty\.styles\.addMask\.tab\.brush\|", settle=0.8)
         self.step(f"brush mask {preset}", s.press(r"lutty\.styles\.addMask\." + re.escape(preset) + r"\|", settle=1.5))
         s.cmd("closepopovers")
@@ -724,6 +737,7 @@ class Tour:
     def complex_styles(self, prefix: str, look: str) -> None:
         s = self.s
         self.tab("looks"); s.press(r"\|lutty\.section\.looks\|", settle=0.8); self.expand_all()
+        s.press(r"^AXButton\|\|Show All \d+\|", settle=1.0)
         self.step(f"style tile {look}", s.press(r"^AXButton\|\|" + re.escape(look) + r"\|", settle=1.5))
         self.shot(f"{prefix}-styles-applied", f"{prefix}: style '{look}' applied")
         self.expand_nested()
@@ -792,7 +806,7 @@ class Tour:
         print("complex pass", flush=True)
         # A video with every kind of edit
         s.press(r"\|Lavender · Rec\.709\|", settle=1.5)
-        self.complex_styles("complex-video", "Teal & Amber")
+        self.complex_styles("complex-video", "Orange & Blue")
         self.complex_picture("complex-video", "Vertical video, 9:16", "Heal")
         self.complex_text("complex-video", ["Opening Title", "Lower Third"])
         self.complex_timeline("complex-video")
@@ -814,23 +828,23 @@ class Tour:
         s.press(r"\|Pacific Ocean · Stereo\|", settle=1.5)
         self.tab("video")
         s.press(r"\|lutty\.section\.audio\|", settle=1.0)
-        self.expand_all()
-        self.step("EQ preset", s.press(r"^AXButton\|\|Voice Boost\|", settle=0.8))
-        self.step("slider Bass", s.nudge(r"^AXSlider\|\|Bass\|", -8))
-        self.shot("complex-audio", "clip with stereo audio, Voice Boost EQ and a bass cut", expand=True)
+        self.expand_all(); self.expand_nested()
+        self.step("EQ preset", s.press(r"^AXButton\|\|Speech\|", settle=0.8))
+        self.move("Bass", 0.3)
+        self.shot("complex-audio", "clip with stereo audio, Speech EQ and a bass cut", expand=True)
         # Marks, selection, Multi preview and Cull with edited files
-        for thumb, mark in (("Lavender · Rec.709", "Pick"), ("Lavender · S-Log3", "Reject"), ("Sony RX100 V · RAW", "Pick")):
+        for thumb, mark in (("Lavender · Rec.709", "Pick*"), ("Lavender · S-Log3", "Reject*"), ("Sony RX100 V · RAW", "Pick*")):
             self.step(f"mark {mark}", s.pick(r"\|" + re.escape(thumb) + r"\|", mark))
         for thumb in ("Lavender · Rec.709", "Sony RX100 V · RAW", "Pacific Ocean · Stereo"):
-            s.perform(r"\|" + re.escape(thumb) + r"\|", "Select:", settle=0.4)
+            s.pick(r"\|" + re.escape(thumb) + r"\|", "Add to Selection*", settle=0.4)
         self.tab("media")
         self.shot("complex-selection-marks", "three edited files selected, with picks and a reject", expand=True)
         if s.press(r"\|Multi Preview\|", settle=2.0):
             self.shot("complex-multi-preview", "Multi preview of three edited files (graded video, cropped photo, audio clip)")
             s.press(r"\|Single Preview\|", settle=0.8)
-        if s.press(r"\|Cull\|checkmark", settle=1.5):
+        if s.press(r"\|lutty\.section\.cull\|", settle=1.5):
             self.shot("complex-cull", "Cull mode with marks applied", expand=True)
-            s.press(r"\|Browse\|square", settle=0.8)
+            s.press(r"\|lutty\.section\.media\|", settle=0.8)
         self.tab("batch")
         self.shot("complex-batch-selection", "Batch tab with three edited files selected", expand=True)
         if s.press(r"lutty\.status\.history", settle=1.2):

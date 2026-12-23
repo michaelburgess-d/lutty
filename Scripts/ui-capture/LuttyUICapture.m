@@ -333,6 +333,13 @@ static void acceptFirstMouseEverywhere(void) {
 static NSRect passFrame(id self, SEL _cmd, NSRect r, NSScreen *sc) { return r; }
 // no-op activation so we never steal focus
 static void noop(id self, SEL _cmd, ...) {}
+// The capture's menu bar icon would sit in the person's own menu bar beside the real one, and a click on it lands in the capture.
+static IMP gStatusItem;
+static id hiddenStatusItem(id self, SEL _cmd, CGFloat length) {
+  NSStatusItem *item = ((id (*)(id, SEL, CGFloat))gStatusItem)(self, _cmd, length);
+  item.visible = NO;
+  return item;
+}
 __attribute__((constructor)) static void init(void) {
   gDir = [[NSProcessInfo processInfo].environment[@"LUTTY_SNAP_DIR"] copy];
   if (!gDir) return;
@@ -350,6 +357,7 @@ __attribute__((constructor)) static void init(void) {
   for (NSString *sel in @[@"yieldActivationToApplication:", @"yieldActivationToApplicationWithBundleIdentifier:", @"requestUserAttention:"]) {
     Method m = class_getInstanceMethod(app, NSSelectorFromString(sel)); if (m) method_setImplementation(m, (IMP)noop);
   }
+  gStatusItem = method_setImplementation(class_getInstanceMethod([NSStatusBar class], @selector(statusItemWithLength:)), (IMP)hiddenStatusItem);
   method_setImplementation(class_getClassMethod([NSEvent class], @selector(pressedMouseButtons)), (IMP)pressedButtons);
   method_setImplementation(class_getInstanceMethod([NSMenu class], @selector(popUpMenuPositioningItem:atLocation:inView:)), (IMP)fakePopUp);
   method_setImplementation(class_getClassMethod([NSMenu class], @selector(popUpContextMenu:withEvent:forView:)), (IMP)fakeContext);
