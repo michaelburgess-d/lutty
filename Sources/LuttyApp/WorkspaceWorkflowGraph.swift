@@ -188,9 +188,9 @@ extension Workspace {
         case .current:
             return selection.map { [$0] } ?? []
         case .selected:
-            return LibrarySelection.ordered(batchSelection, shown: visibleMedia, library: media)
+            return LibrarySelection.ordered(batchSelection, shown: visibleMedia, library: pictures)
         case .picked:
-            return media.filter { workflow.mark(for: $0) == .pick }
+            return pickedMedia
         case .shown:
             return visibleMedia
         case .unifyReel:
@@ -210,7 +210,7 @@ extension Workspace {
         case .picked:
             return FileScopeLabel.pickedFiles(fileScopeCounts.picked)
         case .shown:
-            return FileScopeLabel.shownFiles(visibleMedia.count, of: media.count)
+            return FileScopeLabel.shownFiles(visibleMedia.count, of: pictures.count)
         case .unifyReel:
             return "Reel"
         case .compositeProject:
@@ -432,7 +432,7 @@ extension Workspace {
 
     private func applyRoutedWorkflowSelection(_ paths: [String]) -> [URL] {
         let normalizedTargets = Set(paths.map { LibraryPathKey.normalizedFilePath($0) })
-        let matched = media.filter { normalizedTargets.contains(LibraryPathKey.normalizedFilePath($0.path)) }
+        let matched = pictures.filter { normalizedTargets.contains(LibraryPathKey.normalizedFilePath($0.path)) }
         batchSelection = Set(matched)
         if let first = matched.first {
             if let current = selection, batchSelection.contains(current) {

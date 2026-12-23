@@ -165,7 +165,7 @@ struct MediaRow: View {
 
     private func filteredNote(shown: Int) -> some View {
         HStack(spacing: 5) {
-            Text("\(shown) of \(max(shown, workspace.media.count)) shown")
+            Text("\(shown) of \(max(shown, workspace.pictures.count)) shown")
                 .font(LuttyTheme.captionFont.monospacedDigit())
                 .foregroundStyle(LuttyTheme.secondary)
             Button(action: workspace.clearAllMediaFilters) {
@@ -204,6 +204,8 @@ private struct MediaRowTile: View, Equatable {
     private let current: Bool
     private let edited: Bool
     private let mark: MediaMark
+    private let cameraStars: Int
+    private let isPair: Bool
     /// `LuttyTheme` colours read it.
     private let appearance: LuttyAppearance
 
@@ -223,6 +225,8 @@ private struct MediaRowTile: View, Equatable {
         current = workspace.selection == url
         edited = workspace.isEdited(url)
         mark = workspace.workflow.mark(for: url)
+        cameraStars = workspace.cameraStars(of: url)
+        isPair = workspace.picturePairs.mate(of: url) != nil
         appearance = LuttyDesignPreferences.shared.appearance
     }
 
@@ -230,7 +234,8 @@ private struct MediaRowTile: View, Equatable {
         left.url == right.url && left.isExample == right.isExample && left.position == right.position
             && left.member == right.member && left.size == right.size && left.guided == right.guided
             && left.title == right.title && left.selected == right.selected && left.current == right.current
-            && left.edited == right.edited && left.mark == right.mark && left.appearance == right.appearance
+            && left.edited == right.edited && left.mark == right.mark && left.cameraStars == right.cameraStars
+            && left.isPair == right.isPair && left.appearance == right.appearance
             && left.shown == right.shown
     }
 
@@ -253,15 +258,7 @@ private struct MediaRowTile: View, Equatable {
                 }
             }
             .overlay(alignment: .topLeading) {
-                if mark != .unmarked {
-                    Image(systemName: mark.icon)
-                        .font(LuttyTheme.microFont.weight(.semibold))
-                        .foregroundStyle(mark == .pick ? LuttyTheme.success : LuttyTheme.error)
-                        .padding(3)
-                        .background(Color.black.opacity(0.65), in: Circle())
-                        .padding(1)
-                        .accessibilityHidden(true)
-                }
+                PictureStarsBadge(mark: mark, cameraStars: cameraStars).padding(1)
             }
             .overlay(alignment: .bottomTrailing) {
                 if edited {
@@ -303,7 +300,8 @@ private struct MediaRowTile: View, Equatable {
 
     private func spoken(selected: Bool, current: Bool, edited: Bool, mark: MediaMark) -> String {
         ["\(position + 1) of \(shown.count)", selected ? "Selected" : "Not selected", current ? "Current" : nil,
-         edited ? "Edited" : nil, member.map { MediaVersions.memberBadgeText($0) }, mark == .unmarked ? nil : mark.title,
+         edited ? "Edited" : nil, member.map { MediaVersions.memberBadgeText($0) }, PictureStarsBadge.spoken(mark: mark, cameraStars: cameraStars),
+         isPair ? "RAW and JPEG" : nil,
          guided ? "Tutorial sample" : nil].compactMap { $0 }.joined(separator: ", ")
     }
 

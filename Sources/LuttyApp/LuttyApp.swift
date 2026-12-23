@@ -971,26 +971,26 @@ private struct MediaMenuCommands: View {
                 loaded,
                 .from(disabledReason: workspace.shortcutContext.markUnavailableReason),
             ])
-            Button(MenuShortcutHelper.singleKeyTitle("Pick", action: .markPick, in: settings.shortcuts)) {
+            Button(MenuShortcutHelper.singleKeyTitle("Five Stars", action: .markPick, in: settings.shortcuts)) {
                 workspace.markCurrent(.pick)
             }
             .menuShortcut(.markPick, in: settings.shortcuts)
             .disabled(markAvailability.isDisabled)
-            .help(markAvailability.tooltip(whenEnabled: "Mark the current file or selection as Pick."))
+            .help(markAvailability.tooltip(whenEnabled: "Give the current file or selection five stars."))
 
             Button(MenuShortcutHelper.singleKeyTitle("Reject", action: .markReject, in: settings.shortcuts)) {
                 workspace.markCurrent(.reject)
             }
             .menuShortcut(.markReject, in: settings.shortcuts)
             .disabled(markAvailability.isDisabled)
-            .help(markAvailability.tooltip(whenEnabled: "Mark the current file or selection as Reject."))
+            .help(markAvailability.tooltip(whenEnabled: "Reject the current file or selection."))
 
-            Button(MenuShortcutHelper.singleKeyTitle("Clear Mark", action: .clearMark, in: settings.shortcuts)) {
+            Button(MenuShortcutHelper.singleKeyTitle("Clear Stars", action: .clearMark, in: settings.shortcuts)) {
                 workspace.markCurrent(.unmarked)
             }
             .menuShortcut(.clearMark, in: settings.shortcuts)
             .disabled(markAvailability.isDisabled)
-            .help(markAvailability.tooltip(whenEnabled: "Clear the Pick or Reject mark on the current file or selection."))
+            .help(markAvailability.tooltip(whenEnabled: "Remove the five stars or reject from the current file or selection."))
 
             let cullAvailability = ActionAvailability.firstBlocker([
                 loaded,

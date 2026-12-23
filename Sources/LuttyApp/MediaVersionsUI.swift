@@ -86,7 +86,7 @@ struct MediaVersionsBar: View {
                     LuttyTitleMenu(
                         allCount > 0 ? "Reject Flagged (\(allCount))" : "Reject Flagged",
                         systemImage: "xmark.circle",
-                        detail: "Marks unmarked duplicates, sub-second clips, or accidental shots as Reject in one undoable step.",
+                        detail: "Rejects duplicates, sub-second clips, or accidental shots that have no mark yet, in one undoable step.",
                         accessibilityLabel: "Reject flagged media"
                     ) {
                         Button("Duplicates (\(dupCount))") {
@@ -216,7 +216,7 @@ struct MediaVersionsAccessory: View {
                     .accessibilityLabel("Reject flagged media (\(allCount))")
                     .optionTooltip(
                         "Reject Flagged (\(allCount))",
-                        detail: "Marks unmarked duplicates, sub-second clips, or accidental shots as Reject in one undoable step."
+                        detail: "Rejects duplicates, sub-second clips, or accidental shots that have no mark yet, in one undoable step."
                     )
                 }
             }

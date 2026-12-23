@@ -171,8 +171,8 @@ package final class WorkflowStore {
 extension MediaMark {
     package var icon: String {
         switch self {
-        case .unmarked: "flag.slash"
-        case .pick: "flag.fill"
+        case .unmarked: "star.slash"
+        case .pick: "star.fill"
         case .reject: "xmark.circle.fill"
         }
     }

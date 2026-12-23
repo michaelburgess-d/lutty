@@ -65,8 +65,8 @@ extension Workspace {
         if scope == .selected, batchSelection.isEmpty {
             return "Select files to export, or choose Current file."
         }
-        if scope == .picked, !media.contains(where: { workflow.mark(for: $0) == .pick }) {
-            return "Mark files Pick to export them, or choose another scope."
+        if scope == .picked, pickedMedia.isEmpty {
+            return "Give files five stars to export them, or choose another scope."
         }
         let scoped = exportScopedURLs(for: scope)
         guard !scoped.isEmpty else { return "Select media to export." }

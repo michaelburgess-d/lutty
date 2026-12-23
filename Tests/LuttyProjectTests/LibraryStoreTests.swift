@@ -527,11 +527,12 @@ struct LibraryStoreTests {
             // Opening a folder must not read the whole library, however large it has grown.
             for recursive in [false, true] {
                 let plans = try Self.plansOfQueries(on: file) { _ = try $0.loadFolder("/Shoot", recursive: recursive) }
-                #expect(plans.count == 6)
+                #expect(plans.count == 7)
                 for (table, index) in [
                     ("media_edits", "idx_media_edits_parent"), ("media_moments", "idx_media_moments_parent"),
                     ("media_marks", "idx_media_marks_parent"), ("media_enhance_prefs", "idx_media_enhance_parent"),
                     ("media_inherited_defaults", "idx_media_inherited_parent"), ("media_post_notes", "idx_media_post_notes_parent"),
+                    ("media_stars", "idx_media_stars_parent"),
                 ] {
                     let plan = try #require(plans.first { $0.sql.contains("FROM \(table) ") }?.plan, "\(table)")
                     #expect(plan.contains("USING INDEX \(index)") && !plan.contains("SCAN"), "\(plan)")
@@ -608,7 +609,8 @@ struct LibraryStoreTests {
             placeNames: ["37.775,-122.419": "San Francisco"],
             marks: ["/Shoot/A.mp4": .pick, "/Shoot/B.mp4": .reject],
             profileGridOrder: ["/Shoot": ["/Shoot/B.mp4", "/Shoot/A.mp4"]],
-            postNotes: ["/Shoot/A.mp4": PostNotes(caption: "Golden hour", altText: "Portrait")])
+            postNotes: ["/Shoot/A.mp4": PostNotes(caption: "Golden hour", altText: "Portrait")],
+            cameraFacts: ["/Shoot/A.jpg": CameraFacts(stars: 3, captured: 64_000.25, showsBoth: true)])
     }
 
     /// The changes that save `library` file by file, as the app does.
@@ -616,7 +618,8 @@ struct LibraryStoreTests {
         LibraryMutationBatch(
             upsertEdits: library.edits, upsertMoments: library.momentsByFile ?? [:], upsertMarks: library.marks ?? [:],
             upsertEnhance: library.enhanceByFile ?? [:], upsertInheritedDefaults: library.inheritedDefaults ?? [:],
-            upsertPostNotes: library.postNotes ?? [:], upsertFolderDefaults: library.defaults,
+            upsertPostNotes: library.postNotes ?? [:], upsertCameraFacts: library.cameraFacts ?? [:],
+            upsertFolderDefaults: library.defaults,
             replacePlaceNames: library.placeNames, recentFolders: library.recentFolders, styles: library.styles,
             page: library.page, profileGridOrder: library.profileGridOrder)
     }

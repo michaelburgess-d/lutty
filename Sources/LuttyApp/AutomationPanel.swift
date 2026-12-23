@@ -158,10 +158,10 @@ struct WorkflowsPrimaryActionHeader: View {
                 ) {
                     Button("Select Shown (\(counts.shown))", action: workspace.selectShown)
                         .disabled(workspace.visibleMedia.isEmpty)
-                    Button("Select Picks (\(counts.picked))", action: workspace.selectPicks)
+                    Button("Select Five Stars (\(counts.picked))", action: workspace.selectPicks)
                         .disabled(counts.picked == 0)
                     Button("Select All (\(counts.total))") {
-                        workspace.batchSelection = Set(workspace.media)
+                        workspace.batchSelection = Set(workspace.pictures)
                     }
                     .disabled(workspace.media.isEmpty || counts.selected == counts.total)
                     Button("Clear Selection", action: workspace.clearSelection)
@@ -259,7 +259,7 @@ struct WorkflowsPrimaryActionHeader: View {
                 return fileScopeOnlySetStepsBlocker
             }
             if workspace.fileScopeCounts.picked == 0 {
-                return RunBlocker(label: "Mark files as Pick first — Media") {
+                return RunBlocker(label: "Give files five stars first — Media") {
                     workspace.page = .media
                     LuttySectionRegistry.open("media.library")
                 }

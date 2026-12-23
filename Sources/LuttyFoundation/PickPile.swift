@@ -56,6 +56,11 @@ public struct PickRow<ID: Hashable & Sendable>: Equatable, Sendable {
     public var id: ID
     /// The pictures it stands for, itself first. Marks made on a burst nobody opened apply as `PickOrder` says.
     public var members: [ID]
+
+    public init(id: ID, members: [ID]) {
+        self.id = id
+        self.members = members
+    }
 }
 
 /// The order of the piles and what a mark on a burst settles. Shared by the camera, Cull and the command line.

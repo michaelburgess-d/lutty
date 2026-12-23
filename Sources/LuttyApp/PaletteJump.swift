@@ -530,6 +530,13 @@ struct PaletteHighlight: View {
 
 @MainActor
 extension Workspace {
+    /// Media's other sections are not in Cull's inspector, so going to one of them leaves Cull.
+    func leaveCull(toShow sectionID: String) {
+        let inCull = ["media.cull", "media.cull.options", "media.info", "media.info.technical", "media.missing"]
+        guard cull.isCullMode, LuttySectionRegistry.page(for: sectionID) == .media, !inCull.contains(sectionID) else { return }
+        setCullMode(false)
+    }
+
     /// Opens the tab and inspector disclosure for a registered `LuttySectionRegistry` section ID
     /// (such as `"picture.depth"` or `"picture.retouch"`), leaving full screen and revealing the inspector if needed.
     /// `"timeline"` (`EditSummarySection.timeline`) is not an inspector disclosure: it reveals the shared
@@ -637,6 +644,7 @@ extension Workspace {
         }
         guard let target = LuttySectionRegistry.page(for: sectionID),
               activeTabPolicy.isPageAllowed(target.automationName) else { return }
+        leaveCull(toShow: sectionID)
         let plan = WorkspaceNavigationReducer.paletteJumpPlan(
             currentPage: page.automationName,
             targetPage: target.automationName,

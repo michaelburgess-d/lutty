@@ -700,7 +700,7 @@ struct WorkspaceHistory: Codable {
                 state.setMoments(moments, for: file)
                 return
             case .mark(let mark):
-                state.setMark(mark, files: [file])
+                state.setMarkOfFile(mark, file)
                 return
             case .notes(let notes):
                 state.setPostNotes(notes, for: file)

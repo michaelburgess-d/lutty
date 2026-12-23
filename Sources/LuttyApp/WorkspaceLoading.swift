@@ -943,7 +943,7 @@ extension Workspace {
         inspectCameraTags(imported, refresh: true)
         batchSelection.formIntersection(media)
         if replaceMedia || selection == nil {
-            select(media.first)
+            select(pictures.first)
         }
         var knownPaths = Set(libraryGlobal.styles.map { LibraryPathKey.normalizedFilePath($0) })
         var stylesChanged = false
@@ -978,9 +978,10 @@ extension Workspace {
         } else if let warning = missingStyleWarning(for: grade) {
             status = warning
         } else {
-            let fileLabel = media.count == 1 ? "file" : "files"
+            let count = pictures.count
+            let fileLabel = count == 1 ? "file" : "files"
             let styleLabel = looks.count == 1 ? "style" : "styles"
-            status = "\(media.count) media \(fileLabel) · \(looks.count) imported \(styleLabel)"
+            status = "\(count) media \(fileLabel) · \(looks.count) imported \(styleLabel)"
         }
     }
 
@@ -1124,6 +1125,8 @@ extension Workspace {
 
     /// Shows `url` in the preview: it becomes the current file. The selection does not change.
     func select(_ url: URL?) {
+        // The JPEG of a RAW is the same picture, and the RAW is the one shown and edited.
+        let url = url.map(picturePairs.shown)
         if page == .generation, generationLoaded, url != nil { generation.clearJobPreview() }
         guard selection != url else { return }
         // A number still being typed, or a held key, belongs to the file on screen.

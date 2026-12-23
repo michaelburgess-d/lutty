@@ -143,6 +143,8 @@ extension ProjectPathRemap {
         next.deleteInheritedDefaults = paths(batch.deleteInheritedDefaults)
         next.upsertPostNotes = keyed(batch.upsertPostNotes)
         next.deletePostNotes = paths(batch.deletePostNotes)
+        next.upsertCameraFacts = keyed(batch.upsertCameraFacts)
+        next.deleteCameraFacts = paths(batch.deleteCameraFacts)
         next.upsertFolderDefaults = try records(batch.upsertFolderDefaults)
         next.deleteFolderDefaults = paths(batch.deleteFolderDefaults)
         next.replacePlaceNames = batch.replacePlaceNames
@@ -169,6 +171,7 @@ extension ProjectPathRemap {
         keys.formUnion((saved.enhanceByFile ?? [:]).keys)
         keys.formUnion((saved.inheritedDefaults ?? [:]).keys)
         keys.formUnion((saved.postNotes ?? [:]).keys)
+        keys.formUnion((saved.cameraFacts ?? [:]).keys)
         var moves = files
         for key in keys {
             if let moved = newPath(for: key) { moves[key] = moved }
@@ -205,6 +208,7 @@ extension ProjectPathRemap {
         next.enhanceByFile = try saved.enhanceByFile.map(movedRows)
         next.inheritedDefaults = try saved.inheritedDefaults.map(movedRows)
         next.postNotes = try saved.postNotes.map(movedRows)
+        next.cameraFacts = try saved.cameraFacts.map(movedRows)
         next.defaults = try movedRows(saved.defaults)
         next.recentFolders = try updated(saved.recentFolders) ?? saved.recentFolders
         next.styles = try updated(saved.styles) ?? saved.styles

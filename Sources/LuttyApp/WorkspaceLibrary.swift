@@ -168,10 +168,12 @@ extension Workspace {
         loaded.formUnion(overlaid.enhanceByFile.keys)
         loaded.formUnion(overlaid.inheritedDefaults.keys)
         loaded.formUnion(overlaid.postNotes.keys)
+        loaded.formUnion(overlaid.cameraFacts.keys)
         // Changed while the folder was being read, so only their unsaved changes are here. They are read when needed.
         loaded.subtract(extraPaths.subtracting(prepared.extraPaths).subtracting(prepared.foundMediaPaths))
         loadedLibraryFiles = loaded
         workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
+        picturesChanged()
         missingFiles = missingIncludingUnresolved(sampleMissingFiles)
     }
 
@@ -269,9 +271,13 @@ extension Workspace {
         for path in effective.deletePostNotes where keys.contains(path) {
             librarySlice.postNotes.removeValue(forKey: path)
         }
+        for path in effective.deleteCameraFacts where keys.contains(path) {
+            librarySlice.cameraFacts.removeValue(forKey: path)
+        }
         if librarySlice.postNotes != previousPostNotes {
             postNotesRevision += 1
         }
+        picturesChanged()
     }
 
     // MARK: - Async Lazy Missing-Media Reconciliation
@@ -814,6 +820,8 @@ extension Workspace {
         if bookmark == nil {
             scheduleBookmarkCapture(for: file, updateEdit: true, updateMoments: false)
         }
+        // A JPEG with edits of its own shows beside its RAW. Undo can bring such edits back.
+        if picturePairs.isHidden(file) { picturesChanged() }
     }
 
     func clipMoments(for file: URL) -> ClipMoments {
@@ -1019,12 +1027,13 @@ extension Workspace {
 
     // MARK: - Dirty-Row Write Scheduling & Flush
 
-    func scheduleLibraryWrite() {
+    /// `byPerson` is false for what Lutty reads from the files, which does not make a new project worth keeping.
+    func scheduleLibraryWrite(byPerson: Bool = true) {
         // Every committed grade change, including undo and redo applied to an editor that is not on screen, comes
         // through here. A visible Unify tab plans again; unchanged fingerprints leave its storyboard alone.
         if unifyLoaded, page == .unify { unify.gradesChanged() }
         if hasActiveProject && !isCaptureSession {
-            projectSession.markUserMutation()
+            if byPerson { projectSession.markUserMutation() }
             scheduleProjectSidecarSave()
         }
         guard saveEnabled else { return }
@@ -1316,7 +1325,7 @@ extension Workspace {
     }
 
     /// Whether a missing media entry has user-modified edits, moments, marks, enhance preferences, or post notes.
-    func hasSavedEdits(forMissing url: URL) -> Bool {
+    func hasSavedEdits(on url: URL, includingMark: Bool = true) -> Bool {
         let key = LibraryPathKey.normalizedFilePath(url.path)
         let effective = effectivePendingLibraryMutations
         let edit = effective.upsertEdits[key] ?? (effective.deleteEdits.contains(key) ? nil : librarySlice.edits[key])
@@ -1328,7 +1337,7 @@ extension Workspace {
             path: key,
             edit: edit.map(Self.savedEditState(from:)),
             moments: moments,
-            mark: mark,
+            mark: includingMark ? mark : nil,
             enhance: enhance,
             postNotes: postNotes
         )
@@ -1376,6 +1385,7 @@ extension Workspace {
             postNotesRevision += 1
         }
         librarySlice.marks.removeValue(forKey: key)
+        librarySlice.cameraFacts.removeValue(forKey: key)
         pendingLibraryMutations.removeAllRecords(forFilePath: key)
         workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
         decisions[missing] = nil

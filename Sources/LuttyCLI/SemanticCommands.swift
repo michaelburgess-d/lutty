@@ -25,10 +25,10 @@ extension WorkspaceOperation {
 
         if mode != "filename", let model = SemanticModel.fromEnvironment() {
             let store = SemanticIndexStore()
-            let workspaceURLs = state.files.map { URL(fileURLWithPath: $0) }
+            let workspaceURLs = state.pictures.map { URL(fileURLWithPath: $0) }
             var workspacePathByStandardizedURL: [URL: String] = [:]
-            workspacePathByStandardizedURL.reserveCapacity(state.files.count)
-            for path in state.files {
+            workspacePathByStandardizedURL.reserveCapacity(state.pictures.count)
+            for path in state.pictures {
                 workspacePathByStandardizedURL[URL(fileURLWithPath: path).standardizedFileURL] = path
             }
 
@@ -99,7 +99,7 @@ extension WorkspaceOperation {
                 "mode": mode,
                 "model": model.spaceID,
                 "indexedCount": workspaceItems.count,
-                "totalCount": state.files.count,
+                "totalCount": state.pictures.count,
                 "matches": matchRows,
             ]
             return (result, shouldSelect ? state : nil)
@@ -131,8 +131,8 @@ extension WorkspaceOperation {
             "query": query,
             "mode": mode,
             "model": NSNull(),
-            "indexedCount": state.files.count,
-            "totalCount": state.files.count,
+            "indexedCount": state.pictures.count,
+            "totalCount": state.pictures.count,
             "matches": matches,
         ]
         if mode == "hybrid" {
@@ -173,10 +173,10 @@ extension WorkspaceOperation {
 
             let anchorCanonical = Self.canonicalURL(anchorURL)
             var filteredCandidates: [URL] = []
-            filteredCandidates.reserveCapacity(state.files.count)
+            filteredCandidates.reserveCapacity(state.pictures.count)
             var seenCanonical: Set<URL> = [anchorCanonical]
-            seenCanonical.reserveCapacity(state.files.count + 1)
-            for path in state.files {
+            seenCanonical.reserveCapacity(state.pictures.count + 1)
+            for path in state.pictures {
                 let url = URL(fileURLWithPath: path)
                 let canonical = Self.canonicalURL(url)
                 if seenCanonical.insert(canonical).inserted {
@@ -263,7 +263,7 @@ extension WorkspaceOperation {
             )
         }
 
-        let candidateURLs = state.files.map { URL(fileURLWithPath: $0) }
+        let candidateURLs = state.pictures.map { URL(fileURLWithPath: $0) }
         let matches = await VisionSimilarity.shared.findSimilar(
             to: anchorURL,
             among: candidateURLs,
@@ -385,7 +385,7 @@ extension WorkspaceOperation {
                 return ([
                     "feature": VisionSimilarity.featureID,
                     "backend": VisionSimilarity.backend.rawValue,
-                    "workspaceFiles": state.files.count,
+                    "workspaceFiles": state.pictures.count,
                     "cachedPrints": 0,
                     "cacheBytes": 0,
                     "cache": "off",
@@ -396,7 +396,7 @@ extension WorkspaceOperation {
                 return ([
                     "feature": VisionSimilarity.featureID,
                     "backend": VisionSimilarity.backend.rawValue,
-                    "workspaceFiles": state.files.count,
+                    "workspaceFiles": state.pictures.count,
                     "cachedPrints": stats.entries,
                     "cacheBytes": stats.bytes,
                 ], nil)
@@ -405,7 +405,7 @@ extension WorkspaceOperation {
             }
         }
 
-        let urls = state.files.map { URL(fileURLWithPath: $0) }
+        let urls = state.pictures.map { URL(fileURLWithPath: $0) }
         let workerLimit = 2
         let (indexed, skipped): (Int, Int) = await withTaskGroup(of: Bool.self) { group in
             var nextIndex = 0

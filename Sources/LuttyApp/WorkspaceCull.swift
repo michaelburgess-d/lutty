@@ -16,9 +16,11 @@ extension Workspace {
         page = .media
         // Entering Cull opens its section, as a choice the person made; Reset UI collapses it again.
         LuttySectionRegistry.open("media.cull")
-        if selection == nil, let first = cull.tiles(for: visibleMedia).first?.url ?? visibleMedia.first {
-            chooseMedia(first, modifiers: [])
-        }
+        // The piles sort by mark, and Cull has no control for another mark filter.
+        if workflow.mediaMarkFilter != nil { workflow.mediaMarkFilter = nil }
+        // Everything is decided already, so there is nothing to ask.
+        if cull.filter == .unreviewed, cull.tiles(for: visibleMedia).isEmpty { cull.filter = .all }
+        showPictureOfCullPile()
         tutorials.perform(.cullEnter)
     }
 
@@ -31,44 +33,48 @@ extension Workspace {
         page = .media
     }
 
+    /// Puts the first picture of the pile on screen when the one in view is not in it.
+    func showPictureOfCullPile() {
+        guard cullActive else { return }
+        let tiles = cull.tiles(for: visibleMedia)
+        if let selection, tiles.contains(where: { $0.url == selection }) { return }
+        if let first = tiles.first { chooseMedia(first.url, modifiers: []) }
+    }
+
     // MARK: Bulk and group marks
 
-    /// Auto-Pick Best in Groups: each burst's best becomes Pick and the others Reject. Marked files keep their
-    /// mark, as `media cull auto-pick` without `--overwrite`.
+    /// Five Stars for the Best of Each Burst, as `media cull auto-pick`. A burst with a five-star picture is settled and
+    /// stays as it is, and the other pictures of a burst are not rejected.
     func cullAutoPick() {
-        let changes = CullActions.autoPickChanges(groups: cull.groups, existingMarks: { workflow.mark(for: $0) })
+        let changes = cull.autoPickChanges()
         guard !changes.isEmpty else {
-            reportWorkflowStatus(cull.groups.isEmpty ? "No burst groups detected." : "Every burst is already marked.")
+            reportWorkflowStatus(cull.groups.isEmpty ? "No bursts found." : "Every burst is settled already.")
             return
         }
-        if applyMarkChanges(changes, label: "Auto-Pick Best in Groups") {
-            let picks = changes.values.count { $0 == .pick }
-            let rejects = changes.count - picks
-            reportWorkflowStatus("Auto-picked \(picks) best \(picks == 1 ? "shot" : "shots"), rejected \(rejects) — ⌘Z restores them")
-            if picks > 0 { tutorials.perform(.mark(.pick)) }
+        if applyMarkChanges(changes, label: "Five Stars for the Best of Each Burst") {
+            reportWorkflowStatus("Gave the best of \(changes.count == 1 ? "1 burst" : "\(changes.count) bursts") five stars. Press ⌘Z to undo.")
+            tutorials.perform(.mark(.pick))
         }
     }
 
-    /// Reject Flagged: unmarked files with any of `issues` become Reject, as `media cull reject-flagged`.
+    /// Rejects pictures without a mark that have any of `issues`, as `media cull reject-flagged`.
     func cullRejectFlagged(_ issues: Set<CullIssue>, label: String) {
-        let changes = CullActions.rejectFlaggedChanges(urls: media, analyses: cull.analyses, issues: issues,
+        let changes = CullActions.rejectFlaggedChanges(urls: pictures, analyses: cull.analyses, issues: issues,
                                                        existingMarks: { workflow.mark(for: $0) })
         guard !changes.isEmpty else {
-            reportWorkflowStatus("No unmarked shots with those issues.")
+            reportWorkflowStatus("Nothing to reject. Pictures you already decided on keep their mark.")
             return
         }
         if applyMarkChanges(changes, label: label) {
-            let noun = issues == [.blurry] ? "blurry" : "flagged"
-            let count = changes.count
-            reportWorkflowStatus("Rejected \(count) \(noun) \(count == 1 ? "shot" : "shots") — ⌘Z restores \(count == 1 ? "it" : "them")")
+            reportWorkflowStatus("Rejected \(changes.count == 1 ? "1 picture" : "\(changes.count) pictures"). Press ⌘Z to undo.")
         }
     }
 
     func cullPickBest(inGroupOf url: URL) {
         guard let group = cull.group(for: url) else { return }
         let changes = CullBrowsing.pickBestChanges(group: group, existingMarks: { workflow.mark(for: $0) })
-        if applyMarkChanges(changes, label: "Pick Best in Group") {
-            reportWorkflowStatus("Marked the best shot Pick")
+        if applyMarkChanges(changes, label: "Five Stars for the Best") {
+            reportWorkflowStatus("Gave the best of the burst five stars.")
             tutorials.perform(.mark(.pick))
         }
     }
@@ -77,35 +83,31 @@ extension Workspace {
         guard let group = cull.group(for: url) else { return }
         let changes = CullBrowsing.rejectOthersChanges(group: group, keeping: url,
                                                        existingMarks: { workflow.mark(for: $0) })
-        if applyMarkChanges(changes, label: "Reject Others in Group") {
-            reportWorkflowStatus("Rejected \(changes.count) other shot\(changes.count == 1 ? "" : "s") in the group")
+        if applyMarkChanges(changes, label: "Reject the Rest of the Burst") {
+            reportWorkflowStatus("Rejected the other \(changes.count == 1 ? "picture" : "\(changes.count) pictures") of the burst.")
         }
     }
 
     // MARK: Hand-offs
 
-    var pickCount: Int { cull.summary.picks }
-
-    /// Idle Cull identity string for the info area (`UX-092` / `UX-132`), ready for Batch 2 wiring in `StatusTrayModel`.
+    /// "Cull · 12 left to review", for the info area.
     var cullReviewProgressSummary: String {
-        let summary = cull.summary
-        let reviewed = summary.picks + summary.rejects
-        let total = reviewed + summary.unreviewed
-        return "Cull · \(reviewed) of \(total) reviewed"
+        let left = cull.summary.review
+        return left == 0 ? "Cull · Nothing left to review" : "Cull · \(left) left to review"
     }
 
-    /// Whether any filter hides files in the current view, including Cull's filter while in Cull mode
-    /// and Compose › Composite's "In Composite only" filter.
+    /// Whether any filter hides files in the current view, including Cull's quiet lists while in Cull mode
+    /// and Compose › Composite's "In Composite only" filter. The three piles are places to work, not filters.
     var activeFiltersIncludeCull: Bool {
         libraryFiltersActive
-            || (cullActive && cull.filter != .all)
+            || (cullActive && cull.filter.pile == nil)
             || (traySelectorRole == .compositeSources && recordTrayState.filterInCompositeOnly)
     }
 
-    /// Clears library filters, resets the Cull filter to All, and clears Record › Composite's filter (`UX-036`).
+    /// Clears library filters, leaves Cull's quiet lists for To Review, and clears Record › Composite's filter (`UX-036`).
     func clearAllMediaFilters() {
         clearLibraryFilters()
-        if cull.filter != .all { cull.filter = .all }
+        if cull.filter.pile == nil { cull.filter = .unreviewed }
         if recordTrayState.filterInCompositeOnly { recordTrayState.filterInCompositeOnly = false }
     }
 
@@ -121,17 +123,22 @@ extension Workspace {
         return visibleMedia
     }
 
-    /// Select N Picks for Batch: the selection becomes every pick, then Batch opens.
-    func selectPicksForBatch() {
-        selectPicks()
-        page = .batch
+    /// Style N Photos: the finishing screen with every five-star picture.
+    func styleCullPicks() {
+        openFinish()
         tutorials.perform(.cullSelectPicks)
     }
 
-    /// Export N Picks…: Export with Picked files, for this export only.
+    /// Select N for Batch: the selection becomes every five-star file, then Batch opens.
+    func selectPicksForBatch() {
+        selectPicks()
+        page = .batch
+    }
+
+    /// Export N…: Export with the five-star files, for this export only.
     func exportPicks() {
         useExportScopeOnce(.picked)
-        if selection == nil, let first = media.first(where: { workflow.mark(for: $0) == .pick }) {
+        if selection == nil, let first = pickedMedia.first {
             chooseMedia(first, modifiers: [])
         }
         page = .export
@@ -139,37 +146,67 @@ extension Workspace {
 
     // MARK: Navigation
 
-    /// Auto-advance after P, X or U on the file in the preview (`afterMarkingCurrent`).
-    func cullAfterMarking(_ mark: MediaMark, targets: Set<URL>) {
-        _ = mark
-        guard cullActive, cull.autoAdvance, let current = selection, targets.count == 1,
-              targets.first?.standardizedFileURL == current.standardizedFileURL,
-              let next = CullBrowsing.advanceTarget(from: current, tiles: cull.tiles(for: visibleMedia),
-                                                    membership: cull.membership) else { return }
-        chooseMedia(next, modifiers: [])
+    /// Marks the picture in view in full-size Cull. Rejecting a burst that isn't open rejects all of it. Five stars and
+    /// Reject move on to the next picture that still needs a decision, unless `stays`.
+    func markInCull(_ mark: MediaMark, stays: Bool) {
+        guard let current = selection else { return }
+        let files = visibleMedia
+        let targets = Set(cull.targets(mark, on: current, in: files))
+        let next = stays || mark == .unmarked || !cull.autoAdvance ? nil
+            : cull.next(after: current, marking: mark, targets: targets, in: files)
+        let changed = targets.count { workflow.mark(for: $0) != mark }
+        if markMedia(mark, urls: targets) { reportWorkflowStatus(LibrarySelection.markStatus(mark, changed: changed)) }
+        tutorials.perform(.mark(mark))
+        if let next { chooseMedia(next, modifiers: []) }
     }
 
-    /// Arrow keys in Cull mode follow the filter and collapsed stacks. False when Cull mode does not apply.
+    /// Space in Cull: five stars on or off, without moving on.
+    func toggleFiveStars() {
+        guard libraryMarksLoaded, cullActive else { return }
+        if cullingFullSize {
+            guard let selection else { return }
+            markInCull(workflow.mark(for: selection) == .pick ? .unmarked : .pick, stays: true)
+        } else {
+            markCurrent(markTargets.allSatisfy { workflow.mark(for: $0) == .pick } ? .unmarked : .pick)
+        }
+    }
+
+    /// Arrow keys in Cull mode follow the pile and closed bursts. False when Cull mode does not apply.
     func navigateCull(by direction: Int, extending: Bool) -> Bool {
         guard cullActive, let current = selection else { return false }
         let tiles = cull.tiles(for: visibleMedia)
-        if let next = CullBrowsing.advanceTarget(from: current, tiles: tiles, membership: cull.membership,
-                                                 step: direction) {
-            chooseMedia(next, modifiers: extending ? .shift : [])
-        }
+        // A picture opened from elsewhere may not be in the pile. The keys then go to its first one.
+        let isListed = tiles.contains { $0.url == current } || cull.group(for: current).map(CullBrowsing.groupKey)
+            .map { key in tiles.contains { $0.groupKey == key && $0.isStackHead } } == true
+        let next = isListed
+            ? CullBrowsing.advanceTarget(from: current, tiles: tiles, membership: cull.membership, step: direction)
+            : tiles.first?.url
+        if let next { chooseMedia(next, modifiers: extending ? .shift : []) }
         return true
     }
 
-    /// ⌥← / ⌥→: the previous or next shot in the current burst, opening its stack. Follows the expanded stack's
-    /// display order when stacks are on, and skips members hidden by the Cull filter.
+    /// ⌥← / ⌥→: the previous or next picture in the current burst, opening it. Pictures the pile leaves out are skipped.
     func stepInCullGroup(_ step: Int) {
-        guard let current = selection, let group = cull.group(for: current),
-              let target = CullBrowsing.stepInGroup(from: current, group: group, order: visibleMedia,
-                                                    headFirst: cull.stacksEnabled, include: cull.includes, step: step)
-        else { return }
+        guard let current = selection, let group = cull.group(for: current) else { return }
+        let files = visibleMedia
+        guard let target = CullBrowsing.stepInBurst(
+            from: current, rows: cull.rows(for: files), group: group,
+            order: cull.tiles(for: files, stacksEnabled: false).map(\.url), step: step) else { return }
         let key = CullBrowsing.groupKey(group)
         if cull.stacksEnabled, !cull.expandedGroups.contains(key) { cull.expandedGroups.insert(key) }
         chooseMedia(target, modifiers: [])
+    }
+
+    /// Where `url` is in its burst, as ⌥← and ⌥→ walk it: "Best of 6" or "3 of 6". Nil outside a burst.
+    func cullBurstPosition(_ url: URL) -> String? {
+        guard let group = cull.group(for: url) else { return nil }
+        let files = visibleMedia
+        let members = CullBrowsing.burstMembers(around: url, rows: cull.rows(for: files), group: group,
+                                                order: cull.tiles(for: files, stacksEnabled: false).map(\.url))
+        guard members.count > 1, let index = members.firstIndex(of: url) else {
+            return "In a burst of \(group.members.count)"
+        }
+        return group.bestURL == url ? "Best of \(members.count)" : "\(index + 1) of \(members.count)"
     }
 
     var canCompareWithBest: Bool {
@@ -202,31 +239,6 @@ extension Workspace {
 
     // MARK: Shortcuts
 
-    func canPerformCullShortcut(_ action: ShortcutAction) -> Bool {
-        switch action {
-        case .toggleCullMode: page == .media
-        case .toggleGroupStacks, .toggleCullOverlay: cullActive
-        case .toggleFaceLoupe: cullActive && selection != nil
-        case .compareGroupBest: cullActive && (cull.compareWithBest || canCompareWithBest)
-        case .previousInGroup, .nextInGroup: cullActive && selection.flatMap(cull.group(for:)) != nil
-        default: false
-        }
-    }
-
-    func cullShortcutUnavailableReason(_ action: ShortcutAction) -> String {
-        guard cull.isCullMode else { return "Only in Cull mode" }
-        return switch action {
-        case .compareGroupBest:
-            if multiPreviewEffective {
-                "Only in single preview"
-            } else {
-                selection.flatMap(cull.group(for:)) == nil ? "Needs a shot in a burst group" : "Already the best in its group"
-            }
-        case .previousInGroup, .nextInGroup: "Needs a shot in a burst group"
-        default: "Needs selected media"
-        }
-    }
-
     func performCullShortcut(_ action: ShortcutAction) {
         switch action {
         case .toggleCullMode: toggleCullMode()
@@ -236,6 +248,10 @@ extension Workspace {
         case .compareGroupBest: toggleCompareWithBest()
         case .previousInGroup: stepInCullGroup(-1)
         case .nextInGroup: stepInCullGroup(1)
+        case .cullPicks: cull.filter = .picks
+        case .cullReview: cull.filter = .unreviewed
+        case .cullAll: cull.filter = .all
+        case .toggleFiveStars: toggleFiveStars()
         default: break
         }
     }

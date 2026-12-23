@@ -6,6 +6,8 @@ public enum ShortcutScope: String, Codable, Hashable, Sendable {
     case record
     /// Record › Composite subtab (plan 80): layout switching (`1`–`9`), focus cycling (`n`), and scene cut (`b`).
     case composite
+    /// Cull (plan 188). Its keys come before the same keys elsewhere: 1, 2, 3, 0 and Space sort pictures there.
+    case cull
     /// The arrow keys on a video, wherever they don't already move through Media, a crop or Composite.
     case videoArrows
 
@@ -13,6 +15,7 @@ public enum ShortcutScope: String, Codable, Hashable, Sendable {
         switch self {
         case .media, .picture, .styles, .audio, .text, .batch, .export, .generation, .record: self
         case .composite: .record
+        case .cull: .media
         case .crop, .retouch: .picture
         case .overlaySelection: .text
         default: nil
@@ -38,7 +41,7 @@ public enum ShortcutScope: String, Codable, Hashable, Sendable {
     }
 
     /// Scopes that keep the arrow keys for themselves.
-    private static let outsideVideoArrows: Set<Self> = [.media, .crop, .retouch, .composite]
+    private static let outsideVideoArrows: Set<Self> = [.media, .cull, .crop, .retouch, .composite]
 
     fileprivate var newlyOverlapsBrowser: Bool {
         page.map { $0 != .media && $0 != .batch } ?? false
@@ -135,6 +138,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case markPick, markReject, clearMark
     /// Cull mode (plan 51). The single keys and ⌥ chords act only in Cull mode on Media, outside text entry.
     case toggleCullMode, toggleGroupStacks, toggleFaceLoupe, toggleCullOverlay, compareGroupBest, previousInGroup, nextInGroup
+    /// Cull's three piles, five stars without moving on, and a close look at the eyes or the focus point.
+    case cullPicks, cullReview, cullAll, toggleFiveStars, closeLook
     case playPause, stop, previousFrame, nextFrame, slower, faster, shuttleReverse, shuttleForward, fastReverse, fastForward
     case zoomFit, zoomActual, toggleZoom, compareCreative, compareNormalized
     case split, freezeFrame, openSegmentSpeed, resetSegmentSpeed, detectShots, deleteSection, rippleDelete, resetCuts
@@ -247,7 +252,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture, .focusSearch, .findSimilar, .selectVisible,
              .clearSelection, .markPick, .markReject, .clearMark, .enhance, .cycleMediaSelector, .toggleMediaSelector,
              .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
-             .previousInGroup, .nextInGroup, .quickLookOriginal:
+             .previousInGroup, .nextInGroup, .cullPicks, .cullReview, .cullAll, .toggleFiveStars, .closeLook, .quickLookOriginal:
             .media
         case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
              .fastReverse, .fastForward, .zoomFit, .zoomActual, .toggleZoom, .compareCreative, .compareNormalized,
@@ -324,16 +329,21 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .findSimilar: "Find Similar Media"
         case .selectVisible: "Select Shown"
         case .clearSelection: "Clear Selection"
-        case .markPick: "Mark Pick"
-        case .markReject: "Mark Reject"
-        case .clearMark: "Clear Mark"
+        case .markPick: "Five Stars"
+        case .markReject: "Reject"
+        case .clearMark: "Clear Stars"
         case .toggleCullMode: "Toggle Cull Mode"
-        case .toggleGroupStacks: "Group Burst Stacks"
+        case .toggleGroupStacks: "Group Bursts"
         case .toggleFaceLoupe: "Toggle Eye Loupe"
-        case .toggleCullOverlay: "Toggle Quality Overlay"
-        case .compareGroupBest: "Compare with Best in Group"
-        case .previousInGroup: "Previous in Burst Group"
-        case .nextInGroup: "Next in Burst Group"
+        case .toggleCullOverlay: "Toggle Quality Label"
+        case .compareGroupBest: "Compare with Best of Burst"
+        case .previousInGroup: "Previous in Burst"
+        case .nextInGroup: "Next in Burst"
+        case .cullPicks: "Show Five-Star Pictures"
+        case .cullReview: "Show Pictures to Review"
+        case .cullAll: "Show All Pictures"
+        case .toggleFiveStars: "Five Stars On or Off"
+        case .closeLook: "Look Closely"
         case .playPause: "Play or Pause"
         case .stop: "Stop Playback"
         case .previousFrame: "Previous Frame"
@@ -499,6 +509,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
              .toggleCullMode, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
              .previousInGroup, .nextInGroup:
             .media
+        case .cullPicks, .cullReview, .cullAll, .toggleFiveStars, .closeLook: .cull
         case .selectVisible, .clearSelection, .toggleGroupStacks:
             .browser
         case .markPick, .markReject, .clearMark, .zoomFit, .zoomActual, .toggleZoom, .compareCreative,
@@ -553,16 +564,27 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     }
 
     /// Where `chord` runs this action. A bare arrow assigned to a frame step yields to Media, Crop and Composite,
-    /// which use the arrows themselves; every other key keeps the action's own scope.
+    /// which use the arrows themselves, and 0 clears stars only in Cull, because it zooms elsewhere. Every other key keeps
+    /// the action's own scope.
     public func scope(for chord: ShortcutChord) -> ShortcutScope {
         switch self {
         case .previousFrame, .nextFrame:
             chord.modifiers.isEmpty && ["left", "right", "up", "down"].contains(chord.key) ? .videoArrows : scope
+        case .clearMark: chord == ShortcutChord("0") ? .cull : scope
         default: scope
         }
     }
 
-    public var holds: Bool { self == .compareCreative || self == .compareNormalized }
+    /// Lasts while its key is down.
+    public var holds: Bool { self == .compareCreative || self == .compareNormalized || self == .closeLook }
+
+    /// These keep their keys outside Cull, where 1, 2, 3, 0 and Space sort pictures.
+    fileprivate var yieldsToCull: Bool {
+        switch self {
+        case .zoomFit, .zoomActual, .toggleZoom, .playPause: true
+        default: false
+        }
+    }
 
     public var repeats: Bool {
         switch self {
@@ -650,9 +672,14 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .nextMedia: [.init("right"), .init("down")]
         case .extendPreviousMedia: [.init("left", .shift), .init("up", .shift)]
         case .extendNextMedia: [.init("right", .shift), .init("down", .shift)]
-        case .markPick: [.init("p")]
+        case .markPick: [.init("p"), .init("5")]
         case .markReject: [.init("x")]
-        case .clearMark: [.init("u")]
+        case .clearMark: [.init("u"), .init("0")]
+        case .cullPicks: [.init("1")]
+        case .cullReview: [.init("2")]
+        case .cullAll: [.init("3")]
+        case .toggleFiveStars: [.init("space")]
+        case .closeLook: [.init("z")]
         case .toggleCullMode: [.init("c", .option)]
         case .toggleGroupStacks: [.init("g")]
         case .toggleFaceLoupe: [.init("f")]
@@ -879,14 +906,14 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
                        .toggleSnapping, .timelineZoomIn, .timelineZoomOut, .timelineFit,
                        .expandPreview, .fullScreenPreview,
                        .compareCreative, .compareNormalized,
-                       .openCamera]
+                       .openCamera, .cullPicks, .cullReview, .cullAll, .toggleFiveStars, .closeLook]
             where overrides[action.rawValue] == nil {
             if action.defaults(forScheme: schemeVersion).contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
                 set(nil, for: action)
             }
         }
         // These actions gained a second default key. If an older mapping already uses it, only the first one stays.
-        for action in [ShortcutAction.split, .previousFrame, .nextFrame] where overrides[action.rawValue] == nil {
+        for action in [ShortcutAction.split, .previousFrame, .nextFrame, .markPick, .clearMark] where overrides[action.rawValue] == nil {
             let chords = action.defaults(forScheme: schemeVersion)
             if let first = chords.first,
                chords.dropFirst().contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
@@ -943,14 +970,13 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
 
     public func matching(_ chord: ShortcutChord, in scopes: Set<ShortcutScope>,
                          accepting: (ShortcutAction) -> Bool = { _ in true }) -> ShortcutAction? {
-        if let primary = ShortcutAction.allCases.first(where: { action in
-            let scope = action.scope(for: chord)
-            return (scope == .global || scopes.contains(scope))
-                && bindings(for: action).contains(chord)
-                && accepting(action)
-        }) {
-            return primary
+        func first(in matches: (ShortcutScope) -> Bool) -> ShortcutAction? {
+            ShortcutAction.allCases.first { action in
+                matches(action.scope(for: chord)) && bindings(for: action).contains(chord) && accepting(action)
+            }
         }
+        if scopes.contains(.cull), let action = first(in: { $0 == .cull }) { return action }
+        if let primary = first(in: { $0 == .global || scopes.contains($0) }) { return primary }
         guard schemeVersion >= Self.currentSchemeVersion else { return nil }
         return ShortcutAction.allCases.first { action in
             overrides[action.rawValue] == nil
@@ -962,7 +988,9 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
 
     public func conflicts(for chord: ShortcutChord, assigning action: ShortcutAction) -> [ShortcutAction] {
         ShortcutAction.allCases.filter {
-            $0 != action && $0.scope(for: chord).canOverlap(action.scope(for: chord)) && bindings(for: $0).contains(chord)
+            let one = $0.scope(for: chord), other = action.scope(for: chord)
+            return $0 != action && one.canOverlap(other) && bindings(for: $0).contains(chord)
+                && !(one == .cull && action.yieldsToCull) && !(other == .cull && $0.yieldsToCull)
         }
     }
 

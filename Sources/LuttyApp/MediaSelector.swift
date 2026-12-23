@@ -456,7 +456,7 @@ struct MediaSelector: View {
                                size: CGSize, stack: CullTile?) -> some View {
         if let stack, let key = stack.groupKey {
             let best = cull.isBest(url)
-            MediaStackTile(count: stack.memberCount, badge: best ? .best : nil, expanded: stack.isExpanded,
+            MediaStackTile(count: stack.memberCount, badge: nil, expanded: stack.isExpanded,
                            summary: CullBrowsing.stackSummary(count: stack.memberCount, isBest: best,
                                                               mark: workspace.workflow.mark(for: url)),
                            kind: .burst,
@@ -506,7 +506,7 @@ struct MediaSelector: View {
                 s.members.filter { MediaVersions.isFlaggedDuplicate($0, in: s) }.count
             } ?? 0
             let badge: MediaStackBadge? = tile.isKeeper
-                ? .custom(title: "Keeper", systemImage: "film.stack", color: LuttyTheme.accent)
+                ? MediaStackBadge(title: "Keeper", systemImage: "film.stack")
                 : nil
             MediaStackTile(
                 count: tile.memberCount,
@@ -807,11 +807,11 @@ private struct MediaSelectorTileThumbnailOverlays: View {
     let isGrid: Bool
     let video: Bool
     let mark: MediaMark
+    let cameraStars: Int
+    let isPair: Bool
     let cullActive: Bool
     let analysis: CullAnalysis?
-    let isBest: Bool
     let stackHead: Bool
-    let cullRunning: Bool
     let hasStoryboardIssue: Bool
     let versionMember: MediaVersions.Member?
     let matchedTimestamp: String?
@@ -835,18 +835,18 @@ private struct MediaSelectorTileThumbnailOverlays: View {
                     }
                 } else if cullActive {
                     HStack(spacing: 3) {
-                        CullQualityBadges(analysis: analysis, isBest: !stackHead && isBest, compact: true)
                         // A stack's count takes the lower left corner.
-                        if stackHead { markAndScore }
+                        if stackHead { starsBadge }
+                        PictureProblemBadge(analysis: analysis, compact: !isGrid)
                     }
                     .padding(inset)
                 } else if stackHead {
-                    markAndScore.padding(inset)
+                    starsBadge.padding(inset)
                 }
             }
             .overlay(alignment: .bottomLeading) {
                 HStack(spacing: 3) {
-                    if !stackHead { markAndScore }
+                    if !stackHead { starsBadge }
                     if role == .choose && !stackHead, let versionMember {
                         MediaVersionMemberPill(member: versionMember)
                     }
@@ -881,6 +881,8 @@ private struct MediaSelectorTileThumbnailOverlays: View {
                     } else {
                         MediaDurationBadge(catalog: catalog, url: url)
                     }
+                } else if isPair {
+                    PicturePairBadge().padding(inset)
                 }
             }
             .overlay(alignment: .bottom) {
@@ -896,41 +898,9 @@ private struct MediaSelectorTileThumbnailOverlays: View {
             .allowsHitTesting(false)
     }
 
-    private var markAndScore: some View {
-        HStack(spacing: 3) {
-            if (isGrid || role == .choose) && mark != .unmarked {
-                Image(systemName: mark.icon)
-                    .font(LuttyTheme.microFont.weight(.semibold))
-                    .foregroundStyle(mark == .pick ? LuttyTheme.success : LuttyTheme.error)
-                    .padding(4)
-                    .background(.black.opacity(0.65), in: Circle())
-                    .accessibilityHidden(true)
-            }
-            if cullActive { cullScoreBadge }
-        }
-    }
-
     @ViewBuilder
-    private var cullScoreBadge: some View {
-        if let analysis, !analysis.analysisFailed {
-            Text(CullBrowsing.displayScore(analysis))
-                .font(LuttyTheme.microFont.weight(.semibold).monospacedDigit())
-                .foregroundStyle(.white)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1)
-                .background(Color.black.opacity(0.72),
-                            in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
-                .accessibilityHidden(true)
-        } else if analysis == nil && cullRunning {
-            Text("…")
-                .font(LuttyTheme.microFont.weight(.semibold))
-                .foregroundStyle(LuttyTheme.secondary)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1)
-                .background(Color.black.opacity(0.72),
-                            in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
-                .accessibilityLabel("Analysing")
-        }
+    private var starsBadge: some View {
+        if isGrid || role == .choose { PictureStarsBadge(mark: mark, cameraStars: cameraStars) }
     }
 }
 
@@ -1125,9 +1095,10 @@ private struct SelectorTileState: Equatable, Sendable {
     let selected: Bool
     let current: Bool
     let mark: MediaMark
+    let cameraStars: Int
+    let isPair: Bool
     let edited: Bool
     let cullActive: Bool
-    let cullRunning: Bool
     let analysis: CullAnalysis?
     let isBest: Bool
     let guided: Bool
@@ -1155,9 +1126,10 @@ private struct SelectorTileState: Equatable, Sendable {
             : (role == .compositeSources
                 && MediaSelectorHelpers.compositeFocusedURL(workspace: workspace, role: role) == url.standardizedFileURL)
         mark = workspace.workflow.mark(for: url)
+        cameraStars = workspace.cameraStars(of: url)
+        isPair = workspace.picturePairs.mate(of: url) != nil
         edited = choose && workspace.isEdited(url)
         cullActive = choose && workspace.cullActive
-        cullRunning = cull.progress.running
         analysis = choose ? cull.analyses[url] : nil
         isBest = choose && cull.isBest(url)
         guided = MediaSelectorHelpers.isGuided(url, role: role, tutorials: tutorials)
@@ -1248,11 +1220,11 @@ private struct MediaSelectorStripTileContent: View, Equatable {
                             isGrid: false,
                             video: video,
                             mark: state.mark,
+                            cameraStars: state.cameraStars,
+                            isPair: state.isPair,
                             cullActive: state.cullActive,
                             analysis: state.analysis,
-                            isBest: state.isBest,
                             stackHead: state.stackHead,
-                            cullRunning: state.cullRunning,
                             hasStoryboardIssue: hasStoryboardIssue,
                             versionMember: state.versionMember,
                             matchedTimestamp: state.matchedTimestamp,
@@ -1410,11 +1382,11 @@ private struct MediaSelectorGridTileContent: View, Equatable {
                                 isGrid: true,
                                 video: video,
                                 mark: state.mark,
+                                cameraStars: state.cameraStars,
+                                isPair: state.isPair,
                                 cullActive: state.cullActive,
                                 analysis: state.analysis,
-                                isBest: state.isBest,
                                 stackHead: state.stackHead,
-                                cullRunning: state.cullRunning,
                                 hasStoryboardIssue: hasStoryboardIssue,
                                 versionMember: state.versionMember,
                                 matchedTimestamp: state.matchedTimestamp,
@@ -1926,7 +1898,7 @@ private struct MediaSelectorGridBody: View {
                 s.members.filter { MediaVersions.isFlaggedDuplicate($0, in: s) }.count
             } ?? 0
             let badge: MediaStackBadge? = tile.isKeeper
-                ? .custom(title: "Keeper", systemImage: "film.stack", color: LuttyTheme.accent)
+                ? MediaStackBadge(title: "Keeper", systemImage: "film.stack")
                 : nil
             MediaStackTile(
                 count: tile.memberCount,
@@ -1980,7 +1952,7 @@ private struct MediaSelectorGridBody: View {
     private func gridCell(_ url: URL, shown: [URL], isExample: Bool, stack: CullTile?) -> some View {
         if let stack, let key = stack.groupKey {
             let best = cull.isBest(url)
-            MediaStackTile(count: stack.memberCount, badge: best ? .best : nil, expanded: stack.isExpanded,
+            MediaStackTile(count: stack.memberCount, badge: nil, expanded: stack.isExpanded,
                            summary: CullBrowsing.stackSummary(count: stack.memberCount, isBest: best,
                                                               mark: workspace.workflow.mark(for: url)),
                            kind: .burst,
@@ -2178,17 +2150,17 @@ private enum MediaSelectorHelpers {
     static func unfilteredTotal(for role: TraySelectorRole, shown: Int, workspace: Workspace) -> Int {
         switch role {
         case .choose:
-            return max(shown, workspace.media.count)
+            return max(shown, workspace.pictures.count)
         case .storyboardMembership:
-            let base = workspace.media.count + (workspace.showExamples ? workspace.examples.count : 0)
+            let base = workspace.pictures.count + (workspace.showExamples ? workspace.examples.count : 0)
             return max(shown, base)
         case .compositeSources:
             if workspace.recordTrayState.scope == .takes {
                 return max(shown, record(workspace: workspace, role: role)?.sessionTakeMediaURLs.count ?? 0)
             }
-            return max(shown, workspace.media.count)
+            return max(shown, workspace.pictures.count)
         case .recordAttachments:
-            return max(shown, workspace.media.count)
+            return max(shown, workspace.pictures.count)
         }
     }
 
@@ -2439,15 +2411,14 @@ private enum MediaSelectorHelpers {
         switch role {
         case .choose:
             let mark = workspace.workflow.mark(for: url)
-            let pendingCull = workspace.cullActive && cull.analyses[url] == nil && cull.progress.running
             let versionText = versionMember.map { MediaVersions.memberBadgeText($0) }
             state = [workspace.batchSelection.contains(url) ? "Selected" : "Not selected"]
                 + (workspace.selection == url ? ["Current"] : [])
                 + (workspace.isEdited(url) ? ["Edited"] : [])
                 + (versionText.map { [$0] } ?? [])
-                + (mark == .unmarked ? [] : [mark.title])
-                + (cull.analyses[url].map { [CullQualityBadges.description($0, isBest: cull.isBest(url))] }
-                    ?? (pendingCull ? ["Analysing"] : []))
+                + [PictureStarsBadge.spoken(mark: mark, cameraStars: workspace.cameraStars(of: url)),
+                   workspace.picturePairs.mate(of: url) == nil ? nil : "RAW and JPEG",
+                   workspace.cullActive ? Self.quality(of: url, cull: cull) : nil].compactMap { $0 }
         case .storyboardMembership:
             let unify = Self.unify(workspace: workspace, role: role)
             let count = unify?.selection.count ?? 0
@@ -2464,6 +2435,12 @@ private enum MediaSelectorHelpers {
             state = []
         }
         return (state + [origin, guided ? "Tutorial sample" : ""]).filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
+    /// What Cull found, in words: the best of its burst, and what is wrong.
+    private static func quality(of url: URL, cull: CullController) -> String? {
+        let parts = [cull.isBest(url) ? "Best of its burst" : nil, CullBrowsing.problem(cull.analyses[url])].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
     static func accessibilityHint(_ url: URL, role: TraySelectorRole, selected: Bool, workspace: Workspace) -> String {
@@ -2485,10 +2462,8 @@ private enum MediaSelectorHelpers {
         switch role {
         case .choose:
             var lines: [String] = [origin]
-            if let analysis = cull.analyses[url] {
-                let quality = CullQualityBadges.description(analysis, isBest: !stackHead && cull.isBest(url))
-                if !quality.isEmpty { lines.append(quality) }
-            }
+            if let mate = workspace.picturePairs.mate(of: url) { lines.append("One picture with \(mate.lastPathComponent)") }
+            if workspace.cullActive, let quality = quality(of: url, cull: cull) { lines.append(quality) }
             if !stackHead, let versionMember {
                 let versionLabel: String = switch versionMember.relation {
                 case .duplicate: "Duplicate"
@@ -2709,7 +2684,7 @@ struct SelectorFilterPopover: View {
                         }
                     }
                     if workspace.cullActive {
-                        Text("Marks are filtered by the Cull controls in the inspector.")
+                        Text("The piles in Cull’s inspector sort by mark.")
                             .font(LuttyTheme.captionFont)
                             .foregroundStyle(LuttyTheme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -2752,7 +2727,7 @@ struct SelectorFilterPopover: View {
                 } else {
                     workspace.trayMedia.count
                 }
-                let total = max(shown, workspace.media.count)
+                let total = max(shown, workspace.pictures.count)
                 HStack(spacing: LuttyTheme.rowSpacing) {
                     Text(workspace.activeFiltersIncludeCull ? "\(shown) of \(total) shown" : "\(shown) shown")
                         .font(LuttyTheme.secondaryFont)

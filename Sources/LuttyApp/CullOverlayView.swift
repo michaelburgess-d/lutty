@@ -2,8 +2,8 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
-/// Cull mode's viewer chrome (plan 51): the quality HUD at the top left, the Eye Loupe at the bottom right and the
-/// 2-up Compare Best view. Shown only on Media in Cull mode when the single preview is active. It is SwiftUI drawn
+/// Cull mode's viewer chrome (plan 51): the mark buttons and what is wrong with the picture at the top, the Eye Loupe at
+/// the bottom right and the 2-up Compare Best view. Shown only on Media in Cull mode when the single preview is active. It is SwiftUI drawn
 /// over the canvas, so it never changes rendered or exported pixels; Compare Best shows unedited camera previews
 /// side by side rather than re-rendering the Metal canvas.
 struct CullOverlayView: View {
@@ -20,13 +20,6 @@ struct CullOverlayView: View {
 private struct CullOverlayContent: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var cull: CullController
-    @ObservedObject private var settings = LuttySettings.shared
-
-    private var showsHUDMarkButtons: Bool {
-        let cullSectionExpanded = settings.isSectionExpanded("media.cull", default: LuttySectionRegistry.defaultExpanded)
-        let inspectorHidden = !workspace.layout.isShown(.inspector) || workspace.previewFullscreen
-        return !cullSectionExpanded || inspectorHidden
-    }
 
     var body: some View {
         let _ = workspace.workflow.markRevision
@@ -40,9 +33,7 @@ private struct CullOverlayContent: View {
                 VStack(alignment: .leading, spacing: 0) {
                     // One solid bar, so nothing depends on the picture behind it or on where the picture ends.
                     HStack(alignment: .top, spacing: 8) {
-                        if cull.showOverlay {
-                            hud(current, analysis: analysis, group: group)
-                        }
+                        bar(current, analysis: analysis)
                         LuttyChip(
                             "Done (Esc)",
                             icon: "checkmark",
@@ -74,89 +65,63 @@ private struct CullOverlayContent: View {
         }
     }
 
-    private func hud(_ url: URL, analysis: CullAnalysis?, group: CullGroup?) -> some View {
+    private func bar(_ url: URL, analysis: CullAnalysis?) -> some View {
         let mark = workspace.workflow.mark(for: url)
         let marksLoaded = workspace.libraryMarksLoaded
+        let stars = workspace.stars(of: url)
         return LuttyFlowLayout(spacing: 5, rowSpacing: 4) {
-            if showsHUDMarkButtons {
-                hudMarkChip("Reject (X)", systemImage: "xmark.circle", tint: LuttyTheme.error,
-                            active: mark == .reject, disabled: !marksLoaded) {
-                    workspace.markCurrent(.reject)
-                }
-                // Never drawn as chosen: with no mark, neither Reject nor Pick is lit.
-                hudMarkChip("Clear Mark (U)", systemImage: "circle", tint: LuttyTheme.accent,
-                            active: false, disabled: !marksLoaded) {
-                    workspace.markCurrent(.unmarked)
-                }
-                hudMarkChip("Pick (P)", systemImage: "flag.fill", tint: LuttyTheme.success,
-                            active: mark == .pick, disabled: !marksLoaded) {
-                    workspace.markCurrent(.pick)
-                }
-            } else if mark != .unmarked {
-                chip(mark.title, systemImage: mark.icon, tint: mark == .pick ? LuttyTheme.success : LuttyTheme.error)
+            markChip("Reject", icon: "xmark", tint: LuttyTheme.error, mark: .reject, action: .markReject,
+                     detail: "Never shown among your five stars. Press again to undo. A closed burst is rejected as a whole.",
+                     current: mark, disabled: !marksLoaded)
+                .accessibilityIdentifier("lutty.cull.mark.reject")
+            markChip("Five Stars", icon: "star.fill", tint: LuttyTheme.warning, mark: .pick, action: .markPick,
+                     detail: "Keeps this picture for styling and sending. Press again to undo.",
+                     current: mark, disabled: !marksLoaded)
+                .accessibilityIdentifier("lutty.cull.mark.pick")
+            if mark == .unmarked, stars > 0 {
+                fact("★\(stars)", systemImage: nil, tint: nil)
+                    .accessibilityLabel("\(stars == 1 ? "1 star" : "\(stars) stars") from the camera")
+                    .optionTooltip("Camera Stars", detail: "Rated on the camera. The highest come first in To Review.")
             }
-            if let analysis {
-                if analysis.analysisFailed {
-                    chip("Not analysed", systemImage: "exclamationmark.triangle", tint: LuttyTheme.warning)
-                        .optionTooltip("Analysis Failed", detail: analysis.failureReason ?? "This file couldn't be analysed.")
-                } else {
-                    chip("Score \(CullBrowsing.displayScore(analysis))", systemImage: nil, tint: nil)
-                        .optionTooltip("Cull Score",
-                                       detail: "Score 0–10: sharpness, exposure, faces and look. Higher is better; ★ is best in its burst.")
-                    if let group, let rank = CullBrowsing.rank(of: url, in: group) {
-                        if group.bestURL == url {
-                            chip("Best in Group (\(rank)/\(group.members.count))", systemImage: "star.fill",
-                                 tint: LuttyTheme.warning)
-                        } else {
-                            chip("\(rank) of \(group.members.count) in Group", systemImage: "square.stack", tint: nil)
-                        }
-                    }
-                    if let firstIssue = analysis.issues.first {
-                        let extra = analysis.issues.count - 1
-                        let issueLabel = extra > 0 ? "\(firstIssue.title) +\(extra)" : firstIssue.title
-                        chip(issueLabel, systemImage: "exclamationmark.triangle.fill", tint: LuttyTheme.warning)
-                            .optionTooltip("Quality Issues", detail: analysis.issues.map(\.title).joined(separator: ", "))
-                    }
-                }
-            } else if cull.progress.running {
-                HStack(spacing: 4) {
-                    ProgressView().controlSize(.mini)
-                    Text("Analysing…").lineLimit(1)
-                }
-                .modifier(CullBarFact())
+            if let position = workspace.cullBurstPosition(url) {
+                fact(position, systemImage: "square.stack", tint: nil)
+                    .optionTooltip("Burst", detail: "⌥← and ⌥→ step through it. Five stars for one of them settles the rest.")
+            }
+            if cull.showOverlay, let problem = CullBrowsing.problem(analysis) {
+                fact(problem, systemImage: "exclamationmark.triangle.fill", tint: LuttyTheme.warning)
+                    .optionTooltip("What Is Wrong", detail: analysis?.failureReason
+                                   ?? analysis?.issues.map(\.title).joined(separator: ", ") ?? "")
             }
             if cull.compareWithBest || workspace.canCompareWithBest {
                 LuttyChip(
                     cull.compareWithBest ? "Exit Compare" : "Compare Best",
                     icon: "rectangle.split.2x1",
-                    detail: "View this shot beside the top-ranked frame in its group.",
+                    detail: "Shows this picture beside the best one in its burst.",
                     isSelected: cull.compareWithBest,
                     action: workspace.toggleCompareWithBest
                 )
-                .accessibilityLabel("Compare with best in group")
+                .accessibilityLabel("Compare with best of burst")
                 .accessibilityValue(cull.compareWithBest ? "On" : "Off")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Cull quality overlay")
+        .accessibilityLabel("Cull bar")
         .accessibilityIdentifier("lutty.stage.cullOverlay")
     }
 
-    private func hudMarkChip(_ title: String, systemImage: String, tint: Color,
-                             active: Bool, disabled: Bool, action: @escaping () -> Void) -> some View {
-        LuttyChip(
-            title,
-            icon: systemImage,
-            detail: disabled ? "Loading marks…" : "Mark the current shot. Undoable with ⌘Z.",
-            isSelected: active,
-            tint: tint,
-            action: action
-        )
-        .disabled(disabled)
+    /// Lit when the picture has the mark. Pressing a lit one takes it off again, without moving on.
+    private func markChip(_ title: String, icon: String, tint: Color, mark: MediaMark, action: ShortcutAction, detail: String,
+                          current: MediaMark, disabled: Bool) -> some View {
+        LuttyChip(title, icon: icon, isSelected: current == mark, tint: tint) {
+            workspace.markCurrent(current == mark ? .unmarked : mark)
+        }
+        .luttyDisabled(reason: disabled ? "Loading marks…" : nil)
+        .accessibilityValue(current == mark ? "On" : "Off")
+        .optionTooltip(title, detail: disabled ? "Loading marks…" : detail, action: action)
     }
 
-    private func chip(_ text: String, systemImage: String?, tint: Color?) -> some View {
+    private func fact(_ text: String, systemImage: String?, tint: Color?) -> some View {
         HStack(spacing: 3) {
             if let systemImage { Image(systemName: systemImage).foregroundStyle(tint ?? LuttyTheme.secondary) }
             Text(text).lineLimit(1)
@@ -308,7 +273,6 @@ private final class CompareBestState: ObservableObject {
     var pinchStartZoom: CGFloat?
     var lastPaneSize: CGSize = CGSize(width: 400, height: 400)
     weak var anchorView: NSView?
-    private var keyMonitor: Any?
     private var scrollMonitor: Any?
 
     static let minZoom: CGFloat = 1.0
@@ -427,40 +391,8 @@ private final class CompareBestState: ObservableObject {
         )
     }
 
-    func installKeyMonitor(onFaceCentre: @escaping @MainActor () -> Void) {
-        removeKeyMonitor()
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            let handled = MainActor.assumeIsolated { () -> Bool in
-                guard let self, !CameraDesk.coversWindow else { return false }
-                if let responder = NSApp.keyWindow?.firstResponder, responder is NSTextView {
-                    return false
-                }
-                let modifiers = event.modifierFlags.intersection([.command, .control, .option])
-                guard modifiers.isEmpty, let chars = event.charactersIgnoringModifiers?.lowercased() else {
-                    return false
-                }
-                switch chars {
-                case "0":
-                    self.reset()
-                    return true
-                case "1":
-                    self.setZoom(2.0)
-                    return true
-                case "2":
-                    self.setZoom(4.0)
-                    return true
-                case "z":
-                    self.setZoom(self.zoom > 1.05 ? 1.0 : 2.0)
-                    return true
-                case "f":
-                    onFaceCentre()
-                    return false
-                default:
-                    return false
-                }
-            }
-            return handled ? nil : event
-        }
+    func installScrollMonitor() {
+        removeScrollMonitor()
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
             let handled = MainActor.assumeIsolated { () -> Bool in
                 guard let self, !CameraDesk.coversWindow, let anchorView = self.anchorView, anchorView.window === event.window else { return false }
@@ -476,11 +408,7 @@ private final class CompareBestState: ObservableObject {
         }
     }
 
-    func removeKeyMonitor() {
-        if let keyMonitor {
-            NSEvent.removeMonitor(keyMonitor)
-            self.keyMonitor = nil
-        }
+    func removeScrollMonitor() {
         if let scrollMonitor {
             NSEvent.removeMonitor(scrollMonitor)
             self.scrollMonitor = nil
@@ -522,7 +450,7 @@ private struct CompareBestView: View {
         ZStack(alignment: .topTrailing) {
             HStack(spacing: 2) {
                 pane(current, title: "This shot", isBest: false)
-                pane(best, title: "Best in Group", isBest: true)
+                pane(best, title: "Best of the Burst", isBest: true)
             }
             .background(Color.black)
             .overlay {
@@ -537,50 +465,41 @@ private struct CompareBestView: View {
         }
         .task(id: [current, best]) {
             viewState.reset()
+            if cull.isLookingClosely { centreOnFaces() }
             cull.requestComparePreviews(current: current, best: best)
         }
-        .onAppear {
-            let cullRef = cull
-            let stateRef = viewState
-            viewState.installKeyMonitor { [weak cullRef, weak stateRef] in
-                guard let cullRef, let stateRef else { return }
-                stateRef.centreOnPrimaryFace(
-                    currentAnalysis: cullRef.analyses[current],
-                    bestAnalysis: cullRef.analyses[best],
-                    in: stateRef.lastPaneSize
-                )
-            }
-        }
-        .onDisappear {
-            viewState.removeKeyMonitor()
+        .onAppear { viewState.installScrollMonitor() }
+        .onDisappear { viewState.removeScrollMonitor() }
+        // Z looks closely here as well: at the same eyes, or the point in focus, in both pictures.
+        .onChange(of: cull.isLookingClosely, initial: true) { _, isClose in
+            if isClose { centreOnFaces() } else { viewState.reset() }
         }
         .onChange(of: cull.showFaceLoupe) { _, show in
-            if show {
-                viewState.centreOnPrimaryFace(
-                    currentAnalysis: cull.analyses[current],
-                    bestAnalysis: cull.analyses[best],
-                    in: viewState.lastPaneSize
-                )
-            }
+            if show { centreOnFaces() }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Compare with best in group")
+        .accessibilityLabel("Compare with best of burst")
+    }
+
+    private func centreOnFaces() {
+        viewState.centreOnPrimaryFace(currentAnalysis: cull.analyses[current], bestAnalysis: cull.analyses[best],
+                                      in: viewState.lastPaneSize)
     }
 
     private func headerControls(hasFace: Bool, hasFocus: Bool) -> some View {
         HStack(spacing: 5) {
             Menu {
                 Button { viewState.reset() } label: {
-                    if viewState.zoom <= 1.01 { Label("Fit (0)", systemImage: "checkmark") }
-                    else { Text("Fit (0)") }
+                    if viewState.zoom <= 1.01 { Label("Fit", systemImage: "checkmark") }
+                    else { Text("Fit") }
                 }
                 Button { viewState.setZoom(2.0) } label: {
-                    if abs(viewState.zoom - 2.0) < 0.05 { Label("100% (1)", systemImage: "checkmark") }
-                    else { Text("100% (1)") }
+                    if abs(viewState.zoom - 2.0) < 0.05 { Label("100%", systemImage: "checkmark") }
+                    else { Text("100%") }
                 }
                 Button { viewState.setZoom(4.0) } label: {
-                    if abs(viewState.zoom - 4.0) < 0.05 { Label("200% (2)", systemImage: "checkmark") }
-                    else { Text("200% (2)") }
+                    if abs(viewState.zoom - 4.0) < 0.05 { Label("200%", systemImage: "checkmark") }
+                    else { Text("200%") }
                 }
             } label: {
                 HStack(spacing: 4) {
@@ -607,21 +526,17 @@ private struct CompareBestView: View {
             .buttonStyle(.plain)
             .fixedSize()
             .accessibilityLabel("Compare zoom \(viewState.zoomReadout)")
-            .optionTooltip("Compare Zoom", detail: "Switch zoom level (0: Fit, 1: 100%, 2: 200%).")
+            .optionTooltip("Compare Zoom", detail: "How closely both pictures are shown. Hold Z to look closely.")
 
             if hasFace || hasFocus {
                 LuttyChip(
                     hasFace ? "Face" : "Focus",
                     icon: hasFace ? "face.smiling" : "viewfinder",
-                    detail: hasFace ? "Centre both panes on the primary detected face (F)."
-                        : "Centre both panes on the point the camera focused on (F).",
+                    detail: hasFace ? "Centre both panes on the largest face."
+                        : "Centre both panes on the point the camera focused on.",
                     overImage: true
                 ) {
-                    viewState.centreOnPrimaryFace(
-                        currentAnalysis: cull.analyses[current],
-                        bestAnalysis: cull.analyses[best],
-                        in: viewState.lastPaneSize
-                    )
+                    centreOnFaces()
                 }
             }
 
@@ -640,9 +555,7 @@ private struct CompareBestView: View {
     }
 
     private func pane(_ url: URL, title: String, isBest: Bool) -> some View {
-        let analysis = cull.analyses[url]
-        let scoreText = analysis.flatMap { $0.analysisFailed ? nil : "Score \(CullBrowsing.displayScore($0))" }
-        let accessibilityLabel = [title, scoreText, url.lastPathComponent].compactMap { $0 }.joined(separator: ", ")
+        let accessibilityLabel = [title, CullBrowsing.problem(cull.analyses[url]), url.lastPathComponent].compactMap { $0 }.joined(separator: ", ")
         let offset = isBest ? viewState.bestOffset : viewState.primaryOffset
 
         return GeometryReader { proxy in
@@ -658,11 +571,8 @@ private struct CompareBestView: View {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 HStack(spacing: 4) {
-                    if url == best { Image(systemName: "star.fill").foregroundStyle(LuttyTheme.warning) }
+                    if url == best { Image(systemName: "checkmark.seal.fill").foregroundStyle(LuttyTheme.success) }
                     Text(title)
-                    if let analysis, !analysis.analysisFailed {
-                        Text("· \(CullBrowsing.displayScore(analysis))")
-                    }
                     Text("· \(url.deletingPathExtension().lastPathComponent)").lineLimit(1).truncationMode(.middle)
                 }
                 .modifier(CullChipStyle())

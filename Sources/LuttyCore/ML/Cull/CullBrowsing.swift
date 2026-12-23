@@ -1,17 +1,39 @@
 import Foundation
 
-/// The Cull mode filter pills (plan 51). The same names and meanings as `media cull list --filter`.
+/// What Cull shows: the three piles, and three quieter lists. The same names and meanings as `media cull list --filter`.
 public enum CullFilter: String, CaseIterable, Codable, Hashable, Sendable {
-    case all, unreviewed, picks, rejects, best, issues
+    case picks, unreviewed, all, rejects, best, issues
+
+    /// Reads a name from the command line. `review` is the pile's own name.
+    public init?(name: String) {
+        self.init(rawValue: name == "review" ? "unreviewed" : name)
+    }
+
+    public init(_ pile: PickPile) {
+        self = switch pile {
+        case .picks: .picks
+        case .review: .unreviewed
+        case .all: .all
+        }
+    }
+
+    public var pile: PickPile? {
+        switch self {
+        case .picks: .picks
+        case .unreviewed: .review
+        case .all: .all
+        case .rejects, .best, .issues: nil
+        }
+    }
 
     public var title: String {
         switch self {
+        case .picks: "★5"
+        case .unreviewed: "To Review"
         case .all: "All"
-        case .unreviewed: "Unreviewed"
-        case .picks: "Picks"
         case .rejects: "Rejects"
-        case .best: "Best"
-        case .issues: "Issues"
+        case .best: "Best of Each Burst"
+        case .issues: "With Problems"
         }
     }
 }
@@ -20,10 +42,10 @@ extension CullIssue {
     /// The short name shown on tiles and in the viewer HUD.
     public var title: String {
         switch self {
-        case .blurry: "Blurry"
+        case .blurry: "Blurred"
         case .eyesClosed: "Eyes closed"
-        case .overexposed: "Overexposed"
-        case .underexposed: "Underexposed"
+        case .overexposed: "Too bright"
+        case .underexposed: "Too dark"
         case .utility: "Screenshot or document"
         }
     }
@@ -70,65 +92,90 @@ public enum CullBrowsing {
         return result
     }
 
-    /// Whether an item passes a Cull filter. Matches `media cull list --filter`.
-    public static func matches(_ url: URL, filter: CullFilter, mark: MediaMark, analysis: CullAnalysis?,
-                               group: CullGroup?) -> Bool {
-        switch filter {
-        case .all: true
-        case .unreviewed: mark == .unmarked
-        case .picks: mark == .pick
-        case .rejects: mark == .reject
-        case .best: group.map { $0.members.count >= 2 && $0.bestURL == url } ?? false
-        case .issues: analysis.map { $0.analysisFailed || !$0.issues.isEmpty } ?? false
+    /// Each burst's stable key by member.
+    public static func burstKeys(_ groups: [CullGroup]) -> [URL: String] {
+        var result: [URL: String] = [:]
+        for group in groups where group.members.count >= 2 {
+            let key = groupKey(group)
+            for member in group.members where result[member] == nil { result[member] = key }
+        }
+        return result
+    }
+
+    /// What `PickOrder` needs to know about each picture of `order`.
+    public static func candidates(_ order: [URL], analyses: [URL: CullAnalysis], bursts: [URL: String],
+                                  stars: (URL) -> Int, mark: (URL) -> MediaMark) -> [PickCandidate<URL>] {
+        order.map { url in
+            let analysis = analyses[url]
+            return PickCandidate(
+                url, mark: mark(url), cameraStars: stars(url), burst: bursts[url],
+                score: analysis.flatMap { $0.analysisFailed ? nil : $0.compositeScore },
+                isWeak: analysis.map { $0.issues.contains { $0 != .eyesClosed } } ?? false)
         }
     }
 
-    /// The tiles a Cull grid shows for `order`, the library's current display order.
+    /// The rows of a pile or list, in the order Cull and `media cull list` show them.
     ///
-    /// Items `include` rejects are left out. With stacks on, a burst's included members gather at the position
-    /// of its first included member: collapsed, one head tile stands for them all; expanded, the head is followed
-    /// by the other members in display order. The head is the group's best when it is included, else its first
-    /// included member. A burst with one included member shows as a plain tile.
-    public static func tiles(order: [URL], membership: [URL: CullGroup], stacksEnabled: Bool,
-                             expanded: Set<String>, include: (URL) -> Bool) -> [CullTile] {
-        var position: [URL: Int] = [:]
-        position.reserveCapacity(order.count)
-        for (index, url) in order.enumerated() where position[url] == nil { position[url] = index }
-
-        var result: [CullTile] = []
-        result.reserveCapacity(order.count)
-        var emitted: Set<String> = []
-        var seen: Set<URL> = []
-        for url in order where include(url) && seen.insert(url).inserted {
-            guard let group = membership[url] else {
-                result.append(CullTile(url: url))
-                continue
-            }
-            let key = groupKey(group)
-            guard stacksEnabled else {
-                result.append(CullTile(url: url, groupKey: key))
-                continue
-            }
-            guard emitted.insert(key).inserted else { continue }
-            let members = group.members
-                .filter { position[$0] != nil && include($0) }
-                .sorted { (position[$0] ?? .max) < (position[$1] ?? .max) }
-            guard members.count >= 2 else {
-                result.append(CullTile(url: url, groupKey: key))
-                continue
-            }
-            let head = members.contains(group.bestURL) ? group.bestURL : members[0]
-            let isExpanded = expanded.contains(key)
-            result.append(CullTile(url: head, groupKey: key, memberCount: members.count, isStackHead: true,
-                                   isExpanded: isExpanded))
-            seen.formUnion(members)
-            if isExpanded {
-                for member in members where member != head {
-                    result.append(CullTile(url: member, groupKey: key))
+    /// `shown` and `current` are the rows on screen and the picture in view. The one in view keeps its row until the
+    /// person moves on, also when it no longer belongs there.
+    public static func rows(_ filter: CullFilter, of pictures: [PickCandidate<URL>], analyses: [URL: CullAnalysis],
+                            membership: [URL: CullGroup], shown: [PickRow<URL>] = [],
+                            current: URL? = nil) -> [PickRow<URL>] {
+        var rows: [PickRow<URL>]
+        if let pile = filter.pile {
+            // When the best of a burst is rejected, the next one takes over its place.
+            let open = Set(pictures.lazy.filter { $0.mark == .unmarked }.map(\.id))
+            let places = shown.map { row in PickRow(id: row.members.first(where: open.contains) ?? row.id, members: row.members) }
+            rows = PickOrder.rows(pile, of: pictures, shown: places, current: current)
+        } else {
+            rows = pictures.filter { picture in
+                switch filter {
+                case .rejects: picture.mark == .reject
+                case .best: membership[picture.id]?.bestURL == picture.id
+                default: analyses[picture.id].map { $0.analysisFailed || !$0.issues.isEmpty } ?? false
                 }
-            }
+            }.map { PickRow(id: $0.id, members: [$0.id]) }
         }
-        return result
+        guard let current, !rows.contains(where: { $0.members.contains(current) }), pictures.contains(where: { $0.id == current }),
+              let place = shown.firstIndex(where: { $0.members.contains(current) }) else { return rows }
+        let before = shown[..<place].reversed().lazy.compactMap { row in rows.firstIndex { $0.id == row.id } }.first
+        rows.insert(PickRow(id: current, members: [current]), at: before.map { $0 + 1 } ?? 0)
+        return rows
+    }
+
+    /// The tiles for `rows`. A burst's row is one tile until the person opens it, and then its other pictures follow.
+    public static func tiles(_ rows: [PickRow<URL>], bursts: [URL: String], stacksEnabled: Bool,
+                             expanded: Set<String>) -> [CullTile] {
+        rows.flatMap { row -> [CullTile] in
+            let key = bursts[row.id]
+            guard stacksEnabled, row.members.count > 1, let key else {
+                return row.members.map { CullTile(url: $0, groupKey: key) }
+            }
+            let isExpanded = expanded.contains(key)
+            let head = CullTile(url: row.id, groupKey: key, memberCount: row.members.count, isStackHead: true, isExpanded: isExpanded)
+            return [head] + (isExpanded ? row.members.dropFirst().map { CullTile(url: $0, groupKey: key) } : [])
+        }
+    }
+
+    /// What a mark on `url`, the picture in view, changes. Only a closed burst with its best picture in view is marked
+    /// as a whole, and only when it is rejected.
+    public static func targets(_ mark: MediaMark, on url: URL, rows: [PickRow<URL>], bursts: [URL: String],
+                               stacksEnabled: Bool, expanded: Set<String>) -> [URL] {
+        guard let row = rows.first(where: { $0.members.contains(url) }), row.id == url else { return [url] }
+        let isOpen = !stacksEnabled || (bursts[url].map(expanded.contains) ?? true)
+        return PickOrder.targets(mark, on: row, isOpen: isOpen)
+    }
+
+    /// Where to go after five stars or reject on `current`: the next tile the mark did not settle. `settledBurst` is the
+    /// burst that five stars settled, in To Review. At the end of the pile it goes back to the first one left.
+    public static func nextAfterMarking(_ current: URL, tiles: [CullTile], bursts: [URL: String], marked: Set<URL>,
+                                        settledBurst: String?) -> URL? {
+        let index = tiles.firstIndex { $0.url == current }
+            ?? bursts[current].flatMap { key in tiles.firstIndex { $0.isStackHead && $0.groupKey == key } } ?? 0
+        func isLeft(_ tile: CullTile) -> Bool {
+            tile.url != current && !marked.contains(tile.url) && (settledBurst == nil || tile.groupKey != settledBurst)
+        }
+        return (tiles.dropFirst(index + 1).first(where: isLeft) ?? tiles.prefix(index).first(where: isLeft))?.url
     }
 
     /// The tile `step` places after (or before, when negative) `current`, for auto-advance and arrow keys. A
@@ -147,31 +194,19 @@ public enum CullBrowsing {
         return tiles[target].url
     }
 
-    /// The members of `group` that `order` lists and `include` keeps, in the order Cull mode shows them. With
-    /// `headFirst` (stacks on) that is the expanded stack's order: the head (the best when included, else the first
-    /// included member) and then the other members in display order. Without it, plain display order.
-    public static func displayedMembers(of group: CullGroup, order: [URL], headFirst: Bool = true,
-                                        include: (URL) -> Bool = { _ in true }) -> [URL] {
-        var position: [URL: Int] = [:]
-        for (index, url) in order.enumerated() where position[url] == nil { position[url] = index }
-        var members = group.members
-            .filter { position[$0] != nil && include($0) }
-            .sorted { (position[$0] ?? .max) < (position[$1] ?? .max) }
-        if headFirst, let best = members.firstIndex(of: group.bestURL), best > 0 {
-            members.insert(members.remove(at: best), at: 0)
-        }
-        return members
+    /// The picture `step` places after or before `current` in its burst, so ⌥← and ⌥→ walk an open burst as it is drawn.
+    /// Pictures that `order` leaves out are skipped. Nil at either end.
+    public static func stepInBurst(from current: URL, rows: [PickRow<URL>], group: CullGroup, order: [URL],
+                                   step: Int) -> URL? {
+        let members = burstMembers(around: current, rows: rows, group: group, order: order)
+        guard let index = members.firstIndex(of: current), members.indices.contains(index + step) else { return nil }
+        return members[index + step]
     }
 
-    /// The member of `group` that `step` places after or before `current` among `displayedMembers`, so ⌥← and ⌥→
-    /// walk an expanded stack as it is drawn and never enter a member the filter hides. Nil at either end or when
-    /// `current` is not one of them.
-    public static func stepInGroup(from current: URL, group: CullGroup, order: [URL], headFirst: Bool = true,
-                                   include: (URL) -> Bool = { _ in true }, step: Int) -> URL? {
-        let members = displayedMembers(of: group, order: order, headFirst: headFirst, include: include)
-        guard let index = members.firstIndex(of: current) else { return nil }
-        let target = index + step
-        return members.indices.contains(target) ? members[target] : nil
+    /// A burst's pictures as they are drawn: the best first when the pile shows it as one, otherwise in display order.
+    public static func burstMembers(around current: URL, rows: [PickRow<URL>], group: CullGroup, order: [URL]) -> [URL] {
+        rows.first { $0.members.count > 1 && $0.members.contains(current) }?.members
+            ?? { let burst = Set(group.members); return order.filter(burst.contains) }()
     }
 
     /// The next `limit` items to analyse: outward from `around` in `order` (the item, then its neighbours on
@@ -231,62 +266,27 @@ public enum CullBrowsing {
         return rect.isEmpty ? nil : rect
     }
 
-    /// The composite score on the 0–10 scale the UI shows, with one decimal.
-    public static func displayScore(_ analysis: CullAnalysis) -> String {
-        String(format: "%.1f", Double(max(0, min(1, analysis.compositeScore))) * 10)
+    /// The small label on a tile and over the picture. Nil when nothing is wrong, or nothing is known yet.
+    public static func problem(_ analysis: CullAnalysis?) -> String? {
+        guard let analysis else { return nil }
+        if analysis.analysisFailed { return "Not checked" }
+        guard let first = analysis.issues.first else { return nil }
+        return analysis.issues.count > 1 ? "\(first.title) +\(analysis.issues.count - 1)" : first.title
     }
 
-    /// Plain-text summary of the current file's fired signals from `CullAnalysis` (`UX-094`),
-    /// e.g. `"Sharp · Well exposed · No faces"` or `"Blurry · Eyes closed"`.
-    public static func signalSummary(_ analysis: CullAnalysis) -> String {
-        if analysis.analysisFailed {
-            return analysis.failureReason ?? "Couldn't be analysed"
-        }
-        var parts: [String] = []
-        parts.append(analysis.isBlurry ? "Blurry" : "Sharp")
-        if analysis.isOverexposed && analysis.isUnderexposed {
-            parts.append("Clipped highlights & shadows")
-        } else if analysis.isOverexposed {
-            parts.append("Overexposed")
-        } else if analysis.isUnderexposed {
-            parts.append("Underexposed")
-        } else {
-            parts.append("Well exposed")
-        }
-        if analysis.faces.isEmpty {
-            parts.append("No faces")
-        } else if analysis.eyesClosed {
-            parts.append("Eyes closed")
-        } else if let faceSharpness = analysis.faceSharpnessScore,
-                  faceSharpness < CullScoring.faceBlurThreshold {
-            parts.append("Soft face")
-        } else {
-            parts.append(analysis.faces.count == 1 ? "1 face · Eyes open" : "\(analysis.faces.count) faces · Eyes open")
-        }
-        if analysis.isUtility == true {
-            parts.append("Utility shot")
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    /// The 1-based rank of `url` in its group, best first.
-    public static func rank(of url: URL, in group: CullGroup) -> Int? {
-        group.members.firstIndex(of: url).map { $0 + 1 }
-    }
-
-    /// A spoken summary for a stack tile, such as "Burst of 5, best shot, picked".
+    /// A spoken summary for a stack tile, such as "Burst of 5, best shot, five stars".
     public static func stackSummary(count: Int, isBest: Bool, mark: MediaMark) -> String {
         var parts = ["Burst of \(count)"]
         if isBest { parts.append("best shot") }
         switch mark {
-        case .pick: parts.append("picked")
+        case .pick: parts.append("five stars")
         case .reject: parts.append("rejected")
         case .unmarked: break
         }
         return parts.joined(separator: ", ")
     }
 
-    /// Mark changes for "Pick Best in Group": the group's best becomes a pick.
+    /// Mark changes for "Five Stars for the Best": the burst's best becomes a pick.
     public static func pickBestChanges(group: CullGroup, existingMarks: (URL) -> MediaMark) -> [URL: MediaMark] {
         existingMarks(group.bestURL) == .pick ? [:] : [group.bestURL: .pick]
     }

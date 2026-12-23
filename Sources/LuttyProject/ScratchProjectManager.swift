@@ -403,21 +403,23 @@ public enum ScratchProjectManager: Sendable {
         }
         defer { sqlite3_close(conn) }
 
-        let queries = [
-            "SELECT 1 FROM media_edits LIMIT 1",
-            "SELECT 1 FROM media_marks LIMIT 1",
-            "SELECT 1 FROM media_moments LIMIT 1",
-            "SELECT 1 FROM media_post_notes LIMIT 1",
-            "SELECT 1 FROM folder_defaults LIMIT 1",
-        ]
-        for sql in queries {
+        /// Whether the query has a row, or nil when the database has no such tables.
+        func hasRow(_ sql: String) -> Bool? {
             var stmt: OpaquePointer?
-            if sqlite3_prepare_v2(conn, sql, -1, &stmt, nil) == SQLITE_OK, let stmt {
-                let hasRow = sqlite3_step(stmt) == SQLITE_ROW
-                sqlite3_finalize(stmt)
-                if hasRow { return true }
-            }
+            guard sqlite3_prepare_v2(conn, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
+            defer { sqlite3_finalize(stmt) }
+            return sqlite3_step(stmt) == SQLITE_ROW
         }
-        return false
+        let tables = ["media_edits", "media_moments", "media_post_notes", "folder_defaults"]
+        if tables.contains(where: { hasRow("SELECT 1 FROM \($0) LIMIT 1") == true }) { return true }
+        // Five stars that Lutty read from a photo are not the person's work. Every other mark is, and so is clearing them.
+        let marked = hasRow("""
+            SELECT 1 FROM media_marks LEFT JOIN media_stars USING (file_path)
+            WHERE mark <> 'pick' OR stars IS NULL OR stars < 5 LIMIT 1
+            """) ?? hasRow("SELECT 1 FROM media_marks LIMIT 1") ?? false
+        return marked || hasRow("""
+            SELECT 1 FROM media_stars LEFT JOIN media_marks USING (file_path)
+            WHERE shows_both = 1 OR (stars >= 5 AND mark IS NULL) LIMIT 1
+            """) == true
     }
 }

@@ -34,13 +34,15 @@ extension Workspace {
             return
         }
         LuttyOpenEdits.finish()
+        let shown = pictures.filter(files.contains)
+        let files = picturePairs.covering(files)
         let changes = media.enumerated().filter { files.contains($0.element) }.map {
             EditHistoryMembershipChange(media: $0.element, isAdded: false, position: $0.offset)
         }
         takeOutOfProject(Set(changes.map(\.media)))
         editHistory.record(changes, label: Self.removeFromProjectLabel)
         scheduleProjectSidecarSave()
-        let name = changes.count == 1 ? changes[0].media.lastPathComponent : "\(changes.count) files"
+        let name = shown.count == 1 ? shown[0].lastPathComponent : "\(shown.count) files"
         status = "Removed \(name) from the project. The \(changes.count == 1 ? "original and its" : "originals and their") "
             + "edits are kept."
         luttyAnnounce(status)
@@ -122,7 +124,7 @@ extension Workspace {
             let shown = shownMedia
             let after = shown.firstIndex(of: selection).map { shown[$0...] } ?? []
             select(after.first { !files.contains($0) } ?? shown.last { !files.contains($0) }
-                ?? media.first { !files.contains($0) })
+                ?? pictures.first { !files.contains($0) })
         }
         batchSelection.subtract(files)
         removedMedia += media.filter { files.contains($0) && !removedMedia.contains($0) }

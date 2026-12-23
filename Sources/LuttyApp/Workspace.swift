@@ -760,6 +760,8 @@ final class Workspace: ObservableObject {
             sortedLibrary = nil
             invalidateMediaLists()
             refreshMediaCatalog(retryFailed: true)
+            pictureFacts.changed.send()
+            readNewCameraFacts()
         }
     }
     @Published var examples: [URL] = [] {
@@ -805,7 +807,7 @@ final class Workspace: ObservableObject {
                 refreshMediaCatalog()
             }
             if semanticLoaded {
-                semantic.updateTextQuery(newValue, library: media)
+                semantic.updateTextQuery(newValue, library: pictures)
             }
         }
     }
@@ -851,6 +853,8 @@ final class Workspace: ObservableObject {
     @Published var searchFocusRequest: SearchFocusRequest?
     @Published var styleCollection: StyleCollection?
     let workflow = WorkflowStore()
+    /// Camera stars, and RAW and JPEG files shown as one picture. Logic is in WorkspacePictures.swift.
+    let pictureFacts = PictureFacts()
     /// Cull mode (plan 51): analysis, filters, burst stacks and the viewer HUD. Logic is in WorkspaceCull.swift.
     private(set) lazy var cull: CullController = {
         let controller = CullController(workspace: self)
@@ -971,13 +975,20 @@ final class Workspace: ObservableObject {
         if sortedLibrary?.catalogRevision != nil { sortedLibrary = nil }
     }
 
-    /// Picked files in the whole library, in library order.
+    /// The order and the lists depend on camera stars and on which files are one picture.
+    func pictureListChanged() {
+        sortedLibrary = nil
+        cachedPickedMedia = nil
+        invalidateMediaLists()
+    }
+
+    /// Five-star pictures in the whole library, in library order.
     var pickedMedia: [URL] {
         let marks = workflow.markRevision
         if let cachedPickedMedia, cachedPickedMedia.media == mediaRevision, cachedPickedMedia.marks == marks {
             return cachedPickedMedia.urls
         }
-        let urls = media.filter { workflow.mark(for: $0) == .pick }
+        let urls = pictures.filter { workflow.mark(for: $0) == .pick }
         cachedPickedMedia = (mediaRevision, marks, urls)
         return urls
     }
@@ -1017,7 +1028,7 @@ final class Workspace: ObservableObject {
         if let cachedMedia {
             sorted = cachedMedia
         } else {
-            sorted = filteredMedia(media, isLibrary: true)
+            sorted = filteredMedia(pictures, isLibrary: true)
             cachedMedia = sorted
         }
         guard workflow.mediaMarkFilter != nil else { return sorted }
@@ -1084,7 +1095,7 @@ final class Workspace: ObservableObject {
         return place.localizedCaseInsensitiveContains(search)
     }
 
-    /// `media` in the current ungrouped order, or nil when the order depends on the filtered set (groups and
+    /// `pictures` in the current ungrouped order, or nil when the order depends on the filtered set (groups and
     /// metadata filters) or on analysis results that change without a list change.
     private func libraryInOrder() -> [URL]? {
         let usesCatalog = mediaCatalogNeeded
@@ -1100,12 +1111,12 @@ final class Workspace: ObservableObject {
         }
         let urls: [URL]
         if !usesCatalog {
-            urls = LibraryListing.scanOrder(media, modified: mediaSort == .modified ? mediaDates : nil)
+            urls = LibraryListing.scanOrder(pictures, modified: mediaSort == .modified ? mediaDates : nil)
         } else if readsOnlyScanFacts {
-            urls = MediaGrouping.sort(media.map { MediaGrouping.Item(url: $0, modificationDate: mediaDates[$0]) },
+            urls = MediaGrouping.sort(pictures.map { MediaGrouping.Item(url: $0, modificationDate: mediaDates[$0]) },
                                       by: order, direction: direction).map(\.url)
         } else {
-            urls = catalogOrdered(media)
+            urls = catalogOrdered(pictures)
         }
         sortedLibrary = SortedLibrary(sort: mediaSort, direction: direction, usesCatalog: usesCatalog,
                                       catalogRevision: catalogRevision, urls: urls)
@@ -2762,7 +2773,7 @@ final class Workspace: ObservableObject {
         // Changes the batch in place, so recording one edit doesn't copy all the others.
         _modify { yield &libraryWrites.pending }
     }
-    var loadedLibraryFiles: Set<String> = []
+    var loadedLibraryFiles: Set<String> = [] { didSet { readNewCameraFacts() } }
     var libraryBookmarkTasks: [String: PendingBookmarkCapture] = [:] {
         didSet {
             let handles = libraryBookmarkTasks.values.map(\.task)
@@ -2790,7 +2801,7 @@ final class Workspace: ObservableObject {
     var libraryRevision = 0
     var savedLibraryRevision = 0
     @Published var libraryRecoveryMessage: String?
-    var saveEnabled = false
+    var saveEnabled = false { didSet { if saveEnabled { readNewCameraFacts() } } }
     var switchingMedia = false
     var loadTask: Task<Void, Never>? {
         didSet { teardownBag.track("loadTask", task: loadTask) }
@@ -2904,6 +2915,7 @@ final class Workspace: ObservableObject {
         }
         workflow.onMarkVisibilityChanged = { [weak self] in
             guard let self else { return }
+            if self.mediaSort == .stars || self.mediaFilter.minStars > 0 { self.invalidateMediaLists() }
             self.objectWillChange.send()
             if self.grade.textOverlays.contains(where: { TextTokens.containsTokens($0.content) }) {
                 self.requestViewerRedraw()

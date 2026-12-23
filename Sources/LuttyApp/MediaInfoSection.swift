@@ -69,6 +69,7 @@ struct MediaInfoSection: View {
                         let versionSummary = key.file.flatMap { file in
                             versions.stack(for: file).map { MediaVersionsInfoFormatting.summary(for: file, in: $0) }
                         }
+                        if let file = key.file { pictureRows(file) }
                         MediaInfoRows(metadata: metadata, file: key.file, placeName: savedPlace,
                                       versionInfo: versionSummary,
                                       editedDuration: editedDuration(for: metadata),
@@ -104,6 +105,18 @@ struct MediaInfoSection: View {
         }
         .task(id: key) { await load(key) }
         .task(id: lookup) { lookUpPlace(lookup) }
+    }
+
+    /// The stars, and the camera's own when they differ, then the other file of a RAW and JPEG picture.
+    @ViewBuilder private func pictureRows(_ file: URL) -> some View {
+        let mark = workspace.workflow.mark(for: file), camera = workspace.cameraStars(of: file)
+        if mark.stars(camera: camera) > 0 {
+            LuttyValueRow("Stars", value: "★\(mark.stars(camera: camera))"
+                + (mark == .unmarked ? " from the camera" : camera > 0 && camera < 5 ? " (★\(camera) from the camera)" : ""))
+        }
+        if let mate = workspace.picturePairs.mate(of: file) {
+            LuttyValueRow("Files", value: "\(file.lastPathComponent), \(mate.lastPathComponent)")
+        }
     }
 
     /// The current file's edited duration for the Source → Edited Duration row (`UX-004`): the

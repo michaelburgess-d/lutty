@@ -151,16 +151,18 @@ struct BatchCullingTests {
         var marks: [URL: MediaMark] = [picked: .pick]
         let existing: (URL) -> MediaMark = { marks[$0] ?? .unmarked }
 
-        /// The changes for the whole shoot, and the count shown before they are made.
-        func autoPick(overwrite: Bool) -> [URL: MediaMark] {
-            let changes = CullActions.autoPickChanges(groups: [group], existingMarks: existing, overwrite: overwrite)
-            let preview = CullActions.autoPickPreview(groups: [group], existingMarks: existing, overwrite: overwrite)
-            #expect(preview.picks == changes.values.count { $0 == .pick })
-            #expect(preview.rejects == changes.values.count { $0 == .reject })
-            return changes
+        func autoPick(overwrite: Bool = false) -> [URL: MediaMark] {
+            let pictures = group.members.map {
+                PickCandidate($0, mark: existing($0), burst: "burst", score: group.memberScores[$0])
+            }
+            return CullActions.autoPickChanges(pictures, overwrite: overwrite)
         }
-        #expect(autoPick(overwrite: false) == [best: .pick, extra: .reject])
-        #expect(autoPick(overwrite: true) == [best: .pick, picked: .reject, extra: .reject])
+        // A burst with a five-star picture is settled. Otherwise its best gets five stars and the rest no mark.
+        #expect(autoPick().isEmpty)
+        #expect(autoPick(overwrite: true) == [best: .pick, picked: .unmarked])
+        marks = [extra: .reject]
+        #expect(autoPick() == [best: .pick])
+        #expect(autoPick(overwrite: true) == [best: .pick])
 
         let analyses: [URL: CullAnalysis] = [
             best: Self.makeSyntheticAnalysis(tag: "1", score: 0.9, captureDate: nil),

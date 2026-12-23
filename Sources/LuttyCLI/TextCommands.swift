@@ -350,7 +350,7 @@ enum TextCommands {
         fallbackOrder: [String]? = nil
     ) -> Int? {
         if let index = (filtered ?? state.filtered()).firstIndex(of: file) { return index + 1 }
-        if let index = state.files.firstIndex(of: file) { return index + 1 }
+        if let index = state.pictures.firstIndex(of: file) { return index + 1 }
         if let index = fallbackOrder?.firstIndex(of: file) { return index + 1 }
         return nil
     }
@@ -405,7 +405,7 @@ enum TextCommands {
         }
         let filtered = await filteredOrder(in: state, preloadedCatalog: catalog, readOnly: readOnly)
         let filteredMap = Dictionary(filtered.enumerated().map { ($0.element, $0.offset + 1) }, uniquingKeysWith: { first, _ in first })
-        let allMap = Dictionary(state.files.enumerated().map { ($0.element, $0.offset + 1) }, uniquingKeysWith: { first, _ in first })
+        let allMap = Dictionary(state.pictures.enumerated().map { ($0.element, $0.offset + 1) }, uniquingKeysWith: { first, _ in first })
         let fallbackMap = fallbackOrder.map {
             Dictionary($0.enumerated().map { ($0.element, $0.offset + 1) }, uniquingKeysWith: { first, _ in first })
         } ?? [:]

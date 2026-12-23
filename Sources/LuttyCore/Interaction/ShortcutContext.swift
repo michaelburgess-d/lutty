@@ -171,6 +171,7 @@ public struct ShortcutContext: Equatable, Sendable {
     public static let cullShortcutActions: Set<ShortcutAction> = [
         .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay,
         .compareGroupBest, .previousInGroup, .nextInGroup,
+        .cullPicks, .cullReview, .cullAll, .toggleFiveStars, .closeLook,
     ]
 
     /// Deterministic order for transport shortcut resolution across `.clip`, `.storyboard`, `.composite`, and `.recordReview`.
@@ -248,6 +249,7 @@ public struct ShortcutContext: Equatable, Sendable {
             return scopes
         case "media":
             scopes.insert(.media)
+            if cullMode { scopes.insert(.cull) }
         case "looks":
             scopes.insert(.styles)
         case "picture", "touchup":
@@ -308,8 +310,10 @@ public struct ShortcutContext: Equatable, Sendable {
     public func canPerformCullShortcut(_ action: ShortcutAction) -> Bool {
         switch action {
         case .toggleCullMode: page == "media"
-        case .toggleGroupStacks, .toggleCullOverlay: cullActive
+        case .toggleGroupStacks, .toggleCullOverlay, .cullPicks, .cullReview, .cullAll: cullActive
         case .toggleFaceLoupe: cullActive && hasSelection
+        case .toggleFiveStars: cullActive && markUnavailableReason == nil
+        case .closeLook: cullActive && hasSelection && !multiPreviewActive
         case .compareGroupBest: cullActive && (cullCompareWithBest || cullCanCompareWithBest)
         case .previousInGroup, .nextInGroup: cullActive && cullInGroup
         default: false
@@ -324,9 +328,11 @@ public struct ShortcutContext: Equatable, Sendable {
             if multiPreviewActive {
                 "Only in single preview"
             } else {
-                !cullInGroup ? "Needs a shot in a burst group" : "Already the best in its group"
+                !cullInGroup ? "Needs a picture in a burst" : "Already the best of its burst"
             }
-        case .previousInGroup, .nextInGroup: "Needs a shot in a burst group"
+        case .previousInGroup, .nextInGroup: "Needs a picture in a burst"
+        case .toggleFiveStars: markUnavailableReason ?? "Needs selected media"
+        case .closeLook where multiPreviewActive: "Only in single preview"
         default: "Needs selected media"
         }
     }
@@ -380,7 +386,7 @@ public struct ShortcutContext: Equatable, Sendable {
     /// Why a shortcut action is unavailable in the headless CLI command palette. `nil` means available.
     public func headlessPaletteUnavailableReason(for action: ShortcutAction) -> String? {
         if Self.shortcutPages[action] != nil { return nil }
-        if action.holds { return "Hold the shortcut to compare" }
+        if action.holds { return action == .closeLook ? "Hold the shortcut to look closely" : "Hold the shortcut to compare" }
         if Self.cullShortcutActions.contains(action) {
             return canPerformCullShortcut(action) ? nil : cullShortcutUnavailableReason(action)
         }
@@ -573,7 +579,7 @@ public struct ShortcutContext: Equatable, Sendable {
         case .enhance:
             enhanceUnavailableReason == nil ? nil : false
         case .toggleCullMode, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
-             .previousInGroup, .nextInGroup:
+             .previousInGroup, .nextInGroup, .cullPicks, .cullReview, .cullAll, .toggleFiveStars, .closeLook:
             canPerformCullShortcut(action)
         case .matchToReference:
             hasSelection && canEditActiveShotMatch && !shotMatchRunning

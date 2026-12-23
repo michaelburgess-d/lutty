@@ -781,6 +781,8 @@ private struct InfoTrayHost: View {
     @ObservedObject private var automation: AutomationWorkspace
     @ObservedObject private var tutorials: GuidedTutorials
     @ObservedObject private var notices: WorkspaceNotices
+    /// For the number left to review, which changes while pictures are being checked.
+    @ObservedObject private var cull: CullController
     @ObservedObject private var settings = LuttySettings.shared
     let recovery: [String]
     let hideHubVersion: Bool
@@ -801,6 +803,7 @@ private struct InfoTrayHost: View {
         _automation = ObservedObject(wrappedValue: workspace.automation)
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
         _notices = ObservedObject(wrappedValue: workspace.notices)
+        _cull = ObservedObject(wrappedValue: workspace.cull)
         self.recovery = recovery
         self.hideHubVersion = hideHubVersion
         self.onTapMode = onTapMode

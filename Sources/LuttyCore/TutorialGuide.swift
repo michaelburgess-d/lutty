@@ -460,7 +460,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .batch: "Batch select, apply and export together"
         case .workflows: "Record steps into a workflow and run on many"
         case .unify: "Turn several files into one video"
-        case .cull: "Review, group bursts and pick the best"
+        case .cull: "Sort a shoot and give the best five stars"
         case .shotMatch: "Align colour and exposure to a reference"
         case .stabilise: "Smooth handheld shake on-device"
         case .speed: "Change clip speed and hold a frame"
@@ -577,7 +577,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .batch: "You selected two samples, enhanced both with one Apply, and exported them together with a compact preset. Next, choose Copied Edits or Recipe under Apply to spread one file’s edits across a whole shoot."
         case .workflows: "You recorded the Warm style as a step on one clip in a Tutorial Workflow draft, saved the workflow, and applied it to two more clips at once. Next, switch to Graph view to branch by media properties, or add steps with Record Steps After Step."
         case .unify: "You added a photo and two clips to a reel, gave it the Memories Template, played a draft, and exported one MP4. Next, try another Template, reorder the shots in the reel, or add a soundtrack."
-        case .cull: "You opened Media, switched to Cull mode, marked a Pick, and sent your picks to Batch. Next, try Auto-Pick Best in Groups, press X to reject, or click Export Picks."
+        case .cull: "You opened Media, switched to Cull, gave a photo five stars and went on to style it. Next, press X to reject, 1, 2 and 3 to open the piles, or click Five Stars for the Best of Each Burst."
         case .shotMatch: "You matched a clip’s exposure and colour to a photo, compared them side by side, and eased the match with Strength. The Match Layer stays editable: Recompute, Remove or Undo it at any time, or right-click files in the Media Tray to match many at once."
         case .stabilise: "You analysed a handheld clip on-device, smoothed camera shake without black borders, and exported a steady copy. Next, try Tripod mode to lock a static shot, or trim shaky intros on the timeline to lower the zoom immediately."
         case .speed: "You split a clip into shots, slowed a shot to half speed with pitch preserved, inserted a freeze frame, and exported the retimed video. Next, expand Speed Ramp in the Speed popover or conform 120 fps clips 1:1."
@@ -711,9 +711,9 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
 
     private static let cullSteps: [TutorialStep] = [
         .init(.init(.tab, "media"), "Open Media", "Click the Media icon to view your shoot folder."),
-        .init(.init(.cull, "enter"), on: "media", samples: ["Lavender-Rec709", "Lavender-SLog3-Cine-Derived", "Sony-RX100V-Flower"], "Enter Cull mode", "Click Cull in the Media header or press ⌥C to score shots and group near-duplicate bursts."),
-        .init(.init(.mark, MediaMark.pick.rawValue), on: "media", "Mark a Pick", "Press P to mark your favourite shot Pick (or X to Reject). With Auto-Advance on, Cull steps to the next shot automatically."),
-        .init(.init(.cull, "select-picks"), on: "media", "Send Picks to Batch", "At the end of Review in the inspector, click Select Picks for Batch, which counts your picks. Batch opens with every pick selected.")
+        .init(.init(.cull, "enter"), on: "media", samples: ["Lavender-Rec709", "Lavender-SLog3-Cine-Derived", "Sony-RX100V-Flower"], "Enter Cull mode", "Click Cull in the Media header or press ⌥C. Lutty checks the photos, groups bursts and shows the ones to review."),
+        .init(.init(.mark, MediaMark.pick.rawValue), on: "media", "Give five stars", "Press P to give a photo you like five stars, or X to reject it. Cull moves on to the next one by itself."),
+        .init(.init(.cull, "select-picks"), on: "media", "Style your photos", "In the inspector, click Style 1 Photo. It counts your five-star photos and opens them ready for a look.")
     ]
 
     private static let shotMatchSteps: [TutorialStep] = [

@@ -4,7 +4,7 @@ import LuttyCore
 /// Target scope used by Batch's inline Target Scope strip (Plan 116).
 package enum BatchTargetScope: String, CaseIterable, Identifiable {
     case selected = "Selected files"
-    case picked = "Picked files"
+    case picked = "Five-star files"
     case shown = "Shown files"
 
     package var id: Self { self }

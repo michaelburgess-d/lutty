@@ -240,7 +240,7 @@ extension MediaVersions {
             parts.append(confirmedTrims == 1 ? "1 confirmed trim" : "\(confirmedTrims) confirmed trims")
         }
         switch mark {
-        case .pick: parts.append("picked")
+        case .pick: parts.append("five stars")
         case .reject: parts.append("rejected")
         case .unmarked: break
         }
@@ -360,7 +360,7 @@ extension MediaVersions {
         return changes
     }
 
-    /// Mark changes for "Pick Keeper": marks the stack's keeper as `.pick`.
+    /// Mark changes for "Five Stars for the Keeper".
     public static func pickKeeperChanges(
         stack: Stack,
         existingMarks: (URL) -> MediaMark

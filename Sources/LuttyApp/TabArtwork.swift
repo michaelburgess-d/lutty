@@ -152,8 +152,8 @@ struct LuttyPaneMasthead: View {
                                detail: "Browse and filter photos and videos in the current folder.",
                                systemImage: "photo.on.rectangle.angled",
                                shortcut: .mediaTab, identifier: "lutty.section.media")),
-            (.cull, LuttyWord(.cull, title: "Cull", accessibilityTitle: "Cull, review bursts and pick keepers",
-                              detail: "Review bursts, pick keepers (P), and reject weak shots (X).",
+            (.cull, LuttyWord(.cull, title: "Cull", accessibilityTitle: "Cull, sort pictures and bursts",
+                              detail: "Give the good ones five stars (P) and reject the weak ones (X).",
                               systemImage: "checkmark.circle",
                               shortcut: .toggleCullMode, identifier: "lutty.section.cull")),
         ]

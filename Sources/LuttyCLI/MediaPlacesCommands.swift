@@ -9,7 +9,7 @@ enum MediaPlacesCommands {
             throw CLIError.usage("Use either --resolve or --clear, not both.")
         }
 
-        let urls = state.files.map { URL(fileURLWithPath: $0) }
+        let urls = state.pictures.map { URL(fileURLWithPath: $0) }
         // Keep place inspection and lookup free of metadata-cache writes.
         let metadata = try await MediaMetadataReader.readCatalog(urls, readOnly: true)
         let items = urls.map { MediaGrouping.Item(url: $0, metadata: metadata[$0]) }

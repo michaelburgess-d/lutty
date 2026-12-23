@@ -110,7 +110,14 @@ enum ProjectCommands {
             mediaItems: mediaItems
         )
 
-        let unifyState = kind == .reel ? await newReelState(scannedURLs.map { UnifySource(url: $0) }) : nil
+        var unifyState: ProjectUnifyState?
+        if kind == .reel {
+            // A reel uses each picture once, not its RAW and its JPEG.
+            var scanned = WorkspaceState()
+            scanned.files = scannedURLs.map(\.path)
+            await scanned.readNewCameraFacts()
+            unifyState = await newReelState(scanned.pictures.map { UnifySource(url: WorkspaceState.url($0)) })
+        }
         let compositeProject: CompositeProject? = kind == .composite
             ? CompositeProject(name: name)
             : nil
@@ -135,6 +142,7 @@ enum ProjectCommands {
                 keepsReplaced: true
             )
             opened = try await ProjectPackageStore.complete(created) { opened in
+                try await ProjectWorkspaceBridge.readNewCameraFacts(of: scannedURLs, in: opened.libraryStore)
                 guard mediaMode == .managed && !mediaItems.isEmpty else { return }
                 let consolidated = try await ProjectPackageStore.consolidateMedia(
                     in: opened.packageURL,
@@ -289,7 +297,8 @@ enum ProjectCommands {
             // Non-destructively initialize missing kind sidecars so export planning works immediately.
             if newKind == .reel, opened.unifyState == nil {
                 let urls = opened.resolvedMedia.compactMap(\.resolvedURL)
-                let sources = await gradedSources(urls, in: opened)
+                let pictures = try await ProjectWorkspaceBridge.pictureState(of: urls, in: opened.libraryStore).pictures
+                let sources = await gradedSources(pictures.map(WorkspaceState.url), in: opened)
                 let state = await newReelState(sources)
                 try ProjectPackageStore.saveUnifyState(state, in: opened.packageURL)
                 opened.unifyState = state
@@ -441,14 +450,18 @@ enum ProjectCommands {
                 opened.manifest.modifiedAt = Date()
                 try ProjectPackageStore.saveManifest(opened.manifest, in: opened.packageURL)
 
+                let known = opened.resolvedMedia.map { $0.resolvedURL ?? URL(fileURLWithPath: $0.updatedRef.absolutePath) }
+                let pictures = Set(try await ProjectWorkspaceBridge.readNewCameraFacts(of: known + addedURLs, in: opened.libraryStore)
+                    .map(\.path))
                 if opened.manifest.kind == .reel {
+                    let addedPictures = addedURLs.filter { pictures.contains($0.path) }
                     var unify = opened.unifyState ?? ProjectUnifyState()
                     let untouched = await newReelState([]).commit
                     if opened.unifyState == nil || unify.commit == untouched {
                         // The first media sets the shape of a new, untouched Reel, as it does in the app.
-                        unify.commit = await newReelState(addedURLs.map { UnifySource(url: $0) }).commit
+                        unify.commit = await newReelState(addedPictures.map { UnifySource(url: $0) }).commit
                     } else {
-                        let files = unify.commit.files + addedURLs
+                        let files = unify.commit.files + addedPictures
                         var options = unify.commit.options
                         if unify.canvasFollowsMedia {
                             options.canvas = await newReelState(files.map { UnifySource(url: $0) }).commit.options.canvas
@@ -804,7 +817,7 @@ enum ProjectCommands {
         let name = try resolveProjectName(command["name"], fallbackPackageURL: destURL, kind: kind)
 
         return try await ProjectWorkspaceBridge.withLockedProject(at: projectPath, exclusive: false) { opened in
-            let selectedURLs = try await resolveSpawnMediaURLs(scope: scope, in: opened)
+            let selectedURLs = try await resolveSpawnMediaURLs(scope: scope, kind: kind, in: opened)
             var reelOptions = UnifyOptions()
             if kind == .reel {
                 let sources = await gradedSources(selectedURLs, in: opened)
@@ -834,7 +847,25 @@ enum ProjectCommands {
         }
     }
 
+    /// An Edit project takes both files of a picture, and the others one file for each picture.
     private static func resolveSpawnMediaURLs(
+        scope: String,
+        kind: ProjectKind,
+        in opened: OpenedProjectPackage
+    ) async throws -> [URL] {
+        let all = opened.resolvedMedia.map { $0.resolvedURL ?? URL(fileURLWithPath: $0.updatedRef.absolutePath) }
+            .filter { !$0.path.isEmpty }
+        let pairs = try await ProjectWorkspaceBridge.pictureState(of: all, in: opened.libraryStore).picturePairs
+        let chosen = try await resolveScopedURLs(scope: scope, in: opened)
+        guard !pairs.isEmpty else { return chosen }
+        var seen: Set<String> = []
+        return chosen.flatMap { url -> [URL] in
+            let file = WorkspaceState.url(LibraryPathKey.normalizedFilePath(url.path))
+            return kind == .mediaEdit ? [file] + (pairs.mate(of: file).map { [$0] } ?? []) : [pairs.shown(file)]
+        }.filter { seen.insert($0.path).inserted }
+    }
+
+    private static func resolveScopedURLs(
         scope: String,
         in opened: OpenedProjectPackage
     ) async throws -> [URL] {
@@ -1605,15 +1636,15 @@ enum ProjectCommands {
             if let current = state.current, state.files.contains(current) {
                 return [current]
             }
-            return Array(state.files.prefix(1))
+            return Array(state.pictures.prefix(1))
         case .selected:
             if !state.selected.isEmpty { return state.selected }
             if let current = state.current { return [current] }
-            return Array(state.files.prefix(1))
+            return Array(state.pictures.prefix(1))
         case .shown:
             return state.filtered()
         case .picked:
-            return state.files.filter { state.mark(for: $0) == .pick }
+            return state.pictures.filter { state.mark(for: $0) == .pick }
         }
     }
 

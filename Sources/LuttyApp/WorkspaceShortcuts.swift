@@ -17,7 +17,10 @@ extension Workspace {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
             self?.handleKey(event) == true ? nil : event
         }
-        shortcuts.onCancelHeld = { [weak self] in self?.endHeldTimelineKeys() }
+        shortcuts.onCancelHeld = { [weak self] in
+            self?.endHeldTimelineKeys()
+            self?.cull.endCloseLook()
+        }
         shortcutFocusObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didResignKeyNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -388,6 +391,10 @@ extension Workspace {
         }
         if let match = shortcuts.match(event, scopes: shortcutScopes, accepting: canPerformShortcut) {
             if match.phase == .suppressedRepeat { return true }
+            if match.action == .closeLook {
+                if match.phase == .released { cull.endCloseLook() } else { cull.beginCloseLook() }
+                return true
+            }
             if match.phase == .released {
                 if !releaseTimelineKey(match.action, at: event.timestamp) { compareMode = nil }
                 return true
@@ -753,7 +760,8 @@ extension Workspace {
             }
             let target: SearchFocusRequest.Target = switch page {
             case .media:
-                (columnRegions.showsSelector && columnRegions.selector == .grid) ? .selector : .mediaInspector
+                // Cull's inspector has no search of its own.
+                cullActive || (columnRegions.showsSelector && columnRegions.selector == .grid) ? .selector : .mediaInspector
             case .looks: .stylesInspector
             default: .selector
             }
@@ -978,7 +986,7 @@ extension Workspace {
         case .toggleGroupStacks:
             if cullActive { performCullShortcut(.toggleGroupStacks) } else { versions.stacksEnabled.toggle() }
         case .toggleCullMode, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
-             .previousInGroup, .nextInGroup:
+             .previousInGroup, .nextInGroup, .cullPicks, .cullReview, .cullAll, .toggleFiveStars, .closeLook:
             performCullShortcut(action)
         case .quickLookOriginal:
             toggleQuickLookOriginal()
@@ -1027,7 +1035,7 @@ extension Workspace {
         if action.holds {
             let keys = LuttySettings.shared.shortcuts.bindings(for: action).map(\.display)
             return keys.isEmpty ? "Works only while a key is held. Assign one in Settings ▸ Shortcuts."
-                : "Hold \(keys.joined(separator: " or ")) to compare; it ends when you let go."
+                : "Hold \(keys.joined(separator: " or ")) to \(action == .closeLook ? "look closely" : "compare"); it ends when you let go."
         }
         if action == .commandPalette { return "Open now" }
         if let projectReason = projectShortcutPaletteUnavailableReason(for: action) {
@@ -1085,6 +1093,7 @@ extension Workspace {
                 cropEditing || retouchEditing ? "Finish editing the picture first" : "Needs a video"
             case .asset: "Needs selected media on an editing tab"
             case .media: "Only on the Media tab"
+            case .cull: "Only in Cull mode"
             case .browser: "Needs the library tray"
             case .picture: "Only on Styles › TouchUp or Frame"
             case .audio: "Only on the Audio tab"

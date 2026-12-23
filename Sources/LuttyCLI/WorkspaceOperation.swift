@@ -134,11 +134,16 @@ struct WorkspaceOperation {
         case "media index":
             return try await mediaIndex()
         case "media mark":
-            let name = try command.choice(args[0], from: MediaMark.allCases.map(\.rawValue), label: "mark")
+            // Five stars and a pick are the same mark.
+            let name = try command.choice(args[0] == "5" ? "pick" : args[0], from: MediaMark.allCases.map(\.rawValue), label: "mark")
             let files = try state.scope(command["scope"] ?? "current")
             guard let mark = MediaMark(rawValue: name) else { throw CLIError.usage("Enter a supported mark.") }
             state.setMark(mark, files: files)
             return (["mark": name, "files": files], state)
+        case "media pair":
+            let choice = try command.choice(args[0], from: ["both", "one"], label: "pair")
+            let result = try state.setShowsBothFiles(choice == "both", of: state.item(command["file"]))
+            return (result, state)
         case "media poster":
             let file = try state.item(command["file"])
             let edge = try command.integer(command["long-edge"] ?? "320", in: 1...4096, label: "long edge")

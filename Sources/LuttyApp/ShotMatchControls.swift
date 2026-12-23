@@ -267,7 +267,7 @@ struct MatchReferencePickerPopover: View {
     }
 
     private var candidates: [URL] {
-        let others = workspace.media.filter { $0 != workspace.selection }
+        let others = workspace.pictures.filter { $0 != workspace.selection }
         guard !filter.isEmpty else { return others }
         return others.filter { workspace.mediaTitle($0).localizedCaseInsensitiveContains(filter) }
     }
@@ -275,7 +275,7 @@ struct MatchReferencePickerPopover: View {
     @ViewBuilder private var librarySection: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("From Library").font(LuttyTheme.secondaryFont.weight(.semibold))
-            let others = workspace.media.filter { $0 != workspace.selection }
+            let others = workspace.pictures.filter { $0 != workspace.selection }
             if others.isEmpty {
                 Text("Add another photo or clip, or match to another frame in this clip or import a still reference.")
                     .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)

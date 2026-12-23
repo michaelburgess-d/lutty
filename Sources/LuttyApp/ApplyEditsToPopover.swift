@@ -161,8 +161,8 @@ struct ApplyEditsToPopover: View {
         var set: Set<URL> = switch scope {
         case .selected: workspace.batchSelection
         case .shown: Set(workspace.visibleMedia)
-        case .picked: Set(workspace.media.filter { workspace.workflow.mark(for: $0) == .pick })
-        case .folder: Set(workspace.media)
+        case .picked: Set(workspace.pickedMedia)
+        case .folder: Set(workspace.pictures)
         }
         if let current = workspace.selection {
             set.remove(current)
@@ -185,7 +185,7 @@ struct ApplyEditsToPopover: View {
         return switch scope {
         case .selected: "\(targetCount) Selected \(noun)"
         case .shown: "\(targetCount) Shown \(noun)"
-        case .picked: "\(targetCount) Picked \(noun)"
+        case .picked: "\(targetCount) Five-Star \(noun)"
         case .folder: "\(targetCount) Folder \(noun)"
         }
     }
@@ -204,7 +204,7 @@ struct ApplyEditsToPopover: View {
         case .shown:
             return counts.total <= 1 ? "Add more files to the folder first." : "Clear filters to show other files."
         case .picked:
-            return "Mark other files as Pick first."
+            return "Give other files five stars first."
         case .folder:
             return "Add more files to the folder first."
         }
@@ -359,7 +359,7 @@ struct ApplyEditsToPopover: View {
                 let label: String = switch scope {
                 case .selected: "Apply Edits to Selected"
                 case .shown: "Apply Edits to Shown"
-                case .picked: "Apply Edits to Picked"
+                case .picked: "Apply Edits to Five-Star Files"
                 case .folder: "Apply Edits to Folder"
                 }
                 workspace.succeeded(doing: "apply the edits")

@@ -79,7 +79,7 @@ enum MediaKind: String, CaseIterable {
 }
 enum MediaSort: String, CaseIterable {
     case name = "Name", modified = "Modified", captured = "Captured", duration = "Duration", size = "Size",
-         interest = "Score", burst = "Burst", moments = "Moments", relevance = "Relevance"
+         interest = "Score", burst = "Burst", moments = "Moments", relevance = "Relevance", stars = "Stars"
 
     static var score: MediaSort { .interest }
 }
@@ -123,7 +123,8 @@ struct MediaPanel: View {
             hiddenTrayBanner
             missingMediaSection
             cullSection
-            searchFilterSection
+            // Cull keeps to the piles. A filter left on from Media shows here, so it can be seen and cleared.
+            if workspace.libraryFiltersActive || semantic.similarAnchor != nil { searchFilterSection }
             if workspace.selection != nil {
                 MediaInfoSection(workspace: workspace)
             }
@@ -550,7 +551,7 @@ struct MediaPanel: View {
     /// Library header count summary (`UX-034` / `UX-132`, Plan 100 `A2-01`).
     private var librarySummaryDetail: String? {
         let exampleSet = Set(workspace.examples)
-        let userFileCount = workspace.media.count { !exampleSet.contains($0) }
+        let userFileCount = workspace.pictures.count { !exampleSet.contains($0) }
         let styleCount = workspace.looks.count
         var parts: [String] = []
         if userFileCount > 0 {
@@ -567,7 +568,7 @@ struct MediaPanel: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    /// "Photos · Picks · 12 of 240", so a filter is plain to see with the section closed and the tray hidden.
+    /// "Photos · Five Stars · 12 of 240", so a filter is plain to see with the section closed and the tray hidden.
     private var filterDetail: String {
         guard workspace.activeFiltersIncludeCull else { return "Off" }
         let search = workspace.mediaSearch.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -578,11 +579,11 @@ struct MediaPanel: View {
         }
         return LibraryFilter.summary(
             kind: kind,
-            mark: cull.isCullMode ? (cull.filter == .all ? nil : cull.filter.title)
+            mark: cull.isCullMode ? (cull.filter.pile == nil ? cull.filter.title : nil)
                 : workspace.workflow.mediaMarkFilter?.title,
             searching: !search.isEmpty,
             others: activeMoreFiltersCount - (!cull.isCullMode && workspace.workflow.mediaMarkFilter != nil ? 1 : 0),
-            shown: workspace.shownMedia.count, total: workspace.media.count
+            shown: workspace.shownMedia.count, total: workspace.pictures.count
         )
     }
 
@@ -603,6 +604,7 @@ struct MediaPanel: View {
         if workspace.mediaFilter.hasAudio { count += 1 }
         if workspace.mediaFilter.hdr { count += 1 }
         if workspace.mediaFilter.hasLocation { count += 1 }
+        if workspace.mediaFilter.minStars > 0 { count += 1 }
         if !cull.isCullMode && workspace.workflow.mediaMarkFilter != nil { count += 1 }
         return count
     }
@@ -653,8 +655,8 @@ struct MediaPanel: View {
             .accessibilityIdentifier("lutty.media.selection.pasteEdits")
             .tutorialTarget(.pasteEdits)
 
-            LuttyIconButton(title: "Select Picks", systemImage: "flag.fill",
-                            detail: "Select every file marked Pick, and only those.", showsTitle: true,
+            LuttyIconButton(title: "Select Five Stars", systemImage: "star.fill",
+                            detail: "Select every five-star picture, and only those.", showsTitle: true,
                             action: workspace.selectPicks)
                 .disabled(cull.summary.picks == 0)
             LuttyIconButton(title: "Select Shown", systemImage: "checklist",
@@ -788,11 +790,7 @@ private struct MediaExampleTile: View {
                 }
                 HStack(spacing: 3) {
                     Text(workspace.mediaTitle(url)).lineLimit(2)
-                    if mark != .unmarked {
-                        Image(systemName: mark.icon)
-                            .foregroundStyle(mark == .pick ? LuttyTheme.success : LuttyTheme.error)
-                            .accessibilityLabel(mark.title)
-                    }
+                    PictureStarsBadge(mark: mark, cameraStars: 0)
                 }
                 .font(LuttyTheme.secondaryFont.weight(.medium))
             }
@@ -884,7 +882,7 @@ private struct ClearMissingMediaButton: View {
         .accessibilityIdentifier("lutty.media.missing.clear")
         .popover(isPresented: $state.confirming, arrowEdge: popoverEdge) {
             let total = workspace.missingFiles.count
-            let editedCount = workspace.missingFiles.count(where: { workspace.hasSavedEdits(forMissing: $0) })
+            let editedCount = workspace.missingFiles.count(where: { workspace.hasSavedEdits(on: $0) })
             let editNote = editedCount > 0
                 ? " Saved edits, moments, and marks for \(editedCount == total ? "them" : "\(editedCount) edited \(editedCount == 1 ? "item" : "items")") will be permanently forgotten."
                 : " Any orphaned saved state will be permanently forgotten."
@@ -1012,7 +1010,7 @@ private struct MissingMediaRow: View {
             LuttyIconButton(title: "Remove \(url.lastPathComponent)", systemImage: "xmark",
                             detail: "Forget this missing file and its orphaned saved state.",
                             role: .destructive) {
-                if workspace.hasSavedEdits(forMissing: url) {
+                if workspace.hasSavedEdits(on: url) {
                     state.confirming = true
                 } else {
                     workspace.dismissMissingFile(url)

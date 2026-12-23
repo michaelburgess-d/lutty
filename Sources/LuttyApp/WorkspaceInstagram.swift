@@ -27,7 +27,7 @@ extension Workspace {
     func exportScopedURLs(for scope: AppExportScope) -> [URL] {
         switch scope {
         case .current: selection.map { [$0] } ?? []
-        case .selected: media.filter { batchSelection.contains($0) }
+        case .selected: pictures.filter { batchSelection.contains($0) }
         case .filtered: visibleMedia
         case .picked: pickedMedia
         }

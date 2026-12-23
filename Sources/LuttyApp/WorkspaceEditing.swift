@@ -261,6 +261,7 @@ extension Workspace {
     /// Inside `.reel` and `.composite` projects, prefixes the clip target (`"Clip (<filename>) · <action>"`)
     /// so clip edits stay visually distinct from composition edits; in `.mediaEdit` keeps `"<action> · <target>"`.
     func formattedEditHistoryAction(for entry: EditHistoryEntry) -> String {
+        let entry = entry.showing(picturePairs.shown)
         switch activeProject?.kind {
         case .reel, .composite:
             if entry.media.count == 1 {
@@ -273,6 +274,15 @@ extension Workspace {
         case .mediaEdit, .stream, nil:
             return EditHistoryLabelFormatter.actionTitle(for: entry)
         }
+    }
+
+    /// The picture Undo and Redo go to: the one they changed, or in Cull the burst they changed.
+    private func pictureToShow(afterChanging files: Set<URL>) -> URL? {
+        let changed = Set(files.map(picturePairs.shown))
+        guard changed.count != 1 else { return changed.first }
+        guard cullActive, let burst = changed.first.flatMap({ cull.burstKeys[$0] }),
+              changed.allSatisfy({ cull.burstKeys[$0] == burst }) else { return nil }
+        return cull.rows(for: visibleMedia).first { !changed.isDisjoint(with: $0.members) }?.id
     }
 
     /// Formats an `EditHistoryEntry` Undo/Redo label respecting the active project kind (Plan 103.4).
@@ -479,7 +489,7 @@ extension Workspace {
            isVideo, grade.timeline != originalTimeline {
             let time = originalTime.flatMap { grade.timeline.editedTime(forSourceTime: $0, sourceDuration: sourceDuration) }
             reloadTimeline(currentSelection, at: time ?? playhead)
-        } else if affected.count == 1, let target = affected.first,
+        } else if let target = pictureToShow(afterChanging: affected),
                   target != currentSelection, media.contains(target) {
             select(target)
         }
@@ -578,7 +588,7 @@ extension Workspace {
         applyGradeChanges([change], grades: [:], label: label, scope: .timeline, moments: [file: moments])
     }
 
-    func applyLookToFolder() { applyStyle(to: Set(media)) }
+    func applyLookToFolder() { applyStyle(to: Set(pictures)) }
 
     /// Non-destructively applies a single clicked Style Library look (or clears base looks when `look == nil`)
     /// onto `targets`, preserving each target's Local Masks, `autoMode`, `autoBias`, and `picture` (Plan 115 §2.2).

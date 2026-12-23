@@ -30,9 +30,11 @@ internal final class LibraryDatabase {
 
     private static let allV2Tables: Set<String> = requiredV2Tables.union([
         "media_post_notes",
+        "media_stars",
     ])
 
-    private static let mediaPostNotesSchemaSQL = """
+    /// Tables that came after the first version 2 libraries, made when a library without them opens.
+    private static let addedTablesSchemaSQL = """
         CREATE TABLE IF NOT EXISTS media_post_notes (
             file_path TEXT PRIMARY KEY NOT NULL,
             parent_dir TEXT NOT NULL,
@@ -40,6 +42,14 @@ internal final class LibraryDatabase {
             alt_text TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_media_post_notes_parent ON media_post_notes (parent_dir);
+        CREATE TABLE IF NOT EXISTS media_stars (
+            file_path TEXT PRIMARY KEY NOT NULL,
+            parent_dir TEXT NOT NULL,
+            stars INTEGER NOT NULL,
+            captured REAL,
+            shows_both INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_media_stars_parent ON media_stars (parent_dir);
         """
 
     private static let v2SchemaSQL = """
@@ -97,7 +107,7 @@ internal final class LibraryDatabase {
             updated_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_media_inherited_parent ON media_inherited_defaults (parent_dir);
-        \(mediaPostNotesSchemaSQL)
+        \(addedTablesSchemaSQL)
         """
 
     private enum PreflightOutcome {
@@ -344,6 +354,11 @@ internal final class LibraryDatabase {
                 }
             }
 
+            try withStatement("SELECT file_path, stars, captured, shows_both FROM media_stars\(filter.clause)") { stmt in
+                try bindFolderFilter(filter, to: stmt)
+                try readCameraFacts(stmt, into: &slice, operation: "loadFolder.stars")
+            }
+
             return slice
         }
     }
@@ -463,6 +478,13 @@ internal final class LibraryDatabase {
                     }
                 }
 
+                try withStatement("SELECT file_path, stars, captured, shows_both FROM media_stars WHERE file_path IN (\(placeholders))") { stmt in
+                    for (idx, path) in chunk.enumerated() {
+                        try bind(path, to: stmt, at: Int32(idx + 1))
+                    }
+                    try readCameraFacts(stmt, into: &slice, operation: "loadFiles.stars")
+                }
+
                 start = end
             }
             return slice
@@ -545,7 +567,8 @@ internal final class LibraryDatabase {
                 placeNames: global.placeNames,
                 marks: slice.marks.isEmpty ? nil : slice.marks,
                 profileGridOrder: global.profileGridOrder,
-                postNotes: slice.postNotes.isEmpty ? nil : slice.postNotes
+                postNotes: slice.postNotes.isEmpty ? nil : slice.postNotes,
+                cameraFacts: slice.cameraFacts.isEmpty ? nil : slice.cameraFacts
             )
         }
     }
@@ -915,6 +938,39 @@ internal final class LibraryDatabase {
                 }
             }
 
+            // 5c. What the camera wrote in each photo
+            if !normalizedBatch.deleteCameraFacts.isEmpty {
+                try withStatement("DELETE FROM media_stars WHERE file_path = ?1") { stmt in
+                    for path in normalizedBatch.deleteCameraFacts.sorted() {
+                        try bind(path, to: stmt, at: 1)
+                        try done(stmt, operation: "deleteStars")
+                        try reset(stmt)
+                    }
+                }
+            }
+            if !normalizedBatch.upsertCameraFacts.isEmpty {
+                try withStatement("""
+                    INSERT INTO media_stars (file_path, parent_dir, stars, captured, shows_both)
+                    VALUES (?1, ?2, ?3, ?4, ?5)
+                    ON CONFLICT(file_path) DO UPDATE SET
+                        parent_dir = excluded.parent_dir,
+                        stars = excluded.stars,
+                        captured = excluded.captured,
+                        shows_both = excluded.shows_both
+                    """) { stmt in
+                    for (path, facts) in normalizedBatch.upsertCameraFacts.sorted(by: { $0.key < $1.key }) {
+                        try bind(path, to: stmt, at: 1)
+                        try bind(LibraryPathKey.parentDirectoryPath(forFilePath: path), to: stmt, at: 2)
+                        try check(sqlite3_bind_int64(stmt, 3, Int64(facts.stars)), operation: "upsertStars.bindStars")
+                        let captured = facts.captured.map { sqlite3_bind_double(stmt, 4, $0) } ?? sqlite3_bind_null(stmt, 4)
+                        try check(captured, operation: "upsertStars.bindCaptured")
+                        try check(sqlite3_bind_int64(stmt, 5, facts.showsBoth ? 1 : 0), operation: "upsertStars.bindShowsBoth")
+                        try done(stmt, operation: "upsertStars")
+                        try reset(stmt)
+                    }
+                }
+            }
+
             // 6. Folder defaults
             if !normalizedBatch.deleteFolderDefaults.isEmpty {
                 try withStatement("DELETE FROM folder_defaults WHERE folder_path = ?1") { stmt in
@@ -1118,6 +1174,16 @@ internal final class LibraryDatabase {
                     """,
                 hasUpdatedAt: false
             )
+            try remapTable(
+                name: "media_stars",
+                insertSQL: """
+                    INSERT OR IGNORE INTO media_stars (file_path, parent_dir, stars, captured, shows_both)
+                    SELECT ?1, ?2, stars, captured, shows_both
+                    FROM media_stars
+                    WHERE file_path = ?3
+                    """,
+                hasUpdatedAt: false
+            )
 
             return remappedPaths.count
         }
@@ -1171,6 +1237,10 @@ internal final class LibraryDatabase {
             }
         }
 
+        for (path, facts) in Self.normalizeKeyed(slice.cameraFacts, normalize: LibraryPathKey.normalizedFilePath) {
+            batch.setCameraFacts(facts, forFilePath: path)
+        }
+
         let normalizedDefaults = Self.normalizeKeyed(folderDefaults, normalize: LibraryPathKey.normalizedFolderPath)
         for folder in normalizedDefaults.keys.sorted() {
             if let settings = normalizedDefaults[folder] {
@@ -1185,7 +1255,7 @@ internal final class LibraryDatabase {
     // MARK: - Initialization
 
     private func verifyReadyV2OnRWHandle(supportedCapabilities: Set<String>) throws {
-        let needsPostNotesSchema = try readTransaction { () throws -> Bool in
+        let needsAddedTables = try readTransaction { () throws -> Bool in
             let currentVersion = Int32(truncatingIfNeeded: try scalar("PRAGMA user_version"))
             if currentVersion > Self.schemaVersion {
                 throw LibraryStoreError.unsupportedVersion(currentVersion)
@@ -1198,11 +1268,12 @@ internal final class LibraryDatabase {
                 throw LibraryStoreError.corruptLibrary("unexpected library application identifier")
             }
             try validateCapabilitiesInTransaction(supportedCapabilities: supportedCapabilities)
-            let hasTable = try scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'media_post_notes'") > 0
-            let hasIndex = try scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_media_post_notes_parent'") > 0
-            return !hasTable || !hasIndex
+            return try scalar("""
+                SELECT COUNT(*) FROM sqlite_master WHERE name IN
+                    ('media_post_notes', 'idx_media_post_notes_parent', 'media_stars', 'idx_media_stars_parent')
+                """) < 4
         }
-        if needsPostNotesSchema {
+        if needsAddedTables {
             try writeTransaction {
                 let currentVersion = Int32(truncatingIfNeeded: try scalar("PRAGMA user_version"))
                 if currentVersion > Self.schemaVersion {
@@ -1212,7 +1283,7 @@ internal final class LibraryDatabase {
                     throw LibraryStoreError.corruptLibrary("unexpected library schema version")
                 }
                 try validateCapabilitiesInTransaction(supportedCapabilities: supportedCapabilities)
-                try execute(Self.mediaPostNotesSchemaSQL, operation: "verifyReadyV2.createPostNotes")
+                try execute(Self.addedTablesSchemaSQL, operation: "verifyReadyV2.createAddedTables")
             }
         }
     }
@@ -1223,7 +1294,7 @@ internal final class LibraryDatabase {
             let currentVersion = Int32(truncatingIfNeeded: try scalar("PRAGMA user_version"))
             if currentVersion == Self.schemaVersion {
                 try validateCapabilitiesInTransaction(supportedCapabilities: supportedCapabilities)
-                try execute(Self.mediaPostNotesSchemaSQL, operation: "initializeEmpty.ensurePostNotes")
+                try execute(Self.addedTablesSchemaSQL, operation: "initializeEmpty.ensureAddedTables")
                 return
             }
             guard currentVersion == 0 else {
@@ -1384,7 +1455,25 @@ internal final class LibraryDatabase {
             }
         }
 
+        try withStatement("SELECT file_path, stars, captured, shows_both FROM media_stars") { stmt in
+            try readCameraFacts(stmt, into: &slice, operation: "loadAll.stars")
+        }
+
         return slice
+    }
+
+    private func readCameraFacts(_ stmt: OpaquePointer, into slice: inout LibraryFolderSlice, operation: String) throws {
+        while true {
+            let status = sqlite3_step(stmt)
+            if status == SQLITE_DONE { break }
+            try check(status, expecting: SQLITE_ROW, operation: operation)
+            guard let path = text(stmt, at: 0) else { throw LibraryStoreError.corruptLibrary("null column in media_stars") }
+            slice.cameraFacts[path] = CameraFacts(
+                stars: Int(sqlite3_column_int64(stmt, 1)),
+                captured: sqlite3_column_type(stmt, 2) == SQLITE_NULL ? nil : sqlite3_column_double(stmt, 2),
+                showsBoth: sqlite3_column_int64(stmt, 3) != 0
+            )
+        }
     }
 
     private func loadTrackedFilesInTransaction(

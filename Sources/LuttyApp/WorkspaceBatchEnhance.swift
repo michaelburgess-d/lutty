@@ -42,13 +42,13 @@ private enum BatchEnhanceItem: Sendable {
 
 @MainActor
 extension Workspace {
-    /// Ordered target files for the active Batch Target Scope (`Selected`, `Picked`, or `Shown`, Plan 116 §2.1).
+    /// Ordered target files for the active Batch Target Scope (`Selected`, `Five-star`, or `Shown`, Plan 116 §2.1).
     var batchTargetURLs: [URL] {
         switch batchTargetScope {
         case .selected:
-            return LibrarySelection.ordered(batchSelection, shown: visibleMedia, library: media)
+            return LibrarySelection.ordered(batchSelection, shown: visibleMedia, library: pictures)
         case .picked:
-            return media.filter { workflow.mark(for: $0) == .pick }
+            return pickedMedia
         case .shown:
             return visibleMedia
         }
@@ -59,7 +59,7 @@ extension Workspace {
         if batchTargetURLs.isEmpty {
             switch batchTargetScope {
             case .selected: return "Select photos or videos first."
-            case .picked: return "Mark files as Pick first."
+            case .picked: return "Give files five stars first."
             case .shown: return "No shown files to enhance."
             }
         }
