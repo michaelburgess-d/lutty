@@ -305,7 +305,7 @@ struct DeskPanel<Extra: View>: View {
                         .padding(.horizontal, 8)
                     }
                     .buttonStyle(LuttyButtonStyle(prominent: true))
-                    .optionTooltip(actionTitle, detail: title, key: actionKey)
+                    .optionTooltip(actionTitle, detail: title, drawnKey: actionKey)
                     .accessibilityLabel(actionTitle)
                     .accessibilityIdentifier("lutty.camera.panel.action")
                 }

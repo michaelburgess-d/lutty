@@ -463,11 +463,11 @@ struct DeskBar<Extra: View>: View {
             solidButton(progress.title + (canOpen ? "  ↩" : ""), action: handover.openNow)
                 .disabled(!canOpen)
                 .optionTooltip(progress.title, detail: canOpen ? "Opens the pictures that are here already, without the rest."
-                    : "The pictures open once all of them are here.", key: canOpen ? ControlKey.camera(.main) : nil)
+                    : "The pictures open once all of them are here.", drawnKey: canOpen ? ControlKey.camera(.main) : nil)
         } else {
             solidButton(desk.styleTitle + "  ↩", action: desk.style)
                 .optionTooltip(desk.styleTitle, detail: "Copies the pictures with five stars to this Mac, checks them, and opens them "
-                    + "together with this look and crop.", key: ControlKey.camera(.main))
+                    + "together with this look and crop.", drawnKey: ControlKey.camera(.main))
         }
     }
 

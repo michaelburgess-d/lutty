@@ -22,7 +22,7 @@ extension View {
     }
 
     /// For a control that already draws its key: the tooltip and the guide leave it out, and VoiceOver still hears it.
-    func optionTooltip(_ title: String, detail: String, drawnKey: ControlKey?) -> some View {
+    package func optionTooltip(_ title: String, detail: String, drawnKey: ControlKey?) -> some View {
         modifier(OptionTooltip(title: title, detail: detail, placement: .automatic, keys: drawnKey.map { [$0] } ?? [],
                                drawsKey: true))
     }

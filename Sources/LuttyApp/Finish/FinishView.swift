@@ -527,7 +527,7 @@ private struct FinishBar: View {
             Text(title + "  ↩").font(LuttyTheme.secondaryFont.weight(.semibold)).monospacedDigit().fixedSize()
         }
         .buttonStyle(LuttyButtonStyle(prominent: true))
-        .optionTooltip(title, detail: detail, key: ControlKey.finish(.main))
+        .optionTooltip(title, detail: detail, drawnKey: ControlKey.finish(.main))
         .accessibilityLabel(title)
     }
 
