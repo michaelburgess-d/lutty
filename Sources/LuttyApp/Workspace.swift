@@ -1309,6 +1309,9 @@ final class Workspace: ObservableObject {
     /// `objectWillChange` as usual.
     private var quietSliderTick = false
     private var hadQuietSliderTicks = false
+    /// True while `grade` takes the result of Auto in Cull, which shows it only in the picture. Like a quiet slider tick,
+    /// it reaches the views that read `grade` and redraws the picture, and not the rest of the window.
+    private var takesAutoQuietly = false
     private var sliderTickKey: String?
     private var sliderTickSummary: SliderTickSummary?
     private var sliderTickTimeline: NLETimelineSnapshot?
@@ -2431,7 +2434,7 @@ final class Workspace: ObservableObject {
         get { editStore.current }
         set {
             let oldValue = editStore.untracked
-            let quiet = isQuietSliderTick(from: oldValue, to: newValue)
+            let quiet = isQuietSliderTick(from: oldValue, to: newValue) || takesAutoQuietly
             if !quiet { objectWillChange.send() }
             quietSliderTick = quiet
             editStore.grade = newValue
@@ -3611,12 +3614,18 @@ final class Workspace: ObservableObject {
         return (["Imported style · " + source, analysis.summary] + analysis.warnings).joined(separator: "\n")
     }
 
+    private func takeAuto(_ adjustment: AutoAdjustment?) {
+        takesAutoQuietly = cullActive && !multiPreview.isActive
+        defer { takesAutoQuietly = false }
+        grade.autoAdjustment = adjustment
+    }
+
     func refreshAuto() async {
         guard let selection else { return }
         let key = autoKey
         if !needsAutoAnalysis {
             loadedAutoKey = key
-            if grade.autoAdjustment != nil { grade.autoAdjustment = nil }
+            if grade.autoAdjustment != nil { takeAuto(nil) }
             return
         }
         if hasCurrentAuto, grade.autoAdjustment != nil { return }
@@ -3624,7 +3633,7 @@ final class Workspace: ObservableObject {
             if let index = autoResultsOrder.firstIndex(of: key) { autoResultsOrder.remove(at: index) }
             autoResultsOrder.append(key)
             loadedAutoKey = key
-            grade.autoAdjustment = cached
+            takeAuto(cached)
             return
         }
         let profile = LuttyProfiler.active
@@ -3633,7 +3642,7 @@ final class Workspace: ObservableObject {
         var settings = grade
         settings.styleLayers = []
         settings.autoAdjustment = nil
-        if grade.autoAdjustment != nil { grade.autoAdjustment = nil }
+        if grade.autoAdjustment != nil { takeAuto(nil) }
         let engine = previewEngine
         let task = Task.detached(priority: .utility) {
             try await engine.preparedGrade(for: selection, with: settings).autoAdjustment
@@ -3650,7 +3659,7 @@ final class Workspace: ObservableObject {
                 }
             }
             loadedAutoKey = key
-            grade.autoAdjustment = adjustment
+            takeAuto(adjustment)
             succeeded(doing: "work out Auto Adjust")
         } catch where !Task.isCancelled {
             report(error, doing: "work out Auto Adjust", unaffected: "Your edits are unchanged.")

@@ -45,9 +45,20 @@ public final class RawPreviewStore: @unchecked Sendable {
         let bytes: Int
     }
 
-    private struct MatchKey: Hashable {
-        let rendering: String
-        let input: InputProfile
+    /// The camera's own picture of a photo that is not developed yet.
+    private struct Early {
+        let key: PreviewCache.Key
+        let preview: StillPreview
+        let bytes: Int
+    }
+
+    /// What `provisional(_:within:late:)` found.
+    public enum Provisional: Sendable {
+        case ready(StillPreview)
+        /// The file is slow. `late` gets the picture, if there is one.
+        case reading
+        /// Only the exact preview will do.
+        case missing
     }
 
     private let byteLimit: Int
@@ -56,12 +67,19 @@ public final class RawPreviewStore: @unchecked Sendable {
     private var entries: [Entry] = []
     private var developments: [PreviewCache.Key: Development] = [:]
     private var generation = 0
-    private var matches: [MatchKey: CameraColourMatch] = [:]
-    private var isMatching = false
+    private let colours = CameraColours.shared
     private let queue = DispatchQueue(label: "lutty.preview.ahead", qos: .userInitiated, attributes: .concurrent)
     private var near: Set<Request> = []
+    /// `near` in the order it is wanted, without the picture in view.
+    private var wanted: [Request] = []
     private var waiting: [Request] = []
     private var preparing: Set<Request> = []
+    private let earlyQueue = DispatchQueue(label: "lutty.preview.camera", qos: .userInitiated)
+    /// Only for pictures near the one in view, and within the same byte limit.
+    private var early: [Request: Early] = [:]
+    /// The pictures whose camera picture is still to be read, the first ones first.
+    private var unread: [Request] = []
+    private var isReading = false
 
     public convenience init() {
         self.init(byteLimit: ProcessInfo.processInfo.physicalMemory <= 8 << 30 ? 128 << 20 : 256 << 20) {
@@ -86,6 +104,8 @@ public final class RawPreviewStore: @unchecked Sendable {
             generation += 1
             entries.removeAll()
             waiting.removeAll()
+            early.removeAll()
+            unread.removeAll()
         }
     }
 
@@ -130,13 +150,26 @@ public final class RawPreviewStore: @unchecked Sendable {
         lock.withLock {
             guard revision == generation else { return }
             entries.append(Entry(key: key, request: request, preview: preview, bytes: Int(extent.width) * Int(extent.height) * 8))
-            var bytes = entries.reduce(0) { $0 + $1.bytes }
-            while bytes > byteLimit, entries.count > Self.minimumEntryCount {
-                bytes -= entries.remove(at: entries.dropLast().firstIndex { !near.contains($0.request) } ?? 0).bytes
+            early[request] = nil
+            trim()
+        }
+        if StillPreview.isRaw(request.url), request.lensCorrection {
+            DispatchQueue.global(qos: .utility).async { [weak self, colours] in
+                let isFirst = !colours.knowsAny(for: request.input)
+                autoreleasepool { colours.learn(from: request.url, input: request.input, exact: preview.image, using: engine) }
+                // The next pictures could not be shown before this.
+                if isFirst { self?.readEarly(again: true) }
             }
         }
-        if StillPreview.isRaw(request.url) { learnColours(of: request, exact: preview, using: engine) }
         return preview
+    }
+
+    /// Keeps the pictures within the byte limit. The caller holds the lock.
+    private func trim() {
+        var bytes = entries.reduce(0) { $0 + $1.bytes } + early.values.reduce(0) { $0 + $1.bytes }
+        while bytes > byteLimit, entries.count > Self.minimumEntryCount {
+            bytes -= entries.remove(at: entries.dropLast().firstIndex { !near.contains($0.request) } ?? 0).bytes
+        }
     }
 
     private func enter(_ key: PreviewCache.Key) -> Development {
@@ -166,18 +199,51 @@ public final class RawPreviewStore: @unchecked Sendable {
 
     /// Prepares `requests` in the background, the first ones first, and keeps them in memory longest. Each call replaces
     /// the one before: what is no longer listed is not started, and is dropped before anything that is.
+    ///
+    /// The camera's own pictures are read first. That takes a few milliseconds each, so someone who moves faster than
+    /// photos can be developed still sees every one.
     public func prepare(_ requests: [Request], keeping current: Request? = nil, using engine: GradeEngine) {
         lock.withLock {
             near = Set(requests)
             if let current { near.insert(current) }
             waiting = requests.filter { StillPreview.canReduce($0.url) && !preparing.contains($0) }
+            early = early.filter { near.contains($0.key) }
+            wanted = requests
         }
+        readEarly(again: true)
         for _ in 0..<Self.preparedAtOnce { prepareNext(using: engine) }
     }
 
     /// Starts nothing more. What is in memory stays, and one that is under way finishes.
     public func stopPreparing() {
-        lock.withLock { waiting.removeAll() }
+        lock.withLock {
+            waiting.removeAll()
+            unread.removeAll()
+        }
+    }
+
+    /// Reads the camera's pictures of what is near, one after the other. `again` starts from the first one.
+    private func readEarly(again: Bool = false) {
+        let next = lock.withLock { () -> (request: Request, generation: Int)? in
+            if again { unread = wanted.filter { StillPreview.canReduce($0.url) } }
+            guard again ? !isReading : true else { return nil }
+            unread.removeAll { request in early[request] != nil || entries.contains { $0.request == request } }
+            isReading = !unread.isEmpty
+            return isReading ? (unread.removeFirst(), generation) : nil
+        }
+        guard let next else { return }
+        earlyQueue.async { [weak self] in
+            guard let self else { return }
+            if let read = autoreleasepool(invoking: { self.readProvisional(next.request) }) {
+                lock.withLock {
+                    guard next.generation == generation, near.contains(next.request),
+                          !entries.contains(where: { $0.request == next.request }) else { return }
+                    early[next.request] = read
+                    trim()
+                }
+            }
+            readEarly()
+        }
     }
 
     private func prepareNext(using engine: GradeEngine) {
@@ -203,33 +269,50 @@ public final class RawPreviewStore: @unchecked Sendable {
     /// For a JPEG or HEIF the two have the same colours. macOS develops a RAW differently from the camera, so its picture
     /// goes through a `CameraColourMatch` measured on an earlier photo, and the first photo of a shoot waits for the
     /// exact one. The camera always corrects the lens, so a RAW with that turned off waits as well.
-    public func provisional(_ request: Request) -> StillPreview? {
+    public func provisional(_ request: Request) -> StillPreview? { readyProvisional(request) ?? readProvisional(request)?.preview }
+
+    /// The camera's picture if it was read ahead. Reads only the file's date and size.
+    private func readyProvisional(_ request: Request) -> StillPreview? {
+        guard let known = lock.withLock({ early[request] }), known.key == Self.key(request) else { return nil }
+        return known.preview
+    }
+
+    /// Whether there can be a picture to show, as far as is known without reading the file.
+    private func mayHaveProvisional(_ request: Request) -> Bool {
+        guard StillPreview.canReduce(request.url) else { return false }
+        return !StillPreview.isRaw(request.url) || request.lensCorrection && colours.knowsAny(for: request.input)
+    }
+
+    private func readProvisional(_ request: Request) -> Early? {
+        guard mayHaveProvisional(request), let key = Self.key(request) else { return nil }
         let isRaw = StillPreview.isRaw(request.url)
-        guard !isRaw || request.lensCorrection, StillPreview.canReduce(request.url),
-              !isRaw || lock.withLock({ matches.keys.contains { $0.input == request.input } }) else { return nil }
         let properties = PictureMetadata.stillProperties(for: request.url)
         guard let full = properties.size, let size = StillPreview.reducedSize(of: full, raw: isRaw), !Task.isCancelled,
               let picture = CameraPicture.read(request.url), let placed = picture.placed(at: size) else { return nil }
         var image = placed
         if isRaw {
             guard let rendering = picture.rendering,
-                  let match = lock.withLock({ matches[MatchKey(rendering: rendering, input: request.input)] }),
+                  let match = colours.match(for: rendering, input: request.input),
                   let matched = match.apply(to: placed) else { return nil }
             image = matched
         }
-        return StillPreview(image: image, fullSize: full, focalLength35: properties.focalLength35)
+        return Early(key: key, preview: StillPreview(image: image, fullSize: full, focalLength35: properties.focalLength35),
+                     bytes: picture.bytes)
     }
 
     /// `provisional`, read on another thread and waited for no longer than `limit`. One that takes longer goes to `late`.
     public func provisional(_ request: Request, within limit: DispatchTimeInterval,
-                            late: @escaping @MainActor @Sendable (StillPreview) -> Void) -> StillPreview? {
+                            late: @escaping @MainActor @Sendable (StillPreview) -> Void) -> Provisional {
+        if let known = readyProvisional(request) { return .ready(known) }
+        guard mayHaveProvisional(request) else { return .missing }
         let read = DispatchSemaphore(value: 0)
         // The picture once it is read, and whether the caller has stopped waiting for it.
-        let state = OSAllocatedUnfairLock<(picture: StillPreview?, isLate: Bool)>(initialState: (nil, false))
+        let state = OSAllocatedUnfairLock<(picture: StillPreview?, isRead: Bool, isLate: Bool)>(initialState: (nil, false, false))
         DispatchQueue.global(qos: .userInteractive).async { [self] in
-            let picture = autoreleasepool { provisional(request) }
+            let picture = autoreleasepool { readProvisional(request)?.preview }
             let isLate = state.withLock { state in
                 state.picture = picture
+                state.isRead = true
                 return state.isLate
             }
             read.signal()
@@ -237,34 +320,8 @@ public final class RawPreviewStore: @unchecked Sendable {
         }
         _ = read.wait(timeout: .now() + limit)
         return state.withLock { state in
-            state.isLate = state.picture == nil
-            return state.picture
-        }
-    }
-
-    /// Measures the camera's colours against `exact`, for the next photos of the shoot. One at a time: when photos arrive
-    /// faster than that, the newest one measured is near enough.
-    private func learnColours(of request: Request, exact: StillPreview, using engine: GradeEngine) {
-        guard request.lensCorrection, lock.withLock({ () -> Bool in
-            guard !isMatching else { return false }
-            isMatching = true
-            return true
-        }) else { return }
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            autoreleasepool {
-                let picture = CameraPicture.read(request.url)
-                let placed = picture?.placed(at: exact.image.extent.size)
-                let aligned = exact.image.transformed(by: CGAffineTransform(translationX: -exact.image.extent.minX,
-                                                                            y: -exact.image.extent.minY))
-                let match = placed.flatMap { CameraColourMatch(camera: $0, exact: aligned, using: engine) }
-                self?.lock.withLock {
-                    self?.isMatching = false
-                    // One that could not be measured, such as a black frame, says nothing about the next.
-                    if let match, let rendering = picture?.rendering {
-                        self?.matches[MatchKey(rendering: rendering, input: request.input)] = match
-                    }
-                }
-            }
+            state.isLate = !state.isRead
+            return state.picture.map(Provisional.ready) ?? (state.isRead ? .missing : .reading)
         }
     }
 }

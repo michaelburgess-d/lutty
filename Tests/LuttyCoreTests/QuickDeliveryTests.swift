@@ -112,6 +112,11 @@ struct QuickDeliveryTests {
                 #expect(shown.width == ordinary.width && shown.height == ordinary.height)
                 #expect(try difference(shown, ordinary) < 2)
             }
+            // The camera's picture comes first, with the same edits, so that nothing jumps when the exact one replaces it.
+            let quick = try pictures.quick(large, geometry: styled.geometry)
+            let first = try #require(try FinishPictures(engine: engine).draw(quick, with: styled)), tile = try await pictures.draw(large, with: styled)
+            #expect(first.width == tile.width && first.height == tile.height)
+            #expect(try difference(first, tile) < 2)
             let auto = try #require(pictures.autoAdjustment(for: large, with: styled)), measured = try #require(exported.grade.autoAdjustment)
             #expect(abs(auto.exposureStops - measured.exposureStops) < 0.02)
             // A look that empties the picture is worth a second look, and a picture that was white before is not.

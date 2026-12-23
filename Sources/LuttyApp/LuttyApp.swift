@@ -255,7 +255,7 @@ private struct WorkspaceAutoTaskWatcher: View {
 
     var body: some View {
         Color.clear
-            .task(id: workspace.autoTaskKey) { await workspace.refreshAuto() }
+            .task(id: workspace.autoTaskKey) { await workspace.refreshAutoWhenSettled() }
     }
 }
 

@@ -1386,14 +1386,17 @@ public enum CullActions {
         var changes: [URL: MediaMark] = [:]
         for url in urls {
             guard let analysis = analyses[url], !analysis.analysisFailed else { continue }
-            guard !issues.isDisjoint(with: analysis.issues) else { continue }
-            let current = existingMarks(url)
-            if !overwrite && current != .unmarked { continue }
-            if current != .reject {
+            if rejects(analysis.issues, for: issues, mark: existingMarks(url), overwrite: overwrite) {
                 changes[url] = .reject
             }
         }
         return changes
+    }
+
+    /// Whether rejecting pictures with any of `issues` changes one that has the issues `found` and `mark`.
+    public static func rejects(_ found: [CullIssue], for issues: Set<CullIssue>, mark: MediaMark,
+                               overwrite: Bool = false) -> Bool {
+        !issues.isDisjoint(with: found) && (overwrite ? mark != .reject : mark == .unmarked)
     }
 
     public static func rejectFlaggedChanges(

@@ -39,6 +39,11 @@ public struct MediaMarkTable: Equatable, Sendable {
         storage.isEmpty ? .unmarked : storage[Self.pathKey(for: url)] ?? .unmarked
     }
 
+    /// The marks of many files at once, by their `pathKey`. Reading a path from a URL costs far more than the lookup.
+    public func marks(forKeys keys: [String]) -> [MediaMark] {
+        storage.isEmpty ? Array(repeating: .unmarked, count: keys.count) : keys.map { storage[$0] ?? .unmarked }
+    }
+
     public func mark(forPath path: String) -> MediaMark {
         storage.isEmpty ? .unmarked : storage[Self.pathKey(forPath: path)] ?? .unmarked
     }

@@ -131,11 +131,14 @@ final class CullController: ObservableObject {
     private var faceCropFrameRevision: Int?
     private var dataRevision: UInt64 = 0
     private var mediaRevision: UInt64 = 0
-    private var bursts: [URL: String] = [:]
+    private var bursts: [URL: String] = [:] {
+        didSet { burstsRevision &+= 1 }
+    }
+    private var burstsRevision: UInt64 = 0
+    private var rowsRevision: UInt64 = 0
     private var cachedRows: [RowsCacheEntry] = []
     private var cachedSorted: [Sorted] = []
     private var cachedProblems: (revision: UInt64, found: Problems)?
-    private var cachedTilesToken: TilesCacheToken?
     private var cachedTiles: [TilesCacheEntry] = []
     private var cachedSummaryToken: SummaryCacheToken?
     private var cachedSummaryMedia: [URL] = []
@@ -161,28 +164,26 @@ final class CullController: ObservableObject {
         let markRevision: Int
     }
 
+    /// The rows of the open pile. Pictures are their places in `order`, because comparing and hashing the files of a whole
+    /// shoot on every step takes too long.
     private struct RowsCacheEntry {
         let order: [URL]
-        var token: RowsToken
-        var selection: URL?
-        /// Also what is on screen when the next rows are made, so nothing moves under the person.
-        var rows: [PickRow<URL>]
-    }
-
-    private struct TilesCacheToken: Equatable {
-        let rows: RowsToken
-        let filter: CullFilter
-        let stacksEnabled: Bool
-        let expandedGroups: Set<String>
+        let token: RowsToken
         let selection: URL?
+        let burstsRevision: UInt64
+        /// Also what is on screen when the next rows are made, so nothing moves under the person.
+        let rows: [PickRow<Int>]
+        /// Stays the same while the rows and their bursts do, so the tiles made from them can be kept.
+        let revision: UInt64
     }
 
     private struct TilesCacheEntry {
+        let rowsRevision: UInt64
         let stacksEnabled: Bool
-        let baseAddress: UnsafePointer<URL>?
-        let count: Int
-        let order: [URL]
+        let expandedGroups: Set<String>
         let tiles: [CullTile]
+        /// Each picture's place in `tiles`, by its place in the order.
+        let places: [Int?]
     }
 
     private struct SummaryCacheToken: Equatable {
@@ -273,8 +274,8 @@ final class CullController: ObservableObject {
         }
         result.review = sorted.review.count
         // The best of each open burst gets five stars, and nothing else changes.
-        result.bestToMark = sorted.review.count { bursts[$0.id] != nil }
-        result.badToReject = problems.bad.count { workspace?.workflow.mark(for: $0) == .unmarked }
+        result.bestToMark = sorted.review.count { sorted.pictures[$0.id].burst != nil }
+        result.badToReject = rejectFlaggedCount()
         result.failedURLs = problems.failed
         result.flaggedCount = problems.flagged
         result.issuesCount = problems.flagged + problems.failed.count
@@ -295,31 +296,48 @@ final class CullController: ObservableObject {
     /// What Five Stars for the Best of Each Burst would change, as `lutty-cli media cull auto-pick` does it.
     func autoPickChanges() -> [URL: MediaMark] {
         guard let workspace else { return [:] }
-        return CullActions.autoPickChanges(sorted(workspace.pictures).pictures)
+        let sorted = sorted(workspace.pictures)
+        return CullActions.autoPickChanges(sorted.pictures.map { $0.identified(as: sorted.order[$0.id]) })
     }
 
     /// What `PickOrder` needs about each picture of a list, and the review pile's order. Only the marks are read again after
-    /// a mark, because the rest stays the same until scores, bursts or camera stars change.
+    /// a mark, because the rest stays the same until scores, bursts or camera stars change. Pictures are their places in
+    /// `order`.
     private struct Sorted {
         let order: [URL]
-        var token: RowsToken
-        var pictures: [PickCandidate<URL>]
-        var review: [PickRow<URL>]
+        /// Where each file is in `order`, and its name in the table of marks.
+        let places: [URL: Int]
+        let markKeys: [String]
+        let token: RowsToken
+        let pictures: [PickCandidate<Int>]
+        let review: [PickRow<Int>]
     }
 
     private func sorted(_ order: [URL]) -> Sorted {
         let token = rowsToken, index = cachedSorted.firstIndex { $0.order == order }
         if let index, cachedSorted[index].token == token { return cachedSorted[index] }
-        guard let workflow = workspace?.workflow else { return Sorted(order: order, token: token, pictures: [], review: []) }
-        var pictures: [PickCandidate<URL>]
-        if let index, cachedSorted[index].token.dataRevision == token.dataRevision {
-            pictures = cachedSorted[index].pictures
-            for place in pictures.indices { pictures[place].mark = workflow.mark(for: pictures[place].id) }
+        let known = index.map { cachedSorted[$0] }
+        let places = known?.places ?? Dictionary(zip(order, order.indices)) { first, _ in first }
+        let markKeys = known?.markKeys ?? order.map(MediaMarkTable.pathKey(for:))
+        let marks = workspace?.workflow.marks(forKeys: markKeys) ?? []
+        guard marks.count == order.count else {
+            return Sorted(order: order, places: places, markKeys: markKeys, token: token, pictures: [], review: [])
+        }
+        var pictures: [PickCandidate<Int>], isSame = false
+        if let known, known.token.dataRevision == token.dataRevision {
+            pictures = known.pictures
+            isSame = true
         } else {
             pictures = CullBrowsing.candidates(order, analyses: analyses, bursts: bursts, stars: workspace?.cameraStars ?? { _ in 0 },
-                                               mark: { workflow.mark(for: $0) })
+                                               mark: { _ in .unmarked })
+                .enumerated().map { $1.identified(as: $0) }
         }
-        let sorted = Sorted(order: order, token: token, pictures: pictures, review: PickOrder.review(pictures))
+        for (place, mark) in marks.enumerated() where pictures[place].mark != mark {
+            pictures[place].mark = mark
+            isSame = false
+        }
+        let review = known.flatMap { isSame ? $0.review : nil } ?? PickOrder.review(pictures)
+        let sorted = Sorted(order: order, places: places, markKeys: markKeys, token: token, pictures: pictures, review: review)
         if let index { cachedSorted.remove(at: index) }
         cachedSorted.append(sorted)
         if cachedSorted.count > 4 { cachedSorted.removeFirst() }
@@ -329,29 +347,28 @@ final class CullController: ObservableObject {
     private struct Problems {
         /// Files that could not be checked.
         var failed: [URL]
-        /// How many files have something wrong, and the pictures among them.
+        /// How many files have something wrong. What is wrong with the pictures among them, and their names in the table
+        /// of marks.
         var flagged: Int
-        var pictures: [URL]
-        /// Blurred pictures and screenshots.
-        var bad: [URL]
+        var issues: [[CullIssue]]
+        var markKeys: [String]
     }
 
     /// The pictures with something wrong, found once for each change of the scores.
     private var problems: Problems {
         if let known = cachedProblems, known.revision == dataRevision { return known.found }
-        var failed: Set<URL> = [], flagged: Set<URL> = [], bad: Set<URL> = []
+        var failed: Set<URL> = [], flagged: [URL: [CullIssue]] = [:]
         for (url, analysis) in analyses {
             if analysis.analysisFailed {
                 failed.insert(url)
             } else {
                 let issues = analysis.issues
-                if !issues.isEmpty { flagged.insert(url) }
-                if issues.contains(where: CullActions.defaultRejectIssues.contains) { bad.insert(url) }
+                if !issues.isEmpty { flagged[url] = issues }
             }
         }
-        let pictures = flagged.isEmpty ? [] : (workspace?.pictures ?? []).filter(flagged.contains)
+        let pictures = flagged.isEmpty ? [] : (workspace?.pictures ?? []).filter { flagged[$0] != nil }
         let found = Problems(failed: failed.isEmpty ? [] : analyzedMedia.filter(failed.contains), flagged: flagged.count,
-                             pictures: pictures, bad: pictures.filter(bad.contains))
+                             issues: pictures.map { flagged[$0] ?? [] }, markKeys: pictures.map(MediaMarkTable.pathKey(for:)))
         cachedProblems = (dataRevision, found)
         return found
     }
@@ -359,34 +376,56 @@ final class CullController: ObservableObject {
     /// Shared dry-run count for `Reject Blurred and Screenshots` (`UX-094`), using the exact same
     /// `CullActions` logic as execution and `lutty-cli media cull reject-flagged --dry-run`.
     func rejectFlaggedCount(issues: Set<CullIssue> = CullActions.defaultRejectIssues) -> Int {
-        guard let workspace else { return 0 }
-        return CullActions.rejectFlaggedCount(
-            // The others have nothing to reject them for.
-            urls: problems.pictures,
-            analyses: analyses,
-            issues: issues,
-            existingMarks: { workspace.workflow.mark(for: $0) }
-        )
+        // The others have nothing to reject them for.
+        let problems = problems
+        guard let marks = workspace?.workflow.marks(forKeys: problems.markKeys) else { return 0 }
+        return zip(problems.issues, marks).count { CullActions.rejects($0, for: issues, mark: $1) }
     }
 
     /// The rows of the open pile or list for `order`, as `PickOrder` sorts them. The picture in view and the next few keep
     /// their places while scores arrive and marks change.
     func rows(for order: [URL]) -> [PickRow<URL>] {
+        placedRows(for: order).rows.map { Self.row($0, of: order) }
+    }
+
+    /// The row of the open pile or list that `url` belongs to.
+    func row(of url: URL, in order: [URL]) -> PickRow<URL>? {
+        guard let place = sorted(order).places[url] else { return nil }
+        return placedRows(for: order).rows.first { $0.members.contains(place) }.map { Self.row($0, of: order) }
+    }
+
+    private static func row(_ row: PickRow<Int>, of order: [URL]) -> PickRow<URL> {
+        PickRow(id: order[row.id], members: row.members.map { order[$0] })
+    }
+
+    private func placedRows(for order: [URL]) -> RowsCacheEntry {
         let token = rowsToken, selection = workspace?.selection
         let index = cachedRows.firstIndex { $0.order == order }
-        if let index, cachedRows[index].token == token, cachedRows[index].selection == selection { return cachedRows[index].rows }
+        if let index, cachedRows[index].token == token, cachedRows[index].selection == selection { return cachedRows[index] }
         let known = index.map { cachedRows[$0] }
         let sorted = sorted(order)
-        let rows = CullBrowsing.rows(filter, of: sorted.pictures, analyses: analyses, membership: membership,
-                                     shown: known?.rows ?? [], current: selection, review: sorted.review)
-        let entry = RowsCacheEntry(order: order, token: token, selection: selection, rows: rows)
+        var rows = CullBrowsing.rows(
+            filter, of: sorted.pictures, isBest: { isBest(order[$0]) },
+            hasProblem: { analyses[order[$0]].map { $0.analysisFailed || !$0.issues.isEmpty } ?? false },
+            shown: known?.rows ?? [], current: selection.flatMap { sorted.places[$0] }, review: sorted.review)
+        var revision = rowsRevision &+ 1
+        if let known, known.burstsRevision == burstsRevision, known.rows == rows {
+            // Most steps move nothing, and then the tiles stay too.
+            rows = known.rows
+            revision = known.revision
+        } else {
+            rowsRevision = revision
+            if let known { cachedTiles.removeAll { $0.rowsRevision == known.revision } }
+        }
+        let entry = RowsCacheEntry(order: order, token: token, selection: selection, burstsRevision: burstsRevision, rows: rows,
+                                   revision: revision)
         if let index {
             cachedRows[index] = entry
         } else {
             if cachedRows.count >= 32 { cachedRows.removeFirst() }
             cachedRows.append(entry)
         }
-        return rows
+        return entry
     }
 
     private var rowsToken: RowsToken {
@@ -395,8 +434,8 @@ final class CullController: ObservableObject {
 
     /// What a mark on `url`, the picture in view, changes: the whole burst when it is rejected and not open.
     func targets(_ mark: MediaMark, on url: URL, in order: [URL]) -> [URL] {
-        CullBrowsing.targets(mark, on: url, rows: rows(for: order), bursts: bursts, stacksEnabled: stacksEnabled,
-                             expanded: expandedGroups)
+        CullBrowsing.targets(mark, on: url, rows: row(of: url, in: order).map { [$0] } ?? [], bursts: bursts,
+                             stacksEnabled: stacksEnabled, expanded: expandedGroups)
     }
 
     /// The next picture that still needs a decision once `targets` have `mark`.
@@ -406,28 +445,27 @@ final class CullController: ObservableObject {
     }
 
     /// The tiles Cull mode shows for `order`: the open pile's rows, with a burst that needs a decision as one tile until it
-    /// is opened. Pass `stacksEnabled: false` for the same files without bursts. Memoized per state revision.
+    /// is opened. Pass `stacksEnabled: false` for the same files without bursts. The same list comes back until the tiles
+    /// change, so views can compare it at no cost.
     func tiles(for order: [URL], stacksEnabled override: Bool? = nil) -> [CullTile] {
-        let effectiveStacks = override ?? stacksEnabled
-        let token = TilesCacheToken(rows: rowsToken, filter: filter, stacksEnabled: stacksEnabled,
-                                    expandedGroups: expandedGroups, selection: workspace?.selection)
-        if cachedTilesToken != token {
-            cachedTilesToken = token
-            cachedTiles.removeAll(keepingCapacity: true)
-        }
-        let base = order.withUnsafeBufferPointer(\.baseAddress)
+        placedTiles(for: order, stacksEnabled: override ?? stacksEnabled).tiles
+    }
+
+    private func placedTiles(for order: [URL], stacksEnabled: Bool) -> TilesCacheEntry {
+        let rows = placedRows(for: order)
         if let hit = cachedTiles.first(where: {
-            $0.stacksEnabled == effectiveStacks && $0.count == order.count
-                && (($0.baseAddress != nil && $0.baseAddress == base) || $0.order == order)
+            $0.rowsRevision == rows.revision && $0.stacksEnabled == stacksEnabled && $0.expandedGroups == expandedGroups
         }) {
-            return hit.tiles
+            return hit
         }
-        let computed = CullBrowsing.tiles(rows(for: order), bursts: bursts, stacksEnabled: effectiveStacks,
-                                          expanded: expandedGroups)
+        let pictures = sorted(order).pictures
+        let tiles = CullBrowsing.tiles(rows.rows, url: { order[$0] }, burst: { pictures[$0].burst }, stacksEnabled: stacksEnabled,
+                                       expanded: expandedGroups)
+        let entry = TilesCacheEntry(rowsRevision: rows.revision, stacksEnabled: stacksEnabled, expandedGroups: expandedGroups,
+                                    tiles: tiles, places: CullBrowsing.tilePlaces(tiles, of: rows.rows, count: order.count))
         if cachedTiles.count >= 32 { cachedTiles.removeFirst() }
-        cachedTiles.append(TilesCacheEntry(stacksEnabled: effectiveStacks, baseAddress: base, count: order.count,
-                                           order: order, tiles: computed))
-        return computed
+        cachedTiles.append(entry)
+        return entry
     }
 
     func toggleExpanded(_ key: String) {
@@ -493,6 +531,7 @@ final class CullController: ObservableObject {
         if !groups.isEmpty { groups = [] }
         membership = [:]
         bursts = [:]
+        cachedTiles.removeAll()
         if !expandedGroups.isEmpty { expandedGroups = [] }
         if compareWithBest { compareWithBest = false }
         analysesDirtyForGrouping = false
@@ -546,8 +585,6 @@ final class CullController: ObservableObject {
 
     private func markDataChanged() {
         dataRevision &+= 1
-        cachedTilesToken = nil
-        cachedTiles.removeAll(keepingCapacity: true)
         cachedSummaryToken = nil
     }
 
@@ -935,7 +972,13 @@ final class CullController: ObservableObject {
     /// the pictures ahead ready with it.
     func previewTarget(from url: URL, by step: Int) -> URL? {
         guard let workspace else { return nil }
-        return CullBrowsing.advanceTarget(from: url, tiles: tiles(for: workspace.visibleMedia), membership: membership, step: step)
+        let order = workspace.visibleMedia
+        let shown = placedTiles(for: order, stacksEnabled: stacksEnabled)
+        // A picture inside a closed burst has no tile, and moves from the burst's.
+        guard let place = sorted(order).places[url], let tile = shown.places[place] else {
+            return CullBrowsing.advanceTarget(from: url, tiles: shown.tiles, membership: membership, step: step)
+        }
+        return shown.tiles.indices.contains(tile + step) ? shown.tiles[tile + step].url : nil
     }
 
     /// Loads previews for Compare Best and cancels any stale in-flight preview tasks from rapid stepping.

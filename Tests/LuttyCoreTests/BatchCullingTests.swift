@@ -196,5 +196,52 @@ struct BatchCullingTests {
         marks = [best: .pick, extra: .reject]
         #expect(CullBrowsing.pickBestChanges(group: group, existingMarks: existing).isEmpty)
         #expect(CullBrowsing.rejectOthersChanges(group: group, keeping: best, existingMarks: existing) == [picked: .reject])
+        expectPlacesToSortLikeFiles()
+    }
+
+    /// The app sorts places in a list and the command line sorts files. A difference would mark another picture than the one
+    /// on screen. Walks through a shoot in every list, with marks made on the way.
+    private func expectPlacesToSortLikeFiles() {
+        let order = (0..<48).map { URL(fileURLWithPath: "/shoot/p\($0).jpg") }
+        // Three pictures of every eight are a burst. Its best is the second one.
+        let groups = stride(from: 0, to: 48, by: 8).map { first in
+            CullGroup(id: "group-\(first)", members: [1, 0, 2].map { order[first + $0] }, bestURL: order[first + 1],
+                      memberScores: [:])
+        }
+        let bursts = CullBrowsing.burstKeys(groups), membership = CullBrowsing.membership(groups)
+        let analyses = Dictionary(uniqueKeysWithValues: order.enumerated().map { place, file in
+            (file, Self.makeSyntheticAnalysis(tag: "\(place)", score: place % 8 == 1 ? 0.9 : 0.5, captureDate: nil,
+                                              issues: (blurry: place % 7 == 3, utility: false, eyesClosed: place % 11 == 5)))
+        })
+        let expanded = Set(groups.prefix(2).map(CullBrowsing.groupKey))
+        for filter in CullFilter.allCases {
+            var table = MediaMarkTable([order[4].path: .pick, order[9].path: .reject])
+            var shown: [PickRow<URL>] = [], shownPlaces: [PickRow<Int>] = []
+            var current = 0, stepped = 0
+            for step in 0..<40 {
+                let marks = table.marks(forKeys: order.map(MediaMarkTable.pathKey(for:)))
+                #expect(marks == order.map { table.mark(for: $0) })
+                let files = CullBrowsing.candidates(order, analyses: analyses, bursts: bursts, stars: { $0 == order[20] ? 3 : 0 },
+                                                    mark: { table.mark(for: $0) })
+                let places = files.enumerated().map { $1.identified(as: $0) }
+                shown = CullBrowsing.rows(filter, of: files, analyses: analyses, membership: membership, shown: shown,
+                                          current: order[current])
+                shownPlaces = CullBrowsing.rows(filter, of: places, isBest: { membership[order[$0]]?.bestURL == order[$0] },
+                                                hasProblem: { analyses[order[$0]]?.issues.isEmpty == false },
+                                                shown: shownPlaces, current: current)
+                #expect(shownPlaces.map { PickRow(id: order[$0.id], members: $0.members.map { order[$0] }) } == shown)
+                let tiles = CullBrowsing.tiles(shown, bursts: bursts, stacksEnabled: step % 5 != 4, expanded: expanded)
+                #expect(CullBrowsing.tiles(shownPlaces, url: { order[$0] }, burst: { places[$0].burst }, stacksEnabled: step % 5 != 4,
+                                           expanded: expanded) == tiles)
+                let tilePlaces = CullBrowsing.tilePlaces(tiles, of: shownPlaces, count: order.count)
+                #expect(tilePlaces == order.map { file in tiles.firstIndex { $0.url == file } })
+                if step % 3 != 0 { table.applyMarks([order[current]: step % 2 == 0 ? .reject : .pick]) }
+                guard let next = CullBrowsing.advanceTarget(from: order[current], tiles: tiles, membership: membership)
+                    ?? tiles.first?.url, let place = order.firstIndex(of: next) else { continue }
+                current = place
+                stepped += 1
+            }
+            #expect(stepped > 0)
+        }
     }
 }

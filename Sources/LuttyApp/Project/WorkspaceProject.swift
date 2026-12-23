@@ -2134,7 +2134,7 @@ extension Workspace {
         viewState.recordSection = loadedRecord?.section.rawValue
         manifest.viewState = viewState
         project.manifest = manifest
-        projectSession.activeProject = project
+        projectSession.keepFolded(project)
     }
 
     /// Writes a ≤480 px poster of the current file (or first media item with one) as `thumbnail.jpg`.
@@ -2257,7 +2257,7 @@ extension Workspace {
             configuration.destination = .projectExportsFolder
         }
         project.exportConfiguration = configuration
-        projectSession.activeProject = project
+        projectSession.keepFolded(project)
     }
 
     /// Primary Export action for the active project's kind, delegating to the unified project export pipeline.

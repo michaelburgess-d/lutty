@@ -960,11 +960,11 @@ private struct MediaSelectorSelectBadge: View {
     let title: String
     let selected: Bool
     let large: Bool
-    let shown: [URL]?
+    let shown: () -> [URL]?
 
     var body: some View {
         Button {
-            workspace.toggleSelection(url, extends: MediaTileClick.modifiers().contains(.shift), shown: shown)
+            workspace.toggleSelection(url, extends: MediaTileClick.modifiers().contains(.shift), shown: shown())
         } label: {
             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                 .font((large ? LuttyTheme.bodyFont : LuttyTheme.secondaryFont).weight(.semibold))
@@ -990,7 +990,7 @@ private struct MediaSelectorTileBadge: View {
     let role: TraySelectorRole
     let selected: Bool
     let large: Bool
-    let shown: [URL]?
+    let shown: () -> [URL]?
 
     var body: some View {
         switch role {
@@ -1189,8 +1189,12 @@ private struct MediaSelectorStripTileContent: View, Equatable {
     let size: CGSize
 
     nonisolated static func == (left: Self, right: Self) -> Bool {
-        left.state.shows(right.state) && left.size == right.size && left.shown == right.shown
+        left.state.shows(right.state) && left.size == right.size && (left.state.cullActive || left.shown == right.shown)
     }
+
+    /// The files a Shift-click takes its range from. Every mark in Cull changes them, so there they are read on the click
+    /// instead of redrawing each tile.
+    private var shownNow: [URL] { state.cullActive ? interaction.cullFiles : shown }
 
     var body: some View {
         let _ = BodyCounts.note("MediaSelectorStripTile")
@@ -1204,7 +1208,7 @@ private struct MediaSelectorStripTileContent: View, Equatable {
         let hasStoryboardIssue = role == .storyboardMembership && unify?.issues[url] != nil
 
         ZStack(alignment: .topTrailing) {
-            Button { MediaSelectorHelpers.activate(url, role: role, shown: shown, workspace: workspace, interaction: interaction) } label: {
+            Button { MediaSelectorHelpers.activate(url, role: role, shown: shownNow, workspace: workspace, interaction: interaction) } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     ZStack {
                         Color.black
@@ -1303,7 +1307,7 @@ private struct MediaSelectorStripTileContent: View, Equatable {
                 role: role,
                 selected: state.selected,
                 large: false,
-                shown: shown
+                shown: { shownNow }
             )
             .padding(.top, 3)
             .padding(.trailing, 4)
@@ -1464,7 +1468,7 @@ private struct MediaSelectorGridTileContent: View, Equatable {
                 role: role,
                 selected: state.selected,
                 large: true,
-                shown: shown
+                shown: { shown }
             )
             .padding(6)
         }
@@ -2781,6 +2785,9 @@ private final class SelectorInteraction: ObservableObject {
         if cullURLs.tiles != tiles { cullURLs = (tiles, tiles.map(\.url)) }
         return cullURLs.urls
     }
+
+    /// The files of those tiles, for a click.
+    var cullFiles: [URL] { cullURLs.urls }
 }
 
 /// The system scroller style, which follows the pointing device and the Show Scroll Bars setting.
