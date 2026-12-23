@@ -304,7 +304,6 @@ enum ProjectWorkspaceBridge {
             state.recentFolders = snapshot.recentFolders
         }
         state.placeNames = snapshot.placeNames
-        state.customStyles = snapshot.customStyles
         state.profileGridOrder = snapshot.profileGridOrder
 
         if !snapshot.styles.isEmpty {
@@ -509,9 +508,6 @@ enum ProjectWorkspaceBridge {
         let nextStyles = updated.looks.map { LibraryPathKey.normalizedFilePath($0.path) }
         if nextStyles != previousSnapshot.styles {
             batch.styles = nextStyles
-        }
-        if updated.customStyles != previousSnapshot.customStyles {
-            batch.customStyles = .some(updated.customStyles)
         }
         if updated.placeNames != previousSnapshot.placeNames {
             batch.replacePlaceNames = .some(updated.placeNames)
@@ -1037,7 +1033,6 @@ enum ProjectWorkspaceBridge {
         decision.textOverlays = edit.textOverlays
         decision.timeline = edit.timeline
         decision.shotGrades = edit.shotGrades
-        decision.moments = edit.moments
         decision.audio = edit.audio
         decision.reelCover = edit.reelCover
         return decision
@@ -1088,7 +1083,6 @@ enum ProjectWorkspaceBridge {
             textOverlays: decision.textOverlays,
             timeline: decision.timeline,
             shotGrades: decision.shotGrades,
-            moments: decision.moments,
             audio: decision.audio,
             rendering: decision.rendering,
             stabilisation: decision.stabilisation,

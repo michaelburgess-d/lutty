@@ -9,7 +9,6 @@ public final class CustomStyleStore: Sendable {
     public let directory: URL
     public var fileURL: URL { directory.appending(path: "styles.json") }
     private var lockURL: URL { directory.appending(path: ".lock") }
-    private var legacyMarkerURL: URL { directory.appending(path: ".legacy-imported.json") }
 
     public init(directory: URL) {
         self.directory = directory
@@ -118,47 +117,6 @@ public final class CustomStyleStore: Sendable {
         }
     }
 
-    /// Idempotent union-by-`id` and case-insensitive name deduplication for legacy per-project
-    /// `library_meta.customStyles`. Never mutates or deletes the caller's legacy rows.
-    @discardableResult
-    public func mergeLegacyStyles(_ legacy: [CustomAdjustmentStyle]) throws -> [CustomAdjustmentStyle] {
-        guard !legacy.isEmpty else { return load() }
-        return try withLock {
-            var styles = try readStylesIfPresent()
-            var importedIDs = readLegacyImportedIDs()
-            var existingIDs = Set(styles.map(\.id))
-            var existingLowerNames = Set(styles.map { $0.name.lowercased() })
-            var stylesChanged = false
-            var markerChanged = false
-
-            for item in legacy {
-                guard !importedIDs.contains(item.id) else { continue }
-                importedIDs.insert(item.id)
-                markerChanged = true
-
-                guard let validName = try? CustomAdjustmentStyle.validatedName(item.name) else { continue }
-                if existingIDs.contains(item.id) || existingLowerNames.contains(validName.lowercased()) {
-                    continue
-                }
-                var normalized = item
-                normalized.name = validName
-                normalized.adjustments = normalized.adjustments.withoutVignette
-                styles.append(normalized)
-                existingIDs.insert(normalized.id)
-                existingLowerNames.insert(validName.lowercased())
-                stylesChanged = true
-            }
-
-            if stylesChanged {
-                try writeStyles(styles)
-            }
-            if markerChanged {
-                try writeLegacyImportedIDs(importedIDs)
-            }
-            return styles
-        }
-    }
-
     // MARK: - Private I/O
 
     private func validate(_ styles: [CustomAdjustmentStyle]) throws {
@@ -231,24 +189,5 @@ public final class CustomStyleStore: Sendable {
             throw LuttyError.message("The custom style library exceeds the 4 MiB limit.")
         }
         try data.write(to: fileURL, options: .atomic)
-    }
-
-    private func readLegacyImportedIDs() -> Set<UUID> {
-        guard FileManager.default.fileExists(atPath: legacyMarkerURL.path),
-              let handle = try? FileHandle(forReadingFrom: legacyMarkerURL) else {
-            return []
-        }
-        defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: Self.maximumSize),
-              let ids = try? JSONDecoder().decode([UUID].self, from: data) else {
-            return []
-        }
-        return Set(ids)
-    }
-
-    private func writeLegacyImportedIDs(_ ids: Set<UUID>) throws {
-        let sorted = ids.sorted { $0.uuidString < $1.uuidString }
-        let data = try JSONEncoder().encode(sorted)
-        try data.write(to: legacyMarkerURL, options: .atomic)
     }
 }

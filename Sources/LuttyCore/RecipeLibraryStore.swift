@@ -44,7 +44,6 @@ public final class RecipeLibraryStore: Sendable {
 
     public let directory: URL
     private var lockURL: URL { directory.appending(path: ".lock") }
-    private var legacyMarkerURL: URL { directory.appending(path: ".legacy-imported.json") }
 
     public init(directory: URL) {
         self.directory = directory
@@ -127,47 +126,6 @@ public final class RecipeLibraryStore: Sendable {
                 }
             }
             throw LuttyError.message("The saved recipe was not found.")
-        }
-    }
-
-    /// Idempotent one-time migration from legacy `UserDefaults` (`lutty.workflow.v1`) recipes.
-    /// Never modifies or deletes legacy `UserDefaults` data for downgrade safety.
-    @discardableResult
-    public func importLegacyRecipesIfNeeded(_ legacy: [SavedEditRecipe]) throws -> Int {
-        guard !legacy.isEmpty else { return 0 }
-        return try withLock {
-            var importedIDs = readLegacyImportedIDs()
-            let existing = readAllRecipes()
-            var existingIDs = Set(existing.map(\.id))
-            existingIDs.formUnion(existing.map(\.recipe.id))
-            var importedCount = 0
-            var markerChanged = false
-
-            for entry in legacy {
-                guard !importedIDs.contains(entry.id) && !importedIDs.contains(entry.recipe.id) else {
-                    continue
-                }
-                importedIDs.insert(entry.id)
-                importedIDs.insert(entry.recipe.id)
-                markerChanged = true
-
-                guard !existingIDs.contains(entry.id) && !existingIDs.contains(entry.recipe.id) else {
-                    continue
-                }
-                guard let validName = try? SavedEditRecipe.validatedName(entry.name) else { continue }
-                var normalized = entry
-                normalized.name = validName
-                normalized.recipe.name = validName
-                try writeEntry(normalized)
-                existingIDs.insert(normalized.id)
-                existingIDs.insert(normalized.recipe.id)
-                importedCount += 1
-            }
-
-            if markerChanged {
-                try writeLegacyImportedIDs(importedIDs)
-            }
-            return importedCount
         }
     }
 
@@ -274,24 +232,5 @@ public final class RecipeLibraryStore: Sendable {
         }
         let target = fileURL(for: entry.id)
         try data.write(to: target, options: .atomic)
-    }
-
-    private func readLegacyImportedIDs() -> Set<UUID> {
-        guard FileManager.default.fileExists(atPath: legacyMarkerURL.path),
-              let handle = try? FileHandle(forReadingFrom: legacyMarkerURL) else {
-            return []
-        }
-        defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: Self.maxFileSize),
-              let ids = try? JSONDecoder().decode([UUID].self, from: data) else {
-            return []
-        }
-        return Set(ids)
-    }
-
-    private func writeLegacyImportedIDs(_ ids: Set<UUID>) throws {
-        let sorted = ids.sorted { $0.uuidString < $1.uuidString }
-        let data = try JSONEncoder().encode(sorted)
-        try data.write(to: legacyMarkerURL, options: .atomic)
     }
 }

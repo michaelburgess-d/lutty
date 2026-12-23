@@ -399,13 +399,10 @@ def manual_moments(cli, root):
     assert digest(cli.workspace) == before
 
     cli.call("timeline", "split", "0.5")
-    legacy = json.loads(cli.workspace.read_text())
-    legacy["state"]["decisions"][str(clip)]["moments"] = legacy["state"].pop("momentsByFile")[str(clip)]
-    cli.workspace.write_text(json.dumps(legacy))
     assert cli.call("media", "moments", "list")["moments"] == [moment]
     adjusted = cli.call("media", "moments", "set", moment_id, "--end", "1.5", "--state", "dismissed")["moment"]
-    upgraded = cli.call("workspace", "status")
-    assert str(clip) in upgraded["momentsByFile"] and "moments" not in upgraded["decisions"][str(clip)]
+    saved = cli.call("workspace", "status")
+    assert str(clip) in saved["momentsByFile"] and "moments" not in saved["decisions"][str(clip)]
     assert adjusted["id"] == moment_id and adjusted["sourceEnd"] == 1.5
     assert cli.call("media", "moments", "list", "--state", "kept")["moments"] == []
     assert cli.call("media", "moments", "list", "--state", "dismissed")["moments"] == [adjusted]

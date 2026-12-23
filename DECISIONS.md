@@ -15,6 +15,7 @@ These are the owner's standing decisions for Lutty. Read this file before planni
 
   They look for features built without expert technique, inferior implementations and missing big-picture issues. Feed the findings back to the owning workstreams as work items, and record any left unaddressed in `Docs/OPEN_ISSUES.md`. Batch these at milestones, not per merge.
 - **No backwards compatibility yet (2026-12-22).** Lutty is in development and has no users. Saved projects, libraries, settings and CLI output from earlier versions don't need to keep working. Choose the simplest correct design, and don't write migrations, compatibility shims or upgrade warnings.
+- **The code that read old projects and styles is gone (2026-12-23).** The owner agreed to remove it. Lutty no longer reads the 1.1 library, or brings edits, marks, styles, recipes and Composite projects from the shared library into a project. `.composite.json` files and folders of Reel settings stay, because the app and the command line still write them.
 - **Releases go to the network share, and to GitHub when the owner asks** (2026-12-22, for v2.1.0 and its follow-up). Publish to `~/Shared/lutty`, the SMB share named `Shared` (`smb://<dev-mac>/Shared` → `lutty`; check with `sharing -l`), using `Scripts/dev release shared vX.Y.Z`. Never publish to `/Users/Shared/Lutty` or to `~mjburgess/Public`. GitHub releases go through `Scripts/dev release github`.
 - **A small set of Swift tests (2026-12-22).** The owner had the Swift tests cut from 2,995 to about 600, plus 10–20% for cases with a high pay-off. The limit is therefore 720. A new test has to earn its place: see "Which tests to write" in `AGENTS.md`. The command-line scenarios weren't cut, and a release runs all of them.
 - **Release toolchain (2026-12-22).** The owner doesn't want to move the dev Mac to Command Line Tools 27.2 for releases. Releases can use 27.0 or 27.2, matched exactly against `release_toolchains` in `Scripts/lutty-dev.toml`. The earlier 27.2-only pin followed the Mac mini's installed version. If a release can't be built on the dev Mac, use another linked Mac such as mac01-mjb.
@@ -29,6 +30,8 @@ These are the owner's standing decisions for Lutty. Read this file before planni
    - Verify pixel-for-pixel against `ColourRenderBoundaryTests`.
    - Then remove the `-DCI_SILENCE_GL_DEPRECATION` unsafe flag.
    - The Metal Toolchain must be installed on the dev and release Macs when this starts.
+
+5. **Clocks that drift apart in a recording (2026-12-23):** Composite is to correct each stream with the clock speed its recording already saves (`clockRateRatio`), and the files themselves stay as recorded. First record for 30 minutes on real equipment, to check that the saved speeds are right. **Not yet done.**
 
 ## 3. Development machines (2026-12-10)
 

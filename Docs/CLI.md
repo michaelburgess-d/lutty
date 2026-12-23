@@ -111,7 +111,7 @@ lutty-cli frames treat original.jpg treated.jpg --still-colour video --lut Film.
 
 | Area | Commands and behavior |
 |---|---|
-| Projects | `--project PATH.luttyproj` plus `project init`, `project info`, `project rename`, `project kind set`, `project tabs list`, `project tabs set`, `project media add`, `project media remove`, `project media relink`, `project media status`, `project consolidate`, `project save-as`, `project spawn`, `project export`, `project import-legacy`, and `project validate` create, inspect, mutate, consolidate, export, migrate, and verify portable `.luttyproj` project packages shared directly with LuttyApp. See [Projects (`.luttyproj`)](#projects-luttyproj). |
+| Projects | `--project PATH.luttyproj` plus `project init`, `project info`, `project rename`, `project kind set`, `project tabs list`, `project tabs set`, `project media add`, `project media remove`, `project media relink`, `project media status`, `project consolidate`, `project save-as`, `project spawn`, `project export`, `project import`, and `project validate` create, inspect, mutate, consolidate, export, migrate, and verify portable `.luttyproj` project packages shared directly with LuttyApp. See [Projects (`.luttyproj`)](#projects-luttyproj). |
 | Workspace | `workspace init/status/defaults/recent/relink` manages independent automation sessions, remembered folders, defaults for newly discovered media, and relinking. |
 | Media | `media open/add/drop/list/filter/select/move/info/versions/poster/places/missing/search/similar/index` opens folders (keeping files added one by one), handles mixed drops, scopes selection, writes embedded still previews or video posters, inspects or confirms version stacks, resolves place names, inspects, relinks, or dismisses missing media, and searches by filename or on-device visual similarity. |
 | Styles | `look import/list/inspect/remove/select/preview/compare/thumbnails/apply` supports built-in looks, 1D and 3D cubes, 3DL, Hald PNG, and the supported XMP, PP3, and darktable fields. Use `style` or the compatible `look` command group. |
@@ -671,11 +671,11 @@ dist/lutty-cli --project ~/Projects/Autumn.luttyproj project consolidate --inclu
 dist/lutty-cli --project ~/Projects/Autumn.luttyproj project save-as ~/Projects/Autumn-Copy.luttyproj --consolidate
 dist/lutty-cli --project ~/Projects/Autumn.luttyproj project spawn ~/Projects/Autumn-Reel.luttyproj --kind reel --scope picked
 dist/lutty-cli --project ~/Projects/Autumn.luttyproj project export --plan
-dist/lutty-cli project import-legacy ~/Projects/Legacy.luttyproj --folder ~/Pictures/OldShoot --kind edit
+dist/lutty-cli project import ~/Projects/Talk.luttyproj --composite-json ~/Movies/talk.composite.json
 dist/lutty-cli project validate ~/Projects/Autumn.luttyproj
 ```
 
-- **Direct commands (no `--project` required):** `project init PATH --kind edit|reel|composite|stream [--name NAME] [--folder DIR] [--include-subfolders] [--media-mode referenced|managed] [--force]`, `project import-legacy DEST [--folder DIR] [--recursive] [--kind edit|reel] [--composite-json PATH] [--unify-folder DIR] [--name NAME] [--legacy-db PATH] [--force]`, and `project validate PATH`. A new Reel takes its shape from its media: 9:16 when most are upright, 16:9 when most are wide, and 9:16 when neither or when it is empty.
+- **Direct commands (no `--project` required):** `project init PATH --kind edit|reel|composite|stream [--name NAME] [--folder DIR] [--include-subfolders] [--media-mode referenced|managed] [--force]`, `project import DEST [--composite-json PATH] [--unify-folder DIR] [--name NAME] [--force]`, and `project validate PATH`. A new Reel takes its shape from its media: 9:16 when most are upright, 16:9 when most are wide, and 9:16 when neither or when it is empty.
 - **Project-scoped commands (require `--project PATH.luttyproj`):**
   - `project info` reports manifest metadata, kind, storage mode, linked folder, media counts, and active tab policy.
   - `project rename NAME [--rename-package]` updates the display name (and optionally renames the `.luttyproj` directory safely without overwriting an existing package).

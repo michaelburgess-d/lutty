@@ -8,7 +8,7 @@ import LuttyComposite
 import LuttyProject
 
 /// Per-project lifecycle for this window (Plan 101.2): Project Hub state, creating and opening
-/// `.luttyproj` packages (including scratch projects and legacy imports), mounting a package into the
+/// `.luttyproj` packages (including scratch projects and imports), mounting a package into the
 /// live workspace, saving and spawning projects, deterministic close/teardown, and debounced sidecar
 /// persistence (`project.json`, `export.json`, `unify.json`, `composite.json`, `record.json`, `batch.json`).
 @MainActor
@@ -25,19 +25,16 @@ extension Workspace {
         }
     }
 
-    /// Refreshes Project Hub lists: recent projects, recoverable scratch projects, and legacy
-    /// Composite projects still living in the app-global library.
+    /// Refreshes Project Hub lists: recent projects and recoverable scratch projects.
     func refreshProjectHubState() async {
         let declinedBeforeScan = DeclinedProjects.ids
         async let recents = RecentProjectsStore.shared.resolvedEntries()
-        async let legacies = LegacyLibraryImporter.discoverLegacyCompositeProjects()
         async let scratch = ScratchProjectManager.discoverRecoverableScratchProjects()
         projectSession.recentProjects = await recents
         let scratchProjects = await scratch
         projectSession.recoverableScratchProjects = scratchProjects
         // The scan runs off the main thread, so a project declined meanwhile may be missing from it. Keep that one.
         DeclinedProjects.keep(only: scratchProjects.map(\.id) + DeclinedProjects.ids.subtracting(declinedBeforeScan))
-        projectSession.legacyCompositeProjects = await legacies
     }
 
     // MARK: - Startup routing
@@ -119,7 +116,7 @@ extension Workspace {
 
     /// Creates a project of `kind` and mounts it, closing any current project first. Without a
     /// `destinationURL` the project starts as a scratch package; with one it is created in place.
-    /// `folder` becomes the linked folder (legacy folder edits are imported non-destructively),
+    /// `folder` becomes the linked folder,
     /// `mediaURLs` are added explicitly, with the media in any further folders among them, and `loadExamples` brings
     /// in the bundled samples. Returns the new project's ID, or nil when the person cancelled or it couldn't be made.
     @discardableResult
@@ -266,32 +263,9 @@ extension Workspace {
         }
     }
 
-    /// Opens `folder` as the active project's linked folder, importing any legacy global-library edits
-    /// for its files into the project's `edits.sqlite` first (the legacy library is never modified).
+    /// Opens `folder` as the active project's linked folder.
     private func openProjectFolder(_ folder: URL, completion: (() -> Void)? = nil) async {
         let standardized = folder.standardizedFileURL
-        if projectSession.activeProject?.isReadOnly != true,
-           let discovery = await LegacyLibraryImporter.discoverLegacyEdits(
-            forFolder: standardized,
-            recursive: includeSubfolders) {
-            do {
-                let result = try await LegacyLibraryImporter.importFolderEdits(
-                    forFolder: standardized,
-                    recursive: includeSubfolders,
-                    into: activeLibraryStore)
-                succeeded(doing: "import the earlier edits for this folder")
-                if result.importedFileCount > 0 || result.importedFolderDefaultsCount > 0 {
-                    let fileWord = result.importedFileCount == 1 ? "file" : "files"
-                    let notice = "Imported existing Lutty edits for \(result.importedFileCount) \(fileWord) into this project."
-                    projectSession.lastLegacyFolderImportNotice = notice
-                    status = notice
-                }
-                _ = discovery
-            } catch {
-                presentProjectError(error, doing: "import the earlier edits for this folder",
-                                    unaffected: "The original edits are unchanged.")
-            }
-        }
         openFolder(standardized, completion: completion)
         projectSession.markUserMutation()
         scheduleProjectSidecarSave()
@@ -322,9 +296,9 @@ extension Workspace {
 
     // MARK: - Open
 
-    /// Opens a `.luttyproj` package, a legacy `.composite.json` file, a legacy Unify recipe folder
+    /// Opens a `.luttyproj` package, a `.composite.json` file, a folder of Reel settings
     /// (`files.json` + `options.json`), or a plain media folder (as a new scratch project), closing any
-    /// current project first. Legacy files are imported non-destructively into scratch projects.
+    /// current project first. The last three become new scratch projects and are never changed.
     func openProject(at url: URL) async {
         let standardized = url.standardizedFileURL
         var isDirectory: ObjCBool = false
@@ -345,7 +319,7 @@ extension Workspace {
             do {
                 if standardized.lastPathComponent.lowercased().hasSuffix(".composite.json")
                     || (!existsAsDirectory && standardized.pathExtension.lowercased() == "json") {
-                    let opened = try await LegacyLibraryImporter.importLegacyCompositeJSON(
+                    let opened = try await ProjectImporter.importCompositeFile(
                         from: standardized,
                         to: makeScratchPackageURL())
                     let lock = try? ProjectPackageStore.acquireLock(for: opened.packageURL, exclusive: true)
@@ -355,7 +329,7 @@ extension Workspace {
                     return
                 }
                 if isRecipeFolder {
-                    let opened = try await LegacyLibraryImporter.importLegacyUnifyRecipeFolder(
+                    let opened = try await ProjectImporter.importReelFolder(
                         from: standardized,
                         to: makeScratchPackageURL())
                     let lock = try? ProjectPackageStore.acquireLock(for: opened.packageURL, exclusive: true)
@@ -400,7 +374,7 @@ extension Workspace {
         }
     }
 
-    /// `Open Project…` panel: `.luttyproj` packages, legacy Composite JSON, and Unify recipe folders.
+    /// `Open Project…` panel: `.luttyproj` packages, Composite files, and folders of Reel settings.
     func openProjectPanel() {
         let projectType = UTType(filenameExtension: "luttyproj") ?? .package
         guard let urls = FileDialogService.chooseFiles(
@@ -408,7 +382,7 @@ extension Workspace {
             allowsMultipleSelection: false,
             canChooseDirectories: true,
             title: "Open Project",
-            message: "Choose a Lutty project, or an older Talk or Reel file.",
+            message: "Choose a Lutty project, a Composite file, or a folder of Reel settings.",
             prompt: "Open"),
               let url = urls.first
         else { return }
@@ -1542,10 +1516,10 @@ extension Workspace {
         }
         do {
             let composite = try await CompositeProject.fromSession(at: takeDirectory)
-            let opened = try await LegacyLibraryImporter.importLegacyCompositeProject(
+            let opened = try await ProjectImporter.importComposite(
                 composite,
                 to: makeScratchPackageURL(),
-                legacyStore: activeLibraryStore)
+                editsFrom: activeLibraryStore)
             await opened.libraryStore.checkpointAndClose()
             if await openNewScratchProject(opened.packageURL) {
                 succeeded(doing: "open the take in Composite")
@@ -2317,24 +2291,6 @@ extension Workspace {
             file: summary.packageURL.appending(path: ProjectPackageLayout.editsDatabaseFileName))
         await moveUnsavedProjectToTrash(at: summary.packageURL, name: summary.name, store: store)
         await refreshProjectHubState()
-    }
-
-    /// Imports a legacy global-library Composite project as an unsaved scratch project and opens it.
-    func importLegacyCompositeProject(_ composite: CompositeProject) async {
-        guard !projectSession.isTransitioning else { return }
-        do {
-            let opened = try await LegacyLibraryImporter.importLegacyCompositeProject(
-                composite,
-                to: makeScratchPackageURL())
-            await opened.libraryStore.checkpointAndClose()
-            if await openNewScratchProject(opened.packageURL) {
-                succeeded(doing: "import the project")
-                status = "Imported ‘\(composite.name)’ as an unsaved Talk & Composite project. "
-                    + "Choose Save Project… to keep it."
-            }
-        } catch {
-            presentProjectError(error, doing: "import the project", unaffected: "The original is unchanged.")
-        }
     }
 
     /// Shows Project Settings for the active project (Wave 3 provides the sheet UI).

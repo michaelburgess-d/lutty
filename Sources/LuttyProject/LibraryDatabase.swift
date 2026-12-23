@@ -15,7 +15,6 @@ internal final class LibraryDatabase {
     internal static let schemaVersion: Int32 = 2
     internal static let applicationID: Int32 = 0x4C544C42 // "LTLB"
     internal static let maximumPayloadBytes: Int = 16 * 1024 * 1024
-    private static let extraMetaKeyPrefix = "extra."
     private static let inClauseChunkSize = 500
 
     private static let requiredV2Tables: Set<String> = [
@@ -103,7 +102,6 @@ internal final class LibraryDatabase {
 
     private enum PreflightOutcome {
         case readyV2
-        case migrateV1(hasRow: Bool)
         case initializeEmpty
     }
 
@@ -117,9 +115,6 @@ internal final class LibraryDatabase {
         return encoder
     }()
     private let decoder = JSONDecoder()
-    /// Which capabilities the global styles and composites need, for as long as `dataVersion` shows that no other
-    /// connection has written. Any write to those keys, and any rollback, clears it.
-    private var globalCapabilities: (dataVersion: Int64, names: Set<String>)?
 
     // MARK: - Open & Lifecycle
 
@@ -219,11 +214,6 @@ internal final class LibraryDatabase {
                 try verifyReadyV2OnRWHandle(supportedCapabilities: supportedCapabilities)
             case .initializeEmpty:
                 try initializeEmptyFileIfNeeded(supportedCapabilities: supportedCapabilities)
-            case .migrateV1(let hasRow):
-                if hasRow {
-                    try Self.createV1BackupIfNeeded(for: canonicalFile, in: canonicalDirectory)
-                }
-                try migrateV1ToV2(supportedCapabilities: supportedCapabilities)
             }
             try enableWAL(busyTimeoutMilliseconds: timeout)
         } catch {
@@ -551,15 +541,11 @@ internal final class LibraryDatabase {
                 styles: global.styles,
                 page: global.page,
                 inheritedDefaults: slice.inheritedDefaults.isEmpty ? nil : slice.inheritedDefaults,
-                pendingMarkRelinks: global.pendingMarkRelinks,
                 enhanceByFile: slice.enhanceByFile.isEmpty ? nil : slice.enhanceByFile,
                 placeNames: global.placeNames,
                 marks: slice.marks.isEmpty ? nil : slice.marks,
-                customStyles: global.customStyles,
-                compositeProjects: global.compositeProjects,
                 profileGridOrder: global.profileGridOrder,
-                postNotes: slice.postNotes.isEmpty ? nil : slice.postNotes,
-                unknownFields: global.extraUnknownFields
+                postNotes: slice.postNotes.isEmpty ? nil : slice.postNotes
             )
         }
     }
@@ -705,18 +691,6 @@ internal final class LibraryDatabase {
         let pageJSON: String?? = try normalizedBatch.page.map { maybe in
             try maybe.map(encodeJSON)
         }
-        let pendingRelinksJSON: String?? = try normalizedBatch.pendingMarkRelinks.map { maybe in
-            guard let list = maybe, !list.isEmpty else { return nil }
-            return try encodeJSON(list)
-        }
-        let customStylesJSON: String?? = try normalizedBatch.customStyles.map { maybe in
-            guard let list = maybe, !list.isEmpty else { return nil }
-            return try encodeJSON(list)
-        }
-        let compositeProjectsJSON: String?? = try normalizedBatch.compositeProjects.map { maybe in
-            guard let list = maybe, !list.isEmpty else { return nil }
-            return try encodeJSON(list)
-        }
         let profileGridOrderJSON: String?? = try normalizedBatch.profileGridOrder.map { maybe in
             guard let orders = maybe, !orders.isEmpty else { return nil }
             return try encodeJSON(orders)
@@ -725,8 +699,6 @@ internal final class LibraryDatabase {
         let shouldRecomputeCapabilities =
             !normalizedBatch.upsertEdits.isEmpty ||
             !normalizedBatch.deleteEdits.isEmpty ||
-            normalizedBatch.customStyles != nil ||
-            normalizedBatch.compositeProjects != nil ||
             !normalizedBatch.extraRequiredCapabilities.isEmpty
 
         let now = Self.currentTimestamp()
@@ -998,15 +970,6 @@ internal final class LibraryDatabase {
             if let maybeJSON = pageJSON {
                 try setOptionalMeta(key: "page", json: maybeJSON, timestamp: now)
             }
-            if let maybeJSON = pendingRelinksJSON {
-                try setOptionalMeta(key: "pendingMarkRelinks", json: maybeJSON, timestamp: now)
-            }
-            if let maybeJSON = customStylesJSON {
-                try setOptionalMeta(key: "customStyles", json: maybeJSON, timestamp: now)
-            }
-            if let maybeJSON = compositeProjectsJSON {
-                try setOptionalMeta(key: "compositeProjects", json: maybeJSON, timestamp: now)
-            }
             if let maybeJSON = profileGridOrderJSON {
                 try setOptionalMeta(key: "profileGridOrder", json: maybeJSON, timestamp: now)
             }
@@ -1017,93 +980,6 @@ internal final class LibraryDatabase {
                     timestamp: now
                 )
             }
-        }
-    }
-
-    func migrateLegacyMarks(
-        _ legacyMarks: [String: MediaMark]?,
-        legacyAlreadyMigrated: Bool = false,
-        pendingRelinks: [LibrarySnapshot.MarkRelink]? = nil
-    ) throws -> MediaMarkTable.MigrationResult {
-        let now = Self.currentTimestamp()
-        return try writeTransaction {
-            var currentMarks: [String: MediaMark] = [:]
-            try withStatement("SELECT file_path, mark FROM media_marks") { stmt in
-                while true {
-                    let status = sqlite3_step(stmt)
-                    if status == SQLITE_DONE { break }
-                    try check(status, expecting: SQLITE_ROW, operation: "migrateLegacyMarks.read")
-                    guard let path = text(stmt, at: 0), let raw = text(stmt, at: 1) else { continue }
-                    if let mark = MediaMark(rawValue: raw), mark != .unmarked {
-                        currentMarks[path] = mark
-                    }
-                }
-            }
-
-            let storedPendingRelinks: [LibrarySnapshot.MarkRelink]? = try readMetaJSON(key: "pendingMarkRelinks").map {
-                try decodeJSON([LibrarySnapshot.MarkRelink].self, from: $0, context: "library_meta.pendingMarkRelinks")
-            }
-            let effectiveRelinks = (pendingRelinks ?? storedPendingRelinks ?? []).map {
-                MediaMarkTable.PendingRelink(source: $0.source, destination: $0.destination, mark: $0.mark)
-            }
-
-            let result = MediaMarkTable.loadAndMigrate(
-                libraryMarks: currentMarks.isEmpty ? nil : currentMarks,
-                legacyMarks: legacyMarks,
-                legacyAlreadyMigrated: legacyAlreadyMigrated,
-                pendingRelinks: effectiveRelinks
-            )
-
-            let targetMarks = result.table.dictionary
-            let toDelete = currentMarks.keys.filter { targetMarks[$0] == nil }.sorted()
-            let toUpsert = targetMarks.keys.filter { targetMarks[$0] != currentMarks[$0] }.sorted()
-
-            if !toDelete.isEmpty {
-                try withStatement("DELETE FROM media_marks WHERE file_path = ?1") { stmt in
-                    for path in toDelete {
-                        try bind(path, to: stmt, at: 1)
-                        try done(stmt, operation: "migrateLegacyMarks.delete")
-                        try reset(stmt)
-                    }
-                }
-            }
-            if !toUpsert.isEmpty {
-                try withStatement("""
-                    INSERT INTO media_marks (file_path, parent_dir, mark, updated_at)
-                    VALUES (?1, ?2, ?3, ?4)
-                    ON CONFLICT(file_path) DO UPDATE SET
-                        parent_dir = excluded.parent_dir,
-                        mark = excluded.mark,
-                        updated_at = excluded.updated_at
-                    """) { stmt in
-                    for path in toUpsert {
-                        guard let mark = targetMarks[path], mark != .unmarked else { continue }
-                        try bind(path, to: stmt, at: 1)
-                        try bind(LibraryPathKey.parentDirectoryPath(forFilePath: path), to: stmt, at: 2)
-                        try bind(mark.rawValue, to: stmt, at: 3)
-                        try check(sqlite3_bind_int64(stmt, 4, now), operation: "migrateLegacyMarks.bindTime")
-                        try done(stmt, operation: "migrateLegacyMarks.upsert")
-                        try reset(stmt)
-                    }
-                }
-            }
-
-            if storedPendingRelinks != nil || !effectiveRelinks.isEmpty {
-                try deleteMeta(key: "pendingMarkRelinks")
-            }
-
-            return result
-        }
-    }
-
-    func saveSnapshot(_ snapshot: LibrarySnapshot) throws {
-        try Task.checkCancellation()
-        let now = Self.currentTimestamp()
-        try writeTransaction {
-            for table in Self.allV2Tables.sorted() {
-                try execute("DELETE FROM \(table)", operation: "saveSnapshot.clear.\(table)")
-            }
-            _ = try writeNormalizedSnapshotInTransaction(snapshot, timestamp: now)
         }
     }
 
@@ -1306,7 +1182,7 @@ internal final class LibraryDatabase {
         try saveMutations(batch)
     }
 
-    // MARK: - Initialization & v1 -> v2 Migration
+    // MARK: - Initialization
 
     private func verifyReadyV2OnRWHandle(supportedCapabilities: Set<String>) throws {
         let needsPostNotesSchema = try readTransaction { () throws -> Bool in
@@ -1364,305 +1240,6 @@ internal final class LibraryDatabase {
         }
     }
 
-    private func migrateV1ToV2(supportedCapabilities: Set<String>) throws {
-        let now = Self.currentTimestamp()
-        try writeTransaction {
-            let currentVersion = Int32(truncatingIfNeeded: try scalar("PRAGMA user_version"))
-            if currentVersion == Self.schemaVersion {
-                try validateCapabilitiesInTransaction(supportedCapabilities: supportedCapabilities)
-                try execute(Self.mediaPostNotesSchemaSQL, operation: "migrateV1.ensurePostNotes")
-                return
-            }
-            guard currentVersion == 1 else {
-                throw LibraryStoreError.unsupportedVersion(currentVersion)
-            }
-
-            let v1Snapshot: LibrarySnapshot? = try withStatement("SELECT snapshot FROM workspace WHERE id = 1") { stmt in
-                let status = sqlite3_step(stmt)
-                if status == SQLITE_DONE { return nil }
-                try check(status, expecting: SQLITE_ROW, operation: "migrateV1.readWorkspace")
-                guard let data = blobOrUTF8Text(stmt, at: 0), !data.isEmpty else {
-                    throw LibraryStoreError.corruptLibrary("empty v1 workspace payload")
-                }
-                do {
-                    return try JSONDecoder().decode(LibrarySnapshot.self, from: data)
-                } catch {
-                    throw LibraryStoreError.corruptLibrary("invalid v1 snapshot JSON")
-                }
-            }
-
-            try execute(Self.v2SchemaSQL, operation: "migrateV1.createV2Tables")
-
-            if let snapshot = v1Snapshot {
-                let expected = try writeNormalizedSnapshotInTransaction(snapshot, timestamp: now)
-                try verifyRowCount(table: "media_edits", expected: expected.edits)
-                try verifyRowCount(table: "media_moments", expected: expected.moments)
-                try verifyRowCount(table: "media_marks", expected: expected.marks)
-                try verifyRowCount(table: "media_enhance_prefs", expected: expected.enhance)
-                try verifyRowCount(table: "media_inherited_defaults", expected: expected.inheritedDefaults)
-                try verifyRowCount(table: "media_post_notes", expected: expected.postNotes)
-                try verifyRowCount(table: "folder_defaults", expected: expected.folderDefaults)
-                try verifyRowCount(table: "place_names", expected: expected.placeNames)
-                try verifyRowCount(table: "library_meta", expected: expected.meta)
-            } else {
-                try upsertMeta(key: "requiredCapabilities", json: "[]", timestamp: now)
-            }
-
-            try execute("DROP TABLE workspace;", operation: "migrateV1.dropWorkspace")
-            try execute("PRAGMA application_id = \(Self.applicationID); PRAGMA user_version = \(Self.schemaVersion);",
-                        operation: "migrateV1.pragmas")
-        }
-        LuttyLog.library.info("Migrated Lutty library v1 -> v2 at \(LuttyLog.redactedPath(self.canonicalFile), privacy: .public)")
-    }
-
-    private struct ExpectedCounts {
-        let edits: Int
-        let moments: Int
-        let marks: Int
-        let enhance: Int
-        let inheritedDefaults: Int
-        let postNotes: Int
-        let folderDefaults: Int
-        let placeNames: Int
-        let meta: Int
-    }
-
-    private func writeNormalizedSnapshotInTransaction(_ snapshot: LibrarySnapshot, timestamp now: Int64) throws -> ExpectedCounts {
-        var requiredCapabilities: Set<String> = []
-
-        // 1. Edits (with canonical-key precedence, bookmark extracted to BLOB, legacy edit.moments collected).
-        let normalizedEdits = Self.normalizeKeyed(snapshot.edits, normalize: LibraryPathKey.normalizedFilePath)
-        var legacyMoments: [String: LibrarySnapshot.MomentRecord] = [:]
-
-        if !normalizedEdits.isEmpty {
-            try withStatement("""
-                INSERT INTO media_edits (file_path, parent_dir, edit_json, bookmark, capabilities_json, updated_at)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                """) { stmt in
-                for path in normalizedEdits.keys.sorted() {
-                    guard let edit = normalizedEdits[path] else { continue }
-                    if let bookmark = edit.bookmark, bookmark.count > Self.maximumPayloadBytes {
-                        throw LibraryStoreError.payloadTooLarge
-                    }
-                    let editCaps = LibraryCapability.required(for: edit)
-                    requiredCapabilities.formUnion(editCaps)
-                    if let moments = edit.moments, !moments.moments.isEmpty {
-                        legacyMoments[path] = LibrarySnapshot.MomentRecord(moments: moments, bookmark: edit.bookmark)
-                    }
-                    var storedEdit = edit.withoutBookmark()
-                    storedEdit.moments = nil
-                    let json = try encodeJSON(storedEdit)
-                    let capsJSON = try encodeJSON(editCaps.sorted())
-                    try bind(path, to: stmt, at: 1)
-                    try bind(LibraryPathKey.parentDirectoryPath(forFilePath: path), to: stmt, at: 2)
-                    try bind(json, to: stmt, at: 3)
-                    try bindOptionalBlob(edit.bookmark, to: stmt, at: 4)
-                    try bind(capsJSON, to: stmt, at: 5)
-                    try check(sqlite3_bind_int64(stmt, 6, now), operation: "writeSnapshot.edits.time")
-                    try done(stmt, operation: "writeSnapshot.edits")
-                    try reset(stmt)
-                }
-            }
-        }
-
-        // 2. Moments (momentsByFile takes precedence; non-empty legacy edit.moments fills gaps).
-        var normalizedMoments = Self.normalizeKeyed(snapshot.momentsByFile ?? [:], normalize: LibraryPathKey.normalizedFilePath)
-        for (path, legacyRecord) in legacyMoments where normalizedMoments[path] == nil {
-            normalizedMoments[path] = legacyRecord
-        }
-        if !normalizedMoments.isEmpty {
-            try withStatement("""
-                INSERT INTO media_moments (file_path, parent_dir, moments_json, bookmark, updated_at)
-                VALUES (?1, ?2, ?3, ?4, ?5)
-                """) { stmt in
-                for path in normalizedMoments.keys.sorted() {
-                    guard let record = normalizedMoments[path] else { continue }
-                    if let bookmark = record.bookmark, bookmark.count > Self.maximumPayloadBytes {
-                        throw LibraryStoreError.payloadTooLarge
-                    }
-                    let json = try encodeJSON(record.moments)
-                    try bind(path, to: stmt, at: 1)
-                    try bind(LibraryPathKey.parentDirectoryPath(forFilePath: path), to: stmt, at: 2)
-                    try bind(json, to: stmt, at: 3)
-                    try bindOptionalBlob(record.bookmark, to: stmt, at: 4)
-                    try check(sqlite3_bind_int64(stmt, 5, now), operation: "writeSnapshot.moments.time")
-                    try done(stmt, operation: "writeSnapshot.moments")
-                    try reset(stmt)
-                }
-            }
-        }
-
-        // 3. Marks (skip .unmarked, canonical key precedence).
-        let rawMarks = (snapshot.marks ?? [:]).filter { $0.value != .unmarked }
-        let normalizedMarks = Self.normalizeKeyed(rawMarks, normalize: LibraryPathKey.normalizedFilePath)
-        if !normalizedMarks.isEmpty {
-            try withStatement("""
-                INSERT INTO media_marks (file_path, parent_dir, mark, updated_at)
-                VALUES (?1, ?2, ?3, ?4)
-                """) { stmt in
-                for path in normalizedMarks.keys.sorted() {
-                    guard let mark = normalizedMarks[path], mark != .unmarked else { continue }
-                    try bind(path, to: stmt, at: 1)
-                    try bind(LibraryPathKey.parentDirectoryPath(forFilePath: path), to: stmt, at: 2)
-                    try bind(mark.rawValue, to: stmt, at: 3)
-                    try check(sqlite3_bind_int64(stmt, 4, now), operation: "writeSnapshot.marks.time")
-                    try done(stmt, operation: "writeSnapshot.marks")
-                    try reset(stmt)
-                }
-            }
-        }
-
-        // 4. Enhance prefs (skip empty records, canonical key precedence).
-        let rawEnhance = (snapshot.enhanceByFile ?? [:]).filter { !$0.value.isEmpty }
-        let normalizedEnhance = Self.normalizeKeyed(rawEnhance, normalize: LibraryPathKey.normalizedFilePath)
-        if !normalizedEnhance.isEmpty {
-            try withStatement("""
-                INSERT INTO media_enhance_prefs (file_path, parent_dir, enhance_json, updated_at)
-                VALUES (?1, ?2, ?3, ?4)
-                """) { stmt in
-                for path in normalizedEnhance.keys.sorted() {
-                    guard let record = normalizedEnhance[path] else { continue }
-                    let json = try encodeJSON(record)
-                    try bind(path, to: stmt, at: 1)
-                    try bind(LibraryPathKey.parentDirectoryPath(forFilePath: path), to: stmt, at: 2)
-                    try bind(json, to: stmt, at: 3)
-                    try check(sqlite3_bind_int64(stmt, 4, now), operation: "writeSnapshot.enhance.time")
-                    try done(stmt, operation: "writeSnapshot.enhance")
-                    try reset(stmt)
-                }
-            }
-        }
-
-        // 5. Inherited defaults (canonical file path precedence).
-        let normalizedInherited = Self.normalizeKeyed(snapshot.inheritedDefaults ?? [:], normalize: LibraryPathKey.normalizedFilePath)
-        if !normalizedInherited.isEmpty {
-            try withStatement("""
-                INSERT INTO media_inherited_defaults (file_path, parent_dir, settings_json, updated_at)
-                VALUES (?1, ?2, ?3, ?4)
-                """) { stmt in
-                for path in normalizedInherited.keys.sorted() {
-                    guard let settings = normalizedInherited[path] else { continue }
-                    let json = try encodeJSON(settings)
-                    try bind(path, to: stmt, at: 1)
-                    try bind(LibraryPathKey.parentDirectoryPath(forFilePath: path), to: stmt, at: 2)
-                    try bind(json, to: stmt, at: 3)
-                    try check(sqlite3_bind_int64(stmt, 4, now), operation: "writeSnapshot.inherited.time")
-                    try done(stmt, operation: "writeSnapshot.inherited")
-                    try reset(stmt)
-                }
-            }
-        }
-
-        // 5b. Post notes (skip empty entries, canonical file path precedence).
-        let rawPostNotes = (snapshot.postNotes ?? [:]).filter { !($0.value.caption.isEmpty && $0.value.altText.isEmpty) }
-        let normalizedPostNotes = Self.normalizeKeyed(rawPostNotes, normalize: LibraryPathKey.normalizedFilePath)
-        if !normalizedPostNotes.isEmpty {
-            try withStatement("""
-                INSERT INTO media_post_notes (file_path, parent_dir, caption, alt_text)
-                VALUES (?1, ?2, ?3, ?4)
-                """) { stmt in
-                for path in normalizedPostNotes.keys.sorted() {
-                    guard let notes = normalizedPostNotes[path] else { continue }
-                    try bind(path, to: stmt, at: 1)
-                    try bind(LibraryPathKey.parentDirectoryPath(forFilePath: path), to: stmt, at: 2)
-                    try bind(notes.caption, to: stmt, at: 3)
-                    try bind(notes.altText, to: stmt, at: 4)
-                    try done(stmt, operation: "writeSnapshot.postNotes")
-                    try reset(stmt)
-                }
-            }
-        }
-
-        // 6. Folder defaults (canonical folder path precedence).
-        let normalizedFolderDefaults = Self.normalizeKeyed(snapshot.defaults, normalize: LibraryPathKey.normalizedFolderPath)
-        if !normalizedFolderDefaults.isEmpty {
-            try withStatement("""
-                INSERT INTO folder_defaults (folder_path, settings_json, updated_at)
-                VALUES (?1, ?2, ?3)
-                """) { stmt in
-                for folder in normalizedFolderDefaults.keys.sorted() {
-                    guard let settings = normalizedFolderDefaults[folder] else { continue }
-                    let json = try encodeJSON(settings)
-                    try bind(folder, to: stmt, at: 1)
-                    try bind(json, to: stmt, at: 2)
-                    try check(sqlite3_bind_int64(stmt, 3, now), operation: "writeSnapshot.folderDefaults.time")
-                    try done(stmt, operation: "writeSnapshot.folderDefaults")
-                    try reset(stmt)
-                }
-            }
-        }
-
-        // 7. Place names.
-        let places = snapshot.placeNames ?? [:]
-        if !places.isEmpty {
-            try withStatement("INSERT INTO place_names (coord_key, name, updated_at) VALUES (?1, ?2, ?3)") { stmt in
-                for coordKey in places.keys.sorted() {
-                    guard let name = places[coordKey] else { continue }
-                    try bind(coordKey, to: stmt, at: 1)
-                    try bind(name, to: stmt, at: 2)
-                    try check(sqlite3_bind_int64(stmt, 3, now), operation: "writeSnapshot.placeNames.time")
-                    try done(stmt, operation: "writeSnapshot.placeNames")
-                    try reset(stmt)
-                }
-            }
-        }
-
-        // 8. Global library_meta.
-        var metaCount = 0
-        try upsertMeta(key: "recentFolders", json: try encodeJSON(snapshot.recentFolders), timestamp: now)
-        metaCount += 1
-        try upsertMeta(key: "styles", json: try encodeJSON(snapshot.styles), timestamp: now)
-        metaCount += 1
-        if let page = snapshot.page {
-            try upsertMeta(key: "page", json: try encodeJSON(page), timestamp: now)
-            metaCount += 1
-        }
-        if let relinks = snapshot.pendingMarkRelinks, !relinks.isEmpty {
-            try upsertMeta(key: "pendingMarkRelinks", json: try encodeJSON(relinks), timestamp: now)
-            metaCount += 1
-        }
-        if let customStyles = snapshot.customStyles, !customStyles.isEmpty {
-            try upsertMeta(key: "customStyles", json: try encodeJSON(customStyles), timestamp: now)
-            metaCount += 1
-            requiredCapabilities.insert(LibraryCapability.customStylesV1)
-        }
-        if let compositeProjects = snapshot.compositeProjects, !compositeProjects.isEmpty {
-            try upsertMeta(key: "compositeProjects", json: try encodeJSON(compositeProjects), timestamp: now)
-            metaCount += 1
-            requiredCapabilities.insert(LibraryCapability.compositeProjectsV1)
-        }
-        if let profileGridOrder = snapshot.profileGridOrder, !profileGridOrder.isEmpty {
-            try upsertMeta(key: "profileGridOrder", json: try encodeJSON(profileGridOrder), timestamp: now)
-            metaCount += 1
-        }
-        for key in snapshot.unknownFields.keys.sorted() {
-            guard let value = snapshot.unknownFields[key] else { continue }
-            try upsertMeta(key: Self.extraMetaKeyPrefix + key, json: try encodeJSON(value), timestamp: now)
-            metaCount += 1
-        }
-        try upsertMeta(key: "requiredCapabilities", json: try encodeJSON(requiredCapabilities.sorted()), timestamp: now)
-        metaCount += 1
-
-        return ExpectedCounts(
-            edits: normalizedEdits.count,
-            moments: normalizedMoments.count,
-            marks: normalizedMarks.count,
-            enhance: normalizedEnhance.count,
-            inheritedDefaults: normalizedInherited.count,
-            postNotes: normalizedPostNotes.count,
-            folderDefaults: normalizedFolderDefaults.count,
-            placeNames: places.count,
-            meta: metaCount
-        )
-    }
-
-    private func verifyRowCount(table: String, expected: Int) throws {
-        let actual = Int(try scalar("SELECT COUNT(*) FROM \(table)"))
-        guard actual == expected else {
-            throw LibraryStoreError.corruptLibrary("v1 migration row count mismatch in \(table)")
-        }
-    }
-
     // MARK: - Internal Read Helpers
 
     private func readGlobalStateInTransaction() throws -> LibraryGlobalState {
@@ -1681,15 +1258,6 @@ internal final class LibraryDatabase {
                     state.styles = try decodeJSON([String].self, from: json, context: "library_meta.styles")
                 case "page":
                     state.page = try decodeJSON(String.self, from: json, context: "library_meta.page")
-                case "pendingMarkRelinks":
-                    let decoded = try decodeJSON([LibrarySnapshot.MarkRelink].self, from: json, context: "library_meta.pendingMarkRelinks")
-                    state.pendingMarkRelinks = decoded.isEmpty ? nil : decoded
-                case "customStyles":
-                    let decoded = try decodeJSON([CustomAdjustmentStyle].self, from: json, context: "library_meta.customStyles")
-                    state.customStyles = decoded.isEmpty ? nil : decoded
-                case "compositeProjects":
-                    let decoded = try decodeJSON([CompositeProject].self, from: json, context: "library_meta.compositeProjects")
-                    state.compositeProjects = decoded.isEmpty ? nil : decoded
                 case "profileGridOrder":
                     let decoded = try decodeJSON([String: [String]].self, from: json, context: "library_meta.profileGridOrder")
                     state.profileGridOrder = decoded.isEmpty ? nil : decoded
@@ -1699,10 +1267,7 @@ internal final class LibraryDatabase {
                 case "extraRequiredCapabilities":
                     break
                 default:
-                    if key.hasPrefix(Self.extraMetaKeyPrefix) {
-                        let extraKey = String(key.dropFirst(Self.extraMetaKeyPrefix.count))
-                        state.extraUnknownFields[extraKey] = try decodeJSON(LibraryJSONValue.self, from: json, context: "library_meta.extra")
-                    }
+                    break
                 }
             }
         }
@@ -1963,38 +1528,13 @@ internal final class LibraryDatabase {
             }
         }
 
-        capabilities.formUnion(try globalCapabilitiesInTransaction())
-
         try upsertMeta(key: "requiredCapabilities", json: try encodeJSON(capabilities.sorted()), timestamp: now)
-    }
-
-    private func globalCapabilitiesInTransaction() throws -> Set<String> {
-        let dataVersion = try scalar("PRAGMA data_version")
-        if let known = globalCapabilities, known.dataVersion == dataVersion { return known.names }
-        var capabilities: Set<String> = []
-
-        if let customStylesJSON = try readMetaJSON(key: "customStyles") {
-            let styles = try decodeJSON([CustomAdjustmentStyle].self, from: customStylesJSON, context: "library_meta.customStyles")
-            if !styles.isEmpty {
-                capabilities.insert(LibraryCapability.customStylesV1)
-            }
-        }
-
-        if let compositeJSON = try readMetaJSON(key: "compositeProjects") {
-            let projects = try decodeJSON([CompositeProject].self, from: compositeJSON, context: "library_meta.compositeProjects")
-            if !projects.isEmpty {
-                capabilities.insert(LibraryCapability.compositeProjectsV1)
-            }
-        }
-
-        globalCapabilities = (dataVersion, capabilities)
-        return capabilities
     }
 
     private func validateCapabilitiesInTransaction(supportedCapabilities: Set<String>) throws {
         guard let json = try readMetaJSON(key: "requiredCapabilities") else { return }
         let required = try decodeJSON([String].self, from: json, context: "library_meta.requiredCapabilities")
-        let missing = Array(Set(required.filter { !supportedCapabilities.contains($0) })).sorted()
+        let missing = Array(Set(required.filter { !supportedCapabilities.contains($0) && !LibraryCapability.retired.contains($0) })).sorted()
         if !missing.isEmpty {
             throw LibraryStoreError.unsupportedCapabilities(missing)
         }
@@ -2011,7 +1551,6 @@ internal final class LibraryDatabase {
     }
 
     private func upsertMeta(key: String, json: String, timestamp now: Int64) throws {
-        if key == "customStyles" || key == "compositeProjects" { globalCapabilities = nil }
         try withStatement("""
             INSERT INTO library_meta (key, value_json, updated_at)
             VALUES (?1, ?2, ?3)
@@ -2027,7 +1566,6 @@ internal final class LibraryDatabase {
     }
 
     private func deleteMeta(key: String) throws {
-        if key == "customStyles" || key == "compositeProjects" { globalCapabilities = nil }
         try withStatement("DELETE FROM library_meta WHERE key = ?1") { stmt in
             try bind(key, to: stmt, at: 1)
             try done(stmt, operation: "deleteMeta")
@@ -2133,7 +1671,6 @@ internal final class LibraryDatabase {
             try execute("COMMIT", operation: "commitWrite")
             return result
         } catch {
-            globalCapabilities = nil
             try? execute("ROLLBACK", operation: "rollbackWrite")
             throw error
         }
@@ -2217,17 +1754,6 @@ internal final class LibraryDatabase {
         if count == 0 { return Data() }
         guard let bytes = sqlite3_column_blob(stmt, index) else { return nil }
         return Data(bytes: bytes, count: count)
-    }
-
-    private func blobOrUTF8Text(_ stmt: OpaquePointer, at index: Int32) -> Data? {
-        switch sqlite3_column_type(stmt, index) {
-        case SQLITE_BLOB:
-            return blob(stmt, at: index)
-        case SQLITE_TEXT:
-            return text(stmt, at: index).map { Data($0.utf8) }
-        default:
-            return nil
-        }
     }
 
     private func text(_ stmt: OpaquePointer, at index: Int32) -> String? {
@@ -2391,87 +1917,6 @@ internal final class LibraryDatabase {
                 }
                 guard renamex_np(source, target, UInt32(RENAME_EXCL)) == 0 || errno == EEXIST else {
                     throw LibraryStoreError.unavailable("cannot publish new library file")
-                }
-            }
-        }
-        syncDirectory(directory)
-    }
-
-    private static func createV1BackupIfNeeded(for sourceFile: URL, in directory: URL) throws {
-        let backupURL = URL(fileURLWithPath: sourceFile.path + ".v1.bak")
-        let alreadyExists: Bool = backupURL.withUnsafeFileSystemRepresentation { path in
-            guard let path else { return false }
-            var info = stat()
-            return lstat(path, &info) == 0
-        }
-        if alreadyExists { return }
-
-        let stagingURL = directory.appending(path: ".library-v1bak-\(UUID().uuidString)")
-        let srcFD = sourceFile.withUnsafeFileSystemRepresentation { path -> Int32 in
-            guard let path else { return -1 }
-            return open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-        }
-        guard srcFD >= 0 else {
-            throw LibraryStoreError.unavailable("cannot open v1 library for backup")
-        }
-        defer { Darwin.close(srcFD) }
-
-        let dstFD = stagingURL.withUnsafeFileSystemRepresentation { path -> Int32 in
-            guard let path else { return -1 }
-            return open(path, O_CREAT | O_EXCL | O_NOFOLLOW | O_WRONLY | O_CLOEXEC, 0o600)
-        }
-        guard dstFD >= 0 else {
-            throw LibraryStoreError.unavailable("cannot create v1 backup staging file")
-        }
-        defer { try? FileManager.default.removeItem(at: stagingURL) }
-
-        do {
-            var buffer = [UInt8](repeating: 0, count: 64 * 1024)
-            while true {
-                let bytesRead = buffer.withUnsafeMutableBytes { raw -> Int in
-                    guard let base = raw.baseAddress else { return -1 }
-                    while true {
-                        let n = read(srcFD, base, raw.count)
-                        if n < 0 && errno == EINTR { continue }
-                        return n
-                    }
-                }
-                if bytesRead == 0 { break }
-                guard bytesRead > 0 else {
-                    throw LibraryStoreError.unavailable("failed reading v1 library during backup")
-                }
-                var writtenTotal = 0
-                while writtenTotal < bytesRead {
-                    let written = buffer.withUnsafeBytes { raw -> Int in
-                        guard let base = raw.baseAddress else { return -1 }
-                        while true {
-                            let n = write(dstFD, base.advanced(by: writtenTotal), bytesRead - writtenTotal)
-                            if n < 0 && errno == EINTR { continue }
-                            return n
-                        }
-                    }
-                    guard written > 0 else {
-                        throw LibraryStoreError.unavailable("failed writing v1 backup file")
-                    }
-                    writtenTotal += written
-                }
-            }
-            if fcntl(dstFD, F_FULLFSYNC) != 0 {
-                _ = fsync(dstFD)
-            }
-            Darwin.close(dstFD)
-        } catch {
-            Darwin.close(dstFD)
-            throw error
-        }
-
-        try stagingURL.withUnsafeFileSystemRepresentation { source in
-            try backupURL.withUnsafeFileSystemRepresentation { target in
-                guard let source, let target else {
-                    throw LibraryStoreError.unavailable("invalid v1 backup path")
-                }
-                guard renamex_np(source, target, UInt32(RENAME_EXCL)) == 0 || errno == EEXIST else {
-                    throw LibraryStoreError.unavailable("cannot publish v1 backup file")
                 }
             }
         }
@@ -2697,138 +2142,76 @@ internal final class LibraryDatabase {
             return .initializeEmpty
         }
 
-        if version == 2 {
-            guard appID == Self.applicationID else {
-                throw LibraryStoreError.corruptLibrary("unexpected library application identifier")
-            }
-
-            // Verify all required v2 tables exist.
-            var tables: Set<String> = []
-            do {
-                var stmt: OpaquePointer?
-                let prep = sqlite3_prepare_v2(conn, "SELECT name FROM sqlite_master WHERE type = 'table'", -1, &stmt, nil)
-                defer { sqlite3_finalize(stmt) }
-                guard prep == SQLITE_OK, let stmt else {
-                    throw classifySQLiteError(prep, operation: "preflightTables.prepare", corruptReason: "cannot inspect schema tables")
-                }
-                while true {
-                    let step = sqlite3_step(stmt)
-                    if step == SQLITE_DONE { break }
-                    guard step == SQLITE_ROW else {
-                        throw classifySQLiteError(step, operation: "preflightTables.step", corruptReason: "cannot enumerate schema tables")
-                    }
-                    if let cStr = sqlite3_column_text(stmt, 0) {
-                        tables.insert(String(cString: cStr))
-                    }
-                }
-            }
-            guard Self.requiredV2Tables.isSubset(of: tables) else {
-                throw LibraryStoreError.corruptLibrary("missing required v2 tables")
-            }
-
-            // Validate requiredCapabilities BEFORE any write or WAL sidecar creation.
-            var capStmt: OpaquePointer?
-            let capPrep = sqlite3_prepare_v2(conn, "SELECT value_json FROM library_meta WHERE key = 'requiredCapabilities'", -1, &capStmt, nil)
-            defer { sqlite3_finalize(capStmt) }
-            guard capPrep == SQLITE_OK, let capStmt else {
-                throw classifySQLiteError(
-                    capPrep,
-                    operation: "preflightCapabilities.prepare",
-                    corruptReason: "cannot read requiredCapabilities metadata",
-                    treatSyntaxErrorAsMissingSchema: true
-                )
-            }
-            let capStep = sqlite3_step(capStmt)
-            if capStep == SQLITE_ROW {
-                guard sqlite3_column_type(capStmt, 0) == SQLITE_TEXT,
-                      let ptr = sqlite3_column_text(capStmt, 0) else {
-                    throw LibraryStoreError.corruptLibrary("invalid requiredCapabilities metadata")
-                }
-                let byteCount = Int(sqlite3_column_bytes(capStmt, 0))
-                let data = Data(bytes: ptr, count: byteCount)
-                let required: [String]
-                do {
-                    required = try JSONDecoder().decode([String].self, from: data)
-                } catch {
-                    throw LibraryStoreError.corruptLibrary("corrupt requiredCapabilities JSON")
-                }
-                let missing = Array(Set(required.filter { !supportedCapabilities.contains($0) })).sorted()
-                if !missing.isEmpty {
-                    LuttyLog.library.warning("Refusing library requiring unsupported capabilities \(missing.joined(separator: ","), privacy: .public)")
-                    throw LibraryStoreError.unsupportedCapabilities(missing)
-                }
-            } else if capStep != SQLITE_DONE {
-                throw classifySQLiteError(
-                    capStep,
-                    operation: "preflightCapabilities.step",
-                    corruptReason: "failed reading requiredCapabilities metadata"
-                )
-            }
-
-            return .readyV2
+        guard version == Self.schemaVersion else { throw LibraryStoreError.unsupportedVersion(version) }
+        guard appID == Self.applicationID else {
+            throw LibraryStoreError.corruptLibrary("unexpected library application identifier")
         }
 
-        // version == 1
-        guard appID == 0 || appID == Self.applicationID else {
-            throw LibraryStoreError.corruptLibrary("unexpected v1 application identifier")
+        // Verify all required v2 tables exist.
+        var tables: Set<String> = []
+        do {
+            var stmt: OpaquePointer?
+            let prep = sqlite3_prepare_v2(conn, "SELECT name FROM sqlite_master WHERE type = 'table'", -1, &stmt, nil)
+            defer { sqlite3_finalize(stmt) }
+            guard prep == SQLITE_OK, let stmt else {
+                throw classifySQLiteError(prep, operation: "preflightTables.prepare", corruptReason: "cannot inspect schema tables")
+            }
+            while true {
+                let step = sqlite3_step(stmt)
+                if step == SQLITE_DONE { break }
+                guard step == SQLITE_ROW else {
+                    throw classifySQLiteError(step, operation: "preflightTables.step", corruptReason: "cannot enumerate schema tables")
+                }
+                if let cStr = sqlite3_column_text(stmt, 0) {
+                    tables.insert(String(cString: cStr))
+                }
+            }
+        }
+        guard Self.requiredV2Tables.isSubset(of: tables) else {
+            throw LibraryStoreError.corruptLibrary("missing required v2 tables")
         }
 
-        let hasWorkspace = try readScalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'workspace'") > 0
-        guard hasWorkspace else {
-            throw LibraryStoreError.corruptLibrary("missing v1 workspace table")
-        }
-
-        var rowStmt: OpaquePointer?
-        let rowPrep = sqlite3_prepare_v2(conn, "SELECT snapshot FROM workspace WHERE id = 1", -1, &rowStmt, nil)
-        defer { sqlite3_finalize(rowStmt) }
-        guard rowPrep == SQLITE_OK, let rowStmt else {
+        // Validate requiredCapabilities BEFORE any write or WAL sidecar creation.
+        var capStmt: OpaquePointer?
+        let capPrep = sqlite3_prepare_v2(conn, "SELECT value_json FROM library_meta WHERE key = 'requiredCapabilities'", -1, &capStmt, nil)
+        defer { sqlite3_finalize(capStmt) }
+        guard capPrep == SQLITE_OK, let capStmt else {
             throw classifySQLiteError(
-                rowPrep,
-                operation: "preflightV1.prepare",
-                corruptReason: "cannot read v1 workspace table",
+                capPrep,
+                operation: "preflightCapabilities.prepare",
+                corruptReason: "cannot read requiredCapabilities metadata",
                 treatSyntaxErrorAsMissingSchema: true
             )
         }
-        let step = sqlite3_step(rowStmt)
-        if step == SQLITE_DONE {
-            return .migrateV1(hasRow: false)
-        }
-        guard step == SQLITE_ROW else {
+        let capStep = sqlite3_step(capStmt)
+        if capStep == SQLITE_ROW {
+            guard sqlite3_column_type(capStmt, 0) == SQLITE_TEXT,
+                  let ptr = sqlite3_column_text(capStmt, 0) else {
+                throw LibraryStoreError.corruptLibrary("invalid requiredCapabilities metadata")
+            }
+            let byteCount = Int(sqlite3_column_bytes(capStmt, 0))
+            let data = Data(bytes: ptr, count: byteCount)
+            let required: [String]
+            do {
+                required = try JSONDecoder().decode([String].self, from: data)
+            } catch {
+                throw LibraryStoreError.corruptLibrary("corrupt requiredCapabilities JSON")
+            }
+            let missing = Array(Set(required.filter { !supportedCapabilities.contains($0) && !LibraryCapability.retired.contains($0) })).sorted()
+            if !missing.isEmpty {
+                LuttyLog.library.warning("Refusing library requiring unsupported capabilities \(missing.joined(separator: ","), privacy: .public)")
+                throw LibraryStoreError.unsupportedCapabilities(missing)
+            }
+        } else if capStep != SQLITE_DONE {
             throw classifySQLiteError(
-                step,
-                operation: "preflightV1.step",
-                corruptReason: "cannot step v1 workspace row"
+                capStep,
+                operation: "preflightCapabilities.step",
+                corruptReason: "failed reading requiredCapabilities metadata"
             )
         }
-        let payloadData: Data?
-        switch sqlite3_column_type(rowStmt, 0) {
-        case SQLITE_BLOB:
-            let count = Int(sqlite3_column_bytes(rowStmt, 0))
-            if count > 0, let bytes = sqlite3_column_blob(rowStmt, 0) {
-                payloadData = Data(bytes: bytes, count: count)
-            } else {
-                payloadData = nil
-            }
-        case SQLITE_TEXT:
-            let count = Int(sqlite3_column_bytes(rowStmt, 0))
-            if count > 0, let bytes = sqlite3_column_text(rowStmt, 0) {
-                payloadData = Data(bytes: bytes, count: count)
-            } else {
-                payloadData = nil
-            }
-        default:
-            payloadData = nil
-        }
-        guard let payloadData else {
-            throw LibraryStoreError.corruptLibrary("empty v1 workspace payload")
-        }
-        do {
-            _ = try JSONDecoder().decode(LibrarySnapshot.self, from: payloadData)
-        } catch {
-            throw LibraryStoreError.corruptLibrary("corrupt v1 snapshot JSON")
-        }
 
-        return .migrateV1(hasRow: true)
+        return .readyV2
+
     }
 
     private static func sqliteImmutableURI(for path: String) -> String {

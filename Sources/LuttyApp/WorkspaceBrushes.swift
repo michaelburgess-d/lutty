@@ -627,16 +627,9 @@ extension Workspace {
         !baseLookLayers.isEmpty || grade.picture.withoutVignette != PictureAdjustments()
     }
 
-    /// Loads app-wide Custom Styles from `CustomStyleStore.shared`, union-importing any legacy
-    /// `library_meta.customStyles` rows once without mutating or deleting them.
+    /// Loads the app-wide Custom Styles.
     func syncCustomStylesFromStore() {
-        let legacy = libraryGlobal.customStyles ?? []
-        let loaded: [CustomAdjustmentStyle]
-        if !legacy.isEmpty, let merged = try? CustomStyleStore.shared.mergeLegacyStyles(legacy) {
-            loaded = merged
-        } else {
-            loaded = CustomStyleStore.shared.load()
-        }
+        let loaded = CustomStyleStore.shared.load()
         if customStyles != loaded {
             customStyles = loaded
         }

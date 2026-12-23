@@ -34,10 +34,7 @@ package enum BatchObjectMaskHandling: String, CaseIterable, Hashable, Sendable {
 @MainActor @Observable
 package final class WorkflowStore {
     private struct Saved: Codable {
-        var marks: [String: MediaMark] = [:]
-        var recipes: [PortableEditRecipe] = []
         var lastExport: QuickExportConfiguration?
-        var marksMigrated: Bool? = nil
     }
 
     private static let defaultsKey = "lutty.workflow.v1"
@@ -45,12 +42,11 @@ package final class WorkflowStore {
     private let recipeStore: RecipeLibraryStore
     private var saved: Saved
     private var storedRecipes: [SavedEditRecipe] = []
-    private var marksTable: MediaMarkTable
+    private var marksTable = MediaMarkTable()
     /// Invoked when live marks change via `applyMarks(_:)` with only the changed entries so the library writes dirty rows.
     package var onMarkDeltasChanged: (([URL: MediaMark]) -> Void)?
     /// Invoked whenever `markRevision` advances (marks or the mark filter changed).
     package var onMarkVisibilityChanged: (() -> Void)?
-    package let recoveryMessage: String?
     /// The one library filter's mark (`Workspace.libraryFilter`). Session-only, like search and kind.
     package var mediaMarkFilter: MediaMark? {
         didSet { if oldValue != mediaMarkFilter { markRevision += 1 } }
@@ -69,36 +65,7 @@ package final class WorkflowStore {
     package init(defaults: UserDefaults = .standard, recipeStore: RecipeLibraryStore = .shared) {
         self.defaults = defaults
         self.recipeStore = recipeStore
-        do {
-            if let value = defaults.object(forKey: Self.defaultsKey) {
-                guard let data = value as? Data else {
-                    throw LuttyError.message("The saved preferences have an unexpected format.")
-                }
-                let decoded = try JSONDecoder().decode(Saved.self, from: data)
-                guard decoded.recipes.allSatisfy({ (1...PortableEditRecipe.currentVersion).contains($0.version) }) else {
-                    throw LuttyError.message("A saved recipe requires a newer version of Lutty.")
-                }
-                saved = decoded
-                // Live marks stay empty until folder slices load from `LibraryStore` after
-                // one-time legacy migration from `legacyMarksForMigration`.
-                marksTable = MediaMarkTable()
-            } else {
-                saved = Saved()
-                marksTable = MediaMarkTable()
-            }
-            recoveryMessage = nil
-        } catch {
-            saved = Saved()
-            marksTable = MediaMarkTable()
-            recoveryMessage = FailureText(doing: "read your recipes and marks",
-                                          unaffected: "Changes to them last only until you quit.", error: error).text
-        }
-        // Plan 115 §2.3: idempotent one-time migration of legacy UserDefaults recipes into app-wide RecipeLibraryStore,
-        // keeping UserDefaults intact for downgrade safety.
-        if recoveryMessage == nil, !saved.recipes.isEmpty {
-            let legacyEntries = saved.recipes.map { SavedEditRecipe(id: $0.id, name: $0.name, recipe: $0) }
-            _ = try? recipeStore.importLegacyRecipesIfNeeded(legacyEntries)
-        }
+        saved = defaults.data(forKey: Self.defaultsKey).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } ?? Saved()
         storedRecipes = recipeStore.list()
     }
 
@@ -153,8 +120,6 @@ package final class WorkflowStore {
     }
 
     package var persistedMarks: [String: MediaMark]? { marksTable.persistedMarks }
-    package var legacyMarksForMigration: [String: MediaMark]? { recoveryMessage == nil ? saved.marks : nil }
-    package var legacyMarksAlreadyMigrated: Bool { saved.marksMigrated == true }
 
     package func mark(for url: URL) -> MediaMark { marksTable.mark(for: url) }
 
@@ -197,25 +162,9 @@ package final class WorkflowStore {
         return true
     }
 
-    /// Clears legacy `UserDefaults` marks once `library.sqlite` owns them so a future empty library never
-    /// resurrects pre-migration flags.
-    package func completeLegacyMarksMigration() {
-        guard recoveryMessage == nil else { return }
-        let hadStoredValue = defaults.object(forKey: Self.defaultsKey) != nil
-        guard !saved.marks.isEmpty || (hadStoredValue && saved.marksMigrated != true) else { return }
-        saved.marks = [:]
-        saved.marksMigrated = true
-        save()
-    }
-
     private func save() {
-        _ = persist(saved)
-    }
-
-    private func persist(_ value: Saved) -> Bool {
-        guard recoveryMessage == nil, let data = try? JSONEncoder().encode(value) else { return false }
+        guard let data = try? JSONEncoder().encode(saved) else { return }
         defaults.set(data, forKey: Self.defaultsKey)
-        return true
     }
 }
 

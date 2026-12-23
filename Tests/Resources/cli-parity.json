@@ -6134,7 +6134,7 @@
         "project save-as",
         "project spawn",
         "project export",
-        "project import-legacy",
+        "project import",
         "project validate"
       ],
       "status": "covered",
@@ -9000,7 +9000,7 @@
       "inCLIdoc": true
     },
     {
-      "id": "project import-legacy",
+      "id": "project import",
       "inCapabilities": true,
       "inCLIdoc": true
     },

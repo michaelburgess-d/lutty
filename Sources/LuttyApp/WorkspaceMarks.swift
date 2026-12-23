@@ -2,34 +2,9 @@ import Foundation
 import LuttyCore
 import LuttyProject
 
-/// Pick/Reject mark persistence, legacy UserDefaults migration, relinking, and undoable mark transactions (plan 51).
+/// Pick/Reject mark persistence, relinking, and undoable mark transactions (plan 51).
 @MainActor
 extension Workspace {
-    /// Runs a one-time migration from legacy `WorkflowStore` `UserDefaults` marks and any pending
-    /// pre-migration relinks directly into `LibraryStore` v2. Clears the legacy store only after
-    /// SQLite commits successfully; leaves it intact on error.
-    func migrateLegacyMarksIfNeeded(pendingRelinks: [LibrarySnapshot.MarkRelink]?) async {
-        let legacyMarks = workflow.legacyMarksForMigration
-        let legacyMigrated = workflow.legacyMarksAlreadyMigrated
-        let hasLegacyEntries = !(legacyMarks?.isEmpty ?? true)
-        let hasPendingRelinks = !(pendingRelinks?.isEmpty ?? true)
-        if !hasLegacyEntries && !hasPendingRelinks {
-            if !legacyMigrated {
-                workflow.completeLegacyMarksMigration()
-            }
-            return
-        }
-        guard let result = try? await activeLibraryStore.migrateLegacyMarks(
-            legacyMarks,
-            legacyAlreadyMigrated: legacyMigrated,
-            pendingRelinks: pendingRelinks
-        ) else { return }
-        libraryGlobal.pendingMarkRelinks = nil
-        if result.shouldClearLegacyStore {
-            workflow.completeLegacyMarksMigration()
-        }
-    }
-
     /// Mirrors per-delta live mark updates from `WorkflowStore` into the active slice and dirty mutation batch.
     func persistMarkChanges(_ changes: [URL: MediaMark]) {
         guard !changes.isEmpty else { return }

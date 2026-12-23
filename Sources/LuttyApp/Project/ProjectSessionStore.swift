@@ -60,7 +60,6 @@ final class ProjectSessionStore {
     var recoverableScratchProjects: [ScratchProjectSummary] = []
     /// Hides the Hub's unsaved-projects banner until the next launch.
     var recoveryBannerDismissed = false
-    var legacyCompositeProjects: [CompositeProject] = []
     var selectedHubKind: ProjectKind = .mediaEdit
     var showingProjectSettings: Bool = false
     var showingNewProjectSheet: Bool = false
@@ -71,7 +70,6 @@ final class ProjectSessionStore {
     /// The failure on the Project Hub or in Project Settings, and what failed, in the words given to `FailureText`.
     private(set) var errorMessage: String? = nil
     @ObservationIgnored private(set) var errorAction: String?
-    var lastLegacyFolderImportNotice: String? = nil
 
     @ObservationIgnored private var saveBannerTask: Task<Void, Never>?
     /// References made ahead of a save for files the manifest does not list yet, by normalised path.

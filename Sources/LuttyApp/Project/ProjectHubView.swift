@@ -17,7 +17,7 @@ struct ProjectHubView: View {
 
     @MainActor
     private final class HubState: ObservableObject {
-        @Published var legacyFoldersExpanded = false
+        @Published var recentFoldersExpanded = false
         @Published var isDropTargeted = false
         @Published var showsAllRecents = false
     }
@@ -69,12 +69,12 @@ struct ProjectHubView: View {
                         continueSection(session: session)
                     }
                     if !workspace.recentFolders.isEmpty {
-                        ProjectHubLegacyRecentFoldersSection(
+                        ProjectHubRecentFoldersSection(
                             workspace: workspace,
                             folders: workspace.recentFolders,
                             selectedKind: selectedKind,
                             isBusy: session.isTransitioning,
-                            isExpanded: $state.legacyFoldersExpanded
+                            isExpanded: $state.recentFoldersExpanded
                         )
                     }
                     if TimelyTipEngine.offersFirstRunTour(TimelyTipEngine.context(for: workspace, settings: settings)) {
@@ -352,7 +352,7 @@ private struct ProjectHubHeaderView: View {
     }
 }
 
-// MARK: - Recovery & Migration Banners
+// MARK: - Recovery Banners
 
 @MainActor
 private struct ProjectHubBannersSection: View {
@@ -363,12 +363,8 @@ private struct ProjectHubBannersSection: View {
     var body: some View {
         let hasError = session.errorMessage?.isEmpty == false
         let hasRecoverable = !session.recoverableScratchProjects.isEmpty && !session.recoveryBannerDismissed
-        let visibleLegacyComposites = session.legacyCompositeProjects.filter {
-            !settings.isTipDismissed("hub.legacyComposite.\($0.id)")
-        }
-        let hasLegacyComposites = !visibleLegacyComposites.isEmpty
 
-        if hasError || hasRecoverable || hasLegacyComposites {
+        if hasError || hasRecoverable {
             VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                 if let errorMessage = session.errorMessage, !errorMessage.isEmpty {
                     LuttyBanner(
@@ -391,26 +387,6 @@ private struct ProjectHubBannersSection: View {
                         },
                         onDismiss: { session.recoveryBannerDismissed = true }
                     )
-                }
-
-                ForEach(visibleLegacyComposites) { composite in
-                    let sourceCount = composite.sources.count
-                    let sourceWord = sourceCount == 1 ? "source" : "sources"
-                    LuttyBanner(
-                        severity: .info,
-                        title: "Older Talk project",
-                        message: "‘\(composite.name)’ (\(sourceCount) \(sourceWord)) was made in an earlier version of Lutty. Import it to keep working on it.",
-                        systemImage: "rectangle.split.2x1",
-                        actionTitle: "Import",
-                        action: {
-                            Task { await workspace.importLegacyCompositeProject(composite) }
-                        },
-                        dismissal: .dismiss {
-                            settings.dismissTip("hub.legacyComposite.\(composite.id)")
-                        }
-                    )
-                    .disabled(session.isTransitioning)
-                    .accessibilityIdentifier("lutty.project.hub.legacyComposite.\(composite.id)")
                 }
             }
             .frame(maxWidth: .infinity)
@@ -807,10 +783,10 @@ private struct ProjectHubTourOffer: View {
     }
 }
 
-// MARK: - Collapsible Legacy Recent Folders
+// MARK: - Recent Folders
 
 @MainActor
-private struct ProjectHubLegacyRecentFoldersSection: View {
+private struct ProjectHubRecentFoldersSection: View {
     @ObservedObject var workspace: Workspace
     let folders: [URL]
     let selectedKind: ProjectKind

@@ -10,7 +10,7 @@ import LuttyProject
 enum ProjectCommands {
     static let directCommandIDs: Set<String> = [
         "project init",
-        "project import-legacy",
+        "project import",
         "project validate",
     ]
 
@@ -20,8 +20,8 @@ enum ProjectCommands {
         switch command.command.id {
         case "project init":
             return try await initProject(command)
-        case "project import-legacy":
-            return try await importLegacy(command)
+        case "project import":
+            return try await importProject(command)
         case "project validate":
             return try await validateProject(command)
         default:
@@ -1379,170 +1379,50 @@ enum ProjectCommands {
         ]
     }
 
-    // MARK: - project import-legacy
+    // MARK: - project import
 
-    private static func importLegacy(_ command: Invocation) async throws -> [String: Any] {
-        let rawFolder = command["folder"]
-        let rawCompositeJSON = command["composite-json"]
-        let rawUnifyFolder = command["unify-folder"]
-        let sourceCount = [rawFolder != nil, rawCompositeJSON != nil, rawUnifyFolder != nil].filter { $0 }.count
-        guard sourceCount == 1 else {
-            throw CLIError.usage("Choose exactly one of --folder, --composite-json, or --unify-folder.")
-        }
-
-        let recursive = command["recursive"] != nil
-        if recursive && rawFolder == nil {
-            throw CLIError.usage("--recursive requires --folder.")
-        }
-        if command["kind"] != nil && rawFolder == nil {
-            throw CLIError.usage("--kind applies only with --folder.")
-        }
-
+    private static func importProject(_ command: Invocation) async throws -> [String: Any] {
         let destURL = ProjectWorkspaceBridge.packageURL(for: command.arguments[0])
         let force = command["force"] != nil
-
-        let customLegacyStore: LibraryStore?
-        let legacyStore: LibraryStore
-        if let rawLegacyDB = command["legacy-db"] {
-            let store = LibraryStore(file: URL(fileURLWithPath: WorkspaceState.path(rawLegacyDB)))
-            customLegacyStore = store
-            legacyStore = store
-        } else {
-            customLegacyStore = nil
-            legacyStore = .shared
-        }
-
         do {
-            let response: [String: Any]
-            if let rawFolder {
-                let folderURL = URL(fileURLWithPath: WorkspaceState.path(rawFolder), isDirectory: true)
-                try requireDirectory(folderURL, label: "folder")
-                let kind = try command["kind"].map(parseKind) ?? .mediaEdit
-                guard kind == .mediaEdit || kind == .reel else {
-                    throw CLIError.usage("--kind with --folder must be edit or reel.")
+            var opened: OpenedProjectPackage
+            switch (command["composite-json"], command["unify-folder"]) {
+            case (let file?, nil):
+                opened = try await ProjectImporter.importCompositeFile(
+                    from: URL(fileURLWithPath: WorkspaceState.path(file)), to: destURL, overwrite: force)
+            case (nil, let folder?):
+                let reelURL = URL(fileURLWithPath: WorkspaceState.path(folder), isDirectory: true)
+                try requireDirectory(reelURL, label: "unify-folder")
+                opened = try await ProjectImporter.importReelFolder(
+                    from: reelURL, to: destURL, name: command["name"], overwrite: force)
+            default:
+                throw CLIError.usage("Choose exactly one of --composite-json or --unify-folder.")
+            }
+            do {
+                if var composite = opened.compositeProject,
+                   let name = command["name"]?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                    opened.manifest.name = name
+                    try ProjectPackageStore.saveManifest(opened.manifest, in: opened.packageURL)
+                    composite.name = name
+                    try ProjectPackageStore.saveCompositeProject(composite, in: opened.packageURL)
                 }
-
-                let scannedURLs = try MediaFiles.scan(folderURL, recursive: recursive)
-                let fallbackName = folderURL.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
-                let name = try resolveProjectName(
-                    command["name"] ?? (fallbackName.isEmpty ? nil : fallbackName),
-                    fallbackPackageURL: destURL,
-                    kind: kind
-                )
-                let linkedFolder = ProjectPathResolver.makeFolderRef(
-                    for: folderURL,
-                    packageURL: destURL,
-                    includeSubfolders: recursive
-                )
-                let mediaItems = ProjectPathResolver.makeMediaRefs(for: scannedURLs, packageURL: destURL)
-                let manifest = ProjectManifest(
-                    name: name,
-                    kind: kind,
-                    linkedFolder: linkedFolder,
-                    mediaItems: mediaItems
-                )
-                let unifyState = kind == .reel ? await newReelState(scannedURLs.map { UnifySource(url: $0) }) : nil
-
-                let opened = try await ProjectPackageStore.create(
-                    at: destURL,
-                    manifest: manifest,
-                    exportConfiguration: ProjectExportConfiguration.newProject(kind),
-                    unifyState: unifyState,
-                    overwrite: force
-                )
-                do {
-                    let imported = try await LegacyLibraryImporter.importFolderEdits(
-                        forFolder: folderURL,
-                        recursive: recursive,
-                        from: legacyStore,
-                        into: opened.libraryStore
-                    )
-                    await opened.libraryStore.checkpointAndClose()
-                    response = [
-                        "path": opened.packageURL.path,
-                        "id": opened.manifest.id.uuidString,
-                        "name": opened.manifest.name,
-                        "kind": opened.manifest.kind.rawValue,
-                        "cliKind": opened.manifest.kind.cliName,
-                        "sourceKind": "folder",
-                        "mediaCount": opened.manifest.mediaItems.count,
-                        "importedFileCount": imported.importedFileCount,
-                        "importedFolderDefaultsCount": imported.importedFolderDefaultsCount,
-                    ]
-                } catch {
-                    await opened.libraryStore.checkpointAndClose()
-                    throw error
-                }
-            } else if let rawCompositeJSON {
-                let jsonURL = URL(fileURLWithPath: WorkspaceState.path(rawCompositeJSON))
-                var opened = try await LegacyLibraryImporter.importLegacyCompositeJSON(
-                    from: jsonURL,
-                    to: destURL,
-                    legacyStore: legacyStore,
-                    overwrite: force
-                )
-                do {
-                    if let explicitName = command["name"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-                       !explicitName.isEmpty {
-                        opened.manifest.name = explicitName
-                        try ProjectPackageStore.saveManifest(opened.manifest, in: opened.packageURL)
-                        if var composite = opened.compositeProject {
-                            composite.name = explicitName
-                            try ProjectPackageStore.saveCompositeProject(composite, in: opened.packageURL)
-                            opened.compositeProject = composite
-                        }
-                    }
-                    let importedEdits = (try? await opened.libraryStore.loadSnapshot().edits.count) ?? 0
-                    await opened.libraryStore.checkpointAndClose()
-                    response = [
-                        "path": opened.packageURL.path,
-                        "id": opened.manifest.id.uuidString,
-                        "name": opened.manifest.name,
-                        "kind": opened.manifest.kind.rawValue,
-                        "cliKind": opened.manifest.kind.cliName,
-                        "sourceKind": "composite-json",
-                        "mediaCount": opened.manifest.mediaItems.count,
-                        "sourceCount": opened.compositeProject?.sources.count ?? 0,
-                        "importedEditCount": importedEdits,
-                    ]
-                } catch {
-                    await opened.libraryStore.checkpointAndClose()
-                    throw error
-                }
-            } else if let rawUnifyFolder {
-                let recipeURL = URL(fileURLWithPath: WorkspaceState.path(rawUnifyFolder), isDirectory: true)
-                try requireDirectory(recipeURL, label: "unify-folder")
-                let opened = try await LegacyLibraryImporter.importLegacyUnifyRecipeFolder(
-                    from: recipeURL,
-                    to: destURL,
-                    name: command["name"],
-                    legacyStore: legacyStore,
-                    overwrite: force
-                )
-                let importedEdits = (try? await opened.libraryStore.loadSnapshot().edits.count) ?? 0
+            } catch {
                 await opened.libraryStore.checkpointAndClose()
-                response = [
-                    "path": opened.packageURL.path,
-                    "id": opened.manifest.id.uuidString,
-                    "name": opened.manifest.name,
-                    "kind": opened.manifest.kind.rawValue,
-                    "cliKind": opened.manifest.kind.cliName,
-                    "sourceKind": "unify-folder",
-                    "mediaCount": opened.manifest.mediaItems.count,
-                    "importedEditCount": importedEdits,
-                ]
-            } else {
-                throw CLIError.usage("Choose exactly one of --folder, --composite-json, or --unify-folder.")
+                throw error
             }
-
-            if let customLegacyStore {
-                await customLegacyStore.close()
-            }
+            await opened.libraryStore.checkpointAndClose()
+            var response: [String: Any] = [
+                "path": opened.packageURL.path,
+                "id": opened.manifest.id.uuidString,
+                "name": opened.manifest.name,
+                "kind": opened.manifest.kind.rawValue,
+                "cliKind": opened.manifest.kind.cliName,
+                "sourceKind": opened.compositeProject == nil ? "unify-folder" : "composite-json",
+                "mediaCount": opened.manifest.mediaItems.count,
+            ]
+            if let composite = opened.compositeProject { response["sourceCount"] = composite.sources.count }
             return response
         } catch {
-            if let customLegacyStore {
-                await customLegacyStore.close()
-            }
             throw ProjectWorkspaceBridge.mapProjectError(error)
         }
     }

@@ -1373,11 +1373,7 @@ struct WorkspaceHistory: Codable {
                     .contains { $0.domain != .timeline && $0.domain != .shotGrades }
             }) {
                 let compoundPatches = files.sorted().compactMap { file -> CompoundPatch? in
-                    var oldDecision = before.decision(file)
-                    var newDecision = after.decision(file)
-                    oldDecision.moments = nil
-                    newDecision.moments = nil
-                    let deltas = DomainDelta.diff(from: oldDecision, to: newDecision)
+                    let deltas = DomainDelta.diff(from: before.decision(file), to: after.decision(file))
                     guard !deltas.isEmpty else { return nil }
                     return CompoundPatch(file: file, deltas: deltas, hadDecision: before.decisions[file] != nil)
                 }
@@ -1433,12 +1429,7 @@ struct WorkspaceHistory: Codable {
             if let beforeMoments = before.momentsByFile { files.formUnion(beforeMoments.keys) }
             if let afterMoments = after.momentsByFile { files.formUnion(afterMoments.keys) }
             let patches = files.sorted().compactMap { file -> CompoundPatch? in
-                var oldDecision = before.decision(file)
-                var newDecision = after.decision(file)
-                // Moments are tracked separately via momentsByFile so legacy Decision.moments never causes a diff.
-                oldDecision.moments = nil
-                newDecision.moments = nil
-                let deltas = DomainDelta.diff(from: oldDecision, to: newDecision)
+                let deltas = DomainDelta.diff(from: before.decision(file), to: after.decision(file))
                 let oldMoments = before.moments(for: file)
                 let newMoments = after.moments(for: file)
                 let momentsChanged = oldMoments != newMoments
