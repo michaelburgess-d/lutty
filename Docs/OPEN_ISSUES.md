@@ -17,6 +17,7 @@ This file tracks the v0.3.0 backlog and its verification. The numbered sections 
 - **No warning when a mask on a video finds nothing:** with automatic tracking on, `ProductionExport.swift` calls the mask empty only when its track has no frames, so an export can leave a layer out without saying so. A photo gives the "found no" warning.
 - **A slow microphone clock isn't corrected until it is half a second out:** a take records how fast each clock ran (`clockDriftPPM`, `clockRateRatio`), but nothing reads those values. When the sound falls 500 ms behind, or a buffer is lost, silence brings it back in step; until then it slips by up to that much. The owner is to choose a strategy (Capture-AV #1B–C below).
 - **Unused recording code:** `RecordAVCaptureController` can record a whole take (`RecordAVCaptureAdapter.swift`), but the app and the command line use it only for the microphone meter before a take. Its `start` and `stop` could go.
+- **Exports don't keep the Mac awake:** recording does (`beginActivity`), but a long export pauses if the Mac goes to sleep on its own, and carries on when it wakes. Shot detection still counts time asleep towards its two-minute limit (`ShotDetection.swift`).
 - **Old formats:** the v1 library migration, `mergeLegacyStyles` and `importLegacyRecipesIfNeeded` have no Swift tests. The owner has been asked whether to remove them.
 
 ## UX overhaul (branch `experiment/ux-overhaul`) · 22 December 2026

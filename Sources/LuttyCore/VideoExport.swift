@@ -1900,7 +1900,8 @@ package final class ExportPumpState: @unchecked Sendable {
         var remainingTracks: Int
         var failure: Error?
         var completed = false
-        var lastActivity: ContinuousClock.Instant = .now
+        /// Time asleep doesn't count, or an export would fail when the Mac wakes.
+        var lastActivity: SuspendingClock.Instant = .now
         var latestFraction: Double = -1
         var continuation: CheckedContinuation<Void, Error>?
     }
@@ -1926,7 +1927,7 @@ package final class ExportPumpState: @unchecked Sendable {
         }
     }
 
-    package func snapshot() -> (lastActivity: ContinuousClock.Instant, latestFraction: Double, isDone: Bool) {
+    package func snapshot() -> (lastActivity: SuspendingClock.Instant, latestFraction: Double, isDone: Bool) {
         lock.withLock { ($0.lastActivity, $0.latestFraction, $0.completed) }
     }
 
@@ -1949,7 +1950,7 @@ package final class ExportPumpState: @unchecked Sendable {
     @discardableResult
     package func fail(_ error: Error, ifIdleFor timeout: Duration? = nil) -> Bool {
         let (shouldAbort, cont): (Bool, CheckedContinuation<Void, Error>?) = lock.withLock { data in
-            guard !data.completed, timeout.map({ ContinuousClock.now - data.lastActivity >= $0 }) ?? true else {
+            guard !data.completed, timeout.map({ SuspendingClock.now - data.lastActivity >= $0 }) ?? true else {
                 return (false, nil)
             }
             data.failure = error
