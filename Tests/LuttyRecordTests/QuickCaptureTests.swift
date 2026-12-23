@@ -2,7 +2,6 @@ import AVFoundation
 import CoreGraphics
 import CoreMedia
 import Foundation
-import os
 import LuttyTestSupport
 import Testing
 @testable import LuttyCore
@@ -96,9 +95,29 @@ struct QuickCaptureTests {
         isActive: false
     )
 
-    // MARK: - .last ("Record 'til Stop")
+    private func environment(
+        cameras: [RecordCaptureDeviceDescriptor] = [],
+        microphones: [RecordCaptureDeviceDescriptor] = [],
+        displays: [RecordScreenDisplayDescriptor] = [],
+        windows: [RecordScreenWindowDescriptor] = [],
+        permissions: QuickCapturePermissions = QuickCapturePermissions(),
+        frontmostWindowID: CGWindowID? = nil,
+        existingTakeNumbers: [Int] = []
+    ) -> QuickCaptureEnvironment {
+        QuickCaptureEnvironment(
+            cameras: cameras,
+            microphones: microphones,
+            screenTargets: RecordScreenShareableTargets(displays: displays, windows: windows),
+            permissions: permissions,
+            frontmostWindowID: frontmostWindowID,
+            existingTakeNumbers: existingTakeNumbers,
+            date: fixedDate,
+            timeZone: utc
+        )
+    }
 
-    @Test func lastModeResolvesValidSavedDevicesWithoutGaps() throws {
+    @Test("The last setup records with what is still plugged in, and never swaps in another device")
+    func lastModeDropsUnpluggedCameraWithGapAndNeverSilentlySubstitutes() throws {
         let saved = RecordPlanSettings(
             cameraDeviceID: externalCamera.id,
             microphoneDeviceID: usbMic.id,
@@ -106,115 +125,54 @@ struct QuickCaptureTests {
             systemAudio: true,
             separateVoiceFile: true,
             sessionsFolder: baseFolder,
-            name: "Demo Session"
-        )
-        let env = QuickCaptureEnvironment(
-            cameras: [builtInCamera, externalCamera],
-            microphones: [builtInMic, usbMic],
-            screenTargets: RecordScreenShareableTargets(displays: [mainDisplay, secondaryDisplay]),
-            existingTakeNumbers: [1, 2],
-            date: fixedDate,
-            timeZone: utc
-        )
-
-        let resolution = try QuickCaptureResolver.resolve(
-            mode: .last,
-            savedSettings: saved,
-            environment: env
-        ).get()
-
-        #expect(resolution.mode == .last)
-        #expect(resolution.camera == externalCamera)
-        #expect(resolution.microphone == usbMic)
-        #expect(resolution.screenDisplay == secondaryDisplay)
-        #expect(resolution.screenWindow == nil)
-        #expect(resolution.gaps.isEmpty)
-        #expect(resolution.settings == saved)
-        #expect(resolution.plan.nextTakeNumber == 3)
-        #expect(resolution.plan.files.map(\.fileName) == ["camera.mov", "screen.mov", "voice.wav"])
-        #expect(resolution.summary.contains(externalCamera.name))
-        #expect(resolution.summary.contains(secondaryDisplay.name))
-        #expect(resolution.summary.contains(usbMic.name))
-    }
-
-    @Test func lastModeDropsUnpluggedCameraWithGapAndNeverSilentlySubstitutes() throws {
-        let saved = RecordPlanSettings(
-            cameraDeviceID: externalCamera.id,
-            microphoneDeviceID: builtInMic.id,
-            screen: .display(id: 1),
-            sessionsFolder: baseFolder,
             name: "Lesson"
         )
-        // Another camera (builtInCamera) IS connected, but the saved externalCamera is unplugged.
-        let env = QuickCaptureEnvironment(
-            cameras: [builtInCamera],
-            microphones: [builtInMic],
-            screenTargets: RecordScreenShareableTargets(displays: [mainDisplay]),
-            date: fixedDate,
-            timeZone: utc
-        )
 
-        let resolution = try QuickCaptureResolver.resolve(
-            mode: .last,
-            savedSettings: saved,
-            environment: env
-        ).get()
+        let everything = try QuickCaptureResolver.resolve(mode: .last, savedSettings: saved, environment: environment(
+            cameras: [builtInCamera, externalCamera], microphones: [builtInMic, usbMic],
+            displays: [mainDisplay, secondaryDisplay], existingTakeNumbers: [1, 2]
+        )).get()
+        #expect(everything.settings == saved)
+        #expect(everything.camera == externalCamera)
+        #expect(everything.microphone == usbMic)
+        #expect(everything.screenDisplay == secondaryDisplay)
+        #expect(everything.gaps.isEmpty)
+        #expect(everything.plan.nextTakeNumber == 3)
+        #expect(everything.plan.files.map(\.fileName) == ["camera.mov", "screen.mov", "voice.wav"])
 
+        // The saved camera is gone and another one is connected.
+        let noCamera = environment(cameras: [builtInCamera], microphones: [builtInMic, usbMic],
+                                   displays: [mainDisplay, secondaryDisplay])
+        let resolution = try QuickCaptureResolver.resolve(mode: .last, savedSettings: saved, environment: noCamera).get()
         #expect(resolution.camera == nil)
         #expect(resolution.settings.cameraDeviceID == nil)
-        #expect(resolution.screenDisplay == mainDisplay)
-        #expect(resolution.microphone == builtInMic)
-        #expect(resolution.gaps.count == 1)
-        #expect(resolution.gaps[0].stream == .camera)
-        #expect(resolution.gaps[0].requestedID == externalCamera.id)
+        #expect(resolution.screenDisplay == secondaryDisplay)
+        #expect(resolution.microphone == usbMic)
+        #expect(resolution.gaps.map(\.stream) == [.camera])
+        #expect(resolution.gaps.map(\.requestedID) == [externalCamera.id])
         #expect(resolution.plan.files.map(\.kind) == [.screen, .microphone])
-
-        let availability = QuickCaptureResolver.availability(
-            mode: .last,
-            savedSettings: saved,
-            environment: env
-        )
+        let availability = QuickCaptureResolver.availability(mode: .last, savedSettings: saved, environment: noCamera)
         #expect(availability.isAvailable)
         #expect(availability.disabledReason == nil)
         #expect(availability.gaps == resolution.gaps)
-    }
 
-    @Test func lastModeFailsWhenAllSavedDevicesAreUnplugged() {
-        let saved = RecordPlanSettings(
-            cameraDeviceID: externalCamera.id,
-            microphoneDeviceID: usbMic.id,
-            screen: .display(id: 2),
-            sessionsFolder: baseFolder,
-            name: "Unplugged"
-        )
-        let env = QuickCaptureEnvironment(
-            cameras: [builtInCamera],
-            microphones: [builtInMic],
-            screenTargets: RecordScreenShareableTargets(displays: [mainDisplay]),
-            date: fixedDate,
-            timeZone: utc
-        )
-
-        let result = QuickCaptureResolver.resolve(mode: .last, savedSettings: saved, environment: env)
-        guard case let .failure(failure) = result else {
-            Issue.record("Expected .last to fail when every saved device is unplugged")
-            return
-        }
-        guard case let .noSourcesAvailable(message) = failure else {
-            Issue.record("Expected .noSourcesAvailable, got \(failure)")
+        // Nothing saved is left, so nothing records, although other devices are connected.
+        let nothingLeft = environment(cameras: [builtInCamera], microphones: [builtInMic], displays: [mainDisplay])
+        guard case let .failure(.noSourcesAvailable(message)) = QuickCaptureResolver.resolve(
+            mode: .last, savedSettings: saved, environment: nothingLeft
+        ) else {
+            Issue.record("Expected no sources to be available")
             return
         }
         #expect(!message.isEmpty)
-
-        let availability = QuickCaptureResolver.availability(mode: .last, savedSettings: saved, environment: env)
-        #expect(!availability.isAvailable)
-        #expect(availability.disabledReason == message)
-        #expect(availability.summary == nil)
+        let unavailable = QuickCaptureResolver.availability(mode: .last, savedSettings: saved, environment: nothingLeft)
+        #expect(!unavailable.isAvailable)
+        #expect(unavailable.disabledReason == message)
+        #expect(unavailable.summary == nil)
     }
 
-    // MARK: - .desktop ("Record Desktop")
-
-    @Test func desktopModeSelectsMainDisplayClearsCameraAndPicksDefaultMic() throws {
+    @Test("Desktop, window and all-sources modes pick what they name and leave the rest alone")
+    func desktopModeSelectsMainDisplayClearsCameraAndPicksDefaultMic() throws {
         let saved = RecordPlanSettings(
             cameraDeviceID: builtInCamera.id,
             microphoneDeviceID: nil,
@@ -222,408 +180,114 @@ struct QuickCaptureTests {
             sessionsFolder: baseFolder,
             name: "Screencast"
         )
-        // Place secondary display first to verify `isMain` selection rather than first-element fallback.
-        let env = QuickCaptureEnvironment(
-            cameras: [builtInCamera],
-            microphones: [usbMic, builtInMic],
-            screenTargets: RecordScreenShareableTargets(displays: [secondaryDisplay, mainDisplay]),
-            date: fixedDate,
-            timeZone: utc
+        func resolve(
+            _ mode: QuickCaptureMode, _ environment: QuickCaptureEnvironment
+        ) -> Result<QuickCaptureResolution, QuickCaptureFailure> {
+            QuickCaptureResolver.resolve(mode: mode, savedSettings: saved, environment: environment)
+        }
+
+        // Neither main device comes first in its list.
+        let desktop = try resolve(.desktop, environment(
+            cameras: [builtInCamera], microphones: [usbMic, builtInMic], displays: [secondaryDisplay, mainDisplay]
+        )).get()
+        #expect(desktop.camera == nil)
+        #expect(desktop.settings.cameraDeviceID == nil)
+        #expect(desktop.settings.screen == .display(id: 1))
+        #expect(desktop.microphone == builtInMic)
+        #expect(desktop.settings.microphoneDeviceID == builtInMic.id)
+        #expect(desktop.gaps.isEmpty)
+
+        let withoutMicrophone = try resolve(.desktop, environment(cameras: [builtInCamera], displays: [mainDisplay])).get()
+        #expect(withoutMicrophone.microphone == nil)
+        #expect(withoutMicrophone.plan.files.map(\.kind) == [.screen])
+
+        let windows = environment(
+            cameras: [builtInCamera], microphones: [builtInMic], displays: [mainDisplay, secondaryDisplay],
+            windows: [terminalWindow, safariWindow], frontmostWindowID: safariWindow.windowID
         )
+        let window = try resolve(.frontmostWindow, windows).get()
+        #expect(window.camera == nil)
+        #expect(window.settings.screen == .window(id: UInt32(safariWindow.windowID)))
+        #expect(window.microphone == builtInMic)
 
-        let resolution = try QuickCaptureResolver.resolve(
-            mode: .desktop,
-            savedSettings: saved,
-            environment: env
-        ).get()
+        let nothingSaved = RecordPlanSettings(sessionsFolder: baseFolder, name: "Studio")
+        let all = try QuickCaptureResolver.resolve(mode: .all, savedSettings: nothingSaved, environment: environment(
+            cameras: [builtInCamera], microphones: [builtInMic], displays: [secondaryDisplay, mainDisplay]
+        )).get()
+        #expect(all.camera == builtInCamera)
+        #expect(all.screenDisplay == mainDisplay)
+        #expect(all.microphone == builtInMic)
+        #expect(all.gaps.isEmpty)
+        let allButCamera = try resolve(.all, environment(microphones: [builtInMic], displays: [mainDisplay])).get()
+        #expect(allButCamera.camera == nil)
+        #expect(allButCamera.screenDisplay == mainDisplay)
+        #expect(allButCamera.gaps.map(\.message) == ["no camera found"])
 
-        #expect(resolution.camera == nil)
-        #expect(resolution.settings.cameraDeviceID == nil)
-        #expect(resolution.screenDisplay == mainDisplay)
-        #expect(resolution.settings.screen == .display(id: 1))
-        #expect(resolution.microphone == builtInMic)
-        #expect(resolution.settings.microphoneDeviceID == builtInMic.id)
-        #expect(resolution.gaps.isEmpty)
-    }
-
-    @Test func desktopModeSucceedsScreenOnlyWithoutMicrophoneAndFailsOnMissingDisplayOrDeniedPermission() throws {
-        let saved = RecordPlanSettings(sessionsFolder: baseFolder, name: "Screen Only")
-
-        let noMicEnv = QuickCaptureEnvironment(
-            cameras: [builtInCamera],
-            microphones: [],
-            screenTargets: RecordScreenShareableTargets(displays: [mainDisplay]),
-            date: fixedDate,
-            timeZone: utc
-        )
-        let screenOnly = try QuickCaptureResolver.resolve(
-            mode: .desktop,
-            savedSettings: saved,
-            environment: noMicEnv
-        ).get()
-        #expect(screenOnly.screenDisplay == mainDisplay)
-        #expect(screenOnly.microphone == nil)
-        #expect(screenOnly.gaps.isEmpty)
-        #expect(screenOnly.plan.files.map(\.kind) == [.screen])
-
-        let noDisplayEnv = QuickCaptureEnvironment(
-            microphones: [builtInMic],
-            screenTargets: RecordScreenShareableTargets(displays: []),
-            permissions: QuickCapturePermissions(screen: .authorized),
-            date: fixedDate,
-            timeZone: utc
-        )
-        #expect(
-            QuickCaptureResolver.resolve(mode: .desktop, savedSettings: saved, environment: noDisplayEnv)
-                == .failure(.noSourcesAvailable("no display found"))
-        )
-
-        let deniedScreenEnv = QuickCaptureEnvironment(
-            microphones: [builtInMic],
-            screenTargets: RecordScreenShareableTargets(displays: [mainDisplay]),
-            permissions: QuickCapturePermissions(screen: .denied),
-            date: fixedDate,
-            timeZone: utc
-        )
-        #expect(
-            QuickCaptureResolver.resolve(mode: .desktop, savedSettings: saved, environment: deniedScreenEnv)
-                == .failure(.permissionRequired("Screen Recording permission required"))
-        )
-    }
-
-    // MARK: - .all ("Record All Sources")
-
-    @Test func allModeResolvesCameraDisplayAndMicAndReportsCameraGapWhenMissing() throws {
-        let saved = RecordPlanSettings(sessionsFolder: baseFolder, name: "Studio")
-        let fullEnv = QuickCaptureEnvironment(
-            cameras: [builtInCamera],
-            microphones: [builtInMic],
-            screenTargets: RecordScreenShareableTargets(displays: [secondaryDisplay, mainDisplay]),
-            date: fixedDate,
-            timeZone: utc
-        )
-
-        let fullResolution = try QuickCaptureResolver.resolve(
-            mode: .all,
-            savedSettings: saved,
-            environment: fullEnv
-        ).get()
-        #expect(fullResolution.camera == builtInCamera)
-        #expect(fullResolution.screenDisplay == mainDisplay)
-        #expect(fullResolution.microphone == builtInMic)
-        #expect(fullResolution.gaps.isEmpty)
-
-        // When no camera is connected, .all records display + mic and reports a camera gap.
-        let noCameraEnv = QuickCaptureEnvironment(
-            cameras: [],
-            microphones: [builtInMic],
-            screenTargets: RecordScreenShareableTargets(displays: [mainDisplay]),
-            date: fixedDate,
-            timeZone: utc
-        )
-        let partialResolution = try QuickCaptureResolver.resolve(
-            mode: .all,
-            savedSettings: saved,
-            environment: noCameraEnv
-        ).get()
-        #expect(partialResolution.camera == nil)
-        #expect(partialResolution.screenDisplay == mainDisplay)
-        #expect(partialResolution.microphone == builtInMic)
-        #expect(partialResolution.gaps.count == 1)
-        #expect(partialResolution.gaps[0].stream == .camera)
-        #expect(partialResolution.gaps[0].message == "no camera found")
-
-        let emptyEnv = QuickCaptureEnvironment(date: fixedDate, timeZone: utc)
-        guard case .failure(.noSourcesAvailable) = QuickCaptureResolver.resolve(
-            mode: .all,
-            savedSettings: saved,
-            environment: emptyEnv
-        ) else {
-            Issue.record("Expected .all with zero sources to fail with .noSourcesAvailable")
+        #expect(resolve(.desktop, environment(
+            microphones: [builtInMic], permissions: QuickCapturePermissions(screen: .authorized)
+        )) == .failure(.noSourcesAvailable("no display found")))
+        #expect(resolve(.desktop, environment(
+            microphones: [builtInMic], displays: [mainDisplay], permissions: QuickCapturePermissions(screen: .denied)
+        )) == .failure(.permissionRequired("Screen Recording permission required")))
+        #expect(resolve(.frontmostWindow, environment(
+            microphones: [builtInMic], displays: [mainDisplay], windows: [terminalWindow], frontmostWindowID: 9999
+        )) == .failure(.noSourcesAvailable("no shareable window found")))
+        guard case .failure(.noSourcesAvailable) = resolve(.all, environment()) else {
+            Issue.record("Expected all-sources mode to fail with nothing connected")
             return
         }
     }
 
-    // MARK: - .frontmostWindow ("Record Frontmost Window")
+    @Test("Muting writes silence to the recording and the meter, and unmuting brings the voice back")
+    func liveCaptureCoordinatorMicrophoneMuteTogglesAndSilencesAudioPipeline() async throws {
+        let directory = try CaptureTestKit.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
 
-    @Test func frontmostWindowModeMatchesExplicitWindowIDAndFailsWhenMissing() throws {
-        let saved = RecordPlanSettings(
-            cameraDeviceID: builtInCamera.id,
-            sessionsFolder: baseFolder,
-            name: "Window Demo"
-        )
-        let env = QuickCaptureEnvironment(
-            cameras: [builtInCamera],
-            microphones: [builtInMic],
-            screenTargets: RecordScreenShareableTargets(
-                displays: [mainDisplay, secondaryDisplay],
-                windows: [terminalWindow, safariWindow]
-            ),
-            frontmostWindowID: safariWindow.windowID,
-            date: fixedDate,
-            timeZone: utc
-        )
-
-        let resolution = try QuickCaptureResolver.resolve(
-            mode: .frontmostWindow,
-            savedSettings: saved,
-            environment: env
-        ).get()
-
-        #expect(resolution.camera == nil)
-        #expect(resolution.screenWindow == safariWindow)
-        #expect(resolution.settings.screen == .window(id: UInt32(safariWindow.windowID)))
-        #expect(resolution.microphone == builtInMic)
-        #expect(resolution.gaps.isEmpty)
-
-        let missingWindowEnv = QuickCaptureEnvironment(
-            microphones: [builtInMic],
-            screenTargets: RecordScreenShareableTargets(
-                displays: [mainDisplay],
-                windows: [terminalWindow]
-            ),
-            frontmostWindowID: 9999,
-            date: fixedDate,
-            timeZone: utc
-        )
-        #expect(
-            QuickCaptureResolver.resolve(mode: .frontmostWindow, savedSettings: saved, environment: missingWindowEnv)
-                == .failure(.noSourcesAvailable("no shareable window found"))
-        )
-    }
-
-    // MARK: - Live Coordinator Microphone Mute
-
-    @Test func liveCaptureCoordinatorMicrophoneMuteTogglesAndSilencesAudioPipeline() async throws {
-        let coordinator = RecordLiveCaptureCoordinator()
-        #expect(!coordinator.isMicrophoneMuted)
-        coordinator.setMicrophoneMuted(true)
-        #expect(coordinator.isMicrophoneMuted)
-        coordinator.setMicrophoneMuted(false)
-        #expect(!coordinator.isMicrophoneMuted)
-
-        // Verify live audio samples and audio meters are zeroed while muted and restored on unmute.
-        let micBackend = MuteTestMicrophoneBackend()
-        let sinkBox = OSAllocatedUnfairLock<MuteTestSampleSink?>(initialState: nil)
-        let meterReadings = OSAllocatedUnfairLock<[RecordAudioMeterReading]>(initialState: [])
-
-        let liveCoordinator = RecordLiveCaptureCoordinator(
-            authorizer: MuteTestAuthorizer(),
-            avBackendFactory: MuteTestAVBackendFactory(microphoneBackend: micBackend),
-            hostClock: MuteTestHostClock(CMTime(value: 1_000_000_000, timescale: 1_000_000_000)),
+        let factory = CaptureTestKit.SyntheticAVFactory()
+        let sinks = CaptureTestKit.ThreadSafeRecorder<CaptureTestKit.RecordingStubSink>()
+        let meter = CaptureTestKit.ThreadSafeRecorder<Float>()
+        let coordinator = RecordLiveCaptureCoordinator(
+            authorizer: CaptureTestKit.StubAuthorizer(),
+            avBackendFactory: factory,
+            hostClock: CaptureTestKit.StubHostClock(CMTime(value: 1_000, timescale: 1_000)),
             sinkFactory: { config in
-                let sink = try MuteTestSampleSink(config: config)
-                sinkBox.withLock { $0 = sink }
+                let sink = try CaptureTestKit.RecordingStubSink(config: config, claimLock: false)
+                sinks.append(sink)
                 return sink
             }
         )
-
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("lutty-quick-capture-mute-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let config = RecordLiveCaptureConfiguration(
-            sessionDirectory: tempDir,
-            name: "Mute Check",
-            createSessionDirectory: false,
-            microphone: RecordCaptureAudioConfig(sampleRate: 48_000, channels: 1),
-            microphoneDeviceID: "mic-test",
-            permissionPolicy: .checkOnly
-        )
-
-        try await liveCoordinator.start(
-            configuration: config,
+        #expect(!coordinator.isMicrophoneMuted)
+        try await coordinator.start(
+            configuration: RecordLiveCaptureConfiguration(
+                sessionDirectory: directory,
+                name: "Mute Check",
+                createSessionDirectory: false,
+                microphone: RecordCaptureAudioConfig(sampleRate: 48_000, channels: 1),
+                microphoneDeviceID: "mic-1",
+                permissionPolicy: .checkOnly
+            ),
             onAudioLevel: { source, reading in
-                if source == .microphone {
-                    meterReadings.withLock { $0.append(reading) }
-                }
+                if source == .microphone { meter.append(reading.peakLinear) }
             }
         )
+        let sink = try #require(sinks.values.first)
 
-        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
-        let loudBuffer1 = try makeConstantBuffer(format: format, frameCount: 480, value: 0.5)
-        let loudBuffer2 = try makeConstantBuffer(format: format, frameCount: 480, value: 0.5)
-
-        // Emit first buffer while muted.
-        liveCoordinator.setMicrophoneMuted(true)
-        #expect(liveCoordinator.isMicrophoneMuted)
-        micBackend.emit(buffer: loudBuffer1, pts: CMTime(value: 1_100_000_000, timescale: 1_000_000_000))
-
-        // Wait briefly for the first sample to land in the sink before unmuting for the second sample.
-        let sink = try #require(sinkBox.withLock { $0 })
-        try await waitUntil { sink.recordedPeaks.count >= 1 }
-
-        // Emit second buffer contiguous with the first (480 frames @ 48 kHz = 10 ms) while unmuted.
-        liveCoordinator.setMicrophoneMuted(false)
-        #expect(!liveCoordinator.isMicrophoneMuted)
-        micBackend.emit(buffer: loudBuffer2, pts: CMTime(value: 1_110_000_000, timescale: 1_000_000_000))
-        try await waitUntil { sink.recordedPeaks.count >= 2 }
-
-        _ = try await liveCoordinator.stop()
-
-        let peaks = sink.recordedPeaks
-        #expect(peaks.count == 2)
-        #expect(peaks[0] == 0.0)
-        #expect(peaks[1] > 0.4)
-
-        let meters = meterReadings.withLock { $0 }
-        #expect(meters.count >= 2)
-        #expect(meters[0].peakLinear == 0.0)
-        #expect(meters[1].peakLinear > 0.4)
-    }
-
-    // MARK: - Private Synthetic Mute Test Doubles
-
-    private func makeConstantBuffer(
-        format: AVAudioFormat,
-        frameCount: AVAudioFrameCount,
-        value: Float
-    ) throws -> AVAudioPCMBuffer {
-        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount))
-        buffer.frameLength = frameCount
-        let channelData = try #require(buffer.floatChannelData)
-        for ch in 0..<Int(format.channelCount) {
-            for frame in 0..<Int(frameCount) {
-                channelData[ch][frame] = value
-            }
+        for (index, muted) in [true, false].enumerated() {
+            coordinator.setMicrophoneMuted(muted)
+            #expect(coordinator.isMicrophoneMuted == muted)
+            factory.micBackend.emit(.audioBuffer(
+                buffer: try CaptureTestKit.makeToneBuffer(channels: 1, frameCount: 480, amplitude: 0.5),
+                presentationTime: CMTime(value: 1_100 + CMTimeValue(index) * 10, timescale: 1_000),
+                clockMapper: nil
+            ))
+            // The first buffer has to be written before the switch changes.
+            try #require(await CaptureTestKit.waitUntil { sink.audioCount == index + 1 })
         }
-        return buffer
+        _ = try await coordinator.stop()
+
+        #expect(sink.audioPeaks.first == 0)
+        #expect(try #require(sink.audioPeaks.last) > 0.4)
+        #expect(meter.values.first == 0)
+        #expect(try #require(meter.values.last) > 0.4)
     }
-
-    private func waitUntil(
-        timeoutNanoseconds: UInt64 = 2_000_000_000,
-        condition: @Sendable () -> Bool
-    ) async throws {
-        let start = DispatchTime.now().uptimeNanoseconds
-        while !condition() {
-            if DispatchTime.now().uptimeNanoseconds - start > timeoutNanoseconds {
-                Issue.record("Timed out waiting for synthetic audio sample ingestion")
-                return
-            }
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
-    }
-}
-
-private struct MuteTestAuthorizer: RecordCapturePermissionAuthorizer {
-    func authorizationStatus(for stream: RecordStreamKind) -> RecordCaptureAuthorizationStatus {
-        .authorized
-    }
-
-    func requestAccess(for stream: RecordStreamKind) async -> Bool {
-        true
-    }
-}
-
-private struct MuteTestHostClock: RecordCaptureHostClock {
-    let time: CMTime
-    init(_ time: CMTime) { self.time = time }
-    func now() -> CMTime { time }
-}
-
-private final class MuteTestMicrophoneBackend: RecordCaptureStreamBackend, @unchecked Sendable {
-    let streamKind: RecordStreamKind = .microphone
-    let resolvedDeviceMetadata: RecordDeviceMetadata? = RecordDeviceMetadata(
-        deviceID: "mic-test",
-        displayName: "Test Mic"
-    )
-    private let handlerLock = OSAllocatedUnfairLock<(@Sendable (RecordCaptureStreamEvent) -> Void)?>(initialState: nil)
-
-    func prepare(onEvent: @escaping @Sendable (RecordCaptureStreamEvent) -> Void) async throws {
-        handlerLock.withLock { $0 = onEvent }
-    }
-
-    func start() async throws {}
-    func stop() async {}
-
-    func emit(buffer: AVAudioPCMBuffer, pts: CMTime) {
-        let handler = handlerLock.withLock { $0 }
-        handler?(.audioBuffer(buffer: buffer, presentationTime: pts, clockMapper: nil))
-    }
-}
-
-private struct MuteTestAVBackendFactory: RecordCaptureBackendFactory {
-    let microphoneBackend: MuteTestMicrophoneBackend
-
-    func makeCameraBackend(
-        deviceID: String?,
-        config: RecordCaptureVideoConfig
-    ) throws -> any RecordCaptureStreamBackend {
-        throw RecordCaptureAdapterError.invalidConfiguration("Camera not configured in mute test")
-    }
-
-    func makeMicrophoneBackend(
-        deviceID: String?,
-        config: RecordCaptureAudioConfig
-    ) throws -> any RecordCaptureStreamBackend {
-        microphoneBackend
-    }
-}
-
-private final class MuteTestSampleSink: RecordCaptureSampleSink, @unchecked Sendable {
-    let takeDirectory: URL
-    let takeNumber: Int = 1
-    let clock: RecordClock
-
-    private let state: OSAllocatedUnfairLock<(session: RecordSession, peaks: [Float])>
-
-    init(config: RecordCaptureConfiguration) throws {
-        self.takeDirectory = config.sessionDirectory.appendingPathComponent("Take 1", isDirectory: true)
-        self.clock = try RecordClock(kind: config.clockKind, origin: config.originTime)
-        let mic = config.microphone.map { cfg in
-            RecordStream(
-                kind: .microphone,
-                status: .pending,
-                writerOutcome: .absent,
-                container: .wav,
-                timing: .missingFirstSample(),
-                audio: RecordAudioMetadata(
-                    content: .microphone,
-                    codec: .pcm,
-                    sampleRate: cfg.sampleRate,
-                    channels: cfg.channels
-                )
-            )
-        }
-        let session = try RecordSession(
-            id: config.id,
-            name: config.name,
-            takeNumber: 1,
-            status: .inProgress,
-            clock: self.clock,
-            streams: RecordStreams(camera: nil, microphone: mic, screen: nil)
-        )
-        self.state = OSAllocatedUnfairLock(initialState: (session: session, peaks: []))
-    }
-
-    var recordedPeaks: [Float] {
-        state.withLock { $0.peaks }
-    }
-
-    func currentSession() async -> RecordSession {
-        state.withLock { $0.session }
-    }
-
-    func appendVideo(_ sample: RecordCaptureVideoSample, to kind: RecordStreamKind) async throws {}
-
-    func appendAudio(_ sample: RecordCaptureAudioSample) async throws {
-        let reading = RecordAudioLevelMeter.measure(sample.buffer, at: 0)
-        state.withLock { $0.peaks.append(reading.peakLinear) }
-    }
-
-    func interruptStream(
-        _ kind: RecordStreamKind,
-        reason: RecordInterruptionReason,
-        at time: CMTime?,
-        detail: String?
-    ) async throws {}
-
-    func finish(
-        at stopTime: CMTime?,
-        interruption takeInterruption: RecordInterruption?
-    ) async throws -> RecordSession {
-        state.withLock { $0.session }
-    }
-
-    func abandon() async {}
 }

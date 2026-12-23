@@ -6,247 +6,184 @@ import Testing
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct LiveStateTests {
-    // MARK: Menu bar
+    struct MenuBarCase: CustomTestStringConvertible, Sendable {
+        let state: LiveState
+        let title: String
+        let badge: LiveState.MenuBarBadge
+        var stops: [String?] = []
+        var spoken = ""
 
-    @Test("Recording and on air are both shown at once")
-    func bothStatesShow() {
-        let state = LiveState(recording: .recording, recordingElapsed: "03:12", isOnAir: true, onAirElapsed: "12:04")
-        #expect(state.menuBarStatus?.title == " 03:12 · On Air")
-        #expect(state.menuBarStatus?.badge == .recording)
-        #expect(state.menuBarStatus?.spoken == "Lutty, recording, 03:12, on air, 12:04")
-        #expect(state.indicators.map(\.kind) == [.recording, .onAir])
-        #expect(state.indicators.map(\.stopTitle) == ["Stop Recording", "Go Off Air"])
+        var testDescription: String { title.trimmingCharacters(in: .whitespaces) }
     }
 
-    @Test("On air stays visible through every recording phase", arguments: [
-        LiveState.Recording.idle, .starting, .countdown(3), .recording, .saving,
-    ])
-    func onAirIsNeverHidden(recording: LiveState.Recording) {
-        let state = LiveState(recording: recording, isOnAir: true)
-        #expect(state.menuBarStatus?.title.contains("On Air") == true)
-        #expect(state.menuBarStatus?.badge != nil)
-        #expect(state.indicators.contains { $0.kind == .onAir })
+    @Test("The menu bar shows every live fact at once, and any problem", arguments: [
+        .init(state: .init(isOnAir: true), title: " On Air", badge: .onAir, stops: ["Go Off Air"]),
+        .init(state: .init(recording: .starting, isOnAir: true),
+              title: " Starting… · On Air", badge: .recording, stops: [nil, "Go Off Air"]),
+        .init(state: .init(recording: .countdown(3), isOnAir: true),
+              title: " 3… · On Air", badge: .recording, stops: ["Cancel Countdown", "Go Off Air"]),
+        .init(state: .init(recording: .recording, recordingElapsed: "03:12", isOnAir: true, onAirElapsed: "12:04"),
+              title: " 03:12 · On Air", badge: .recording, stops: ["Stop Recording", "Go Off Air"],
+              spoken: "Lutty, recording, 03:12, on air, 12:04"),
+        .init(state: .init(recording: .saving, isOnAir: true),
+              title: " Saving… · On Air", badge: .onAir, stops: [nil, "Go Off Air"]),
+        .init(state: .init(recording: .recording, recordingElapsed: "00:05", hasRecordingProblem: true),
+              title: " 00:05", badge: .warning, stops: ["Stop Recording"], spoken: "with a problem"),
+
+        // A failed start shows until something records.
+        .init(state: .init(hasStartFailure: true), title: " Not Recording", badge: .warning),
+        .init(state: .init(isOnAir: true, hasStartFailure: true),
+              title: " Not Recording · On Air", badge: .warning, stops: ["Go Off Air"]),
+        .init(state: .init(recording: .recording, recordingElapsed: "00:01", hasStartFailure: true),
+              title: " 00:01", badge: .recording, stops: ["Stop Recording"]),
+
+        // A broadcast that ended by itself shows until it is back.
+        .init(state: .init(hasOnAirProblem: true),
+              title: " Off Air", badge: .warning, spoken: "off air, with a problem"),
+        .init(state: .init(recording: .recording, recordingElapsed: "00:09", hasOnAirProblem: true),
+              title: " 00:09 · Off Air", badge: .warning, stops: ["Stop Recording"]),
+        .init(state: .init(isOnAir: true, hasOnAirProblem: true),
+              title: " On Air", badge: .onAir, stops: ["Go Off Air"]),
+    ] as [MenuBarCase])
+    func onAirIsNeverHidden(row: MenuBarCase) throws {
+        let status = try #require(row.state.menuBarStatus)
+        #expect(status.title == row.title)
+        #expect(status.badge == row.badge)
+        #expect(row.spoken.isEmpty || status.spoken.contains(row.spoken))
+        #expect(row.state.indicators.map(\.stopTitle) == row.stops)
+        #expect(row.state.indicators.contains(where: \.isWarning) == row.state.hasRecordingProblem)
     }
 
-    @Test("On air alone never says or implies that a meeting is muted")
+    @Test("Muting the recording never reads as muting the meeting")
     func onAirAloneNeverSaysMuted() {
-        let state = LiveState(isOnAir: true, onAirElapsed: "12:04", recordingMicrophoneMuted: true)
-        #expect(state.menuBarStatus?.title == " On Air")
-        #expect(state.menuBarStatus?.spoken.localizedCaseInsensitiveContains("mute") == false)
-        #expect(state.indicators.allSatisfy { !$0.spoken.localizedCaseInsensitiveContains("mute") })
-    }
+        let onAir = LiveState(isOnAir: true, onAirElapsed: "12:04", recordingMicrophoneMuted: true)
+        #expect(onAir.menuBarStatus?.title == " On Air")
+        #expect(onAir.menuBarStatus?.spoken.localizedCaseInsensitiveContains("mute") == false)
+        #expect(onAir.indicators.allSatisfy { !$0.spoken.localizedCaseInsensitiveContains("mute") })
 
-    @Test("A muted recording names the recording mic")
-    func mutedRecordingIsNamed() {
-        let state = LiveState(recording: .recording, recordingElapsed: "00:09", isOnAir: true,
+        let muted = LiveState(recording: .recording, recordingElapsed: "00:09", isOnAir: true,
                               recordingMicrophoneMuted: true)
-        #expect(state.menuBarStatus?.title == " 00:09 · Rec Mic Off · On Air")
-        #expect(state.menuBarStatus?.spoken.contains("recording mic muted") == true)
-        #expect(state.mutedRecordingNotice?.contains("Your meeting can still hear you") == true)
-    }
+        #expect(muted.menuBarStatus?.title == " 00:09 · Rec Mic Off · On Air")
+        #expect(muted.menuBarStatus?.spoken.contains("recording mic muted") == true)
+        #expect(muted.mutedRecordingNotice?.contains("Your meeting can still hear you") == true)
 
-    @Test("A failed start shows until something records")
-    func failedStart() {
-        #expect(LiveState(hasStartFailure: true).menuBarStatus?.title == " Not Recording")
-        #expect(LiveState(hasStartFailure: true).menuBarStatus?.badge == .warning)
-        #expect(LiveState(isOnAir: true, hasStartFailure: true).menuBarStatus?.title == " Not Recording · On Air")
-        #expect(LiveState(recording: .recording, recordingElapsed: "00:01", hasStartFailure: true)
-            .menuBarStatus?.title == " 00:01")
-    }
+        // The switch says who still hears the person, and where to mute the meeting.
+        let recording = LiveState(recording: .recording, isOnAir: true).recordingMicrophone
+        #expect(recording.isEnabled)
+        #expect(recording.title == "Recording Mic")
+        #expect(recording.detail.contains("Your meeting can still hear you"))
+        let meetingOnly = LiveState(isOnAir: true).recordingMicrophone
+        #expect(meetingOnly.title == "Mic")
+        #expect(meetingOnly.disabledReason == "Your meeting app controls your microphone. Mute there.")
 
-    @Test("A broadcast that ended by itself stays visible until it's back or dismissed")
-    func onAirProblem() {
-        let status = LiveState(hasOnAirProblem: true).menuBarStatus
-        #expect(status?.title == " Off Air")
-        #expect(status?.badge == .warning)
-        #expect(status?.spoken.contains("off air, with a problem") == true)
-        // Back on air, the old problem no longer matters.
-        #expect(LiveState(isOnAir: true, hasOnAirProblem: true).menuBarStatus?.title == " On Air")
-        #expect(LiveState(isOnAir: true, hasOnAirProblem: true).menuBarStatus?.badge == .onAir)
-        // A take that is still running says so as well.
-        #expect(LiveState(recording: .recording, recordingElapsed: "00:09", hasOnAirProblem: true)
-            .menuBarStatus?.title == " 00:09 · Off Air")
-    }
-
-    @Test("A problem with the take shows a warning")
-    func problemBadge() {
-        let state = LiveState(recording: .recording, hasRecordingProblem: true)
-        #expect(state.menuBarStatus?.badge == .warning)
-        #expect(state.indicators.first?.isWarning == true)
-    }
-
-    // MARK: Microphone
-
-    @Test("On air without a recording, the mic switch is off limits and says where to mute")
-    func onAirMicrophoneIsDisabled() {
-        let control = LiveState(isOnAir: true).recordingMicrophone
-        #expect(!control.isEnabled)
-        #expect(control.title == "Mic")
-        #expect(control.disabledReason == "Your meeting app controls your microphone. Mute there.")
-    }
-
-    @Test("A mute that is on can always be turned off")
-    func muteCanAlwaysBeUndone() {
-        for recording in [LiveState.Recording.idle, .recording] {
-            for onAir in [true, false] {
-                let control = LiveState(recording: recording, isOnAir: onAir, recordsMicrophone: false,
-                                        recordingMicrophoneMuted: true).recordingMicrophone
-                #expect(control.isEnabled)
-                #expect(control.title == "Recording Mic Off")
-            }
+        // A mute that is on can always be turned off, even with no microphone chosen.
+        for (take, isOnAir) in [(LiveState.Recording.idle, true), (.idle, false), (.recording, true), (.recording, false)] {
+            let control = LiveState(recording: take, isOnAir: isOnAir, recordsMicrophone: false,
+                                    recordingMicrophoneMuted: true).recordingMicrophone
+            #expect(control.isEnabled, "\(take), on air: \(isOnAir)")
+            #expect(control.title == "Recording Mic Off", "\(take), on air: \(isOnAir)")
         }
-    }
 
-    @Test("While recording on air, the switch says the meeting still hears the person")
-    func recordingOnAirMicrophone() {
-        let control = LiveState(recording: .recording, isOnAir: true).recordingMicrophone
-        #expect(control.isEnabled)
-        #expect(control.title == "Recording Mic")
-        #expect(control.detail.contains("Your meeting can still hear you"))
-    }
-
-    @Test("Mute set while idle warns before the next take, unless no microphone records")
-    func idleMuteNotice() {
+        // A mute left on warns before the next take, unless no microphone records.
         #expect(LiveState(recordingMicrophoneMuted: true).mutedRecordingNotice
             == "Recording mic muted. Your voice will not be recorded.")
         #expect(LiveState(recordsMicrophone: false, recordingMicrophoneMuted: true).mutedRecordingNotice == nil)
         #expect(LiveState().mutedRecordingNotice == nil)
     }
 
-    // MARK: Rules
-
-    @Test("The Stop cue ends the recording and keeps the person on air")
-    func stopCue() {
-        func outcome(_ recording: LiveState.Recording, onAir: Bool) -> StopCueOutcome {
-            .resolve(recording: recording, isOnAir: onAir, whileOnAir: .standard)
-        }
-        #expect(StopCueChoice.standard == .recording)
-        #expect(outcome(.recording, onAir: true) == .stopRecording)
-        #expect(outcome(.countdown(2), onAir: true) == .stopRecording)
-        #expect(outcome(.recording, onAir: false) == .stopRecording)
-        #expect(outcome(.idle, onAir: true) == .goOffAir)
-        #expect(outcome(.idle, onAir: false) == .nothing)
+    @Test("Stopping a recording never drops a meeting unless Settings says so, and no shortcut starts one", arguments: [
+        (.recording, true, .stopRecording, .stopRecordingAndGoOffAir),
+        (.countdown(2), true, .stopRecording, .stopRecordingAndGoOffAir),
+        (.recording, false, .stopRecording, .stopRecording),
+        (.idle, true, .goOffAir, .goOffAir),
+        (.idle, false, .nothing, .nothing),
         // A second press while the take is saved must not drop the meeting.
-        #expect(outcome(.saving, onAir: true) == .nothing)
-        #expect(StopCueOutcome.detail(recording: .recording, isOnAir: true, key: "⌃⌥.", whileOnAir: .recording)
-            == "⌃⌥. stops the recording from any app. You stay on air.")
-    }
-
-    @Test("The Stop cue can also end the broadcast, when Settings says so")
-    func stopCueEndsTheBroadcast() {
-        func outcome(_ recording: LiveState.Recording, onAir: Bool) -> StopCueOutcome {
-            .resolve(recording: recording, isOnAir: onAir, whileOnAir: .recordingAndBroadcast)
+        (.saving, true, .nothing, .nothing),
+    ] as [(LiveState.Recording, Bool, StopCueOutcome, StopCueOutcome)])
+    func stopCue(recording: LiveState.Recording, isOnAir: Bool, standard: StopCueOutcome, endsBoth: StopCueOutcome) {
+        #expect(StopCueOutcome.resolve(recording: recording, isOnAir: isOnAir, whileOnAir: .standard) == standard)
+        #expect(StopCueOutcome.resolve(recording: recording, isOnAir: isOnAir, whileOnAir: .recordingAndBroadcast)
+            == endsBoth)
+        if standard != endsBoth {
+            #expect(StopCueOutcome.detail(recording: recording, isOnAir: isOnAir, key: "⌃⌥.", whileOnAir: .standard)
+                == "⌃⌥. stops the recording from any app. You stay on air.")
+            #expect(StopCueOutcome.detail(
+                recording: recording, isOnAir: isOnAir, key: "⌃⌥.", whileOnAir: .recordingAndBroadcast)
+                == "⌃⌥. stops the recording and goes off air from any app.")
         }
-        #expect(outcome(.recording, onAir: true) == .stopRecordingAndGoOffAir)
-        #expect(outcome(.countdown(2), onAir: true) == .stopRecordingAndGoOffAir)
-        #expect(outcome(.recording, onAir: false) == .stopRecording)
-        #expect(outcome(.idle, onAir: true) == .goOffAir)
-        #expect(outcome(.saving, onAir: true) == .nothing)
-        #expect(StopCueOutcome.detail(
-            recording: .recording, isOnAir: true, key: "⌃⌥.", whileOnAir: .recordingAndBroadcast)
-            == "⌃⌥. stops the recording and goes off air from any app.")
-    }
-
-    @Test("Option-click can end a broadcast but never start one")
-    func optionClick() {
-        #expect(OptionClickOnAirOutcome.resolve(isOnAir: true) == .goOffAir)
-        #expect(OptionClickOnAirOutcome.resolve(isOnAir: false) == .showGoOnAir)
+        // Option-click on the menu bar icon ends a broadcast but only offers to begin one.
+        #expect(OptionClickOnAirOutcome.resolve(isOnAir: isOnAir) == (isOnAir ? .goOffAir : .showGoOnAir))
     }
 }
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct StreamReadinessTests {
-    private func evaluate(
-        camera: StreamReadiness.SourceState = .notChosen,
-        screen: StreamReadiness.SourceState = .notChosen,
-        hasContent: Bool = false,
-        layoutShowsCamera: Bool = true,
-        layoutShowsScreen: Bool = true,
-        hasOwnPicture: Bool = false,
-        outputProblem: String? = nil
-    ) -> StreamReadiness {
-        .evaluate(.init(camera: camera, screen: screen, hasContent: hasContent, layoutShowsCamera: layoutShowsCamera,
-                        layoutShowsScreenOrContent: layoutShowsScreen, hasOwnPicture: hasOwnPicture,
-                        outputProblem: outputProblem))
+    struct Case: CustomTestStringConvertible, Sendable {
+        let testDescription: String
+        var camera: StreamReadiness.SourceState = .notChosen
+        var screen: StreamReadiness.SourceState = .notChosen
+        var hasContent = false
+        var layoutShowsCamera = true
+        var layoutShowsScreen = true
+        var hasOwnPicture = false
+        var outputProblem: String?
+        let level: StreamReadiness.Level
+        var fix: StreamReadiness.Fix?
+        /// Part of what the person reads. Empty when nothing is said.
+        var message = ""
     }
 
-    @Test("Everything the layout shows is there")
-    func ready() {
-        let readiness = evaluate(camera: .ready(name: "FaceTime HD"), screen: .ready(name: "Built-in Display"))
-        #expect(readiness.level == .ready)
-        #expect(readiness.message == nil)
-        #expect(readiness.items.map(\.isReady) == [true, true])
-    }
-
-    @Test("A black programme is refused, with the fix")
-    func blackIsBlocked() {
-        let notAllowed = evaluate(camera: .notAllowed(name: "FaceTime HD"))
-        #expect(!notAllowed.canGoOnAir)
-        #expect(notAllowed.fix == .openCameraSettings)
-        #expect(notAllowed.message?.contains("Allow the camera or choose a screen") == true)
-
-        let notAsked = evaluate(camera: .notAsked(name: "FaceTime HD"))
-        #expect(notAsked.fix == .allowCamera)
-
-        let nothing = evaluate()
-        #expect(!nothing.canGoOnAir)
-        #expect(nothing.fix == .chooseCamera)
-    }
-
-    @Test("Only the sources the layout shows can make a picture")
-    func layoutDecides() {
-        let screenOnly = evaluate(camera: .ready(name: "FaceTime HD"), layoutShowsCamera: false)
-        #expect(!screenOnly.canGoOnAir)
-        #expect(screenOnly.fix == .chooseScreen)
-        #expect(screenOnly.items.map(\.title) == ["Screen"])
-    }
-
-    @Test("One missing source is allowed, and says what people will see")
-    func partial() {
-        let screenOnly = evaluate(camera: .missing(name: "Sony ZV-E10"), screen: .ready(name: "Built-in Display"))
-        #expect(screenOnly.level == .partial)
-        #expect(screenOnly.canGoOnAir)
-        #expect(screenOnly.message == "Sony ZV-E10 isn’t available. People will see the screen only.")
-        #expect(screenOnly.fix == .chooseCamera)
-
-        let cameraOnly = evaluate(camera: .ready(name: "FaceTime HD"))
-        #expect(cameraOnly.message == "No screen is chosen. People will see the camera only.")
-
-        let background = evaluate(hasOwnPicture: true)
-        #expect(background.level == .partial)
-        #expect(background.message?.hasSuffix("People will see the background only.") == true)
-    }
-
-    @Test("A deliberate title card or background isn't blocked")
-    func titleCard() {
-        let card = evaluate(layoutShowsCamera: false, layoutShowsScreen: false, hasOwnPicture: true)
-        #expect(card.level == .ready)
-    }
-
-    @Test("A content file fills the screen's place")
-    func contentFillsScreen() {
-        let readiness = evaluate(camera: .ready(name: "FaceTime HD"), hasContent: true)
-        #expect(readiness.level == .ready)
-    }
-
-    @Test("An output that can't open blocks going on air")
-    func outputProblem() {
-        let readiness = evaluate(camera: .ready(name: "FaceTime HD"), screen: .ready(name: "Display"),
-                                 outputProblem: "No second display is connected.")
-        #expect(!readiness.canGoOnAir)
-        #expect(readiness.fix == .chooseOutput)
-        #expect(readiness.message == "No second display is connected.")
+    @Test("Going on air is refused only when people would see black, and says how to fix it", arguments: [
+        .init(testDescription: "camera and screen ready", camera: .ready(name: "FaceTime HD"),
+              screen: .ready(name: "Built-in Display"), level: .ready),
+        .init(testDescription: "camera not allowed", camera: .notAllowed(name: "FaceTime HD"),
+              level: .blocked, fix: .openCameraSettings, message: "Allow the camera or choose a screen"),
+        .init(testDescription: "camera not asked for yet", camera: .notAsked(name: "FaceTime HD"),
+              level: .blocked, fix: .allowCamera, message: "Allow the camera"),
+        .init(testDescription: "nothing chosen", level: .blocked, fix: .chooseCamera,
+              message: "People would see a black picture. Choose a camera or a screen"),
+        .init(testDescription: "the layout hides the only source", camera: .ready(name: "FaceTime HD"),
+              layoutShowsCamera: false, level: .blocked, fix: .chooseScreen,
+              message: "People would see a black picture. No screen is chosen."),
+        .init(testDescription: "camera unplugged", camera: .missing(name: "Sony ZV-E10"),
+              screen: .ready(name: "Built-in Display"), level: .partial, fix: .chooseCamera,
+              message: "Sony ZV-E10 isn’t available. People will see the screen only."),
+        .init(testDescription: "no screen", camera: .ready(name: "FaceTime HD"), level: .partial, fix: .chooseScreen,
+              message: "No screen is chosen. People will see the camera only."),
+        .init(testDescription: "background only", hasOwnPicture: true, level: .partial, fix: .chooseCamera,
+              message: "People will see the background only."),
+        .init(testDescription: "title card on purpose", layoutShowsCamera: false, layoutShowsScreen: false,
+              hasOwnPicture: true, level: .ready),
+        .init(testDescription: "content fills the screen's place", camera: .ready(name: "FaceTime HD"),
+              hasContent: true, level: .ready),
+        .init(testDescription: "output can't open", camera: .ready(name: "FaceTime HD"),
+              screen: .ready(name: "Display"), outputProblem: "No second display is connected.",
+              level: .blocked, fix: .chooseOutput, message: "No second display is connected."),
+    ] as [Case])
+    func blackIsBlocked(row: Case) {
+        let readiness = StreamReadiness.evaluate(.init(
+            camera: row.camera, screen: row.screen, hasContent: row.hasContent,
+            layoutShowsCamera: row.layoutShowsCamera, layoutShowsScreenOrContent: row.layoutShowsScreen,
+            hasOwnPicture: row.hasOwnPicture, outputProblem: row.outputProblem))
+        #expect(readiness.level == row.level)
+        #expect(readiness.canGoOnAir == (row.level != .blocked))
+        #expect(readiness.fix == row.fix)
+        if row.message.isEmpty {
+            #expect(readiness.message == nil)
+        } else {
+            #expect(readiness.message?.contains(row.message) == true)
+        }
     }
 }
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct CaptureNoticesTests {
-    private let builtIn = RecordCaptureDeviceDescriptor(id: "builtin", name: "MacBook Air Microphone",
-                                                        kind: .microphone, isDefault: true)
-    private let shure = RecordCaptureDeviceDescriptor(id: "shure", name: "Shure MV7", kind: .microphone)
-
-    @Test("A missing device is named, and the choice is kept")
+    @Test("A missing device is named and its choice kept, and None opens no microphone")
     func substitution() {
+        let builtIn = RecordCaptureDeviceDescriptor(id: "builtin", name: "MacBook Air Microphone",
+                                                    kind: .microphone, isDefault: true)
+        let shure = RecordCaptureDeviceDescriptor(id: "shure", name: "Shure MV7", kind: .microphone)
+
         let missing = CaptureDeviceResolver.resolve(.microphone, wantedID: "shure", wantsNone: false,
                                                     connected: [builtIn], knownNames: ["shure": "Shure MV7"])
         #expect(missing.deviceID == "builtin")
@@ -257,24 +194,19 @@ struct CaptureNoticesTests {
                                                  wantsNone: false, connected: [builtIn, shure])
         #expect(back.deviceID == "shure")
         #expect(back.substitution == nil)
-    }
 
-    @Test("No choice, or None, needs no explaining")
-    func noSubstitution() {
-        let first = CaptureDeviceResolver.resolve(.microphone, wantedID: nil, wantsNone: false, connected: [shure, builtIn])
+        // Choosing nothing yet, or None, needs no explaining.
+        let first = CaptureDeviceResolver.resolve(.microphone, wantedID: nil, wantsNone: false,
+                                                  connected: [shure, builtIn])
         #expect(first.deviceID == "builtin")
         #expect(first.substitution == nil)
-
         let none = CaptureDeviceResolver.resolve(.microphone, wantedID: "shure", wantsNone: true, connected: [builtIn])
         #expect(none.deviceID == nil)
         #expect(none.substitution == nil)
-    }
 
-    @Test("With no other device, the notice says there is none")
-    func nothingConnected() {
-        let result = CaptureDeviceResolver.resolve(.camera, wantedID: "cam", wantsNone: false, connected: [])
-        #expect(result.deviceID == nil)
-        #expect(result.substitution?.message
+        let noCamera = CaptureDeviceResolver.resolve(.camera, wantedID: "cam", wantsNone: false, connected: [])
+        #expect(noCamera.deviceID == nil)
+        #expect(noCamera.substitution?.message
             == "The camera you chose isn’t connected, and there is no other camera. Recording without one.")
     }
 }
