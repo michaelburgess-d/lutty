@@ -422,8 +422,9 @@ struct ShotMatchTests {
                                                reference: ShotMatchInput(url: referenceURL, grade: matched(nil)),
                                                referenceMode: .graded, options: plain).parameters
             }
-            let blackout: [Int: UInt8] = [6: 0, 7: 0, 8: 0], flash: [Int: UInt8] = [9: 255, 10: 255, 11: 255]
-            for (kind, target) in [("display", matched(nil)), ("log", logGlow)] {
+            // Not pure black or white, which are never measured. Log keeps both nearer the middle.
+            for (kind, target, dark, bright) in [("display", matched(nil), UInt8(10), UInt8(235)), ("log", logGlow, 45, 150)] {
+                let blackout = [6: dark, 7: dark, 8: dark], flash = [9: bright, 10: bright, 11: bright]
                 let steady = try await measured("\(kind)-steady.mov", target, odd: [:])
                 for (name, odd) in [("black", blackout), ("flash", flash)] {
                     let other = try await measured("\(kind)-\(name).mov", target, odd: odd)

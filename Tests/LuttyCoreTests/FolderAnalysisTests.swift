@@ -95,7 +95,7 @@ struct FolderAnalysisTests {
             }
             #expect(deep.map(\.path) == [link.standardizedFileURL.appending(path: "nested/deep.png").path])
 
-            let copied = try await contentsReportedWhileCopying(["pic", "tu", "re"], into: photos)
+            let copied = try await contentsReportedWhileCopying(["p", "ic", "t", "u", "re"], into: photos)
             #expect(copied == "picture")
         }
     }

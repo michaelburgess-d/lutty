@@ -100,9 +100,8 @@ func writeMovie(_ url: URL, videoSeconds: Double, sounds: [MovieSound]) async th
         writer.add(video)
     }
     let formats = try sounds.map { sound in
-        // More than two channels need a layout.
-        let layout = kAudioChannelLayoutTag_DiscreteInOrder | AudioChannelLayoutTag(sound.channels)
-        if sound.channels > 2, let layout = AVAudioChannelLayout(layoutTag: layout) {
+        // Four channels need a layout, and one that folds down to stereo, or their sound would never be heard.
+        if sound.channels == 4, let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_Quadraphonic) {
             return AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(sound.rate), interleaved: true,
                                  channelLayout: layout)
         }
