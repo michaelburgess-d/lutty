@@ -153,7 +153,7 @@ Automated tests assert only on small, stable measurements. Timings on real media
 
 ### Tests
 
-- The suite is split into fast, media and soak tiers, as section 1b of `OPEN_ISSUES.md` describes, with a time limit on every suite.
+- The suite is split into fast, media and soak tiers with a time limit on every suite.
 - Measure the fast tier against a one-minute goal using the wrapper’s CPU and serial media phases.
 - No test is skipped without a recorded reason; no test is known to fail intermittently.
 - Cover high-impact failures using small generated data within the 720-test limit.
@@ -198,7 +198,7 @@ Following `AGENTS.md`:
 - Every row in the failure inventory has a test, a documented limit, or a fix with a test.
 - The soak scripts run for an hour with no failure and flat memory.
 - Every budget is met, or the miss is recorded with its cause and accepted by the owner.
-- A clean build has no warnings; build and incremental build times are recorded against the figures in `OPEN_ISSUES.md`.
+- A clean build has no warnings; build and incremental build times are recorded against a full debug build of 178 s and incremental builds of 15 to 45 s.
 - No source file in the app or core is over the agreed size without a recorded reason.
 - A project saved by this build reopens intact. Unsupported data is preserved without attempting migration.
 - A person completes a hands-on checklist for what cannot be automated: quitting mid-work, permissions revoked, devices unplugged, sleep and wake.
