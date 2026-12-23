@@ -82,26 +82,39 @@ public enum PickOrder {
         switch pile {
         case .all: return pictures.map { PickRow(id: $0.id, members: [$0.id]) }
         case .picks: return pictures.filter { $0.mark == .pick }.map { PickRow(id: $0.id, members: [$0.id]) }
-        case .review: break
+        case .review: return steady(review(pictures), shown: shown, current: current)
         }
-        let settled = settledBursts(pictures)
-        let open = pictures.filter { $0.mark == .unmarked && !$0.isHandled && !($0.burst.map(settled.contains) ?? false) }
-        var bursts: [String: [PickCandidate<ID>]] = [:]
-        for picture in open { if let burst = picture.burst { bursts[burst, default: []].append(picture) } }
+    }
 
-        // Zero is the main part. One to four camera stars come before it and weak pictures after it.
-        var tiers: [Int: [PickRow<ID>]] = [:], seen: Set<String> = []
-        for picture in open {
-            var head = picture, members = [picture.id]
-            if let burst = picture.burst, let all = bursts[burst] {
-                guard seen.insert(burst).inserted else { continue }
-                head = all.reduce(all[0]) { isBetter($1, than: $0) ? $1 : $0 }
-                members = [head.id] + all.map(\.id).filter { $0 != head.id }
+    /// The rows of the review pile in their own order, before anything keeps its place.
+    public static func review<ID>(_ pictures: [PickCandidate<ID>]) -> [PickRow<ID>] {
+        let settled = settledBursts(pictures)
+        // Works with places instead of copies, because this runs after every mark on a whole shoot.
+        var members: [String: [Int]] = [:], open: [Int] = []
+        for (index, picture) in pictures.enumerated() where picture.mark == .unmarked && !picture.isHandled {
+            guard let burst = picture.burst else {
+                open.append(index)
+                continue
             }
-            let tier = head.cameraStars > 0 ? -min(4, head.cameraStars) : head.isWeak ? 1 : 0
-            tiers[tier, default: []].append(PickRow(id: head.id, members: members))
+            guard !settled.contains(burst) else { continue }
+            // A burst has the place of its first picture.
+            if members[burst] == nil { open.append(index) }
+            members[burst, default: []].append(index)
         }
-        let sorted = tiers.keys.sorted().flatMap { tiers[$0] ?? [] }
+        // Zero is the main part. One to four camera stars come before it and weak pictures after it.
+        var tiers: [Int: [PickRow<ID>]] = [:]
+        for index in open {
+            let all = pictures[index].burst.flatMap { members[$0] } ?? [index]
+            let head = all.dropFirst().reduce(index) { isBetter(pictures[$1], than: pictures[$0]) ? $1 : $0 }
+            let tier = pictures[head].cameraStars > 0 ? -min(4, pictures[head].cameraStars) : pictures[head].isWeak ? 1 : 0
+            tiers[tier, default: []].append(PickRow(id: pictures[head].id,
+                                                    members: [pictures[head].id] + all.filter { $0 != head }.map { pictures[$0].id }))
+        }
+        return tiers.keys.sorted().flatMap { tiers[$0] ?? [] }
+    }
+
+    /// `sorted` with the rows up to the picture in view, and the next few, where they were in `shown`.
+    public static func steady<ID>(_ sorted: [PickRow<ID>], shown: [PickRow<ID>], current: ID?) -> [PickRow<ID>] {
         guard let current, let now = shown.firstIndex(where: { $0.members.contains(current) }) else { return sorted }
 
         let steady = shown[...min(shown.count - 1, now + steadyAhead)].map(\.id)

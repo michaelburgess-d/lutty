@@ -116,17 +116,20 @@ public enum CullBrowsing {
 
     /// The rows of a pile or list, in the order Cull and `media cull list` show them.
     ///
+    /// `review` is the review pile's own order when it is known already.
     /// `shown` and `current` are the rows on screen and the picture in view. The one in view keeps its row until the
     /// person moves on, also when it no longer belongs there.
     public static func rows(_ filter: CullFilter, of pictures: [PickCandidate<URL>], analyses: [URL: CullAnalysis],
                             membership: [URL: CullGroup], shown: [PickRow<URL>] = [],
-                            current: URL? = nil) -> [PickRow<URL>] {
+                            current: URL? = nil, review: [PickRow<URL>]? = nil) -> [PickRow<URL>] {
         var rows: [PickRow<URL>]
-        if let pile = filter.pile {
+        if filter == .unreviewed {
             // When the best of a burst is rejected, the next one takes over its place.
             let open = Set(pictures.lazy.filter { $0.mark == .unmarked }.map(\.id))
             let places = shown.map { row in PickRow(id: row.members.first(where: open.contains) ?? row.id, members: row.members) }
-            rows = PickOrder.rows(pile, of: pictures, shown: places, current: current)
+            rows = PickOrder.steady(review ?? PickOrder.review(pictures), shown: places, current: current)
+        } else if let pile = filter.pile {
+            rows = PickOrder.rows(pile, of: pictures)
         } else {
             rows = pictures.filter { picture in
                 switch filter {
