@@ -4,6 +4,9 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **Camera stars** — Photos you gave five stars on the camera are already ★5 when you add them.
+- **Faster Cull** — Three piles, bursts that count once, and one button to style your five-star photos.
+- **RAW and JPEG together** — A RAW and its JPEG show as one picture, and both files are kept.
 - **Older projects and styles** — Lutty no longer reads the library from version 1.1, or offers to bring in edits, styles, recipes and Talk projects saved before projects existed. Composite files and folders of Reel settings still open.
 - **Healing across strong edges** — Spot Heal and the Healing Brush leave fewer vivid patches, such as deep blue, where a dark detail is copied from a brightly coloured area.
 - **`project import`** — The command `project import-legacy` is now `project import`. It makes a project from a Composite file or a folder of Reel settings.
