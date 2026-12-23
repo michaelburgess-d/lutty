@@ -1,6 +1,8 @@
-# Video Scopes and Viewer Overlays
+# 181 · Professional scopes and monitoring
 
-> **UX overhaul follow-ons (6 Dec 2026):** Viewer controls such as Compare and zoom live in the transport's Preview group (O-17, [plan 66](66-transport-and-preview-UI-NEXT.md) UX-029, and [plan 69](69-picture-tab-UI-NEXT.md) UX-060). Scopes should adopt that placement instead of a separate top-right viewer bar.
+**DEFER.** [Exposure guidance](60-exposure-guidance-NEXT.md) ships independently. Reuse its measurements. Revisit this design if people repeatedly need precise traces to finish a job. Keep diagnostic controls optional.
+
+> **UX overhaul follow-ons (6 Dec 2026):** Viewer controls such as Compare and zoom live in the transport's Preview group (O-17, plan 66 UX-029, and plan 69 UX-060). Scopes should adopt that placement instead of a separate top-right viewer bar.
 
 Live GPU video scopes—luma waveform, RGB parade, vectorscope, and histogram—plus false colour and zebra overlays on the viewer, computed directly from the same rendered frame the user sees. Scopes support SDR (IRE), HDR/EDR (nits with display headroom), and scene-referred (stops) scales, link directly to viewer pixel hover and vectorscope sampling, and overlay Auto and shot-matching references without stalling 4K playback.
 

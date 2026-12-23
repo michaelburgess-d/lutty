@@ -1,10 +1,10 @@
 # Live Legibility and Show Keys
 
-Make a shared screen readable and reproducible for people watching on a downscaled Zoom or Teams feed: an amplified cursor with click feedback, a laser/annotate overlay, a spotlight, smooth follow-cursor zoom, and on-screen display of the shortcuts being pressed. Everything renders live into the Stream/Composite picture, is controllable from the menu bar ([Plan 118](118-menu-bar-companion-and-quick-capture-NEXT.md)), and — as a hard design requirement — is configurable element by element, because legibility aids easily go overboard. Approved for `-NEXT` on 7 Dec 2026 as part of the live technical educator set (plans 118–124).
+Make a shared screen readable and reproducible for people watching on a downscaled Zoom or Teams feed: an amplified cursor with click feedback, a laser/annotate overlay, a spotlight, smooth follow-cursor zoom, and on-screen display of the shortcuts being pressed. Everything renders live into the Stream/Composite picture, is controllable from the menu bar (Plan 118), and — as a hard design requirement — is configurable element by element, because legibility aids easily go overboard. Approved for `-NEXT` on 7 Dec 2026 as part of the live technical educator set (plans 118–124).
 
 ## Why
 
-A 4K desktop of code and terminal text, sent through a meeting app at 1080p (or watched in a quarter-size window or on a phone), is often simply unreadable. The cursor vanishes, clicks are invisible, and learners cannot tell which shortcut produced what they just saw. Lutty already samples a 30 Hz pointer log in Capture ([Plan 82](82-record.md)) and zooms on activity after the fact in [Plan 81](81-composite-single-recording-NEXT.md); this plan brings the same ideas into the live picture and adds the keyboard half of the story.
+A 4K desktop of code and terminal text, sent through a meeting app at 1080p (or watched in a quarter-size window or on a phone), is often simply unreadable. The cursor vanishes, clicks are invisible, and learners cannot tell which shortcut produced what they just saw. Lutty already samples a 30 Hz pointer log in Capture (Plan 82) and zooms on activity after the fact in Plan 81; this plan brings the same ideas into the live picture and adds the keyboard half of the story.
 
 ## Experience
 
@@ -75,10 +75,29 @@ lutty-cli composite steps export --session PATH --out steps.md
 
 ## Dependencies
 
-[Plan 80](80-composite-NEXT.md) layouts/focus regions, [Plan 81](81-composite-single-recording-NEXT.md) zoom-on-activity rules, [Plan 82](82-record.md) pointer log and session manifest, [Plan 83](83-stream-NEXT.md) live compositor, [Plan 89](89-record-live-screen-share-and-layout-studio-NEXT.md) TCC flow, [Plan 118](118-menu-bar-companion-and-quick-capture-NEXT.md) toggles.
+Plan 80 layouts/focus regions, Plan 81 zoom-on-activity rules, Plan 82 pointer log and session manifest, Plan 83 live compositor, Plan 89 TCC flow, Plan 118 toggles.
 
 ## Risks and open questions
 
 - Event taps are the most permission- and trust-sensitive part of Lutty so far. The shortcut-only filter and secure-input suppression are release gates, not polish.
 - Overlay latency must stay under one frame of the screen source or the cursor will visibly trail; measure on the slowest supported Mac before enabling zoom smoothing by default.
 - Confirm with the owner whether annotation strokes should also be available in plain video editing (as timed overlays) or stay Record-only; this plan assumes Record/Composite only.
+
+## Stage 4 · Automatically direct a recorded tutorial
+
+In Composite offer **Suggest presentation edits** for a recorded take. Offline analysis can look ahead. Live profiles and on-air controls must remain usable without it.
+
+1. Map pointer samples, clicks, permitted shortcut events and screen geometry through [141](141-edited-sources-and-sync-NEXT.md). Detect slide changes and text regions via [143](143-shoot-search-NEXT.md). Use manual regions if telemetry or OCR is missing.
+2. Suggest focus regions around sustained actions, smooth motion with bounded speed and dwell time, and pull out before scene changes. Avoid following incidental pointer travel. Restyle the cursor only when it was captured separately. Hide click effects over sensitive regions.
+3. Compare slide, demonstration and talking-head layouts over the entire take. Move or hide the camera inset if it obscures the active region, captions or relevant text. Penalise unnecessary switches. Repeat the framing solve for vertical output. Suggest trims for setup and failed demonstrations separately from framing.
+4. Preview an editable list of Composite layout changes, zooms and cuts. Pin, remove or regenerate a section. Commit approved changes as one undoable Automation operation with a CLI plan and apply path. Preserve the recorded files.
+
+Measure active-target visibility, unnecessary zooms per minute and readable text in a 720p proof. Check a fast cursor crossing, idle slide, missing telemetry, screen resize and captions at both aspects. Verify no duplicate cursor, no exposure of private keystrokes and identical change times in preview and export.
+
+## Simple live switching for a solo presenter
+
+Keep direct layout shortcuts. Offer an optional private **Next** preview beside the actual Programme. Stage a saved layout, check the screen crop, then choose **Take** for a cut or short dissolve. Preview changes must never leak to Programme or the recording before Take. Store accepted changes as timed cues for [Finish Recording](178-finish-recording-NEXT.md). If the next source disappears, keep the current programme and explain the problem privately.
+
+Give **Privacy** a distinct menu-bar action and configurable shortcut. Immediately replace the outgoing picture with a local safe slate, suppress live captions, annotations and content playback, and require deliberate resume. Tell the presenter what is still recording. A shared display cannot mute the meeting app's separate microphone. Never imply the audience cannot hear it. Show recording and screen-share status separately. On restart, validate the selected source before resuming.
+
+Verify using the receiving side of a call, including a private Next preview, a pending transition interrupted by Privacy and a disconnected source. Check the actual shared output and recorded cues. [Live captions](124-live-transcription-and-live-captions-NEXT.md), the private transcript and [Replay](166-instant-replay-NEXT.md) must respect their own visibility and retention rules. No broadcast service or studio mixing desk is required.

@@ -86,3 +86,9 @@ Hand-held, 10 to 15 seconds each, XAVC S, SteadyShot Standard unless noted. Then
 ## 6. Before the iPhone app
 
 One question decides it: can the camera send to the iPhone itself? See the first step in [`iphone-app.md`](iphone-app.md).
+
+## 7. Recovery and picture evidence
+
+- For [Plan 99](../99-robustness-performance-and-code-quality-pass-NEXT.md), record the initial camera settings. Interrupt a transfer by cable loss, sleep and quit on separate takes. Compare card contents with complete local files after reconnect. Check for a missing or duplicate import and a partial file marked complete. Never overwrite a setting changed by the photographer while disconnected. Test a different attached camera before accepting a restoration.
+- For [Plan 145](../145-stabilisation-NEXT.md), retain the unmodified clips from part 5 with focal length, orientation, SteadyShot mode and observed subject distance. Compare the same ranges with stabilisation off, picture-only and gyro-assisted. Note any reversed motion or distortion at frame edges.
+- For [Plan 148](../148-raw-development-NEXT.md), collect paired RAW and JPEG, brackets and moving and static bursts under recorded conditions. Keep real HLG HEIF colour checks distinct from transfer-completeness checks. Record what was actually captured and what remains unavailable.

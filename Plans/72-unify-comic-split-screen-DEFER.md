@@ -1,10 +1,12 @@
 # Unify Comic Split-Screen (3-Panel Marvel / Comic Cuts)
 
-> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [68](68-unify-tab-UI-NEXT.md) as UX-245. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns.
+Deferred behind [editable Reel proposals](146-intelligent-reels-NEXT.md). Keep this an optional layout for an existing storyboard. No search, clip extraction or automatic edit may depend on it.
+
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in 68 as UX-245. See plan 65 for the shared patterns.
 
 Create dynamic Marvel-intro / comic-book split-screen reels in Unify that alternate rhythmically between **3 videos on screen in comic panels** and the **middle video expanding ("going big") to full screen**, repeating with modulo wrap-around so even non-multiple-of-3 clip lists end cleanly on the opening video (`(a, b, c) -> b -> (d, e, f) -> e -> (g, a, b) -> a`), with customizable cut geometry, borders, ink keylines, timing, transitions, and Beat Sync.
 
-Owner request, 5 December 2026. Coordinates with [plan 22](22-match-audio.md), [plan 54](54-moments-NEXT.md), [plan 62](62-visual-nle-timeline-UI-NEXT.md), [plan 70](70-unify-auto-edit-and-parts.md), [plan 71](71-unify-storyboard-tweaks.md), [UnifyPlan.swift](../Sources/LuttyCore/Unify/UnifyPlan.swift), [UnifyStyle.swift](../Sources/LuttyCore/Unify/UnifyStyle.swift), [UnifyCompositor.swift](../Sources/LuttyCore/Unify/UnifyCompositor.swift), and [UnifyBrowser.swift](../Sources/LuttyApp/UnifyBrowser.swift).
+Owner request, 5 December 2026. Coordinates with plan 22, plan 54, plan 62, plan 70, plan 71, [UnifyPlan.swift](../Sources/LuttyUnify/UnifyPlan.swift), [UnifyStyle.swift](../Sources/LuttyUnify/UnifyStyle.swift), [UnifyCompositor.swift](../Sources/LuttyUnify/UnifyCompositor.swift), and [UnifyBrowser.swift](../Sources/LuttyApp/UnifyBrowser.swift).
 
 > **Ownership note (`AGENTS.md`, `UNIFY-RESUME.md`):** The Unify generator and tab (`Sources/LuttyCore/Unify/`, `UnifyBrowser.swift`, `UnifyPanel.swift`, `UnifyWorkspace.swift`, `UnifyAutomation.swift`) are owned by the Unify thread (`UNIFY-RESUME.md`). This plan specifies the feature for that thread to schedule and implement. Nothing here should be built by another agent without its agreement.
 
@@ -12,7 +14,7 @@ Owner request, 5 December 2026. Coordinates with [plan 22](22-match-audio.md), [
 
 ## Why
 
-Unify styles currently present one full-screen photo or video at a time ([`UnifyStyle`](../Sources/LuttyCore/Unify/UnifyStyle.swift)). For multi-clip highlight reels, travel recaps, events, and team/cast introductions, creators want an energetic **comic-book / Marvel-style split-screen** rhythm: showing three related shots side by side in styled panels, punching into the center panel at full scale, then bursting back into the next three-panel layout. Hand-keyframing polygons and manually calculating wrap-around sequences in a traditional NLE is slow and error-prone when clips are reordered or Beat Sync changes segment lengths.
+Unify styles currently present one full-screen photo or video at a time ([`UnifyStyle`](../Sources/LuttyUnify/UnifyStyle.swift)). For multi-clip highlight reels, travel recaps, events, and team/cast introductions, creators want an energetic **comic-book / Marvel-style split-screen** rhythm: showing three related shots side by side in styled panels, punching into the center panel at full scale, then bursting back into the next three-panel layout. Hand-keyframing polygons and manually calculating wrap-around sequences in a traditional NLE is slow and error-prone when clips are reordered or Beat Sync changes segment lengths.
 
 ---
 
@@ -63,7 +65,7 @@ Cycle 0                          Solo 0              Cycle 2 (n = 7 wrap)       
 ### 2. Seamless Action Continuity (`Triple -> Solo`)
 
 - During Cycle $k$, the middle panel clip $M = S[(i + 1) \bmod n]$ plays continuously from `tripleSourceStart` through the expand transition and into the Solo segment (`soloSourceStart = tripleSourceStart + tripleDuration` when video duration allows, or Ken Burns motion continues monotonically for stills) — so the viewer sees a single unbroken action as the center panel bursts outward to full screen.
-- When a clip reappears via wrap-around in the closing triple (for example `a` and `b` in `(g, a, b)`), the planner advances `sourceStart` to a second distinct excerpt/moment from [plan 54](54-moments-NEXT.md) / [plan 70](70-unify-auto-edit-and-parts.md) when the clip has enough edited duration, falling back smoothly to the primary window for short clips or photos.
+- When a clip reappears via wrap-around in the closing triple (for example `a` and `b` in `(g, a, b)`), the planner advances `sourceStart` to a second distinct excerpt/moment from plan 54 / plan 70 when the clip has enough edited duration, falling back smoothly to the primary window for short clips or photos.
 
 ### 3. Panel Cut Layouts & Comic Styling
 
@@ -104,8 +106,8 @@ All customization controls live in **Unify › Comic Split** (`unify.comicSplit`
 | **Solo Duration** | `1.5` … `10.0 s` | `3.5 s` | Duration of the expanded hero clip before cutting back to 3 |
 | **Expand Transition (3 -> 1)** | `Expand Middle`, `Pop Zoom`, `Cut`, `Flash Cut`, `Dissolve` | `Expand Middle` (`0.35 s`) | `Expand Middle` smoothly morphs center panel polygon vertices to full screen `[0,0,1,1]` |
 | **Return Transition (1 -> 3)** | `Panel Slam`, `Cut`, `Flash Cut`, `Slide`, `Dissolve` | `Panel Slam` (`0.30 s`) | `Panel Slam` animates dividers snapping cleanly into place |
-| **Triple Audio Mode** | `Hero Panel (Middle)`, `Balanced Mix`, `Music Only` | `Hero Panel (Middle)` | Plays middle clip audio across Triple -> Solo to avoid 3 overlapping voices; mixes cleanly with [Match Audio](22-match-audio.md) |
-| **Subject Framing** | `Auto Subject / Face`, `Center` | `Auto Subject / Face` | Auto-centers each cropped panel on Vision face/salience bounds; respects per-segment nudge overrides ([plan 71](71-unify-storyboard-tweaks.md)) |
+| **Triple Audio Mode** | `Hero Panel (Middle)`, `Balanced Mix`, `Music Only` | `Hero Panel (Middle)` | Plays middle clip audio across Triple -> Solo to avoid 3 overlapping voices; mixes cleanly with Match Audio |
+| **Subject Framing** | `Auto Subject / Face`, `Center` | `Auto Subject / Face` | Auto-centers each cropped panel on Vision face/salience bounds; respects per-segment nudge overrides (plan 71) |
 
 ---
 
@@ -115,7 +117,7 @@ All customization controls live in **Unify › Comic Split** (`unify.comicSplit`
 
 Keep Unify planning 100% pure and deterministic (`Unify.plan(items:options:soundtrack:)`):
 
-- **`UnifyStyle.comicSplit = "comic-split"`:** Registered in [`UnifyStyle`](../Sources/LuttyCore/Unify/UnifyStyle.swift) (`"Comic Split"`, SF Symbol e.g. `rectangle.split.3x1.fill`), with its own `UnifyRecipe` tuned for punchy triple/solo pacing and optional Beat Sync snapping.
+- **`UnifyStyle.comicSplit = "comic-split"`:** Registered in [`UnifyStyle`](../Sources/LuttyUnify/UnifyStyle.swift) (`"Comic Split"`, SF Symbol e.g. `rectangle.split.3x1.fill`), with its own `UnifyRecipe` tuned for punchy triple/solo pacing and optional Beat Sync snapping.
 - **`UnifyComicSplitOptions` (`Codable, Equatable, Sendable`):** Added as `public var comicSplit: UnifyComicSplitOptions?` on `UnifyOptions` (populated with defaults when `style == .comicSplit`), holding layout preset, hero width bias, slant degrees, gutter/border/ink/corner colors and widths, drop shadow, remainder policy, triple/solo durations, expand/return transition modes and durations, audio focus mode, and auto-subject framing flag.
 - **Deterministic Sequence Planner (`ComicSplitSequencePlanner`):**
   - Pure function mapping `[UnifyItem]` + `UnifyComicSplitOptions` (+ optional Plan 54/70 excerpt picks) into ordered sequence entries (`triple(left, center, right, cycleIndex)` and `solo(hero, cycleIndex)`), reusing distinct clip moments when an item appears twice via wrap-around and aligning `solo.sourceStart = triple.center.sourceStart + triple.duration` (clamped safely to edited bounds).
@@ -154,14 +156,14 @@ Preview (`UnifyPreview`) and Export (`UnifyRender`) MUST execute the exact same 
   - `.comicTriple` segments render as a live 3-part mini-triptych thumbnail card (`[a | b | c]`) showing the configured border color/angle and highlighting the middle Hero clip (`b`), alternating with full-frame Solo tiles (`[b]`).
   - Wrap-around segments display a subtle `Wrap` pill (`(g | a | b)`) so the user immediately understands why `a` and `b` close the loop cleanly before ending on `a`.
   - Drag-reordering clips in the selection deterministically replans every triple/hero assignment.
-- **Visual NLE Timeline ([plan 62](62-visual-nle-timeline-UI-NEXT.md)):**
+- **Visual NLE Timeline (plan 62):**
   - `UnifyTimelineAdapter` projects `.comicTriple` segments as stacked 3-strip triptych bars on the Video lane (displaying thumbnails/titles for $L, M, R$ with a center Hero dot), joined to the following Solo bar via an unmistakable **Comic Expand (`⤢`)** transition badge and compact `Comic V-Cut · 12px` effect pill.
 
 ---
 
 ## Undo, Automation & CLI parity
 
-- **Undo & Persistence:** Every Comic Split option edit pushes onto `UnifyWorkspace` undo history and persists cleanly inside the saved Unify project ([plan 71](71-unify-storyboard-tweaks.md)).
+- **Undo & Persistence:** Every Comic Split option edit pushes onto `UnifyWorkspace` undo history and persists cleanly inside the saved Unify project (plan 71).
 - **Automation (`UnifyAutomation.swift`):** Records `.comicSplit` style and `UnifyComicSplitOptions` parameters so Automation workflows and Batch presets reproduce identical Comic Split reels headlessly.
 - **CLI Contract (`lutty-cli unify plan | render`) & Parity:**
   - Accepts `--style comic-split` plus explicit flags:

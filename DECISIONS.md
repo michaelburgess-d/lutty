@@ -31,7 +31,7 @@ These are the owner's standing decisions for Lutty. Read this file before planni
    - Then remove the `-DCI_SILENCE_GL_DEPRECATION` unsafe flag.
    - The Metal Toolchain must be installed on the dev and release Macs when this starts.
 
-5. **Clocks that drift apart in a recording (2026-12-23):** Composite is to correct each stream with the clock speed its recording already saves (`clockRateRatio`), and the files themselves stay as recorded. First record for 30 minutes on real equipment, to check that the saved speeds are right. **Not yet done.**
+5. **Clocks that drift apart in a recording (2026-12-23):** Composite is to correct each stream with the clock speed its recording already saves (`clockRateRatio`), and the files themselves stay as recorded. First record for 30 minutes on real equipment, to check that the saved speeds are right. **Deferred by the owner on 23 December 2026.** It is the first step of [Plan 141](Plans/141-edited-sources-and-sync-NEXT.md).
 
 ## 3. Development machines (2026-12-10)
 
@@ -80,3 +80,10 @@ Experimental work on `experiment/sony-a7c2`. Plan and research: [`Plans/sony-a7c
 ## 7. Performance overhaul (2026-12-22)
 
 **Transition exports use the source frame nearest in time**, as the preview does. Frames beside a cut, or a gap in variable-frame-rate video, can differ by one from earlier versions. The owner accepted this.
+
+## 8. Editing workflows and roadmap (2026-12-23)
+
+- **Keep quick single-video editing and sharing simple.** Multi-clip editing and advanced NLE work belong in a separate tab with their own [deferred plan](Plans/150-multi-clip-editor-DEFER.md). Opening, editing or sharing a single video must never require a sequence or an extra mode choice.
+- Expand the existing plans and mark priority work `-NEXT`. The [roadmap](Plans/README.md) proposes the order and implementation details. This is a planning decision, not approval of individual architectures, model licences or release scope.
+- **Focus on three journeys.** Prioritise a quick first result and easy corrections in Finish Shoot, Finish Recording and Make Collection. Photos, Video, Reel, Record, Lessons and Collections describe activities. They do not require six permanent tabs. Keep automation, speed and reliable delivery common to all three.
+- **Keep specialist workflows separate.** Prioritise simple selective adjustments, accurate automatic output and clear speech. Defer professional scopes, advanced mastering and broadcast infrastructure. Full VFX, 3D and professional audio workstations are outside Lutty's scope. The [roadmap](Plans/README.md) details the split.

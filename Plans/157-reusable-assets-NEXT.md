@@ -1,0 +1,15 @@
+# 157 · Reuse a look, lesson theme or page style
+
+**NEXT.** Save a useful combination where it was made. Offer it alongside existing presets in the next project. No mandatory library import or separate asset-management application.
+
+- **Shoot.** Save a creative look, crop preferences and a delivery set separately from one photograph's exposure, marks and mask coordinates.
+- **Teaching.** Save layout, fonts, colours, logo, title cards, lower thirds, explanatory graphics, intro, outro and optional audio. Use named slots for a new lesson's screen, presenter and title. Never record microphone permissions, private shortcuts or actual student content as defaults.
+- **Collections.** Save a page arrangement, margin preferences and credit typography separately from film identities, exact frames, dialogue and private notes.
+
+## First delivery
+
+Use current looks, layout and text presets as building blocks. Add **Save as theme**, a visual picker, preview on the current work, explicit Apply and Reset. A missing slot, font or asset shows a focused replacement choice. Offer simple background replacement for presenter layouts using an available matte or a sampled solid background, with a plain unaltered fallback. No effects editor is required.
+
+Store a local versioned manifest referencing immutable asset revisions. Copy the approved recipe into the project and collect permitted dependencies for portable use. Updates are explicit. Show exceptions and preview affected outputs before applying a changed theme across a course or collection. Preserve local overrides, original recordings and accepted timing. Support repeatable CLI list, inspect, package, preview and apply operations. Keep undo boundaries per project and report partial results. Never bundle credentials, unrelated source material or private annotations.
+
+Verify a theme on two lessons of different lengths, a missing font and an offline logo. Change a title style across both lessons while retaining an individual caption override. Confirm the first exported edition, unrelated shots and saved clips are unchanged. Check that a look or book template can be reused without opening the originating project.

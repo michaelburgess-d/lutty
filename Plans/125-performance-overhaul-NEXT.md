@@ -1,6 +1,6 @@
 # 125 · Performance overhaul
 
-Experimental branch `experiment/perf-overhaul`. The aim is a clear speed-up in the app and in every `lutty-cli` capability, without changing what either produces.
+The original performance branch merged for v2.1.0. Start with the [next pass on the merged interface](#next-pass-on-the-merged-interface). The earlier targets and results below are the baseline.
 
 ## Rules
 
@@ -196,3 +196,14 @@ python3 Scripts/benchmarks/benchmark_ui_perf.py --app NEW/Lutty.app --out ui.jso
 - **`experiment/sony-a7c2`, camera tags.** Its `tag(of:descriptions:)` and `record(_ tag:for:)` replace `record(_ descriptions:for:revision:)`. Keep this branch's larger limit, `reserve(_:)`, batch `seed(_:)` and concurrent `inspect(_:)`. Reads must keep the Sony freshness test (file revision, `SonyClipInfo.currentDetectorVersion`, and the sidecar's fingerprint when `usesSidecar` is true). The persisted tag cache's revision string must include `SonyClipInfo.currentDetectorVersion`, and a sidecar that arrives later must invalidate the persisted record. Then run `CameraLogDefaultsTests`, `SonyFilesTests` and `MediaMetadataTests`.
 - **`experiment/ux-overhaul`, project saves.** Its "Don't Save" and Discard move the project to the Trash. Close the background project writer for that URL before `trashItem`. Check: edit, quit at once, choose Don't Save, relaunch, and confirm that the project hasn't come back.
 - Whoever merges second also re-checks `WorkspaceLoading`, `VideoEditPanel`, `TimelineEditor`, `VideoFXControls`, `LuttyApp`, `WorkspaceView`, `WorkspaceProject` and `StreamWorkspace`.
+
+## Next pass on the merged interface
+
+Use the v2.1.0 results above. Repeat the same media on both builds, including the same RAW file. Keep accessibility measurements and ordinary interaction timings separate. Record median and p95 time to first picture and final grade, dropped frames, main-thread time, peak memory and cache bytes for cold and warm runs. Retain the targets at the top of this plan.
+
+1. Profile repeated construction in `WorkspaceTray.toolsRow` and layout in `InspectorColumnLayout`. Isolate high-frequency playhead and slider changes from unrelated panels. Reuse recent inspector state with bounded eviction. Check focus and VoiceOver as well as time.
+2. Show an embedded RAW preview labelled as provisional, then replace it with the graded frame for the same selection and revision. Prefetch adjacent items in navigation order. Cancel stale tasks and cap memory. Never show the previous selection as the new one.
+3. Use adaptive preview resolution during drags. Prioritise the visible frame and sound over thumbnails, indexing and model work. On release or pause, refine to the delivery transform and exact time. Scopes and saved frames request the accurate result.
+4. Offer automatic proxies only for sources measured to miss playback budgets. Store the mapping from proxy frames to original timestamps, orientation and colour interpretation. Invalidate on source replacement. A missing original must prevent final export from a proxy. Make space use, cancellation and removal visible in Settings and the CLI.
+
+Drive a rapid A–B–A selection, a 1,000-item folder, 4K log and variable-rate scrubbing, and a Reel draft during indexing. Compare settled frames and exported samples with proxies disabled. Publish misses and causes. Prioritise time to picture over further plain transcode optimisation.

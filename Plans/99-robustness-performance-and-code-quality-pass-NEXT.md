@@ -1,24 +1,35 @@
 # Robustness, Performance and Code Quality Pass
 
-The last pass, run when the planned features are in. It makes the application dependable under bad input and bad luck, measurably fast against stated budgets, and maintainable: smaller files, no warnings, a test suite that finishes, and no known hazards left in the code.
+## First work on the merged app
 
-It follows [95 CLI parity](95-cli-parity-pass.md), [96 Settings](96-settings-and-configuration-pass-UI-NEXT.md), [97 UI polish](97-ui-polish-pass-LATER.md) and [98 Help and tutorials](98-help-and-tutorials-pass-UI-NEXT.md).
+Start these fixes now. The final audit below comes after the release features. Use the [current issues](../Docs/OPEN_ISSUES.md) as leads to reproduce against main, keeping confirmed defects separate from untested risks. Capture the build and fixture for each result.
 
-## Why last, and what must not wait
+### Save, move and recover a project
 
-A hardening pass is most useful when the code has stopped moving. Features added afterwards would undo it.
+1. Exercise Save As with media during a folder scan and a copy. Capture a consistent manifest, edits and referenced Reel and Composite sources at one revision. Wait for the scan or explain the pending files. Stage, reopen and validate before replacing anything. Cancellation must leave the previous destination usable.
+2. Reproduce moving a source used in a Reel and a Composite. Compare the app's `WorkspaceLibrary.applyRelink` with CLI relinking. Use a shared project operation to plan and commit a mapping of stable identities to verified files. Show ambiguous matches and collisions. Update bookmarks, marks, edits, Moments, History, every version and every composition reference together. Support undo and redo for a folder as one change. Refuse a stale plan. A different recording at the same path invalidates derived analysis.
+3. Interrupt at each write boundary. Reopen, play and export both arrangements after moving the original folder offline. Verify source ranges and edits, beyond checking the missing-file list. Exercise a failed second mapping, a read-only project and a cancelled quit.
+4. Run the [Sony recovery checklist](sony-a7c2/camera-checks.md). Preserve verified copies during cable loss, quit or sleep. Offer recovery for a changed camera setting only after checking device identity and its current value. Keep real hardware results separate from simulations.
 
-Two things should **not** wait for this pass, because they slow every piece of work before it:
+### Inspect the delivered file
 
-- **Build and test speed.** `OPEN_ISSUES.md` section 1 calls this the top priority: builds of 3–8 minutes, a test suite that hangs when run in parallel, and no full run on the merged `main`. It should be fixed before the feature plans, not after.
-- **Splitting `LuttyApp.swift`.** At about 3,700 lines, any edit recompiles much of the app. Doing this early makes every later plan cheaper.
+Extend existing preflight and job results. Keep warnings before encoding separate from evidence obtained by decoding the staged output. Provide quick checks for every job and an optional full scan. Use the resolved delivery plan as the expectation.
 
-This pass re-measures both and finishes what is left.
+- **Quick** opens the file independently, checks dimensions, orientation, codec, colour tags, stream inventory, presentation start and end, and decodes the first and last expected pictures and audio where present. Account for edit lists, encoder priming, intended mutes, variable frame duration and still holds. Report sampled coverage.
+- **Full** walks timestamps and decoded media with bounded memory. Compare joins and retimes against the source plan. Flag unexpected black, frozen or silent intervals with timecodes, measured loudness and true peaks. Compare against intentional gaps, title cards and fades. Include mask coverage findings from [144](144-masks-and-portraits-NEXT.md). A black frame alone is no proof of corruption.
+- Block replacement on a failed structural check such as missing required audio or undecodable media. Preserve the old file and explain recovery. Treat content suspicions as reviewable warnings. Cancelling a full scan cannot mark a file verified. For destinations where staging is unavailable explain the checks that remain possible.
+- Show **Inspect** in Jobs with a jump to the questionable interval. Expose the same findings via proposed `lutty-cli export inspect` JSON with check, severity, expected, actual, range, coverage and action. Omit paths and spoken text from diagnostics. Persist the report with the output revision so a later replacement cannot inherit a pass.
+
+Extend existing CLI scenarios with a tiny known flash and tone, then deliberately drop a track, truncate a file and insert an unintended silent interval. The same check must accept an intentional pause. Check a cancelled scan, a failed replacement and app/CLI agreement. Run long scans as benchmarks. [141](141-edited-sources-and-sync-NEXT.md) owns playback equivalence and [142](142-automation-and-cli-NEXT.md) owns operation coverage.
+
+## Final audit
+
+Recheck build time, reliability and resource use after the selected features have landed. Revalidate the historical findings below before allocating work. Use [Plan 125](125-performance-overhaul-NEXT.md) for interaction budgets and [Plan 97](97-ui-polish-pass-NEXT.md) for the hands-on review.
 
 ## Entry conditions
 
 - The feature plans chosen for the release are merged.
-- Passes 95 to 98 are done, so the CLI, settings, interface and tutorials are stable.
+- Inventory the CLI, settings, interface and tutorial changes for this release.
 - The full Swift suite and the CLI suite have each completed on `main` at least once.
 
 ## Part 1: Robustness
@@ -44,7 +55,7 @@ Each condition ends as one of: handled and tested, handled with a known limit th
 
 ### Known hazards already recorded
 
-From `OPEN_ISSUES.md` and `UNIFY-RESUME.md`:
+Historical leads from earlier audits, to recheck against the current build:
 
 - media tests hang on AVFoundation sample reads when run in parallel, and the same blocking pattern may exist in production code;
 - replacing an existing file on a volume without an atomic swap has a race;
@@ -78,7 +89,7 @@ From `OPEN_ISSUES.md` and `UNIFY-RESUME.md`:
 
 Nothing is optimised until it has a number and a budget. The app already has `--profiling`, which writes timed events for layout, decoding, rendering and presentation, and `cache benchmark` in the CLI.
 
-Stage 1 records a baseline on two machines: the development Mac (an M3 with 16 GB) and an M1 Pro, the oldest chip in the supported set. Intel is not supported, by the owner's decision of 4 December 2026. An 8 GB Mac is measured as well, to learn what to warn about, not to set budgets.
+Stage 1 records a baseline on two machines: the development Mac (M2 Max with 64 GB) and an available lower-spec Apple silicon Mac. Intel is not supported, by the owner's decision of 4 December 2026. An 8 GB Mac is measured as well, to learn what to warn about, not to set budgets.
 
 ### Budgets
 
@@ -124,7 +135,7 @@ Automated tests assert only on small, stable measurements. Timings on real media
 
 ### Structure
 
-- **Split `LuttyApp.swift`** into the workspace model, media loading, playback, and one file per page.
+- Review the existing workspace extensions and module boundaries before proposing further file splits.
 - **Split other files over about 1,000 lines** where they hold separable parts: `StyleCLF.swift`, `VideoExport.swift`, `StyleLUT.swift`, `StylePresets.swift`, `ProductionExport.swift`, `WorkspaceOperation.swift`.
 - **One of each thing.** Find duplicated logic and give it one home: the export writer and audio mixer shared by Unify and Composite; envelope and loudness measurement; capture-date reading; cache keys.
 - **Clear layers.** Core has no interface code; the app and the CLI both go through the same core entry points.
@@ -143,10 +154,10 @@ Automated tests assert only on small, stable measurements. Timings on real media
 ### Tests
 
 - The suite is split into fast, media and soak tiers, as section 1b of `OPEN_ISSUES.md` describes, with a time limit on every suite.
-- The fast tier runs in under a minute and in parallel.
+- Measure the fast tier against a one-minute goal using the wrapper’s CPU and serial media phases.
 - No test is skipped without a recorded reason; no test is known to fail intermittently.
-- Core logic added by the feature plans has unit tests on small generated data.
-- A viewer-versus-export parity test exists for every effect.
+- Cover high-impact failures using small generated data within the 720-test limit.
+- Check viewer and export parity in existing parameterised cases or CLI scenarios.
 
 ### Dependencies and licences
 
@@ -177,7 +188,7 @@ Following `AGENTS.md`:
 2. **Audit in parallel.** Research agents that do not build, one per area: file and data safety; media handling; concurrency and cancellation; error handling; performance suspects; structure and duplication; tests; security and privacy. Each reports findings with file and line.
 3. **Independent second review** of the high-severity findings, given the code and not the first reviewer's conclusion.
 4. **The coordinator checks each finding against the code** before it goes on the list.
-5. **Structure first.** File splits are done alone, one module at a time, with no behaviour change, and verified by the full suite. Nothing else is in flight while `LuttyApp.swift` is being split.
+5. **Structure first.** File splits are done alone, one module at a time, with no behaviour change, and verified by the full suite.
 6. **Fix in batches by module,** at most two agents that compile at a time, each owning its files.
 7. **Measure and soak** by the coordinator only: the full serial Swift suite, the full CLI suite, the soak scripts and the performance script.
 
@@ -189,7 +200,7 @@ Following `AGENTS.md`:
 - Every budget is met, or the miss is recorded with its cause and accepted by the owner.
 - A clean build has no warnings; build and incremental build times are recorded against the figures in `OPEN_ISSUES.md`.
 - No source file in the app or core is over the agreed size without a recorded reason.
-- A library saved by each earlier release opens correctly.
+- A project saved by this build reopens intact. Unsupported data is preserved without attempting migration.
 - A person completes a hands-on checklist for what cannot be automated: quitting mid-work, permissions revoked, devices unplugged, sleep and wake.
 
 ## Stages
@@ -212,3 +223,11 @@ Size: **L**.
 - **Memory, not chip, is the likely limit.** The supported set is Apple silicon from M1 Pro up. The heavy features (several video streams, on-device models, 4K) are bounded by memory more than by generation, so the floor is better stated as 16 GB, with a warning on 8 GB Macs.
 - **Agents cannot observe the running app.** Hangs, dropped frames and feel are measured by scripts and the profiler, and confirmed by a person.
 - **Unify belongs to another thread.** Findings there are handed over, not fixed across the boundary.
+
+## Automatic recovery for the three journeys
+
+Include this in the first recovery work. Keep a bounded local history of consistent project checkpoints at significant commits, before bulk apply and before replacement. Reuse the project writer. Include shot and version references, approvals, layout choices, title and caption corrections, collection order, required local assets and any new replacement takes. Distinguish a project checkpoint from a backup of original media. Never prune the last verified copy during a failed save.
+
+Offer **Recover a copy** with timestamp, task and a short change summary. Open beside the current project and flag unavailable originals. Honour explicit Don't Save and project removal. Do not resurrect discarded drafts on relaunch. Expose the same inspect and restore-to-new-path operations to the CLI. Make retention and location visible and bounded.
+
+Interrupt a group treatment, a replacement recording and a book reorder. Restore each and check pins, audio, exact frame choices and the last approved output revision. Simulate disk-full and an offline source. Never replace the current project during inspection or recovery.

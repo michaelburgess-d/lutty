@@ -1,10 +1,10 @@
 # True Multicam
 
-Record two or more cameras of the same person or scene — a face cam, an overhead desk cam, a side angle, a close-up of hands or hardware — as separate synced files, switch between angles live while streaming or recording, and re-cut the angle choices afterwards in Composite without re-syncing anything. This is true multicam (one angle fills the frame at a time), distinct from [Composite](80-composite-NEXT.md) layouts, which show several sources at once. Approved for `-NEXT` on 7 Dec 2026 as part of the live technical educator set (plans 118–124).
+Record two or more cameras of the same person or scene — a face cam, an overhead desk cam, a side angle, a close-up of hands or hardware — as separate synced files, switch between angles live while streaming or recording, and re-cut the angle choices afterwards in Composite without re-syncing anything. This is true multicam (one angle fills the frame at a time), distinct from Composite layouts, which show several sources at once. Originally approved for the educator set. Deferred in the revised schedule until [Plan 141](141-edited-sources-and-sync-NEXT.md) proves single-camera recording sync, discontinuity recovery and matching Composite sound. Then measure drift separately for every angle and test disconnecting one camera without interrupting the others. Angle switching stays in Composite and does not require Plan 150.
 
 ## Why
 
-A technical educator's classic setup is already multicam: face camera for talking, overhead camera for the whiteboard notepad, cables, soldering or a device in hand, maybe a wider room shot. [Plan 82](82-record.md) Capture chooses **a** camera. The workaround — separate recordings aligned by eye, or living with one angle — either costs editing time or loses the close-up at the exact moment it teaches. USB webcams, Continuity Camera and spare phones make the hardware trivial; the missing piece is synced multi-camera capture and angle editing in one place.
+A technical educator's classic setup is already multicam: face camera for talking, overhead camera for the whiteboard notepad, cables, soldering or a device in hand, maybe a wider room shot. Plan 82 Capture chooses **a** camera. The workaround — separate recordings aligned by eye, or living with one angle — either costs editing time or loses the close-up at the exact moment it teaches. USB webcams, Continuity Camera and spare phones make the hardware trivial; the missing piece is synced multi-camera capture and angle editing in one place.
 
 ## Experience
 
@@ -17,7 +17,7 @@ A technical educator's classic setup is already multicam: face camera for talkin
 ### Recording and streaming
 
 - Every camera records its own file (`camera-face.mov`, `camera-overhead.mov`, …) on the shared session clock, plus the screen and microphone streams as in Plan 82, so all material stays re-editable in Composite.
-- **Angle switching** is a live act, not an edit commitment: number keys, the floating strip, global `⌃⌥` cue keys and the menu-bar `Camera Angle` submenu ([Plan 118](118-menu-bar-companion-and-quick-capture-NEXT.md)) cut the programme picture (Stream output and the "switched" preview) to that angle. Each switch is logged as a timed cue in the session manifest.
+- **Angle switching** is a live act, not an edit commitment: number keys, the floating strip, global `⌃⌥` cue keys and the menu-bar `Camera Angle` submenu (Plan 118) cut the programme picture (Stream output and the "switched" preview) to that angle. Each switch is logged as a timed cue in the session manifest.
 - In Stream, angles appear as switchable inputs to the camera slot of the current layout, so a `Slides + Camera` layout can cut its camera corner from Face to Overhead mid-explanation while the slides stay put.
 - Optional **auto-switch assist** (off by default): cut to the angle with the most motion (hands moving under the overhead cam) or to Face when speech starts after silence. It proposes by switching only in Preview until accepted, or stays fully off — automatic switching is never the default.
 
@@ -44,7 +44,7 @@ A technical educator's classic setup is already multicam: face camera for talkin
 ### Existing files to change
 
 - `Sources/LuttyApp/Record/RecordWorkspace.swift`, `RecordPanel.swift`, `RecordCameraPreview.swift` — multi-camera device management, per-camera writers and previews, load readout.
-- `Sources/LuttyCore/Record/RecordSession.swift` — per-angle streams and angle cues in the manifest (backward-compatible optional fields).
+- `Sources/LuttyCore/Record/RecordSession.swift` — per-angle streams and angle cues in the manifest.
 - `Sources/LuttyApp/Record/LiveCompositor.swift`, `CompositeWorkspace.swift`, `CompositeStage.swift`, `CompositeTimeline.swift` — camera-slot angle selection, programme track and angle editing.
 - `Sources/LuttyCore/Composite/CompositeProject+Session.swift` — multicam session → programme track.
 
@@ -72,7 +72,7 @@ lutty-cli composite multicam set-angle --at 92.5 --angle Overhead
 
 ## Dependencies
 
-[Plan 82](82-record.md) Capture/session clock, [Plan 80](80-composite-NEXT.md) Composite, [Plan 83](83-stream-NEXT.md) live compositor, [Plan 118](118-menu-bar-companion-and-quick-capture-NEXT.md) angle menu. Plan 89's per-permission flow is unchanged (one Camera grant covers all devices).
+Plan 82 Capture/session clock, Plan 80 Composite, Plan 83 live compositor, Plan 118 angle menu. Plan 89's per-permission flow is unchanged (one Camera grant covers all devices).
 
 ## Risks and open questions
 

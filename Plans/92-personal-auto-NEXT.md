@@ -2,7 +2,7 @@
 
 Teach Auto your taste. After Auto runs and you nudge the result, **Make This My Auto** saves that nudge as an offset for the camera, and Auto adds it from then on. The aim is that Auto lands where you would have put it, so the minor tweak gets smaller each time.
 
-The app and CLI now resolve camera-specific preferences from capture metadata, register `--camera-make` and `--camera-model`, preserve the applied offset on each grade, and exercise camera-tagged fixtures. Live Styles and Settings checks and suggestions remain open. [Development handoff](development-resume.md)
+The app and CLI now resolve camera-specific preferences from capture metadata, register `--camera-make` and `--camera-model`, preserve the applied offset on each grade, and exercise camera-tagged fixtures. Live Styles and Settings checks and suggestions remain open.
 
 ## Why
 
@@ -53,7 +53,7 @@ Most specific first:
 2. input profile (for example S-Log3), plus kind;
 3. the "all cameras" offset, if one was saved.
 
-Camera identity comes from the metadata reader in [plan 53](53-capture-metadata-and-clip-organisation-NEXT.md). Until that lands, stage 1 keys by input profile and kind only.
+Use existing camera metadata. Fall back to input profile and kind if the camera is unknown.
 
 ### Edits must not change behind the user's back
 
@@ -107,23 +107,31 @@ lutty-cli --workspace "$session" auto bias update [--scope SCOPE]
 ## Stages
 
 1. **Explicit save.** The button, the store, the stored copy on the edit, Settings list, CLI. Keyed by input profile and kind.
-2. **Per camera, and suggestions.** Camera keys once plan 53's reader exists; the one-time suggestion after repeated tweaks.
+2. **Per camera, and suggestions.** Verify existing camera keys and add the one-time suggestion after repeated tweaks.
 
 Size: **S–M**.
 
 ## Risks and open questions
 
-- **One offset cannot suit every scene.** A warmth offset that suits daylight may be wrong indoors. The strength slider and the per-item switch are the escape hatches; scene-dependent offsets are out of scope.
+- **One offset cannot suit every scene.** A warmth offset that suits daylight may be wrong indoors. The strength slider and the per-item switch are the escape hatches; test more specific suggestions in stage 3.
 - **Hidden state.** An offset the user forgot about makes Auto look "off". The "+ mine" marker has to be visible wherever Auto is.
 - **Stale stored offsets.** Old items keep the offset they were given. That is deliberate, but the update action must be easy to find.
 - **Suggestion threshold.** How many repeats, and how consistent, before suggesting. Start with five items and the same sign on a slider each time.
 
 ## Stage 1 integration notes
 
-The shared renderer accepts a validated saved offset on a Grade. Generated display and log frames matched the same Auto and slider settings byte for byte, and explicit Auto Off bypassed the offset. The focused run passed all 16 Personal Auto and Enhance tests. Styles and Settings support input-profile and media-kind preferences with saved, undoable per-item copies. Camera-specific keys and suggestions are Stage 2.
+The shared renderer accepts a validated saved offset on a Grade. Generated display and log frames matched the same Auto and slider settings byte for byte, and explicit Auto Off bypassed the offset. The focused run passed all 16 Personal Auto and Enhance tests. Styles and Settings support input-profile and media-kind preferences with saved, undoable per-item copies. Camera-specific keys subsequently landed. Verify the suggestion flow separately.
 
 Keep the applied offset on the edit. The preferences store supplies a value when the user enables or updates Personal Auto. Rendering and export use the stored value and never read preferences. The shared picture adjustment path has to add the offset before splitting out the scene-stage controls, or RAW and log will differ from moving the same sliders.
 
 Carry the offset as part of Auto in undo, Automation and portable recipes. A nullable change needs to distinguish leaving the offset alone from clearing it. Only recipes and workflows that carry an offset operation need an updated format version. Preserve the existing versions when no offset is present.
 
 The offset calculation uses the slider values before and after the user's nudge. A Save action needs that baseline, even when Auto was inherited and the item already had manual adjustments. When the current item takes its newly saved offset, carry the nudge out of the manual fields in the same edit so the image keeps its appearance. Keep a tested rule for updating an item that already has an offset and for applying offsets near a slider limit.
+
+## Stage 3 · Suggestions by light and subject
+
+Start with a camera preference. Only if repeated accepted corrections differ by context, offer a narrower version such as “Warmer for indoor portraits on this camera”. Preview the change on several representative picks and a counterexample. Save only with explicit acceptance. Let people inspect, disable, forget or reset suggestions. Keep the evidence local and exclude rejected, undone, copied and automatically generated edits from learning.
+
+Prefer a confirmed matching camera, kind and context over the camera default. Fall back to the existing order for ambiguous lighting or subject. Never stack offsets for overlapping rules. Record the chosen values and reason with the edit. Reapplying in [Finish Shoot](149-finish-shoot-NEXT.md) must preserve individual exceptions and snapshots.
+
+Measure subsequent manual corrections on unseen photographs, with daylight, indoor portraits and untagged footage. Verify a rejected suggestion stays dismissed and changing preferences cannot alter an approved export or a past recipe.

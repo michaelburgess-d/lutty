@@ -4,7 +4,7 @@ Turn one long recording — a lesson, talk, podcast, meeting or event — into a
 
 ## Why
 
-The valuable unit of a two-hour lesson is rarely the two hours. It is the twelve explainers, demos and answers inside it — each worth publishing on its own as a course module, a searchable help clip or a social short. Today making those means a dozen rounds of manual selecting, trimming, titling, naming and exporting in Batch. The analysis to find the segments mostly exists (Moments in [Plan 54](54-moments-NEXT.md), shots in [Plan 30](30-shot-detection-and-per-shot-grading.md), transcripts in [Plan 20](20-captions-and-transcript-editing-NEXT.md)); what is missing is the assembly line that turns segments into finished, consistently presented clips.
+The valuable unit of a two-hour lesson is rarely the two hours. It is the twelve explainers, demos and answers inside it — each worth publishing on its own as a course module, a searchable help clip or a social short. Today making those means a dozen rounds of manual selecting, trimming, titling, naming and exporting in Batch. The analysis to find the segments mostly exists (Moments in Plan 54, shots in Plan 30, transcripts in [Plan 20](20-captions-and-transcript-editing-NEXT.md)); what is missing is the assembly line that turns segments into finished, consistently presented clips.
 
 ## Experience
 
@@ -15,7 +15,7 @@ The valuable unit of a two-hour lesson is rarely the two hours. It is the twelve
 ### From long file to publishable clips
 
 1. **Choose how to split.** `By Moments` (Plan 54 interest ranges), `By Chapters/Markers` (timeline markers and Composite scenes), `By Transcript Topics` (Plan 20 paragraphs/pause structure), `By Silence` (speech-bounded segments), or `Manual In/Out list`. Combinations are allowed; the plan shows the resulting segment count and total duration before anything renders.
-2. **Review the sequence.** A storyboard-style list (reusing the Visual NLE Timeline, [Plan 62](62-visual-nle-timeline-UI-NEXT.md)) shows each proposed clip with a poster frame, start/end, duration and its working title. Drag to reorder, uncheck to skip, split or merge rows, and nudge a clip's trim in place. Nothing here edits the source's own timeline — the sequence is its own document.
+2. **Review the sequence.** A storyboard-style list (reusing the Visual NLE Timeline, Plan 62) shows each proposed clip with a poster frame, start/end, duration and its working title. Drag to reorder, uncheck to skip, split or merge rows, and nudge a clip's trim in place. Nothing here edits the source's own timeline — the sequence is its own document.
 3. **Trim rules, applied uniformly.** Configurable head/tail handles (`keep 0.4 s before first word`), `Trim to first/last spoken word` (needs Plan 20), minimum clip length (shorter segments merge into a neighbour or are dropped, by rule), and a per-clip override wherever the rule gets it wrong.
 4. **Auto title cards.** Each clip can open with a title card from a chosen Text preset. The title text resolves by fallback chain — marker/scene name → slide title by OCR (Vision text recognition on the poster frame) → first transcript sentence → `Clip N` — and is always editable in the review list. A matching end card (`Next: …` or a series outro) is optional. Title cards are ordinary committed Text overlays on the clip's export, not baked source edits.
 5. **Sequence naming.** One filename pattern for the whole run with tokens — `{index:02} - {title}`, `{course}/{module}/{index} - {title}` — reusing the token machinery in `TextTokens`/export naming and the collision-safe allocator. The export plan shows every final filename before the run starts.
@@ -29,8 +29,8 @@ The valuable unit of a two-hour lesson is rarely the two hours. It is the twelve
 ## Design
 
 - A `ClipSequence` is a lightweight document (source identity + ordered ranges + titles + trim rules + export set) stored in the project beside the source's edit, referencing source time only. Rendering resolves each clip through the source's *existing* grade, timeline and audio edits first, then applies the clip's trim and cards — so improving the master grade and re-running updates every clip.
-- Title detection is analysis, cached through the shared analysis store ([Plan 00](00-ml-foundation-NEXT.md)): transcript segmentation from Plan 20, OCR via Vision, Moments from Plan 54. Each detector is optional; the plan states which evidence each clip's title came from.
-- Vertical variants reuse per-aspect crop variants and [Plan 72](72-unify-comic-split-screen-NEXT.md)/Unify framing where present; a subject-centred AutoFrame suggestion is offered per clip but never applied silently.
+- Title detection is analysis, cached through the shared analysis store (Plan 00): transcript segmentation from Plan 20, OCR via Vision, Moments from Plan 54. Each detector is optional; the plan states which evidence each clip's title came from.
+- Vertical variants reuse per-aspect crop variants and [Plan 72](72-unify-comic-split-screen-DEFER.md)/Unify framing where present; a subject-centred AutoFrame suggestion is offered per clip but never applied silently.
 
 ## Implementation
 
@@ -71,9 +71,23 @@ lutty-cli clips chapters --file lesson.mp4 --split markers   # prints YouTube ch
 
 ## Dependencies
 
-[Plan 54](54-moments-NEXT.md), [Plan 20](20-captions-and-transcript-editing-NEXT.md) (speech trims, transcript titles, captions), [Plan 62](62-visual-nle-timeline-UI-NEXT.md) storyboard, [Plan 42](42-speed-changes-NEXT.md)/timeline mapping, Export Sets and Text presets. Works without Plan 20 in stage 1 with reduced title/trim evidence.
+Plan 54, [Plan 20](20-captions-and-transcript-editing-NEXT.md) (speech trims, transcript titles, captions), Plan 62 storyboard, Plan 42/timeline mapping, Export Sets and Text presets. Works without Plan 20 in stage 1 with reduced title/trim evidence.
 
 ## Risks and open questions
 
 - Automatic splits will sometimes cut mid-thought; the review list and dry-run plan are the product, not an afterthought, and no stage auto-exports unreviewed splits by default.
 - Naming patterns must sanitise titles for the filesystem deterministically (same input → same filename on re-run) so re-exports overwrite predictably.
+
+## Editorial suggestions after the manual splitter
+
+Use [143](143-shoot-search-NEXT.md) for timed speech, slide text and shot changes. Combine sentence boundaries, pauses, speaker turns, chapter headings and slide changes into candidate ranges. Offer **Chapters** for contiguous coverage and **Highlights** for self-contained excerpts with an optional length budget. Include a lead-in when a question is needed to understand an answer. Flag excerpts that start mid-thought or cross a protected range.
+
+Show the evidence, first and last words and surrounding playback in each row. Lock accepted ranges and titles on regeneration. An optional B-roll suggestion from [146](146-intelligent-reels-NEXT.md) must keep the original dialogue and name the source. Plain splitting and clip exports remain independent of Reel creation.
+
+Use the same stable range IDs in CLI review, chapter text, caption sidecars and export sets. Recompute output timestamps after trims. Exercise a silent slide change, a repeated explanation, a question followed by a long answer and a late correction. Verify coverage in Chapters, no duplicated excerpts in Highlights and unchanged locked rows after regeneration.
+
+## Publish from the reviewed lesson
+
+[Finish Recording](178-finish-recording-NEXT.md) should reuse this review list directly. Seed it from accepted marks and scenes so that a first result needs no transcript. Offer the full lesson, chapters and selected clips together. Derive a short optional summary from approved words and headings with links to the revised lesson clock. Keep authored summaries and titles on regeneration. Mark them for review when their supporting passage changes. Exclude removed takes and private presenter material.
+
+Apply a [theme](157-reusable-assets-NEXT.md) once to the set. Show one representative opening, captioned passage and ending before rendering every chapter. After a [replacement](167-replace-a-passage-NEXT.md), identify the affected clips and any shifted chapter links. Rebuild only invalidated outputs and verify the regenerated chapter list, summary links and title timings against the published master.

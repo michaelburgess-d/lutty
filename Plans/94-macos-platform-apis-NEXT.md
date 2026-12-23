@@ -1,6 +1,6 @@
 # macOS Platform APIs
 
-> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [65](65-ux-foundations-UI-NEXT.md), [66](66-transport-and-preview-UI-NEXT.md), [58](58-status-tray-media-chrome-and-missing-samples-UI-NEXT.md) as UX-207, 252, 254. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns.
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in 65, 66, 58 as UX-207, 252, 254. See plan 65 for the shared patterns.
 
 A catalogue of macOS system features Lutty does not use yet and should, with where each one goes. Most are adopted inside another plan; this document is the single list, holds the items that have no other home, and records what is deferred and why.
 
@@ -10,15 +10,15 @@ The owner asked for this on 4 December 2026, with one rule: **defer anything tha
 
 The list came from knowledge of the SDK, not from documentation looked up at the time. Every name and version below must be confirmed against the SDK before it is built. Each item therefore starts with a small probe that checks the API exists and behaves as expected on macOS 14, 15 and the current release.
 
-None of these frameworks is imported by Lutty today. That was checked against the source on 4 December.
+The original inventory dates to 4 December. Check current imports and shipped behaviour before scheduling any item.
 
 ## Rules for adopting a system feature
 
 - **Check at run time.** Lutty targets macOS 14. Anything newer is used only behind an availability check.
 - **Always have a fallback.** A missing or failing system feature degrades to the existing behaviour, never to an error.
-- **Say when data leaves the Mac.** Anything that uses the network is off by default and listed in Settings › Privacy ([plan 96](96-settings-and-configuration-pass-UI-NEXT.md)).
+- **Say when data leaves the Mac.** Anything that uses the network is off by default and listed in Settings › Privacy (plan 96).
 - **Ask for a permission only when the feature is used,** with a plain explanation first.
-- **No private interfaces** beyond the one already accepted for the virtual display in [plan 83](83-stream-NEXT.md).
+- **No private interfaces** beyond the one already accepted for the virtual display in plan 83.
 
 ## Catalogue
 
@@ -26,17 +26,17 @@ None of these frameworks is imported by Lutty today. That was checked against th
 
 | System feature | Used for | Goes in | Fallback |
 |---|---|---|---|
-| Spotlight metadata | Capture date, location, duration, size and codecs for a whole folder without opening each file | [53](53-capture-metadata-and-clip-organisation-NEXT.md) | Read each file with AVFoundation |
-| Quick Look thumbnails and preview | Instant tiles from the system's thumbnail cache; preview an original | [53](53-capture-metadata-and-clip-organisation-NEXT.md) | Lutty's own poster decode |
-| ShazamKit custom catalogues | Find where a trimmed copy sits in its original; line up separately recorded sources by sound | [53](53-capture-metadata-and-clip-organisation-NEXT.md), [80](80-composite-NEXT.md) | Envelope cross-correlation |
-| Vision text recognition | Name scenes from slide titles; read name labels in meeting recordings; tell screen content from camera | [80](80-composite-NEXT.md), [81](81-composite-single-recording-NEXT.md) | Unnamed scenes; user picks |
-| Spatial audio mix | Use the iPhone's extra spatial track to bring voice forward | [22](22-match-audio.md) | Use the stereo track only |
-| Core Audio process taps | Record sound from one chosen app | [82](82-record.md) | Whole-system audio |
-| Continuity Camera | Desk View as an overhead content camera; system video effects | [82](82-record.md) | Ordinary camera list |
-| MapKit snapshots | A map of where clips were shot as a title-card background | [80](80-composite-NEXT.md), [70](70-unify-auto-edit-and-parts.md) | Colour or picture background |
-| TipKit | Timely tips that introduce a feature once | [98](98-help-and-tutorials-pass-UI-NEXT.md) | Tooltips and tutorials only |
+| Spotlight metadata | Capture date, location, duration, size and codecs for a whole folder without opening each file | 53 | Read each file with AVFoundation |
+| Quick Look thumbnails and preview | Instant tiles from the system's thumbnail cache; preview an original | 53 | Lutty's own poster decode |
+| ShazamKit custom catalogues | Find where a trimmed copy sits in its original; line up separately recorded sources by sound | 53, 80 | Envelope cross-correlation |
+| Vision text recognition | Name scenes from slide titles; read name labels in meeting recordings; tell screen content from camera | 80, 81 | Unnamed scenes; user picks |
+| Spatial audio mix | Use the iPhone's extra spatial track to bring voice forward | 22 | Use the stereo track only |
+| Core Audio process taps | Record sound from one chosen app | 82 | Whole-system audio |
+| Continuity Camera | Desk View as an overhead content camera; system video effects | 82 | Ordinary camera list |
+| MapKit snapshots | A map of where clips were shot as a title-card background | 80, 70 | Colour or picture background |
+| TipKit | Timely tips that introduce a feature once | 98 | Tooltips and tutorials only |
 | MetricKit and signposts | Hang and crash diagnostics; Instruments traces | [99](99-robustness-performance-and-code-quality-pass-NEXT.md) | The existing profiler log |
-| Haptics, Dock progress, notifications | Small feedback for snaps and long jobs | [97](97-ui-polish-pass-LATER.md) | None needed |
+| Haptics, Dock progress, notifications | Small feedback for snaps and long jobs | [97](97-ui-polish-pass-NEXT.md) | None needed |
 
 ### Adopted here
 
@@ -66,7 +66,7 @@ Each needs an extension, an entitlement or Xcode's build step, none of which the
 | Finder Quick Actions | Right-click files in Finder and export with a Lutty preset | An app extension |
 | Photos editing extension | "Edit in Lutty" inside Photos | An app extension |
 
-They join the virtual camera ([plan 83](83-stream-NEXT.md)) as things a Developer ID signature would unlock. That signing decision is open in `OPEN_ISSUES.md` section 5.
+They join the virtual camera (plan 83) as things a Developer ID signature would unlock. That signing decision is open in `OPEN_ISSUES.md` section 5.
 
 ## Items specified here
 
@@ -74,12 +74,12 @@ They join the virtual camera ([plan 83](83-stream-NEXT.md)) as things a Develope
 
 Portrait photos, and many ordinary iPhone photos, carry extra images alongside the picture: a depth map, and mattes for the person, hair, skin, teeth and sometimes glasses and sky. ImageIO can read them.
 
-- **Use.** Offer them as ready-made masks in the Mask picker of [plan 10](10-smart-masks-NEXT.md) (Person, Hair, Skin, Sky) and as the depth source for [plan 11](11-depth-effects-NEXT.md), in place of running a model.
+- **Use.** Offer them as ready-made masks in the Mask picker of plan 10 (Person, Hair, Skin, Sky) and as the depth source for plan 11, in place of running a model.
 - **Why it is better.** They were made by the camera at capture with data a later model does not have, they cost nothing to compute, and they need no download.
 - **Where it shows.** A small "From camera" marker on a mask or depth map that came from the file.
 - **Fallback.** When the file has none, the model path in plans 10 and 11 runs as planned.
 - **Care needed.** The mattes are lower resolution than the photo and must be scaled and oriented with the picture, including after lens correction and crop.
-- **Status.** ImageIO auxiliary portrait/hair/skin/sky matte detection and import (`ImageIOMatteProvider`, `"From camera"` badge, `mask set --kind hair|skin|sky` and `person` preference) landed with [plan 10](10-smart-masks-NEXT.md) Milestone 2 on `ws2/a-ml-masks-depth`; ImageIO auxiliary disparity/depth detection, EXIF orientation decode, `"From camera"` badge, `depth analyze|status|export`, and seamless ML fallback (`ImageIODepthProvider`) landed with [plan 11](11-depth-effects-NEXT.md) Milestone 3 on `ws2/a-ml-masks-depth`.
+- **Status.** ImageIO auxiliary portrait/hair/skin/sky matte detection and import (`ImageIOMatteProvider`, `"From camera"` badge, `mask set --kind hair|skin|sky` and `person` preference) landed with plan 10 Milestone 2 on `ws2/a-ml-masks-depth`; ImageIO auxiliary disparity/depth detection, EXIF orientation decode, `"From camera"` badge, `depth analyze|status|export`, and seamless ML fallback (`ImageIODepthProvider`) landed with plan 11 Milestone 3 on `ws2/a-ml-masks-depth`.
 
 ### Cinematic-mode video
 
@@ -97,7 +97,7 @@ Checking a film on a television is a common last step.
 
 - **Use.** A **Show Viewer On…** menu listing connected displays, including a television reached by AirPlay when macOS presents it as a display. The chosen display shows the graded picture full-screen while the controls stay on the main screen.
 - **Why not simply AirPlay the player.** Lutty draws its own graded picture; handing the system the original player would show the ungraded source.
-- **Shared code.** The full-screen output window is the one [plan 83](83-stream-NEXT.md) builds for its real-display fallback.
+- **Shared code.** The full-screen output window is the one plan 83 builds for its real-display fallback.
 
 ## Notes on items adopted elsewhere
 

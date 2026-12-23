@@ -14,3 +14,9 @@ Owner request · 16 December 2026. See [the interaction and CLI specification](R
 The debug macOS app and CLI were packaged together. The focused Swift run passed 31 tests. The two CLI scenarios exercise search, preview, extraction, replay, Moments, embedded MKV tracks and variable presentation timestamps. The CLI smoke run passed all 14 scenarios and strict parity covered 321 commands.
 
 On the 720p Sintel MKV, track discovery found ten text streams. Searching the English SRT for “Scales” produced seven rows of five frames. Replaying cue 19 produced the same five timestamps as the saved normal sample. A local “close-up” query returned three frames with face-size evidence without OpenCLIP. See [open verification](../../Docs/OPEN_ISSUES.md) for the remaining manual checks.
+
+## Planned hand-off to Collections
+
+Keep the current single-film picker and standalone CLI usable independently. Add **Add to Collection** to a checked strip, individual frame, saved selection and contact sheet. Transfer source identity, exact rational presentation time, track, cue and offset, colour interpretation, look references and crop. Avoid rasterising credits or re-extracting at rounded seconds. Preserve existing replay choices.
+
+[Project search](../143-shoot-search-NEXT.md) finds candidates across films. [Make Collection](../179-make-collection-NEXT.md) owns curation. [Book proofs](../180-book-proofs-NEXT.md) owns layout and delivery. Keep `lutty-cli help frames` self-contained and include a worked selection-to-book example with the proposed commands when they ship. Check direct extraction and a collection master before added treatments agree at the identical sample.

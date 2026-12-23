@@ -12,7 +12,7 @@ Live is a different trade-off from Plan 20's file transcription: latency and sta
 
 ### Live captions on air (Stream)
 
-- `Record › Stream › Live Captions` toggle (also menu bar, [Plan 118](118-menu-bar-companion-and-quick-capture-NEXT.md)): when On Air, the programme picture gains a caption bar rendered by the live compositor, so captions are part of the shared display in every meeting app and in `Record too` captures.
+- `Record › Stream › Live Captions` toggle (also menu bar, Plan 118): when On Air, the programme picture gains a caption bar rendered by the live compositor, so captions are part of the shared display in every meeting app and in `Record too` captures.
 - The bar follows Plan 119's configurability rule: position (bottom/top/custom slot), size as a percentage of frame height, backing opacity, one/two lines, and text colour — bundled into the same profile system (`Off · Subtle · Classroom · Code Demo · Custom`) with a `Captions` element. Presenter Programme shows the caption engine's state (`Listening · English`, `No speech detected`, model needed) outside the on-air picture.
 - Words appear incrementally; only the still-uncertain tail of the current line may change, committed words never rewrite — the bar must read calmly for viewers who depend on it.
 
@@ -71,10 +71,16 @@ lutty-cli transcript live promote --session PATH   # hand the draft to Plan 20 a
 
 ## Dependencies
 
-[Plan 20](20-captions-and-transcript-editing-NEXT.md) for the shared caption model and offline refinement (stage 1 here can land on the provisional model if it goes first, but the pair should be designed together), [Plan 83](83-stream-NEXT.md) live compositor, [Plan 82](82-record.md) session clock/manifest, [Plan 119](119-live-legibility-and-show-keys-NEXT.md) profile system, [Plan 94](94-macos-platform-apis-NEXT.md) availability strategy.
+[Plan 20](20-captions-and-transcript-editing-NEXT.md) for the shared caption model and offline refinement (stage 1 here can land on the provisional model if it goes first, but the pair should be designed together), Plan 83 live compositor, Plan 82 session clock/manifest, [Plan 119](119-live-legibility-and-show-keys-NEXT.md) profile system, [Plan 94](94-macos-platform-apis-NEXT.md) availability strategy.
 
 ## Risks and open questions
 
 - Live recognition of dense technical vocabulary (identifiers, flags, acronyms) will be visibly imperfect; the UI must present captions as live aid, not transcript truth, and Plan 20 correction remains the publishing step.
 - Speech-recognition permission and per-locale asset downloads are system-managed; the setup panel must state engine, language and download state plainly before a session, never mid-lesson.
-- Confirm with the owner whether the presenter transcript should be searchable across *past* sessions (a teaching archive) — that would ride on Plan 50's indexing and is deliberately out of scope here.
+- Offer saved sessions to [project search](143-shoot-search-NEXT.md) only when imported and indexing is enabled. Keep private presenter text and unstable live hypotheses out of search, on-air overlays and export. Wider cross-project archives remain out of scope.
+
+## Reconcile a saved recording
+
+Store finalised spans, stream IDs and the capture time basis separately from transient on-screen hypotheses. After recording, [141](141-edited-sources-and-sync-NEXT.md) maps them to session time once. [20](20-captions-and-transcript-editing-NEXT.md) refines against original audio and aligns overlapping spans by time and text. Preserve presenter bookmarks and user corrections, offering a comparison where alignment is ambiguous. Replace the indexed draft atomically and retain a draft badge if refinement fails.
+
+Simulate a revised partial sentence, input dropout and a clock correction. Verify one search hit for the finished sentence at the correct playback time, no duplicate cues and no private text in the shared picture. Stopping transcription must leave recording and streaming running.

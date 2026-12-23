@@ -1,6 +1,6 @@
 # Volume for Each Shot
 
-Give every shot on the timeline its own volume in dB, set by dragging a line on the audio lane or with a slider, and heard identically in preview and export. The owner approved planning this as separate work on 22 Dec 2026 ([DECISIONS §5](../DECISIONS.md)). **Nobody has approved building it yet.**
+Give every shot on the timeline its own volume in dB, set by dragging a line on the audio lane or with a slider, and heard identically in preview and export. The owner accepted this plan and its recommended choices for work after the UX overhaul release ([DECISIONS §5](../DECISIONS.md)).
 
 Line numbers are from `experiment/ux-overhaul` at `7f12954` and will drift, so trust the names. The plan comes from reading the code; nothing was built or run. **[inferred]** marks a conclusion to confirm before relying on it.
 
@@ -231,3 +231,9 @@ Decided by the owner on 2026-12-22. Build it after the UX overhaul's release.
 1. When joined shots have different volumes, keep the left one and say so.
 2. The line shows only shot volume. Today's curve also includes Gain, which no longer appears on the lane.
 3. The range is −24 to +12 dB, and Silent is the only mute.
+
+## Integration with the revised roadmap
+
+Use [141](141-edited-sources-and-sync-NEXT.md) for the shared source mix. Keep the accepted shot gain placement and manual dB values authoritative. Pass them through Reel and Composite once. [21](21-clear-speech-NEXT.md) owns optional dialogue levelling, music and independent fades. It must never overwrite a user's shot settings without an explicit reviewed edit.
+
+Extend the dissolve check to compare the midpoint of two known tones at different gains with the expected level computed from the fade law. Matching two renderers alone can miss a shared error. Repeat with no transition, a J/L cut, a silent shot, a seek and undo. Verify measured PCM against the reference before encoding and decoded levels within codec tolerance.
