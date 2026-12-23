@@ -1364,6 +1364,42 @@ def native_shot_detection(cli, root):
     cli.call("shots", "split", source, "--at", "0.1,invalid", expected=("E_USAGE", 2))
     assert digest(cli.workspace) == before_invalid
 
+    # One shot gets its own Picture adjustments, on top of the whole video's.
+    def exposures():
+        return [shot["effectivePicture"].get("exposure", 0) for shot in cli.call("shots", "grade", "list")["shots"]]
+
+    def red_at(seconds, name):
+        cli.call("export", "frame", root / name, "--time", seconds)
+        return subprocess.run(["ffmpeg", "-v", "error", "-i", str(root / name), "-vf", "scale=1:1", "-f", "rawvideo",
+                               "-pix_fmt", "rgb24", "-"], check=True, capture_output=True, timeout=20).stdout[0]
+
+    cli.call("picture", "set", '{"brilliance":0.1}')
+    plain = red_at(1.8, "plain.png")
+    before_shot = digest(cli.workspace)
+    planned = cli.call("shots", "grade", "set", "2", '{"exposure":-1}', "--dry-run")
+    assert planned["dryRun"] is True and planned["shot"]["pictureDelta"] == {"exposure": -1}, planned
+    assert digest(cli.workspace) == before_shot
+    second = cli.call("shots", "grade", "set", "2", '{"exposure":-1,"contrast":0.2}')["shot"]
+    assert second["effectivePicture"]["brilliance"] == 0.1, second
+    assert exposures() == [0, -1, 0]
+    # The middle shot is white, and at half speed it runs from 1.2 to 2.4 seconds.
+    assert red_at(1.8, "darker.png") < plain - 20
+    shown = cli.call("shots", "grade", "show", second["sectionID"])["shot"]
+    assert shown == cli.call("shots", "grade", "show", "2")["shot"] == second
+    # Null takes one control's change away and leaves the other.
+    assert cli.call("shots", "grade", "set", "2", '{"exposure":null}')["shot"]["pictureDelta"] == {"contrast": 0.2}
+    cli.call("shots", "grade", "set", "1", '{"exposure":0.5}')
+    assert len(cli.call("shots", "grade", "reset", "--all")["reset"]) == 2
+    assert exposures() == [0, 0, 0]
+    cli.call("history", "undo")
+    cli.call("history", "undo")
+    cli.call("history", "undo")
+    assert exposures() == [0, -1, 0]
+    before_invalid = digest(cli.workspace)
+    for invalid in (("set", "4", '{"exposure":1}'), ("set", "1", '{"glow":1}'), ("reset",), ("reset", "1", "--all")):
+        cli.call("shots", "grade", *invalid, expected=("E_USAGE", 2))
+    assert digest(cli.workspace) == before_invalid
+
 
 @scenario(name="retimed-timeline", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("timeline",), legacy_suite="extension")
 def retimed_timeline(cli, root):

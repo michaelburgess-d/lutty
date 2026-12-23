@@ -8,6 +8,25 @@ import os
 /// symlinked paths (e.g. `/var` vs `/private/var`), debounces bursts, and verifies each candidate's size and
 /// `UnifyFileFingerprint` across consecutive settle polls before emitting `onNewFiles`.
 public final class FolderWatcher: @unchecked Sendable {
+    /// How the watcher tells the time and waits, so that a test needn't wait for real.
+    public struct Timing: Sendable {
+        public var now: @Sendable () -> ContinuousClock.Instant
+        /// Runs the work on the queue once the time has passed, unless it is cancelled before.
+        public var after: @Sendable (Duration, DispatchQueue, DispatchWorkItem) -> Void
+
+        public init(
+            now: @escaping @Sendable () -> ContinuousClock.Instant,
+            after: @escaping @Sendable (Duration, DispatchQueue, DispatchWorkItem) -> Void
+        ) {
+            self.now = now
+            self.after = after
+        }
+
+        public static let system = Timing(now: { .now }, after: { delay, queue, item in
+            queue.asyncAfter(deadline: .now() + FolderWatcher.timeInterval(delay), execute: item)
+        })
+    }
+
     private static let ignoredSubfolders: Set<String> = ["lutty export", "export", "export-batch"]
 
     private final class CallbackContext: @unchecked Sendable {
@@ -63,6 +82,7 @@ public final class FolderWatcher: @unchecked Sendable {
     private let canonicalRootPrefix: String
     private let initialKnownURLs: [URL]?
     private let onNewFiles: @Sendable ([URL]) -> Void
+    private let timing: Timing
     private let queue: DispatchQueue
     private let lifecycleLock = NSLock()
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -74,6 +94,7 @@ public final class FolderWatcher: @unchecked Sendable {
         settleInterval: Duration = .milliseconds(150),
         maxSettleChecks: Int = 20,
         initialKnownURLs: [URL]? = nil,
+        timing: Timing = .system,
         onNewFiles: @escaping @Sendable ([URL]) -> Void
     ) {
         self.folder = folder
@@ -86,6 +107,7 @@ public final class FolderWatcher: @unchecked Sendable {
         self.settleInterval = settleInterval
         self.maxSettleChecks = max(1, maxSettleChecks)
         self.initialKnownURLs = initialKnownURLs
+        self.timing = timing
         self.onNewFiles = onNewFiles
         self.queue = DispatchQueue(label: "com.lutty.folder-watcher.\(UUID().uuidString)", qos: .utility)
     }
@@ -339,7 +361,7 @@ public final class FolderWatcher: @unchecked Sendable {
         previous?.raw.cancel()
         let isStillRunning = state.withLock { $0.isRunning }
         guard isStillRunning else { return }
-        queue.asyncAfter(deadline: .now() + Self.timeInterval(debounceInterval), execute: item)
+        timing.after(debounceInterval, queue, item)
     }
 
     private func processDebounced() {
@@ -377,7 +399,7 @@ public final class FolderWatcher: @unchecked Sendable {
         previousSettle?.raw.cancel()
         guard !snapshot.isEmpty else { return }
 
-        let now = ContinuousClock.now
+        let now = timing.now()
         var readyPaths: [String] = []
         var droppedPaths: [String] = []
         var updatedCandidates: [String: CandidateState] = [:]
@@ -482,7 +504,7 @@ public final class FolderWatcher: @unchecked Sendable {
         previous?.raw.cancel()
         let isStillRunning = state.withLock { $0.isRunning }
         guard isStillRunning else { return }
-        queue.asyncAfter(deadline: .now() + Self.timeInterval(delay), execute: item)
+        timing.after(delay, queue, item)
     }
 
     private func relativePath(forCanonicalPath path: String) -> String? {

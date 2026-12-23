@@ -407,6 +407,56 @@ struct ShotMatchTests {
             let twice = try await matchOwnFrame(alreadyMatched)
             #expect(twice.reference.referenceGradeHash == once.reference.referenceGradeHash)
             #expect(abs(twice.parameters.exposureEV - once.parameters.exposureEV) < 0.05)
+            // Nor does one black frame, or one flash, change what the clip is measured as. The clip is sampled in
+            // five places, at frames 1, 4, 7, 10 and 13.
+            @Sendable func colour(_ frame: Int, _ odd: [Int: UInt8]) -> (UInt8, UInt8, UInt8) {
+                odd[frame].map { ($0, $0, $0) } ?? (110, 100, 90)
+            }
+            var logGlow = log
+            logGlow.autoMode = .off
+            logGlow.styleLayers = [glow]
+            func measured(_ name: String, _ grade: Grade, odd: [Int: UInt8]) async throws -> ShotMatchParameters {
+                let url = folder.appending(path: name)
+                try await writeTestVideo(to: url, frameCount: 15) { colour($0, odd) }
+                return try await matcher.match(target: ShotMatchInput(url: url, grade: grade),
+                                               reference: ShotMatchInput(url: referenceURL, grade: matched(nil)),
+                                               referenceMode: .graded, options: plain).parameters
+            }
+            let blackout: [Int: UInt8] = [6: 0, 7: 0, 8: 0], flash: [Int: UInt8] = [9: 255, 10: 255, 11: 255]
+            for (kind, target) in [("display", matched(nil)), ("log", logGlow)] {
+                let steady = try await measured("\(kind)-steady.mov", target, odd: [:])
+                for (name, odd) in [("black", blackout), ("flash", flash)] {
+                    let other = try await measured("\(kind)-\(name).mov", target, odd: odd)
+                    #expect(abs(other.exposureEV - steady.exposureEV) < 0.05, "\(kind) \(name)")
+                    for (one, two) in zip(other.toneCurveL, steady.toneCurveL) { #expect(abs(one - two) < 0.02, "\(kind) \(name)") }
+                }
+            }
+            // Some frames are always left. A dim shot keeps them all, and so does a shot in two halves.
+            func grey(_ levels: Double...) -> [SIMD3<Double>] { levels.map { SIMD3(repeating: $0) } }
+            #expect(ShotMatcher.representativeFrames(grey(0, 0, 0)) == [0, 1, 2])
+            #expect(ShotMatcher.representativeFrames(grey(0, 0, 0, 0, 0.2)) == [4])
+            #expect(ShotMatcher.representativeFrames(grey(0.0015, 0.0025, 0.003)) == [0, 1, 2])
+            #expect(ShotMatcher.representativeFrames(grey(0.4, 0.4, 0.05, 0.05, 0.05)) == [0, 1, 2, 3, 4])
+            #expect(ShotMatcher.representativeFrames(grey(0.2, 0.2, 0.2) + [SIMD3(0.8, 0.05, 0.05)]) == [0, 1, 2])
+
+            // One imported style is the same look whether it is the base or a layer, on both shots.
+            func shared(_ target: Grade, _ mode: ShotMatchReference.Mode = .graded) -> String? {
+                ShotMatchReferenceDiagnostics.sharedCreativeStyleName(targetGrade: target, referenceGrade: grade, referenceMode: mode)
+            }
+            var based = Grade()
+            based.look = try Cube(file: styleURL)
+            #expect(shared(based) == style.title && shared(based, .source) == nil)
+            var layered = Grade()
+            layered.layerStyles[styleURL.path] = style
+            layered.styleLayers = [StyleLayerDecision(name: "Mine", styleKey: styleURL.path)]
+            #expect(shared(layered) == "Mine")
+            #expect(ShotMatchReferenceDiagnostics.sharedCreativeStyleName(
+                targetGrade: layered, referenceGrade: based, referenceMode: .graded) == "Mine")
+            layered.styleLayers[0].enabled = false
+            #expect(shared(layered) == nil)
+            based.look = Cube(stock: .cool)
+            #expect(shared(based) == nil)
+
             // The first frame, often black, doesn't stand for the clip.
             let sampled = try await ShotMatcher.representativeVideoSampleTimes(url: clipURL, grade: ownFrame)
             #expect((0.1..<0.45).contains(try #require(sampled.first)))

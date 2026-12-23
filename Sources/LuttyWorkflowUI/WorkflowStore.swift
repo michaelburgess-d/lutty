@@ -157,14 +157,6 @@ package final class WorkflowStore {
         markRevision += 1
     }
 
-    /// Moves a mark during relink in the live projection; the caller persists the updated library snapshot.
-    @discardableResult
-    package func relinkMark(from old: URL, to replacement: URL) -> Bool {
-        guard marksTable.relink(from: old, to: replacement) else { return false }
-        markRevision += 1
-        return true
-    }
-
     private func save() {
         guard let data = try? JSONEncoder().encode(saved) else { return }
         defaults.set(data, forKey: Self.defaultsKey)

@@ -158,7 +158,6 @@ struct InfoTray: View {
     var onOpenSection: ((String) -> Void)? = nil
     var onTapMode: (() -> Void)? = nil
     var onTapRecording: (() -> Void)? = nil
-    var onTapProgress: (() -> Void)? = nil
     var onRecoveryAction: (() -> Void)? = nil
     var onNoticeDetails: (() -> Void)? = nil
     /// A failure takes the place of every other slot until it is dealt with.
@@ -189,7 +188,6 @@ struct InfoTray: View {
                 tooltipPrefix: nil
             )
             hub.recordingMode = model.effectiveRecordingMode
-            hub.progress = model.progress
             hub.notice = model.notice
             hub.versionLabel = model.versionLabel ?? AppVersion.current.displayLabel
             hub.versionTooltip = model.versionTooltip ?? AppVersion.current.detailTooltip
@@ -215,7 +213,6 @@ struct InfoTray: View {
         let active = effectiveModel
         if active.effectiveRecordingMode != nil { return .mode }
         if !active.recoveryMessages.isEmpty { return .recovery }
-        if active.progress != nil { return .progress }
         if active.notice != nil { return .notice }
         if let scope = active.scope, !scope.isEmpty { return .scope }
         if !active.applied.isEmpty, !active.isRecoveryOverridingApplied { return .applied }
@@ -224,11 +221,11 @@ struct InfoTray: View {
         return nil
     }
 
-    /// Recording, problems, progress and results come first.
+    /// Recording, problems and results come first.
     private var leavesRoomForHints: Bool {
         guard problem == nil else { return false }
         return switch primaryStatusSlot {
-        case .mode, .recovery, .progress, .notice, .tip: false
+        case .mode, .recovery, .notice, .tip: false
         case .applied, .identity, .scope, .version, nil: true
         }
     }
@@ -413,11 +410,6 @@ struct InfoTray: View {
         case .mode:
             modeSlot(fixedWidth: fixedWidth)
                 .accessibilitySortPriority(InfoSlotKind.mode.accessibilitySortPriority)
-        case .progress:
-            if let progress = active.progress {
-                progressSlot(progress, fixedWidth: fixedWidth)
-                    .accessibilitySortPriority(InfoSlotKind.progress.accessibilitySortPriority)
-            }
         case .notice:
             if let notice = active.notice {
                 InfoNoticeRow(text: notice, fixedWidth: fixedWidth, onDetails: onNoticeDetails)
@@ -649,63 +641,6 @@ struct InfoTray: View {
             }
         }
         .accessibilityElement(children: .contain)
-    }
-
-    private func progressSlot(_ progress: InfoProgress, fixedWidth: Bool) -> some View {
-        let tint: Color = progress.isPaused ? LuttyTheme.warning : LuttyTheme.accent
-        let label = HStack(spacing: 6) {
-            if progress.isPaused {
-                Image(systemName: "pause.circle.fill")
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.warning)
-                    .accessibilityHidden(true)
-            } else if progress.isReady {
-                Image(systemName: "arrow.down.circle.fill")
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.accent)
-                    .accessibilityHidden(true)
-            } else if let fraction = progress.fraction {
-                miniProgressBar(fraction: fraction, tint: tint)
-            } else {
-                ProgressView()
-                    .controlSize(.mini)
-                    .accessibilityHidden(true)
-            }
-            Text(progress.summary)
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(progress.isPaused ? LuttyTheme.warning : (progress.isReady ? LuttyTheme.accent : LuttyTheme.secondary))
-                .lineLimit(1)
-        }
-        .frame(minHeight: 24)
-        .contentShape(Rectangle())
-
-        let detail = "\(progress.summary). Click to open Activity."
-        return Group {
-            if let onTapProgress {
-                Button(action: onTapProgress) { label }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(progress.summary)
-            } else {
-                label
-                    .accessibilityLabel(progress.summary)
-            }
-        }
-        .fixedSize(horizontal: fixedWidth, vertical: false)
-        .optionTooltip("Open Activity", detail: detail)
-        .accessibilityIdentifier("lutty.status.progress")
-    }
-
-    private func miniProgressBar(fraction: Double, tint: Color) -> some View {
-        let clamped = min(max(fraction, 0), 1)
-        return ZStack(alignment: .leading) {
-            Capsule()
-                .fill(LuttyTheme.divider)
-                .frame(width: 36, height: 5)
-            Capsule()
-                .fill(tint)
-                .frame(width: max(4, 36 * clamped), height: 5)
-        }
-        .accessibilityHidden(true)
     }
 
     private func tipSlot(fixedWidth: Bool, compact: Bool = false) -> some View {

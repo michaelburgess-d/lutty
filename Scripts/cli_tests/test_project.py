@@ -84,6 +84,15 @@ def project_lifecycle(cli, root):
     assert reel_canvas(late_reel) == "landscape-1080"
     _pcall(cli, late_reel, "project", "media", "add", upright_dir / "tall.png")
     assert reel_canvas(late_reel) == "landscape-1080"
+    # Someone picked the shape an empty Reel starts with, so it stays.
+    chosen_reel = root / "Chosen.luttyproj"
+    cli.call("project", "init", chosen_reel, "--kind", "reel", without_workspace=True)
+    chosen = json.loads((chosen_reel / "unify.json").read_text())
+    assert chosen["canvasFollowsMedia"] is True, chosen
+    chosen["canvasFollowsMedia"] = False
+    (chosen_reel / "unify.json").write_text(json.dumps(chosen))
+    _pcall(cli, chosen_reel, "project", "media", "add", photo_a)
+    assert reel_canvas(chosen_reel) == "portrait-1080"
 
     created_comp = cli.call("project", "init", comp_proj, "--kind", "composite", without_workspace=True)
     assert created_comp["kind"] == "composite" and created_comp["cliKind"] == "composite"
@@ -260,11 +269,14 @@ def project_lifecycle(cli, root):
 
     # 9. project import: a Composite file and a folder of Reel settings become projects.
     composite_json = root / "talk.composite.json"
-    cli.call("composite", "new", composite_json, "--content", photo_a, "--name", "Talk", without_workspace=True)
+    comma_photo = root / "slide, final.png"
+    shutil.copy2(photo_a, comma_photo)
+    cli.call("composite", "new", composite_json, "--content", photo_a, "--content", comma_photo, "--name", "Talk",
+             without_workspace=True)
     imported_comp_proj = root / "ImportedComp.luttyproj"
     imported_comp = cli.call("project", "import", imported_comp_proj, "--composite-json", composite_json,
                              "--name", "Studio Talk", without_workspace=True)
-    assert imported_comp["kind"] == "composite" and imported_comp["sourceCount"] == 1, imported_comp
+    assert imported_comp["kind"] == "composite" and imported_comp["sourceCount"] == 2, imported_comp
     assert imported_comp["name"] == "Studio Talk", imported_comp
     assert json.loads((imported_comp_proj / "composite.json").read_text())["name"] == "Studio Talk"
     comp_plan_after = _pcall(cli, imported_comp_proj, "project", "export", "--plan")
@@ -417,3 +429,25 @@ def project_relink_folder(cli, root):
     applied = _pcall(cli, project, "media", "missing", "relink-folder", moved)
     assert applied["relinked"] == expected_match and applied["unclear"] == expected_unclear, applied
     assert _pcall(cli, project, "media", "missing", "list")["count"] == 1
+
+    # A Reel follows each way of relinking a file.
+    reel, names = root / "Reel.luttyproj", ["a.png", "b.png", "c.png"]
+    lost, back = root / "lost", root / "back"
+    lost.mkdir()
+    back.mkdir()
+    for shade, name in enumerate(names):
+        tiny_png(lost / name, rgb=(40 * shade, 90, 60))
+    cli.call("project", "init", reel, "--kind", "reel", "--folder", lost, without_workspace=True)
+    for name in names:
+        shutil.copy2(lost / name, back / name)
+    shutil.rmtree(lost)
+
+    def reel_files():
+        return json.loads((reel / "unify.json").read_text())["commit"]["files"]
+
+    before = reel_files()
+    _pcall(cli, reel, "media", "missing", "relink", lost / "a.png", back / "a.png")
+    assert reel_files() == [cli_path(back / "a.png"), *before[1:]]
+    _pcall(cli, reel, "project", "media", "relink", lost / "b.png", back / "b.png")
+    _pcall(cli, reel, "media", "missing", "relink-folder", back)
+    assert reel_files() == [cli_path(back / name) for name in names]

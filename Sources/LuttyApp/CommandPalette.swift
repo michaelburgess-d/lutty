@@ -1307,6 +1307,7 @@ extension Workspace {
 
         for entry in PaletteCatalog.shortcutEntries(
             profile: profile,
+            page: page.automationName,
             disabledReason: { paletteUnavailableReason(.action($0)) }
         ) {
             // Project commands are listed above, with their recent projects.

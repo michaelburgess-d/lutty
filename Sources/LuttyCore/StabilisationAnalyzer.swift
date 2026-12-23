@@ -21,7 +21,7 @@ public actor StabilisationAnalyzer {
     public static let featureID = "stabilisation.motion"
     public static let modelID = "apple.vision.registration"
     public static let modelVersion = "1"
-    public static let analyzerVersion = 2
+    public static let analyzerVersion = 3
     public static let workingLongEdge = 640
     public static let rollingShutterStripCount = 8
     private static let schemaVersion = 1
@@ -743,86 +743,145 @@ public actor StabilisationAnalyzer {
         let scaleUp = StabilisationMath.scale(sx, sy)
         let scaleDown = StabilisationMath.scale(1.0 / sx, 1.0 / sy)
 
-        // Primary: VNHomographicImageRegistrationRequest.
-        // Vision's warpTransform aligns targetedCVPixelBuffer (floating) -> handler (reference).
-        // Passing `previous` as floating and `current` as reference yields `previous -> current` directly.
-        let homographic = VNHomographicImageRegistrationRequest(targetedCVPixelBuffer: previous)
-        let handler = VNImageRequestHandler(cvPixelBuffer: current, orientation: .up, options: [:])
-        if (try? handler.perform([homographic])) != nil,
-           let observation = homographic.results?.first as? VNImageHomographicAlignmentObservation {
-            let f = observation.warpTransform
-            let hWork = simd_double3x3(
-                SIMD3(Double(f.columns.0.x), Double(f.columns.0.y), Double(f.columns.0.z)),
-                SIMD3(Double(f.columns.1.x), Double(f.columns.1.y), Double(f.columns.1.z)),
-                SIMD3(Double(f.columns.2.x), Double(f.columns.2.y), Double(f.columns.2.z))
+        // Vision's homography reaches only about 12 pixels. A larger move gets a wrong answer at full confidence, so
+        // one that fits the pixels poorly competes with the plain shift, which Vision finds at any distance, and with
+        // a homography of what the two frames share after that shift.
+        var best: Registration?
+        if let found = homography(from: previous, to: current),
+           isUsable(found.matrix, in: workExtent),
+           let match = matchPixels(previous, current, through: found.matrix), match.isPlausible {
+            best = Registration(matrix: found.matrix, confidence: max(0.1, found.confidence), match: match)
+        }
+        if (best?.match.correlation ?? 0) < 0.98,
+           let shift = translation(from: previous, to: current),
+           hypot(shift.dx, shift.dy) <= 0.35 * hypot(workW, workH) {
+            if hypot(shift.dx, shift.dy) > 8,
+               let found = homography(from: previous, to: current, shiftedBy: shift),
+               isUsable(found.matrix, in: workExtent),
+               let match = matchPixels(previous, current, through: found.matrix), match.isPlausible,
+               match.isClearlyBetter(than: best?.match) {
+                best = Registration(matrix: found.matrix, confidence: max(0.1, found.confidence), match: match)
+            }
+            let matrix = StabilisationMath.translation(shift.dx, shift.dy)
+            // Noise and chaotic motion give a shift too, but it correlates with nothing.
+            if let match = matchPixels(previous, current, through: matrix), match.correlation >= 0.25,
+               match.isClearlyBetter(than: best?.match) {
+                best = Registration(matrix: matrix, confidence: max(0.1, shift.confidence * 0.7), match: match,
+                                    isTranslation: true)
+            }
+        }
+        guard let best else {
+            return .init(matrix: matrix_identity_double3x3, dx: 0, dy: 0, dAngle: 0, dLogScale: 0, confidence: 0)
+        }
+        if best.isTranslation {
+            let dx = best.matrix.columns.2.x * sx, dy = best.matrix.columns.2.y * sy
+            return .init(
+                matrix: StabilisationMath.translation(dx, dy),
+                dx: dx,
+                dy: dy,
+                dAngle: 0,
+                dLogScale: 0,
+                confidence: best.confidence,
+                isTranslationalFallback: true,
+                isSceneCut: false
             )
-            if StabilisationMath.isWellConditioned(
-                hWork,
-                in: workExtent,
-                detRange: 0.6...1.6,
-                minW: 0.2,
-                maxCornerShiftFraction: 0.35
-            ) {
-                let isNearIdentity = abs(hWork.columns.0.x - 1) < 1e-4
-                    && abs(hWork.columns.1.y - 1) < 1e-4
-                    && abs(hWork.columns.1.x) < 1e-4
-                    && abs(hWork.columns.0.y) < 1e-4
-                    && abs(hWork.columns.2.x) < 1e-3
-                    && abs(hWork.columns.2.y) < 1e-3
-                    && abs(hWork.columns.0.z) < 1e-5
-                    && abs(hWork.columns.1.z) < 1e-5
-                // Vision's homographic request can emit an identity matrix with confidence 1.0
-                // when feature matching fails on unalignable/noisy frames. Verify identity against
-                // the actual pixels before accepting it so translational fallback or failure runs.
-                if !isNearIdentity || verifyIdentityAlignment(previous: previous, current: current) {
-                    let hFull = StabilisationMath.normalizedHomography(scaleUp * hWork * scaleDown)
-                    return .fromHomography(
-                        hFull,
-                        sourceDimensions: sourceDimensions,
-                        confidence: max(0.1, observation.confidence),
-                        isTranslationalFallback: false,
-                        isSceneCut: false
-                    )
-                }
-            }
         }
-
-        // Fallback: VNTranslationalImageRegistrationRequest.
-        // Passing `previous` as floating and `current` as reference yields `previous -> current` directly.
-        let translational = VNTranslationalImageRegistrationRequest(targetedCVPixelBuffer: previous)
-        let transHandler = VNImageRequestHandler(cvPixelBuffer: current, orientation: .up, options: [:])
-        if (try? transHandler.perform([translational])) != nil,
-           let observation = translational.results?.first as? VNImageTranslationAlignmentObservation {
-            let t = observation.alignmentTransform
-            let diag = hypot(workW, workH)
-            if t.tx.isFinite, t.ty.isFinite, hypot(Double(t.tx), Double(t.ty)) <= 0.35 * diag,
-               verifyTranslationalAlignment(previous: previous, current: current, dx: Double(t.tx), dy: Double(t.ty)) {
-                let txFull = Double(t.tx) * sx
-                let tyFull = Double(t.ty) * sy
-                let hFull = StabilisationMath.translation(txFull, tyFull)
-                return .init(
-                    matrix: hFull,
-                    dx: txFull,
-                    dy: tyFull,
-                    dAngle: 0,
-                    dLogScale: 0,
-                    confidence: max(0.1, observation.confidence * 0.7),
-                    isTranslationalFallback: true,
-                    isSceneCut: false
-                )
-            }
-        }
-
-        return .init(
-            matrix: matrix_identity_double3x3,
-            dx: 0,
-            dy: 0,
-            dAngle: 0,
-            dLogScale: 0,
-            confidence: 0,
+        return .fromHomography(
+            StabilisationMath.normalizedHomography(scaleUp * best.matrix * scaleDown),
+            sourceDimensions: sourceDimensions,
+            confidence: best.confidence,
             isTranslationalFallback: false,
             isSceneCut: false
         )
+    }
+
+    /// One reading of the movement between two frames, in working pixels.
+    private struct Registration {
+        let matrix: simd_double3x3
+        let confidence: Float
+        let match: PixelMatch
+        var isTranslation = false
+    }
+
+    private static func isUsable(_ homography: simd_double3x3, in extent: CGRect) -> Bool {
+        StabilisationMath.isWellConditioned(
+            homography,
+            in: extent,
+            detRange: 0.6...1.6,
+            minW: 0.2,
+            maxCornerShiftFraction: 0.35
+        )
+    }
+
+    /// Vision's homography from `previous` to `current`.
+    private static func homography(
+        from previous: CVPixelBuffer, to current: CVPixelBuffer
+    ) -> (matrix: simd_double3x3, confidence: Float)? {
+        // Vision's warpTransform aligns targetedCVPixelBuffer (floating) -> handler (reference).
+        // Passing `previous` as floating and `current` as reference yields `previous -> current` directly.
+        let request = VNHomographicImageRegistrationRequest(targetedCVPixelBuffer: previous)
+        let handler = VNImageRequestHandler(cvPixelBuffer: current, orientation: .up, options: [:])
+        guard (try? handler.perform([request])) != nil,
+              let observation = request.results?.first as? VNImageHomographicAlignmentObservation else { return nil }
+        let f = observation.warpTransform
+        return (simd_double3x3(
+            SIMD3(Double(f.columns.0.x), Double(f.columns.0.y), Double(f.columns.0.z)),
+            SIMD3(Double(f.columns.1.x), Double(f.columns.1.y), Double(f.columns.1.z)),
+            SIMD3(Double(f.columns.2.x), Double(f.columns.2.y), Double(f.columns.2.z))
+        ), observation.confidence)
+    }
+
+    /// The homography between the parts of the two frames that show the same thing once `previous` has moved by
+    /// `shift`, given for the whole frames.
+    private static func homography(
+        from previous: CVPixelBuffer, to current: CVPixelBuffer, shiftedBy shift: (dx: Double, dy: Double, confidence: Float)
+    ) -> (matrix: simd_double3x3, confidence: Float)? {
+        let dx = Int(shift.dx.rounded()), dy = Int(shift.dy.rounded())
+        let height = CVPixelBufferGetHeight(current)
+        let shared = CGSize(width: CVPixelBufferGetWidth(current) - abs(dx), height: height - abs(dy))
+        guard shared.width >= 32, shared.height >= 32 else { return nil }
+        CVPixelBufferLockBaseAddress(previous, .readOnly)
+        CVPixelBufferLockBaseAddress(current, .readOnly)
+        defer {
+            CVPixelBufferUnlockBaseAddress(current, .readOnly)
+            CVPixelBufferUnlockBaseAddress(previous, .readOnly)
+        }
+        // Shifts are y-up, and buffer row 0 is the top.
+        let before = (column: max(0, -dx), row: max(0, dy)), after = (column: max(0, dx), row: max(0, -dy))
+        guard let previousPart = window(of: previous, column: before.column, row: before.row, size: shared),
+              let currentPart = window(of: current, column: after.column, row: after.row, size: shared),
+              let found = homography(from: previousPart, to: currentPart) else { return nil }
+        func origin(_ corner: (column: Int, row: Int)) -> (x: Double, y: Double) {
+            (Double(corner.column), Double(height - corner.row) - shared.height)
+        }
+        let from = origin(before), to = origin(after)
+        return (StabilisationMath.translation(to.x, to.y) * found.matrix * StabilisationMath.translation(-from.x, -from.y),
+                found.confidence)
+    }
+
+    /// Part of a locked BGRA buffer, sharing its memory.
+    private static func window(of buffer: CVPixelBuffer, column: Int, row: Int, size: CGSize) -> CVPixelBuffer? {
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+        var part: CVPixelBuffer?
+        CVPixelBufferCreateWithBytes(
+            nil, Int(size.width), Int(size.height), kCVPixelFormatType_32BGRA,
+            base.advanced(by: row * bytesPerRow + column * 4), bytesPerRow, nil, nil, nil, &part
+        )
+        return part
+    }
+
+    /// Vision's plain shift from `previous` to `current`, in working pixels, y up.
+    private static func translation(
+        from previous: CVPixelBuffer, to current: CVPixelBuffer
+    ) -> (dx: Double, dy: Double, confidence: Float)? {
+        let request = VNTranslationalImageRegistrationRequest(targetedCVPixelBuffer: previous)
+        let handler = VNImageRequestHandler(cvPixelBuffer: current, orientation: .up, options: [:])
+        guard (try? handler.perform([request])) != nil,
+              let observation = request.results?.first as? VNImageTranslationAlignmentObservation else { return nil }
+        let t = observation.alignmentTransform
+        guard t.tx.isFinite, t.ty.isFinite else { return nil }
+        return (Double(t.tx), Double(t.ty), observation.confidence)
     }
 
     /// Estimates pairwise horizontal rolling-shutter shear slope delta `dAlpha` (in full-source pixels
@@ -1194,30 +1253,45 @@ public actor StabilisationAnalyzer {
         return luma
     }
 
-    /// Confirms that two frames accepted as an identity homography either match pixel-for-pixel
-    /// (static locked-off camera, including uniform/dark scenes) or correlate positively at `(0, 0)`.
-    private static func verifyIdentityAlignment(
-        previous: CVPixelBuffer,
-        current: CVPixelBuffer
-    ) -> Bool {
+    /// How well one frame fits another after a movement.
+    private struct PixelMatch {
+        /// From -1 to 1. Zero when either frame is flat where they overlap.
+        let correlation: Double
+        /// From 0 to 1.
+        let meanDifference: Double
+
+        /// Flat and dark scenes have nothing to correlate, but hardly differ.
+        var isPlausible: Bool { meanDifference < 0.02 || correlation >= 0.25 }
+
+        /// Explains at least half of what `other` leaves unexplained.
+        func isClearlyBetter(than other: PixelMatch?) -> Bool {
+            guard let other else { return true }
+            return 1 - correlation < 0.5 * (1 - other.correlation)
+        }
+    }
+
+    /// Compares a grid of points in `previous` with where `movement` puts them in `current`. `movement` is in pixels, y up.
+    private static func matchPixels(
+        _ previous: CVPixelBuffer, _ current: CVPixelBuffer, through movement: simd_double3x3
+    ) -> PixelMatch? {
         CVPixelBufferLockBaseAddress(previous, .readOnly)
         CVPixelBufferLockBaseAddress(current, .readOnly)
         defer {
             CVPixelBufferUnlockBaseAddress(current, .readOnly)
             CVPixelBufferUnlockBaseAddress(previous, .readOnly)
         }
-        guard let prevBase = CVPixelBufferGetBaseAddress(previous),
-              let currBase = CVPixelBufferGetBaseAddress(current) else {
-            return false
-        }
+        guard let prevBase = CVPixelBufferGetBaseAddress(previous)?.assumingMemoryBound(to: UInt8.self),
+              let currBase = CVPixelBufferGetBaseAddress(current)?.assumingMemoryBound(to: UInt8.self) else { return nil }
         let width = min(CVPixelBufferGetWidth(previous), CVPixelBufferGetWidth(current))
         let height = min(CVPixelBufferGetHeight(previous), CVPixelBufferGetHeight(current))
-        guard width >= 8, height >= 8 else { return true }
         let prevBPR = CVPixelBufferGetBytesPerRow(previous)
         let currBPR = CVPixelBufferGetBytesPerRow(current)
-        let xStep = max(1, width / 24)
-        let yStep = max(1, height / 24)
+        func luma(_ base: UnsafeMutablePointer<UInt8>, _ bytesPerRow: Int, _ column: Int, _ row: Int) -> Double {
+            let o = row * bytesPerRow + column * 4
+            return Double(54 * Int(base[o + 2]) + 183 * Int(base[o + 1]) + 19 * Int(base[o])) / 256.0
+        }
 
+        let grid = 48
         var n = 0.0
         var sumAbsDiff = 0.0
         var sumA = 0.0
@@ -1225,14 +1299,19 @@ public actor StabilisationAnalyzer {
         var sumAA = 0.0
         var sumBB = 0.0
         var sumAB = 0.0
-
-        for row in stride(from: 0, to: height, by: yStep) {
-            let pPtr = prevBase.advanced(by: row * prevBPR).assumingMemoryBound(to: UInt8.self)
-            let cPtr = currBase.advanced(by: row * currBPR).assumingMemoryBound(to: UInt8.self)
-            for col in stride(from: 0, to: width, by: xStep) {
-                let o = col * 4
-                let a = Double(54 * Int(pPtr[o + 2]) + 183 * Int(pPtr[o + 1]) + 19 * Int(pPtr[o])) / 256.0
-                let b = Double(54 * Int(cPtr[o + 2]) + 183 * Int(cPtr[o + 1]) + 19 * Int(cPtr[o])) / 256.0
+        for j in 0..<grid {
+            let prevRow = (2 * j + 1) * height / (2 * grid)
+            for i in 0..<grid {
+                let prevCol = (2 * i + 1) * width / (2 * grid)
+                let moved = movement * SIMD3(Double(prevCol) + 0.5, Double(height - prevRow) - 0.5, 1)
+                let column = moved.x / moved.z - 0.5
+                let row = Double(height) - moved.y / moved.z - 0.5
+                guard column >= 0, row >= 0, column < Double(width - 1), row < Double(height - 1) else { continue }
+                let x = Int(column), y = Int(row)
+                let fx = column - Double(x), fy = row - Double(y)
+                let a = luma(prevBase, prevBPR, prevCol, prevRow)
+                let b = (luma(currBase, currBPR, x, y) * (1 - fx) + luma(currBase, currBPR, x + 1, y) * fx) * (1 - fy)
+                    + (luma(currBase, currBPR, x, y + 1) * (1 - fx) + luma(currBase, currBPR, x + 1, y + 1) * fx) * fy
                 n += 1
                 sumAbsDiff += abs(a - b)
                 sumA += a
@@ -1242,81 +1321,11 @@ public actor StabilisationAnalyzer {
                 sumAB += a * b
             }
         }
-        guard n >= 16 else { return true }
-        let mad = sumAbsDiff / (n * 255.0)
-        if mad < 0.02 { return true }
+        guard n >= 16 else { return nil }
         let varA = sumAA - (sumA * sumA) / n
         let varB = sumBB - (sumB * sumB) / n
-        guard varA > 1e-3 && varB > 1e-3 else { return false }
-        let ncc = (sumAB - (sumA * sumB) / n) / sqrt(varA * varB)
-        return ncc.isFinite && ncc >= 0.25
-    }
-
-    /// Rejects spurious phase-correlation peaks from `VNTranslationalImageRegistrationRequest`
-    /// on unalignable frames (e.g., uncorrelated noise or chaotic motion) via subsampled NCC.
-    private static func verifyTranslationalAlignment(
-        previous: CVPixelBuffer,
-        current: CVPixelBuffer,
-        dx: Double,
-        dy: Double
-    ) -> Bool {
-        CVPixelBufferLockBaseAddress(previous, .readOnly)
-        CVPixelBufferLockBaseAddress(current, .readOnly)
-        defer {
-            CVPixelBufferUnlockBaseAddress(current, .readOnly)
-            CVPixelBufferUnlockBaseAddress(previous, .readOnly)
-        }
-        guard let prevBase = CVPixelBufferGetBaseAddress(previous),
-              let currBase = CVPixelBufferGetBaseAddress(current) else {
-            return false
-        }
-        let width = min(CVPixelBufferGetWidth(previous), CVPixelBufferGetWidth(current))
-        let height = min(CVPixelBufferGetHeight(previous), CVPixelBufferGetHeight(current))
-        guard width >= 8, height >= 8 else { return false }
-        let prevBPR = CVPixelBufferGetBytesPerRow(previous)
-        let currBPR = CVPixelBufferGetBytesPerRow(current)
-
-        // Vision alignmentTransform is in lower-left y-up pixels; buffer row 0 is top (y-down).
-        let shiftCol = Int(dx.rounded())
-        let shiftRow = Int((-dy).rounded())
-
-        let xStep = max(1, width / 24)
-        let yStep = max(1, height / 24)
-
-        var n = 0.0
-        var sumA = 0.0
-        var sumB = 0.0
-        var sumAA = 0.0
-        var sumBB = 0.0
-        var sumAB = 0.0
-
-        for prevRow in stride(from: 0, to: height, by: yStep) {
-            let currRow = prevRow + shiftRow
-            guard currRow >= 0 && currRow < height else { continue }
-            let pPtr = prevBase.advanced(by: prevRow * prevBPR).assumingMemoryBound(to: UInt8.self)
-            let cPtr = currBase.advanced(by: currRow * currBPR).assumingMemoryBound(to: UInt8.self)
-            for prevCol in stride(from: 0, to: width, by: xStep) {
-                let currCol = prevCol + shiftCol
-                guard currCol >= 0 && currCol < width else { continue }
-                let po = prevCol * 4
-                let co = currCol * 4
-                let a = Double(54 * Int(pPtr[po + 2]) + 183 * Int(pPtr[po + 1]) + 19 * Int(pPtr[po])) / 256.0
-                let b = Double(54 * Int(cPtr[co + 2]) + 183 * Int(cPtr[co + 1]) + 19 * Int(cPtr[co])) / 256.0
-                n += 1
-                sumA += a
-                sumB += b
-                sumAA += a * a
-                sumBB += b * b
-                sumAB += a * b
-            }
-        }
-        guard n >= 16 else { return false }
-        let varA = sumAA - (sumA * sumA) / n
-        let varB = sumBB - (sumB * sumB) / n
-        guard varA > 1e-3 && varB > 1e-3 else { return false }
-        let cov = sumAB - (sumA * sumB) / n
-        let ncc = cov / sqrt(varA * varB)
-        return ncc.isFinite && ncc >= 0.25
+        let correlation = varA > 1e-3 && varB > 1e-3 ? (sumAB - (sumA * sumB) / n) / sqrt(varA * varB) : 0
+        return PixelMatch(correlation: correlation, meanDifference: sumAbsDiff / (n * 255.0))
     }
 
     private static func computeLumaMAD(_ a: [UInt8], _ b: [UInt8]) -> Double {

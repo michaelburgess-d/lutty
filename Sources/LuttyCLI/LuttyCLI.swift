@@ -450,6 +450,8 @@ struct LuttyCLI {
         "media moments list",
         "picture retouch list",
         "auto bias save-from",
+        "shots grade list",
+        "shots grade show",
         "picture show",
         "text list",
         "style layers list",
@@ -494,6 +496,8 @@ struct LuttyCLI {
         "media cull reject-flagged",
         "media moments keep-only",
         "media missing relink-folder",
+        "shots grade set",
+        "shots grade reset",
     ]
 
     private static func isGlobalOnlyCommand(_ id: String) -> Bool {

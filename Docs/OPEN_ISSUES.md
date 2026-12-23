@@ -13,25 +13,16 @@ These need a person:
 
 ## Found while reducing the tests · 22 December 2026
 
-- **Place labels ignore distance:** `MediaPlaces.groupPlaceLabel` (`Sources/LuttyCore/MediaPlaces.swift`) joins a sea and a town as "Sea, near Town" without checking that they are close together.
-- **Relinking in the app has no test:** the loop that applies a relink is in `Sources/LuttyApp/WorkspaceLibrary.swift`, which no test target can reach. Move it to a library target to test it.
 - **The Camera page's own "imported" mark has no test:** `CameraDesk.finish` is in the app target. The command line's path is tested.
-- **The folder watcher's wait for a file still being copied has no test:** `FolderWatcher` needs a clock that can be passed in.
 - **Loudness inside a Reel dissolve** is only compared between live playback and export, never with a fixed value.
-- **Blank style tiles, seen once:** on the first launch of the downloaded v2.1.0, the tiles on Styles stayed blank for at least 6 seconds and filled in after leaving the tab and coming back. Twelve more runs of v2.1.0 filled every tile within 2 seconds, including one with the Mac overloaded and one with no compiled graphics cache. v2.0.0 left tiles blank for over 8 seconds while the Mac was compiling. Tiles are drawn at low priority (`StyleTile.swift`, `.task(id:priority:)`), which is the likely cause but isn't proven.
+- **Blank style tiles, seen once:** on the first launch of the downloaded v2.1.0, the tiles on Styles stayed blank until the tab was left and opened again. They are now drawn at a higher priority (`StyleTile.swift`), which is the likely cause but isn't proven.
 - **Deep blues at three extremes:** with Saturation and Black Point at their highest and Contrast at its lowest, neighbouring steps of a few deep blues swap brightness by up to 0.0008. The gamut limit in `StyleKernels.swift` clips a colour there on purpose, to keep its hue. Left as it is.
-- **Location in some MP4s:** macOS doesn't report the location in an MP4 written by ffmpeg, so `--location include` exports such a clip without it and says nothing (`VideoExport.swift`, `MediaMetadata.swift`). MOV files and MP4s written by macOS work.
 - **Posters and covers** never carry a location, even when it is asked for (`StillExport.swift`).
-- **Large shake may be measured wrongly:** on a drawn test picture 640 pixels wide, a move of 9 pixels between two frames is read correctly, 15 is read as 12, and 25 as 6 the other way, all with full confidence. On a 1920-pixel clip that is about 30 to 45 pixels a frame and up. `StabilisationAnalyzer.registerPair` accepts Vision's answer without comparing it with the pictures. Check real footage first; the likely fix is to test the answer against the pixels, as the fallback for plain shifts already does.
-- **No warning when a mask on a video finds nothing:** with automatic tracking on, `ProductionExport.swift` calls the mask empty only when its track has no frames, so an export can leave a layer out without saying so. A photo gives the "found no" warning.
 - **A slow microphone clock isn't corrected until it is half a second out:** a take records how fast each clock ran (`clockDriftPPM`, `clockRateRatio`), but nothing reads those values. When the sound falls 500 ms behind, or a buffer is lost, silence brings it back in step; until then it slips by up to that much. Composite is to correct it from the recorded speeds, once a 30-minute take on real equipment shows that they are right (`DECISIONS.md`).
-- **Unused recording code:** `RecordAVCaptureController` can record a whole take (`RecordAVCaptureAdapter.swift`), but the app and the command line use it only for the microphone meter before a take. Its `start` and `stop` could go.
 - **A long Spot Heal stroke across strong edges looks wrong:** on the RX100 flower photo, a stroke from the window across the leaf to the pot copies from flower petals or leaf edges, and a strong contrast style still shows some blue at its end. Healing no longer makes colours far more vivid than either place (`RetouchKernels.healedColor`), but one source for the whole stroke (`resolveSpotHealOffset`) can't suit it. Choosing a source for each part of a long stroke would. Small spots are fine.
 - **First tiles in Style & Send can still shift slightly:** a RAW with Camera RAW (linear) input and Auto on can change by up to 10 levels of 255 when the exact picture arrives. Other tiles keep their colours.
 - **Quicker Cull steps, for a person to try:** Shift-click a range straight after marking, and stop on a photo with Auto on, which now arrives about 0.6 s after stopping.
 - **Choosing on a real card is untested:** scoring, fetching ahead, pulling the card out and Style Photos were only tried on a pretend one, in neither USB mode.
-- **Shot detection and sleep:** it still counts time asleep towards its two-minute limit (`ShotDetection.swift`).
-- **Thin black line on some Instagram exports:** an Instagram preset with aspect Keep can leave a black line one or two pixels wide on a cropped RAW, in the Export tab and `export batch`. Style & Send and `--aspect set` avoid it.
 
 ## UX overhaul (branch `experiment/ux-overhaul`) · 22 December 2026
 
@@ -41,7 +32,6 @@ Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md), and the audits and plan in `Pl
 - **Reels refuse retimed clips** — A clip with a speed change, freeze frame, Silent shot or changed frame rate can't join a Reel, in the export too. The app and CLI say why.
 - **Relinking can't be undone** — This applies to one file and to Locate Folder…. The summary beforehand is the safeguard.
 - **Slow motion looks less smooth in the viewer** — With Automatic, Frame Blending or Optical Flow, the viewer repeats source frames where Save Frame and the export make new ones between them. Nearest Frame matches everywhere.
-- **Quitting during a camera import** doesn't ask first. The files already copied are complete, and the rest are still on the card.
 - **Automation doesn't record Composite scene edits**, including title card edits.
 - **Composite previews** play a clip's equaliser and noise edits only where the clip has a dissolve. For other clips the preview leaves out equaliser, limiter and gain above the file's own level; the export includes them. Composite exports ignore Normalise.
 - **Composite can't relink a missing file** — Its message says to open the sources again.
@@ -49,17 +39,11 @@ Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md), and the audits and plan in `Pl
 - **Typing on the picture** doesn't cover mirrored cards or text parts placed on a Composite layout. Automatic correction, text replacement and Writing Tools are off while typing there.
 - **Layout Studio handles** take the keyboard after a click only, because Tab cycles its parts.
 - **A tutorial cut short by a crash** leaves its practice project on the Hub as unsaved work.
-- **An empty Reel's shape in the CLI** — `project media add` can't tell a shape someone chose from the starting one, so wide media still switches an untouched, empty Reel to 16:9.
 - **The CLI can't read an open project** — The app locks a project while editing, so read-only commands such as `media missing relink-folder --dry-run` get `E_PROJECT_LOCKED`. Shared reads need a change to the lock design.
 - **A moved project opened read-only** shows the right links, but edits to files inside the package appear only once it is opened normally. SQLite may still make its own lock files beside it.
-- **Save As with media while a new Reel's folder is still loading** can start the Reel without its clips.
-- **Relinking a missing file in the app** moves its edits and marks, but nothing found updates a Reel or Composite that uses it. Not tested; the CLI does it.
 - **Small targets on an edited timeline** — Title and moment bars are 15–16 pt tall, effect chips 16 pt tall and cut buttons 16 pt wide, below the 24 pt in the criteria.
-- **Recent Folders starts empty at each launch.** The list is read once at startup from the shared library, but an open project saves it to its own database, which is never read back.
-- **Missing from the command line** — Picture adjustments for a single shot, clearing the selection, and clearing a file's remembered Auto. The shot commands are written in `ShotGradingCommands.swift` but not connected. `Scripts/dev test parity` doesn't catch this: it checks that commands match their documentation. `CLIParityTests` compares the app with the command line, but reports gaps without failing.
 - **Quitting during a long media copy** waits for the copy to finish.
 - **Volume for each shot** is planned separately ([Plan 140](../Plans/140-volume-for-each-shot-NEXT.md)).
-- **Dead code** to remove after the performance branch is merged: `TimelineEditor`, `TimelineEditorLeadingControls`, `AudioTimeline`, `centreStatusText` and the progress slot in `InfoTray`.
 
 **Not checked**
 - Nobody has clicked through the finished app. The list is in [FOLLOWUPS.md](../Plans/ux-overhaul/FOLLOWUPS.md).
@@ -135,9 +119,6 @@ Plans and evidence are in `Plans/sony-a7c2/`. How to run the camera checks: `Pla
 
 **Found on the way, present before this work**
 
-- Transition frames get no spatial noise reduction when temporal noise reduction is on.
-- `CompositionFramePool` reads from the start of the clip for a second backward step.
-- Calibrated audio boundaries are cached without transitions (`ProductionExport.swift`, `audioCalibration`).
 - `video.optical-flow-slow` doesn't produce the same frames twice, in the old build either (2 to 8 of 538 frames).
 
 ## Still open from earlier work · checked against the code 23 December 2026

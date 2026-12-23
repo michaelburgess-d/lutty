@@ -422,6 +422,47 @@ struct LibraryStoreTests {
             #expect(oldSlice.edits[oldB] == editB)
             #expect(oldSlice.marks[oldB] == nil)
 
+            // Relinking one missing file takes along everything saved for it, and what is still waiting to be saved.
+            let facts = CameraFacts(stars: 3)
+            var facing = LibraryMutationBatch()
+            facing.setCameraFacts(facts, forFilePath: newA)
+            try await store.saveMutations(facing)
+            let found = dir.appending(path: "Found/clipA.mov")
+            let relink = try #require(LibraryRelink(from: URL(fileURLWithPath: newA), to: found))
+            var waiting = LibraryMutationBatch()
+            let newerNotes = PostNotes(caption: "Blue hour")
+            waiting.setPostNotes(newerNotes, forFilePath: newA)
+            var slice = try await store.loadFiles([newA]).applying(waiting)
+            #expect(!relink.replacementHasOwnWork(in: slice, pending: waiting, saved: try await store.hasRecords(for: relink.to),
+                                                  movingDefaults: inheritedA))
+            relink.apply(to: &slice, pending: &waiting, bookmark: Data([7]))
+            try await store.saveMutations(waiting)
+            #expect(try await store.loadFiles([newA]) == LibraryFolderSlice())
+            let relinked = try await store.loadFiles([relink.to])
+            #expect(relinked == slice)
+            var bookmarkedEdit = editA, bookmarkedMoments = momentsA
+            bookmarkedEdit.bookmark = Data([7])
+            bookmarkedMoments.bookmark = Data([7])
+            #expect(relinked == LibraryFolderSlice(
+                edits: [relink.to: bookmarkedEdit], momentsByFile: [relink.to: bookmarkedMoments], marks: [relink.to: .pick],
+                enhanceByFile: [relink.to: enhanceA], inheritedDefaults: [relink.to: inheritedA],
+                postNotes: [relink.to: newerNotes], cameraFacts: [relink.to: facts]))
+            // A file with work of its own can't stand in for another, or one of the two would be lost.
+            let taken = try #require(LibraryRelink(from: URL(fileURLWithPath: oldB), to: found))
+            #expect(taken.replacementHasOwnWork(in: LibraryFolderSlice(), pending: LibraryMutationBatch(),
+                                                saved: try await store.hasRecords(for: relink.to), movingDefaults: nil))
+            #expect(relink.updated(profileGridOrder: ["/Grid": [newA, oldB], "/Other": [oldB]])
+                    == ["/Grid": [relink.to, oldB], "/Other": [oldB]])
+
+            // The folder opened last comes first, once, and the list outlives the project that was open.
+            for name in ["a", "b", "c", "a"] {
+                try await store.recordRecentFolder(URL(fileURLWithPath: "/recent/\(name)", isDirectory: true), limit: 2)
+            }
+            await store.close()
+            let reopened = LibraryStore(file: dbURL)
+            #expect(try await reopened.loadGlobalState().recentFolders == ["/recent/a", "/recent/c"])
+            await reopened.checkpointAndClose()
+
             await store.checkpointAndClose()
         }
     }

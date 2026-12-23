@@ -1362,6 +1362,16 @@ final class CameraDesk: ObservableObject {
         if work.isRunning { work = .idle }
     }
 
+    /// Pictures are being copied to this Mac, or wait for the camera to come back. Quitting asks first.
+    var isCopyingOriginals: Bool {
+        (work.isRunning && destination.takesOriginals) || handover.progress != nil
+    }
+
+    func stopCopyingOriginals() {
+        if work.isRunning, destination.takesOriginals { stopWork() }
+        handover.stop()
+    }
+
     func job(for item: RollItem) -> DeskDelivery.Job? {
         guard let source = sources.quick(item.id), let originals = sources.originals(item.id) else { return nil }
         return DeskDelivery.Job(id: item.id, name: item.name, recipe: recipe(for: item), taken: item.taken,

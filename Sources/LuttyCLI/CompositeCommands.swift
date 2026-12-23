@@ -1751,11 +1751,9 @@ enum CompositeCommands {
             if let scr = command["screen"] {
                 try appendSource(id: "screen", rawPath: scr, role: .screen)
             }
-            if let rawContent = command["content"] {
-                let paths = try parseMultiPaths(rawContent, label: "--content")
-                for (index, itemPath) in paths.enumerated() {
-                    try appendSource(id: "content-\(index + 1)", rawPath: itemPath, role: .content)
-                }
+            for (index, itemPath) in command.values("content").enumerated() {
+                guard !itemPath.isEmpty else { throw CLIError.usage("--content needs a path.") }
+                try appendSource(id: "content-\(index + 1)", rawPath: itemPath, role: .content)
             }
             if let bg = command["background"] {
                 try appendSource(id: "background", rawPath: bg, role: .background)
@@ -3031,29 +3029,6 @@ enum CompositeCommands {
         guard stat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, FileManager.default.isReadableFile(atPath: path) else {
             throw CLIError.failed("E_MEDIA", "Source file is missing or unreadable: \(path).")
         }
-    }
-
-    private static func parseMultiPaths(_ raw: String, label: String) throws -> [String] {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw CLIError.usage("\(label) requires at least one path.")
-        }
-        if trimmed.hasPrefix("[") {
-            guard let data = trimmed.data(using: .utf8),
-                  let decoded = try? JSONDecoder().decode([String].self, from: data),
-                  !decoded.isEmpty else {
-                throw CLIError.usage("\(label) JSON must be a non-empty array of file paths.")
-            }
-            return decoded.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        }
-        let items = trimmed
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        guard !items.isEmpty else {
-            throw CLIError.usage("\(label) requires at least one path.")
-        }
-        return items
     }
 
     private static func parseSourceRole(_ raw: String) throws -> CompositeSourceRole {

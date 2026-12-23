@@ -193,9 +193,10 @@ package struct PaletteCatalog: Sendable {
 
     package static func shortcutEntries(
         profile: ShortcutProfile = ShortcutProfile(),
+        page: String? = nil,
         disabledReason: (ShortcutAction) -> String? = { _ in nil }
     ) -> [PaletteEntry] {
-        PaletteIndex.shortcutEntries(profile: profile, disabledReason: disabledReason)
+        PaletteIndex.shortcutEntries(profile: profile, page: page, disabledReason: disabledReason)
     }
 
     package static func tabEntry(_ descriptor: TabDescriptor) -> PaletteEntry {
@@ -350,6 +351,7 @@ package struct PaletteCatalog: Sendable {
         let context = inputs.context
         let actions = shortcutEntries(
             profile: inputs.shortcuts,
+            page: context.page,
             disabledReason: context.headlessPaletteUnavailableReason(for:)
         )
         let tabs = tabEntries(

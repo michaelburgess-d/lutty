@@ -20,7 +20,7 @@ struct ProjectWorkSafetyTests {
 
     // MARK: - Missing and loading files
 
-    @Test func missingAndLoadingFilesStayInTheProject() {
+    @Test func missingAndLoadingFilesStayInTheProject() throws {
         let refs = ["a", "gone", "b", "late"].map {
             ProjectMediaRef(absolutePath: "/shoot/\($0).png", bookmarkData: Data($0.utf8))
         }
@@ -64,6 +64,18 @@ struct ProjectWorkSafetyTests {
         // Removing it, or relinking it, is what takes it out.
         state.forget(URL(fileURLWithPath: "/shoot/gone.png"))
         #expect(saved(state, tray: ["a", "b"]) == [refs[0], refs[2], refs[3]])
+
+        // A Reel and a Composite follow it, even when the Composite names it by its place in a take.
+        let moves = try #require(LibraryRelink(from: URL(fileURLWithPath: "/shoot/gone.png"),
+                                               to: URL(fileURLWithPath: "/found/gone.png"))).pathRemap
+        let reel = UnifyCommit(files: ["/shoot/a.png", "/shoot/gone.png"].map { URL(fileURLWithPath: $0) }, options: .init())
+        #expect(try moves.updated(reel)?.files.map(\.path) == ["/shoot/a.png", "/found/gone.png"])
+        let talk = CompositeProject(name: "Talk", sources: [
+            CompositeSource(id: "a", path: "a.png", role: .camera), CompositeSource(id: "gone", path: "gone.png", role: .screen),
+        ])
+        let shoot = URL(fileURLWithPath: "/shoot", isDirectory: true)
+        #expect(try moves.updated(talk, relativeTo: shoot)?.sources.map(\.path) == ["a.png", "/found/gone.png"])
+        #expect(try moves.updated(talk, relativeTo: URL(fileURLWithPath: "/elsewhere", isDirectory: true)) == nil)
     }
 
     @Test func openingOrRereadingAFolderKeepsFilesAddedOneByOne() {
@@ -663,6 +675,12 @@ struct ProjectWorkSafetyTests {
             then: [{ log.add("stop recording") }, { log.add("cancel exports") }])
         #expect(closed)
         #expect(log.events == ["live", "save", "stop recording", "cancel exports"])
+
+        // Copying the media in now would leave out what is still loading, and a new Reel would start without it. Any
+        // other save carries on.
+        #expect(ProjectRunningWork(isLoadingMedia: true, copiesMedia: true) == .loadingMedia)
+        #expect(ProjectRunningWork(isLoadingMedia: true, copiesMedia: false) == nil)
+        #expect(ProjectRunningWork(isExporting: true, isLoadingMedia: true, copiesMedia: true) == .exporting)
     }
 
     @MainActor

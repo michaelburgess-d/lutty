@@ -23,7 +23,7 @@ enum SmartMaskClickInputMode: String, CaseIterable, Equatable, Sendable {
     case smartBrush
 }
 
-/// Edited-timeline coverage and cut markers rendered as a 4 pt band in `TimelineEditor`.
+/// Edited-timeline coverage and cut markers rendered as a 4 pt band in the timeline.
 struct SmartMaskTimelineCoverage: Equatable {
     struct Span: Equatable, Identifiable {
         let id: Int
@@ -697,7 +697,7 @@ extension Workspace {
         return isObjectTrackLostAtPlayhead(for: layer.id)
     }
 
-    /// Edited-timeline coverage spans and cut timestamps for `TimelineEditor`'s 4 pt top coverage bar.
+    /// Edited-timeline coverage spans and cut timestamps for the timeline's 4 pt top coverage bar.
     var smartMaskTimelineCoverage: SmartMaskTimelineCoverage? {
         guard isVideo, duration > 0, sourceDuration > 0,
               let id = selectedStyleLayer,

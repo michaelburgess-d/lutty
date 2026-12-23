@@ -521,6 +521,7 @@ public enum InstagramPreflight {
         } else {
             targetBounds = bounds
         }
+        if targetBounds == bounds, ProductionExport.coversFrame(sourceCropSize, in: outputSize) { return bounds }
         return ProductionExport.fittedRect(for: sourceCropSize, in: targetBounds) ?? bounds
     }
 

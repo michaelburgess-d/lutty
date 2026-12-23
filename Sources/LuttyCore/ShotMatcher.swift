@@ -105,7 +105,7 @@ public struct ShotMatcher: Sendable {
     public static let cacheModelID = "oklab-mkl-vision"
     public static let cacheModelVersion = "1"
     public static let cacheSchemaVersion = 2
-    public static let statsRevision = 5
+    public static let statsRevision = 6
     public static let maxProxyLongEdge: CGFloat = 384
     static let maxStoredSamples = 4_096
     static let minVideoPerFrameSamples = 2_048
@@ -779,12 +779,16 @@ public struct ShotMatcher: Sendable {
             }
         }
 
-        let stats = try extractProxyStats(
+        let sampled = try extractFrames(
             from: renderedFrames,
             visionGuides: useSceneLightSampling ? visionGuides : nil,
             sourceIsHDR: useSceneLightSampling ? false : sourceIsHDR,
             allowVision: true
-        )
+        ).filter { !$0.samples.isEmpty }
+        let kept = Self.representativeFrames(sampled.map { frame in
+            frame.samples.reduce(SIMD3<Double>.zero) { $0 + SIMD3<Double>($1.rgb) } / Double(frame.samples.count)
+        }).map { sampled[$0] }
+        let stats = Self.pooled(kept)
         if let activeCache, let key = cacheKey, !needsGPUPostScene,
            SourceFingerprint(standardized) == sourceFingerprint,
            let encoded = try? JSONEncoder().encode(stats) {
@@ -797,7 +801,8 @@ public struct ShotMatcher: Sendable {
             prepared: prepared,
             sourceIsHDR: sourceIsHDR,
             shotSectionID: effectiveOwner,
-            sourceFramesForPostScene: sourceFramesForPostScene
+            // The second pass measures the same frames.
+            sourceFramesForPostScene: sourceFramesForPostScene.isEmpty ? [] : kept.map { sourceFramesForPostScene[$0.index] }
         )
     }
 
@@ -973,16 +978,73 @@ public struct ShotMatcher: Sendable {
         sourceIsHDR: Bool = false,
         allowVision: Bool
     ) throws -> ShotMatchFrameStats {
-        guard !images.isEmpty else {
-            return ShotMatchFrameStats(frameCount: 0, facesDetected: 0, usedVisionFaces: false, samples: [])
+        let frames = try extractFrames(from: images, visionGuides: visionGuides, sourceIsHDR: sourceIsHDR, allowVision: allowVision)
+        return Self.pooled(frames)
+    }
+
+    /// The samples of one of the given pictures.
+    private struct SampledFrame {
+        let index: Int
+        let samples: [ShotMatchSample]
+        let faces: Int
+        let usedVision: Bool
+    }
+
+    private static func pooled(_ frames: [SampledFrame]) -> ShotMatchFrameStats {
+        ShotMatchFrameStats(
+            frameCount: frames.count,
+            facesDetected: frames.map(\.faces).max() ?? 0,
+            usedVisionFaces: frames.contains(where: \.usedVision),
+            samples: frames.flatMap(\.samples)
+        )
+    }
+
+    /// The positions of the frames that stand for a clip, given each frame's mean linear colour. Leaves out black frames
+    /// when others have light, and one frame whose brightness or colour is unlike all the others, such as a flash. Never
+    /// leaves out every frame.
+    static func representativeFrames(_ means: [SIMD3<Double>]) -> [Int] {
+        func light(_ index: Int) -> Double { max(0, ShotMatchOklab.luma(means[index])) }
+        // Black, and at least two stops under the brightest frame, so a dim shot keeps all its frames.
+        let brightest = means.indices.map(light).max() ?? 0
+        let lit = means.indices.filter { light($0) >= min(0.002, brightest / 4) }
+        guard lit.count >= 3 else { return lit }
+
+        // Brightness, red to green and blue to green, all in stops. The offset steadies the ratios of a missing primary.
+        let stops = lit.map { index -> SIMD3<Double> in
+            let mean = means[index], offset = 0.05 * light(index) + 1e-6
+            func level(_ value: Double) -> Double { log2(max(0, value) + offset) }
+            return SIMD3(level(light(index)), level(mean.x) - level(mean.y), level(mean.z) - level(mean.y))
         }
+        func median(_ values: [Double]) -> Double {
+            let sorted = values.sorted()
+            return (sorted[(sorted.count - 1) / 2] + sorted[sorted.count / 2]) / 2
+        }
+        var odd: Set<Int> = []
+        for axis in 0..<3 {
+            let values = stops.map { $0[axis] }
+            let middle = median(values)
+            let distances = values.map { abs($0 - middle) }
+            // 3.5 robust standard deviations, and at least a stop, so ordinary changes of light count.
+            let limit = max(1, 3.5 * 1.4826 * median(distances))
+            for position in values.indices where distances[position] > limit { odd.insert(position) }
+        }
+        // Two or more odd frames are another part of the shot.
+        guard odd.count == 1, let stray = odd.first else { return lit }
+        return lit.indices.filter { $0 != stray }.map { lit[$0] }
+    }
+
+    private func extractFrames(
+        from images: [CIImage],
+        visionGuides: [CIImage]?,
+        sourceIsHDR: Bool,
+        allowVision: Bool
+    ) throws -> [SampledFrame] {
+        guard !images.isEmpty else { return [] }
         let perFrameBudget = images.count > 1
             ? max(Self.minVideoPerFrameSamples, Self.maxStoredSamples / images.count)
             : Self.maxStoredSamples
-        var pooled: [ShotMatchSample] = []
-        pooled.reserveCapacity(perFrameBudget * images.count)
-        var maxFaces = 0
-        var usedVision = false
+        var frames: [SampledFrame] = []
+        frames.reserveCapacity(images.count)
 
         for (frameIndex, image) in images.enumerated() {
             try Task.checkCancellation()
@@ -1053,8 +1115,6 @@ public struct ShotMatcher: Sendable {
                 height: height,
                 allowVision: allowVision
             )
-            maxFaces = max(maxFaces, skinMask.facesDetected)
-            usedVision = usedVision || skinMask.usedVisionFaces
 
             // Deterministically 2D stratified-grid subsample valid pixels to fit the frame budget,
             // eliminating 1D linear stride column aliasing on 256x256 and video frames.
@@ -1064,17 +1124,14 @@ public struct ShotMatcher: Sendable {
                 validMask: validMask,
                 budget: perFrameBudget
             )
-            for idx in sampledIndices {
-                pooled.append(ShotMatchSample(rgb: linearPixels[idx], skinWeight: skinMask.weights[idx]))
-            }
+            frames.append(SampledFrame(
+                index: frameIndex,
+                samples: sampledIndices.map { ShotMatchSample(rgb: linearPixels[$0], skinWeight: skinMask.weights[$0]) },
+                faces: skinMask.facesDetected,
+                usedVision: skinMask.usedVisionFaces
+            ))
         }
-
-        return ShotMatchFrameStats(
-            frameCount: images.count,
-            facesDetected: maxFaces,
-            usedVisionFaces: usedVision,
-            samples: pooled
-        )
+        return frames
     }
 
     /// Deterministic 2D stratified grid sampler over `(width, height)` with Kronecker/R2 intra-cell jitter.
@@ -2389,10 +2446,13 @@ public enum ShotMatchReferenceDiagnostics: Sendable {
         referenceMode: ShotMatchReference.Mode
     ) -> String? {
         guard referenceMode == .graded else { return nil }
-        let targetStyles = activeCreativeStyleNames(in: targetGrade)
-        let refStyles = activeCreativeStyleNames(in: referenceGrade)
-        for key in targetStyles.keys.sorted() where refStyles[key] != nil {
-            return targetStyles[key]
+        let target = activeCreativeStyles(in: targetGrade)
+        let reference = activeCreativeStyles(in: referenceGrade)
+        for key in target.names.keys.sorted() where reference.names[key] != nil || reference.layerTitles[key] != nil {
+            return target.names[key]
+        }
+        for key in target.layerTitles.keys.sorted() where reference.names[key] != nil {
+            return target.layerTitles[key]
         }
         return nil
     }
@@ -2430,17 +2490,19 @@ public enum ShotMatchReferenceDiagnostics: Sendable {
         }
     }
 
-    private static func activeCreativeStyleNames(in grade: Grade) -> [String: String] {
-        var found: [String: String] = [:]
+    /// The active styles by key. An imported style used as the base look has only its title to go by, so `layerTitles`
+    /// also gives the imported styles used as layers by title, to compare with a base look.
+    private static func activeCreativeStyles(in grade: Grade) -> (names: [String: String], layerTitles: [String: String]) {
+        func titleKey(_ style: Cube) -> String { "title:" + style.title.lowercased() }
+        var names: [String: String] = [:], layerTitles: [String: String] = [:]
         if let look = grade.look, grade.strength > 0 {
-            let key = look.stockLook?.rawValue ?? look.title.lowercased()
-            found[key] = look.title
+            names[look.stockLook?.rawValue ?? titleKey(look)] = look.title
         }
         for layer in grade.styleLayers where layer.enabled && layer.strength > 0 {
-            if let key = layer.styleKey {
-                found[key] = layer.name
-            }
+            guard let key = layer.styleKey else { continue }
+            names[key] = layer.name
+            if let style = grade.layerStyles[key], style.stockLook == nil { layerTitles[titleKey(style)] = layer.name }
         }
-        return found
+        return (names, layerTitles)
     }
 }

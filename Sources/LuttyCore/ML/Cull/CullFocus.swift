@@ -63,19 +63,6 @@ enum CullFocus {
         return sqrt(levels.reduce(0) { $0 + pow(Double($1) - mean, 2) } / Double(levels.count))
     }
 
-    // MARK: Full-size JPEG
-
-    /// The camera's own full-size JPEG inside an ARW, upright. It decodes several times faster than the raw data.
-    static func fullSizeImage(in url: URL) -> CIImage? {
-        guard isSonyRaw(url), let source = try? SonyByteSource.open(url, limit: 80 << 20),
-              let raw = try? SonyRawFile(source), let range = raw.fullSizeJPEG,
-              let bytes = try? source.read(at: range.lowerBound, count: Int(range.count)),
-              let image = CGImageSourceCreateWithData(Data(bytes) as CFData, nil)
-                .flatMap({ CGImageSourceCreateImageAtIndex($0, 0, [kCGImageSourceShouldCache: false] as CFDictionary) })
-        else { return nil }
-        return CIImage(cgImage: image).oriented(forExifOrientation: Int32(raw.orientation))
-    }
-
     private static func isSonyRaw(_ url: URL) -> Bool { url.pathExtension.lowercased() == "arw" }
 }
 

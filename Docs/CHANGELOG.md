@@ -19,6 +19,16 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 - **Faster Cull** — Three piles, bursts that count once, and one button to style your five-star photos.
 - **Pick on the card** — Sort a card by keyboard with P and X, see each burst as its best picture, and open all your five-star photos with one press of Return.
 - **RAW and JPEG together** — A RAW and its JPEG show as one picture, and both files are kept.
+- **Relinked files stay in your Reel or Talk** — Relinking a missing file now updates the Reel or Composite that uses it, so it plays and exports again.
+- **Recent Folders come back** — The list of recent folders is there again the next time you open Lutty.
+- **Asks before leaving a copy unfinished** — Quitting while pictures are being copied from a camera now asks first, and copying a project's media waits until its files have loaded.
+- **iPhone clips in a Reel** — A clip with spatial and stereo sound now plays only one of them, instead of both on top of each other.
+- **Steadier Shot Match** — A black frame or a flash in a video no longer changes the match, and a workflow says when it had to use the recorded match because the reference was missing.
+- **Steadier large shakes** — Stabilisation measures big jumps between frames correctly.
+- **No black edge on Instagram exports** — A cropped photo that keeps its shape no longer gets a thin black line at one side.
+- **Masks that find nothing say so** — A video export now warns when a mask found nothing to cover, as a photo export does.
+- **Locations in more MP4s** — Lutty reads and keeps the location in MP4 files macOS can't read it from, when you ask for it.
+- **More from the command line** — `shots grade` adjusts one shot, `media select --clear` clears the selection, and `auto bias clear` clears a file's remembered Auto. Repeat `--content` for each file, instead of using commas.
 - **Older projects and styles** — Lutty no longer reads the library from version 1.1, or offers to bring in edits, styles, recipes and Talk projects saved before projects existed. Composite files and folders of Reel settings still open.
 - **Healing across strong edges** — Spot Heal and the Healing Brush leave fewer vivid patches, such as deep blue, where a dark detail is copied from a brightly coloured area.
 - **`project import`** — The command `project import-legacy` is now `project import`. It makes a project from a Composite file or a folder of Reel settings.

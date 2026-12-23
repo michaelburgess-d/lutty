@@ -200,7 +200,7 @@ enum MomentsLaneFormat {
 
 // MARK: - Lane
 
-/// A compact row of moments above the section strip, aligned with `TimelineEditor` through `TimelineLaneLayout`.
+/// A compact row of moments above the section strip, aligned with the timeline through `TimelineLaneLayout`.
 struct MomentsLane: View {
     let entries: [MomentsLaneEntry]
     let selectedID: UUID?

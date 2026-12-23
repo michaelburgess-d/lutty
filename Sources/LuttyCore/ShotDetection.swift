@@ -40,7 +40,8 @@ package enum ShotDetection {
         guard !MediaFormats.isMatroska(source) else {
             throw LuttyError.message("Shot detection requires a native video file. MKV is unsupported.")
         }
-        let deadline = ContinuousClock.now + .seconds(120)
+        // Time asleep doesn't count, or a scan would fail when the Mac wakes.
+        let deadline = SuspendingClock.now + .seconds(120)
         let fingerprint = SourceFingerprint(source)
         let key = fingerprint.flatMap {
             try? AnalysisCacheKey(source: $0, featureID: "shots.heuristic", modelID: "native",
@@ -65,14 +66,15 @@ package enum ShotDetection {
             ? try? JSONEncoder().encode(scores) : nil
         try verifySource(source, fingerprint: fingerprint, deadline: deadline)
         if let cache, let key, let payload, let snapshot {
-            try? cache.put([(key, payload)], generation: snapshot.generation, deadline: deadline)
+            try? cache.put([(key, payload)], generation: snapshot.generation,
+                           deadline: ContinuousClock.now + SuspendingClock.now.duration(to: deadline))
             try SourceFrameReader.checkActive(until: deadline)
         }
         return result
     }
 
     private static func verifySource(_ source: URL, fingerprint: SourceFingerprint?,
-                                     deadline: ContinuousClock.Instant) throws {
+                                     deadline: SuspendingClock.Instant) throws {
         try SourceFrameReader.checkActive(until: deadline)
         guard SourceFingerprint(source) == fingerprint else {
             throw LuttyError.message("The video source changed during shot detection.")
@@ -80,7 +82,7 @@ package enum ShotDetection {
         try SourceFrameReader.checkActive(until: deadline)
     }
 
-    private static func scan(_ source: URL, deadline: ContinuousClock.Instant,
+    private static func scan(_ source: URL, deadline: SuspendingClock.Instant,
                              on queue: isolated MediaReaderQueue) async throws -> Scores {
         var detector = Detector()
         let duration = try await SourceFrameReader.read(source, deadline: deadline, on: queue) { time, proxy in

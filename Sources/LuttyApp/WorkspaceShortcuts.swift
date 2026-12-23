@@ -201,7 +201,7 @@ extension Workspace {
     /// Says why a key did nothing.
     private func reportUnavailable(_ action: ShortcutAction) {
         let reason = keyUnavailableReason(action) ?? "Not available here"
-        status = "\(action.title) isn’t available. \(reason)" + (reason.hasSuffix(".") ? "" : ".")
+        status = "\(action.title(onPage: page.automationName)) isn’t available. \(reason)" + (reason.hasSuffix(".") ? "" : ".")
     }
 
     /// Why `action`'s key would do nothing now. Nil: it would run.

@@ -264,6 +264,26 @@ public final class MaskTrackHandle: @unchecked Sendable, Equatable {
         return merged.contains { $0.start <= lo && $0.end >= hi }
     }
 
+    /// Whether the mask picks out anything in the frames shown for these ranges of source seconds. A range without
+    /// length is one held frame.
+    package func findsAnything(in ranges: [ClosedRange<Double>]) -> Bool {
+        var blank: Data?
+        return ranges.contains { range in
+            var index = nearestRecordIndex(to: range.lowerBound, maxDistance: localTolerance(atSeconds: range.lowerBound))
+                ?? records.firstIndex { $0.seconds >= range.lowerBound } ?? records.count
+            let first = index
+            while index < records.count, index == first || records[index].seconds < range.upperBound {
+                defer { index += 1 }
+                // Blank frames are packed alike, so only the first of them is decoded.
+                guard let payload = rawCompressedFrame(at: index)?.payload, payload != blank,
+                      let pixels = decodePixels(at: index) else { continue }
+                if pixels.contains(where: { $0 != 0 }) { return true }
+                blank = payload
+            }
+            return false
+        }
+    }
+
     /// Extracts the already-compressed chunk payload for `index` so multi-segment pack merges
     /// can copy untouched frames without decompressing them into RAM.
     internal func rawCompressedFrame(at index: Int) -> MaskTrackCompressedFrame? {

@@ -71,9 +71,6 @@ struct PreviewTrayModel: Equatable, Sendable {
     var left: [TrayToggleState] = []
     /// Middle: `Undo` and `Redo` plus the live last-command read-out.
     var middle = LastCommandState()
-    /// Legacy single-bar centre status text (kept while `StatusLine` transitions to `PreviewTray` in Batch 2).
-    /// Never contains a tool hint (see `StatusTrayModel.isTransientToolHint`).
-    var centreStatusText = ""
     var rightOrder: [RightAction] = RightAction.allCases
     /// Whether the Inspector column is currently visible. When false (`OA-2`), `Show Inspector` stays first in
     /// the left zone and `InfoAreaModel.foldedSummary` folds into the middle zone.
@@ -84,27 +81,26 @@ struct PreviewTrayModel: Equatable, Sendable {
 
 // MARK: Info area
 
-/// The info area's five fixed state slots (`UX-132`), plus the recovery/error override, the first-run tip slot,
+/// The info area's fixed state slots (`UX-132`), plus the recovery/error override, the first-run tip slot,
 /// and the lowest-precedence running version (`UX-209`). Each slot is omitted when empty. When space is short
 /// they win in this order, for VoiceOver traversal too:
 ///
-///     Mode > Recovery > Progress > Notice > Applied > Identity > Scope > Tip > Version
+///     Mode > Recovery > Notice > Applied > Identity > Scope > Tip > Version
 ///
 /// The filename is middle-truncated before any count is dropped; `Version` drops first.
 enum InfoSlotKind: CaseIterable, Equatable, Hashable, Sendable {
-    case mode, recovery, progress, notice, applied, identity, scope, tip, version
+    case mode, recovery, notice, applied, identity, scope, tip, version
 
     /// Higher precedence first.
     static let precedenceOrder: [InfoSlotKind] = [
-        .mode, .recovery, .progress, .notice, .applied, .identity, .scope, .tip, .version,
+        .mode, .recovery, .notice, .applied, .identity, .scope, .tip, .version,
     ]
 
-    /// VoiceOver sort priority: higher values are read first (`Mode > Recovery > Progress > Applied > Identity > Scope > Tip > Version`).
+    /// VoiceOver sort priority: higher values are read first (`Mode > Recovery > Notice > Applied > Identity > Scope > Tip > Version`).
     var accessibilitySortPriority: Double {
         switch self {
-        case .mode: 9
-        case .recovery: 8
-        case .progress: 7
+        case .mode: 8
+        case .recovery: 7
         case .notice: 6
         case .applied: 5
         case .identity: 4
@@ -201,14 +197,6 @@ struct InfoMode: Equatable, Sendable {
     }
 }
 
-/// One line of background progress, with its fraction when the job reports one. Clicking opens Activity.
-struct InfoProgress: Equatable, Sendable {
-    var summary: String
-    var fraction: Double?
-    var isPaused = false
-    var isReady = false
-}
-
 struct InfoAreaModel: Equatable, Sendable {
     /// Condensed info-area summary folded into `PreviewTray`'s middle zone while the Inspector is hidden (`OA-2`).
     /// Preserves Identity, Mode (both Recording and canvas tool mode when simultaneous), and any active Recovery
@@ -263,7 +251,6 @@ struct InfoAreaModel: Equatable, Sendable {
     /// Active Automation recording state (`Record Steps`). Stored separately so recording can show alongside a
     /// canvas tool mode without losing either, and can stay visible on Settings/Help (`UX-132`).
     var recordingMode: InfoMode? = nil
-    var progress: InfoProgress?
     /// What Enhance just changed, shown with a Details button until the next command.
     var notice: String?
     /// Recovery and error lines, which outrank everything except an active mode and temporarily replace `Applied`.
@@ -304,7 +291,6 @@ struct InfoAreaModel: Equatable, Sendable {
         switch kind {
         case .mode: return effectiveToolMode != nil || effectiveRecordingMode != nil
         case .recovery: return !recoveryMessages.isEmpty
-        case .progress: return progress != nil
         case .notice: return notice != nil
         case .applied: return recoveryMessages.isEmpty && !applied.isEmpty
         case .identity: return identity != nil
@@ -360,14 +346,6 @@ struct InfoAreaModel: Equatable, Sendable {
         for message in recoveryMessages where !message.isEmpty {
             lines.append("Attention: \(message)")
         }
-        if let progress {
-            if let fraction = progress.fraction {
-                let percent = Int((min(max(fraction, 0), 1) * 100).rounded())
-                lines.append("Progress: \(progress.summary) (\(percent)%)")
-            } else {
-                lines.append("Progress: \(progress.summary)")
-            }
-        }
         if let notice { lines.append(notice) }
         if !applied.isEmpty {
             lines.append("Edits: \(appliedText)")
@@ -416,11 +394,6 @@ enum StatusTrayModel {
 
     static func isTransientToolHint(_ status: String) -> Bool {
         toolHintPrefixes.contains { status.hasPrefix($0) }
-    }
-
-    /// What a tray may print from the shared status string: everything except a tool hint.
-    static func trayText(forStatus status: String) -> String {
-        isTransientToolHint(status) ? "" : status
     }
 }
 
@@ -498,7 +471,6 @@ extension Workspace {
 
         // Middle zone (`UX-131`, `UX-009`): Undo/Redo + live last-command read-out for the active document.
         preview.middle = currentLastCommandState
-        preview.centreStatusText = StatusTrayModel.trayText(forStatus: status)
         return preview
     }
 

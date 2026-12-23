@@ -55,6 +55,22 @@ struct MediaPlacesTests {
         #expect(again.requestsAttempted == 0)
         #expect(again.entries.map(\.status) == [.cached("San Diego"), .cached("Los Angeles")])
 
+        // A sea is "near" a town only when the group has places in both that are close together.
+        let coast = MediaPlaces.SavedNames([
+            "32.660,-117.330": "Pacific Ocean", "32.715,-117.161": "San Diego",
+            "34.052,-118.244": "Los Angeles", "37.775,-122.419": "San Francisco",
+        ])
+        let sea = (32.66, -117.33), diego = (32.715, -117.161), angeles = (34.052, -118.244), francisco = (37.775, -122.419)
+        for (group, expected) in [
+            ([diego, sea], "Pacific Ocean, near San Diego"),
+            ([sea, francisco], "Pacific Ocean, San Francisco"),
+            ([sea, francisco, diego], "Pacific Ocean, near San Diego +1"),
+            ([sea, francisco, angeles], "Pacific Ocean +2"),
+        ] {
+            let coordinates = group.compactMap { MediaPlaces.Coordinate(latitude: $0.0, longitude: $0.1) }
+            #expect(MediaPlaces.groupPlaceLabel(for: coordinates, savedNames: coast) == expected)
+        }
+
         // Nothing waits before the very first request, and nothing waits when no request is made.
         #expect(await sleeps.durations() == [.seconds(1), .seconds(1)])
 

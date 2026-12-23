@@ -142,6 +142,14 @@ public actor LibraryStore {
         try withDatabase(writing: true) { try $0.saveMutations(batch) }
     }
 
+    /// Puts `folder` first in the recent folders, and drops the oldest ones past `limit`.
+    public func recordRecentFolder(_ folder: URL, limit: Int) throws {
+        let path = LibraryPathKey.normalizedFolderPath(folder.path)
+        let saved = try loadGlobalState().recentFolders
+        let recent = Array(([path] + saved.filter { $0 != path }).prefix(max(0, limit)))
+        if recent != saved { try saveMutations(LibraryMutationBatch(recentFolders: recent)) }
+    }
+
     public func loadSnapshot() throws -> LibrarySnapshot {
         try moves.updated(withDatabase { try $0.loadSnapshot() })
     }

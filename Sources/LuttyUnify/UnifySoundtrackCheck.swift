@@ -37,7 +37,7 @@ public extension Unify {
         let duration: CMTime
         do {
             asset = try await MediaFormats.prepareVideoAsset(url)
-            tracks = try await asset.loadTracks(withMediaType: .audio)
+            tracks = try await UnifySoundTracks.played(in: asset)
             duration = try await asset.load(.duration)
         } catch {
             try Task.checkCancellation()

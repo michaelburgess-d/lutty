@@ -116,7 +116,7 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
         let isLive = RecordWorkspace.loaded?.liveWorkQuestion(before: .quit) != nil
         let isExporting = workspace.hasPendingExports || RecordWorkspace.loaded?.composite.isExporting == true
         let isDownloading = workspace.modelsLoaded && workspace.models.hasActiveDownloads
-        let holdsCamera = CameraDesk.loaded?.holdsCamera == true
+        let holdsCamera = CameraDesk.loaded?.holdsCamera == true || CameraDesk.loaded?.isCopyingOriginals == true
         guard isLive || isExporting || isDownloading || holdsCamera || workspace.projectSession.hasActiveProject
                 || workspace.projectSession.isTransitioning || workspace.hasDirtyLibrary || workspace.saveEnabled
         else {

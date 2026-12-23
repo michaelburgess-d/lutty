@@ -301,6 +301,22 @@ struct InteractionReducerTests {
             }
         }
 
+        // On the Reel, Select Shown and Clear Selection fill and empty the reel, and are named as its buttons are.
+        for (page, names) in [("unify", ["Add All Shown", "Clear Reel"]), ("media", ["Select Shown", "Clear Selection"])] {
+            let guide = ShortcutGuide(context: ShortcutContext(page: page, hasSelection: true), profile: profile, reason: { _ in nil })
+            let row = try #require(guide.rows.first { $0.keys.contains { $0.command == .action(.selectVisible) } })
+            #expect(row.title == names.joined(separator: " or ") && row.keys.map(\.title) == names)
+            for entries in [PaletteCatalog.shortcutEntries(page: page),
+                            PaletteCatalog.buildCLIEntries(.init(context: ShortcutContext(page: page)))] {
+                #expect([ShortcutAction.selectVisible, .clearSelection].map { action in
+                    entries.first { $0.shortcutAction == action }?.title
+                } == names)
+                // The ordinary name still finds it.
+                #expect(PaletteIndex(entries: entries).search("clear selection").contains { $0.shortcutAction == .clearSelection })
+            }
+        }
+        #expect(ShortcutAction.selectVisible.title(onPage: nil) == "Select Shown")
+
         // Its badges: a crowded row of small buttons, one at the window's edge, and a command with two controls.
         let window = CGRect(x: 0, y: 0, width: 400, height: 300)
         let badge = CGSize(width: 32, height: 18)

@@ -618,12 +618,18 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             package var grade: Grade
             package var moments: ClipMoments
             package var skippedMomentOperations: Int = 0
+            /// What the replay couldn't do as recorded, each once.
+            package private(set) var warnings: [String] = []
             fileprivate var sharedEngine: GradeEngine?
             var latestSuggestedMoments: [Moment]?
 
             package init(grade: Grade, moments: ClipMoments) {
                 self.grade = grade
                 self.moments = moments
+            }
+
+            fileprivate mutating func warn(_ warning: String) {
+                if !warnings.contains(warning) { warnings.append(warning) }
             }
 
             fileprivate mutating func engine() -> GradeEngine {
@@ -647,7 +653,8 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         public var requiresExactSourceDuration: Bool { allGraphOrLinearSteps.contains(where: \.requiresExactSourceDuration) }
         public var hasMomentSteps: Bool { allGraphOrLinearSteps.contains(where: \.hasMomentOperations) }
 
-        public typealias ReplayResult = (grade: Grade, moments: ClipMoments, skippedMomentOperations: Int)
+        /// `warnings` say what the replay couldn't do as recorded, such as match to a missing reference.
+        public typealias ReplayResult = (grade: Grade, moments: ClipMoments, skippedMomentOperations: Int, warnings: [String])
 
         /// Executes this workflow's graph (or linear chain materialized as a graph) against `context`,
         /// sharing the exact same step execution path as linear `apply`.
@@ -696,13 +703,23 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         public func apply(to original: Grade, source: URL, sourceDuration: Double? = nil,
                           enhanceDeclined: Set<EnhanceStep> = [],
                           referenceGrade: (@Sendable (URL) -> Grade?)? = nil) async throws -> Grade {
+            try await applyReportingWarnings(to: original, source: source, sourceDuration: sourceDuration,
+                                             enhanceDeclined: enhanceDeclined, referenceGrade: referenceGrade).grade
+        }
+
+        /// The same replay, with what it couldn't do as recorded.
+        public func applyReportingWarnings(
+            to original: Grade, source: URL, sourceDuration: Double? = nil, enhanceDeclined: Set<EnhanceStep> = [],
+            referenceGrade: (@Sendable (URL) -> Grade?)? = nil
+        ) async throws -> (grade: Grade, warnings: [String]) {
             try requireLinear()
             try requireGradeOnly()
-            return try await apply(to: original, moments: ClipMoments(), source: source,
-                                   sourceDuration: sourceDuration, exactSourceDuration: nil,
-                                   enhanceDeclined: enhanceDeclined,
-                                   referenceGrade: referenceGrade,
-                                   shotMatchCache: AnalysisCache.shared).grade
+            let result = try await apply(to: original, moments: ClipMoments(), source: source,
+                                         sourceDuration: sourceDuration, exactSourceDuration: nil,
+                                         enhanceDeclined: enhanceDeclined,
+                                         referenceGrade: referenceGrade,
+                                         shotMatchCache: AnalysisCache.shared)
+            return (result.grade, result.warnings)
         }
 
         /// Replay grade and moment edits in order using that target's Enhance opt-outs.
@@ -830,23 +847,26 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             try step.apply(to: &state.grade, styles: styles, isVideo: isVideo, sourceDuration: sourceDuration)
             if let matchStep = step.shotMatch, matchStep.replayMode == .resolveWhenAvailable {
                 let capturedEngine = state.engine()
-                state.grade.shotMatch = try await matchStep.resolvedLayer(
+                let resolved = try await matchStep.resolvedLayer(
                     for: source,
                     targetGrade: state.grade,
                     engine: { capturedEngine },
                     referenceGrade: referenceGrade,
                     cache: shotMatchCache
                 )
+                state.grade.shotMatch = resolved.layer
+                if let warning = resolved.warning { state.warn(warning) }
             }
             if let shotGrades = step.shotGradesForReplay, shotGrades.changesShotMatch {
                 let capturedEngine = state.engine()
-                try await shotGrades.applyResolvingShotMatch(
+                let warnings = try await shotGrades.applyResolvingShotMatch(
                     to: &state.grade,
                     source: source,
                     engine: { capturedEngine },
                     referenceGrade: referenceGrade,
                     cache: shotMatchCache
                 )
+                for warning in warnings { state.warn(warning) }
             }
             if let request = step.autoFrameRequest, let mode = AutoFrameMode(rawValue: request.mode) {
                 state.grade = try await state.engine().autoFramed(state.grade, source: source, mode: mode)
@@ -908,7 +928,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                 }
             }
             try validateRetouchDonorsIfChanged(original: original, state: &state, source: source)
-            return (state.grade, state.moments, state.skippedMomentOperations)
+            return (state.grade, state.moments, state.skippedMomentOperations, state.warnings)
         }
 
         public func apply(to original: Grade, isVideo: Bool, sourceDuration: Double? = nil) throws -> Grade {
@@ -932,7 +952,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                 try Task.checkCancellation()
                 throw LuttyError.message("Enhance requires source media.")
             }
-            var result: ReplayResult = (original, moments, 0)
+            var result: ReplayResult = (original, moments, 0, [])
             for (index, step) in steps.enumerated() {
                 try Task.checkCancellation()
                 do {

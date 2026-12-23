@@ -181,7 +181,9 @@ struct StyleTile: View {
             preview(false)
             workspace.styleTileDisappeared(state.id)
         }
-        .task(id: thumbnailKey, priority: .utility) {
+        // Only the tiles on screen have a task. Reading a folder runs several `.utility` tasks at once, and at that
+        // priority these would wait for them, blank.
+        .task(id: thumbnailKey, priority: .userInitiated) {
             guard !workspace.playing else { return }
             if let custom {
                 await renderCustom(custom)

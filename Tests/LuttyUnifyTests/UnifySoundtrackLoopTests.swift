@@ -387,4 +387,49 @@ private func checkStaggeredClip(on queue: isolated MediaReaderQueue) async throw
     let output = directory.appending(path: "staggered.mp4")
     _ = try await Unify.render(sources: sources, plan: project.plan.tiny, options: options, to: output)
     tones(try await decodedStereo(output), loud: 0.15, quiet: 0.02)
+
+    // An iPhone clip has the same sound twice, as four spatial channels and as stereo. Only the stereo (800 Hz) plays,
+    // from an edited clip and from a soundtrack.
+    let phone = directory.appending(path: "phone.mov")
+    try await writeMovie(phone, videoSeconds: 2, sounds: [
+        MovieSound(channels: 4, end: 2, pcm: true, sample: sine(3_000, 0.25)),
+        MovieSound(channels: 2, end: 2, pcm: true, sample: sine(800, 0.25)),
+    ])
+    var cut = Grade()
+    for time in [0.5, 1.0] {
+        let made = cut.timeline.split(at: time, sourceDuration: 2)
+        try #require(made != nil)
+    }
+    let middle = try #require(cut.timeline.segments(sourceDuration: 2).first { abs($0.sourceStart - 0.5) < 1e-6 })
+    let removed = cut.timeline.delete(segmentID: middle.id, sourceDuration: 2)
+    try #require(removed)
+    func checkPhone(_ sources: [UnifySource], _ options: UnifyOptions, _ name: String) async throws {
+        let plan = try await Unify.prepare(sources, options: options).plan
+        let start = plan.segments.first { $0.kind == .clip }?.start ?? 0
+        let output = directory.appending(path: "\(name).mp4")
+        _ = try await Unify.render(sources: sources, plan: plan.tiny, options: options, to: output)
+        for samples in [try await mixedPCM(sources, plan: plan, options: options), try await decodedStereo(output)] {
+            #expect(toneLevel(800, in: samples, from: start + 0.6, to: start + 1.2) > 0.1, "\(name)")
+            #expect(toneLevel(3_000, in: samples, from: start + 0.6, to: start + 1.2) < 0.01, "\(name)")
+        }
+    }
+    let phoneClip = UnifySource(url: phone, grade: cut)
+    let phoneActivity = try #require(try await Unify.analyze([phoneClip]).first?.activity)
+    // macOS makes stereo 3 dB louder when it folds it to mono.
+    #expect(abs(Double(phoneActivity.levels[20]) - single * sqrt(2)) < 0.01)
+    try await checkPhone([phoneClip], options, "clip")
+    var scored = options
+    scored.audio.soundtrack = phone
+    try await checkPhone([UnifySource(url: still), UnifySource(url: still)], scored, "soundtrack")
+
+    // The beats and the first check read that one track too.
+    let spatialBeat = directory.appending(path: "beat.mov")
+    try await writeMovie(spatialBeat, videoSeconds: 0, sounds: [
+        MovieSound(channels: 4, end: 6, pcm: true, sample: click), MovieSound(channels: 2, end: 6, pcm: true) { _ in 0 },
+    ])
+    #expect(try await Unify.analyzeSoundtrack(spatialBeat).beats.isEmpty)
+    try await Unify.validateSoundtrack(spatialBeat, on: queue, open: { _, tracks, _ in
+        guard tracks.count == 1 else { throw LuttyError.message("\(tracks.count) tracks") }
+        return { [0] }
+    })
 }

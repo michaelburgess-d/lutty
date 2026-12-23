@@ -6,8 +6,10 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import struct
 import subprocess
+import time
 from uuid import uuid4
 import zlib
 
@@ -41,14 +43,23 @@ def record_cli(cli, root):
     assert isinstance(devices["screen"], dict) and "available" in devices["screen"], devices
     for cam in devices["cameras"]:
         assert isinstance(cam.get("supportsHDR"), bool), cam
+    # A microphone's formats are its own: the rate and channels macOS says it runs at are among them.
+    audio = json.loads(subprocess.run(["system_profiler", "-json", "SPAudioDataType"], capture_output=True, text=True,
+                                      check=True, timeout=60).stdout)
+    running = {item["_name"]: item for group in audio["SPAudioDataType"] for item in group.get("_items", [])}
     for mic in devices["microphones"]:
         assert "inputChannelCount" in mic and (mic["inputChannelCount"] is None or isinstance(mic["inputChannelCount"], int)), mic
+        formats = [(entry["sampleRate"], entry["channels"]) for entry in mic["formats"]]
+        assert formats == sorted(set(formats)) and all(rate > 0 and channels > 0 for rate, channels in formats), mic
+        now = running.get(mic["name"], {})
+        if formats and "coreaudio_device_input" in now:
+            assert (int(now["coreaudio_device_srate"]), int(now["coreaudio_device_input"])) in formats, (mic, now)
 
     # 3. record plan writes nothing to disk, reports files, estimate, and missing-attachment warnings
     sessions_root = root / "record-sessions"
     sessions_root.mkdir()
     missing_bg = root / "missing-bg.mp4"
-    existing_slide = root / "slides.mp4"
+    existing_slide = root / "slides, final.mp4"
     existing_slide.write_bytes(b"placeholder")
     missing_demo = root / "missing-demo.mov"
     plan = cli.call(
@@ -59,7 +70,8 @@ def record_cli(cli, root):
         "--system-audio",
         "--voice-wav",
         "--background", missing_bg,
-        "--content", f"{existing_slide},{missing_demo}",
+        "--content", existing_slide,
+        "--content", missing_demo,
         "--layout", "presenter",
         "--screen-fps", "60",
         "--folder", sessions_root,
@@ -77,6 +89,9 @@ def record_cli(cli, root):
     assert attachments_by_path[str(missing_bg)]["exists"] is False, plan["attachments"]
     assert attachments_by_path[str(existing_slide)]["exists"] is True, plan["attachments"]
     assert attachments_by_path[str(missing_demo)]["exists"] is False, plan["attachments"]
+    assert len(attachments_by_path) == 3, plan["attachments"]
+    cli.call("record", "plan", "--microphone", "mic-test", "--content", "", "--folder", sessions_root,
+             expected=("E_USAGE", 2), without_workspace=True)
 
     # record plan with --app + --display pairing and Stage 4 flags (--pointer-log, --hide-cursor)
     stage4_plan = cli.call(
@@ -364,6 +379,50 @@ def record_cli(cli, root):
     assert shown_recovered["manifest"]["status"] == "partially-recovered", shown_recovered
     cli.call("record", "session", "recover", recover_dir, expected=("E_RECORD", 1), without_workspace=True)
     cli.call("record", "session", "recover", root / "does-not-exist", expected=("E_IO", 1), without_workspace=True)
+
+    # 6b. record run, with a made-up microphone (debug CLI only) in place of a real one.
+    def record_run(behaviour, name):
+        command = [cli.binary, "--json", "record", "run", "--microphone", "mic-test", "--voice-wav",
+                   "--folder", str(sessions_root), "--name", name, "--duration", "60"]
+        return subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                env=cli.env({"LUTTY_TEST_RECORD_MICROPHONE": behaviour}))
+
+    # Every source failing is an error, which says where the finished take is.
+    process = record_run("fault", "Unplugged")
+    stdout, _ = process.communicate(timeout=30)
+    envelope = json.loads(stdout)
+    assert process.returncode == 1 and envelope["error"]["code"] == "E_RECORD", (process.returncode, envelope)
+    message, take = envelope["error"]["message"], Path(envelope["result"]["takeDirectory"])
+    assert "The test microphone was unplugged. What was recorded is in " in message and str(take) in message, message
+    assert take.is_relative_to(cli_path(sessions_root)) and (take / "voice.wav").stat().st_size > 44, list(take.iterdir())
+    kept = cli.call("record", "session", "show", take, without_workspace=True)
+    assert kept["validation"]["valid"] and envelope["result"]["session"]["streams"], (kept, envelope)
+
+    # The first Ctrl-C finishes the files. The second stops at once, and the take can still be recovered.
+    process = record_run("slow", "Interrupted")
+    try:
+        deadline = time.monotonic() + 30
+        # The take notes its first sound in session.json, and only then is there something to recover.
+        def recording():
+            return any(json.loads(manifest.read_text())["streams"]["microphone"]["status"] != "pending"
+                       for manifest in sessions_root.glob("*Interrupted*/*/session.json"))
+
+        while not recording():
+            assert process.poll() is None and time.monotonic() < deadline, "the recording did not start"
+            time.sleep(0.05)
+        process.send_signal(signal.SIGINT)
+        assert process.stderr.readline().strip() == "Finishing the recording. Press Ctrl-C again to stop at once."
+        assert process.stderr.readline().strip() == "Test microphone stopping"
+        process.send_signal(signal.SIGINT)
+        assert process.wait(timeout=5) == -signal.SIGINT, process.returncode
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.communicate(timeout=5)
+    take = next(sessions_root.glob("*Interrupted*/*/session.json")).parent
+    repaired = cli.call("record", "session", "recover", take, without_workspace=True)
+    assert repaired["validation"]["valid"] and repaired["validation"]["allDeclaredFilesReadable"], repaired
+    assert repaired["validation"]["streams"][0]["byteCount"] > 44, repaired
 
     # 7. Unmounted /Volumes/<name> target warns in record plan and fails cleanly in record run
     missing_volume_folder = "/Volumes/NonexistentLUTTYHardeningVolume/Takes"

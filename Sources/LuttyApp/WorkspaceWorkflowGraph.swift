@@ -472,6 +472,34 @@ extension Workspace {
         page = .automation
     }
 
+    /// The edits of the workflow's Shot Match references, for matches solved again. Nil when none of them is known here.
+    func shotMatchReferenceGrades(for workflow: AutomationWorkflow) -> (@Sendable (URL) -> Grade?)? {
+        var grades: [URL: Grade] = [:]
+        for path in workflow.shotMatchReferencePaths {
+            let url = URL(fileURLWithPath: path).standardizedFileURL
+            let key = LibraryPathKey.normalizedFilePath(url.path)
+            if url == selection || decisions[url] != nil || librarySlice.edits[key] != nil || media.contains(url) {
+                grades[url] = resolvedGrade(for: url)
+            }
+        }
+        guard !grades.isEmpty else { return nil }
+        return { [grades] url in grades[url.standardizedFileURL] }
+    }
+
+    /// The workflow's Shot Match references whose saved edits haven't been read yet.
+    func unloadedShotMatchReferences(for workflow: AutomationWorkflow) -> [URL] {
+        guard saveEnabled else { return [] }
+        return workflow.shotMatchReferencePaths.map { URL(fileURLWithPath: $0).standardizedFileURL }
+            .filter { !loadedLibraryFiles.contains(LibraryPathKey.normalizedFilePath($0.path)) }
+    }
+
+    /// The same edits, after reading any that haven't been.
+    private func loadedShotMatchReferenceGrades(for workflow: AutomationWorkflow) async -> (@Sendable (URL) -> Grade?)? {
+        let unloaded = unloadedShotMatchReferences(for: workflow)
+        if !unloaded.isEmpty { await loadLibrarySlice(forFiles: unloaded) }
+        return shotMatchReferenceGrades(for: workflow)
+    }
+
     func inspectWorkflowNodePreview(nodeID: UUID) {
         workflowNodePreviewTask?.cancel()
         workflowNodePreviewTask = nil
@@ -538,22 +566,26 @@ extension Workspace {
             let preview: WorkflowNodeMiniPreview
             do {
                 let prepared = try workflow.prepared(availableStyles: styles)
+                let referenceGrade = await self?.loadedShotMatchReferenceGrades(for: workflow)
                 let result = try await prepared.applyGraph(
                     to: context,
                     sourceDuration: context.metadata?.duration,
                     exactSourceDuration: nil,
                     enhanceDeclined: declines,
-                    referenceGrade: nil,
+                    referenceGrade: referenceGrade,
                     stopAfterNodeID: nodeID
                 )
                 if Task.isCancelled { return }
 
                 let reached = result.trace.visitedNodeIDs.contains(nodeID)
-                let (statusLabel, detail) = Self.describeNodeTrace(
+                var (statusLabel, detail) = Self.describeNodeTrace(
                     nodeID: nodeID,
                     in: result.trace,
                     filteredOut: result.filteredOut
                 )
+                if reached, let warning = result.warnings.first {
+                    (statusLabel, detail) = ("Recorded Match Used", warning)
+                }
                 let effectiveGrade = (!reached || result.filteredOut) ? baseGrade : result.grade
                 let changed = reached && !result.filteredOut && result.trace.nodeTraces.contains(where: \.appliedGradeChange)
                 let renderedThumb = Self.renderMiniPreviewImage(

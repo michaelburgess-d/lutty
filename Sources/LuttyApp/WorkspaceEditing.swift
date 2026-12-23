@@ -721,9 +721,7 @@ extension Workspace {
         })
         else { return }
         if saveEnabled {
-            let unloadedRefs = workflow.shotMatchReferencePaths
-                .map { URL(fileURLWithPath: $0).standardizedFileURL }
-                .filter { !loadedLibraryFiles.contains(LibraryPathKey.normalizedFilePath($0.path)) }
+            let unloadedRefs = unloadedShotMatchReferences(for: workflow)
             if !unloadedRefs.isEmpty {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
@@ -759,21 +757,7 @@ extension Workspace {
         }
         let savedPlaceNames = placeNames.savedNames
         let styles = importedLayerStyles
-        var savedRefGrades: [URL: Grade] = [:]
-        for path in workflow.shotMatchReferencePaths {
-            let refURL = URL(fileURLWithPath: path).standardizedFileURL
-            let refKey = LibraryPathKey.normalizedFilePath(refURL.path)
-            if refURL == selection || decisions[refURL] != nil || librarySlice.edits[refKey] != nil || media.contains(refURL) {
-                savedRefGrades[refURL] = resolvedGrade(for: refURL)
-            }
-        }
-        let capturedRefGrades = savedRefGrades
-        let refGradeLookup: (@Sendable (URL) -> Grade?)?
-        if capturedRefGrades.isEmpty {
-            refGradeLookup = nil
-        } else {
-            refGradeLookup = { url in capturedRefGrades[url.standardizedFileURL] }
-        }
+        let refGradeLookup = shotMatchReferenceGrades(for: workflow)
         let monitor = jobs
         let job = monitor.start(workflow.name, kind: .automation)
         monitor.update(job, completed: 0, total: originals.count)
@@ -784,6 +768,13 @@ extension Workspace {
             var grades: [URL: Grade] = [:]
             var moments: [URL: ClipMoments] = [:]
             var skippedMoments = 0
+            var warnedFiles = 0
+            /// A file's line in the results, with anything its replay couldn't do as recorded.
+            func note(_ text: String?, _ warnings: [String]) -> String? {
+                if !warnings.isEmpty { warnedFiles += 1 }
+                let parts = [text].compactMap { $0 } + warnings
+                return parts.isEmpty ? nil : parts.joined(separator: " · ")
+            }
             var sourceRevisions: [URL: UnifyFileFingerprint] = [:]
             var filteredOutURLs: Set<URL> = []
             var audioMatchEligibleURLs: [URL] = []
@@ -890,7 +881,7 @@ extension Workspace {
                                 id: url,
                                 error: nil,
                                 filteredOut: false,
-                                routeSummary: routeSummary,
+                                routeSummary: note(routeSummary, result.warnings),
                                 scheduledExports: scheduledExports
                             ))
                         }
@@ -913,12 +904,13 @@ extension Workspace {
                         let previewNote: String? = (purpose == .preview && workflow.hasObjectSmartMasks)
                             ? (objectMaskHandling?.previewNote ?? "Object mask is specific to source framing")
                             : nil
-                        assessments.append(.init(id: url, error: nil, routeSummary: previewNote))
+                        assessments.append(.init(id: url, error: nil, routeSummary: note(previewNote, result.warnings)))
                     } else {
                         let duration = workflow.requiresSourceDuration && video ? try await GradeEngine.videoInfo(url).duration : nil
-                        var nextGrade = try await prepared.apply(to: grade, source: url, sourceDuration: duration,
-                                                                 enhanceDeclined: declines,
-                                                                 referenceGrade: refGradeLookup)
+                        let result = try await prepared.applyReportingWarnings(to: grade, source: url, sourceDuration: duration,
+                                                                               enhanceDeclined: declines,
+                                                                               referenceGrade: refGradeLookup)
+                        var nextGrade = result.grade
                         if let objectMaskHandling {
                             Workspace.applyBatchObjectMaskHandling(
                                 objectMaskHandling,
@@ -930,7 +922,7 @@ extension Workspace {
                         let previewNote: String? = (purpose == .preview && workflow.hasObjectSmartMasks)
                             ? (objectMaskHandling?.previewNote ?? "Object mask is specific to source framing")
                             : nil
-                        assessments.append(.init(id: url, error: nil, routeSummary: previewNote))
+                        assessments.append(.init(id: url, error: nil, routeSummary: note(previewNote, result.warnings)))
                     }
                 } catch is CancellationError {
                     throw CancellationError()
@@ -953,7 +945,7 @@ extension Workspace {
                                                    purpose: purpose)
             }
             return (items: assessments, grades: grades, moments: moments,
-                    skippedMoments: skippedMoments, sourceRevisions: sourceRevisions,
+                    skippedMoments: skippedMoments, warnedFiles: warnedFiles, sourceRevisions: sourceRevisions,
                     filteredOutURLs: filteredOutURLs)
         }
         monitor.setCancellation(job) { work.cancel() }
@@ -1074,6 +1066,10 @@ extension Workspace {
                     }
                 }
                 if skippedMoments > 0 { message += " Skipped \(skippedMoments) moment operations." }
+                if evaluated.warnedFiles > 0, !failed {
+                    message += " Shot Match used the recorded match for \(evaluated.warnedFiles) "
+                        + "\(evaluated.warnedFiles == 1 ? "file" : "files"). See Results."
+                }
                 self.automation.endRun(items, message: message)
                 if failed {
                     self.report(FailureText(doing: "run the workflow", reason: message), job: job)

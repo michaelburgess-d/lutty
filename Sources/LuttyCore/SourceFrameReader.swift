@@ -9,7 +9,7 @@ enum SourceFrameReader {
     static let width = 64
     static let height = 36
 
-    static func read(_ source: URL, deadline: ContinuousClock.Instant, on queue: isolated MediaReaderQueue,
+    static func read(_ source: URL, deadline: SuspendingClock.Instant, on queue: isolated MediaReaderQueue,
                      visit: (CMTime, [UInt8]) throws -> Void) async throws -> CMTime {
         try checkActive(until: deadline)
         let asset = AVURLAsset(url: source, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
@@ -69,12 +69,12 @@ enum SourceFrameReader {
         private let reader: AVAssetReader
         private let output: AVAssetReaderTrackOutput
         private let duration: CMTime
-        private let deadline: ContinuousClock.Instant
+        private let deadline: SuspendingClock.Instant
         private var index = 0
         private(set) var previousTime: CMTime?
 
         init(reader: AVAssetReader, output: AVAssetReaderTrackOutput, duration: CMTime,
-             deadline: ContinuousClock.Instant) {
+             deadline: SuspendingClock.Instant) {
             self.reader = reader
             self.output = output
             self.duration = duration
@@ -127,9 +127,9 @@ enum SourceFrameReader {
         }
     }
 
-    static func checkActive(until deadline: ContinuousClock.Instant) throws {
+    static func checkActive(until deadline: SuspendingClock.Instant) throws {
         try Task.checkCancellation()
-        guard ContinuousClock.now < deadline else {
+        guard SuspendingClock.now < deadline else {
             throw LuttyError.message("Shot detection timed out.")
         }
     }

@@ -1,3 +1,4 @@
+import CoreMedia
 import Foundation
 import LuttyTestSupport
 import Testing
@@ -105,6 +106,19 @@ struct AutomationShotMatchTests {
         #expect(shotReplayed.shotGrades.shotMatch(for: shot2ID) == shotLayer)
         #expect(shotReplayed.shotGrades.pictureDelta(for: shot2ID) == picDelta)
 
+        // Asked to match that shot again without its reference, it keeps the recorded match and says so.
+        let sorted = JSONEncoder()
+        sorted.outputFormatting = .sortedKeys
+        let recordedText = String(decoding: try sorted.encode(shotWorkflow), as: UTF8.self)
+        let againText = recordedText.replacing(#""shotMatch":{"layer""#, with: #""shotMatch":{"replayMode":"resolveWhenAvailable","layer""#)
+        try #require(againText != recordedText)
+        let shotAgain = try JSONDecoder().decode(AutomationWorkflow.self, from: Data(againText.utf8))
+        let shotFallback = try await shotAgain.prepared(availableStyles: [:]).apply(
+            to: splitBase, moments: ClipMoments(), source: URL(filePath: "/missing/clip.mov"),
+            sourceDuration: CMTime(value: 3, timescale: 1), shotMatchCache: nil)
+        #expect(shotFallback.grade.shotGrades.shotMatch(for: shot2ID) == shotLayer)
+        #expect(shotFallback.warnings == ["Shot Match used the recorded match: the reference “hero.arw” is missing or can’t be read."])
+
         // Asked to match again on replay, a step reads its reference.
         let dir = FileManager.default.temporaryDirectory.appending(path: "lutty-shotmatch-auto-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -131,14 +145,19 @@ struct AutomationShotMatchTests {
         try decodedSource.validate()
 
         let preparedSource = try decodedSource.prepared(availableStyles: [:])
-        let resolvedGrade = try await preparedSource.apply(to: Grade(), source: tgtURL, shotMatchCache: tempCache)
-        let resolvedLayer = try #require(resolvedGrade.shotMatch)
+        func replay(_ prepared: AutomationWorkflow.Prepared) async throws -> AutomationWorkflow.Prepared.ReplayResult {
+            try await prepared.apply(to: Grade(), moments: ClipMoments(), source: tgtURL, shotMatchCache: tempCache)
+        }
+        let resolved = try await replay(preparedSource)
+        #expect(resolved.warnings.isEmpty)
+        let resolvedLayer = try #require(resolved.grade.shotMatch)
         // The reference is brighter than the target, against the recorded -1.5.
         #expect(resolvedLayer.parameters.exposureEV > 0.5)
         #expect(abs(resolvedLayer.parameters.exposureEVDelta - 0.15) < 1e-6)
         #expect(abs(resolvedLayer.parameters.warmthDelta - (-0.05)) < 1e-6)
 
-        // A graded reference whose grade isn't known keeps the recorded match instead of matching the ungraded picture.
+        // A graded reference whose grade isn't known keeps the recorded match instead of matching the ungraded picture,
+        // and says so.
         var recordedGraded = sampleLayer(path: refURL.path, summary: refURL.lastPathComponent, exposureEV: -1.5, warmth: -0.5)
         recordedGraded.reference.referenceMode = .graded
         let gradedStep = try AutomationStep.shotMatchStep(
@@ -148,8 +167,10 @@ struct AutomationShotMatchTests {
         )
         let preparedGraded = try AutomationWorkflow(name: "Resolve Graded", steps: [gradedStep])
             .prepared(availableStyles: [:])
-        let gradedWithoutLookup = try await preparedGraded.apply(to: Grade(), source: tgtURL, shotMatchCache: tempCache)
-        #expect(gradedWithoutLookup.shotMatch == recordedGraded)
+        let gradedWithoutLookup = try await replay(preparedGraded)
+        #expect(gradedWithoutLookup.grade.shotMatch == recordedGraded)
+        #expect(gradedWithoutLookup.warnings
+            == ["Shot Match used the recorded match: the reference “ref-bright.png” has no saved edits here."])
 
         // With its grade, it is matched as graded.
         var savedRefGrade = Grade()
@@ -165,13 +186,21 @@ struct AutomationShotMatchTests {
         let reSolvedGraded = try #require(gradedWithLookup.shotMatch)
         #expect(reSolvedGraded.parameters.exposureEV > resolvedLayer.parameters.exposureEV + 0.2)
 
-        // A damaged or missing reference keeps the recorded match and doesn't stop the replay.
+        // A damaged or missing reference keeps the recorded match, says so, and doesn't stop the replay.
         try Data("not a valid png".utf8).write(to: refURL)
-        let corruptFallback = try await preparedSource.apply(to: Grade(), source: tgtURL, shotMatchCache: tempCache)
-        #expect(corruptFallback.shotMatch == recordedSource)
+        let corruptFallback = try await replay(preparedSource)
+        #expect(corruptFallback.grade.shotMatch == recordedSource)
+        #expect(corruptFallback.warnings.count == 1)
+        #expect(corruptFallback.warnings.first?
+            .hasPrefix("Shot Match used the recorded match: it couldn’t match to “ref-bright.png” again. ") == true)
 
         try FileManager.default.removeItem(at: refURL)
-        let missingFallback = try await preparedSource.apply(to: Grade(), source: tgtURL, shotMatchCache: tempCache)
-        #expect(missingFallback.shotMatch == recordedSource)
+        let missingFallback = try await replay(preparedSource)
+        #expect(missingFallback.grade.shotMatch == recordedSource)
+        let missing = ["Shot Match used the recorded match: the reference “ref-bright.png” is missing or can’t be read."]
+        #expect(missingFallback.warnings == missing)
+        let throughGraph = try await preparedSource.applyGraph(to: WorkflowMediaContext(url: tgtURL), shotMatchCache: tempCache)
+        #expect(throughGraph.grade.shotMatch == recordedSource)
+        #expect(throughGraph.warnings == missing && throughGraph.trace.warnings == missing)
     }
 }

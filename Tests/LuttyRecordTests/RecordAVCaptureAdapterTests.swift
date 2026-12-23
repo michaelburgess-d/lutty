@@ -322,8 +322,7 @@ struct RecordAVCaptureAdapterTests {
             let mic = Kit.SyntheticStreamBackend(streamKind: .microphone)
             var meter: RecordAVCaptureController? = RecordAVCaptureController(
                 authorizer: Kit.StubAuthorizer(),
-                backendFactory: Kit.SyntheticAVFactory(micBackend: mic),
-                hostClock: Kit.StubHostClock(Kit.ms(960_000))
+                backendFactory: Kit.SyntheticAVFactory(micBackend: mic)
             )
             try await meter?.startMonitoring(
                 configuration: RecordAVMonitorConfiguration(microphone: Kit.microphoneConfig)

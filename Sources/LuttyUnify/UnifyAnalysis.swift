@@ -241,7 +241,7 @@ public extension Unify {
         try? url.resourceValues(forKeys: [.creationDateKey]).creationDate
     }
 
-    /// RMS per 50 ms bin across the clip's edited timeline, from every audio track mixed to mono.
+    /// RMS per 50 ms bin across the clip's edited timeline, from the sound tracks the reel plays, mixed to mono.
     private static func activityEnvelope(_ clip: UnifyClip, on queue: isolated MediaReaderQueue) throws -> UnifyActivity? {
         let binSeconds = 0.05
         let rate = 16_000.0

@@ -475,6 +475,8 @@ enum AutomationCommands {
             let gradeChanged: Bool
             let moments: ClipMoments
             let skippedMomentOperations: Int
+            /// What the replay couldn't do as recorded, such as match to a missing reference.
+            let warnings: [String]
             let trace: WorkflowItemTrace?
             let filteredOut: Bool
             let scheduledExports: [ScheduledExport]
@@ -484,6 +486,7 @@ enum AutomationCommands {
                 gradeChanged: Bool,
                 moments: ClipMoments,
                 skippedMomentOperations: Int,
+                warnings: [String] = [],
                 trace: WorkflowItemTrace? = nil,
                 filteredOut: Bool = false,
                 scheduledExports: [ScheduledExport] = []
@@ -492,6 +495,7 @@ enum AutomationCommands {
                 self.gradeChanged = gradeChanged
                 self.moments = moments
                 self.skippedMomentOperations = skippedMomentOperations
+                self.warnings = warnings
                 self.trace = trace
                 self.filteredOut = filteredOut
                 self.scheduledExports = scheduledExports
@@ -562,6 +566,7 @@ enum AutomationCommands {
                 gradeChanged: gradeChanged,
                 moments: applied.moments,
                 skippedMomentOperations: applied.skippedMomentOperations,
+                warnings: applied.warnings,
                 trace: applied.trace,
                 filteredOut: false,
                 scheduledExports: scheduledExports
@@ -594,18 +599,18 @@ enum AutomationCommands {
                 let changed = EditHistoryChange(media: source, before: originalGrade, after: applied.grade).inferredScope != nil
                 let decision = changed ? try Decision(edited: applied.grade, source: original) : original
                 return Result(decision: decision, gradeChanged: changed, moments: applied.moments,
-                              skippedMomentOperations: applied.skippedMomentOperations)
+                              skippedMomentOperations: applied.skippedMomentOperations, warnings: applied.warnings)
             }
             let duration = (workflow.requiresSourceDuration && video) ? try await GradeEngine.videoInfo(source).duration : nil
-            let grade = try await prepared.apply(to: originalGrade, source: source, sourceDuration: duration,
-                                                 enhanceDeclined: enhanceDeclined,
-                                                 referenceGrade: referenceGrade)
+            let (grade, warnings) = try await prepared.applyReportingWarnings(
+                to: originalGrade, source: source, sourceDuration: duration, enhanceDeclined: enhanceDeclined,
+                referenceGrade: referenceGrade)
             let needsChangeCheck = workflow.hasRetouchSteps
                 || replaySteps.contains { $0.enhance != nil || $0.changesReelCover }
             let changed = !needsChangeCheck ||
                 EditHistoryChange(media: source, before: originalGrade, after: grade).inferredScope != nil
             return Result(decision: changed ? try Decision(edited: grade, source: original) : original, gradeChanged: changed,
-                          moments: moments, skippedMomentOperations: 0)
+                          moments: moments, skippedMomentOperations: 0, warnings: warnings)
         }
     }
 
@@ -694,10 +699,8 @@ enum AutomationCommands {
                 if let trace = result.trace {
                     row["trace"] = try json(trace)
                 }
-                let maskWarnings = workflow.smartMaskWarnings()
-                if preview && !maskWarnings.isEmpty {
-                    row["warnings"] = maskWarnings
-                }
+                let warnings = (preview ? workflow.smartMaskWarnings() : []) + result.warnings
+                if !warnings.isEmpty { row["warnings"] = warnings }
                 if workflow.hasMomentSteps {
                     row["moments"] = try json(result.moments.moments)
                     row["skippedMomentOperations"] = result.skippedMomentOperations

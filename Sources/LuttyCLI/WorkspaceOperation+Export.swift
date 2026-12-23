@@ -816,6 +816,7 @@ extension WorkspaceOperation {
         var skipped: [String] = []
         var workflowSkipped: [[String: String]] = []
         var skippedMoments = 0
+        var workflowWarnings: [String] = []
         for file in files {
             let input = URL(fileURLWithPath: file)
             var info = stat()
@@ -874,6 +875,7 @@ extension WorkspaceOperation {
                 decision = applied.decision
                 ranAudioMatch = applied.trace?.ranEnabledAudioMatch == true
                 skippedMoments += applied.skippedMomentOperations
+                workflowWarnings += applied.warnings.map { "\(input.lastPathComponent): \($0)" }
                 if useGraphExportTargets {
                     let scheduled = applied.scheduledExports
                     let inputIsVideo = GradeEngine.isVideo(input)
@@ -1010,6 +1012,7 @@ extension WorkspaceOperation {
                                                                  enhanceDeclined: state.enhanceRecord(for: file).declined)
                         decision = applied.decision
                         skippedMoments += applied.skippedMomentOperations
+                        workflowWarnings += applied.warnings.map { "\(input.lastPathComponent): \($0)" }
                     } catch is CancellationError { throw CancellationError() }
                     catch {
                         skipped.append(file)
@@ -1280,7 +1283,8 @@ extension WorkspaceOperation {
                 graphTraces: graphTraces,
                 workflowFiltered: workflowFiltered,
                 audioMatchSummary: audioMatchSummary,
-                skippedMoments: skippedMoments
+                skippedMoments: skippedMoments,
+                workflowWarnings: workflowWarnings
             )
             return (result, nil)
         }
@@ -1350,7 +1354,8 @@ extension WorkspaceOperation {
             graphTraces: graphTraces,
             workflowFiltered: workflowFiltered,
             audioMatchSummary: audioMatchSummary,
-            skippedMoments: skippedMoments
+            skippedMoments: skippedMoments,
+            workflowWarnings: workflowWarnings
         )
         return (result, state)
     }
@@ -1632,6 +1637,7 @@ extension WorkspaceOperation {
         var skippedEntries: [[String: String]] = []
         var workflowSkipped: [[String: String]] = []
         var skippedMoments = 0
+        var workflowWarnings: [String] = []
 
         for file in files {
             let input = URL(fileURLWithPath: file)
@@ -1677,12 +1683,14 @@ extension WorkspaceOperation {
                 decision = applied.decision
                 ranAudioMatch = applied.trace?.ranEnabledAudioMatch == true
                 skippedMoments += applied.skippedMomentOperations
+                workflowWarnings += applied.warnings.map { "\(input.lastPathComponent): \($0)" }
             } else if let automation {
                 do {
                     let applied = try await automation.apply(to: original, file: file, moments: state.moments(for: file),
                                                              enhanceDeclined: state.enhanceRecord(for: file).declined)
                     decision = applied.decision
                     skippedMoments += applied.skippedMomentOperations
+                    workflowWarnings += applied.warnings.map { "\(input.lastPathComponent): \($0)" }
                 } catch is CancellationError { throw CancellationError() }
                 catch {
                     skippedEntries.append(["file": file, "reason": error.localizedDescription])
@@ -1805,7 +1813,8 @@ extension WorkspaceOperation {
             graphTraces: graphTraces,
             workflowFiltered: workflowFiltered,
             audioMatchSummary: audioMatchSummary,
-            skippedMoments: skippedMoments
+            skippedMoments: skippedMoments,
+            workflowWarnings: workflowWarnings
         )
 
         if planning {
@@ -1847,9 +1856,11 @@ extension WorkspaceOperation {
         graphTraces: [[String: Any]],
         workflowFiltered: [String],
         audioMatchSummary: [String: Any]?,
-        skippedMoments: Int
+        skippedMoments: Int,
+        workflowWarnings: [String]
     ) {
         guard let automation else { return }
+        if !workflowWarnings.isEmpty { result["warnings"] = (result["warnings"] as? [String] ?? []) + workflowWarnings }
         result["workflow"] = AutomationCommands.describe(automation.workflow)
         result["workflowSkipped"] = workflowSkipped
         if isGraphAutomation {

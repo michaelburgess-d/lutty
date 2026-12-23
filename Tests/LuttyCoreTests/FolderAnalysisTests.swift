@@ -94,7 +94,41 @@ struct FolderAnalysisTests {
                 try write("photos/nested/deep.png")
             }
             #expect(deep.map(\.path) == [link.standardizedFileURL.appending(path: "nested/deep.png").path])
+
+            let copied = try await contentsReportedWhileCopying(["pic", "tu", "re"], into: photos)
+            #expect(copied == "picture")
         }
+    }
+
+    /// What was in a file when the watcher reported it. The file keeps growing until every one of `parts` is written: one
+    /// more whenever the watcher waits, so it has something new each time the watcher looks.
+    private func contentsReportedWhileCopying(_ parts: [String], into folder: URL) async throws -> String {
+        let file = folder.appending(path: "copying.png")
+        let (stream, continuation) = AsyncStream<FolderWatcherStep>.makeStream()
+        let clock = SteppedClock { continuation.yield(.waits($0)) }
+        let watcher = FolderWatcher(folder: folder, debounceInterval: .seconds(1), settleInterval: .seconds(5),
+                                    timing: clock.timing) { _ in
+            continuation.yield(.reported((try? String(contentsOf: file, encoding: .utf8)) ?? ""))
+        }
+        defer { watcher.stop() }
+        #expect(watcher.start())
+        var left = parts[...]
+        try Data(left.removeFirst().utf8).write(to: file)
+        for await step in stream {
+            switch step {
+            case .reported(let contents):
+                return contents
+            case .waits(let delay):
+                if let next = left.popFirst() {
+                    let handle = try FileHandle(forWritingTo: file)
+                    try handle.seekToEnd()
+                    try handle.write(contentsOf: Data(next.utf8))
+                    try handle.close()
+                }
+                clock.advance(by: delay)
+            }
+        }
+        return ""
     }
 
     /// What a watcher on `folder` reports while `add` puts files there, until it reports the one named `last`.
@@ -120,6 +154,39 @@ struct FolderAnalysisTests {
 }
 
 // MARK: - Test Helpers
+
+private enum FolderWatcherStep: Sendable {
+    case waits(Duration)
+    case reported(String)
+}
+
+/// Time that only passes when the test says so.
+private final class SteppedClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var now = ContinuousClock.now
+    private var waiting: [(due: ContinuousClock.Instant, queue: DispatchQueue, item: DispatchWorkItem)] = []
+    private let onWait: @Sendable (Duration) -> Void
+
+    init(onWait: @escaping @Sendable (Duration) -> Void) { self.onWait = onWait }
+
+    var timing: FolderWatcher.Timing {
+        .init(now: { self.lock.withLock { self.now } }, after: { delay, queue, item in
+            self.lock.withLock { self.waiting.append((self.now + delay, queue, item)) }
+            self.onWait(delay)
+        })
+    }
+
+    /// Everything that was waiting for a moment up to then has run when this returns.
+    func advance(by delay: Duration) {
+        let due = lock.withLock {
+            now += delay
+            let due = waiting.filter { $0.due <= now }
+            waiting.removeAll { $0.due <= now }
+            return due
+        }
+        for wait in due { wait.queue.sync { wait.item.perform() } }
+    }
+}
 
 private actor Counter {
     private(set) var value = 0

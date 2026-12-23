@@ -422,13 +422,13 @@ public enum ProductionExport {
         }
 
         /// True when the picture does not cover the whole output: its aspect differs from the frame, or a matte
-        /// borders it. A near-aspect video frame that is covered and trimmed by a pixel or two is not padded.
+        /// borders it. A crop a pixel or two off the frame's shape is trimmed to cover it, and is not padded.
         public var padsPicture: Bool {
             if fill == .matte, ProductionExport.matteBorder(for: CGSize(width: width, height: height), plan: self) > 0 {
                 return true
             }
-            guard crop.width > 0, crop.height > 0, height > 0 else { return false }
-            return abs(crop.width / crop.height - Double(width) / Double(height)) > 0.005
+            guard carouselSplit == nil, crop.width > 0, crop.height > 0, width > 0, height > 0 else { return false }
+            return !ProductionExport.coversFrame(crop.size, in: CGSize(width: width, height: height))
         }
     }
 
@@ -804,6 +804,16 @@ public enum ProductionExport {
         return try configuration.resolve(bounds: image.extent, grade: grade, aspect: aspect, ext: ext)
     }
 
+    /// The segments that show the clip with this mask. Those the user excluded with "Continue Without Mask" never
+    /// require tracked coverage.
+    private static func maskedSegments(of grade: Grade, config: SmartMaskConfig, duration: Double?) -> [TimelineSegment] {
+        guard let duration, duration.isFinite, duration > 0 else { return [] }
+        let excluded = Set(config.excludedSegments)
+        return grade.timeline.segments(sourceDuration: duration).filter {
+            !$0.isGap && !excluded.contains($0.id) && !excluded.contains($0.sectionID)
+        }
+    }
+
     private static func hasUntrackedSmartMaskSegments(
         config: SmartMaskConfig,
         source: URL,
@@ -813,11 +823,7 @@ public enum ProductionExport {
         existingTrack: MaskTrackHandle?
     ) async -> Bool {
         guard duration.isFinite, duration > 0 else { return existingTrack == nil }
-        // Segments the user excluded with "Continue Without Mask" never require tracked coverage.
-        let excludedSegments = Set(config.excludedSegments)
-        let segments = grade.timeline.segments(sourceDuration: duration).filter {
-            !$0.isGap && !excludedSegments.contains($0.id) && !excludedSegments.contains($0.sectionID)
-        }
+        let segments = maskedSegments(of: grade, config: config, duration: duration)
         guard !segments.isEmpty else { return false }
         let track: MaskTrackHandle?
         if let existingTrack {
@@ -1039,11 +1045,14 @@ public enum ProductionExport {
                 }
                 continue
             }
+            // Whether the frames the export shows still have to be searched for a mask that finds nothing.
+            var checksTrack = false
             if configuration.outputsVideo,
                !config.kind.isCameraAuxiliary,
                !(config.kind == .click && config.prompts.isEmpty),
                !(config.kind == .object && (config.objectTrack?.keyframes.isEmpty ?? true)),
                let existing = grade.smartMattes.matte(for: config) {
+                checksTrack = true
                 let effectiveDuration = videoDurationForMasks ?? existing.sourceDuration?.seconds ?? 0
                 let untracked = await hasUntrackedSmartMaskSegments(
                     config: config, source: source, grade: grade,
@@ -1074,20 +1083,29 @@ public enum ProductionExport {
                         )
                         grade.smartMattes.insert(updated, for: config.identity)
                     } else if existing.track == nil {
+                        checksTrack = false
                         if config.kind == .object, let name = config.objectTrack?.name {
                             smartMaskWarnings.append("Layer \(index + 1) object '\(name)' has untracked segments; export will hold the single-frame mask.")
                         } else {
                             smartMaskWarnings.append("Layer \(index + 1) \(config.kind.title) smart mask has untracked segments; export will hold the single-frame mask.")
                         }
                     } else if config.kind == .object, let name = config.objectTrack?.name {
+                        checksTrack = false
                         smartMaskWarnings.append("Layer \(index + 1) object '\(name)' has untracked segments outside tracked coverage.")
                     } else {
+                        checksTrack = false
                         smartMaskWarnings.append("Layer \(index + 1) \(config.kind.title) smart mask has untracked segments outside tracked coverage.")
                     }
                 }
             }
             let matte = grade.smartMattes.matte(for: config)
-            if matte == nil || matte?.isEmpty == true {
+            let findsNothing = checksTrack && layer.strokes.isEmpty && matte?.track.map { track in
+                let shown = maskedSegments(of: grade, config: config, duration: videoDurationForMasks ?? matte?.sourceDuration?.seconds)
+                return !shown.isEmpty && !track.findsAnything(in: shown.map {
+                    min($0.sourceStart, $0.sourceEnd)...max($0.sourceStart, $0.sourceEnd)
+                })
+            } == true
+            if matte == nil || matte?.isEmpty == true || findsNothing {
                 smartMaskWarnings.append("Layer \(index + 1) \(config.kind.title) mask found no \(config.kind.rawValue); the layer is not applied.")
             }
         }
@@ -1448,7 +1466,6 @@ public enum ProductionExport {
         size: CGSize? = nil,
         sourceScale: CGFloat = 1,
         sourceIsHDR: Bool = false,
-        skipSpatialNoiseReduction: Bool = false,
         clipDuration: Double? = nil,
         enhanceGraded: ((CIImage) -> CIImage)? = nil
     ) -> CIImage {
@@ -1459,14 +1476,14 @@ public enum ProductionExport {
             outgoing, plan: plan, grade: grade, engine: engine, opaque: opaque,
             time: time, size: size, outputSize: outputSize, sourceScale: sourceScale,
             pictureOwner: outgoingOwner, sourceTime: outgoingSourceTime, sourceIsHDR: sourceIsHDR,
-            skipSpatialNoiseReduction: skipSpatialNoiseReduction, clipDuration: clipDuration,
+            skipSpatialNoiseReduction: false, clipDuration: clipDuration,
             enhanceGraded: enhanceGraded
         )
         let branchB = renderPlacedBranch(
             incoming, plan: plan, grade: grade, engine: engine, opaque: opaque,
             time: time, size: size, outputSize: outputSize, sourceScale: sourceScale,
             pictureOwner: incomingOwner, sourceTime: incomingSourceTime, sourceIsHDR: sourceIsHDR,
-            skipSpatialNoiseReduction: skipSpatialNoiseReduction, clipDuration: clipDuration,
+            skipSpatialNoiseReduction: false, clipDuration: clipDuration,
             enhanceGraded: enhanceGraded
         )
         var canvas = TransitionCompositor.composite(
@@ -1515,8 +1532,6 @@ public enum ProductionExport {
                                             clipDuration: clipDuration)
         let graded = enhanceGraded?(rendered.picture) ?? rendered.picture
         let background = opaque ? jpegBackground(plan.jpegBackground) : .clear
-        // The cover rule is measured in output pixels, so a scaled preview makes the same choice.
-        let coverTolerance = 2.0 * min(1, size.width / outputSize.width)
         let border = plan.fill == .matte ? matteBorder(for: size, plan: plan) : 0
         let placement: Placement
         if border > 0 {
@@ -1524,7 +1539,7 @@ public enum ProductionExport {
             placement = .fit(bounds.insetBy(dx: border, dy: border))
         } else if size == graded.extent.size {
             placement = .same
-        } else if plan.carouselSplit != nil || (plan.backend != "imageio" && shouldCover(graded.extent.size, in: size, tolerance: coverTolerance)) {
+        } else if plan.carouselSplit != nil || coversFrame(plan.crop.size, in: outputSize) {
             placement = .cover
         } else {
             placement = .fit(bounds)
@@ -1556,11 +1571,14 @@ public enum ProductionExport {
         return (canvas, placedGrain, pictureRect)
     }
 
-    static func shouldCover(_ source: CGSize, in target: CGSize, tolerance: CGFloat = 2.0) -> Bool {
-        guard source.width > 0, source.height > 0, target.width > 0, target.height > 0 else { return false }
-        let widthError = abs(target.width - source.width * (target.height / source.height))
-        let heightError = abs(target.height - source.height * (target.width / source.width))
-        return min(widthError, heightError) <= tolerance
+    /// Whether a picture this shape covers its frame, trimmed by a pixel or two, instead of being padded. Crops land on
+    /// whole pixels, so one made for the frame can miss its shape by nearly two pixels of its own, which would leave a
+    /// thin line of fill. The sizes are the plan's, so a scaled preview makes the same choice as the export.
+    static func coversFrame(_ crop: CGSize, in frame: CGSize) -> Bool {
+        guard crop.width > 0, crop.height > 0, frame.width > 0, frame.height > 0 else { return false }
+        let across = frame.width / crop.width, down = frame.height / crop.height
+        let widthError = abs(frame.width - crop.width * down), heightError = abs(frame.height - crop.height * across)
+        return min(widthError, heightError) <= 2 * max(1, min(across, down))
     }
 
     /// Scales the picture to cover the frame, centred and trimmed to it.

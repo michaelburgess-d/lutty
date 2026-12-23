@@ -6,10 +6,28 @@ import LuttyFoundation
 import LuttyAudio
 import LuttyMLRuntime
 
+/// The sound tracks a reel plays from a clip or soundtrack.
+enum UnifySoundTracks {
+    /// One track when `AudioTrackSelection` can choose, so an iPhone clip doesn't play its stereo and spatial sound
+    /// together. Every track, mixed, when it can't, such as with two microphones.
+    ///
+    /// `edited` is `original` on its edited timeline, with the same sound tracks in the same order.
+    static func played(in original: AVAsset, edited: AVAsset? = nil) async throws -> [AVAssetTrack] {
+        let tracks = try await (edited ?? original).loadTracks(withMediaType: .audio)
+        guard tracks.count > 1 else { return tracks }
+        // Chosen on the original: an edit that leaves a track empty leaves it no format to choose by.
+        let inspected = try await AudioTrackSelection.inspect(asset: original).map(\.info)
+        guard inspected.count == tracks.count, case .selected(let chosen) = AudioTrackSelection.select(from: inspected),
+              let index = inspected.firstIndex(of: chosen) else { return tracks }
+        return [tracks[index]]
+    }
+}
+
 /// An opened video source on its edited timeline.
 struct UnifyClip {
     let asset: AVAsset
     let track: AVAssetTrack
+    /// The sound tracks to play, from `UnifySoundTracks`.
     let audio: [AVAssetTrack]
     /// For Core Image pictures, from `VideoFrameGeometry`. Not the track's `preferredTransform`.
     let orientation: CGAffineTransform
@@ -45,7 +63,7 @@ struct UnifyClip {
         }
         self.asset = asset
         self.track = track
-        audio = try await asset.loadTracks(withMediaType: .audio)
+        audio = try await UnifySoundTracks.played(in: original, edited: asset)
         audioFades = audio.map(AudioEditing.boundaryFades(for:))
         self.orientation = geometry.orientation
         self.bounds = bounds
@@ -123,7 +141,7 @@ final class UnifyPictureReader {
     }
 }
 
-/// Decodes float32 interleaved PCM from every audio track of an asset, mixed to the requested layout.
+/// Decodes float32 interleaved PCM from the given audio tracks of an asset, mixed to the requested layout.
 /// Production callers keep this sequential decoder on their media reader queue.
 final class UnifyPCMReader {
     let rate: Double

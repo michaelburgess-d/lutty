@@ -95,7 +95,7 @@ public struct ShortcutGuide: Equatable, Sendable {
         var keys: [KeyCommand: [Key]] = [:]
         let isHub = context.page == ShortcutContext.hubPage
         for action in ShortcutAction.allCases where !hidden.contains(action) && (!isHub || Self.hubActions.contains(action)) {
-            var name = action.title + (action.holds ? " (Hold)" : "")
+            var name = action.title(onPage: context.page) + (action.holds ? " (Hold)" : "")
             if let index = TabPage.actions.firstIndex(of: action) {
                 guard pages.indices.contains(index) else { continue }
                 name = pages[index].title
@@ -141,8 +141,9 @@ public struct ShortcutGuide: Equatable, Sendable {
             if let family = Self.families.first(where: { $0.actions.contains(action) }) {
                 let members = family.actions.compactMap { keys[.action($0)] }
                 shown.formUnion(family.actions)
-                let isPages = family.actions == TabPage.actions
-                let title = isPages ? Self.list(members.map { $0[0].title })
+                let usesOwnNames = family.actions == TabPage.actions
+                    || family.actions.contains { $0.title(onPage: context.page) != $0.title }
+                let title = usesOwnNames ? Self.list(members.map { $0[0].title })
                     : members.count == family.actions.count ? family.title : Self.list(members.map { $0[0].title })
                 // `,` `.` and then `←` `→`, so each pair reads together.
                 let most = members.map(\.count).max() ?? 0

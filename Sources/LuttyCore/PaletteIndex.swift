@@ -206,12 +206,12 @@ package struct PaletteIndex: Sendable {
     }
 
     /// The caller supplies the same capability check it uses at execution time.
-    /// The reason records availability when the entries were generated.
-    package static func shortcutEntries(profile: ShortcutProfile = ShortcutProfile(),
+    /// The reason records availability when the entries were generated. `page` gives each command its name there.
+    package static func shortcutEntries(profile: ShortcutProfile = ShortcutProfile(), page: String? = nil,
                                         disabledReason: (ShortcutAction) -> String? = { _ in nil }) -> [PaletteEntry] {
         ShortcutAction.allCases.map { action in
             let bindings = profile.bindings(for: action).map(\.display)
-            return PaletteEntry(id: "action:\(action.rawValue)", kind: .action, title: action.title,
+            return PaletteEntry(id: "action:\(action.rawValue)", kind: .action, title: action.title(onPage: page),
                                 keywords: action.paletteKeywords,
                                 shortcutText: bindings.isEmpty ? nil : bindings.joined(separator: ", "),
                                 suggestedAction: "Run", disabledReason: disabledReason(action), shortcutAction: action)
@@ -536,8 +536,8 @@ package extension ShortcutAction {
         case .openInPicture: ["edit framing", "jump to picture", "open crop", "open selected media in picture"]
         case .focusSearch: ["find", "filter box", "search field"]
         case .findSimilar: ["visual similarity", "similar photos", "matching shots"]
-        case .selectVisible: ["select all shown", "select filtered", "highlight visible"]
-        case .clearSelection: ["deselect all", "unselect", "empty selection"]
+        case .selectVisible: ["select shown", "select all shown", "select filtered", "highlight visible"]
+        case .clearSelection: ["clear selection", "deselect all", "unselect", "empty selection"]
         case .markPick: ["pick", "star", "rate", "keep", "approve"]
         case .markReject: ["flag reject", "discard", "trash flag"]
         case .clearMark: ["unflag", "unmark", "no stars", "remove stars"]

@@ -152,9 +152,7 @@ enum RecordCommands {
             "isConnected": descriptor.isConnected,
             "isExternal": descriptor.isExternal,
             "inputChannelCount": descriptor.inputChannelCount.map { $0 as Any } ?? NSNull(),
-            "formats": [
-                ["sampleRate": Int(RecordPlanner.audioSampleRate), "channels": RecordPlanner.microphoneChannels],
-            ],
+            "formats": microphoneFormats(descriptor.id),
         ]
         if let modelID = descriptor.modelID { entry["modelID"] = modelID }
         if let manufacturer = descriptor.manufacturer { entry["manufacturer"] = manufacturer }
@@ -162,6 +160,21 @@ enum RecordCommands {
         if let activeHeight = descriptor.activeHeight { entry["activeHeight"] = activeHeight }
         if let activeFrameRate = descriptor.activeFrameRate { entry["activeFrameRate"] = activeFrameRate }
         return entry
+    }
+
+    /// The sample rates and channel counts the microphone offers. Empty when it doesn't say.
+    private static func microphoneFormats(_ id: String) -> [[String: Int]] {
+        struct Format: Hashable {
+            let sampleRate: Int
+            let channels: Int
+        }
+        let offered = (AVCaptureDevice(uniqueID: id)?.formats ?? []).compactMap { format -> Format? in
+            guard let stream = CMAudioFormatDescriptionGetStreamBasicDescription(format.formatDescription)?.pointee,
+                  stream.mSampleRate > 0, stream.mChannelsPerFrame > 0 else { return nil }
+            return Format(sampleRate: Int(stream.mSampleRate.rounded()), channels: Int(stream.mChannelsPerFrame))
+        }
+        return Set(offered).sorted { ($0.sampleRate, $0.channels) < ($1.sampleRate, $1.channels) }
+            .map { ["sampleRate": $0.sampleRate, "channels": $0.channels] }
     }
 
     private static func describeScreenTargets(_ targets: RecordScreenShareableTargets) -> [String: Any] {
@@ -313,6 +326,10 @@ enum RecordCommands {
             }
             let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
             source.setEventHandler {
+                // The first signal finishes the files, which can take a while. A second ends the program at once, as if
+                // it weren't recording, and leaves a take that `record session recover` can repair.
+                for number in [SIGINT, SIGTERM] { signal(number, SIG_DFL) }
+                FileHandle.standardError.write(Data("Finishing the recording. Press Ctrl-C again to stop at once.\n".utf8))
                 stopContinuation.yield(.signal(number))
             }
             interrupts.append((number, previous, source))
@@ -322,7 +339,7 @@ enum RecordCommands {
             }
         }
 
-        let coordinator = RecordLiveCaptureCoordinator()
+        let coordinator = liveCaptureCoordinator()
         do {
             try await coordinator.start(
                 configuration: config,
@@ -430,10 +447,91 @@ enum RecordCommands {
         case let .allStreamsFaulted(lastStream, lastInterruption):
             let detail = "All capture streams faulted (last: \(lastStream.rawValue)): \(lastInterruption.detail ?? lastInterruption.reason.rawValue)"
             let interruption = RecordInterruption(reason: lastInterruption.reason, detail: detail)
-            _ = try? await coordinator.stop(interruption: interruption)
-            throw CLIError.failed("E_RECORD", detail)
+            var result: [String: Any] = ["takeDirectory": monitorURL.path]
+            let outcome: String
+            do {
+                result["session"] = try sessionJSON(try await coordinator.stop(interruption: interruption))
+                outcome = "What was recorded is in \(monitorURL.path)."
+            } catch {
+                outcome = "The files could not be finished. Run record session recover on \(monitorURL.path) to repair them."
+            }
+            throw CLIError.partialFailure("E_RECORD", "\(detail.hasSuffix(".") ? detail : detail + ".") \(outcome)",
+                                          try JSONSerialization.data(withJSONObject: result))
         }
     }
+
+    private static func liveCaptureCoordinator() -> RecordLiveCaptureCoordinator {
+        #if DEBUG
+        // CLI acceptance records a made-up microphone, so no scenario opens a real one.
+        if let behaviour = ProcessInfo.processInfo.environment["LUTTY_TEST_RECORD_MICROPHONE"] {
+            return RecordLiveCaptureCoordinator(authorizer: TestMicrophone.Permission(),
+                                                avBackendFactory: TestMicrophone.Factory(behaviour: behaviour))
+        }
+        #endif
+        return RecordLiveCaptureCoordinator()
+    }
+
+    #if DEBUG
+    /// A steady tone in place of a microphone. "fault" stops working after half a second. "slow" takes ten seconds to
+    /// stop, and says so when it starts to.
+    private final class TestMicrophone: RecordCaptureStreamBackend, @unchecked Sendable {
+        struct Permission: RecordCapturePermissionAuthorizer {
+            func authorizationStatus(for stream: RecordStreamKind) -> RecordCaptureAuthorizationStatus { .authorized }
+            func requestAccess(for stream: RecordStreamKind) async -> Bool { true }
+        }
+
+        struct Factory: RecordCaptureBackendFactory {
+            let behaviour: String
+
+            func makeCameraBackend(deviceID: String?, config: RecordCaptureVideoConfig) throws -> any RecordCaptureStreamBackend {
+                throw CLIError.usage("The test microphone has no camera.")
+            }
+
+            func makeMicrophoneBackend(deviceID: String?, config: RecordCaptureAudioConfig) throws -> any RecordCaptureStreamBackend {
+                TestMicrophone(behaviour: behaviour)
+            }
+        }
+
+        let streamKind = RecordStreamKind.microphone
+        let resolvedDeviceMetadata: RecordDeviceMetadata? = RecordDeviceMetadata(deviceID: "mic-test", displayName: "Test Microphone")
+        private let behaviour: String
+        private var onEvent: (@Sendable (RecordCaptureStreamEvent) -> Void)?
+        private var tone: Task<Void, Never>?
+
+        init(behaviour: String) { self.behaviour = behaviour }
+
+        func prepare(onEvent: @escaping @Sendable (RecordCaptureStreamEvent) -> Void) async throws { self.onEvent = onEvent }
+
+        func start() async throws {
+            guard let onEvent else { return }
+            let faults = behaviour == "fault"
+            tone = Task {
+                var sent = 0
+                while !Task.isCancelled {
+                    guard let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1),
+                          let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2_400),
+                          let samples = buffer.floatChannelData?[0] else { return }
+                    buffer.frameLength = 2_400
+                    for index in 0..<2_400 { samples[index] = 0.25 * sin(2 * .pi * 480 * Float(index) / 48_000) }
+                    onEvent(.audioBuffer(buffer: buffer, presentationTime: SystemRecordCaptureHostClock().now()))
+                    sent += 1
+                    if faults, sent == 10 {
+                        onEvent(.fault(reason: .deviceDisconnected, detail: "The test microphone was unplugged"))
+                        return
+                    }
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+            }
+        }
+
+        func stop() async {
+            tone?.cancel()
+            guard behaviour == "slow" else { return }
+            FileHandle.standardError.write(Data("Test microphone stopping\n".utf8))
+            try? await Task.sleep(for: .seconds(10))
+        }
+    }
+    #endif
 
     // MARK: - record screen-preview
 
@@ -1657,16 +1755,9 @@ enum RecordCommands {
         let screenCodec = RecordVideoCodecChoice(rawValue: screenCodecRaw) ?? .hevc
 
         let backgroundPath = command["background"].map(WorkspaceState.path)
-        let contentPaths: [String]
-        if let rawContent = command["content"] {
-            contentPaths = rawContent
-                .split(separator: ",")
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-                .map(WorkspaceState.path)
-        } else {
-            contentPaths = []
-        }
+        let content = command.values("content")
+        guard !content.contains(where: \.isEmpty) else { throw CLIError.usage("--content needs a path.") }
+        let contentPaths = content.map(WorkspaceState.path)
 
         let micChannelsRaw = try command.choice(
             (command["mic-channels"] ?? RecordMicrophoneChannelMode.monoMix.rawValue).lowercased(),

@@ -101,37 +101,6 @@ extension Workspace {
         scheduleLibraryWrite()
     }
 
-    func relinkProfileGridOrder(from missing: URL, to replacement: URL) {
-        let oldKey = LibraryPathKey.normalizedFilePath(missing.path)
-        let newKey = LibraryPathKey.normalizedFilePath(replacement.path)
-        guard oldKey != newKey, var orders = libraryGlobal.profileGridOrder else { return }
-        var updated = false
-        for (folderKey, list) in orders {
-            var replaced = false
-            var seen: Set<String> = []
-            var nextList: [String] = []
-            nextList.reserveCapacity(list.count)
-            for raw in list {
-                let normalized = LibraryPathKey.normalizedFilePath(raw)
-                let mapped = normalized == oldKey ? newKey : raw
-                if normalized == oldKey { replaced = true }
-                let dedupKey = LibraryPathKey.normalizedFilePath(mapped)
-                if seen.insert(dedupKey).inserted {
-                    nextList.append(mapped)
-                }
-            }
-            if replaced {
-                orders[folderKey] = nextList
-                updated = true
-            }
-        }
-        guard updated else { return }
-        libraryGlobal.profileGridOrder = orders
-        pendingLibraryMutations.profileGridOrder = .some(libraryGlobal.profileGridOrder)
-        profileGridOrderRevision += 1
-        scheduleLibraryWrite()
-    }
-
     // MARK: Reel Cover (Plan 86)
 
     var currentReelCoverResolved: ReelCover.ResolvedTime? {
@@ -421,23 +390,6 @@ extension Workspace {
         guard !notesByURL.isEmpty else { return }
         for (url, notes) in notesByURL {
             persistPostNotes(notes, for: url.standardizedFileURL, scheduleWrite: false)
-        }
-    }
-
-    func relinkPostNotes(from missing: URL, to replacement: URL) {
-        let sourceKey = LibraryPathKey.normalizedFilePath(missing.path)
-        let destKey = LibraryPathKey.normalizedFilePath(replacement.path)
-        guard sourceKey != destKey else { return }
-        if let existing = librarySlice.postNotes.removeValue(forKey: sourceKey) {
-            if librarySlice.postNotes[destKey] == nil {
-                librarySlice.postNotes[destKey] = existing
-                pendingLibraryMutations.setPostNotes(existing, forFilePath: destKey)
-            }
-            pendingLibraryMutations.setPostNotes(PostNotes(), forFilePath: sourceKey)
-            loadedLibraryFiles.insert(destKey)
-            postNotesRevision += 1
-        } else {
-            pendingLibraryMutations.removePostNotes(forFilePath: sourceKey)
         }
     }
 

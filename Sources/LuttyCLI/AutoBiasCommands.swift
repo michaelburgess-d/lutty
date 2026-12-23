@@ -124,6 +124,18 @@ enum AutoBiasCommands {
         return (["files": files, "updated": updated], updated.isEmpty ? nil : next)
     }
 
+    /// Takes the remembered tweaks off one file, as Turn Off Remembered Tweaks for This File does. They stay remembered
+    /// for other files.
+    static func clear(_ command: Invocation, state: WorkspaceState) throws -> (Any, WorkspaceState?) {
+        let file = try state.item(command.arguments.first)
+        var decision = state.decision(file)
+        guard decision.autoBias != nil else { return (["file": file, "cleared": false], nil) }
+        decision.autoBias = nil
+        var next = state
+        next.decisions[file] = decision
+        return (["file": file, "cleared": true], next)
+    }
+
     static func updateWithMetadata(
         _ command: Invocation, state: WorkspaceState,
         store: AutoBiasStore = .shared

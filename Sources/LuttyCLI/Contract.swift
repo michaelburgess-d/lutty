@@ -40,7 +40,7 @@ struct Command {
     private static let recordPlanFlags = [
         "system-audio", "voice-wav", "copy-attachments", "full-retina", "pointer-log", "hide-cursor",
     ]
-    private static let recordPlanOptions = "[--camera ID] [--microphone ID] [--mic-channels mono|1|2|stereo] [--hdr on|off] [--display ID | --window ID | --app BUNDLEID [--display ID]] [--system-audio] [--voice-wav] [--background PATH] [--content PATH,...] [--copy-attachments] [--layout ID] [--screen-fps 30|60] [--full-retina] [--pointer-log] [--hide-cursor] [--camera-codec hevc|h264|prores] [--screen-codec hevc|h264|prores] --folder PATH [--name NAME]"
+    private static let recordPlanOptions = "[--camera ID] [--microphone ID] [--mic-channels mono|1|2|stereo] [--hdr on|off] [--display ID | --window ID | --app BUNDLEID [--display ID]] [--system-audio] [--voice-wav] [--background PATH] [--content PATH]... [--copy-attachments] [--layout ID] [--screen-fps 30|60] [--full-retina] [--pointer-log] [--hide-cursor] [--camera-codec hevc|h264|prores] [--screen-codec hevc|h264|prores] --folder PATH [--name NAME]"
 
     static let all: [Command] = FrameCommands.commands + CameraCommands.commands + [
         .init("workspace init"),
@@ -65,7 +65,7 @@ struct Command {
               flags: ["force", "status"]),
         .init("media mark pick|5|reject|unmarked [--scope SCOPE]", 1...1, values: ["scope"]),
         .init("media pair both|one [--file PATH]", 1...1, values: ["file"]),
-        .init("media select PATH... [--extend]", 1...5_000, flags: ["extend"]),
+        .init("media select [PATH...] [--extend | --clear]", 0...5_000, flags: ["extend", "clear"]),
         .init("media move previous|next [--extend]", 1...1, flags: ["extend"]),
         .init("media info [PATH]", 0...1),
         .init("media versions [--confirm] [--reject-duplicates] [--record-trim-moments] [--overwrite] [--dry-run]",
@@ -125,6 +125,7 @@ struct Command {
               values: ["camera-make", "camera-model", "profile", "kind"], nameWords: 3),
         .init("auto bias save-from [PATH]", 0...1, nameWords: 3),
         .init("auto bias update [--scope SCOPE]", values: ["scope"], nameWords: 3),
+        .init("auto bias clear [PATH]", 0...1, nameWords: 3),
         .init("style auto [--method balanced|subtle|levels] [--controls LIST] [--file PATH | --scope SCOPE] [--time SECONDS] [--dry-run]",
               values: ["method", "controls", "file", "scope", "time"], flags: ["dry-run"]),
         .init("style methods"),
@@ -248,6 +249,12 @@ struct Command {
               1...1, values: ["engine", "sensitivity", "min-shot-seconds"], flags: ["no-cache"]),
         .init("shots split PATH [--at SECONDS,... | --from-detect] [--engine auto|heuristic] [--sensitivity low|balanced|high] [--min-shot-seconds N] [--no-cache]",
               1...1, values: ["at", "engine", "sensitivity", "min-shot-seconds"], flags: ["from-detect", "no-cache"]),
+        .init("shots grade list [--file PATH]", values: ["file"], nameWords: 3),
+        .init("shots grade show ID|INDEX [--file PATH]", 1...1, values: ["file"], nameWords: 3),
+        .init("shots grade set ID|INDEX JSON [--file PATH] [--dry-run]",
+              2...2, values: ["file"], flags: ["dry-run"], nameWords: 3),
+        .init("shots grade reset [ID|INDEX | --all] [--file PATH] [--dry-run]",
+              0...1, values: ["file"], flags: ["all", "dry-run"], nameWords: 3),
         .init("generate models [--kind image|video|svg] [--refresh]", values: ["kind"], flags: ["refresh"]),
         .init("generate plan REQUEST.json", 1...1),
         .init("generate cleanup SOURCE --target photo|frame|clip --model ID [--time SECONDS] [--input PROFILE] [--mode denoise|color|custom] [--prompt TEXT] [--max-cost-usd AMOUNT]", 1...1,
@@ -440,8 +447,8 @@ struct Command {
               flags: ["preview-fullscreen", "cleanup"]),
         .init("ui action ACTION [--app BUNDLE] [--value VALUE] [--profile PATH]", 1...1, values: ["app", "value", "profile"]),
         .init("record devices"),
-        .init("record plan \(recordPlanOptions)", values: recordPlanValues, flags: recordPlanFlags),
-        .init("record run \(recordPlanOptions) --duration SECONDS", values: recordPlanValues + ["duration"], flags: recordPlanFlags),
+        .init("record plan \(recordPlanOptions)", values: recordPlanValues, flags: recordPlanFlags, repeatable: ["content"]),
+        .init("record run \(recordPlanOptions) --duration SECONDS", values: recordPlanValues + ["duration"], flags: recordPlanFlags, repeatable: ["content"]),
         .init("record screen-preview [--display ID | --window ID | --app BUNDLEID [--display ID]] [--duration SECONDS] [--frames COUNT] [--fps FPS] [--max-width PIXELS] [--max-height PIXELS] [--out OUTPUT.png] [--hide-cursor] [--check] [--force]",
               values: ["display", "window", "app", "duration", "frames", "fps", "max-width", "max-height", "out"],
               flags: ["hide-cursor", "check", "force"]),
@@ -511,10 +518,10 @@ struct Command {
               values: ["x", "y", "width", "height", "role", "start", "end", "presenter", "label", "hide-others", "preset", "emit-workflow"],
               flags: ["clear-time-range", "remove"],
               nameWords: 3),
-        .init("composite new PROJECT.json [--session FOLDER | --recording PATH [--preset tidy|presenter|screen-only|talking-head] [--regions-file PATH] [--samples N] [--hide-others blur|cover|off]] [--camera PATH] [--screen PATH] [--content PATH,...] [--background PATH] [--voice PATH] [--music PATH] [--layout ID] [--width N] [--height N] [--fps FPS] [--name NAME] [--force]",
+        .init("composite new PROJECT.json [--session FOLDER | --recording PATH [--preset tidy|presenter|screen-only|talking-head] [--regions-file PATH] [--samples N] [--hide-others blur|cover|off]] [--camera PATH] [--screen PATH] [--content PATH]... [--background PATH] [--voice PATH] [--music PATH] [--layout ID] [--width N] [--height N] [--fps FPS] [--name NAME] [--force]",
               1...1,
               values: ["session", "recording", "preset", "regions-file", "samples", "hide-others", "camera", "screen", "content", "background", "voice", "music", "layout", "width", "height", "fps", "name"],
-              flags: ["force"]),
+              flags: ["force"], repeatable: ["content"]),
         .init("composite source PROJECT.json --action add|update|remove [--id ID] [--path PATH] [--role ROLE] [--label LABEL] [--offset SECONDS] [--gain GAIN] [--mute true|false] [--input-profile PROFILE]",
               1...1,
               values: ["action", "id", "path", "role", "label", "offset", "gain", "mute", "input-profile"]),

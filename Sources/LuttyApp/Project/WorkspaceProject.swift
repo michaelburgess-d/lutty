@@ -200,12 +200,15 @@ extension Workspace {
         let mountID = projectSession.mountID
         await openProjectFolder(folder) { [weak self] in
             guard let self, self.projectSession.mountID == mountID else { return }
+            projectSession.startingMedia = mountID
             Task { @MainActor in await self.finishNewProjectMedia(kind, folder: folder, others: others) }
         }
     }
 
     private func finishNewProjectMedia(_ kind: ProjectKind, folder: URL?, others: [URL]) async {
         let mountID = projectSession.mountID
+        projectSession.startingMedia = mountID
+        defer { if projectSession.startingMedia == mountID { projectSession.startingMedia = nil } }
         let recursive = includeSubfolders
         var fromFolders = folder == nil ? [] : media.filter { !examples.contains($0) }
         let picked = others.map(\.standardizedFileURL).filter { !NewProjectMedia.isFolder($0) }
@@ -429,6 +432,7 @@ extension Workspace {
         if isScratch { DeclinedProjects.remove(opened.manifest.id) }
         let mountID = UUID()
         projectSession.mountID = mountID
+        projectSession.relinks = ProjectPathRemap()
         projectSession.activeLibraryStore = opened.libraryStore
         projectSession.lockHandle = lock
         projectSession.activeProject = ActiveProject(
@@ -521,8 +525,9 @@ extension Workspace {
             await loadLibrarySlice(forFiles: sliceURLs)
         }
 
+        let relinks = projectSession.relinks
         if let unifyState = opened.unifyState {
-            unify.loadFromProject(unifyState)
+            unify.loadFromProject((try? relinks.updated(unifyState)) ?? unifyState)
         }
         let needsRecord = manifest.kind == .composite || manifest.kind == .stream
             || opened.compositeProject != nil || opened.recordState != nil
@@ -532,7 +537,7 @@ extension Workspace {
             recordWorkspace.setProjectTakesDirectory(projectTakesDirectory)
             if var composite = opened.compositeProject {
                 composite.name = activeDisplayName
-                recordWorkspace.composite.loadSavedProject(composite)
+                recordWorkspace.composite.loadSavedProject((try? relinks.updated(composite)) ?? composite)
             } else if manifest.kind == .composite,
                       recordWorkspace.composite.project.name != activeDisplayName {
                 var synced = recordWorkspace.composite.project
@@ -753,20 +758,22 @@ extension Workspace {
     }
 
     /// What is using the open project's files, or nil.
-    private var projectRunningWork: ProjectRunningWork? {
-        if let recordWorkspace = loadedRecord {
-            if recordWorkspace.phase == .finalising { return .finishingRecording }
-            if recordWorkspace.blocksQuit || recordWorkspace.isRecording { return .recording }
-            if recordWorkspace.stream.isOnAir { return .onAir }
-        }
-        return hasPendingExports ? .exporting : nil
+    private func projectRunningWork(copiesMedia: Bool) -> ProjectRunningWork? {
+        let record = loadedRecord
+        return ProjectRunningWork(
+            isFinishingRecording: record?.phase == .finalising,
+            isRecording: record?.blocksQuit == true || record?.isRecording == true,
+            isOnAir: record?.stream.isOnAir == true,
+            isExporting: hasPendingExports,
+            isLoadingMedia: isAddingFiles || projectSession.startingMedia == projectSession.mountID,
+            copiesMedia: copiesMedia)
     }
 
     /// Whether the open project can be copied, moved or filled with its media now. Says why when it can't: a recording
     /// or an export would go on writing to, or reading from, the place the project just left.
-    private func canCopyProject(doing: String, unaffected: String) -> Bool {
+    private func canCopyProject(doing: String, unaffected: String, copiesMedia: Bool = false) -> Bool {
         guard !refusesReadOnly(doing: doing) else { return false }
-        guard let work = projectRunningWork else { return true }
+        guard let work = projectRunningWork(copiesMedia: copiesMedia) else { return true }
         presentProjectProblem(FailureText(doing: doing, unaffected: unaffected, reason: work.reasonToWait))
         return false
     }
@@ -819,7 +826,7 @@ extension Workspace {
     /// When the project's files are where they were, only the place it saves to changes: the undo history, playback and
     /// selection stay. Otherwise its media loads again from the copy, and `reason` covers the workspace meanwhile.
     private func continueEditing(in copy: OpenedProjectPackage, from source: URL, reason: String) async throws {
-        if let work = projectRunningWork { throw ProjectBecameBusy(work: work) }
+        if let work = projectRunningWork(copiesMedia: false) { throw ProjectBecameBusy(work: work) }
         guard projectSession.activeProject?.packageURL == source.standardizedFileURL else { throw ProjectWasReplaced() }
         func latestChanges() -> ProjectSidecars? {
             updateSavedDecision()
@@ -1001,7 +1008,8 @@ extension Workspace {
     func consolidateProjectMediaPanel() {
         let mountID = projectSession.mountID
         guard let project = projectSession.activeProject,
-              canCopyProject(doing: "copy the media into the project", unaffected: "The original files are unchanged.")
+              canCopyProject(doing: "copy the media into the project", unaffected: "The original files are unchanged.",
+                             copiesMedia: true)
         else { return }
         if project.isScratch {
             guard let destination = chooseProjectSaveDestination(
@@ -1033,7 +1041,7 @@ extension Workspace {
         await withProjectTransition {
             guard isStillOpen(mountID, doing: doing),
                   let project = projectSession.activeProject, !project.isScratch,
-                  canCopyProject(doing: doing, unaffected: unaffected) else { return }
+                  canCopyProject(doing: doing, unaffected: unaffected, copiesMedia: true) else { return }
             libraryWrites.beginJournal()
             defer { libraryWrites.endJournal() }
             guard await prepareProjectForCopy(doing: doing, unaffected: unaffected) else { return }
@@ -1096,7 +1104,7 @@ extension Workspace {
                                                   reason: "Choose a different place for it."))
                 return
             }
-            guard canCopyProject(doing: doing, unaffected: unaffected) else { return }
+            guard canCopyProject(doing: doing, unaffected: unaffected, copiesMedia: consolidateMedia) else { return }
             let sourceURL = current.packageURL
             let wasScratch = current.isScratch
             let newName = destination.deletingPathExtension().lastPathComponent
@@ -1599,11 +1607,13 @@ extension Workspace {
         let agreed = await ProjectCloseSequence.run(asking: [
             { self.confirmStoppingLiveWork(quitting: quitting) },
             { self.confirmCancellingExports(quitting: quitting) },
+            { !quitting || CameraDesk.loaded?.isCopyingOriginals != true || LiveWorkQuestion.copyingFromCamera.confirm() },
             { !confirmUnsaved || self.askToSaveProject(quitting: quitting, agreement: agreement) },
             { await self.confirmChangesAreSaved(quitting: quitting, agreement: agreement) },
         ], then: [
             { await self.stopLiveWork(goesOffAir: !quitting || agreement.destination != nil) },
             stopExports,
+            { if quitting { CameraDesk.loaded?.stopCopyingOriginals() } },
         ])
         guard agreed else { return nil }
         if let destination = agreement.destination {
@@ -2038,7 +2048,8 @@ extension Workspace {
         projectSession.activeProject?.isReadOnly == false && !holdsProjectSidecarSaves
     }
 
-    /// Everything a save writes, as values. Only the open kind's own file is included.
+    /// Everything a save writes, as values. Only the open kind's own file is included, and a Reel or Composite kept from
+    /// when the project was of that type once its files have been relinked.
     private func currentProjectSidecars() -> ProjectSidecars? {
         guard let project = projectSession.activeProject else { return nil }
         var sidecars = ProjectSidecars(manifest: project.manifest, exportConfiguration: project.exportConfiguration)
@@ -2056,6 +2067,14 @@ extension Workspace {
             }
         case .mediaEdit:
             sidecars.batch = currentProjectBatchState()
+        }
+        if !projectSession.relinks.isEmpty {
+            if sidecars.unify == nil, unifyLoaded, !unify.selection.isEmpty {
+                sidecars.unify = ProjectUnifyState(commit: unify.commit, canvasFollowsMedia: unify.canvasFollowsMedia)
+            }
+            if sidecars.composite == nil, let composite = loadedRecord?.composite.project, !composite.sources.isEmpty {
+                sidecars.composite = composite
+            }
         }
         return sidecars
     }

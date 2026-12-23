@@ -164,12 +164,12 @@ public struct ShotMatchAutomation: Codable, Equatable, Sendable {
 
     /// Resolves the layer to apply during media-backed replay: re-solves against the reference file
     /// when `replayMode == .resolveWhenAvailable` and the reference file is readable on disk,
-    /// otherwise returns the stored `layer`.
+    /// otherwise returns the stored `layer`. `warning` says why a match that should have been solved again wasn't.
     ///
     /// - For `.graded` references, re-solving requires the reference's saved grade via `referenceGrade`;
     ///   when no saved grade is available (e.g. standalone replay outside a workspace), replay falls back
-    ///   to the recorded layer rather than silently re-solving against an ungraded `Grade()`.
-    /// - Non-cancellation errors (such as a corrupt or unreadable reference file) fall back cleanly to
+    ///   to the recorded layer rather than re-solving against an ungraded `Grade()`.
+    /// - Non-cancellation errors (such as a corrupt or unreadable reference file) fall back to
     ///   the recorded layer instead of aborting replay.
     package func resolvedLayer(
         for targetURL: URL,
@@ -178,25 +178,29 @@ public struct ShotMatchAutomation: Codable, Equatable, Sendable {
         engine: () -> GradeEngine,
         referenceGrade: (@Sendable (URL) -> Grade?)? = nil,
         cache: AnalysisCache? = AnalysisCache.shared
-    ) async throws -> ShotMatchLayer? {
-        guard let recorded = layer else { return nil }
+    ) async throws -> (layer: ShotMatchLayer?, warning: String?) {
+        guard let recorded = layer else { return (nil, nil) }
         guard replayMode == .resolveWhenAvailable,
               let refPath = recorded.reference.path,
               !refPath.isEmpty else {
-            return recorded
+            return (recorded, nil)
         }
         let refURL = URL(fileURLWithPath: refPath).standardizedFileURL
+        let name = refURL.lastPathComponent
+        func keepingRecorded(_ reason: String) -> (layer: ShotMatchLayer?, warning: String?) {
+            (recorded, "Shot Match used the recorded match: \(reason)")
+        }
         let isReadable = (try? refURL.resolvingSymlinksInPath()
             .resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
             && FileManager.default.isReadableFile(atPath: refURL.path)
         guard isReadable, MediaFiles.isMedia(refURL) else {
-            return recorded
+            return keepingRecorded("the reference “\(name)” is missing or can’t be read.")
         }
         let resolvedRefGrade: Grade
         switch recorded.reference.referenceMode {
         case .graded:
             guard let saved = referenceGrade?(refURL) else {
-                return recorded
+                return keepingRecorded("the reference “\(name)” has no saved edits here.")
             }
             resolvedRefGrade = saved
         case .source:
@@ -228,11 +232,11 @@ public struct ShotMatchAutomation: Codable, Equatable, Sendable {
             resolved.parameters.warmthDelta = recorded.parameters.warmthDelta
             resolved.parameters.tintDelta = recorded.parameters.tintDelta
             resolved.parameters.contrastDelta = recorded.parameters.contrastDelta
-            return resolved
+            return (resolved, nil)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            return recorded
+            return keepingRecorded("it couldn’t match to “\(name)” again. \(error.localizedDescription)")
         }
     }
 }

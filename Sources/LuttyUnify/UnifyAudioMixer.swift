@@ -675,7 +675,7 @@ private final class LoopingStream {
         let tracks: [AVAssetTrack]
         let duration: CMTime
         do {
-            tracks = try await asset.loadTracks(withMediaType: .audio)
+            tracks = try await UnifySoundTracks.played(in: asset)
             duration = try await asset.load(.duration)
         } catch {
             try Task.checkCancellation()

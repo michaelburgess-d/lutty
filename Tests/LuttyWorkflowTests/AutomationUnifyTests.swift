@@ -199,6 +199,15 @@ private func newReel(_ files: [URL], _ canvas: UnifyCanvas, _ change: (inout Uni
     #expect(redone?.state == newReel([clip], .landscape1080))
     #expect(!history.canvasFollowsMedia)
 
+    // Relinking a missing file is no step, and undoing or redoing never brings the missing one back.
+    let found = URL(fileURLWithPath: "/found/a.mov")
+    history.relink { UnifyCommit(files: $0.files.map { $0 == clip ? found : $0 }, options: $0.options) }
+    #expect(history.undoLabels.count == 1 && history.redoLabels.count == 1)
+    #expect(history.redo(from: newReel([found], .landscape1080))?.state
+            == newReel([found], .landscape1080) { $0.vibeStrength = 0.4 })
+    #expect(history.undo(from: newReel([found], .landscape1080) { $0.vibeStrength = 0.4 })?.state
+            == newReel([found], .landscape1080))
+
     // A shape the user picks stops following the media.
     let square = newReel([], .square1080)
     history = UnifyHistory()

@@ -59,6 +59,12 @@ package struct BoundedSnapshotHistory<Snapshot> {
         return entry
     }
 
+    /// Changes every snapshot in place, for something that is no step of its own, such as a file that moved.
+    package mutating func updateSnapshots(_ update: (Snapshot) -> Snapshot) {
+        undoStack = undoStack.map { Entry(title: $0.title, snapshot: update($0.snapshot)) }
+        redoStack = redoStack.map { Entry(title: $0.title, snapshot: update($0.snapshot)) }
+    }
+
     /// Clears both undo and redo stacks.
     package mutating func clear() {
         undoStack.removeAll()

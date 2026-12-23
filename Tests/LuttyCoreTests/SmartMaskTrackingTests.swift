@@ -689,6 +689,20 @@ struct SmartMaskTrackingMediaTests {
         }
         #expect(!published.warnings.contains(where: { $0.contains("found no subject") }))
 
+        // Cut down to the three dark frames, the same track finds nothing that the export shows, as in a photo without
+        // a subject.
+        var dark = grade
+        let bright = dark.timeline.split(at: 0.25, sourceDuration: 1)
+        try #require(dark.timeline.delete(segmentID: try #require(bright), sourceDuration: 1) == true)
+        let darkGrade = dark
+        let empty = try await SmartMaskResolver.$override.withValue(resolver) {
+            try await ProductionExport.runVerified(
+                source: clipURL, grade: darkGrade, destination: dir.appending(path: "out-dark.mp4"),
+                preset: "custom", aspect: "keep", includeLocation: false, settings: ["format": "mp4"]
+            )
+        }
+        #expect(empty.warnings.contains("Layer 1 Subject mask found no subject; the layer is not applied."), "\(empty.warnings)")
+
         // The file itself is black and white inside the mask and red outside it.
         let exported = try await VideoFrameTimeline.load(from: exportURL).frame(at: 0.6, input: .display).image
         let pixels = RenderedPixels(exported, canvas: CGRect(x: 0, y: 0, width: 64, height: 36), engine: engine)

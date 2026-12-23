@@ -990,7 +990,7 @@ private struct WorkspaceTrayTimelineStack: View {
             itemAccessibilityLabel: { item in
                 if let uuid = item.segmentUUID,
                    let seg = ctx.segments.first(where: { $0.id == uuid }) {
-                    return workspace.ignoringSliderTicks { TimelineEditor.sectionLabel(seg, in: workspace) }
+                    return workspace.ignoringSliderTicks { seg.spokenLabel(in: workspace) }
                 }
                 return item.title
             },

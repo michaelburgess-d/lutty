@@ -333,6 +333,16 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         }
     }
 
+    /// The name on one page. On the Reel, Select Shown and Clear Selection fill and empty the reel, so they are named
+    /// as its buttons are. Lists that aren't about a page, such as Settings, use `title`.
+    public func title(onPage page: String?) -> String {
+        switch self {
+        case .selectVisible where page == "unify": "Add All Shown"
+        case .clearSelection where page == "unify": "Clear Reel"
+        default: title
+        }
+    }
+
     public var title: String {
         switch self {
         case .openFolder: "Open Folder"
