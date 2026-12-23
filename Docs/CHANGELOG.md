@@ -2,7 +2,7 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
-## Unreleased
+## v2.2.0 — 2026-12-23
 
 - **Press ? to see every key** — Every control shows its shortcut, and a panel lists all the keys that work on the screen you are on. Press or click one to use it, and Esc to close.
 - **Keys in order** — Tabs are ⌘1 to ⌘9 from top to bottom, and the pages inside a tab are ⌃1 to ⌃3. Z switches between fit and actual size, ⌘Return presses a tab's main button, and ⌥R matches to a reference.
