@@ -83,13 +83,14 @@ public enum KeyBadgeLayout {
         for index in order {
             let control = controls[index]
             let choices = places(for: control, in: window)
+            let beside = choices.flatMap { [$0] + besidePlaced($0, over: control.frame, frames) }
             let isRepeat = order.contains { other in
                 guard let placed = frames[other], controls[other].command == control.command else { return false }
                 return controls[other].frame.intersects(control.frame) || choices.first.map(placed.intersects) == true
             }
             guard !isRepeat else { continue }
             var best: (frame: CGRect, cost: CGFloat)?
-            for (rank, frame) in choices.enumerated() {
+            for (rank, frame) in beside.enumerated() {
                 let spaced = frame.insetBy(dx: -1, dy: -1)
                 guard window.contains(frame), !blocked.contains(where: spaced.intersects),
                       !frames.contains(where: { $0.map(spaced.intersects) == true }) else { continue }
@@ -106,26 +107,37 @@ public enum KeyBadgeLayout {
         return frames
     }
 
-    /// The middle of a control, where its symbol or label is.
-    private static func wordArea(_ control: CGRect) -> CGRect {
-        control.insetBy(dx: min(7, control.width / 4), dy: max(0, (control.height - 14) / 2))
+    /// The same place moved just past a badge already there. In a row of small buttons that keeps every key on one line.
+    private static func besidePlaced(_ frame: CGRect, over control: CGRect, _ placed: [CGRect?]) -> [CGRect] {
+        placed.compactMap { other in
+            guard let other, frame.insetBy(dx: -1, dy: -1).intersects(other), other.maxX + 2 <= control.midX else { return nil }
+            return CGRect(origin: CGPoint(x: other.maxX + 2, y: frame.minY), size: frame.size)
+        }
     }
 
-    /// The upper corners, then the lower ones, then beside and above it.
+    /// The middle of a control, where its symbol or label is. A tall one has a symbol over its label.
+    private static func wordArea(_ control: CGRect) -> CGRect {
+        guard control.height <= 36 else { return control.insetBy(dx: control.width / 3, dy: 4) }
+        return control.insetBy(dx: min(7, control.width / 4), dy: max(0, (control.height - 14) / 2))
+    }
+
+    /// The upper corners, then the lower ones, then beside, above and below it.
     private static func places(for control: Control, in window: CGRect) -> [CGRect] {
         let (frame, size) = (control.frame, control.badge)
         // How far a badge reaches into its control without touching a label of ordinary height.
-        let inside = min(size.height / 2, max(0, (frame.height - 14) / 2))
+        let inside = min(size.height, max(0, (frame.height - 14) / 2))
         let reach = min(size.width * 0.6, frame.width / 2)
         let right = frame.maxX - reach, left = frame.minX - size.width + reach
         let top = frame.minY - size.height + inside, bottom = frame.maxY - inside
         let middle = CGPoint(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2)
-        return [
-            CGPoint(x: right, y: top), CGPoint(x: left, y: top), CGPoint(x: right, y: bottom), CGPoint(x: left, y: bottom),
-            CGPoint(x: middle.x, y: top), CGPoint(x: middle.x, y: bottom),
+        let corners = [CGPoint(x: right, y: top), CGPoint(x: left, y: top), CGPoint(x: right, y: bottom), CGPoint(x: left, y: bottom)]
+        let centred = [CGPoint(x: middle.x, y: top), CGPoint(x: middle.x, y: bottom)]
+        // A badge as wide as its control says more clearly which one it is for from the middle.
+        let near = size.width >= frame.width ? centred + corners : corners + centred
+        return (near + [
             CGPoint(x: frame.maxX + 2, y: middle.y), CGPoint(x: frame.minX - size.width - 2, y: middle.y),
             CGPoint(x: middle.x, y: frame.minY - size.height - 2), CGPoint(x: middle.x, y: frame.maxY + 2),
-        ].map { origin in
+        ]).map { origin in
             // A control at the window's edge keeps its badge inside.
             CGRect(origin: CGPoint(x: min(max(origin.x, window.minX), window.maxX - size.width),
                                    y: min(max(origin.y, window.minY), window.maxY - size.height)), size: size)

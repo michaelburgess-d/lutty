@@ -212,7 +212,10 @@ package final class ShortcutBadgeWindow {
         // The registry has no order of its own, and the layout must come out the same each time.
         found.sort { ($0.control.frame.minY, $0.control.frame.minX, $0.text) < ($1.control.frame.minY, $1.control.frame.minX, $1.text) }
         let window = CGRect(origin: .zero, size: owner.frame.size).insetBy(dx: 2, dy: 2)
-        let frames = KeyBadgeLayout.frames(for: found.map(\.control), in: window, avoiding: panel.map { [flipped($0)] } ?? [])
+        let frames = KeyBadgeLayout.frames(for: found.map(\.control), in: window, avoiding: panel.map {
+            // The panel's own margin is empty, so the keys of controls beside it may reach over its edge.
+            [flipped($0).insetBy(dx: 12, dy: 8)]
+        } ?? [])
         return zip(found, frames).enumerated().compactMap { index, item in
             item.1.map { Badge(id: index, text: item.0.text, frame: $0, dimmed: item.0.dimmed) }
         }

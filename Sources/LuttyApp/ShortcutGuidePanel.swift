@@ -415,6 +415,8 @@ private struct ShortcutGuideRow: View {
                     Button { run(key) } label: { cap.padding(.vertical, 3).contentShape(Rectangle()) }
                         .buttonStyle(.plain)
                         .luttyPressFocus(cornerRadius: LuttyTheme.badgeCornerRadius)
+                        // The taller target takes no room, so rows stay the same height.
+                        .padding(.vertical, -3)
                         .accessibilityLabel(key.title)
                         .accessibilityValue(spoken([key]))
                 } else {

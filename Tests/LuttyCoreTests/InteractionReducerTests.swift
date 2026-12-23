@@ -314,6 +314,25 @@ struct InteractionReducerTests {
             #expect(window.contains(frame), "\(frame) leaves the window")
             #expect(!placed.dropFirst(index + 1).contains(where: frame.intersects), "\(frame) covers another key")
         }
+        // The rail: a symbol over a label, with the guide's panel close beside it. No key covers a label.
+        let rail = (0..<4).map {
+            KeyBadgeLayout.Control(command: "tab\($0)", frame: CGRect(x: 2, y: 20 + CGFloat($0) * 49, width: 52, height: 47),
+                                   badge: CGSize(width: 26, height: 18))
+        }
+        for blocked in [[], [CGRect(x: 68, y: 40, width: 300, height: 250)]] {
+            let keys = KeyBadgeLayout.frames(for: rail, in: window, avoiding: blocked)
+            #expect(Set(keys.map { $0?.minX }).count == 1, "one column: \(keys)")
+            for (tab, key) in zip(rail, keys) {
+                let key = try #require(key)
+                #expect(!rail.contains { key.intersects(CGRect(x: $0.frame.minX, y: $0.frame.maxY - 17, width: 52, height: 14)) }, "\(key) covers a label")
+                #expect(!key.intersects(tab.frame.insetBy(dx: 18, dy: 6)), "\(key) covers its symbol")
+            }
+        }
+        // Buttons narrower than their keys: the keys share one line, each over its own button.
+        let small = (0..<4).map { control("small\($0)", CGRect(x: 10 + CGFloat($0) * 32, y: 270, width: 28, height: 28)) }
+        let line = KeyBadgeLayout.frames(for: small, in: window).compactMap { $0 }
+        #expect(line.count == 4 && Set(line.map(\.minY)).count == 1, "\(line)")
+        #expect(zip(small, line).allSatisfy { $1.minX <= $0.frame.midX && $1.maxX >= $0.frame.midX }, "\(line)")
         // A label keeps its middle clear, however many keys are round it.
         let label = control("label", CGRect(x: 40, y: 200, width: 90, height: 28))
         let own = try #require(KeyBadgeLayout.frames(for: [label], in: window)[0])

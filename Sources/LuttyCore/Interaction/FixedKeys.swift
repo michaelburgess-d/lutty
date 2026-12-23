@@ -70,7 +70,7 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
 
     public var title: String {
         switch self {
-        case .hubKind: "Choose Media Edit, Reel, Composite or Live Stream"
+        case .hubKind: "Photo & Video, Reel, Talk & Composite or Live Stream"
         case .hubPreviousKind: "Previous Project Type"
         case .hubNextKind: "Next Project Type"
         case .hubStart: "Start the Project"

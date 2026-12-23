@@ -380,6 +380,7 @@ def launch(
     examples: bool = False,
     settings_overrides: dict[str, object] | None = None,
     extra_args: list[str] | None = None,
+    camera_files: Path | None = None,
 ) -> Session:
     require_unlocked()
     build()
@@ -419,7 +420,8 @@ def launch(
         "--env", f"CFFIXED_USER_HOME={home}",
         "--env", f"LUTTY_SETTINGS_DIR={settings_dir}",
         # Never a real camera: its live picture would end up in the captures.
-        "--env", f"LUTTY_CAMERA={os.environ.get('LUTTY_CAMERA', 'simulated-none')}",
+        "--env", f"LUTTY_CAMERA={'simulated' if camera_files else os.environ.get('LUTTY_CAMERA', 'simulated-none')}",
+        *(["--env", f"LUTTY_CAMERA_FILES={camera_files}"] if camera_files else []),
         str(app),
         "--args", "-ApplePersistenceIgnoreState", "YES", *app_args,
     ]
@@ -742,6 +744,18 @@ class Tour:
         if self.enter_full_screen():
             self.guide("full-screen", "in Full Screen Preview")
             self.leave_full_screen()
+
+    def guide_screens(self) -> None:
+        """The two screens that fill the window and have keys of their own."""
+        s = self.s
+        self.step("Style & Send opens", s.pick_main("Go > Style & Send"))
+        time.sleep(2.0)
+        self.guide("style-and-send", "Style & Send")
+        s.cmd("escape")
+        time.sleep(1.0)
+        self.step("Camera opens", s.pick_main("Go > Camera"))
+        time.sleep(4.0)
+        self.guide("camera", "Camera page with the pretend camera")
 
     # ---- complex state: real edits applied through the UI, then captured ---------------------------------
 
@@ -1128,6 +1142,19 @@ def main() -> None:
                 examples=a.examples,
             )
             Tour(s).run(passes, set(filter(None, a.photo_tabs.split(","))) or None)
+            if "guide" in passes:
+                for kind, tab in (("composite", "record"), ("composite", "unify"), ("stream", None)):
+                    if tab != "unify":  # Record and Compose are two tabs of one project
+                        print(f"guide pass, {kind} project", flush=True)
+                        more = Tour(launch(a.app, a.out.resolve(), append=True, project_kind=kind))
+                    if tab:
+                        more.tab(tab)
+                    more.guide(f"{kind}-{tab}" if tab else kind, f"{kind} project" + (f", {tab} tab" if tab else ""))
+                    more.write_manifest()
+                print("guide pass, screens of their own", flush=True)
+                own = Tour(launch(a.app, a.out.resolve(), append=True, examples=True, camera_files=ROOT / "Samples/Media"))
+                own.guide_screens()
+                own.write_manifest()
         finally:
             if not a.keep:
                 stop(quiet=True)
