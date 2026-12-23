@@ -361,7 +361,7 @@ private struct StyleLayerRowLabel: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(eyeAccessibilityLabel)
-            .optionTooltip(eyeTooltipTitle, detail: eyeTooltipDetail)
+            .optionTooltip(eyeTooltipTitle, detail: eyeTooltipDetail, action: selected ? .toggleStyle : nil)
 
             // The name area is not a SwiftUI Button so secondary and Control-clicks pass through to `.luttyContextMenu`.
             HStack(spacing: 5) {

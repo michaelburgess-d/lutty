@@ -543,7 +543,7 @@ package struct NLEZoomToolbarControls: View {
             .disabled(!zoomEnabled || state.isFitted)
             .opacity(zoomEnabled && !state.isFitted ? 1 : 0.42)
             .accessibilityLabel("Zoom Out Timeline")
-            .optionTooltip("Zoom Out Timeline", detail: "Show more of the timeline at once.")
+            .optionTooltip("Zoom Out Timeline", detail: "Show more of the timeline at once.", action: .timelineZoomOut)
 
             Button {
                 state.fitToView()
@@ -562,7 +562,8 @@ package struct NLEZoomToolbarControls: View {
             .opacity(zoomEnabled ? 1 : 0.42)
             .accessibilityLabel("Fit Timeline to View")
             .accessibilityValue(zoomPercent ?? "Fit")
-            .optionTooltip("Fit Timeline", detail: "Fit the full edited timeline to the available width.")
+            .optionTooltip("Fit Timeline", detail: "Fit the full edited timeline to the available width.",
+                           action: .timelineFit)
 
             if let zoomPercent {
                 Text(zoomPercent)
@@ -592,7 +593,8 @@ package struct NLEZoomToolbarControls: View {
             .disabled(!canZoomIn)
             .opacity(canZoomIn ? 1 : 0.42)
             .accessibilityLabel("Zoom In Timeline")
-            .optionTooltip("Zoom In Timeline", detail: "Magnify the timeline for frame-accurate inspection.")
+            .optionTooltip("Zoom In Timeline", detail: "Magnify the timeline for frame-accurate inspection.",
+                           action: .timelineZoomIn)
 
             Button {
                 state.toggleSnapping()
@@ -613,7 +615,8 @@ package struct NLEZoomToolbarControls: View {
                 "Magnetic Snapping",
                 detail: state.snappingEnabled
                     ? "Snaps the playhead and edits to cuts, moments, overlays and beats."
-                    : "Magnetic snapping is off. Click to snap the playhead and edits to cuts, moments, overlays and beats."
+                    : "Magnetic snapping is off. Click to snap the playhead and edits to cuts, moments, overlays and beats.",
+                action: .toggleSnapping
             )
         }
     }

@@ -30,10 +30,10 @@ struct SelectionActionBar: View {
 
             applyEdits(files)
 
-            command("Five Stars", detail: "Give these \(count) files five stars. ⌘Z undoes it.", enabled: marksLoaded) {
+            command("Five Stars", detail: "Give these \(count) files five stars. ⌘Z undoes it.", key: .markPick, enabled: marksLoaded) {
                 workspace.markSelection(.pick)
             }
-            command("Reject", detail: "Reject these \(count) files. ⌘Z undoes it.", enabled: marksLoaded) {
+            command("Reject", detail: "Reject these \(count) files. ⌘Z undoes it.", key: .markReject, enabled: marksLoaded) {
                 workspace.markSelection(.reject)
             }
             if (workspace.activeProject?.kind ?? .mediaEdit) == .mediaEdit {
@@ -41,7 +41,7 @@ struct SelectionActionBar: View {
                     workspace.openExport(once: .selected)
                 }
             }
-            command("Clear", detail: "Select nothing. No file changes.", action: workspace.clearSelection)
+            command("Clear", detail: "Select nothing. No file changes.", key: .clearSelection, action: workspace.clearSelection)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(count) files selected")
@@ -65,7 +65,7 @@ struct SelectionActionBar: View {
         }
     }
 
-    private func command(_ title: String, detail: String, enabled: Bool = true,
+    private func command(_ title: String, detail: String, key: ShortcutAction? = nil, enabled: Bool = true,
                          action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
@@ -76,7 +76,7 @@ struct SelectionActionBar: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .optionTooltip(title, detail: detail)
+        .optionTooltip(title, detail: detail, action: key)
     }
 }
 

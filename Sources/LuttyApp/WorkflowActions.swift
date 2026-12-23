@@ -290,7 +290,7 @@ enum CanonicalMediaThumbnailMenu {
         }
         LuttyNativeMenu.addItem(
             to: menu,
-            title: "Quick Look Original  ⌘Y",
+            title: ShortcutAction.quickLookOriginal.menuTitle("Quick Look Original"),
             symbol: "magnifyingglass",
             toolTip: "Inspect the unmodified original file with Quick Look."
         ) {
@@ -497,7 +497,7 @@ enum CanonicalMediaThumbnailMenu {
             ? "Changes \(recipients.count) selected files. One Undo restores them."
             : "Changes this file only.")
 
-        LuttyNativeMenu.addItem(to: menu, title: "Copy Edits  ⇧⌘C", symbol: "doc.on.doc") {
+        LuttyNativeMenu.addItem(to: menu, title: ShortcutAction.copyEdits.menuTitle("Copy Edits"), symbol: "doc.on.doc") {
             workspace.copyEdits(from: url)
         }
         LuttyNativeMenu.addItem(
@@ -521,8 +521,8 @@ enum CanonicalMediaThumbnailMenu {
         let previous = workspace.previousEditedMedia(excluding: url)
         let canApplyPrevious = previous != nil && !EditClipboard.shared.applying
             && pasteTargets.contains(where: { $0 != previous })
-        let previousTitle = previous.map { "Same as \(workspace.mediaTitle($0))  ⌘D" }
-            ?? "Same as Previous  ⌘D (no prior edit)"
+        let previousTitle = previous.map { ShortcutAction.sameAsPrevious.menuTitle("Same as \(workspace.mediaTitle($0))") }
+            ?? "Same as Previous (no prior edit)"
         LuttyNativeMenu.addItem(
             to: menu,
             title: previousTitle,

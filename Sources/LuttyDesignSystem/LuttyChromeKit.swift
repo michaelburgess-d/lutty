@@ -174,6 +174,7 @@ package struct LuttyChip: View {
     package var isSelected: Bool = false
     package var overImage: Bool = false
     package var tint: Color = LuttyTheme.accent
+    package var shortcut: ShortcutAction?
     package let action: () -> Void
 
     @StateObject private var hover = LuttyHoverBox()
@@ -186,6 +187,7 @@ package struct LuttyChip: View {
         isSelected: Bool = false,
         overImage: Bool = false,
         tint: Color = LuttyTheme.accent,
+        shortcut: ShortcutAction? = nil,
         action: @escaping () -> Void
     ) {
         self.title = title
@@ -194,6 +196,7 @@ package struct LuttyChip: View {
         self.isSelected = isSelected
         self.overImage = overImage
         self.tint = tint
+        self.shortcut = shortcut
         self.action = action
     }
 
@@ -250,7 +253,7 @@ package struct LuttyChip: View {
         .luttyDisabledLook(enabled: isEnabled)
         .accessibilityLabel(title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .optionTooltip(title, detail: detail ?? "")
+        .optionTooltip(title, detail: detail ?? "", action: shortcut)
     }
 }
 

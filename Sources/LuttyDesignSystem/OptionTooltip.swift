@@ -15,6 +15,12 @@ extension View {
         modifier(OptionTooltip(title: title, detail: detail, placement: placement, keys: key.map { [$0] } ?? []))
     }
 
+    /// For a control with several keys, such as a slider that two keys step.
+    package func optionTooltip(_ title: String, detail: String, placement: TooltipPlacement = .automatic,
+                               keys: [ControlKey]) -> some View {
+        modifier(OptionTooltip(title: title, detail: detail, placement: placement, keys: keys))
+    }
+
     /// For a control that already draws its key: the tooltip and the guide leave it out, and VoiceOver still hears it.
     func optionTooltip(_ title: String, detail: String, drawnKey: ControlKey?) -> some View {
         modifier(OptionTooltip(title: title, detail: detail, placement: .automatic, keys: drawnKey.map { [$0] } ?? [],

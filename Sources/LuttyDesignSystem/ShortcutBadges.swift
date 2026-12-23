@@ -9,6 +9,8 @@ package struct ControlKey: Hashable, Sendable {
     private let action: ShortcutAction?
     /// The key itself, or for a command with several, the one to show when it has it.
     package let chord: ShortcutChord?
+    /// Several keys in one, such as "1–9".
+    private var span: String?
 
     package init(id: String, chord: ShortcutChord?) {
         self.id = id
@@ -28,12 +30,14 @@ package struct ControlKey: Hashable, Sendable {
 
     /// `chord` picks one key of several, such as the 2 that chooses the second layout.
     package static func fixed(_ key: FixedKey, _ chord: ShortcutChord? = nil) -> Self {
-        .init(id: KeyCommand.fixed(key).id, chord: chord ?? key.chords.first)
+        var control = Self(id: KeyCommand.fixed(key).id, chord: chord ?? key.chords.first)
+        if chord == nil { control.span = key.digitSpan }
+        return control
     }
 
     /// The key as it is set now. Nil: it has none.
     @MainActor package var display: String? {
-        guard let action else { return chord?.display }
+        guard let action else { return span ?? chord?.display }
         let bindings = LuttyDesignPreferences.shared.shortcutBindings(for: action)
         return (chord.flatMap { bindings.contains($0) ? $0 : nil } ?? bindings.first)?.display
     }

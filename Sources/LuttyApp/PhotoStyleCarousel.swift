@@ -15,7 +15,8 @@ struct PhotoStyleCarousel: View {
                 LuttyIconButton(
                     title: "Open Styles",
                     systemImage: "arrow.up.right",
-                    detail: "Open the style library and layers."
+                    detail: "Open the style library and layers.",
+                    shortcut: .stylesTab
                 ) {
                     workspace.page = .looks
                 }

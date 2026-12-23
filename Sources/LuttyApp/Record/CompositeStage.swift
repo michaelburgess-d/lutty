@@ -63,7 +63,8 @@ struct CompositeStage: View {
             .accessibilityIdentifier("lutty.composite.exportPreview.backToComposite")
             .optionTooltip(
                 "Back to Composite",
-                detail: "Return to Composite to edit scenes, layouts, sources, titles, or audio."
+                detail: "Return to Composite to edit scenes, layouts, sources, titles, or audio.",
+                action: .recordCompositeTab
             )
         } trailing: {
             EmptyView()

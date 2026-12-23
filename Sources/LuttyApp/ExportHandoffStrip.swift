@@ -192,7 +192,8 @@ struct ExportLastDeliveryMenu: View {
         .accessibilityIdentifier(identifier)
         .optionTooltip(
             "Share Last Export",
-            detail: "Share the last finished export, save it to Photos, copy its caption or show it in Finder."
+            detail: "Share the last finished export, save it to Photos, copy its caption or show it in Finder.",
+            action: .shareLastExport
         )
     }
 }
@@ -214,7 +215,8 @@ struct ExportSafeZoneGuideControls: View {
             )
             .optionTooltip(
                 "Safe-Zone Guide",
-                detail: "Shows where Instagram's buttons and captions will cover your picture. One setting for every tab; never exported."
+                detail: "Shows where Instagram's buttons and captions will cover your picture. One setting for every tab; never exported.",
+                action: .toggleSafeZoneGuide
             )
             // Only the Reel guide draws the grid crop, so the choice appears with it.
             if workspace.layout.safeZoneGuide

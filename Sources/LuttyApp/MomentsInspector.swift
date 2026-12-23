@@ -66,8 +66,8 @@ struct MomentsInspectorSection: View {
                         let visibleEntries = entries.filter(\.isVisible)
                         if visibleEntries.isEmpty {
                             Text(moments.analyzed.contains(currentVideo)
-                                 ? "No moments found in this clip. Press M during playback to mark one by hand."
-                                 : "Run Find Moments to scan this clip, or press M during playback to add one by hand.")
+                                 ? "No moments found in this clip. \(ShortcutAction.addMoment.pressed("mark one by hand"))"
+                                 : "Run Find Moments to scan this clip. \(ShortcutAction.addMoment.pressed("add one by hand"))")
                                 .font(LuttyTheme.secondaryFont)
                                 .foregroundStyle(LuttyTheme.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -253,6 +253,7 @@ private struct MomentInspectorRow: View {
                     title: "Keep Moment",
                     systemImage: "checkmark",
                     detail: "Commit this suggested moment to the clip.",
+                    key: selected ? .fixed(.momentKeep) : nil,
                     action: onKeep
                 )
             }

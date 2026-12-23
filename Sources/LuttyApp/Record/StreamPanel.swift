@@ -84,7 +84,7 @@ struct StreamStage: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Layout")
             .accessibilityValue(record.layoutName)
-            .optionTooltip("Layout", detail: "Switch the Stream layout. The keys 1 to 9 switch it too.")
+            .optionTooltip("Layout", detail: "Switch the Stream layout.", key: .fixed(.streamLayout))
 
             PreviewTopStripButton(
                 "Focus",
@@ -513,13 +513,14 @@ struct StreamPanel: View {
                     return LuttyChoice(option.id, key.map { "\(option.name)  \($0)" } ?? option.name)
                 }
             )
-            .optionTooltip("Layout", detail: "Switch the Stream layout. The keys 1 to 9 switch it too.")
+            .optionTooltip("Layout", detail: "Switch the Stream layout.", key: .fixed(.streamLayout))
 
             LuttyFormRow("Focus") {
                 LuttyIconButton(
                     title: "Cycle Focus",
                     systemImage: "arrow.triangle.2.circlepath",
-                    detail: "Feature the next source. The N key does it too.",
+                    detail: "Feature the next source.",
+                    key: .fixed(.streamNextFocus),
                     prominent: stream.focusedRole != .focus,
                     showsTitle: true
                 ) {

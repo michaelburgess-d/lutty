@@ -715,7 +715,8 @@ struct PreviewControls: View {
         .buttonStyle(.plain)
         .optionTooltip(
             "Exit Full Screen",
-            detail: "Show the Media Tray, Inspector and rail again. Esc returns."
+            detail: "Show the Media Tray, Inspector and rail again. Esc returns.",
+            action: .fullScreenPreview
         )
         .accessibilityLabel("Exit Full Screen")
         .accessibilityIdentifier("lutty.stage.fullscreen")
@@ -818,6 +819,7 @@ struct StageGuidesHUDControl: View {
                     title: "Profile Grid Preview",
                     systemImage: "square.grid.3x3",
                     detail: "Open the 3-column Instagram Profile Grid preview on the stage.",
+                    shortcut: .toggleProfileGrid,
                     prominent: profileGridActive,
                     showsTitle: true
                 ) {
@@ -890,7 +892,7 @@ private struct CompareControl: View {
             ? "Showing before styles"
             : (active ? "Showing original" : "Showing edited")
         let tooltipDetail = disabledReason
-            ?? "Hold to see the original, or hold ⇧ and press to see it before styles only.\(CompareKeys.sentence(in: settings.shortcuts))"
+            ?? "Hold to see the original, or hold ⇧ and press to see it before styles only."
 
         CompareControlLabel(active: active, highlighted: highlighted)
             .opacity(disabledReason != nil ? LuttyTheme.disabledOpacity : 1)
@@ -923,7 +925,7 @@ private struct CompareControl: View {
                 toggleLatch(mode: shift ? "creative" : "normalized")
             }
             .accessibilityIdentifier("lutty.stage.compare")
-            .optionTooltip("Compare", detail: tooltipDetail)
+            .optionTooltip("Compare", detail: tooltipDetail, action: .compareNormalized, also: .compareCreative)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: holdState.pulsing)
             .onChange(of: pulseNotifier.pulseToken) { _, _ in
                 guard disabledReason == nil else { return }
@@ -1010,13 +1012,6 @@ private struct CompareControl: View {
 enum CompareKeys {
     static func title(_ title: String, _ action: ShortcutAction, in profile: ShortcutProfile) -> String {
         profile.bindings(for: action).first.map { "\(title) (hold \($0.display))" } ?? title
-    }
-
-    /// " Hold ` or ⇧` on the keyboard.", or nothing when neither has a key.
-    static func sentence(in profile: ShortcutProfile) -> String {
-        let keys = [ShortcutAction.compareNormalized, .compareCreative]
-            .compactMap { profile.bindings(for: $0).first?.display }
-        return keys.isEmpty ? "" : " On the keyboard, hold \(keys.joined(separator: " or "))."
     }
 }
 
@@ -1142,7 +1137,8 @@ private struct ViewerZoomControl: View {
         .accessibilityIdentifier("lutty.stage.zoom")
         .optionTooltip(
             "Viewer Zoom — \(workspace.viewerZoomAccessibilityValue)",
-            detail: "Zooms the preview canvas without affecting the exported picture. Double-click to return to Fit."
+            detail: "Zooms the preview canvas without affecting the exported picture. Double-click to return to Fit.",
+            action: .toggleZoom
         )
     }
 }

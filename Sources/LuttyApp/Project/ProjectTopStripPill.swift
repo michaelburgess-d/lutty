@@ -301,7 +301,8 @@ struct ProjectReturnBreadcrumbPill: View {
                 .accessibilityIdentifier("lutty.project.topStrip.backToReel")
                 .optionTooltip(
                     "Back to Reel",
-                    detail: "Return to Reel. Edits to this clip update the Reel automatically."
+                    detail: "Return to Reel. Edits to this clip update the Reel automatically.",
+                    action: .unifyTab
                 )
 
             case .composite where !workspace.isCompositeActive:
@@ -318,7 +319,8 @@ struct ProjectReturnBreadcrumbPill: View {
                 .accessibilityIdentifier("lutty.project.topStrip.backToComposite")
                 .optionTooltip(
                     "Back to Composite",
-                    detail: "Return to Composite. Edits to this source update the Composite automatically."
+                    detail: "Return to Composite. Edits to this source update the Composite automatically.",
+                    action: .returnToComposite
                 )
 
             default:

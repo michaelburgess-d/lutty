@@ -130,6 +130,13 @@ public enum FixedKey: String, CaseIterable, Codable, Hashable, Sendable {
         }
     }
 
+    /// "1–9" for a key that takes a run of digits.
+    public var digitSpan: String? {
+        guard chords.count > 1, let first = chords.first?.display, let last = chords.last?.display,
+              first.allSatisfy(\.isNumber), last.allSatisfy(\.isNumber) else { return nil }
+        return "\(first)–\(last)"
+    }
+
     public var repeats: Bool {
         switch self {
         case .hubPreviousKind, .hubNextKind, .retouchNudge, .retouchNudgeTen, .layoutNextPart, .layoutPreviousPart,

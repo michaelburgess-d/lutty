@@ -366,6 +366,17 @@ extension Workspace {
         }
     }
 
+    /// The search field Find goes to.
+    var searchTarget: SearchFocusRequest.Target {
+        switch page {
+        case .media:
+            // Cull's inspector has no search of its own.
+            cullActive || (columnRegions.showsSelector && columnRegions.selector == .grid) ? .selector : .mediaInspector
+        case .looks: .stylesInspector
+        default: .selector
+        }
+    }
+
     private func performShortcut(_ action: ShortcutAction) {
         switch action {
         case .mediaTab, .stylesTab, .pictureTab, .videoTab, .audioTab, .textTab, .exportTab,
@@ -495,13 +506,7 @@ extension Workspace {
                 LuttySettingsFocusBus.shared.focusSearch()
                 return
             }
-            let target: SearchFocusRequest.Target = switch page {
-            case .media:
-                // Cull's inspector has no search of its own.
-                cullActive || (columnRegions.showsSelector && columnRegions.selector == .grid) ? .selector : .mediaInspector
-            case .looks: .stylesInspector
-            default: .selector
-            }
+            let target = searchTarget
             if target == .selector {
                 // The selector's search is in its grid header or its filter popover, so a hidden selector shows first.
                 showLayoutRegion(.selector)
@@ -1056,5 +1061,23 @@ extension Workspace {
         styleBrush.erases = false
         styleBrush.stickyObject = true
         viewerRedraw.send()
+    }
+}
+
+/// A command's own key in words people read, so no text can disagree with what they set.
+@MainActor
+extension ShortcutAction {
+    /// The key as it is set now, such as "⌘K". Nil: it has none.
+    var keyText: String? { LuttySettings.shared.shortcuts.bindings(for: self).first?.display }
+
+    /// "Filter Media (⌘F)".
+    func named(_ title: String) -> String { keyText.map { "\(title) (\($0))" } ?? title }
+
+    /// A native menu's title, with the key after it.
+    func menuTitle(_ title: String) -> String { keyText.map { "\(title)  \($0)" } ?? title }
+
+    /// "Press M to mark one by hand."
+    func pressed(_ outcome: String) -> String {
+        keyText.map { "Press \($0) to \(outcome)." } ?? "Use \(title) to \(outcome)."
     }
 }

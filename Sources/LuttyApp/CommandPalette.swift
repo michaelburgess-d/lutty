@@ -1692,7 +1692,7 @@ struct CommandPaletteOverlay: View {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(LuttyTheme.secondary)
                     .accessibilityHidden(true)
-                TextField("Search… (⌘K)", text: $palette.query)
+                TextField(ShortcutAction.commandPalette.named("Search…"), text: $palette.query)
                     .textFieldStyle(.plain)
                     .font(LuttyTheme.sectionFont)
                     .focused($searchFocused)

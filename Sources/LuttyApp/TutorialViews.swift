@@ -188,7 +188,7 @@ struct TutorialPanel: View {
                 }
             }
 
-            Text("Tip: ⌘K finds any control, setting or tutorial.")
+            Text("Tip: \(ShortcutAction.commandPalette.keyText ?? "the Command Palette") finds any control, setting or tutorial.")
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -283,7 +283,7 @@ struct TutorialPanel: View {
     private var firstRunChecklist: some View {
         let steps: [(id: String, title: String, detail: String, action: () -> Void)] = [
             ("openFolder", "Add photos or videos", "Choose files, or drop files or a folder on the window. Examples count too.", { workspace.importMedia() }),
-            ("enhance", "Try Enhance (E)", "Run automatic colour and tone enhancement on the current file.", {
+            ("enhance", ShortcutAction.enhance.named("Try Enhance"), "Run automatic colour and tone enhancement on the current file.", {
                 if workspace.selection != nil {
                     workspace.triggerEnhanceShortcut()
                 } else {
@@ -613,6 +613,7 @@ struct TutorialPanel: View {
                 title: "Settings",
                 systemImage: "gearshape",
                 detail: "Open Settings and focus the Settings search box.",
+                shortcut: .settingsTab,
                 showsTitle: true
             ) {
                 OptionTooltips.dismissAll()

@@ -726,12 +726,13 @@ extension Workspace {
         reportRetouch("Retouch tool: \(tool.touchUpTitle).")
     }
 
-    func selectNextRetouchTool() {
+    var nextRetouchTool: RetouchToolKind {
         let all = RetouchBrush.pixelRepairTools
         let currentIndex = all.firstIndex(of: retouchBrush.tool) ?? -1
-        let next = all[(currentIndex + 1) % all.count]
-        selectRetouchTool(next)
+        return all[(currentIndex + 1) % all.count]
     }
+
+    func selectNextRetouchTool() { selectRetouchTool(nextRetouchTool) }
 
     func toggleRetouchAligned() {
         retouchBrush.aligned.toggle()

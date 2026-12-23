@@ -100,7 +100,8 @@ struct StylesEditingTargetHeader: View {
                     .accessibilityLabel(layer.enabled ? "Hide \(layer.name)" : "Show \(layer.name)")
                     .optionTooltip(
                         layer.enabled ? "Hide Mask" : "Show Mask",
-                        detail: "Toggles \(layer.name) on or off without losing its mask, style or adjustments."
+                        detail: "Toggles \(layer.name) on or off without losing its mask, style or adjustments.",
+                        action: workspace.selectedStyleLayer == layer.id ? .toggleStyle : nil
                     )
                 }
 

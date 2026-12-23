@@ -738,6 +738,7 @@ struct TextPanel: View {
                 title: "Delete \(name)",
                 systemImage: "trash",
                 detail: "Removes this text layer. ⌘Z brings it back.",
+                shortcut: workspace.selectedTextOverlay == overlay.id ? .deleteOverlay : nil,
                 role: .destructive
             ) {
                 workspace.deleteTextOverlay(overlay.id)
@@ -826,7 +827,8 @@ struct TextPanel: View {
             return .handled
         }
         .accessibilityLabel(preset.title)
-        .optionTooltip(preset.title, detail: preset.tileSubtitle + ". Hover to preview; click to add.")
+        .optionTooltip(preset.title, detail: preset.tileSubtitle + ". Hover to preview; click to add.",
+                       action: preset == .centeredCaption ? .addText : preset == .signature ? .addWatermark : nil)
         .tutorialTarget(.addText(preset))
     }
 

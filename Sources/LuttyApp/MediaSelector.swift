@@ -2648,7 +2648,7 @@ struct SelectorFilterPopover: View {
         let hasMetadataFilters = !workspace.mediaFilter.isEmpty
         ScrollView {
             VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
-                Text("Filter Media  ⌘F").font(LuttyTheme.bodyFont.weight(.semibold))
+                Text(ShortcutAction.focusSearch.named("Filter Media")).font(LuttyTheme.bodyFont.weight(.semibold))
                 VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                     if workspace.traySelectorRole == .compositeSources {
                         LuttySegments(

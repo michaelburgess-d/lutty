@@ -258,8 +258,14 @@ struct RetouchControls: View {
             ),
             choices: RetouchMode.allCases.map { LuttyChoice($0, $0.title) },
             showsTitle: true,
-            detail: { $0.tooltip }
+            detail: { $0.tooltip },
+            shortcut: { $0 != activeMode && $0 == RetouchMode.matching(workspace.nextRetouchTool) ? .nextRetouchTool : nil }
         )
+    }
+
+    /// The key chooses the next tool, so it is shown on that one.
+    private func nextToolKey(_ tool: RetouchToolKind) -> ShortcutAction? {
+        tool == workspace.nextRetouchTool ? .nextRetouchTool : nil
     }
 
     @ViewBuilder
@@ -281,7 +287,8 @@ struct RetouchControls: View {
                     tool == .patch
                         ? "Draw a freehand loop around a distraction, then drag onto a clean area to heal seamlessly."
                         : "Click or brush across dust, blemishes, or wires to auto-sample nearby texture."
-                }
+                },
+                shortcut: nextToolKey
             )
         case .cloneAndRepair:
             LuttySegments(
@@ -299,7 +306,8 @@ struct RetouchControls: View {
                     tool == .clone
                         ? "Copies exact pixels from your picked source area without blending tone or colour."
                         : "Blends texture from your picked source area with the destination's tone and colour."
-                }
+                },
+                shortcut: nextToolKey
             )
         case .skinAndEyes:
             LuttySegments(
@@ -317,7 +325,8 @@ struct RetouchControls: View {
                     tool == .redEye
                         ? "Darken red pupils and leave the skin alone."
                         : "Soften skin and keep its natural texture and edges."
-                }
+                },
+                shortcut: nextToolKey
             )
         }
     }
@@ -400,7 +409,8 @@ struct RetouchControls: View {
                 readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
                 resetTo: familyDefaults.opacity,
                 label: "Change Retouch Opacity",
-                detail: "Overall strength of the patch. Press 1–9 or 0 while the canvas has focus to set 10%–100%."
+                detail: "Overall strength of the patch. The number keys set 10% to 100%.",
+                keys: [.fixed(.retouchOpacity)]
             )
 
         case .smooth:
@@ -412,7 +422,8 @@ struct RetouchControls: View {
                 readout: { $0.formatted(.percent.precision(.fractionLength(0...1))) },
                 resetTo: familyDefaults.size,
                 label: "Resize Retouch Brush",
-                detail: "Brush diameter as a share of the picture's shorter side. Press [ or ] or scroll over the picture."
+                detail: "Brush diameter as a share of the picture's shorter side. You can also scroll over the picture.",
+                keys: [.action(.smallerRetouchBrush), .action(.largerRetouchBrush)]
             )
             retouchSlider(
                 "Strength",
@@ -432,7 +443,8 @@ struct RetouchControls: View {
                 readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
                 resetTo: max(0, min(1, 1 - familyDefaults.hardness)),
                 label: "Change Skin Smooth Softness",
-                detail: "How softly the brush edge feathers into surrounding skin. Press ⇧[ or ⇧] to adjust."
+                detail: "How softly the brush edge feathers into surrounding skin.",
+                keys: [.action(.retouchSofterBrush), .action(.retouchHarderBrush)]
             )
 
         case .redEye:
@@ -444,7 +456,8 @@ struct RetouchControls: View {
                 readout: { $0.formatted(.percent.precision(.fractionLength(0...1))) },
                 resetTo: familyDefaults.size,
                 label: "Resize Red-Eye Brush",
-                detail: "Brush diameter covering the red pupil. Press [ or ] or scroll over the picture."
+                detail: "Brush diameter covering the red pupil. You can also scroll over the picture.",
+                keys: [.action(.smallerRetouchBrush), .action(.largerRetouchBrush)]
             )
             retouchSlider(
                 "Darken",
@@ -476,7 +489,8 @@ struct RetouchControls: View {
                 readout: { $0.formatted(.percent.precision(.fractionLength(0...1))) },
                 resetTo: familyDefaults.size,
                 label: "Resize Retouch Brush",
-                detail: "Brush diameter as a share of the picture's shorter side (matches Style brushes). Press [ or ] or scroll over the picture."
+                detail: "Brush diameter as a share of the picture's shorter side (matches Style brushes). You can also scroll over the picture.",
+                keys: [.action(.smallerRetouchBrush), .action(.largerRetouchBrush)]
             )
             retouchSlider(
                 "Hardness",
@@ -486,7 +500,8 @@ struct RetouchControls: View {
                 readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
                 resetTo: familyDefaults.hardness,
                 label: "Change Retouch Hardness",
-                detail: "How much of the brush stays solid before its edge softens. Press ⇧[ or ⇧] to step by 5%."
+                detail: "How much of the brush stays solid before its edge softens. The keys step by 5%.",
+                keys: [.action(.retouchSofterBrush), .action(.retouchHarderBrush)]
             )
             retouchSlider(
                 "Opacity",
@@ -496,7 +511,8 @@ struct RetouchControls: View {
                 readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
                 resetTo: familyDefaults.opacity,
                 label: "Change Retouch Opacity",
-                detail: "Overall strength of the edit. Press 1–9 or 0 while the canvas has focus to set 10%–100%."
+                detail: "Overall strength of the edit. The number keys set 10% to 100%.",
+                keys: [.fixed(.retouchOpacity)]
             )
         }
     }
@@ -1390,8 +1406,8 @@ struct RetouchControls: View {
                 .truncationMode(.middle)
             Spacer(minLength: 4)
             LuttyIconButton(title: "Done", systemImage: "checkmark",
-                            detail: "Leave Retouch and keep all edits. Return or Esc also finishes.",
-                            prominent: true, showsTitle: true) {
+                            detail: "Leave Retouch and keep all edits. Esc also finishes.",
+                            key: .fixed(.retouchDone), prominent: true, showsTitle: true) {
                 workspace.endRetouch(resumeCrop: false)
             }
         }
@@ -1453,7 +1469,7 @@ struct RetouchControls: View {
     /// commits at once, so each change is one Undo and one Automation step.
     private func retouchSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, step: Double,
                                readout: @escaping (Double) -> String, resetTo defaultValue: Double, label: String,
-                               detail: String) -> some View {
+                               detail: String, keys: [ControlKey] = []) -> some View {
         let clampedReset = min(range.upperBound, max(range.lowerBound, defaultValue))
         let position = Binding {
             value.wrappedValue
@@ -1479,6 +1495,6 @@ struct RetouchControls: View {
                 if !editing { workspace.commitRetouchBrushToSelection(label) }
             }
         )
-        .optionTooltip(title, detail: detail)
+        .optionTooltip(title, detail: detail, keys: keys)
     }
 }

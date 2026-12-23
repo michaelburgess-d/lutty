@@ -472,10 +472,11 @@ private struct ProjectHubPrimaryActionsRow: View {
                 .accessibilityLabel(selectedKind.startTitle)
                 .accessibilityIdentifier("lutty.project.hub.start")
                 .optionTooltip(
-                    "\(selectedKind.startTitle) (Return)",
+                    selectedKind.startTitle,
                     detail: selectedKind == .stream
                         ? "Opens a new project with your camera and screen ready to set up."
-                        : "Pick files or a folder, and Lutty makes a new project from them. The originals are never changed."
+                        : "Pick files or a folder, and Lutty makes a new project from them. The originals are never changed.",
+                    key: .fixed(.hubStart)
                 )
 
                 Rectangle()
@@ -620,8 +621,9 @@ private struct ProjectHubContinueSection: View {
                 .disabled(isBusy)
                 .accessibilityIdentifier("lutty.project.hub.openProject")
                 .optionTooltip(
-                    "Open Project… (⇧⌘O)",
-                    detail: "Find a project you saved, or one from an earlier version of Lutty."
+                    "Open Project…",
+                    detail: "Find a project you saved, or one from an earlier version of Lutty.",
+                    action: .openProject
                 )
             }
 
@@ -862,8 +864,9 @@ private struct ProjectHubKindChoice: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("lutty.project.hub.card.\(kind.cliName)")
         .optionTooltip(
-            "\(kind.displayName) (\(shortcutNumber))",
-            detail: "\(kind.subtitle) Double-click to start with an empty project."
+            kind.displayName,
+            detail: "\(kind.subtitle) Double-click to start with an empty project.",
+            key: .fixed(.hubKind, ShortcutChord("\(shortcutNumber)"))
         )
     }
 }

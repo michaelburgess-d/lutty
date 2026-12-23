@@ -363,7 +363,8 @@ struct MediaPanel: View {
                         revealed: tutorials.expected == .findSimilar || tutorials.expected == .clearSimilar) {
             LuttySearchField("Search filenames or places", text: $workspace.mediaSearch, focusBinding: $searchFocused)
                 .optionTooltip("Search Media",
-                               detail: "Show only files whose names or saved place names contain this text. Every tab uses the same filter.")
+                               detail: "Show only files whose names or saved place names contain this text. Every tab uses the same filter.",
+                               action: workspace.searchTarget == .mediaInspector ? .focusSearch : nil)
                 .onAppear {
                     // A search-focus request that opened this section is consumed once the field is mounted.
                     guard workspace.searchFocusRequest?.target == .mediaInspector else { return }

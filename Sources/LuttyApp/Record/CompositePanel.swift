@@ -250,7 +250,7 @@ struct CompositePanel: View {
                 }
                 .accessibilityIdentifier("lutty.composite.scene.savedLayouts")
             }
-            LuttyRowNote("Press 1–9 to switch layout at the playhead.")
+            LuttyRowNote("Pick a layout, or press its number, to switch at the playhead.")
         }
     }
 
@@ -290,7 +290,8 @@ struct CompositePanel: View {
         .buttonStyle(.plain)
         .accessibilityLabel("\(layout.number). \(layout.name)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .optionTooltip(layout.name, detail: "Uses this layout from the playhead on. At the start of a scene, it changes that whole scene.")
+        .optionTooltip(layout.name, detail: "Uses this layout from the playhead on. At the start of a scene, it changes that whole scene.",
+                       action: ShortcutAction(rawValue: "compositeLayout\(layout.number)"))
     }
 
     private var selectedPartDetail: String {
@@ -437,6 +438,7 @@ struct CompositePanel: View {
                         title: "Cut at Playhead",
                         systemImage: "scissors",
                         detail: "Split the current scene at the playhead.",
+                        shortcut: .compositeCutScene,
                         showsTitle: true
                     ) {
                         composite.cutSceneAtPlayhead()

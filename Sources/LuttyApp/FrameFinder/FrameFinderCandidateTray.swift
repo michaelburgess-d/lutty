@@ -95,14 +95,16 @@ struct FrameFinderCandidateTray: View {
                     }
                     .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
                     .accessibilityLabel("Previous frame")
-                    .optionTooltip("Previous Frame", detail: "Moves the preview back one frame. Use Replace with Playhead to keep it.")
+                    .optionTooltip("Previous Frame", detail: "Moves the preview back one frame. Use Replace with Playhead to keep it.",
+                                   action: .previousFrame)
 
                     Button("+1 Frame") {
                         controller.stepInspectedFrame(by: 1)
                     }
                     .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
                     .accessibilityLabel("Next frame")
-                    .optionTooltip("Next Frame", detail: "Moves the preview on one frame. Use Replace with Playhead to keep it.")
+                    .optionTooltip("Next Frame", detail: "Moves the preview on one frame. Use Replace with Playhead to keep it.",
+                                   action: .nextFrame)
 
                     Button("Replace with Playhead") {
                         controller.replaceInspectedWithPlayhead()
@@ -118,7 +120,7 @@ struct FrameFinderCandidateTray: View {
             }
             .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
             .disabled(!workspace.canAddMoment)
-            .optionTooltip("Add Moment", detail: "Marks this place in the video, so you can come back to it. Press M to do the same.")
+            .optionTooltip("Add Moment", detail: "Marks this place in the video, so you can come back to it.", action: .addMoment)
 
             Button("Find Again") {
                 controller.requestRegeneratePlan()
@@ -197,7 +199,7 @@ struct FrameFinderCandidateTray: View {
             case .time:
                 "Type a time on the right. The frames appear here."
             case .moments:
-                "Click a moment on the right, or press M to mark one. The frames appear here."
+                "Click a moment on the right, or add one. The frames appear here."
             }
         }
         return HStack(spacing: 8) {

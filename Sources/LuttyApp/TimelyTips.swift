@@ -80,10 +80,10 @@ struct TimelyTip: Identifiable, Equatable, Hashable, Sendable {
         case .commandPalette:
             return TimelyTip(
                 kind: .commandPalette,
-                title: "Command Palette (⌘K)",
-                trayText: "Tip: Try ⌘K Palette",
-                detail: "Press ⌘K to search every action, slider, setting, style, and tutorial from anywhere.",
-                actionLabel: "Open ⌘K",
+                title: "Command Palette",
+                trayText: "Tip: Try the Command Palette",
+                detail: "Search every action, slider, setting, style and tutorial from anywhere.",
+                actionLabel: "Open Palette",
                 symbol: "magnifyingglass"
             )
         }

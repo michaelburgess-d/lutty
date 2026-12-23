@@ -381,7 +381,7 @@ extension Workspace {
                                scope: EditScope, steps: [EnhanceStep], single: Bool) {
         guard selection == asset else { return }
         guard UnifyFileFingerprint.resolved(asset) == fingerprint else {
-            reportEnhance("The file changed on disk while Enhance ran. Press E to try again.", asset: asset)
+            reportEnhance("The file changed on disk while Enhance ran. \(ShortcutAction.enhance.pressed("try again"))", asset: asset)
             return
         }
         let current = grade
@@ -452,11 +452,11 @@ extension Workspace {
 
         guard !applied.isEmpty else {
             if skippedNewerInputs {
-                reportEnhance("Kept your newer settings. Press E to enhance again.", asset: asset)
+                reportEnhance("Kept your newer settings. \(ShortcutAction.enhance.pressed("enhance again"))", asset: asset)
             } else if !receipt.chips.contains(where: { steps.contains($0.step) }) {
                 reportEnhance(outcomes.first?.summary ?? "Enhance has nothing that applies to this file.", asset: asset)
             } else if receipt.chips.contains(where: { $0.state == .kept }) {
-                reportEnhance("Kept your crop draft. Apply or cancel it, then press E to level the horizon.", asset: asset)
+                reportEnhance("Kept your crop draft. Apply or cancel it, then use Enhance to level the horizon.", asset: asset)
             } else {
                 reportEnhance("Enhance left the current settings in place.", asset: asset)
             }
@@ -512,7 +512,7 @@ extension Workspace {
         guard let asset = selection, let chip = enhanceChips.first(where: { $0.step == step }) else { return }
         if let receipt = enhanceReceipts[asset], UnifyFileFingerprint.resolved(asset) != receipt.fingerprint {
             enhanceReceipts[asset] = nil
-            reportEnhance("The file changed on disk. Press E to enhance it again.", asset: asset)
+            reportEnhance("The file changed on disk. \(ShortcutAction.enhance.pressed("enhance it again"))", asset: asset)
             return
         }
         if step == .level, pictureDraftInProgress {

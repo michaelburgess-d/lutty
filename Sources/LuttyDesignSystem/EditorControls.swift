@@ -6,7 +6,8 @@ package struct LuttyIconButton: View {
     package let title: String
     package let systemImage: String
     package var detail: String?
-    package var shortcut: ShortcutAction?
+    /// The key that does the same.
+    package var key: ControlKey?
     package var role: ButtonRole?
     package var prominent = false
     package var showsTitle = false
@@ -25,7 +26,7 @@ package struct LuttyIconButton: View {
         }
             .buttonStyle(LuttyButtonStyle(prominent: prominent))
             .accessibilityLabel(title)
-            .optionTooltip(title, detail: detail ?? "", action: shortcut)
+            .optionTooltip(title, detail: detail ?? "", key: key)
     }
 
     package init(
@@ -33,6 +34,7 @@ package struct LuttyIconButton: View {
         systemImage: String,
         detail: String? = nil,
         shortcut: ShortcutAction? = nil,
+        key: ControlKey? = nil,
         role: ButtonRole? = nil,
         prominent: Bool = false,
         showsTitle: Bool = false,
@@ -41,7 +43,7 @@ package struct LuttyIconButton: View {
         self.title = title
         self.systemImage = systemImage
         self.detail = detail
-        self.shortcut = shortcut
+        self.key = key ?? shortcut.map { .action($0) }
         self.role = role
         self.prominent = prominent
         self.showsTitle = showsTitle
@@ -287,6 +289,7 @@ package struct LuttyIconMenu<Content: View>: View {
     package var detail: String?
     /// Why the menu can't be used now. Disables and dims it, and replaces its tooltip and spoken hint.
     package var disabledReason: String?
+    package var shortcut: ShortcutAction?
     @ViewBuilder package let content: () -> Content
     @StateObject private var hover = LuttyHoverBox()
 
@@ -309,7 +312,7 @@ package struct LuttyIconMenu<Content: View>: View {
         .luttyPressFocus()
         .onHover { hover.isHovered = $0 }
         .accessibilityLabel(title)
-        .optionTooltip(title, detail: detail ?? "")
+        .optionTooltip(title, detail: detail ?? "", action: shortcut)
         .luttyDisabled(reason: disabledReason, title: title)
     }
 
@@ -318,12 +321,14 @@ package struct LuttyIconMenu<Content: View>: View {
         systemImage: String,
         detail: String? = nil,
         disabledReason: String? = nil,
+        shortcut: ShortcutAction? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.title = title
         self.systemImage = systemImage
         self.detail = detail
         self.disabledReason = disabledReason
+        self.shortcut = shortcut
         self.content = content
     }
 }

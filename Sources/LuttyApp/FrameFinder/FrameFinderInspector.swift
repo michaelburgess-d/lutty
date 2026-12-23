@@ -576,21 +576,22 @@ struct FrameFinderInspector: View {
                 .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
                 .disabled(!workspace.canAddMoment)
                 .accessibilityIdentifier("lutty.frameFinder.addMoment")
-                .optionTooltip("Add Moment at Playhead", detail: "Marks this place in the video, so you can come back to it. Press M to do the same.")
+                .optionTooltip("Add Moment at Playhead", detail: "Marks this place in the video, so you can come back to it.",
+                               action: .addMoment)
 
                 Button("Previous") {
                     workspace.navigateMoment(forward: false)
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
                 .disabled(moments.isEmpty)
-                .optionTooltip("Previous Moment", detail: "Shows the moment before this one.")
+                .optionTooltip("Previous Moment", detail: "Shows the moment before this one.", action: .previousMoment)
 
                 Button("Next") {
                     workspace.navigateMoment(forward: true)
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
                 .disabled(moments.isEmpty)
-                .optionTooltip("Next Moment", detail: "Shows the moment after this one.")
+                .optionTooltip("Next Moment", detail: "Shows the moment after this one.", action: .nextMoment)
 
                 Spacer(minLength: 4)
 
@@ -620,7 +621,7 @@ struct FrameFinderInspector: View {
             }
 
             if moments.isEmpty {
-                Text("No \(controller.momentsKeptOnly ? "kept " : "")moments in this video yet. Press M at a place you like, or click Add Moment.")
+                Text("No \(controller.momentsKeptOnly ? "kept " : "")moments in this video yet. Find a place you like and click Add Moment.")
                     .font(LuttyTheme.captionFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)

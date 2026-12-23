@@ -108,20 +108,21 @@ struct MediaRow: View {
 
     private func steps(index: Int, shown: [URL]) -> some View {
         HStack(spacing: 2) {
-            step("Previous File", icon: "chevron.left", to: index - 1, in: shown,
+            step("Previous File", icon: "chevron.left", to: index - 1, in: shown, key: .previousMedia,
                  detail: "Show the previous file in the preview. The selection does not change.")
             Text("\(index + 1) of \(shown.count)")
                 .font(LuttyTheme.captionFont.monospacedDigit())
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize()
                 .accessibilityLabel("File \(index + 1) of \(shown.count)")
-            step("Next File", icon: "chevron.right", to: index + 1, in: shown,
+            step("Next File", icon: "chevron.right", to: index + 1, in: shown, key: .nextMedia,
                  detail: "Show the next file in the preview. The selection does not change.")
         }
     }
 
-    private func step(_ title: String, icon: String, to index: Int, in shown: [URL], detail: String) -> some View {
-        TrayIconButton(title: title, systemImage: icon, detail: detail, size: CGSize(width: 24, height: 30)) {
+    private func step(_ title: String, icon: String, to index: Int, in shown: [URL], key: ShortcutAction,
+                      detail: String) -> some View {
+        TrayIconButton(title: title, systemImage: icon, detail: detail, shortcut: key, size: CGSize(width: 24, height: 30)) {
             if shown.indices.contains(index) { workspace.chooseMedia(shown[index], modifiers: []) }
         }
         .disabled(!shown.indices.contains(index))
@@ -132,7 +133,7 @@ struct MediaRow: View {
     private var sizeMenu: some View {
         LuttyIconMenu(title: "Media Tray Size", systemImage: "rectangle.split.3x1",
                       detail: "A video gets one slim row so its picture can be larger. Choose the full strip or the grid "
-                          + "to see file names; Lutty remembers it.") {
+                          + "to see file names; Lutty remembers it.", shortcut: .cycleMediaSelector) {
             Toggle("Row", isOn: .constant(true))
             Button("Full Strip") { workspace.setVideoStrip(full: true) }
             Button("Grid") { workspace.setSelectorSize(.grid) }

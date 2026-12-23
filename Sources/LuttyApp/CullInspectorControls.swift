@@ -138,7 +138,8 @@ struct CullInspectorControls: View {
         return Button(title, action: workspace.styleCullPicks)
             .buttonStyle(LuttyButtonStyle(prominent: true))
             .luttyDisabled(reason: picks == 0 ? "Give a photo five stars first." : nil)
-            .optionTooltip(title, detail: "Gives your five-star pictures a look and a crop, and sends them.")
+            .optionTooltip(title, detail: "Gives your five-star pictures a look and a crop, and sends them.",
+                           action: .styleAndSend)
             .accessibilityIdentifier("lutty.cull.style")
     }
 

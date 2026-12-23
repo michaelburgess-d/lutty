@@ -119,7 +119,7 @@ struct WorkflowNodeInspectorView: View {
                     .controlSize(.small)
                     .font(LuttyTheme.secondaryFont)
                     .disabled(!editable)
-                    .optionTooltip("Skip", detail: "Leaves this step out of runs without deleting it. S does the same.")
+                    .optionTooltip("Skip", detail: "Leaves this step out of runs without deleting it.", key: .fixed(.workflowSkip))
                     .accessibilityLabel("Skip \(node.displayTitle)")
                     .accessibilityValue(node.enabled ? "Active" : "Skipped")
 

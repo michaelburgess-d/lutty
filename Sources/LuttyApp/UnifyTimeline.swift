@@ -433,7 +433,8 @@ private struct UnifyTransportScrubAndTime: View {
             .disabled(isDisabled)
             .accessibilityLabel("Reel playhead \(currentText) of \(totalText)")
             .accessibilityHint("Click to return to start.")
-            .optionTooltip("Timecode", detail: "Where you are in the reel, and how long it is. Click to go back to the start.")
+            .optionTooltip("Timecode", detail: "Where you are in the reel, and how long it is. Click to go back to the start.",
+                           action: .goToStart)
         }
     }
 }
@@ -530,7 +531,8 @@ private struct UnifySpeedMenu: View {
         .accessibilityAction(named: "Reset Preview Speed") {
             speed = 1.0
         }
-        .optionTooltip("Preview Speed", detail: "How fast the preview plays. The exported reel always plays at normal speed.")
+        .optionTooltip("Preview Speed", detail: "How fast the preview plays. The exported reel always plays at normal speed.",
+                       action: .slower, also: .faster)
     }
 }
 
