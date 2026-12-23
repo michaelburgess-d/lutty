@@ -465,6 +465,7 @@ extension ProductionExport {
         settings: [String: String],
         progress: (@Sendable (Progress) async -> Void)? = nil
     ) async throws -> PublishedCarouselSplit {
+        try checkSource(source)
         _ = try validateCarouselSplitRequest(
             source: source, grade: grade, destinations: destinations,
             preset: preset, aspect: aspect, settings: settings

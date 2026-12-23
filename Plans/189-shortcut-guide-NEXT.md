@@ -2,7 +2,19 @@
 
 Requested by the owner on 23 December 2026, as the next plan after [188](188-pick-look-send-NEXT.md). Press `?` on any screen. Every control with a shortcut shows its key, and a panel lists every shortcut that works there. The keys are put in order first, because the guide will put every inconsistency on screen. The owner approved the key changes below on the same day.
 
-## Where it stands
+## Built · 23 December 2026
+
+Every part is built and tested. Compared with that morning's build, before this plan:
+
+| Check | Before | After |
+|---|---|---|
+| Controls that state their key (UX criterion D1) | 45 of 68, 66% | 89 of 92, 97% |
+| Changing tab, typical time | 0.118 s | 0.097 s |
+| Main thread busy during a slider drag | 68–74% | 56% |
+
+The three controls left are correct as they are. Previous and Next File on Batch and the Export tab's link to Crop have no key that works there. The guide was looked at on every tab, on the Project Hub, in a window of 1120 × 740, with the inspector on the right and hidden, in Full Screen Preview, on the Camera page and in Style & Send. The checks that need a person are in [OPEN_ISSUES](../Docs/OPEN_ISSUES.md), under "Shortcut guide".
+
+## Where it stood before
 
 Checked in the code and in a capture of the 23 December build, with an example video selected.
 

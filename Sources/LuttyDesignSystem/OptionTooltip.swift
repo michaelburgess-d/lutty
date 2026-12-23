@@ -57,11 +57,14 @@ private struct OptionTooltip: ViewModifier {
             }
             .onDisappear { anchor.dismiss() }
             .accessibilityHint(spokenHint)
+            .preference(key: DisabledControlKeys.self, value: disabledReason == nil ? [] : spokenKey.map { [$0] } ?? [])
     }
+
+    private var spokenKey: String? { keys.lazy.compactMap(\.display).first }
 
     /// The detail, or why the control is off, with the key in words, since the drawn key is never read out.
     private var spokenHint: String {
-        SpokenShortcut.hint(disabledReason ?? detail, shortcut: keys.lazy.compactMap(\.display).first)
+        SpokenShortcut.hint(disabledReason ?? detail, shortcut: spokenKey)
     }
 
     private func show(keyboard: Bool) {
@@ -79,12 +82,21 @@ private struct OptionTooltip: ViewModifier {
     }
 }
 
+/// The keys of the controls inside a `luttyDisabled(reason:)`, whose own hint covers theirs.
+private struct DisabledControlKeys: PreferenceKey {
+    static let defaultValue: [String] = []
+
+    static func reduce(value: inout [String], nextValue: () -> [String]) { value += nextValue() }
+}
+
 /// The tooltip and spoken hint for `luttyDisabled(reason:)`. It sits outside the disabled control, so hovering it
 /// still explains why nothing happens.
 struct LuttyDisabledReasonTooltip: ViewModifier {
     let title: String
     let reason: String?
     @StateObject private var anchor = TooltipAnchor()
+    /// The key of the one control inside. A group's keys belong to its parts.
+    @StateObject private var key = ValueBox<String?>(nil)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.luttyTooltipsSuppressed) private var tooltipsSuppressed
 
@@ -101,7 +113,11 @@ struct LuttyDisabledReasonTooltip: ViewModifier {
             }
             .onChange(of: reason) { _, _ in anchor.dismiss() }
             .onDisappear { anchor.dismiss() }
-            .modifier(OptionalAccessibilityHint(hint: reason))
+            .onPreferenceChange(DisabledControlKeys.self) { keys in
+                let only = keys.count == 1 ? keys[0] : nil
+                if key.value != only { key.value = only }
+            }
+            .modifier(OptionalAccessibilityHint(hint: reason.map { SpokenShortcut.hint($0, shortcut: key.value) }))
     }
 
     private func show() {

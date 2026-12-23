@@ -122,7 +122,9 @@ struct MediaRow: View {
 
     private func step(_ title: String, icon: String, to index: Int, in shown: [URL], key: ShortcutAction,
                       detail: String) -> some View {
-        TrayIconButton(title: title, systemImage: icon, detail: detail, shortcut: key, size: CGSize(width: 24, height: 30)) {
+        // The arrow keys step through photos only on the Media tab.
+        TrayIconButton(title: title, systemImage: icon, detail: detail, shortcut: workspace.page == .media ? key : nil,
+                       size: CGSize(width: 24, height: 30)) {
             if shown.indices.contains(index) { workspace.chooseMedia(shown[index], modifiers: []) }
         }
         .disabled(!shown.indices.contains(index))

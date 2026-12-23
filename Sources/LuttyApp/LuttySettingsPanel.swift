@@ -123,7 +123,8 @@ struct LuttySettingsPinnedHeader: View {
                 )
                 .optionTooltip(
                     "Search Settings",
-                    detail: "Search across all settings. Changes apply immediately; edits to media are separate and undoable."
+                    detail: "Search across all settings. Changes apply immediately; edits to media are separate and undoable.",
+                    action: .focusSearch
                 )
 
                 Menu {

@@ -928,6 +928,12 @@ public enum ProductionExport {
                                   aspect: aspect, includeLocation: includeLocation, settings: settings, progress: progress)
     }
 
+    /// A file that has gone reads as an empty picture further on, which would blame its crop.
+    static func checkSource(_ source: URL) throws {
+        guard source.isFileURL, !FileManager.default.fileExists(atPath: source.path) else { return }
+        throw LuttyError.message("The original file is missing.")
+    }
+
     package struct Published: Sendable {
         package let identity: UnifyFileIdentity
         package let warnings: [String]
@@ -937,6 +943,7 @@ public enum ProductionExport {
                                     includeLocation: Bool, settings: [String: String],
                                     onStaged: (@Sendable (URL) async -> Void)? = nil,
                                     progress: (@Sendable (Progress) async -> Void)? = nil) async throws -> Published {
+        try checkSource(source)
         let configuration = try Configuration(source: source, preset: preset, settings: settings)
         guard configuration.carouselSlides == nil else {
             throw LuttyError.message("Use carousel split export for multi-slide outputs.")

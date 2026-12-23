@@ -154,6 +154,23 @@ struct CarouselExportTests {
         }
         #expect(!FileManager.default.fileExists(atPath: rejectedDest.path))
 
+        // A photo moved away before its turn is named as the reason, not its crop.
+        for slides in [1, 2] {
+            let missing = await #expect(throws: LuttyError.self) {
+                let gone = scratch.appending(path: "gone.jpg")
+                if slides == 1 {
+                    _ = try await ProductionExport.runVerified(
+                        source: gone, grade: Grade(), destination: rejectedDest, preset: "instagram-feed", aspect: "keep",
+                        includeLocation: false, settings: [:])
+                } else {
+                    _ = try await ProductionExport.runCarouselSplitVerified(
+                        source: gone, grade: Grade(), destinations: [rejectedDest, scratch.appending(path: "02.jpg")],
+                        preset: "instagram-feed", aspect: "keep", includeLocation: false, settings: ["carouselSlides": "2"])
+                }
+            }
+            #expect(missing?.localizedDescription == "The original file is missing.")
+        }
+
         // Baseline run at default q=0.85 to measure natural per-slide byte size.
         let baseDir = scratch.appending(path: "base", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)

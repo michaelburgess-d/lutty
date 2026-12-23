@@ -266,8 +266,10 @@ static void handle(NSString *line) {
       }
     }
   } else if ([cmd isEqualToString:@"key"] && parts.count > 2) {
-    // key KEYCODE CHARS [cmd|shift|opt ...]: a key press in the main window. `key 44 ? shift` is ?.
+    // key KEYCODE CHARS [cmd|shift|opt|down|up ...]: a key press in the main window. `key 44 ? shift` is ?, and
+    // `key 6 z down` holds Z until `key 6 z up`.
     NSEventModifierFlags mods = 0;
+    NSArray *halves = [parts containsObject:@"down"] ? @[@YES] : [parts containsObject:@"up"] ? @[@NO] : @[@YES, @NO];
     for (NSUInteger i = 3; i < parts.count; i++) {
       if ([parts[i] isEqualToString:@"cmd"]) mods |= NSEventModifierFlagCommand;
       if ([parts[i] isEqualToString:@"shift"]) mods |= NSEventModifierFlagShift;
@@ -275,7 +277,7 @@ static void handle(NSString *line) {
     }
     NSString *chars = [parts[2] isEqualToString:@"space"] ? @" " : parts[2];
     NSWindow *w = gKeyWindow = mainWindow();
-    for (NSNumber *down in @[@YES, @NO]) {
+    for (NSNumber *down in halves) {
       NSEvent *e = [NSEvent keyEventWithType:down.boolValue ? NSEventTypeKeyDown : NSEventTypeKeyUp location:NSZeroPoint modifierFlags:mods timestamp:0
         windowNumber:w.windowNumber context:nil characters:chars charactersIgnoringModifiers:chars isARepeat:NO keyCode:(unsigned short)[parts[1] intValue]];
       [NSApp sendEvent:e];

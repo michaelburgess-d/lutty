@@ -76,7 +76,7 @@ Scripts/ui-capture/lutty_ui.py stop
 
 To make edits from your own scripts, `import lutty_ui` and use a `Session`:
 - `press`, `perform` (custom AX actions such as `Select: …`), `menu` and `pick(menu_regex, "Sub > Item")`; `pick` chooses a menu item without the menu showing, and a trailing `*` matches a title prefix. `pick_main("View > Item")` does the same for the menu bar;
-- `cmd("key 44 ? shift")`, which presses a key: its key code, its character, then any modifiers;
+- `cmd("key 44 ? shift")`, which presses a key: its key code, its character, then any modifiers, and `down` or `up` for half a press, which holds it;
 - `nudge(slider_regex, steps)`, since SwiftUI sliders only take AXIncrement and AXDecrement;
 - `click_in` and `drag_in(element_regex, [(fx, fy), …])`, which send synthetic mouse events to that instance only, for brushes, rulers and canvases. Your real mouse isn't involved. Pass `interval_ms` to `drag_in` to pace the points like a real drag (`pdrag` in the command list). Without it they are posted at once, which hides slow redraws.
 

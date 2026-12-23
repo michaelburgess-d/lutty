@@ -2642,7 +2642,10 @@ final class Workspace: ObservableObject {
     var shortcutMenuObserver: NSObjectProtocol? {
         didSet { teardownBag.storeNotificationObserver("shortcutMenuObserver", token: shortcutMenuObserver) }
     }
-    var viewportSize = CGSize.zero
+    var viewportSize: CGSize {
+        get { viewportStore.viewportSize }
+        set { if viewportStore.viewportSize != newValue { viewportStore.viewportSize = newValue } }
+    }
     let viewerMetrics = ViewerMetrics()
     var scrubbing: Bool {
         get { viewportStore.scrubbing }

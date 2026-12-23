@@ -360,7 +360,7 @@ struct MediaSelector: View {
             }
             if displayedMedia.count > 1 && role == .choose {
                 arrow("Previous File", detail: "Show the previous file in the preview. The selection does not change.",
-                      icon: "chevron.left", enabled: (index ?? 0) > 0) {
+                      icon: "chevron.left", key: .previousMedia, enabled: (index ?? 0) > 0) {
                     if let index, index > 0 { workspace.chooseMedia(displayedMedia[index - 1], modifiers: []) }
                 }
                 .padding(.bottom, clearance)
@@ -440,7 +440,7 @@ struct MediaSelector: View {
             .frame(height: height + clearance)
             if displayedMedia.count > 1 && role == .choose {
                 arrow("Next File", detail: "Show the next file in the preview. The selection does not change.",
-                      icon: "chevron.right", enabled: (index ?? -1) + 1 < displayedMedia.count) {
+                      icon: "chevron.right", key: .nextMedia, enabled: (index ?? -1) + 1 < displayedMedia.count) {
                     let next = (index ?? -1) + 1
                     if displayedMedia.indices.contains(next) { workspace.chooseMedia(displayedMedia[next], modifiers: []) }
                 }
@@ -558,9 +558,10 @@ struct MediaSelector: View {
         }
     }
 
-    private func arrow(_ title: String, detail: String, icon: String, enabled: Bool,
+    private func arrow(_ title: String, detail: String, icon: String, key: ShortcutAction, enabled: Bool,
                        action: @escaping () -> Void) -> some View {
-        TrayIconButton(title: title, systemImage: icon, detail: detail,
+        // The arrow keys step through photos only on the Media tab.
+        TrayIconButton(title: title, systemImage: icon, detail: detail, shortcut: workspace.page == .media ? key : nil,
                        size: CGSize(width: 24, height: 30), action: action)
             .disabled(!enabled)
     }

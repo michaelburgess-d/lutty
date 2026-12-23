@@ -195,7 +195,7 @@ extension Workspace {
             tabShortcutBlockedReason(for: $0) != nil || (TabPage.actions.contains($0) && tabPageUnavailableReason($0) != nil)
         }) : []
         return ShortcutGuide(context: shortcutContext, profile: LuttySettings.shared.shortcuts,
-                             place: page.railPage.railLabel(for: activeTabPolicy), hidden: hidden) { [self] action in
+                             place: cullActive ? "Cull" : page.railPage.railLabel(for: activeTabPolicy), hidden: hidden) { [self] action in
             tabShortcutBlockedReason(for: action) ?? keyUnavailableReason(action)
         }
     }

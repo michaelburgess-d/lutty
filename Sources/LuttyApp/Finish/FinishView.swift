@@ -52,7 +52,10 @@ struct FinishView: View {
         if let large = finish.large {
             return "← → move   ↩ \(large.photo == finish.shown.last ? "done" : "next")   E edit   X leave out   Space back to all"
         }
-        return "Click or arrows select   ⌘A all   Space large   E edit   X leave out   A Auto   ↩ \(finish.isDone ? "Show in Finder" : FinishWords.export(finish.sendable.count))   Esc back"
+        // Return does nothing while photos are being exported, or when all are left out.
+        let main = finish.solidButton == nil
+            ? "" : "↩ \(finish.isDone ? "Show in Finder" : FinishWords.export(finish.sendable.count))   "
+        return "Click or arrows select   ⌘A all   Space large   E edit   X leave out   A Auto   \(main)Esc back"
     }
 }
 
@@ -466,7 +469,8 @@ private struct FinishBar: View {
                 Text(result.report.title).font(LuttyTheme.secondaryFont.weight(.medium)).lineLimit(1)
                 if result.report.outcome != .done, !result.report.detail.isEmpty {
                     Text(result.report.detail).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary).lineLimit(2)
-                        .textSelection(.enabled).frame(width: 240, alignment: .leading)
+                        .textSelection(.enabled).frame(width: 340, alignment: .leading)
+                        .optionTooltip(result.report.title, detail: result.report.detail)
                 }
             }
             if result.canRetry {
