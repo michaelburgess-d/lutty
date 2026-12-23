@@ -15,7 +15,7 @@ struct ShootView: View {
             exposure
             if shoot.isVideo { video }
             DeskLookRow(desk: desk, photo: shoot.lookPhoto).padding(.top, 8)
-            DeskBar(desk: desk, hasTarget: shoot.latest != nil) { latest }
+            DeskBar(desk: desk, handover: desk.handover, hasTarget: shoot.latest != nil) { latest }
             DeskHints(text: "Space photo   R record   ↑ ↓ look   " + (shoot.latest == nil ? "" : "↩ \(desk.destination.title(count: 1))   ") + (CameraDesk.tabSwitchesScreen ? "Tab pick   " : "") + "Esc leave")
         }
     }

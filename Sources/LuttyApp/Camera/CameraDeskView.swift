@@ -122,7 +122,7 @@ private struct DeskTopBar: View {
             status
             Spacer(minLength: 8)
             ReceiveControl(desk: desk, receiver: desk.receiver)
-            if desk.screen == .pick, !desk.roll.items.isEmpty { filters }
+            if desk.screen == .pick, !desk.roll.items.isEmpty { piles }
             LuttyCloseButton(label: "Leave Camera",
                              detail: "Go back to Lutty. The camera's settings go back too. Escape and ⌘W do the same.",
                              accessibilityIdentifier: "lutty.camera.leave", action: desk.leave)
@@ -192,40 +192,34 @@ private struct DeskTopBar: View {
         }
     }
 
-    private var filters: some View {
+    private var piles: some View {
         HStack(spacing: 6) {
-            ForEach(RollFilter.allCases) { filter in
-                let count = desk.roll[filter].count
-                LuttyChip(title(filter, count), detail: tooltip(filter), isSelected: desk.filter == filter) { desk.choose(filter) }
-                    .accessibilityLabel("\(spoken(filter)), \(count)")
-                    .accessibilityIdentifier("lutty.camera.filter.\(filter)")
+            ForEach(PickPile.allCases) { pile in
+                let count = desk.counts[pile] ?? 0
+                LuttyChip("\(pile.deskTitle) · \(count)", detail: tooltip(pile), isSelected: desk.pile == pile) { desk.choose(pile) }
+                    .accessibilityLabel("\(pile == .picks ? "Five stars" : pile.deskTitle), \(count)")
+                    .accessibilityIdentifier("lutty.camera.pile.\(pile)")
             }
         }
         .monospacedDigit()
         .fixedSize()
     }
 
-    private func title(_ filter: RollFilter, _ count: Int) -> String {
-        switch filter {
-        case .new: "New · \(count)"
-        case .starred: "★5 · \(count)"
-        case .all: "All · \(count)"
-        }
-    }
-
-    private func spoken(_ filter: RollFilter) -> String {
-        switch filter {
-        case .new: "New"
-        case .starred: "Five stars"
-        case .all: "All"
-        }
-    }
-
-    private func tooltip(_ filter: RollFilter) -> String {
-        switch filter {
-        case .new: "Not copied, imported or marked as seen yet. Press 1."
-        case .starred: "Pictures you gave five stars on the camera. New ones come first. Press 2."
+    private func tooltip(_ pile: PickPile) -> String {
+        switch pile {
+        case .picks: "Pictures with five stars, from the camera or from Lutty. New ones come first. Press 1."
+        case .review: "Not decided yet. Each burst is one picture, the best of it, and the blurred ones come last. Press 2."
         case .all: "Everything on the card. Press 3."
+        }
+    }
+}
+
+extension PickPile {
+    var deskTitle: String {
+        switch self {
+        case .picks: "★5"
+        case .review: "To Review"
+        case .all: "All"
         }
     }
 }

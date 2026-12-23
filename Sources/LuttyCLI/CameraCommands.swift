@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCamera
+import LuttyFoundation
 import os
 
 /// `camera …`: control a connected camera, read its card and send looks to it.
@@ -61,8 +62,14 @@ enum CameraCommands {
         case "camera card list":
             let selection = try Selection(command)
             return try await withCamera(command) { session, _ in
-                let contents = try await selection.contents(session)
-                return Report(["entries": contents.map(contentJSON), "count": contents.count])
+                let contents = try await selection.contents(session), marks = await RollMarkStore.standard.all()
+                let entries = contents.map { content in
+                    var row = contentJSON(content)
+                    // Only when it was chosen in Lutty: "rating" stays what the camera says.
+                    row["mark"] = marks[RollItem.id(name: content.stem, taken: content.created)]?.rawValue
+                    return row
+                }
+                return Report(["entries": entries, "count": contents.count])
             }
         case "camera card pull": return try await pull(command)
         case "camera card thumbnail": return try await thumbnail(command)
@@ -367,6 +374,15 @@ enum CameraCommands {
             limit = try c.integer(c["limit"] ?? "10000", in: 1...100_000, label: "limit")
         }
 
+        /// Five stars or a reject from the Camera page win over the camera's own stars.
+        private func stars(_ content: CardContent, _ marks: [RollItem.ID: MediaMark]) -> Int {
+            switch marks[RollItem.id(name: content.stem, taken: content.created)] {
+            case .pick: 5
+            case .reject, .unmarked: 0
+            case nil: content.rating
+            }
+        }
+
         /// Without dates, the latest day that has pictures.
         func contents(_ session: CameraSession) async throws -> [CardContent] {
             var first = first, last = last
@@ -375,8 +391,9 @@ enum CameraCommands {
                 last = first
             }
             guard let first, let last else { return [] }
+            let marks = await RollMarkStore.standard.all()
             return Array(try await session.cardContents(from: first, through: last).filter { content in
-                (kind == nil || content.kind == kind) && content.rating >= (minimumRating ?? .min)
+                (kind == nil || content.kind == kind) && stars(content, marks) >= (minimumRating ?? .min)
                     && (!isProtected || content.isProtected) && (!isMarked || content.shotMarks > 0)
                     && (names.isEmpty || content.files.contains { names.contains($0.name) || names.contains($0.stem) })
             }.prefix(limit))
@@ -730,6 +747,8 @@ enum CameraCommands {
           lutty-cli camera card thumbnail DSC00012 preview.jpg --large
           Without dates the latest day is used. Filters combine: --kind photo|clip,
           --min-rating 1..5, --protected, --marked (has a Shot Mark), --files, --limit.
+          Marks from the Camera page of the app count for --min-rating: five stars given
+          there are 5, a reject or cleared stars are 0. The list shows them as "mark".
           Every copy is checked against its size and read back from disk (sha256).
           Files are never replaced. The same file again gives alreadyThere. A different
           file with that name becomes "NAME (2)". An interrupted copy resumes when you run
@@ -741,6 +760,7 @@ enum CameraCommands {
           lutty-cli camera latest ./share --card /Volumes/Untitled --saved "My look" --raw
           It takes the newest five-star photo, or the newest photo if none has five stars,
           applies the look and writes a finished sRGB JPEG. --newest ignores the stars.
+          Five stars given on the Camera page of the app count too, and rejects are left out.
           It works with the camera in Remote Shoot mode, in Mass Storage mode, and with a
           card in a reader. --card names a volume or folder when there are several.
           --target whatsapp (default, 1600 px), whatsapp-hd (4096), instagram-feed (4:5),

@@ -524,6 +524,23 @@ public actor CullAnalyzer {
         try analyzeImage(cgImage, captureDate: captureDate, useAesthetics: true)
     }
 
+    /// Analyzes an encoded picture that is not a file of its own, such as the preview a camera sends of a photo on its
+    /// card. `photo` is the photo itself when it can be read, for where the camera focused.
+    public static func analyzePreview(_ encoded: Data, of photo: URL? = nil, captureDate: Date? = nil) async throws -> CullAnalysis {
+        var focus: CGRect?
+        if let photo { focus = await CullFocus.region(in: photo) }
+        try Task.checkCancellation()
+        return try autoreleasepool {
+            let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                            kCGImageSourceThumbnailMaxPixelSize: analysisLongEdge]
+            guard let source = CGImageSourceCreateWithData(encoded as CFData, nil),
+                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+                throw LuttyError.message("This picture cannot be read.")
+            }
+            return CullFocus.scoring(try analyzeCGImageSync(image, captureDate: captureDate, useAesthetics: true), of: image, at: focus)
+        }
+    }
+
     /// Analyzes a single in-memory `CGImage` with optional Vision aesthetics toggle (for testing macOS 14 fallback).
     package static func analyzeImage(
         _ cgImage: CGImage,

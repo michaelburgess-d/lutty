@@ -68,15 +68,15 @@ public final class ReceivedRoll: CameraRoll {
         return which.choose(from: shot.files, kind: \.kind)
     }
 
-    public func preview(_ item: RollItem, _ size: RollPreview) async throws -> Data {
+    public func preview(_ item: RollItem, _ size: RollPreview, _ urgency: RollUrgency) async throws -> Data {
         if let known = previews[item.id, size] { return known }
-        return try await gate.run(size) {
+        return try await gate.run(size, urgency) {
             guard let file = try find(item, .quick).first else { throw CameraError.card("\(item.name) has no picture.") }
             let screen = file.kind == .movie ? try await CardPreview.screen(clip: file.url)
                 : try await offThread { try CardPreview.screen(photo: file.url) }
             let picture = size == .screen ? screen
                 : try await offThread { try CardPreview.reduce(screen, to: CardPreview.tileSize, name: item.name) }
-            previews[item.id, size] = picture
+            if urgency != .background { previews[item.id, size] = picture }
             return picture
         }
     }
@@ -90,6 +90,8 @@ public final class ReceivedRoll: CameraRoll {
         progress(1)
         return files.map(\.url)
     }
+
+    public func inPlace(_ item: RollItem) async -> URL? { try? find(item, .best).first?.url }
 
     /// The files are on this Mac already, so they stay where they are and nothing is kept twice.
     public func copy(_ item: RollItem, _ which: RollFile, into folder: URL,

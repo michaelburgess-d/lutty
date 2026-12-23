@@ -2,7 +2,7 @@ import Foundation
 
 extension RollItem {
     /// The same for one picture whether the camera or its card's folder lists it: both know the name and the second.
-    static func id(name: String, taken: CameraClock) -> ID { "\(name)-\(taken.milliseconds / 1000)" }
+    public static func id(name: String, taken: CameraClock) -> ID { "\(name)-\(taken.milliseconds / 1000)" }
 }
 
 extension CardFile.Kind {
@@ -69,9 +69,9 @@ struct FileProgress: Sendable {
 
 /// Runs work that waits for a disk away from Swift's own threads, which are few. Cancelling does not stop the work,
 /// so keep each piece short.
-func offThread<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+func offThread<T: Sendable>(_ qos: DispatchQoS.QoSClass = .userInitiated, _ work: @escaping @Sendable () throws -> T) async throws -> T {
     try Task.checkCancellation()
     return try await withCheckedThrowingContinuation { result in
-        DispatchQueue.global(qos: .userInitiated).async { result.resume(with: Result { try work() }) }
+        DispatchQueue.global(qos: qos).async { result.resume(with: Result { try work() }) }
     }
 }

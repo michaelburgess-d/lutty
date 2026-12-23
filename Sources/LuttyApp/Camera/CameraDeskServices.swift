@@ -9,6 +9,7 @@ import LuttyCore
 struct CameraDeskServices: Sendable {
     var watcher: any CameraWatching
     var history: any RollHistory
+    var marks: any RollMarks
     var makeSession: @Sendable () async -> CameraSession
     var remoteRoll: @Sendable (CameraSession) -> any CameraRoll
     var cardRoll: @Sendable (URL) -> any CameraRoll
@@ -34,7 +35,7 @@ struct CameraDeskServices: Sendable {
     private static func live(_ environment: [String: String]) -> CameraDeskServices {
         let hardware = CameraHardware.current
         return CameraDeskServices(
-            watcher: hardware.watcher, history: RollHistoryStore.standard,
+            watcher: hardware.watcher, history: RollHistoryStore.standard, marks: RollMarkStore.standard,
             makeSession: { CameraSession(connector: hardware.connector) },
             remoteRoll: { RemoteRoll(session: $0) }, cardRoll: { VolumeRoll(volume: $0) },
             write: { try await QuickDelivery.write($0, grade: $1, target: $2, into: $3, engine: $4) },

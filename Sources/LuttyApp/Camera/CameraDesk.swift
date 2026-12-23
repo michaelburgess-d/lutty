@@ -57,6 +57,12 @@ final class CameraDesk: ObservableObject {
         var seconds: Double?
     }
 
+    /// A part of the picture in view at full size, for as long as Z is held.
+    struct CloseLook {
+        var id: RollItem.ID
+        var image: CGImage
+    }
+
     private(set) static weak var loaded: CameraDesk?
     /// For the views that watch keys by themselves. The desk leaves them in place underneath, where nobody sees them.
     static var coversWindow: Bool { loaded?.isOpen == true }
@@ -65,6 +71,7 @@ final class CameraDesk: ObservableObject {
     let services: CameraDeskServices
     let shoot = DeskShoot()
     let receiver: DeskReceiver
+    let handover = DeskHandover()
     let tiles = DeskTileStore()
     let lookTiles = StyleThumbnailRenderer()
 
@@ -75,9 +82,17 @@ final class CameraDesk: ObservableObject {
     @Published private(set) var connection = Connection.none
     @Published private(set) var listing = Listing.reading
     @Published private(set) var roll = DeskRoll()
-    @Published private(set) var filter = RollFilter.new
+    @Published private(set) var pile = PickPile.review
+    /// The pile on screen, which only changes when a mark, a score or the card does.
+    @Published private(set) var rows = DeskPile()
+    @Published private(set) var counts: [PickPile: Int] = [:]
+    /// Titles over the first picture of each session, for the filmstrip.
+    private(set) var titles: [RollItem.ID: String] = [:]
+    /// The five-star pictures of this visit.
+    private(set) var starred: [RollItem] = []
     @Published private(set) var selection = DeskSelection()
     @Published private(set) var shown = Shown()
+    @Published private(set) var closeLook: CloseLook?
     @Published private(set) var lookPhoto: StyleThumbnailRenderer.Photo?
     @Published private(set) var looks = [DeskLook.none]
     @Published private(set) var lookID = DeskLook.none.id
@@ -105,8 +120,29 @@ final class CameraDesk: ObservableObject {
     /// Set once a quit has given the camera its time, so that it is asked only once.
     private var hasLetGo = false
     private let pictures = DeskPictures()
-    private var hasChosenFilter = false
+    /// Draws the camera's small pictures, so that they never wait for a RAW being developed.
+    private let proofs = DeskPictures()
+    private let closer = DeskPictures()
+    private let ready = DeskReadyPictures()
+    private let scorer = DeskScorer()
+    /// Set by the person's first move, mark or choice. Until then the card may still open on another pile.
+    @Published private(set) var hasActed = false
+    /// The crop was just shown, and Return copies the picture with it.
+    @Published private var isConfirmingCrop = false
+    private var marks = DeskMarkHistory()
+    private var hasFailedToSave = false
+    /// Which way the person is going through the pictures.
+    private var direction = 1
+    /// Pictures being drawn before they are needed.
+    private var nearTasks: [RollItem.ID: (recipe: String, task: Task<Void, Never>)] = [:]
+    /// The key held for a close look, and what waits for its release.
+    private var closeLookKey: (code: UInt16, monitor: Any?)?
+    private var isLookingClosely = false
+    private var fetching: RollItem.ID?
+    private var fetched: Set<RollItem.ID> = []
     private var renderNumber = 0
+    /// Only for profiling.
+    private var openedAt: UInt64?
     private var smallPhotos = 0
     /// What each destination's last failure was called, so that a later success clears it.
     private var failedDeliveries: [DeskDestination: String] = [:]
@@ -119,6 +155,9 @@ final class CameraDesk: ObservableObject {
     private var rollTask: Task<Void, Never>?
     private var pictureTask: Task<Void, Never>?
     private var workTask: Task<Void, Never>?
+    private var closeTask: Task<Void, Never>?
+    private var fetchTask: Task<Void, Never>?
+    private var historyTask: Task<Void, Never>?
     private var quietTask: Task<Void, Never>?
     private var closing: Task<Void, Never>?
     private var observers: Set<AnyCancellable> = []
@@ -130,6 +169,12 @@ final class CameraDesk: ObservableObject {
         Self.loaded = self
         shoot.desk = self
         receiver.desk = self
+        handover.desk = self
+        scorer.found = { [weak self] scores, bursts in
+            guard let self, isOpen else { return }
+            roll.score(scores, bursts: bursts)
+            sort()
+        }
         tiles.load = { [weak self] item in
             guard let source = self?.sources.quick(item.id) else { return nil }
             return try? await source.preview(item, .tile)
@@ -153,6 +198,11 @@ final class CameraDesk: ObservableObject {
         }
         center.publisher(for: NSWorkspace.didWakeNotification)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.resume() } }.store(in: &observers)
+        // A key let go in another app, or after the window went away, is never heard of here.
+        NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.endCloseLook() } }.store(in: &observers)
+        NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
+            .sink { [services] _ in services.marks.finish() }.store(in: &observers)
         // Going somewhere else from a menu leaves the desk, so nothing changes unseen underneath it.
         workspace.$page.dropFirst().removeDuplicates()
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.leave() } }.store(in: &observers)
@@ -267,9 +317,10 @@ final class CameraDesk: ObservableObject {
     private func countNew(on presence: CameraPresence) {
         noticeRoll = nil
         guard case .storage(let volume) = presence.link else { return }
-        let roll = services.cardRoll(volume), history = services.history
+        let roll = services.cardRoll(volume), history = services.history, marks = services.marks
         Task { [weak self] in
             var counted = DeskRoll()
+            counted.choose(await marks.all().mapValues { $0 })
             do {
                 for try await items in roll.items() { counted.replace(items, new: await history.isNew(items)) }
             } catch { return }
@@ -286,6 +337,7 @@ final class CameraDesk: ObservableObject {
         start()
         watch()
         isOpen = true
+        openedAt = LuttyProfiler.active.map { _ in DispatchTime.now().uptimeNanoseconds }
         if case .arrived = notice { dismissNotice() }
         busyTask?.cancel()
         busyTask = nil
@@ -296,13 +348,15 @@ final class CameraDesk: ObservableObject {
         // A field or a control of the project underneath must not go on taking keys.
         window?.makeFirstResponder(nil)
         autoChoice = nil
-        hasChosenFilter = false
+        hasActed = false
+        hasFailedToSave = false
         work = .idle
         loadChoices()
         receiver.refresh()
         Task.detached(priority: .utility) {
             DeskOutbox.standard.removeOld()
             DeskShoot.folders.removeOld()
+            DeskScoreStore.standard.trim()
         }
         attach(wanted ?? DeskArrivals.best(presences))
     }
@@ -313,17 +367,30 @@ final class CameraDesk: ObservableObject {
         isOpen = false
         arrivals.markAnswered()
         stopWork()
+        handover.stop()
+        endCloseLook()
         receiver.stop()
         receiver.closePage()
         detach()
         presence = nil
         screen = .connect
         roll = DeskRoll()
+        rows = DeskPile()
+        pile = .review
+        counts = [:]
+        titles = [:]
+        starred = []
+        marks = DeskMarkHistory()
+        isConfirmingCrop = false
         sources = DeskSources()
         selection = DeskSelection()
         shown = Shown()
         lookPhoto = nil
         tiles.clear()
+        scorer.clear()
+        fetched = []
+        stopDrawing()
+        ready.clear()
         Task { [pictures] in await pictures.close() }
         tellIfIdle()
     }
@@ -422,6 +489,10 @@ final class CameraDesk: ObservableObject {
         updateTask = nil
         rollTask = nil
         pictureTask = nil
+        scorer.stop()
+        stopFetching()
+        fetched = []
+        stopDrawing()
         shoot.end()
         sources.use(card: nil)
         connection = .none
@@ -511,22 +582,24 @@ final class CameraDesk: ObservableObject {
         screen = next
         work = .idle
         shoot.watchLive(next == .shoot)
-        if next == .pick { showCurrent() }
+        endCloseLook()
+        if next == .pick { showCurrent() } else { stopDrawing() }
+        workAhead()
     }
 
     // MARK: - The card
 
-    var items: [RollItem] { roll[filter] }
-    var current: RollItem? { roll.items.first { $0.id == selection.current } }
+    var current: RollItem? { selection.current.flatMap { roll[$0] } }
 
     /// Adds pictures to Pick as they come in, from any roll. The newest comes into view like a shot just taken.
     func insert(_ items: [RollItem], from roll: any CameraRoll) {
         guard isOpen, !items.isEmpty else { return }
         sources.receive(items, in: roll)
-        let history = services.history
+        let history = services.history, marks = services.marks
         Task { [weak self] in
-            let new = await history.isNew(items)
+            let new = await history.isNew(items), saved = await marks.all()
             guard let self, isOpen else { return }
+            recall(saved)
             // The second file of a shot replaces what the first one said about it.
             let ids = Set(items.map(\.id))
             arrange(self.roll.items.filter { !ids.contains($0.id) }, new: new)
@@ -553,10 +626,10 @@ final class CameraDesk: ObservableObject {
         } else if screen == .shoot {
             show(shooting: false)
         }
-        filter = roll.items.isEmpty || roll.newCount > 0 ? .new : .all
-        hasChosenFilter = false
+        hasActed = false
         receiver.start()
-        settle()
+        // Photos that come in now are all wanted, with or without stars.
+        show(.all)
     }
 
     func receivingChanged() {
@@ -570,12 +643,6 @@ final class CameraDesk: ObservableObject {
         workspace.report(failure)
     }
 
-    private func settle() {
-        var selection = selection
-        selection.settle(in: items, card: roll.items)
-        choose(selection)
-    }
-
     /// Reads the card again after it could not be read.
     func readAgain() {
         if sources.card != nil, connection == .ready { read() } else { tryAgain() }
@@ -585,11 +652,12 @@ final class CameraDesk: ObservableObject {
         guard let card = sources.card else { return }
         listing = .reading
         rollTask?.cancel()
-        let history = services.history
+        let history = services.history, marks = services.marks
         // A card that is read again arrives day by day once more. What is already on screen stays until all of it is in.
         let known = roll.items
         rollTask = Task { [weak self] in
             var last: [RollItem] = []
+            self?.recall(await marks.all())
             do {
                 for try await items in card.items() {
                     last = items
@@ -605,6 +673,7 @@ final class CameraDesk: ObservableObject {
                 sources.list(last, isComplete: true)
                 arrange(last, new: new)
                 listing = .ready
+                if let ready = readyText { luttyAnnounce(ready) }
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.listing = .failed(FailureText.cameraReason(for: error, doing: "read the card"))
@@ -612,109 +681,389 @@ final class CameraDesk: ObservableObject {
         }
     }
 
+    /// Marks from earlier visits. What was chosen since they were asked for is newer.
+    private func recall(_ saved: [RollItem.ID: MediaMark]) {
+        roll.choose(saved.filter { roll.chosen[$0.key] == nil }.mapValues { $0 })
+    }
+
     private func arrange(_ items: [RollItem], new: Set<RollItem.ID>) {
         let wasEmpty = roll.items.isEmpty
         let newest = roll.items.first?.id
         // The same picture keeps one place, whichever way it came.
         roll.replace(items + sources.received(without: items), new: new)
-        if !hasChosenFilter, wasEmpty || self.items.isEmpty {
-            // Photos that come in now are all wanted, with or without stars.
-            filter = receiver.isOn ? (roll.new.isEmpty ? .all : .new) : roll.firstFilter
+        sort()
+        if !hasActed {
+            let first = receiver.isOn ? .all : roll.firstPile
+            // Five-star pictures may only turn up among the older days, while the rest is on screen.
+            if first != pile, wasEmpty || rows.pictures.isEmpty || (listing == .reading && first == .picks) {
+                show(first)
+                return workAhead()
+            }
         }
         var selection = selection
-        if let first = self.items.first, newest != nil, first.id != newest, !work.isRunning, selection.givesWay(done: roll.done) {
-            selection.show(first.id)
+        if let first = roll.items.first?.id, newest != nil, first != newest, rows.contains(first), !work.isRunning,
+           selection.givesWay(done: roll.done) {
+            selection.show(first)
         }
-        selection.settle(in: self.items, card: roll.items)
+        selection.settle(in: rows)
+        choose(selection)
+        workAhead()
+    }
+
+    /// Works out the pile again after a mark, a score or the card changed. Nothing moves under the person's hands.
+    private func sort() {
+        starred = roll.fiveStars
+        var next = rows
+        next.show(roll.rows(pile, shown: rows.rows, current: selection.current), in: roll)
+        if next != rows {
+            rows = next
+            titles = Self.titles(next.pictures.compactMap { roll[$0.id] })
+        }
+        let counts: [PickPile: Int] = [.picks: starred.count, .review: roll.rows(.review).count, .all: roll.items.count]
+        if counts != self.counts { self.counts = counts }
+        fetchStarred()
+    }
+
+    /// One that would run into the next title is shorter.
+    private static func titles(_ items: [RollItem]) -> [RollItem.ID: String] {
+        let now = CameraClock(milliseconds: UInt64(max(0, Date.now.timeIntervalSince1970 + Double(TimeZone.current.secondsFromGMT())) * 1000))
+        var titles: [RollItem.ID: String] = [:]
+        for session in DeskRoll.sessions(items) {
+            guard let first = session.items.first else { continue }
+            let title = DeskRoll.title(session.began, now: now)
+            titles[first.id] = session.items.count > 1 ? title : title.split(separator: " ").dropLast().joined(separator: " ")
+        }
+        return titles
+    }
+
+    private func show(_ pile: PickPile) {
+        self.pile = pile
+        rows = DeskPile()
+        sort()
+        var selection = selection
+        // A burst shows its best picture, which need not be the one that was in view.
+        if let id = selection.current, !rows.contains(id) { selection.show(rows.row(of: id)?.id) }
+        selection.settle(in: rows)
         choose(selection)
     }
 
-    func choose(_ filter: RollFilter) {
-        hasChosenFilter = true
-        self.filter = filter
-        settle()
+    /// The person does something, so the desk no longer decides what is in view.
+    private func act() {
+        hasActed = true
+        isConfirmingCrop = false
     }
 
-    func click(_ item: RollItem, modifiers: NSEvent.ModifierFlags = []) {
+    /// Said once, before anything else happens.
+    var readyText: String? {
+        guard !hasActed, pile == .picks, roll.newFiveStarCount > 0 else { return nil }
+        let count = roll.newFiveStarCount
+        return count == 1 ? "1 five-star \(noun(starred)) is ready" : "\(count) five-star \(noun(starred)) are ready"
+    }
+
+    private func noun(_ items: [RollItem]) -> String {
+        let one = items.count == 1
+        if items.allSatisfy({ $0.kind == .photo }) { return one ? "photo" : "photos" }
+        return items.allSatisfy { $0.kind == .clip } ? (one ? "clip" : "clips") : "photos and clips"
+    }
+
+    // MARK: - Moving
+
+    func choose(_ pile: PickPile) {
+        act()
+        show(pile)
+    }
+
+    func click(_ id: RollItem.ID, modifiers: NSEvent.ModifierFlags = []) {
+        act()
         var selection = selection
-        if modifiers.contains(.shift) {
-            selection.extend(to: item.id, in: items)
-        } else if modifiers.contains(.command) {
-            selection.toggle(item.id)
-        } else {
-            selection.show(item.id)
-        }
+        if modifiers.contains(.shift) { selection.extend(to: id, in: rows) } else { selection.show(id) }
         choose(selection)
+        if modifiers.contains(.command) { toggleStars() }
     }
 
     func move(_ step: Int, extending: Bool = false) {
+        act()
+        direction = step
         var selection = selection
-        selection.move(step, extending: extending, in: items)
+        if extending, let current = selection.current {
+            if let next = rows.neighbour(of: current, by: step) { selection.extend(to: next, in: rows) }
+        } else {
+            selection.show(rows.moved(from: selection.current, by: step))
+        }
         choose(selection)
     }
 
-    func togglePick(_ item: RollItem? = nil) {
-        guard let item = item ?? current else { return }
-        var selection = selection
-        selection.toggle(item.id)
-        choose(selection)
+    /// To another picture of the same burst, which opens it.
+    func step(_ step: Int) {
+        guard let current = selection.current else { return }
+        let burst = burst(of: current)
+        guard burst.count > 1, let now = burst.firstIndex(of: current) else { return }
+        act()
+        open(burst)
+        direction = step
+        let next = now + step
+        if burst.indices.contains(next) {
+            var selection = selection
+            selection.show(burst[next])
+            choose(selection)
+        }
     }
 
-    func clearPicks() { selection.clear() }
+    /// The pictures of its burst that are in this pile, newest first.
+    func burst(of id: RollItem.ID) -> [RollItem.ID] {
+        if let row = rows.row(of: id), row.members.count > 1 { return row.members.sorted { roll.place($0) < roll.place($1) } }
+        return roll.burst(of: id).filter(rows.contains)
+    }
+
+    private func open(_ burst: [RollItem.ID]) {
+        rows.open(burst)
+        sort()
+    }
+
+    func openBurst(_ id: RollItem.ID) {
+        act()
+        open(burst(of: id))
+    }
+
+    func clearRange() {
+        var selection = selection
+        selection.show(selection.current)
+        choose(selection)
+    }
 
     private func choose(_ new: DeskSelection) {
-        hasChosenFilter = hasChosenFilter || (selection.current != nil && new.current != selection.current)
         let changed = new.current != shown.id
         selection = new
         if changed {
             if !work.isRunning { work = .idle }
+            scorer.follow(new.current)
             showCurrent()
+            // The picture that was in view may have stayed in a pile it no longer belongs to.
+            if rows.rows.count != counts[pile] { sort() }
         }
     }
 
-    /// Takes a picture, or all the picked ones when it is one of them, out of New without copying anything.
-    func markSeen(_ item: RollItem) {
-        finish(selection.picked.contains(item.id) ? Array(selection.picked) : [item.id])
+    // MARK: - Marks
+
+    /// Marks the picture in view or the selected ones, and moves on unless it only clears.
+    func mark(_ mark: MediaMark) {
+        guard let current = selection.current else { return }
+        act()
+        var ids: Set<RollItem.ID> = [], passed: Set<RollItem.ID> = []
+        for id in selection.targets {
+            guard let row = rows.row(of: id) else { continue }
+            let isOpen = rows.isOpen(row)
+            // In an opened burst it is always the one picture.
+            if isOpen { ids.insert(id) } else { ids.formUnion(PickOrder.targets(mark, on: row, isOpen: false)) }
+            // Five stars settle the whole burst.
+            passed.formUnion(isOpen && mark != .pick ? [id] : row.members)
+        }
+        // Worked out before the marks change the pile.
+        let next = mark == .unmarked ? current : rows.next(after: passed) ?? current
+        put(mark, on: ids, current: current)
+        guard next != current else { return }
+        direction = 1
+        var selection = selection
+        selection.show(next)
+        if !rows.contains(next) { selection.settle(in: rows) }
+        choose(selection)
+    }
+
+    /// Switches five stars and stays. A selection gets them all, unless all have them.
+    func toggleStars() {
+        guard let current = selection.current else { return }
+        act()
+        let ids = selection.targets
+        put(ids.allSatisfy { roll.mark($0) == .pick } ? .unmarked : .pick, on: ids, current: current)
+    }
+
+    /// From the filmstrip's menu, without going there.
+    func mark(_ mark: MediaMark, only id: RollItem.ID) {
+        act()
+        put(mark, on: [id], current: selection.current ?? id)
+    }
+
+    private func put(_ mark: MediaMark, on ids: Set<RollItem.ID>, current: RollItem.ID) {
+        let ordered = ids.sorted { roll.place($0) < roll.place($1) }
+        guard let step = marks.record(mark, on: ordered, in: roll, current: current, pile: pile) else { return }
+        roll.markNew(step.returned)
+        remember { await $0.forget(Array(step.returned)) }
+        save(step.after)
+        let what = ids.count == 1 ? "" : ", \(ids.count) pictures"
+        luttyAnnounce(mark == .reject ? "Rejected\(what)" : "\(mark.title)\(what)")
+    }
+
+    func undo() { restore(marks.undo(), undoing: true) }
+    func redo() { restore(marks.redo(), undoing: false) }
+
+    private func restore(_ step: DeskMarkHistory.Step?, undoing: Bool) {
+        guard let step else { return NSSound.beep() }
+        act()
+        if undoing {
+            roll.markSeen(step.returned)
+            remember { await $0.markHandled(Array(step.returned)) }
+        } else {
+            roll.markNew(step.returned)
+            remember { await $0.forget(Array(step.returned)) }
+        }
+        save(undoing ? step.before : step.after)
+        if pile != step.pile { show(step.pile) }
+        // Back to where it was done. The marks are already as they were, so the picture has its place again.
+        if roll[step.current] != nil {
+            if !rows.contains(step.current), let row = rows.row(of: step.current) { open(row.members) }
+            var selection = selection
+            if rows.contains(step.current) { selection.show(step.current) }
+            choose(selection)
+        }
+        luttyAnnounce(undoing ? "Undone" : "Done again")
+    }
+
+    /// At once, so that neither leaving nor a pulled cable can lose a choice.
+    private func save(_ changes: [RollItem.ID: MediaMark?]) {
+        roll.choose(changes)
+        sort()
+        let doing = "save the stars you gave"
+        services.marks.save(changes) { [weak self] error in
+            Task { @MainActor in
+                guard let self, self.hasFailedToSave != (error != nil) else { return }
+                self.hasFailedToSave = error != nil
+                if let error {
+                    self.say(FailureText(doing: doing, unaffected: "Lutty keeps them and tries again.", error: error))
+                } else { self.workspace.succeeded(doing: doing) }
+            }
+        }
+    }
+
+    /// Takes pictures out of To Review without copying anything.
+    func markSeen(_ id: RollItem.ID) {
+        act()
+        let ids = selection.range.contains(id) ? selection.range : [id]
+        if let current = selection.current, ids.contains(current), pile == .review, let next = rows.next(after: ids) {
+            var selection = selection
+            selection.show(next)
+            choose(selection)
+        }
+        roll.markSeen(ids)
+        sort()
+        remember { await $0.markHandled(Array(ids)) }
     }
 
     private func finish(_ ids: [RollItem.ID]) {
         roll.markDone(ids)
-        let history = services.history
-        Task { await history.markHandled(ids) }
+        remember { await $0.markHandled(ids) }
+    }
+
+    /// One after another, so that an undo is never overtaken by what it undoes.
+    private func remember(_ change: @escaping @Sendable (any RollHistory) async -> Void) {
+        let history = services.history, before = historyTask
+        historyTask = Task {
+            await before?.value
+            await change(history)
+        }
+    }
+
+    // MARK: - Working ahead
+
+    /// Scores the card and fetches what will be wanted, while the pictures are on screen.
+    private func workAhead() {
+        guard isOpen, screen == .pick else {
+            scorer.stop()
+            return stopFetching()
+        }
+        let photos = roll.items.filter { $0.kind == .photo }
+        // A camera answers one request at a time. A card and this Mac's disk serve several.
+        let isLocal = session == nil
+        scorer.score(photos, first: starred.map(\.id), width: isLocal ? 3 : 1) { [weak self] item in
+            guard let source = self?.sources.quick(item.id) else { throw CameraError.disconnected }
+            let photo = isLocal && item.hasRAW ? await source.inPlace(item) : nil
+            return (try await source.preview(item, .screen, .background), photo)
+        }
+        fetchStarred()
+    }
+
+    /// Fetches the files of five-star photos into the private cache, so that handing them over is nearly immediate.
+    private func fetchStarred() {
+        let wanted = isOpen && screen == .pick && connection == .ready && handover.progress == nil
+            ? starred.filter { $0.kind == .photo && roll.new.contains($0.id) } : []
+        if let fetching, wanted.contains(where: { $0.id == fetching }) { return }
+        stopFetching()
+        guard let item = wanted.first(where: { !fetched.contains($0.id) && !sources.isInPlace($0.id) }),
+              let source = sources.originals(item.id) else { return }
+        fetching = item.id
+        let kept = Set(wanted.map(\.id))
+        fetchTask = Task(priority: .utility) { [weak self] in
+            // One that fails is simply copied later, and says then what is wrong.
+            let hasRoom = (try? await source.fetchAhead(item, keeping: kept)) ?? true
+            guard !Task.isCancelled, let self else { return }
+            fetching = nil
+            // Without room for this one there is none for the rest either.
+            fetched.formUnion(hasRoom ? [item.id] : kept)
+            fetchStarred()
+        }
+    }
+
+    private func stopFetching() {
+        fetchTask?.cancel()
+        fetchTask = nil
+        fetching = nil
     }
 
     // MARK: - The picture in view
 
     var isMounted: Bool { if case .storage = presence?.link { true } else { false } }
 
+    /// Shows what is ready at once, and works on the rest: the camera's small picture first, and the file itself once the
+    /// person stays with it.
     private func showCurrent() {
         pictureTask?.cancel()
         guard let item = current, let source = sources.quick(item.id) else {
             shown = Shown()
             lookPhoto = nil
+            endCloseLook()
             return
         }
-        if shown.id != item.id || shown.stage != .full {
-            shown = Shown(id: item.id)
-            standIn(for: item.id)
+        let started = LuttyProfiler.active.map { _ in DispatchTime.now().uptimeNanoseconds }
+        if shown.id != item.id || shown.stage != .full || ready[item.id, recipe(for: item)] == nil {
+            var next = Shown(id: item.id)
+            if let picture = ready[item.id, recipe(for: item)] {
+                next = Shown(id: item.id, image: picture.image, stage: picture.isFull ? .full : .quick, seconds: picture.seconds)
+            } else {
+                next.image = tiles.image(for: item.id)
+            }
+            shown = next
+            if next.stage != .waiting { LuttyProfiler.active?.record("camera.step", since: started, page: "ready") }
         }
+        drawNear()
+        if isLookingClosely { lookClosely() }
         let isMounted = isMounted || sources.isReceived(item.id)
-        pictureTask = Task { [weak self, pictures] in
+        pictureTask = Task { [weak self, pictures, proofs] in
             let slow = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(2))
                 if !Task.isCancelled, let self, shown.id == item.id, shown.stage == .waiting { shown.stage = .slow }
             }
             defer { slow.cancel() }
             do {
-                try await pictures.open(try await source.preview(item, .screen), key: item.id)
-                await self?.render(item.id, .quick)
-                await self?.refreshLookPhoto(item.id)
+                let proof = try await source.preview(item, .screen, .now)
+                if let self, ready[item.id, recipe(for: item)] == nil {
+                    let recipe = recipe(for: item)
+                    let image = try await proofs.finish(proof, proofRecipe(item))
+                    try Task.checkCancellation()
+                    drawn(item, image, recipe)
+                    LuttyProfiler.active?.record("camera.step", since: started, page: "drawn")
+                    if let opened = openedAt {
+                        LuttyProfiler.active?.record("camera.open", since: opened)
+                        openedAt = nil
+                    }
+                }
+                // Holding an arrow key never gets further than this.
+                try await Task.sleep(for: .milliseconds(120))
+                if let self, let image = CIImage(data: proof, options: [.applyOrientationProperty: true]) { lookPhoto = lookPhoto(of: image) }
                 // The delivered file settles what is seen. A clip is too big to fetch over the cable just to look at.
                 guard item.kind == .photo || isMounted else { return }
-                if !isMounted { try await Task.sleep(for: .milliseconds(250)) }
+                try await Task.sleep(for: .milliseconds(180))
                 guard let file = try await source.files(item, .quick, progress: { _ in }).first else { return }
                 let seconds = try await pictures.open(file, key: item.id)
-                await self?.render(item.id, .full, seconds: seconds)
+                await self?.render(item.id, isFinal: true, seconds: seconds)
                 if item.kind == .clip || !item.hasJPEG { await self?.refreshLookPhoto(item.id) }
             } catch {
                 guard !Task.isCancelled, let self, shown.id == item.id else { return }
@@ -727,7 +1076,52 @@ final class CameraDesk: ObservableObject {
     private func standIn(for id: RollItem.ID) {
         guard shown.id == id, shown.image == nil, let image = tiles.image(for: id) else { return }
         shown.image = image
-        lookPhoto = lookPhoto(of: CIImage(cgImage: image))
+    }
+
+    /// Auto for a RAW is measured on the RAW. The camera's picture of it is corrected already.
+    private func proofRecipe(_ item: RollItem) -> DeskRecipe {
+        var recipe = recipe(for: item)
+        if !item.hasJPEG { recipe.auto = false }
+        return recipe
+    }
+
+    /// Keeps a drawn picture, and shows it when its turn has come.
+    private func drawn(_ item: RollItem, _ image: CGImage, _ recipe: DeskRecipe) {
+        guard isOpen, recipe.key == self.recipe(for: item).key else { return }
+        if ready[item.id, recipe]?.isFull != true { ready.keep(.init(image: image, recipe: recipe.key), for: item.id) }
+        guard shown.id == item.id, shown.stage != .full else { return }
+        shown.image = image
+        shown.stage = .quick
+    }
+
+    /// Has several pictures ready in the direction of travel and one behind, so that a step only has to show one.
+    private func drawNear() {
+        guard isOpen, screen == .pick, let current = selection.current else { return stopDrawing() }
+        let near = rows.near(current, going: direction).compactMap { roll[$0] }
+        // The one in view may have been on its way already, and that is still the quickest.
+        let wanted = Set(near.map(\.id)).union([current])
+        for (id, entry) in nearTasks where !wanted.contains(id) || roll[id].map({ recipe(for: $0).key }) != entry.recipe {
+            entry.task.cancel()
+            nearTasks[id] = nil
+        }
+        for item in near where nearTasks[item.id] == nil {
+            let recipe = recipe(for: item)
+            guard ready[item.id, recipe] == nil, let source = sources.quick(item.id) else { continue }
+            let toDraw = proofRecipe(item)
+            nearTasks[item.id] = (recipe.key, Task { [weak self, proofs] in
+                let image: CGImage? = if let proof = try? await source.preview(item, .screen, .ahead), !Task.isCancelled {
+                    try? await proofs.finish(proof, toDraw)
+                } else { nil }
+                guard !Task.isCancelled, let self else { return }
+                nearTasks[item.id] = nil
+                if let image { drawn(item, image, recipe) }
+            })
+        }
+    }
+
+    private func stopDrawing() {
+        nearTasks.values.forEach { $0.task.cancel() }
+        nearTasks = [:]
     }
 
     /// A picture for the look tiles that did not come from the picture in view. Numbered downwards, so the tiles never
@@ -737,18 +1131,26 @@ final class CameraDesk: ObservableObject {
         return .init(revision: smallPhotos, image: image)
     }
 
-    private func render(_ id: RollItem.ID, _ stage: Shown.Stage? = nil, seconds: Double? = nil) async {
+    /// Draws the file itself. False when it is not open.
+    @discardableResult
+    private func render(_ id: RollItem.ID, isFinal: Bool = false, seconds: Double? = nil) async -> Bool {
+        guard let item = roll[id] else { return false }
         renderNumber += 1
-        let number = renderNumber
+        let number = renderNumber, recipe = recipe(for: item)
         do {
-            guard let image = try await pictures.render(id, recipe), number == renderNumber, shown.id == id else { return }
-            shown.image = image
-            if let stage { shown.stage = stage }
-            if let seconds { shown.seconds = seconds }
+            guard let image = try await pictures.render(id, recipe) else { return false }
+            guard number == renderNumber, shown.id == id else { return true }
+            let seconds = seconds ?? shown.seconds
+            ready.keep(.init(image: image, recipe: recipe.key, isFull: true, seconds: seconds), for: id)
+            // It fades in, because a developed RAW never quite matches the camera's own picture of it.
+            luttyWithAnimation(isFinal && shown.stage != .full ? .easeOut(duration: 0.2) : nil) {
+                shown = Shown(id: id, image: image, stage: .full, seconds: seconds)
+            }
         } catch {
-            guard number == renderNumber, shown.id == id, !(error is CancellationError) else { return }
+            guard number == renderNumber, shown.id == id, !(error is CancellationError) else { return true }
             shown.stage = .failed(FailureText.cameraReason(for: error, doing: "draw the picture"))
         }
+        return true
     }
 
     private func refreshLookPhoto(_ id: RollItem.ID) async {
@@ -758,9 +1160,71 @@ final class CameraDesk: ObservableObject {
 
     private func recipeChanged() {
         if !work.isRunning { work = .idle }
+        isConfirmingCrop = false
         shoot.lookChanged()
-        guard let id = shown.id else { return }
-        Task { await render(id) }
+        guard screen == .pick, let item = current else { return }
+        Task { [weak self, proofs] in
+            guard let self, await !render(item.id), let source = sources.quick(item.id) else { return }
+            // The file is not open yet, so the camera's small picture gets the new look.
+            let recipe = recipe(for: item)
+            guard let proof = try? await source.preview(item, .screen, .now),
+                  let image = try? await proofs.finish(proof, proofRecipe(item)) else { return }
+            drawn(item, image, recipe)
+        }
+        drawNear()
+    }
+
+    // MARK: - A close look
+
+    /// For as long as `key` is held: the eyes or the focus point, as sharp as the best picture at hand has them.
+    func beginCloseLook(key: UInt16?) {
+        guard !isLookingClosely, current?.kind == .photo else { return }
+        act()
+        isLookingClosely = true
+        if let key {
+            let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyUp) { [weak self] event in
+                MainActor.assumeIsolated {
+                    if event.keyCode == self?.closeLookKey?.code { self?.endCloseLook() }
+                }
+                return event
+            }
+            closeLookKey = (key, monitor)
+        }
+        lookClosely()
+    }
+
+    func endCloseLook() {
+        closeLookKey?.monitor.map(NSEvent.removeMonitor)
+        closeLookKey = nil
+        closeTask?.cancel()
+        closeTask = nil
+        isLookingClosely = false
+        if closeLook != nil { closeLook = nil }
+    }
+
+    /// For VoiceOver and the mouse, which cannot hold a key.
+    func toggleCloseLook() { if isLookingClosely { endCloseLook() } else { beginCloseLook(key: nil) } }
+
+    /// Moving on while the key is held compares the same place in the next picture.
+    private func lookClosely() {
+        closeTask?.cancel()
+        guard let item = current, item.kind == .photo, let source = sources.quick(item.id) else { return endCloseLook() }
+        let point = roll.scores[item.id]?.closeUp ?? CGPoint(x: 0.5, y: 0.5), look = look
+        closeTask = Task { [weak self, proofs, closer] in
+            if let proof = try? await source.preview(item, .screen, .now), let image = try? await proofs.closeUp(proof, look: look, at: point) {
+                self?.showCloseUp(image, of: item.id)
+            }
+            // A file that can be read where it is comes first. Over the cable the quickest one is fetched.
+            var file = await source.inPlace(item)
+            if file == nil { file = try? await source.files(item, .quick, progress: { _ in }).first }
+            if !Task.isCancelled, let file, let image = try? await closer.closeUp(file, look: look, at: point) {
+                self?.showCloseUp(image, of: item.id)
+            }
+        }
+    }
+
+    private func showCloseUp(_ image: CGImage, of id: RollItem.ID) {
+        if !Task.isCancelled, isLookingClosely, selection.current == id { closeLook = CloseLook(id: id, image: image) }
     }
 
     // MARK: - Look, Auto and crop
@@ -837,21 +1301,48 @@ final class CameraDesk: ObservableObject {
 
     // MARK: - Delivery
 
-    /// How many pictures the main button acts on.
-    var targetCount: Int {
-        screen == .shoot ? (shoot.latest == nil ? 0 : 1) : selection.targets(in: roll.items).count
+    /// How many pictures a quick delivery acts on: the selected ones, or the one in view.
+    var targetCount: Int { screen == .shoot ? (shoot.latest == nil ? 0 : 1) : selection.targets.count }
+
+    /// The pictures the solid button hands over: this visit's five-star ones. Older ones only while they are on screen.
+    var toStyle: [RollItem] { screen == .pick && (pile == .picks || roll.newFiveStarCount > 0) ? starred : [] }
+
+    /// The solid button is **Style 42 Photos** as soon as one picture has five stars. A crop that was just shown is
+    /// copied first, because that is what Return was announced to do.
+    var isStyling: Bool { !toStyle.isEmpty && !isConfirmingCrop }
+
+    var styleTitle: String {
+        let items = toStyle
+        return "Style \(items.count) " + noun(items).capitalized.replacingOccurrences(of: " And ", with: " and ")
+    }
+
+    func style() {
+        act()
+        handover.start()
+        stopFetching()
+    }
+
+    func originals(_ id: RollItem.ID) -> (any CameraRoll)? { sources.originals(id) }
+
+    /// The picture is on a card that cannot be reached now.
+    func isAway(item id: RollItem.ID) -> Bool { connection != .ready && !sources.isInPlace(id) }
+
+    func waitForDelivery() async {
+        while work.isRunning, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
     }
 
     func deliver(_ wanted: DeskDestination) {
         guard !work.isRunning, screen.showsPictures, targetCount > 0 else { return }
+        act()
         choose(wanted)
         if let needed = wanted.crop, crop != needed {
             crop = needed
             recipeChanged()
+            isConfirmingCrop = screen == .pick
             work = .done("This is the crop. Press Return to copy.")
             return
         }
-        let jobs = screen == .shoot ? shoot.jobs() : selection.targets(in: roll.items).compactMap(job)
+        let jobs = screen == .shoot ? shoot.jobs() : selection.targets.sorted { roll.place($0) < roll.place($1) }.compactMap { roll[$0] }.compactMap(job)
         guard !jobs.isEmpty else { return }
         let delivery = DeskDelivery(jobs: jobs, destination: wanted, write: services.write)
         work = .running(delivery.progressText(0), nil)
@@ -925,7 +1416,7 @@ final class CameraDesk: ObservableObject {
             return
         }
         finish(outcome.ids)
-        selection.clear()
+        clearRange()
         if let failure = outcome.failure {
             fail(destination, FailureText(doing: destination.doing(count: nil), unaffected: text, reason: failure))
         } else {
@@ -986,7 +1477,11 @@ final class CameraDesk: ObservableObject {
                           command: flags.contains(.command), shift: flags.contains(.shift),
                           option: flags.contains(.option), control: flags.contains(.control))
         if let command = key.command(on: screen) {
-            perform(command, isRepeat: event.isARepeat)
+            // A step that comes late is left out, so the pictures stop when the key is let go.
+            if event.isARepeat, ProcessInfo.processInfo.systemUptime - event.timestamp > 0.1 { return true }
+            if command == .closeLook { if !event.isARepeat { beginCloseLook(key: event.keyCode) } } else {
+                perform(command, isRepeat: event.isARepeat)
+            }
             return true
         }
         return !key.isForSystem
@@ -995,12 +1490,17 @@ final class CameraDesk: ObservableObject {
     func perform(_ command: DeskCommand, isRepeat: Bool = false) {
         switch command {
         case .move(let step, let extending): move(step, extending: extending)
+        case .step(let step): self.step(step)
         case .look(let step): stepLook(step)
         // Holding any other key down must not repeat it.
         case _ where isRepeat: break
-        case .pick: togglePick()
+        case .mark(let mark): self.mark(mark)
+        case .toggleStars: toggleStars()
+        case .undo: undo()
+        case .redo: redo()
+        case .closeLook: toggleCloseLook()
         case .auto: toggleAuto()
-        case .filter(let filter): choose(filter)
+        case .pile(let pile): choose(pile)
         case .main: mainAction()
         case .deliver(let destination): deliver(destination)
         case .switchScreen: show(shooting: screen == .pick)
@@ -1022,6 +1522,10 @@ final class CameraDesk: ObservableObject {
                 startReceiving()
             } else if case .failed = listing, screen == .pick, roll.items.isEmpty {
                 if offersReceiving { startReceiving() } else { readAgain() }
+            } else if handover.progress != nil, screen == .pick {
+                handover.openNow()
+            } else if isStyling {
+                style()
             } else {
                 deliver(destination)
             }

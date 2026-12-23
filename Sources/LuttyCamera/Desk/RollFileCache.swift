@@ -2,9 +2,9 @@ import Foundation
 import LuttyFoundation
 
 /// Where Lutty keeps what it knows about a camera between runs.
-enum CameraFolders {
+public enum CameraFolders {
     /// The folder named by `variable`, or Lutty's own inside `parent`. A pretend camera never writes to the person's own.
-    static func base(_ variable: String, or parent: URL,
+    public static func base(_ variable: String, or parent: URL,
                      environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
         if let path = environment[variable], !path.isEmpty { return URL(filePath: path) }
         if environment["LUTTY_CAMERA"] != nil { return .temporaryDirectory.appending(path: "Lutty Pretend Camera") }
@@ -20,10 +20,11 @@ public final class RollFileCache: Sendable {
     static let grace: TimeInterval = 600
 
     let root: URL
-    private let limit: UInt64
+    private let limit: UInt64?
     private let flights = SingleFlightGroup<String, URL>()
 
-    public init(root: URL, limit: UInt64 = 4 << 30) {
+    /// Without a `limit`, the disk's free space decides.
+    public init(root: URL, limit: UInt64? = nil) {
         self.root = root
         self.limit = limit
     }
@@ -32,6 +33,17 @@ public final class RollFileCache: Sendable {
     public static let standard: RollFileCache = {
         RollFileCache(root: CameraFolders.base("LUTTY_CACHE_DIR", or: .cachesDirectory).appending(path: "Camera Roll"))
     }()
+
+    /// 20 GB or a fifth of the free space, whichever is less, and never so much that less than 10 GB stays free. What the
+    /// cache holds already counts as free, because it can go at any time.
+    static func budget(free: UInt64, used: UInt64) -> UInt64 {
+        let room = free + used, kept: UInt64 = 10_000_000_000
+        return min(20_000_000_000, room / 5, room - min(room, kept))
+    }
+
+    private func budget(used: UInt64) -> UInt64 {
+        limit ?? Self.budget(free: VolumeSpace.availableBytes(for: root).map { UInt64(clamping: $0) } ?? 0, used: used)
+    }
 
     private func folder(_ item: RollItem.ID) -> URL {
         // IDs come from file names on the camera, so nothing in one may act as a path.
@@ -50,10 +62,10 @@ public final class RollFileCache: Sendable {
     }
 
     /// The cached file, fetched by `fetch` into the folder it is given if needed. Requests for one file share one fetch.
-    func file(_ item: RollItem.ID, name: String, size: UInt64,
+    func file(_ item: RollItem.ID, name: String, size: UInt64, priority: TaskPriority = .userInitiated,
               fetch: @escaping @Sendable (URL) async throws -> URL) async throws -> URL {
         if let known = existing(item, name: name, size: size) { return known }
-        return try await flights.run(key: "\(item)/\(name)") { [self] in
+        return try await flights.run(key: "\(item)/\(name)", priority: priority) { [self] in
             if let known = existing(item, name: name, size: size) { return known }
             let folder = folder(item)
             do {
@@ -68,7 +80,12 @@ public final class RollFileCache: Sendable {
     }
 
     /// Removes the items used longest ago until the rest fits.
-    func trim(now: Date = Date()) {
+    func trim(now: Date = Date()) { makeRoom(now: now) }
+
+    /// Makes room for `bytes` more, without touching `keeping`. False when they do not fit even then.
+    @discardableResult
+    func makeRoom(for bytes: UInt64 = 0, keeping: Set<RollItem.ID> = [], now: Date = Date()) -> Bool {
+        let kept = Set(keeping.map { folder($0).lastPathComponent })
         let files = FileManager.default
         let folders = (try? files.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
         var items = folders.map { folder -> (url: URL, used: Date, bytes: UInt64) in
@@ -77,10 +94,12 @@ public final class RollFileCache: Sendable {
                     inside.reduce(0) { $0 + UInt64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) })
         }
         var total = items.reduce(0) { $0 + $1.bytes }
+        let budget = budget(used: total)
         items.sort { $0.used < $1.used }
-        for item in items where total > limit && now.timeIntervalSince(item.used) > Self.grace {
-            guard (try? files.removeItem(at: item.url)) != nil else { continue }
+        for item in items where total + bytes > budget && now.timeIntervalSince(item.used) > Self.grace {
+            guard !kept.contains(item.url.lastPathComponent), (try? files.removeItem(at: item.url)) != nil else { continue }
             total -= item.bytes
         }
+        return total + bytes <= budget
     }
 }

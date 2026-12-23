@@ -1,4 +1,5 @@
 import Foundation
+import LuttyFoundation
 
 // What the Camera Desk decides: what opens, what is shown first and what each key does. Values in, values out,
 // so all of it is tested without a camera or a window. The app's `CameraDesk` carries the decisions out.
@@ -125,13 +126,29 @@ public extension CameraPresence {
 
 // MARK: - What is on the card
 
-public enum RollFilter: Int, CaseIterable, Identifiable, Sendable {
-    case new = 1, starred, all
-    public var id: Self { self }
+/// What scoring found out about a picture.
+public struct RollScore: Equatable, Sendable {
+    /// Higher is better. For choosing the best of a burst, and never shown.
+    public var value: Float
+    /// Blurred, badly exposed or not really a photo.
+    public var isWeak: Bool
+    /// What is wrong, in a word or two. Nil when nothing is.
+    public var problem: String?
+    /// Where to look closely, from 0 to 1 with the origin at the lower left: the focus point or the eyes.
+    public var closeUp: CGPoint?
+
+    public init(value: Float, isWeak: Bool = false, problem: String? = nil, closeUp: CGPoint? = nil) {
+        self.value = value
+        self.isWeak = isWeak
+        self.problem = problem
+        self.closeUp = closeUp
+    }
 }
 
-/// The card's pictures, sorted into what matters first.
+/// The card's pictures with what was decided about them, sorted into what matters first.
 public struct DeskRoll: Equatable, Sendable {
+    public typealias Row = PickRow<RollItem.ID>
+
     /// Pictures taken close together, newest first.
     public struct Session: Equatable, Identifiable, Sendable {
         public var items: [RollItem]
@@ -142,41 +159,101 @@ public struct DeskRoll: Equatable, Sendable {
     /// A pause this long starts a new session.
     static let pause: UInt64 = 3 * 3_600_000
 
+    /// Newest first.
     public private(set) var items: [RollItem] = []
     /// What counted as new when it was first seen. It stays in view for this visit after it is delivered.
     public private(set) var new: Set<RollItem.ID> = []
     public private(set) var done: Set<RollItem.ID> = []
+    /// Marks given in Lutty. The camera's stars count for the rest.
+    public private(set) var chosen: [RollItem.ID: MediaMark] = [:]
+    public private(set) var scores: [RollItem.ID: RollScore] = [:]
+    /// The burst each picture belongs to, when it has more than one.
+    public private(set) var bursts: [RollItem.ID: String] = [:]
+    private var places: [RollItem.ID: Int] = [:]
 
     public init() {}
 
     public mutating func replace(_ items: [RollItem], new: Set<RollItem.ID>) {
         self.items = items.sorted { ($0.taken, $0.name) > ($1.taken, $1.name) }
+        places = Dictionary(self.items.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         self.new.formUnion(new)
-        self.new.formIntersection(items.map(\.id))
+        self.new = self.new.filter { places[$0] != nil }
     }
 
-    /// Marks pictures that were copied, imported or dismissed.
+    /// Marks pictures that were copied or imported.
     public mutating func markDone(_ ids: some Sequence<RollItem.ID>) { done.formUnion(ids) }
 
-    public subscript(_ filter: RollFilter) -> [RollItem] {
-        switch filter {
-        case .new: return items.filter { new.contains($0.id) }
-        case .starred:
-            // New five-star pictures are what the camera's owner meant. Older ones show when none are new.
-            let starred = items.filter { $0.rating == 5 }
-            let fresh = starred.filter { new.contains($0.id) }
-            return fresh.isEmpty ? starred : fresh
-        case .all: return items
-        }
+    /// Nothing to decide about these any more.
+    public mutating func markSeen(_ ids: some Sequence<RollItem.ID>) {
+        done.formUnion(ids)
+        new.subtract(ids)
+    }
+
+    /// A picture dealt with before that gets five stars now is wanted again.
+    public mutating func markNew(_ ids: some Sequence<RollItem.ID>) { new.formUnion(ids) }
+
+    /// Nil forgets the choice, so the camera's stars count again.
+    public mutating func choose(_ changes: [RollItem.ID: MediaMark?]) {
+        for (id, mark) in changes { chosen[id] = mark }
+    }
+
+    public mutating func score(_ scores: [RollItem.ID: RollScore], bursts: [RollItem.ID: String]) {
+        self.scores = scores
+        self.bursts = bursts
+    }
+
+    // MARK: Asking
+
+    public subscript(_ id: RollItem.ID) -> RollItem? { places[id].map { items[$0] } }
+    public func place(_ id: RollItem.ID) -> Int { places[id] ?? .max }
+
+    public func mark(_ item: RollItem) -> MediaMark { MediaMark(chosen: chosen[item.id], cameraStars: item.rating) }
+    public func mark(_ id: RollItem.ID) -> MediaMark { self[id].map(mark) ?? .unmarked }
+
+    /// All pictures of its burst, newest first, or just itself.
+    public func burst(of id: RollItem.ID) -> [RollItem.ID] {
+        guard let burst = bursts[id] else { return [id] }
+        return items.lazy.map(\.id).filter { bursts[$0] == burst }
+    }
+
+    /// The five-star pictures of this visit: the new ones, or the older ones when none are new.
+    public var fiveStars: [RollItem] {
+        let all = items.filter { mark($0) == .pick }, fresh = all.filter { new.contains($0.id) }
+        return fresh.isEmpty ? all : fresh
     }
 
     public var newCount: Int { new.count }
-    public var newStarredCount: Int { items.count { $0.rating == 5 && new.contains($0.id) } }
+    public var newFiveStarCount: Int { items.count { new.contains($0.id) && mark($0) == .pick } }
 
-    /// New five-star pictures if there are any, else everything new, else the whole card with the latest session first.
-    public var firstFilter: RollFilter {
-        if newStarredCount > 0 { return .starred }
-        return new.isEmpty ? .all : .new
+    /// The rows of a pile. With what is `shown` and the picture in view, nothing moves under the person's hands: see
+    /// `PickOrder`. The picture in view stays in its place until the person moves on, also when it left the pile.
+    public func rows(_ pile: PickPile, shown: [Row] = [], current: RollItem.ID? = nil) -> [Row] {
+        let candidates = (pile == .picks ? fiveStars : items).map { item in
+            let score = scores[item.id]
+            return PickCandidate(item.id, mark: mark(item), cameraStars: item.rating, burst: bursts[item.id], score: score?.value,
+                                 isWeak: score?.isWeak ?? false, isHandled: !new.contains(item.id))
+        }
+        var rows = PickOrder.rows(pile, of: candidates, shown: shown, current: current)
+        guard let current, places[current] != nil, let was = shown.firstIndex(where: { $0.members.contains(current) }) else { return rows }
+        if let now = rows.firstIndex(where: { $0.members.contains(current) }) {
+            // A better picture of the burst may be known by now, but this is the one on screen.
+            rows[now].members = [current] + rows[now].members.filter { $0 != current }
+            rows[now].id = current
+        } else {
+            let places = Dictionary(rows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let before = shown[..<was].last { places[$0.id] != nil }.flatMap { places[$0.id] }
+            var row = shown[was]
+            row.id = current
+            row.members = [current]
+            rows.insert(row, at: before.map { $0 + 1 } ?? 0)
+        }
+        return rows
+    }
+
+    /// The new five-star pictures if there are any, else what is still to review, else the whole card.
+    public var firstPile: PickPile {
+        if newFiveStarCount > 0 { return .picks }
+        return rows(.review).isEmpty ? .all : .review
     }
 
     public static func sessions(_ items: [RollItem]) -> [Session] {
@@ -251,6 +328,117 @@ public struct DeskSources: Sendable {
     public func isInPlace(_ id: RollItem.ID) -> Bool { !listed.contains(id) && received[id] != nil }
 }
 
+/// The pile on screen: its rows in order, and the bursts that were opened.
+public struct DeskPile: Equatable, Sendable {
+    /// One place in the filmstrip.
+    public struct Picture: Equatable, Identifiable, Sendable {
+        public var id: RollItem.ID
+        /// How many pictures it stands for: more than one for a burst nobody opened.
+        public var count: Int
+    }
+
+    public private(set) var rows: [DeskRoll.Row] = []
+    public private(set) var pictures: [Picture] = []
+    private var opened: Set<RollItem.ID> = []
+    /// The row of every picture, also of the ones a closed burst keeps out of sight.
+    private var row: [RollItem.ID: Int] = [:]
+    private var place: [RollItem.ID: Int] = [:]
+
+    public init() {}
+
+    public mutating func show(_ rows: [DeskRoll.Row], in roll: DeskRoll) {
+        self.rows = rows
+        pictures = rows.flatMap { row in
+            guard isOpen(row) else { return [Picture(id: row.id, count: row.members.count)] }
+            return row.members.sorted { roll.place($0) < roll.place($1) }.map { Picture(id: $0, count: 1) }
+        }
+        row = [:]
+        for (index, entry) in rows.enumerated() { for member in entry.members { row[member] = index } }
+        place = Dictionary(pictures.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    public mutating func open(_ burst: [RollItem.ID]) { opened.formUnion(burst) }
+
+    public func isOpen(_ row: DeskRoll.Row) -> Bool { row.members.count > 1 && !opened.isDisjoint(with: row.members) }
+    public func row(of id: RollItem.ID) -> DeskRoll.Row? { row[id].map { rows[$0] } }
+    public func contains(_ id: RollItem.ID) -> Bool { place[id] != nil }
+
+    /// The picture `step` rows away, or the last one there is.
+    public func moved(from id: RollItem.ID?, by step: Int) -> RollItem.ID? {
+        guard !rows.isEmpty else { return nil }
+        guard let now = id.flatMap({ row[$0] }) else { return rows.first?.id }
+        let next = min(rows.count - 1, max(0, now + step))
+        return next == now ? id : rows[next].id
+    }
+
+    /// The next place in the filmstrip, also inside an opened burst.
+    public func neighbour(of id: RollItem.ID, by step: Int) -> RollItem.ID? {
+        place[id].map { $0 + step }.flatMap { pictures.indices.contains($0) ? pictures[$0].id : nil }
+    }
+
+    /// Where to go once `ids` are decided: the next picture after them, or the last one before them.
+    public func next(after ids: Set<RollItem.ID>) -> RollItem.ID? {
+        guard let last = ids.compactMap({ place[$0] }).max() else { return nil }
+        return pictures[(last + 1)...].first { !ids.contains($0.id) }?.id ?? pictures[..<last].last { !ids.contains($0.id) }?.id
+    }
+
+    /// The pictures to have ready: several ahead in the direction of travel and one behind, nearest first.
+    public func near(_ id: RollItem.ID, going direction: Int, ahead: Int = 6) -> [RollItem.ID] {
+        guard let now = place[id] else { return [] }
+        let step = direction < 0 ? -1 : 1
+        return ((1...ahead).map { now + $0 * step } + [now - step]).filter(pictures.indices.contains).map { pictures[$0].id }
+    }
+
+    /// Everything from one picture to another, in the order of the filmstrip.
+    public func between(_ one: RollItem.ID, _ other: RollItem.ID) -> [RollItem.ID] {
+        guard let from = place[one], let to = place[other] else { return [] }
+        return pictures[min(from, to)...max(from, to)].map(\.id)
+    }
+}
+
+/// The marks of this visit, for undo.
+public struct DeskMarkHistory: Sendable {
+    public struct Step: Equatable, Sendable {
+        /// Nil: nothing was chosen in Lutty.
+        public var before: [RollItem.ID: MediaMark?]
+        public var after: [RollItem.ID: MediaMark?]
+        /// Dealt with on an earlier visit, and wanted again since this step.
+        public var returned: Set<RollItem.ID>
+        public var current: RollItem.ID
+        public var pile: PickPile
+    }
+
+    private static let limit = 500
+    private var done: [Step] = [], undone: [Step] = []
+
+    public init() {}
+
+    /// Nil when nothing changes.
+    public mutating func record(_ mark: MediaMark, on ids: [RollItem.ID], in roll: DeskRoll, current: RollItem.ID, pile: PickPile) -> Step? {
+        let changed = ids.filter { roll.mark($0) != mark }
+        guard !changed.isEmpty else { return nil }
+        let step = Step(before: Dictionary(uniqueKeysWithValues: changed.map { ($0, roll.chosen[$0]) }),
+                        after: Dictionary(uniqueKeysWithValues: changed.map { ($0, .some(mark)) }),
+                        returned: mark == .pick ? Set(changed).subtracting(roll.new) : [], current: current, pile: pile)
+        done.append(step)
+        done.removeFirst(max(0, done.count - Self.limit))
+        undone = []
+        return step
+    }
+
+    public mutating func undo() -> Step? {
+        guard let step = done.popLast() else { return nil }
+        undone.append(step)
+        return step
+    }
+
+    public mutating func redo() -> Step? {
+        guard let step = undone.popLast() else { return nil }
+        done.append(step)
+        return step
+    }
+}
+
 /// When to try again to have the camera report new photos.
 public struct DeskCaptureRetry: Sendable {
     public struct Conditions: Equatable, Sendable {
@@ -311,11 +499,12 @@ public struct DeskLeftovers: Sendable {
     public mutating func handOver() { settings = nil }
 }
 
-/// The picture in view and the ones picked for delivery.
+/// The picture in view, and the ones a Shift selection adds to it. Every key acts on both.
 public struct DeskSelection: Equatable, Sendable {
     public private(set) var current: RollItem.ID?
-    public private(set) var picked: Set<RollItem.ID> = []
-    /// Where a Shift selection began.
+    /// Empty unless more than one picture is selected.
+    public private(set) var range: Set<RollItem.ID> = []
+    /// Where the Shift selection began.
     private var anchor: RollItem.ID?
 
     public init() {}
@@ -323,49 +512,32 @@ public struct DeskSelection: Equatable, Sendable {
     public mutating func show(_ id: RollItem.ID?) {
         current = id
         anchor = id
+        range = []
     }
 
-    public mutating func toggle(_ id: RollItem.ID) {
-        if picked.remove(id) == nil { picked.insert(id) }
-        show(id)
-    }
-
-    /// Picks everything from the anchor to `id`.
-    public mutating func extend(to id: RollItem.ID, in items: [RollItem]) {
-        let start = anchor ?? current ?? id
-        guard let from = items.firstIndex(where: { $0.id == start }), let to = items.firstIndex(where: { $0.id == id }) else {
-            return show(id)
-        }
-        picked.formUnion(items[min(from, to)...max(from, to)].map(\.id))
+    /// Selects everything from the anchor to `id`.
+    public mutating func extend(to id: RollItem.ID, in pile: DeskPile) {
+        let start = anchor.flatMap { pile.contains($0) ? $0 : nil } ?? current ?? id
+        let between = pile.between(start, id)
+        guard !between.isEmpty else { return show(id) }
         current = id
         anchor = start
+        range = between.count > 1 ? Set(between) : []
     }
 
-    public mutating func move(_ step: Int, extending: Bool = false, in items: [RollItem]) {
-        guard !items.isEmpty else { return }
-        let now = items.firstIndex { $0.id == current }
-        let next = items[min(items.count - 1, max(0, (now ?? (step > 0 ? -1 : 1)) + step))].id
-        if extending { extend(to: next, in: items) } else { show(next) }
+    /// Drops what left the pile and keeps a picture in view.
+    public mutating func settle(in pile: DeskPile) {
+        range = range.filter(pile.contains)
+        if range.count < 2 { range = [] }
+        guard let current, pile.contains(current) else { return show(pile.pictures.first?.id) }
     }
-
-    /// Drops what left the card and keeps a picture in view.
-    public mutating func settle(in items: [RollItem], card: [RollItem]) {
-        picked.formIntersection(card.map(\.id))
-        if current == nil || !items.contains(where: { $0.id == current }) { show(items.first?.id) }
-    }
-
-    public mutating func clear() { picked = [] }
 
     /// A picture that just arrived comes into view only when that takes nothing out of the person's hands: Return
     /// must never copy another picture than the one they were looking at.
-    public func givesWay(done: Set<RollItem.ID>) -> Bool {
-        picked.isEmpty && (current.map(done.contains) ?? true)
-    }
+    public func givesWay(done: Set<RollItem.ID>) -> Bool { range.isEmpty && (current.map(done.contains) ?? true) }
 
-    /// What the main button acts on: the picked pictures in card order, or the one in view.
-    public func targets(in card: [RollItem]) -> [RollItem] {
-        card.filter { picked.isEmpty ? $0.id == current : picked.contains($0.id) }
-    }
+    /// The selected pictures, or the one in view.
+    public var targets: Set<RollItem.ID> { range.isEmpty ? current.map { [$0] } ?? [] : range }
 }
 
 // MARK: - Delivery
@@ -448,10 +620,19 @@ public extension RollItem {
 
 public enum DeskCommand: Equatable, Sendable {
     case move(Int, extending: Bool)
-    case pick
+    /// To another picture of the same burst.
+    case step(Int)
+    /// Marks and, except for clearing, moves on.
+    case mark(MediaMark)
+    /// Switches five stars and stays.
+    case toggleStars
+    case undo
+    case redo
+    /// Until the key is let go.
+    case closeLook
     case look(Int)
     case auto
-    case filter(RollFilter)
+    case pile(PickPile)
     /// The one solid button on the screen.
     case main
     case deliver(DeskDestination)
@@ -485,8 +666,13 @@ public struct DeskKey: Equatable, Sendable {
     /// What the key does on this screen. Nil: the desk has no use for it.
     public func command(on screen: DeskScreen) -> DeskCommand? {
         if command, control, !option, !shift, character == "f" { return .fullScreen }
-        guard !option, !control else { return nil }
+        guard !control else { return nil }
+        if option {
+            guard screen == .pick, !command, !shift else { return nil }
+            return code == 123 ? .step(-1) : code == 124 ? .step(1) : nil
+        }
         if command {
+            if screen == .pick, character == "z" { return shift ? .redo : .undo }
             guard !shift else { return nil }
             // It closes what is in front, which is the desk and not the project under it.
             if character == "w" { return .leave }
@@ -510,15 +696,21 @@ public struct DeskKey: Equatable, Sendable {
         case 125: return .look(1)
         case 123 where screen == .pick: return .move(-1, extending: shift)
         case 124 where screen == .pick: return .move(1, extending: shift)
-        case 49: return screen == .pick ? .pick : .shutter
+        case 49: return screen == .pick ? .toggleStars : .shutter
         default: break
         }
         switch character {
         case "a": return .auto
         case "r" where screen == .shoot: return .record
-        case "1", "2", "3":
-            guard screen == .pick else { return nil }
-            return Int(character).flatMap(RollFilter.init(rawValue:)).map(DeskCommand.filter)
+        default: break
+        }
+        guard screen == .pick else { return nil }
+        switch character {
+        case "p", "5": return .mark(.pick)
+        case "x": return .mark(.reject)
+        case "u", "0": return .mark(.unmarked)
+        case "z": return .closeLook
+        case "1", "2", "3": return Int(character).flatMap(PickPile.init(rawValue:)).map(DeskCommand.pile)
         default: return nil
         }
     }

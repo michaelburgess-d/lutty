@@ -19,16 +19,18 @@ struct PickView: View {
                 stage.frame(maxWidth: .infinity, maxHeight: .infinity)
                 DeskFilmstrip(desk: desk)
                 DeskLookRow(desk: desk, photo: desk.lookPhoto).padding(.top, 8)
-                DeskBar(desk: desk) {
-                    if !desk.selection.picked.isEmpty {
-                        LuttyChip("\(desk.selection.picked.count) picked", icon: "xmark.circle.fill",
-                                  detail: "Unpick them all. Space picks the picture in view.", isSelected: true, action: desk.clearPicks)
+                DeskBar(desk: desk, handover: desk.handover) {
+                    let count = desk.selection.range.count
+                    if count > 0 {
+                        LuttyChip("\(count) selected", icon: "xmark.circle.fill",
+                                  detail: "P, X and U mark them all. Click to select only the picture in view.", isSelected: true,
+                                  action: desk.clearRange)
                             .fixedSize()
-                            .accessibilityLabel("Unpick \(desk.selection.picked.count) pictures")
-                            .accessibilityIdentifier("lutty.camera.clearPicks")
+                            .accessibilityLabel("Clear the selection of \(count) pictures")
+                            .accessibilityIdentifier("lutty.camera.clearSelection")
                     }
                 }
-                DeskHints(text: "← → move   Space pick   ↑ ↓ look   A adjust   ↩ \(desk.destination.title(count: 1))   Esc leave")
+                DeskHints(text: "P five stars   X reject   ← → move\(isInBurst ? "   ⌥← ⌥→ burst" : "")   hold Z look closely   Esc leave")
             }
         }
     }
@@ -91,23 +93,39 @@ struct PickView: View {
 
     private var stage: some View {
         ZStack {
-            if let image = desk.shown.image {
-                Image(decorative: image, scale: 2)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.microCornerRadius))
-                    .accessibilityElement()
-                    .accessibilityLabel(spokenPicture)
-                    .accessibilityAddTraits(.isImage)
-                    .accessibilityIdentifier("lutty.camera.picture")
-                    // Over the cable a clip only comes as 160 by 120 pixels, which would be a blur at full size.
-                    .frame(maxWidth: isSmallClip ? 400 : .infinity, maxHeight: isSmallClip ? 300 : .infinity)
-            } else if desk.items.isEmpty {
+            if let image = desk.closeLook?.image ?? desk.shown.image {
+                ZStack {
+                    Image(decorative: image, scale: 2)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.microCornerRadius))
+                        // The one before stays underneath until this one has faded in.
+                        .id(ObjectIdentifier(image))
+                        .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(.linear(duration: 0.01).delay(0.2))))
+                }
+                // One element for every picture, so VoiceOver stays on it from step to step.
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(spokenPicture)
+                .accessibilityAddTraits(.isImage)
+                .accessibilityAction(named: desk.closeLook == nil ? "Look Closely" : "Show the Whole Picture", desk.toggleCloseLook)
+                .accessibilityIdentifier("lutty.camera.picture")
+                // Over the cable a clip only comes as 160 by 120 pixels, which would be a blur at full size.
+                .frame(maxWidth: isSmallClip ? 400 : .infinity, maxHeight: isSmallClip ? 300 : .infinity)
+            } else if desk.rows.pictures.isEmpty {
                 VStack(spacing: 12) {
-                    Text(desk.filter == .new ? "Nothing new" : "No five-star pictures").font(LuttyTheme.emptyStateHeadingFont)
-                    Button("Show All") { desk.choose(.all) }.buttonStyle(LuttyButtonStyle())
-                        .accessibilityIdentifier("lutty.camera.showAll")
+                    Text(desk.pile == .review ? "Nothing left to review" : "No five-star pictures").font(LuttyTheme.emptyStateHeadingFont)
+                    if desk.pile == .picks {
+                        Text("Press P on a picture to give it five stars.").font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
+                    }
+                    HStack(spacing: 10) {
+                        if desk.pile == .picks, desk.counts[.review] ?? 0 > 0 {
+                            Button("Review") { desk.choose(.review) }.buttonStyle(LuttyButtonStyle())
+                                .accessibilityIdentifier("lutty.camera.showReview")
+                        }
+                        Button("Show All") { desk.choose(.all) }.buttonStyle(LuttyButtonStyle())
+                            .accessibilityIdentifier("lutty.camera.showAll")
+                    }
                 }
             } else {
                 Image(systemName: desk.current?.kind == .clip ? "video" : "photo")
@@ -115,11 +133,25 @@ struct PickView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .top) {
+            if let ready = desk.readyText {
+                Text(ready).modifier(DeskOverPicture()).accessibilityIdentifier("lutty.camera.ready")
+            }
+        }
         .overlay(alignment: .bottomLeading) { facts }
         .overlay(alignment: .bottomTrailing) { stageNote }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
     }
+
+    private var burst: (place: Int, count: Int)? {
+        guard let id = desk.selection.current, desk.roll.bursts[id] != nil else { return nil }
+        let burst = desk.burst(of: id)
+        guard burst.count > 1, let place = burst.firstIndex(of: id) else { return nil }
+        return (place + 1, burst.count)
+    }
+
+    private var isInBurst: Bool { burst != nil }
 
     private var isSmallClip: Bool {
         desk.current?.kind == .clip && desk.shown.stage != .full && (desk.shown.image?.width ?? 0) < 400
@@ -129,7 +161,16 @@ struct PickView: View {
         if let item = desk.current {
             HStack(spacing: 8) {
                 Text(item.name).fontWeight(.semibold)
-                if item.rating > 0 { Text(String(repeating: "★", count: min(5, item.rating))) }
+                switch desk.roll.mark(item) {
+                case .pick: Text("★★★★★").foregroundStyle(LuttyTheme.accent).accessibilityLabel("Five stars")
+                case .reject: Text("Rejected").foregroundStyle(LuttyTheme.warning)
+                case .unmarked:
+                    if (1...4).contains(item.rating) {
+                        Text(String(repeating: "★", count: item.rating)).accessibilityLabel("\(item.rating) stars from the camera")
+                    }
+                }
+                if let burst { Text("\(burst.place) of \(burst.count) in a burst") }
+                if let problem = desk.roll.scores[item.id]?.problem { Text(problem).foregroundStyle(LuttyTheme.warning) }
                 if item.hasRAW { Text(item.hasJPEG ? "RAW + JPEG" : "RAW") }
                 if item.kind == .clip {
                     Text(desk.shown.seconds.map { "Clip \(DeskReadout.recordingTime(Int($0.rounded())))" } ?? "Clip")
@@ -215,17 +256,22 @@ struct DeskOverPicture: ViewModifier {
 
 // MARK: - Filmstrip
 
+/// When the picture in view last changed. Nothing is drawn from it.
+private final class LastMove: ObservableObject {
+    var time = ContinuousClock.now
+}
+
 private struct DeskFilmstrip: View {
     @ObservedObject var desk: CameraDesk
+    @StateObject private var moved = LastMove()
 
     var body: some View {
-        let items = desk.items
-        let titles = titles(items)
+        let pictures = desk.rows.pictures, first = pictures.first?.id
         ScrollViewReader { scroll in
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .bottom, spacing: 6) {
-                    ForEach(items) { item in
-                        let title = titles[item.id]
+                    ForEach(pictures) { picture in
+                        let title = desk.titles[picture.id]
                         VStack(alignment: .leading, spacing: 4) {
                             Color.clear.frame(width: DeskFilmTile.size.width, height: 13)
                                 .overlay(alignment: .leading) {
@@ -233,14 +279,11 @@ private struct DeskFilmstrip: View {
                                         Text(title).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary).fixedSize()
                                     }
                                 }
-                            DeskFilmTile(item: item, isCurrent: item.id == desk.selection.current,
-                                         isPicked: desk.selection.picked.contains(item.id), isDone: desk.roll.done.contains(item.id),
-                                         store: desk.tiles, tile: desk.tiles.tile(item.id)) { desk.click(item, modifiers: $0) }
-                                .luttyContextMenu { menu(item) }
+                            if let item = desk.roll[picture.id] { tile(item, count: picture.count) }
                         }
                         // A session is always wide enough for its own title.
-                        .padding(.leading, title != nil && item.id != items.first?.id ? 14 : 0)
-                        .id(item.id)
+                        .padding(.leading, title != nil && picture.id != first ? 14 : 0)
+                        .id(picture.id)
                     }
                     if desk.listing == .reading {
                         ProgressView().controlSize(.small).frame(width: 40, height: DeskFilmTile.size.height)
@@ -253,9 +296,10 @@ private struct DeskFilmstrip: View {
             .frame(height: DeskFilmTile.size.height + 18)
             .onChange(of: desk.selection.current) { _, id in
                 guard let id else { return }
-                luttyWithAnimation(.easeOut(duration: 0.15)) {
-                    scroll.scrollTo(id)
-                }
+                // While an arrow key is held, each step would restart the animation and never get anywhere.
+                let isFast = moved.time.duration(to: .now) < .milliseconds(200)
+                moved.time = .now
+                luttyWithAnimation(isFast ? nil : .easeOut(duration: 0.15)) { scroll.scrollTo(id) }
             }
         }
         .accessibilityElement(children: .contain)
@@ -263,25 +307,35 @@ private struct DeskFilmstrip: View {
         .accessibilityIdentifier("lutty.camera.filmstrip")
     }
 
-    /// A title over the first picture of each session. One that would run into the next is left out.
-    private func titles(_ items: [RollItem]) -> [RollItem.ID: String] {
-        let now = CameraClock(milliseconds: UInt64(max(0, Date.now.timeIntervalSince1970 + Double(TimeZone.current.secondsFromGMT())) * 1000))
-        var titles: [RollItem.ID: String] = [:]
-        for session in DeskRoll.sessions(items) {
-            guard let first = session.items.first else { continue }
-            titles[first.id] = session.items.count > 1 ? DeskRoll.title(session.began, now: now)
-                : String(DeskRoll.title(session.began, now: now).split(separator: " ").dropLast().joined(separator: " "))
-        }
-        return titles
+    private func tile(_ item: RollItem, count: Int) -> some View {
+        let id = item.id
+        return DeskFilmTile(item: item, mark: desk.roll.mark(item), count: count, isCurrent: id == desk.selection.current,
+                            isSelected: desk.selection.range.contains(id), isDone: desk.roll.done.contains(id),
+                            store: desk.tiles, tile: desk.tiles.tile(id), click: { desk.click(id, modifiers: $0) },
+                            openBurst: { desk.openBurst(id) })
+            .luttyContextMenu { menu(item, count: count) }
     }
 
-    private func menu(_ item: RollItem) -> NSMenu {
+    private func menu(_ item: RollItem, count: Int) -> NSMenu {
         let menu = LuttyNativeMenu.menu(title: item.name)
-        let isPicked = desk.selection.picked.contains(item.id)
-        LuttyNativeMenu.addItem(to: menu, title: isPicked ? "Unpick" : "Pick", symbol: "checkmark.circle") { desk.togglePick(item) }
+        let mark = desk.roll.mark(item)
+        if mark != .pick {
+            LuttyNativeMenu.addItem(to: menu, title: "Five Stars", symbol: "star") { desk.mark(.pick, only: item.id) }
+        }
+        if mark != .reject {
+            LuttyNativeMenu.addItem(to: menu, title: "Reject", symbol: "xmark") { desk.mark(.reject, only: item.id) }
+        }
+        if mark != .unmarked {
+            LuttyNativeMenu.addItem(to: menu, title: mark == .pick ? "Clear Stars" : "Take Back Reject", symbol: "arrow.uturn.backward") {
+                desk.mark(.unmarked, only: item.id)
+            }
+        }
         LuttyNativeMenu.addSeparator(to: menu)
+        if count > 1 {
+            LuttyNativeMenu.addItem(to: menu, title: "Show All \(count) of This Burst", symbol: "square.stack") { desk.openBurst(item.id) }
+        }
         LuttyNativeMenu.addItem(to: menu, title: "Mark as Seen", symbol: "eye",
-                                toolTip: "Take it out of New. Nothing changes on the card.") { desk.markSeen(item) }
+                                toolTip: "Take it out of To Review. Nothing changes on the card.") { desk.markSeen(item.id) }
         return menu
     }
 }
@@ -325,6 +379,7 @@ struct DeskLookRow: View {
 
 struct DeskBar<Extra: View>: View {
     @ObservedObject var desk: CameraDesk
+    @ObservedObject var handover: DeskHandover
     /// False in Shoot until there is a photo to send, when the shutter is the solid button.
     var hasTarget = true
     @ViewBuilder let extra: () -> Extra
@@ -348,8 +403,14 @@ struct DeskBar<Extra: View>: View {
 
             extra()
             Spacer(minLength: 4)
+            if handover.progress?.isWaiting == true {
+                Text("The camera is disconnected. The rest follows when it is back.")
+                    .font(LuttyTheme.secondaryFont).lineLimit(2).multilineTextAlignment(.trailing)
+                    .accessibilityIdentifier("lutty.camera.waiting")
+            }
             DeskWorkText(desk: desk)
-            if hasTarget { mainButton }
+            if hasTarget { quickButton }
+            if desk.screen == .pick, handover.progress != nil || desk.isStyling { styleButton }
         }
         .padding(.horizontal, 14)
         .frame(height: 50)
@@ -363,11 +424,16 @@ struct DeskBar<Extra: View>: View {
         }
     }
 
-    private var mainButton: some View {
-        LuttySplitButton(title: desk.destination.title(count: desk.targetCount) + "  ↩", systemImage: desk.destination.symbol,
-                         prominent: true, detail: desk.destination.detail + " Press Return.", menuTitle: "Other Destinations",
-                         menuDetail: "The one you use last becomes this button.", actionIdentifier: "lutty.camera.deliver",
-                         menuIdentifier: "lutty.camera.destinations", action: { desk.deliver(desk.destination) }) {
+    /// Quiet once pictures have five stars, and then for the picture in view.
+    private var quickButton: some View {
+        let isMain = desk.screen == .shoot || (handover.progress == nil && !desk.isStyling)
+        let key = isMain ? "  ↩" : desk.destination.key.map { "  \($0)" } ?? ""
+        return LuttySplitButton(title: desk.destination.title(count: desk.targetCount) + key, systemImage: desk.destination.symbol,
+                                prominent: isMain,
+                                detail: desk.destination.detail + (isMain ? " Press Return." : " This is for the picture in view, or the selected ones."),
+                                menuTitle: "Other Destinations", menuDetail: "The one you use last becomes this button.",
+                                actionIdentifier: "lutty.camera.deliver", menuIdentifier: "lutty.camera.destinations",
+                                action: { desk.deliver(desk.destination) }) {
             ForEach(DeskDestination.allCases) { destination in
                 if destination == .share || destination == .importFiles { Divider() }
                 Button { desk.deliver(destination) } label: {
@@ -380,6 +446,31 @@ struct DeskBar<Extra: View>: View {
         .background(DeskShareAnchor(desk: desk))
     }
 
+    /// Copies the five-star pictures and goes on with all of them.
+    @ViewBuilder private var styleButton: some View {
+        if let progress = handover.progress {
+            Button("Stop", action: handover.stop).buttonStyle(LuttyLinkButtonStyle())
+                .accessibilityLabel("Stop Copying")
+                .accessibilityIdentifier("lutty.camera.style.stop")
+            solidButton(progress.title + (progress.isWaiting && progress.done > 0 ? "  ↩" : ""), action: handover.openNow)
+                .disabled(!progress.isWaiting || progress.done == 0)
+        } else {
+            solidButton(desk.styleTitle + "  ↩", action: desk.style)
+                .optionTooltip(desk.styleTitle, detail: "Copies the pictures with five stars to this Mac, checks them, and opens them "
+                    + "together with this look and crop. Press Return.")
+        }
+    }
+
+    private func solidButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(LuttyTheme.secondaryFont.weight(.semibold)).monospacedDigit().lineLimit(1).padding(.horizontal, 4)
+        }
+        .buttonStyle(LuttyButtonStyle(prominent: true))
+        .fixedSize()
+        .accessibilityLabel(title.replacingOccurrences(of: "  ↩", with: ""))
+        .accessibilityIdentifier("lutty.camera.style")
+    }
+
     private var undeliverable: String? {
         if desk.work.isRunning { return "Wait until this is done, or press Stop." }
         guard desk.targetCount == 0 else { return nil }
@@ -388,10 +479,8 @@ struct DeskBar<Extra: View>: View {
 
     private func menuTitle(_ destination: DeskDestination) -> String {
         let title = destination.title(count: desk.targetCount)
+        if let key = destination.key { return "\(title)   \(key)" }
         return switch destination {
-        case .whatsApp: title + "   ⌘C"
-        case .importFiles: title + "   ⌘S"
-        case .openInLutty: title + "   ⌘O"
         case .instagramPost: title + " (4:5)"
         case .instagramStory: title + " (9:16)"
         default: title

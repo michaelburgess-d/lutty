@@ -20,6 +20,8 @@ struct DeskRecipe: Sendable {
     var look = DeskLook.none
     var auto = false
     var crop = DeskCrop.none
+    /// Tells apart what two recipes make of one picture.
+    var key: String { "\(look.id)|\(auto)|\(crop.rawValue)" }
     /// Where the crop sits, once the picture has been looked at. In the middle until then.
     var cropArea: CGRect?
 
@@ -50,6 +52,50 @@ struct DeskRecipe: Sendable {
     }
 }
 
+/// Pictures that are drawn and ready to show at once, for the one in view and its neighbours.
+@MainActor
+final class DeskReadyPictures {
+    struct Picture {
+        var image: CGImage
+        /// `DeskRecipe.key`
+        var recipe: String
+        /// From the file that will be delivered, not from the camera's small picture.
+        var isFull = false
+        var seconds: Double?
+    }
+
+    private static let limit = 160 << 20
+    private var pictures: [RollItem.ID: Picture] = [:]
+    /// Used longest ago first.
+    private var order: [RollItem.ID] = []
+
+    subscript(_ id: RollItem.ID, _ recipe: DeskRecipe) -> Picture? {
+        guard let picture = pictures[id], picture.recipe == recipe.key else { return nil }
+        touch(id)
+        return picture
+    }
+
+    func keep(_ picture: Picture, for id: RollItem.ID) {
+        pictures[id] = picture
+        touch(id)
+        var bytes = pictures.values.reduce(0) { $0 + $1.image.bytesPerRow * $1.image.height }
+        while bytes > Self.limit, order.count > 1 {
+            guard let old = pictures.removeValue(forKey: order.removeFirst()) else { continue }
+            bytes -= old.image.bytesPerRow * old.image.height
+        }
+    }
+
+    func clear() {
+        pictures = [:]
+        order = []
+    }
+
+    private func touch(_ id: RollItem.ID) {
+        order.removeAll { $0 == id }
+        order.append(id)
+    }
+}
+
 /// Decodes and renders the picture in view, away from the main actor.
 ///
 /// Camera JPEGs and proofs are display pictures and stay so. Only a file that says it is log or RAW gets its own input.
@@ -72,12 +118,6 @@ actor DeskPictures {
     private let engine = GradeEngine()
     private var base: Base?
     private var revision = 0
-
-    /// Opens an encoded preview from the camera, upright.
-    func open(_ data: Data, key: String) throws {
-        let image = try Self.decode(data)
-        try set(image, key: key, input: .display, file: nil)
-    }
 
     /// Opens the file that will be delivered, through the same path a project uses. Returns a clip's length.
     func open(_ file: URL, key: String) async throws -> Double? {
@@ -128,6 +168,31 @@ actor DeskPictures {
             grade = try await engine.preparedGrade(for: file, with: recipe.placed(on: file, engine: engine).grade(input: .display))
         }
         return try draw(engine.render(try Self.decode(data), with: grade))
+    }
+
+    /// A quarter of the width and height of a picture, around `point`, as sharp as the source has it. Neither Auto nor the
+    /// crop is on, because this is for judging focus.
+    func closeUp(_ data: Data, look: DeskLook, at point: CGPoint) throws -> CGImage {
+        try closeUp(try Self.decode(data), look: look, at: point)
+    }
+
+    func closeUp(_ file: URL, look: DeskLook, at point: CGPoint) async throws -> CGImage {
+        var image: CIImage?
+        if file.pathExtension.lowercased() == "arw", let data = try await SonyRawFile.fullSizeJPEG(of: file) {
+            // The camera's own full-size picture, which decodes several times faster than the RAW.
+            let orientation = try await SonyRawFile.read(file)?.orientation ?? 1
+            image = CIImage(data: data)?.oriented(forExifOrientation: Int32(orientation))
+        }
+        try Task.checkCancellation()
+        return try closeUp(try image ?? engine.openStill(file), look: look, at: point)
+    }
+
+    private func closeUp(_ image: CIImage, look: DeskLook, at point: CGPoint) throws -> CGImage {
+        let all = image.extent, size = CGSize(width: all.width / 4, height: all.height / 4)
+        let part = CGRect(x: min(all.maxX - size.width, max(all.minX, all.minX + point.x * all.width - size.width / 2)),
+                          y: min(all.maxY - size.height, max(all.minY, all.minY + point.y * all.height - size.height / 2)),
+                          width: size.width, height: size.height)
+        return try draw(engine.render(image, with: DeskRecipe(look: look).grade(input: .display)).cropped(to: part))
     }
 
     /// The picture in view for the look tiles.

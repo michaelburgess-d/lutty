@@ -192,7 +192,21 @@ struct CameraRollTests {
         // The first import of a day has no folder yet.
         let day = out.root.appending(path: "Lutty/2026-12-22")
         #expect(try await roll.copy(item, .quick, into: day, progress: progress) == [day.appending(path: "DSC00001.JPG")])
+
+        // Fetched ahead, a picture can be copied after the camera is gone, and only what fits is fetched.
+        let cache = RollFileCache(root: out.root.appending(path: "cache"), limit: 1 << 30)
+        let ahead = VolumeRoll(volume: card.root, cache: cache)
+        #expect(try await !VolumeRoll(volume: card.root, cache: RollFileCache(root: out.root.appending(path: "full"), limit: 1)).fetchAhead(item, keeping: []))
+        let clip = try #require(try await all(ahead).first { $0.kind == .clip })
+        #expect(try await ahead.fetchAhead(item, keeping: [item.id]))
+        #expect(cache.existing(item.id, name: "DSC00001.ARW", size: UInt64(try Data(contentsOf: raw).count)) != nil)
         #expect(try card.contents() == before)
+        let hidden = card.root.appendingPathExtension("away"), later = out.root.appending(path: "later")
+        try FileManager.default.moveItem(at: card.root, to: hidden)
+        #expect(Set(try await ahead.copy(item, .all, into: later, progress: progress).map(\.lastPathComponent)) == ["DSC00001.JPG", "DSC00001.ARW"])
+        await #expect(throws: CameraError.self) { _ = try await ahead.copy(clip, .all, into: later, progress: progress) }
+        try FileManager.default.moveItem(at: hidden, to: card.root)
+        #expect(try Data(contentsOf: later.appending(path: "DSC00001.ARW")) == Data(contentsOf: raw))
 
         // A protected picture is marked on the card, and its copy is an ordinary file.
         try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: raw.path)
