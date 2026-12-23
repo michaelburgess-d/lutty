@@ -18,7 +18,8 @@ This file tracks the v0.3.0 backlog and its verification. The numbered sections 
 - **A slow microphone clock isn't corrected until it is half a second out:** a take records how fast each clock ran (`clockDriftPPM`, `clockRateRatio`), but nothing reads those values. When the sound falls 500 ms behind, or a buffer is lost, silence brings it back in step; until then it slips by up to that much. Composite is to correct it from the recorded speeds, once a 30-minute take on real equipment shows that they are right (`DECISIONS.md`).
 - **Unused recording code:** `RecordAVCaptureController` can record a whole take (`RecordAVCaptureAdapter.swift`), but the app and the command line use it only for the microphone meter before a take. Its `start` and `stop` could go.
 - **A long Spot Heal stroke across strong edges looks wrong:** on the RX100 flower photo, a stroke from the window across the leaf to the pot copies from flower petals or leaf edges, and a strong contrast style still shows some blue at its end. Healing no longer makes colours far more vivid than either place (`RetouchKernels.healedColor`), but one source for the whole stroke (`resolveSpotHealOffset`) can't suit it. Choosing a source for each part of a long stroke would. Small spots are fine.
-- **Exports don't keep the Mac awake:** recording does (`beginActivity`), but a long export pauses if the Mac goes to sleep on its own, and carries on when it wakes. Shot detection still counts time asleep towards its two-minute limit (`ShotDetection.swift`).
+- **Shot detection and sleep:** it still counts time asleep towards its two-minute limit (`ShotDetection.swift`).
+- **Thin black line on some Instagram exports:** an Instagram preset with aspect Keep can leave a black line one or two pixels wide on a cropped RAW, in the Export tab and `export batch`. Style & Send and `--aspect set` avoid it.
 
 ## UX overhaul (branch `experiment/ux-overhaul`) · 22 December 2026
 

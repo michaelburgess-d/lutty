@@ -204,7 +204,8 @@ public final class FinishPictures: Sendable {
         try Task.checkCancellation()
         let image = try engine.hold(PreviewMedia.scaled(opened, longEdge: Int(longEdge)))
         let shown = max(image.extent.width, image.extent.height)
-        return Developed(image: image, scale: min(1, shown / max(shown, PictureMetadata.stillProperties(for: photo).longEdge ?? shown)))
+        let full = PictureMetadata.stillProperties(for: photo).size.map { max($0.width, $0.height) } ?? shown
+        return Developed(image: image, scale: min(1, shown / max(shown, full)))
     }
 
     // MARK: Auto
