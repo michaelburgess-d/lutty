@@ -5,7 +5,9 @@
 
 Makes a project of --count copies of one photo, once as RAW and once as JPEG, four in each burst, and deletes them
 afterwards. The copies share their pixels with the original on APFS, so they take almost no space. The hidden, isolated
-Lutty of Scripts/ui-capture opens it, and Cull's mark buttons are pressed at a steady pace, as P does.
+Lutty of Scripts/ui-capture opens it, and P or X is pressed at a steady pace. Nothing here uses accessibility: once a
+program has asked for the window's controls, SwiftUI keeps that list up to date on every step, which roughly doubles the
+work. --accessibility asks for it first, to measure the app as someone using VoiceOver has it.
 
 Needs lutty-cli beside the app or in --cli (`Scripts/dev build --profile complete`), and an optimised build for numbers
 that mean anything. Times come from the app's own --profiling log:
@@ -36,7 +38,7 @@ from benchmark_ui_perf import Log, require_unlocked_screen, rss_mb
 
 ROOT = HERE.parents[1]
 DATE = re.compile(rb"20\d\d:\d\d:\d\d \d\d:\d\d:\d\d")
-PICK, REJECT = r"\|lutty\.cull\.mark\.pick\|", r"\|lutty\.cull\.mark\.reject\|"
+PICK, REJECT = "35 p", "7 x"
 # name, milliseconds between presses, presses
 PACES = [("calm", 1200, 12), ("quick", 330, 24), ("rapid", 160, 30)]
 
@@ -95,32 +97,31 @@ def spread(values: list[float]) -> dict:
             "max": round(q[-1], 1)}
 
 
-def session(app: Path, project: Path, work: Path, name: str, keep: Path | None) -> dict:
+def session(app: Path, project: Path, work: Path, name: str, keep: Path | None, accessibility: bool) -> dict:
     log_path = work / f"{name}.jsonl"
     s = lutty_ui.launch(app, work / "capture", project=project,
                         extra_args=["--profiling", "--profile-output", str(log_path)])
     log, result = Log(log_path), {}
     try:
-        if not s.wait_for(r"\|lutty\.section\.cull\|", 90):
-            raise RuntimeError("The project did not open.")
-        s.press(r"\|lutty\.section\.cull\|", settle=1)
-        if not s.wait_for(PICK, 60):
-            raise RuntimeError("Cull has no mark buttons.")
-        time.sleep(12)
+        opened = time.time() + 90
+        while not any(e["event"] == "viewer.presented" for e in log.events()):
+            if time.time() > opened:
+                raise RuntimeError("The project did not open.")
+        s.cmd("key 8 c opt")  # Cull
+        time.sleep(15)
+        if accessibility:
+            s.labels(r"\|lutty\.")
         for index, (pace, interval, presses) in enumerate(PACES):
             n = log.mark()
             report = work / f"{name}-{pace}.sample.txt"
             seconds = max(2, interval * presses // 1000)
-            press = subprocess.Popen([str(lutty_ui.AX), str(s.pid), "repeat", REJECT if index % 2 else PICK,
-                                      str(presses), str(interval)], stdout=subprocess.PIPE, text=True)
-            # The driver first walks the window, which costs the app time that has nothing to do with picking.
-            while press.poll() is None and not any(e["event"] == "media.select" for e in log.events()[n:]):
-                pass
+            s.cmd(f"repeat {presses} {interval} {REJECT if index % 2 else PICK}")
             subprocess.run(["/usr/bin/sample", str(s.pid), str(seconds), "1", "-mayDie", "-file", str(report)],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            print(f"  {name} {pace}: {press.communicate()[0].strip()}", flush=True)
             time.sleep(2.5)
             seen = steps(log.events()[n:])
+            if seen["steps"] < presses * 0.9:
+                raise RuntimeError(f"Only {seen['steps']} of {presses} presses chose a picture.")
             result[pace] = {
                 "steps": seen["steps"], "missed": seen["missed"], "shown": spread(seen["shown"]),
                 "exact": spread(seen["exact"]), "main": round(main_thread_ms(report) / (seconds * 1000 / interval), 1),
@@ -143,6 +144,7 @@ def main() -> None:
     ap.add_argument("--jpeg", type=Path, help="default: made from --raw at full size")
     ap.add_argument("--count", type=int, default=1000)
     ap.add_argument("--only", choices=["raw", "jpeg"])
+    ap.add_argument("--accessibility", action="store_true", help="measure with the window's controls being read")
     ap.add_argument("--out", type=Path)
     ap.add_argument("--keep", type=Path, help="folder for the logs and main-thread samples")
     a = ap.parse_args()
@@ -167,7 +169,7 @@ def main() -> None:
             project = work / f"{name}.luttyproj"
             subprocess.run([str(a.cli), "project", "init", str(project), "--kind", "edit", "--folder", str(work / name),
                             "--media-mode", "referenced"], check=True, stdout=subprocess.DEVNULL)
-            results[name] = session(a.app.resolve(), project, work, name, a.keep)
+            results[name] = session(a.app.resolve(), project, work, name, a.keep, a.accessibility)
             shutil.rmtree(work / name)
             for pace, r in results[name].items():
                 if pace == "memory":

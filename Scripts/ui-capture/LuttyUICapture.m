@@ -283,6 +283,13 @@ static void handle(NSString *line) {
       [NSApp sendEvent:e];
     }
     gKeyWindow = nil;
+  } else if ([cmd isEqualToString:@"repeat"] && parts.count > 4) {
+    // repeat TIMES MILLISECONDS KEYCODE CHARS [cmd|shift|opt ...]: the same key at a steady pace, without accessibility.
+    NSInteger times = [parts[1] integerValue];
+    NSString *line = [@"key " stringByAppendingString:[[parts subarrayWithRange:NSMakeRange(3, parts.count - 3)] componentsJoinedByString:@" "]];
+    for (NSInteger i = 0; i < times; i++) {
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, i * [parts[2] longLongValue] * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ handle(line); });
+    }
   } else if ([cmd isEqualToString:@"escape"]) {
     NSWindow *target = nil;
     for (NSWindow *x in NSApp.orderedWindows) if (x.isVisible && !x.ignoresMouseEvents) { target = x; break; }

@@ -97,7 +97,7 @@ The injected library:
 - **Holds the button:** `NSEvent.pressedMouseButtons` reports the synthetic button instead of the real mouse, so a drag behaves like a real one.
 - **Presses keys:** Lutty's shortcuts only work in the key window, and this window never is one. While `key` sends its key, the main window says that it is.
 - **Looks past click-through windows:** the shortcut guide draws its badges in a clear window over the main one. Screenshots include it. Clicks, keys, `escape`, `frame` and `scroll` skip any window that ignores the mouse.
-- **Takes commands:** commands arrive in `raw/cmd` (`snap`, `scroll`, `frame`, `unhide`, `escape`, `closepopovers`, `mainmenu`, `windows`, `pick`, `click`, `drag`, `pdrag`, `key`). Every command logs `done <command>` to `raw/snap.log`.
+- **Takes commands:** commands arrive in `raw/cmd` (`snap`, `scroll`, `frame`, `unhide`, `escape`, `closepopovers`, `mainmenu`, `windows`, `pick`, `click`, `drag`, `pdrag`, `key`, `repeat`). Every command logs `done <command>` to `raw/snap.log`.
 
 `lutty-ax.swift` drives the UI through Accessibility actions (`AXPress`, `AXShowMenu` and custom actions such as `Select: …`). These don't activate the app.
 
