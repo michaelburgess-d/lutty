@@ -486,7 +486,7 @@ private struct FinishBar: View {
                 HStack(spacing: 6) {
                     VStack(alignment: .trailing, spacing: 1) {
                         Text(finish.destination.title).font(LuttyTheme.secondaryFont.weight(.medium))
-                        Text("to \(folder?.lastPathComponent ?? "Exports")").font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary)
+                        Text("to \(folder.map { $0.pathComponents.suffix(2).joined(separator: "/") } ?? "Exports")").font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary)
                     }
                     Image(systemName: "chevron.down").font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary)
                 }

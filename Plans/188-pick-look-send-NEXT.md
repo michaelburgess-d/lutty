@@ -89,6 +89,26 @@ Files: `Sources/LuttyApp/Finish/`, `WorkspaceExportRun.swift`, and small named a
 
 A, B and C run side by side in their own worktrees. D starts when one of them is done. The coordinator joins them, runs every test, looks through each screen, and measures again.
 
+## Where it stands now
+
+All four parts are on `main` since 23 December 2026. Measured in the app with 1,000 copies of one photo, on a Mac that was also building:
+
+| Step | RAW | JPEG | Target |
+|---|---|---|---|
+| Next photo appears | 0.04–0.06 s | 0.03–0.04 s | under 0.05 s |
+| Never shown at about 3 a second | 2–3 of 24 | none | none |
+| Main thread busy for each step | 0.11–0.25 s | 0.10–0.37 s | under 0.05 s, **missed** |
+| 42 starred photos from the card to Style & Send | 2.5 s | not measured | |
+| Export those 42 at 2048 px | 20 s | not measured | |
+
+Seen working on a pretend card: opening on ★5, Style, crop, the large view, one photo in the editor and back, leaving one out, undo, and export. Marks were still there after quitting, and the card's files did not change.
+
+**Left to do:**
+- The main thread, most of it the window being laid out again after each step. `benchmark_picking.py --keep` saves the samples. Build with `--debug-info dwarf --no-strip` to see every name.
+- RAW at about 3 a second still skips a few. The app uses about 2.4 GB there, as it did before this plan.
+- Tiles in Style & Send change colour slightly when the exact picture replaces the camera's.
+- Not looked at: Cull's new inspector, hold Z, Check, a narrow window, VoiceOver, and Stop, Retry and Share.
+
 ## Done when
 
 - The table's targets are met for RAW and for JPEG, or the miss and its cause are written down.
