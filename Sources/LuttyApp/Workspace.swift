@@ -2676,9 +2676,17 @@ final class Workspace: ObservableObject {
         didSet { decodedFrame = nil }
     }
     var decodedFrame: (input: InputProfile, image: CIImage)?
+    /// The exact preview of the selected still. Scopes, Auto, face crops, masks and saved pictures read this one.
     var stillImage: CIImage?
+    /// The camera's own picture of the selected still, only for the viewer to draw until `stillImage` is ready.
+    var provisionalStill: CIImage?
+    /// Which way the person last stepped through the media: 1 or -1.
+    var previewStep = 1
+    var previewStepTime: ContinuousClock.Instant?
+    /// The last two steps came close together.
+    var previewStepsQuickly = false
     var stillSourceScale: CGFloat = 1
-    /// The RAW still developed at full resolution, used where the viewer magnifies the reduced preview.
+    /// The still at full resolution, used where the viewer magnifies the reduced preview.
     var fullResolutionStill: (url: URL, lensCorrection: Bool, input: InputProfile, image: CIImage)?
     var fullResolutionStillTask: Task<Void, Never>? {
         didSet { teardownBag.track("fullResolutionStillTask", task: fullResolutionStillTask) }

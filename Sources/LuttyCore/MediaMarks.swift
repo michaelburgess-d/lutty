@@ -1,4 +1,5 @@
 import Foundation
+import LuttyFoundation
 
 /// Pure value store for five-star and reject marks keyed by standardized file path (plan 51).
 ///
@@ -92,6 +93,7 @@ public struct MediaMarkTable: Equatable, Sendable {
     }
 
     public static func pathKey(for url: URL) -> String {
+        // Every tile and count asks for this, and nearly every path is already standard.
         CanonicalPath.standardized(url.path)
     }
 

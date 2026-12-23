@@ -523,6 +523,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var requestedFrame: RenderKey?
     private var lastSubmittedVersion: RenderVersion?
     private let frameSlots = DispatchSemaphore(value: 2)
+    /// The still `drawNewStill` last drew, by the workspace's frame revision.
+    private var drawnStillRevision: Int?
     private let renderQueue = DispatchQueue(label: "Lutty.Viewer.Render", qos: .userInitiated)
     private let renderVersion = OSAllocatedUnfairLock(initialState: RenderVersion())
     /// Bounded redraws after the latest frame fails on the GPU.
@@ -675,6 +677,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         redrawRequest = workspace.viewerRedraw.sink { [weak self] in
             guard let self, let view = self.view else { return }
             self.updateDrawing(in: view)
+            self.drawNewStill(in: view)
         }
         // The viewing transform and surface preference are user defaults; moving to another display or
         // changing its settings can change EDR headroom. Each of these chooses the surface and redraws.
@@ -714,6 +717,15 @@ final class Renderer: NSObject, MTKViewDelegate {
             displayTarget = nil
             view.needsDisplay = true
         }
+    }
+
+    /// Draws a still that has just opened now. The window's own pass comes after every control has caught up with the new
+    /// selection, which takes longer than drawing the picture.
+    private func drawNewStill(in view: MTKView) {
+        guard !workspace.isVideo, workspace.stillImage != nil || workspace.provisionalStill != nil,
+              drawnStillRevision != workspace.frameRevision, view.window != nil else { return }
+        drawnStillRevision = workspace.frameRevision
+        view.draw()
     }
 
     private var drawsOnDemand: Bool { displayLink?.isPaused != false }
@@ -1007,12 +1019,12 @@ final class Renderer: NSObject, MTKViewDelegate {
             pan = .zero
         }
         // At 100% and above, render the visible region from the full-resolution still rather than
-        // magnifying the reduced RAW preview, so detail and spatial filters match export.
+        // magnifying the reduced preview, so detail and spatial filters match export. A JPEG or HEIF decodes quickly,
+        // so its reduced preview is only for stepping, and the picture someone stops at always has every pixel.
         var fullResolution = false
-        if exportPlan == nil, !workspace.isVideo, let still = source,
-           workspace.stillPreviewIsReduced(still),
-           ViewerResolution.needsFullResolution(canvas: grade.cropBounds(in: still.extent), previewIsReduced: true,
-                                                viewport: bounds.size, zoom: zoom, pan: pan),
+        if activeFrameFX == nil, let still = source, workspace.stillPreviewIsReduced,
+           !workspace.isRawStill || exportPlan == nil && ViewerResolution.needsFullResolution(
+               canvas: grade.cropBounds(in: still.extent), previewIsReduced: true, viewport: bounds.size, zoom: zoom, pan: pan),
            let native = workspace.fullResolutionStillImage() {
             source = native
             fullResolution = true

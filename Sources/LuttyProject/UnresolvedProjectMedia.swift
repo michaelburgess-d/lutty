@@ -180,9 +180,8 @@ public struct UnresolvedProjectMedia: Equatable, Sendable {
     ) -> [ProjectMediaRef] {
         var seen: Set<String> = []
         let shown = present.compactMap { url -> (key: String, url: URL)? in
-            let standardized = url.standardizedFileURL
-            let key = LibraryPathKey.normalizedFilePath(standardized.path)
-            return seen.insert(key).inserted ? (key, standardized) : nil
+            let key = LibraryPathKey.normalizedFilePath(url.path)
+            return seen.insert(key).inserted ? (key, url) : nil
         }
         var listed: [String: ProjectMediaRef] = [:]
         var leading: [ProjectMediaRef] = []
@@ -199,7 +198,7 @@ public struct UnresolvedProjectMedia: Equatable, Sendable {
             }
         }
         return leading + shown.flatMap { item -> [ProjectMediaRef] in
-            [listed[item.key] ?? makeRef(item.url)] + (following[item.key] ?? [])
+            [listed[item.key] ?? makeRef(item.url.standardizedFileURL)] + (following[item.key] ?? [])
         }
     }
 }

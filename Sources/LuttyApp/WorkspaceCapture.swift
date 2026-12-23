@@ -23,6 +23,8 @@ extension Workspace {
         // Visible style tiles show their previews in the capture, or the capture fails (`styleTileRendered`).
         if StyleThumbnailReadiness.shared.isRendering { return false }
         if page == .export && exportPreviewPlan == nil { return false }
+        // The camera's own picture is only a stand-in.
+        if provisionalStill != nil { return false }
         // Settings, Help, Batch, AI Generation and Workflows show the shared canvas beside their inspector. Without
         // a live Viewer (nothing selected, or AI Generation previewing a job), they are ready at once (Batch still
         // waits for the media selector's first posters); with media shown in Viewer, they wait for `captureTargetTime`

@@ -2,6 +2,7 @@
 // usage: lutty-ax PID dump [maxDepth]
 //        lutty-ax PID list|actions REGEX            REGEX matches "role|title|description|identifier|h=help|v=value|@x,y wxh[|disabled]"
 //        lutty-ax PID press|menu REGEX [index]      AXPress / AXShowMenu on the index-th match
+//        lutty-ax PID repeat REGEX COUNT MS         AXPress the first match COUNT times, one every MS, walking the tree once
 //        lutty-ax PID perform REGEX ACTION [index]  any action whose name contains ACTION (custom actions too)
 //        lutty-ax PID set REGEX VALUE [index]       set AXValue (number for sliders, text + confirm for fields)
 import ApplicationServices
@@ -56,6 +57,18 @@ let pat = args[3]
 let matches = all.filter { $0.2.range(of: pat, options: [.regularExpression]) != nil }
 if cmd == "actions" { for (i, m) in matches.enumerated() { var names: CFArray?; AXUIElementCopyActionNames(m.1, &names); print(i, ((names as? [String]) ?? []).map { $0.replacingOccurrences(of: "\n", with: " ") }, m.2) }; exit(0) }
 if cmd == "list" { for (i, m) in matches.enumerated() { print(i, m.2) }; exit(0) }
+if cmd == "repeat" {  // walking the tree costs the app far more than a press, so a paced run looks the control up once
+  guard let el = matches.first?.1, let count = Int(args[4]), let pace = Double(args[5]) else { print("NOMATCH \(pat)"); exit(2) }
+  let start = Date()
+  var failed = 0
+  for i in 0..<count {
+    let wait = start.addingTimeInterval(Double(i) * pace / 1000).timeIntervalSinceNow
+    if wait > 0 { Thread.sleep(forTimeInterval: wait) }
+    if AXUIElementPerformAction(el, kAXPressAction as CFString) != .success { failed += 1 }
+  }
+  print("pressed \(count) failed \(failed) in \(Int(Date().timeIntervalSince(start) * 1000)) ms")
+  exit(failed == 0 ? 0 : 4)
+}
 let idxArg = (cmd == "perform" || cmd == "set") ? 5 : 4
 let idx = args.count > idxArg ? Int(args[idxArg])! : 0
 guard idx < matches.count else { print("NOMATCH \(pat) (\(matches.count))"); exit(2) }

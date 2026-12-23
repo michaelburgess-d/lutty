@@ -44,6 +44,10 @@ public struct SonyRawFile: Equatable, Sendable {
     /// Pixel size of the full-size JPEG, or nil when the file has none.
     public let fullSizeJPEGSize: CGSize?
     let fullSizeJPEG: Range<Int64>?
+    /// The camera model, such as `ILCE-7M4`.
+    let model: String?
+    /// The JPEG of about 1616 pixels that the camera shows for this photo.
+    let screenJPEG: Range<Int64>?
 
     /// Reads the directories of the ARW at `url`, or returns nil when it is not one. Runs on a reader queue rather than the
     /// caller's actor.
@@ -94,6 +98,15 @@ public struct SonyRawFile: Equatable, Sendable {
         }
         fullSizeJPEG = jpeg?.0
         fullSizeJPEGSize = jpeg?.1
+
+        // The first directory names a smaller one with the same two tags.
+        model = try main.text(0x0110, source)
+        if let offset = main.integer(0x0201), let length = main.integer(0x0202), (4...Self.maximumJPEG).contains(length),
+           Int64(length) <= source.size - Int64(offset), try source.read(at: Int64(offset), count: 2) == [0xFF, 0xD8] {
+            screenJPEG = Int64(offset)..<Int64(offset) + Int64(length)
+        } else {
+            screenJPEG = nil
+        }
 
         // Offsets inside the maker note count from the start of the file, not of the note.
         let exif = try main.integer(0x8769).flatMap { try Directory(source, at: $0) }

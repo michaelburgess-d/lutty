@@ -145,7 +145,7 @@ struct CullInspectorControls: View {
     // MARK: Bursts and bad pictures
 
     private var bestOfBursts: some View {
-        let count = cull.autoPickChanges().count
+        let count = cull.summary.bestToMark
         let reason: String? = if !workspace.libraryMarksLoaded {
             "Loading marks…"
         } else if count > 0 {
@@ -164,7 +164,7 @@ struct CullInspectorControls: View {
     }
 
     private var rejectBad: some View {
-        let count = cull.rejectFlaggedCount()
+        let count = cull.summary.badToReject
         let reason: String? = if !workspace.libraryMarksLoaded {
             "Loading marks…"
         } else if count > 0 {

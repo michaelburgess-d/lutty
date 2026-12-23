@@ -1045,18 +1045,19 @@ public enum PictureMetadata {
         stillProperties(for: url).focalLength35
     }
 
-    /// Read the dimensions and focal length together when loading a reduced still.
-    public static func stillProperties(for url: URL) -> (longEdge: CGFloat?, focalLength35: Double?) {
+    /// Read the upright dimensions and focal length together when loading a still.
+    public static func stillProperties(for url: URL) -> (size: CGSize?, focalLength35: Double?) {
         guard !GradeEngine.isVideo(url),
               let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, CGImageSourceGetPrimaryImageIndex(source), nil)
                 as? [CFString: Any] else { return (nil, nil) }
         let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 0
         let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue ?? 0
-        let edge = max(width, height)
+        let turn = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        let size = turn > 4 ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
         let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
         let focal = (exif?[kCGImagePropertyExifFocalLenIn35mmFilm] as? NSNumber)?.doubleValue
-        return (edge > 0 ? edge : nil, focal.flatMap { PictureGeometry.focalLengthRange.contains($0) ? $0 : nil })
+        return (width > 0 && height > 0 ? size : nil, focal.flatMap { PictureGeometry.focalLengthRange.contains($0) ? $0 : nil })
     }
 
     /// Detect non-square pixel aspect ratio (SAR) declared by a video container when decoded frames do not already apply it.

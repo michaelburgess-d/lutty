@@ -4,6 +4,7 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **Pictures appear at once** — Stepping through photos shows the next one straight away, using the camera's own picture until the exact preview is ready.
 - **Camera stars** — Photos you gave five stars on the camera are already ★5 when you add them.
 - **Faster Cull** — Three piles, bursts that count once, and one button to style your five-star photos.
 - **Pick on the card** — Sort a card by keyboard with P and X, see each burst as its best picture, and open all your five-star photos with one press of Return.

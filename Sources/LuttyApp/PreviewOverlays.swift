@@ -296,10 +296,8 @@ extension Workspace {
             let crop = ignoringSliderTicks { grade }.normalizedCrop(for: sourceSize)
             shown = CGSize(width: crop.width * sourceSize.width, height: crop.height * sourceSize.height)
         }
-        // A RAW still opens as a reduced preview, but 100% means the pixels in the file.
-        let reduction = !isVideo && stillSourceScale > 0 ? stillSourceScale : 1
         return ViewerZoomScale(
-            picturePixels: CGSize(width: shown.width / reduction, height: shown.height / reduction),
+            picturePixels: shown,
             viewportPixels: viewportSize,
             backingScale: viewportStore.backingScale,
             rule: previewFullscreen
