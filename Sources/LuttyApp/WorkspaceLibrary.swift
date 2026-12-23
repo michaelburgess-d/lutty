@@ -61,19 +61,12 @@ extension Workspace {
         if previousGridOrder != global.profileGridOrder {
             profileGridOrderRevision += 1
         }
-        customStyles = global.customStyles ?? []
         placeNames.load(from: global.placeNames)
         recentFolders = Array(
             global.recentFolders
                 .prefix(LuttySettings.shared.recentFoldersLimit)
                 .map { URL(fileURLWithPath: $0).standardizedFileURL }
         )
-
-        await migrateLegacyMarksIfNeeded(pendingRelinks: global.pendingMarkRelinks)
-
-        // Legacy Composite projects are surfaced on the Project Hub for one-click import instead of being
-        // restored into the live workspace, where they would bleed across projects (Plan 101.2). Startup routing
-        // runs next, before the Hub is shown, and finds them (`refreshProjectHubState()`).
 
         let sampleOutcome = await reconcileSampleMissingFiles(samplesDirectory: samplesDirectory)
 
@@ -249,11 +242,8 @@ extension Workspace {
     }
 
     private func activeCompositeSourceURLs() -> [URL] {
-        var projects = libraryGlobal.compositeProjects ?? []
-        if let active = RecordWorkspace.loaded?.composite.project, !active.sources.isEmpty {
-            projects.append(active)
-        }
-        return compositeSourceURLs(from: projects)
+        guard let active = RecordWorkspace.loaded?.composite.project, !active.sources.isEmpty else { return [] }
+        return compositeSourceURLs(from: [active])
     }
 
     private func mergeSliceWithPendingOverlay(_ loaded: LibraryFolderSlice, keys: Set<String>) {
@@ -708,7 +698,6 @@ extension Workspace {
             textOverlays: edit.textOverlays,
             timeline: edit.timeline,
             shotGrades: edit.shotGrades,
-            moments: edit.moments,
             audio: edit.audio,
             rendering: edit.rendering,
             stabilisation: edit.stabilisation,
@@ -819,8 +808,7 @@ extension Workspace {
         let key = LibraryPathKey.normalizedFilePath(file.path)
         let previous = librarySlice.edits[key]
         let bookmark = previous?.bookmark ?? librarySlice.momentsByFile[key]?.bookmark
-        var edit = libraryEdit(decision, bookmark: bookmark, unknownFields: previous?.unknownFields ?? [:])
-        edit.moments = nil
+        let edit = libraryEdit(decision, bookmark: bookmark, unknownFields: previous?.unknownFields ?? [:])
         librarySlice.edits[key] = edit
         pendingLibraryMutations.setEdit(edit, forFilePath: key)
         if bookmark == nil {
@@ -830,7 +818,7 @@ extension Workspace {
 
     func clipMoments(for file: URL) -> ClipMoments {
         let key = LibraryPathKey.normalizedFilePath(file.path)
-        return librarySlice.momentsByFile[key]?.moments ?? librarySlice.edits[key]?.moments ?? ClipMoments()
+        return librarySlice.momentsByFile[key]?.moments ?? ClipMoments()
     }
 
     func saveMoments(_ moments: ClipMoments, for file: URL) {
@@ -846,11 +834,6 @@ extension Workspace {
             if bookmark == nil, saveEnabled {
                 scheduleBookmarkCapture(for: file, updateEdit: false, updateMoments: true)
             }
-        }
-        if var edit = librarySlice.edits[key], edit.moments != nil {
-            edit.moments = nil
-            librarySlice.edits[key] = edit
-            pendingLibraryMutations.setEdit(edit, forFilePath: key)
         }
         if selection == file, let id = selectedMomentID,
            !moments.moments.contains(where: { $0.id == id && $0.state != .dismissed }) {
@@ -1394,17 +1377,6 @@ extension Workspace {
         }
         librarySlice.marks.removeValue(forKey: key)
         pendingLibraryMutations.removeAllRecords(forFilePath: key)
-        if var pending = libraryGlobal.pendingMarkRelinks {
-            pending.removeAll {
-                LibraryPathKey.normalizedFilePath($0.source) == key
-                    || LibraryPathKey.normalizedFilePath($0.destination) == key
-            }
-            let normalized: [LibrarySnapshot.MarkRelink]? = pending.isEmpty ? nil : pending
-            if libraryGlobal.pendingMarkRelinks != normalized {
-                libraryGlobal.pendingMarkRelinks = normalized
-                pendingLibraryMutations.pendingMarkRelinks = .some(normalized)
-            }
-        }
         workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
         decisions[missing] = nil
         decisions[standardized] = nil
@@ -1474,11 +1446,7 @@ extension Workspace {
               !editHistory.entries.contains(where: { $0.media.contains(canonicalReplacement) }),
               !targetHasMark,
               !targetHasPostNotes,
-              !hasDifferentDefaults,
-              !(libraryGlobal.pendingMarkRelinks ?? []).contains(where: {
-                  LibraryPathKey.normalizedFilePath($0.source) == targetKey
-                      || LibraryPathKey.normalizedFilePath($0.destination) == targetKey
-              }) else {
+              !hasDifferentDefaults else {
             return "\(canonicalReplacement.lastPathComponent) already has edits or marks of its own, so it can’t replace a missing file."
         }
         return nil

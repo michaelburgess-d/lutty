@@ -142,26 +142,8 @@ public actor LibraryStore {
         try withDatabase(writing: true) { try $0.saveMutations(batch) }
     }
 
-    public func migrateLegacyMarks(
-        _ legacyMarks: [String: MediaMark]?,
-        legacyAlreadyMigrated: Bool = false,
-        pendingRelinks: [LibrarySnapshot.MarkRelink]? = nil
-    ) throws -> MediaMarkTable.MigrationResult {
-        try withDatabase(writing: true) {
-            try $0.migrateLegacyMarks(
-                legacyMarks,
-                legacyAlreadyMigrated: legacyAlreadyMigrated,
-                pendingRelinks: pendingRelinks
-            )
-        }
-    }
-
     public func loadSnapshot() throws -> LibrarySnapshot {
         try moves.updated(withDatabase { try $0.loadSnapshot() })
-    }
-
-    public func saveSnapshot(_ snapshot: LibrarySnapshot) throws {
-        try withDatabase(writing: true) { try $0.saveSnapshot(snapshot) }
     }
 
     public func remapFilePaths(_ mapping: [String: String]) throws -> Int {

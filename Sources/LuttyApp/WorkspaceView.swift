@@ -81,7 +81,7 @@ struct WorkspaceView: View {
         let railSide: NavigationRail.Side = isLeft ? .left : .right
         let railTopInset: CGFloat = (isLeft && !workspace.nativeFullscreen && chromeBleed.contains(.top) && navigation.usesFullSizeContentView)
             ? Self.leftBiasTrafficLightInset : 0
-        let recovery = [workspace.libraryRecoveryMessage, workspace.workflow.recoveryMessage].compactMap { $0 }
+        let recovery = [workspace.libraryRecoveryMessage].compactMap { $0 }
         let previewTray = workspace.ignoringSliderTicks { workspace.previewTrayModel(regions: regions) }
         // `InfoTrayHost` builds its own model; only a hidden Inspector folds the info into the Preview tray.
         let foldedInfo = (regions.showsRail && !effectiveShowsInspector && !showsHub)
@@ -309,8 +309,6 @@ struct WorkspaceView: View {
     private func handleRecoveryTap() {
         if workspace.libraryRecoveryMessage != nil {
             workspace.openInspectorSection(workspace.missingFiles.isEmpty ? "media.library" : "media.missing")
-        } else if workspace.workflow.recoveryMessage != nil {
-            workspace.openInspectorSection("workflows.library")
         }
     }
 

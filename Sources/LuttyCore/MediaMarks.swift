@@ -5,24 +5,6 @@ import Foundation
 /// Only non-`.unmarked` entries are stored so the persisted representation stays compact and
 /// wire-compatible with `LibrarySnapshot.marks: [String: MediaMark]?`.
 public struct MediaMarkTable: Equatable, Sendable {
-    public struct PendingRelink: Equatable, Sendable {
-        public let source: String
-        public let destination: String
-        public let mark: MediaMark
-
-        public init(source: String, destination: String, mark: MediaMark) {
-            self.source = source
-            self.destination = destination
-            self.mark = mark
-        }
-    }
-
-    public struct MigrationResult: Equatable, Sendable {
-        public let table: MediaMarkTable
-        public let libraryChanged: Bool
-        public let shouldClearLegacyStore: Bool
-    }
-
     private var storage: [String: MediaMark] = [:]
 
     public init(_ raw: [String: MediaMark]? = nil) {
@@ -46,7 +28,7 @@ public struct MediaMarkTable: Equatable, Sendable {
     public var count: Int { storage.count }
     public var dictionary: [String: MediaMark] { storage }
 
-    /// Nil when empty so optional library fields omit empty state, preserving older snapshot shapes.
+    /// Nil when empty so optional library fields omit empty state.
     public var persistedMarks: [String: MediaMark]? {
         storage.isEmpty ? nil : storage
     }
@@ -95,63 +77,6 @@ public struct MediaMarkTable: Equatable, Sendable {
         storage[sourceKey] = nil
         storage[destinationKey] = mark
         return true
-    }
-
-    /// Loads marks from `libraryMarks`, performing a one-time migration from `legacyMarks` when migration has not
-    /// yet completed. If `libraryMarks` already exists (for example, because the legacy store was unreadable on
-    /// first launch and later became readable), any legacy entries for paths absent from the library are merged
-    /// before clearing the legacy store; library entries win on conflicting paths.
-    /// Any legacy `pendingRelinks` left by a pre-migration relink are also resolved.
-    public static func loadAndMigrate(
-        libraryMarks: [String: MediaMark]?,
-        legacyMarks: [String: MediaMark]?,
-        legacyAlreadyMigrated: Bool,
-        pendingRelinks: [PendingRelink] = []
-    ) -> MigrationResult {
-        let legacyHasEntries = !(legacyMarks?.isEmpty ?? true)
-        var table: MediaMarkTable
-        var libraryChanged = !pendingRelinks.isEmpty
-        let shouldClearLegacyStore: Bool
-
-        if let libraryMarks {
-            table = MediaMarkTable(libraryMarks)
-            if !legacyAlreadyMigrated, let legacyMarks {
-                let legacyTable = MediaMarkTable(legacyMarks)
-                var mergedAny = false
-                for (key, mark) in legacyTable.storage where table.storage[key] == nil {
-                    table.storage[key] = mark
-                    mergedAny = true
-                }
-                if mergedAny { libraryChanged = true }
-                shouldClearLegacyStore = true
-            } else {
-                shouldClearLegacyStore = legacyHasEntries
-            }
-        } else if legacyAlreadyMigrated {
-            table = MediaMarkTable()
-            shouldClearLegacyStore = legacyHasEntries
-        } else {
-            table = MediaMarkTable(legacyMarks)
-            let migratedAny = !table.isEmpty
-            if migratedAny { libraryChanged = true }
-            shouldClearLegacyStore = migratedAny || legacyHasEntries
-        }
-
-        for move in pendingRelinks {
-            let sourceKey = pathKey(forPath: move.source)
-            let destinationKey = pathKey(forPath: move.destination)
-            guard sourceKey != destinationKey,
-                  table.storage[sourceKey] == move.mark,
-                  table.storage[destinationKey] == nil else { continue }
-            table.storage[sourceKey] = nil
-            table.storage[destinationKey] = move.mark
-        }
-
-        return MigrationResult(
-            table: table,
-            libraryChanged: libraryChanged,
-            shouldClearLegacyStore: shouldClearLegacyStore
-        )
     }
 
     public static func historyLabel(for mark: MediaMark) -> String {

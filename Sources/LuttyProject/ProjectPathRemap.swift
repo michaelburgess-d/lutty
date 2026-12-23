@@ -151,18 +151,6 @@ extension ProjectPathRemap {
         next.styles = batch.styles
         if let styles = batch.styles, let moved = try updated(styles) { next.styles = moved }
         next.page = batch.page
-        next.pendingMarkRelinks = batch.pendingMarkRelinks
-        if case .some(.some(let relinks)) = batch.pendingMarkRelinks, let moved = try updated(relinks) {
-            next.pendingMarkRelinks = .some(.some(moved))
-        }
-        next.customStyles = batch.customStyles
-        if case .some(.some(let styles)) = batch.customStyles, let moved = try updated(styles) {
-            next.customStyles = .some(.some(moved))
-        }
-        next.compositeProjects = batch.compositeProjects
-        if case .some(.some(let composites)) = batch.compositeProjects, let moved = try updated(composites) {
-            next.compositeProjects = .some(.some(moved))
-        }
         next.profileGridOrder = batch.profileGridOrder
         if case .some(.some(let order)) = batch.profileGridOrder, let moved = try updated(order) {
             next.profileGridOrder = .some(.some(moved))
@@ -200,15 +188,6 @@ extension ProjectPathRemap {
         }
         batch.recentFolders = try updated(saved.recentFolders)
         batch.styles = try updated(saved.styles)
-        if let relinks = saved.pendingMarkRelinks, let moved = try updated(relinks) {
-            batch.pendingMarkRelinks = .some(.some(moved))
-        }
-        if let styles = saved.customStyles, let moved = try updated(styles) {
-            batch.customStyles = .some(.some(moved))
-        }
-        if let composites = saved.compositeProjects, let moved = try updated(composites) {
-            batch.compositeProjects = .some(.some(moved))
-        }
         if let order = saved.profileGridOrder, let moved = try updated(order) {
             batch.profileGridOrder = .some(.some(moved))
         }
@@ -229,9 +208,6 @@ extension ProjectPathRemap {
         next.defaults = try movedRows(saved.defaults)
         next.recentFolders = try updated(saved.recentFolders) ?? saved.recentFolders
         next.styles = try updated(saved.styles) ?? saved.styles
-        next.pendingMarkRelinks = try saved.pendingMarkRelinks.map { try updated($0) ?? $0 }
-        next.customStyles = try saved.customStyles.map { try updated($0) ?? $0 }
-        next.compositeProjects = try saved.compositeProjects.map { try updated($0) ?? $0 }
         next.profileGridOrder = try saved.profileGridOrder.map { try updated($0) ?? $0 }
         return next
     }
@@ -243,9 +219,6 @@ extension ProjectPathRemap {
         next.defaults = try movedRows(saved.defaults)
         next.recentFolders = try updated(saved.recentFolders) ?? saved.recentFolders
         next.styles = try updated(saved.styles) ?? saved.styles
-        next.pendingMarkRelinks = try saved.pendingMarkRelinks.map { try updated($0) ?? $0 }
-        next.customStyles = try saved.customStyles.map { try updated($0) ?? $0 }
-        next.compositeProjects = try saved.compositeProjects.map { try updated($0) ?? $0 }
         next.profileGridOrder = try saved.profileGridOrder.map { try updated($0) ?? $0 }
         return next
     }

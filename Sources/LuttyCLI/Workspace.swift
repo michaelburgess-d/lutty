@@ -29,7 +29,6 @@ struct Decision: Codable, Equatable {
     var textOverlays: [TextOverlay]?
     var timeline: TimelineEdits?
     var shotGrades: ShotGrades?
-    var moments: ClipMoments?
     var audio: AudioEdits?
     var reelCover: ReelCover?
 
@@ -137,7 +136,6 @@ struct WorkspaceState: Codable {
     var selected: [String] = []
     var current: String?
     var looks: [Look] = []
-    var customStyles: [CustomAdjustmentStyle]? = nil
     var decisions: [String: Decision] = [:]
     var history: WorkspaceHistory?
     var momentsByFile: [String: ClipMoments]?
@@ -163,7 +161,7 @@ struct WorkspaceState: Codable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case folder, files, dropped, removed, selected, current, looks, customStyles, decisions, history, momentsByFile, filter, view, transport, jobs
+        case folder, files, dropped, removed, selected, current, looks, decisions, history, momentsByFile, filter, view, transport, jobs
         case recentFolders, folderDefaults, inheritedDefaults, pausedExportVolumes, marks, cameraLogTags, enhanceByFile, placeNames
         case postNotes, profileGridOrder, stream, compositeProject, recordAttachments
         case storedLastExport = "lastExport"
@@ -380,14 +378,13 @@ struct WorkspaceState: Codable {
     func decision(_ file: String) -> Decision { decisions[file] ?? AdditionalCommands.defaultDecision(file, state: self) }
 
     func moments(for file: String) -> ClipMoments {
-        momentsByFile?[file] ?? decisions[file]?.moments ?? ClipMoments()
+        momentsByFile?[file] ?? ClipMoments()
     }
 
     mutating func setMoments(_ moments: ClipMoments, for file: String) {
         var updated = momentsByFile ?? [:]
         updated[file] = moments.moments.isEmpty ? nil : moments
         momentsByFile = updated.isEmpty ? nil : updated
-        decisions[file]?.moments = nil
     }
 
     func enhanceRecord(for file: String) -> EnhanceRecord { enhanceByFile?[file] ?? EnhanceRecord() }

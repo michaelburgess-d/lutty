@@ -572,8 +572,8 @@ struct Command {
               1...1, values: ["kind", "name", "scope"], flags: ["force"], nameWords: 2),
         .init("project export [OUTPUT] [--plan] [--destination DIR] [--overwrite]",
               0...1, values: ["destination"], flags: ["plan", "overwrite"], nameWords: 2),
-        .init("project import-legacy DEST [--folder DIR] [--recursive] [--kind edit|reel] [--composite-json PATH] [--unify-folder DIR] [--name NAME] [--legacy-db PATH] [--force]",
-              1...1, values: ["folder", "kind", "composite-json", "unify-folder", "name", "legacy-db"], flags: ["recursive", "force"], nameWords: 2),
+        .init("project import DEST [--composite-json PATH] [--unify-folder DIR] [--name NAME] [--force]",
+              1...1, values: ["composite-json", "unify-folder", "name"], flags: ["force"], nameWords: 2),
         .init("project validate PATH", 1...1, nameWords: 2),
     ]
 }

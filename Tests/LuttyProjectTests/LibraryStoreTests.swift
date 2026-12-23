@@ -69,12 +69,27 @@ struct LibraryStoreTests {
             }
             #expect(try await Self.expectRefused(future) == .unsupportedVersion(3))
 
+            // One from Lutty 1.1. Its edits aren't read, and it is left as it was.
+            let old = dir.appending(path: "old.sqlite")
+            try Self.withRawSQLite(at: old) { database throws in
+                try Self.run(database, "CREATE TABLE workspace (id INTEGER PRIMARY KEY, snapshot BLOB); PRAGMA user_version = 1;")
+            }
+            #expect(try await Self.expectRefused(old) == .unsupportedVersion(1))
+
             // The same for a library that Lutty itself made, whose journal is a separate file.
             let ours = dir.appending(path: "ours.sqlite")
             var batch = LibraryMutationBatch()
             batch.extraRequiredCapabilities = ["futureMask.v9"]
             try await Self.saveAndClose(batch, in: ours)
             #expect(try await Self.expectRefused(ours) == .unsupportedCapabilities(["futureMask.v9"]))
+
+            // A list that Lutty has stopped keeping doesn't lock anyone out.
+            let retired = dir.appending(path: "retired.sqlite")
+            batch.extraRequiredCapabilities = LibraryCapability.retired
+            try await Self.saveAndClose(batch, in: retired)
+            let reopened = LibraryStore(file: retired)
+            #expect(try await reopened.loadGlobalState().requiredCapabilities == LibraryCapability.retired)
+            await reopened.close()
             try Self.withRawSQLite(at: ours) { database throws in
                 try Self.run(database, "PRAGMA user_version = 3;")
                 _ = sqlite3_wal_checkpoint_v2(database, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
@@ -89,8 +104,8 @@ struct LibraryStoreTests {
     @Test func everyFieldSurvivesReopeningAndKeepsOlderVersionsOut() async throws {
         let saved = try Self.fullLibrary()
         let edit = try #require(saved.edits["/Shoot/A.mp4"])
-        // A field added to the library needs a value here too. Moments have a table of their own.
-        #expect(Self.emptyFields(of: edit) == ["moments"])
+        // A field added to the library needs a value here too.
+        #expect(Self.emptyFields(of: edit).isEmpty)
         #expect(Self.emptyFields(of: saved).isEmpty)
 
         try await TempDirectory.withTemporaryDirectory(prefix: "lutty-library-store") { dir in
@@ -98,26 +113,19 @@ struct LibraryStoreTests {
             let file = dir.appending(path: "lib%20?query#frag.sqlite")
             try await Self.saveAndClose(Self.batch(saving: saved), in: file)
             let store = LibraryStore(file: file)
-            var expected = saved
-            expected.unknownFields = [:] // Only a whole snapshot carries these.
             let loaded = try await store.loadSnapshot()
-            #expect(loaded.edits == expected.edits)
-            #expect(loaded == expected)
+            #expect(loaded.edits == saved.edits)
+            #expect(loaded == saved)
             #expect(try await store.loadGlobalState().requiredCapabilities == LibraryCapability.supported)
             await store.checkpointAndClose()
             Self.removeJournal(of: file)
-
-            let whole = LibraryStore(file: dir.appending(path: "whole.sqlite"))
-            try await whole.saveSnapshot(saved)
-            #expect(try await whole.loadSnapshot() == saved)
-            await whole.checkpointAndClose()
 
             // A version of Lutty without one of the features would drop its edits, so it may not open the library.
             for capability in LibraryCapability.supported.sorted() {
                 let older = LibraryCapability.supported.subtracting([capability])
                 #expect(try await Self.expectRefused(file, supportedCapabilities: older) == .unsupportedCapabilities([capability]))
             }
-            var plain = LibraryMutationBatch(customStyles: .some(nil), compositeProjects: .some(nil))
+            var plain = LibraryMutationBatch()
             plain.setEdit(LibrarySnapshot.Edit(look: "plain"), forFilePath: "/Shoot/A.mp4")
             try await Self.saveAndClose(plain, in: file)
             let older = LibraryStore(file: file, supportedCapabilities: [])
@@ -586,8 +594,6 @@ struct LibraryStoreTests {
                 "futureBool": .bool(true), "futureInt": .int(42), "futureDouble": .double(3.25),
                 "futureNested": .object(["flag": .bool(false), "items": .array([.int(1), .string("two"), .null])]),
             ])
-        var contrast = PictureAdjustments()
-        contrast.contrast = 0.2
         return LibrarySnapshot(
             edits: ["/Shoot/A.mp4": edit],
             momentsByFile: ["/Shoot/B.mp4": .init(moments: try .sample(), bookmark: Data([0xCA, 0xFE]))],
@@ -598,15 +604,11 @@ struct LibraryStoreTests {
             page: "picture",
             inheritedDefaults: ["/Shoot/A.mp4": .init(input: InputProfile.display.rawValue, auto: AutoMode.off.rawValue,
                                                       unknownFields: ["futureFlag": .bool(true)])],
-            pendingMarkRelinks: [.init(source: "/Old/clip.mp4", destination: "/New/clip.mp4", mark: .pick)],
             enhanceByFile: ["/Shoot/A.mp4": .declining(.audio)],
             placeNames: ["37.775,-122.419": "San Francisco"],
             marks: ["/Shoot/A.mp4": .pick, "/Shoot/B.mp4": .reject],
-            customStyles: [CustomAdjustmentStyle(name: "Crisp Studio", adjustments: contrast)],
-            compositeProjects: [CompositeProject(name: "Podcast Setup")],
             profileGridOrder: ["/Shoot": ["/Shoot/B.mp4", "/Shoot/A.mp4"]],
-            postNotes: ["/Shoot/A.mp4": PostNotes(caption: "Golden hour", altText: "Portrait")],
-            unknownFields: ["futureRootFlag": .bool(true), "futureRootPayload": .object(["schema": .int(99)])])
+            postNotes: ["/Shoot/A.mp4": PostNotes(caption: "Golden hour", altText: "Portrait")])
     }
 
     /// The changes that save `library` file by file, as the app does.
@@ -616,8 +618,7 @@ struct LibraryStoreTests {
             upsertEnhance: library.enhanceByFile ?? [:], upsertInheritedDefaults: library.inheritedDefaults ?? [:],
             upsertPostNotes: library.postNotes ?? [:], upsertFolderDefaults: library.defaults,
             replacePlaceNames: library.placeNames, recentFolders: library.recentFolders, styles: library.styles,
-            page: library.page, pendingMarkRelinks: library.pendingMarkRelinks, customStyles: library.customStyles,
-            compositeProjects: library.compositeProjects, profileGridOrder: library.profileGridOrder)
+            page: library.page, profileGridOrder: library.profileGridOrder)
     }
 
     /// The fields of `value` that are nil or hold nothing.

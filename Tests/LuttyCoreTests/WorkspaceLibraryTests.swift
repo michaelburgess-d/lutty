@@ -114,7 +114,7 @@ struct WorkspaceLibraryTests {
         #expect(isUnmodified(
             .init(geometry: PictureGeometry(), auto: AutoMode.off.rawValue, picture: PictureAdjustments(), retouch: [],
                   retouchOperations: [], styleLayers: [], textOverlays: [], timeline: TimelineEdits(), shotGrades: ShotGrades(),
-                  moments: ClipMoments(), audio: AudioEdits(), rendering: LogRendering.standard.rawValue,
+                  audio: AudioEdits(), rendering: LogRendering.standard.rawValue,
                   stabilisation: StabilisationSettings(), clipMotion: ClipMotion(), videoFX: []),
             moments: ClipMoments(), mark: .unmarked, enhance: EnhanceRecord(), notes: PostNotes()))
 
@@ -162,7 +162,6 @@ struct WorkspaceLibraryTests {
             ("timeline", .init(timeline: split)),
             ("shot grades", .init(shotGrades: matchedShots)),
             ("audio", .init(audio: muted)),
-            ("moments in the edit", .init(moments: moments)),
             ("stabilisation", .init(stabilisation: StabilisationSettings(enabled: true))),
             ("motion", .init(clipMotion: ClipMotion(preset: .punchIn))),
             ("effects", .init(videoFX: [VideoFXSpan(kind: .zoomPulse)])),

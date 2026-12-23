@@ -102,7 +102,6 @@ public enum MissingMediaResolver {
         public var textOverlays: [TextOverlay]?
         public var timeline: TimelineEdits?
         public var shotGrades: ShotGrades?
-        public var moments: ClipMoments?
         public var audio: AudioEdits?
         public var rendering: String?
         public var stabilisation: StabilisationSettings?
@@ -131,7 +130,6 @@ public enum MissingMediaResolver {
             textOverlays: [TextOverlay]? = nil,
             timeline: TimelineEdits? = nil,
             shotGrades: ShotGrades? = nil,
-            moments: ClipMoments? = nil,
             audio: AudioEdits? = nil,
             rendering: String? = nil,
             stabilisation: StabilisationSettings? = nil,
@@ -159,7 +157,6 @@ public enum MissingMediaResolver {
             self.textOverlays = textOverlays
             self.timeline = timeline
             self.shotGrades = shotGrades
-            self.moments = moments
             self.audio = audio
             self.rendering = rendering
             self.stabilisation = stabilisation
@@ -282,7 +279,6 @@ public enum MissingMediaResolver {
         if let clipMotion = edit.clipMotion, !clipMotion.isNeutral { return false }
         if let videoFX = edit.videoFX, !videoFX.isEmpty { return false }
         if edit.reelCover != nil { return false }
-        if let legacyMoments = edit.moments, !legacyMoments.moments.isEmpty { return false }
         return true
     }
 

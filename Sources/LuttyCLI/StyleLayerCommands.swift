@@ -5,7 +5,7 @@ enum StyleLayerCommands {
     static func run(_ command: Invocation, state: WorkspaceState) throws -> (Any, WorkspaceState?) {
         switch command.command.id {
         case "style custom list":
-            let styles = try loadedCustomStyles(state: state)
+            let styles = CustomStyleStore.shared.load()
             return (["styles": try json(styles)], nil)
         case "style custom save":
             return try saveCustomStyle(command, state: state)
@@ -223,17 +223,6 @@ enum StyleLayerCommands {
         return (result, next)
     }
 
-    private static func loadedCustomStyles(state: WorkspaceState, store: CustomStyleStore = .shared) throws -> [CustomAdjustmentStyle] {
-        if let legacy = state.customStyles, !legacy.isEmpty {
-            do {
-                return try store.mergeLegacyStyles(legacy)
-            } catch let error as LuttyError {
-                throw CLIError.failed("E_OPERATION", error.localizedDescription)
-            }
-        }
-        return store.load()
-    }
-
     private static func saveCustomStyle(_ command: Invocation, state: WorkspaceState, store: CustomStyleStore = .shared) throws -> (Any, WorkspaceState?) {
         let name: String
         do { name = try CustomAdjustmentStyle.validatedName(command.arguments[0]) }
@@ -265,7 +254,7 @@ enum StyleLayerCommands {
             throw CLIError.usage("Adjust at least one control before saving a custom style.")
         }
 
-        let existing = try loadedCustomStyles(state: state, store: store)
+        let existing = store.load()
         let now = Date()
         let style: CustomAdjustmentStyle
         if let match = existing.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
@@ -298,7 +287,7 @@ enum StyleLayerCommands {
     }
 
     private static func applyCustomStyle(_ command: Invocation, state: WorkspaceState, store: CustomStyleStore = .shared) throws -> (Any, WorkspaceState?) {
-        let available = try loadedCustomStyles(state: state, store: store)
+        let available = store.load()
         let style = try resolveCustomStyle(command.arguments[0], in: available)
         let mode = try command.choice(command["mode"] ?? "stack",
                                       from: ["only", "stack", "brush", "brush-out"], label: "mode")
@@ -347,7 +336,7 @@ enum StyleLayerCommands {
         do { newName = try CustomAdjustmentStyle.validatedName(command.arguments[1]) }
         catch { throw CLIError.usage(error.localizedDescription) }
 
-        let styles = try loadedCustomStyles(state: state, store: store)
+        let styles = store.load()
         let target = try resolveCustomStyle(command.arguments[0], in: styles)
         let updatedStyles: [CustomAdjustmentStyle]
         do {
@@ -360,7 +349,7 @@ enum StyleLayerCommands {
     }
 
     private static func deleteCustomStyle(_ command: Invocation, state: WorkspaceState, store: CustomStyleStore = .shared) throws -> (Any, WorkspaceState?) {
-        let styles = try loadedCustomStyles(state: state, store: store)
+        let styles = store.load()
         let target = try resolveCustomStyle(command.arguments[0], in: styles)
         let remaining: [CustomAdjustmentStyle]
         do {

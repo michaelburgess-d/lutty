@@ -258,41 +258,26 @@ def project_lifecycle(cli, root):
     _pcall(cli, edit_proj, "stream", "status", expected=("E_PROJECT_KIND_MISMATCH", 1))
     _pcall(cli, stream_proj, "project", "export", expected=("E_PROJECT_KIND_MISMATCH", 1))
 
-    # 9. project import-legacy (temp legacy DB + temp .composite.json)
-    legacy_db = root / "legacy-library.sqlite"
-    shutil.copy2(edit_proj / "edits.sqlite", legacy_db)
-
-    migrated_folder_proj = root / "MigratedFolder.luttyproj"
-    imported_folder = cli.call(
-        "project", "import-legacy", migrated_folder_proj,
-        "--folder", media_dir,
-        "--kind", "edit",
-        "--legacy-db", legacy_db,
-        "--name", "Migrated Folder",
-        without_workspace=True,
-    )
-    assert imported_folder["kind"] == "mediaEdit" and imported_folder["importedFileCount"] >= 1, imported_folder
-    assert _pcall(cli, migrated_folder_proj, "grade", "show", "--file", photo_a)["look"] == "warm"
-
-    legacy_composite_json = root / "legacy-talk.composite.json"
-    cli.call(
-        "composite", "new", legacy_composite_json,
-        "--content", photo_a,
-        "--name", "Legacy Talk",
-        without_workspace=True,
-    )
-    migrated_comp_proj = root / "MigratedComp.luttyproj"
-    imported_comp = cli.call(
-        "project", "import-legacy", migrated_comp_proj,
-        "--composite-json", legacy_composite_json,
-        "--legacy-db", legacy_db,
-        without_workspace=True,
-    )
+    # 9. project import: a Composite file and a folder of Reel settings become projects.
+    composite_json = root / "talk.composite.json"
+    cli.call("composite", "new", composite_json, "--content", photo_a, "--name", "Talk", without_workspace=True)
+    imported_comp_proj = root / "ImportedComp.luttyproj"
+    imported_comp = cli.call("project", "import", imported_comp_proj, "--composite-json", composite_json,
+                             "--name", "Studio Talk", without_workspace=True)
     assert imported_comp["kind"] == "composite" and imported_comp["sourceCount"] == 1, imported_comp
-    assert imported_comp["importedEditCount"] >= 1, imported_comp
-    assert (migrated_comp_proj / "composite.json").is_file()
-    comp_plan_after = _pcall(cli, migrated_comp_proj, "project", "export", "--plan")
+    assert imported_comp["name"] == "Studio Talk", imported_comp
+    assert json.loads((imported_comp_proj / "composite.json").read_text())["name"] == "Studio Talk"
+    comp_plan_after = _pcall(cli, imported_comp_proj, "project", "export", "--plan")
     assert comp_plan_after["kind"] == "composite" and comp_plan_after["isBlocked"] is False, comp_plan_after
+
+    reel_settings = root / "ReelSettings"
+    reel_settings.mkdir()
+    (reel_settings / "files.json").write_text(json.dumps([str(photo_a)]))
+    (reel_settings / "options.json").write_text("{}")
+    imported_reel = cli.call("project", "import", root / "ImportedReel.luttyproj", "--unify-folder", reel_settings,
+                             without_workspace=True)
+    assert imported_reel["kind"] == "reel" and imported_reel["mediaCount"] == 1, imported_reel
+    cli.call("project", "import", root / "Nothing.luttyproj", without_workspace=True, expected=("E_USAGE", 2))
 
     # 10. Settings for new projects: location and the first presets. Projects made before keep their own.
     def delivery(project):

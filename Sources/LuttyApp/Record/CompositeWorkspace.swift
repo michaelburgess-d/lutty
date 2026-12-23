@@ -287,7 +287,7 @@ final class CompositeWorkspace: ObservableObject {
 
     /// Bridges per-file saved grades/timelines/audio edits from `Workspace` into Composite preview & export.
     var sourceEditsProvider: (([CompositeSource]) -> [String: CompositeSourceEditOverrides])?
-    /// Notifies `Workspace` to persist `CompositeProject` into `LibrarySnapshot.compositeProjects`.
+    /// Notifies `Workspace` to persist `CompositeProject` into the open project.
     var onProjectChanged: ((CompositeProject) -> Void)?
     /// Saves lengths and sound details read from the files themselves. Nobody changed anything, so opening a project
     /// must not make it ask to be saved.

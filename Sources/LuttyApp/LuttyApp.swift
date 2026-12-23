@@ -521,7 +521,7 @@ private struct FileMenuCommands: View {
             Button("Open Project…") { workspace.openProjectPanel() }
                 .menuShortcut(.openProject, in: settings.shortcuts)
                 .disabled(loaded.isDisabled)
-                .help(loaded.tooltip(whenEnabled: "Open an existing .luttyproj project or legacy Composite file."))
+                .help(loaded.tooltip(whenEnabled: "Open an existing .luttyproj project or Composite file."))
 
             Menu("Open Recent") {
                 if recentProjects.isEmpty {
@@ -711,21 +711,21 @@ private struct FileSaveMenuCommands: View {
 
             if hasActiveProject && projectKind == .composite {
                 let compositeBusy = workspace.loadedRecord?.composite.isExporting == true
-                let legacyJSONAvailability = ActionAvailability.firstBlocker([
+                let compositeFileAvailability = ActionAvailability.firstBlocker([
                     loaded,
                     .when(!compositeBusy, disabledReason: "Wait for the Composite export to finish."),
                 ])
                 Button("Export Composite JSON…") {
                     workspace.record.composite.presentSaveProjectJSON()
                 }
-                .disabled(legacyJSONAvailability.isDisabled)
-                .help(legacyJSONAvailability.tooltip(whenEnabled: "Export this Composite project as a standalone legacy .composite.json file for lutty-cli."))
+                .disabled(compositeFileAvailability.isDisabled)
+                .help(compositeFileAvailability.tooltip(whenEnabled: "Export this Composite project as a standalone .composite.json file for lutty-cli."))
 
                 Button("Import Composite JSON…") {
                     workspace.record.composite.presentLoadProjectJSON()
                 }
-                .disabled(legacyJSONAvailability.isDisabled)
-                .help(legacyJSONAvailability.tooltip(whenEnabled: "Import a standalone legacy .composite.json file into this Composite project."))
+                .disabled(compositeFileAvailability.isDisabled)
+                .help(compositeFileAvailability.tooltip(whenEnabled: "Import a standalone .composite.json file into this Composite project."))
             }
 
             Divider()

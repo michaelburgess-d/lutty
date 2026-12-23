@@ -7,11 +7,11 @@ import LuttyProject
 import LuttyWorkflow
 
 /// Clean Workspace bridge for Record › Composite (Plan 80 Stage 1):
-/// connects `LibrarySnapshot.compositeProjects`, per-file saved edit lookup (`CompositeSourceEditOverrides`),
+/// connects the project's `composite.json`, per-file saved edit lookup (`CompositeSourceEditOverrides`),
 /// and Composite keyboard actions without bloating `Workspace.swift`.
 @MainActor
 extension Workspace {
-    /// Connects `RecordWorkspace.composite` to Workspace's saved edits and library snapshot persistence.
+    /// Connects `RecordWorkspace.composite` to Workspace's saved edits and project persistence.
     func configureCompositeBridge(_ recordWorkspace: RecordWorkspace) {
         let composite = recordWorkspace.composite
         composite.sourceEditsProvider = { [weak self, weak composite] sources in
@@ -161,15 +161,6 @@ extension Workspace {
                 guard let self, (self.page == .record || self.isCompositeActive), self.columnRegions.selectorCollapsed else { return }
                 self.objectWillChange.send()
             }
-        if !hasActiveProject, let saved = libraryGlobal.compositeProjects?.first {
-            let sourceURLs = compositeSourceURLs(from: [saved])
-            if !sourceURLs.isEmpty {
-                prefetchLibraryFiles(sourceURLs) { [weak composite] in
-                    composite?.replan(notifyPersistence: false)
-                }
-            }
-            composite.loadSavedProject(saved)
-        }
     }
 
     /// Replays `workflow`'s Composite steps onto `record.composite` as one undoable step (or previews them).
@@ -201,59 +192,16 @@ extension Workspace {
         reportWorkflowStatus(message)
     }
 
-    /// Loads persisted Composite projects from `libraryGlobal` once `loadLibrary()` finishes. Never runs
-    /// with a project mounted: that project's `composite.json` is the live Composite state (Plan 101.2).
-    func restoreCompositeProjectsFromLibrary() {
-        guard !hasActiveProject,
-              let saved = libraryGlobal.compositeProjects?.first,
-              let record = RecordWorkspace.loaded else { return }
-        let composite = record.composite
-        let sourceURLs = compositeSourceURLs(from: [saved])
-        if !sourceURLs.isEmpty {
-            prefetchLibraryFiles(sourceURLs) { [weak composite] in
-                composite?.replan(notifyPersistence: false)
-            }
-        }
-        // Only restore when the active project is still empty.
-        if composite.project.sources.isEmpty && composite.project.scenes.count <= 1 {
-            composite.loadSavedProject(saved)
-        }
-    }
-
-    /// Persists the active `CompositeProject`: into the active project's `composite.json` sidecar while a
-    /// project is mounted, otherwise into the legacy `libraryGlobal.compositeProjects` list (Project Hub).
+    /// Persists the active `CompositeProject` into its project's `composite.json`.
     func persistCompositeProject(_ project: CompositeProject) {
-        if hasActiveProject {
-            let sourceURLs = compositeSourceURLs(from: [project])
-            if !sourceURLs.isEmpty {
-                prefetchLibraryFiles(sourceURLs) {
-                    RecordWorkspace.loaded?.composite.replan(notifyPersistence: false)
-                }
-            }
-            scheduleProjectSidecarSave()
-            return
-        }
-        var list = libraryGlobal.compositeProjects ?? []
-        if let idx = list.firstIndex(where: { $0.id == project.id }) {
-            list[idx] = project
-        } else {
-            list.insert(project, at: 0)
-        }
-        // Keep the 12 most recently touched Composite projects in the library.
-        if list.count > 12 {
-            list = Array(list.prefix(12))
-        }
-        let normalized: [CompositeProject]? = list.isEmpty ? nil : list
+        guard hasActiveProject else { return }
         let sourceURLs = compositeSourceURLs(from: [project])
         if !sourceURLs.isEmpty {
             prefetchLibraryFiles(sourceURLs) {
                 RecordWorkspace.loaded?.composite.replan(notifyPersistence: false)
             }
         }
-        guard libraryGlobal.compositeProjects != normalized else { return }
-        libraryGlobal.compositeProjects = normalized
-        pendingLibraryMutations.compositeProjects = .some(normalized)
-        scheduleLibraryWrite()
+        scheduleProjectSidecarSave()
     }
 
     /// Builds `CompositeSourceEditOverrides` for each source that has saved per-file Lutty edits

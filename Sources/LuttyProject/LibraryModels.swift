@@ -93,8 +93,6 @@ private struct AnyCodingKey: CodingKey {
 public enum LibraryCapability: Sendable {
     public static let smartMasksV1 = "smartMasks.v1"
     public static let shotMatchV1 = "shotMatch.v1"
-    public static let compositeProjectsV1 = "compositeProjects.v1"
-    public static let customStylesV1 = "customStyles.v1"
     public static let stabilisationV1 = "stabilisation.v1"
     public static let reelCoverV1 = "reelCover.v1"
     public static let depthEffectsV1 = "depthEffects.v1"
@@ -104,14 +102,15 @@ public enum LibraryCapability: Sendable {
     public static let supported: Set<String> = [
         smartMasksV1,
         shotMatchV1,
-        compositeProjectsV1,
-        customStylesV1,
         stabilisationV1,
         reelCoverV1,
         depthEffectsV1,
         retouchOperationsV1,
         videoFXAndMotionV1,
     ]
+
+    /// Lists a library no longer keeps. One that still names them opens, and forgets them at its next save.
+    static let retired: Set<String> = ["compositeProjects.v1", "customStyles.v1"]
 
     public static func required(for edit: LibrarySnapshot.Edit) -> Set<String> {
         var result: Set<String> = []
@@ -183,7 +182,7 @@ public enum LibraryPathKey: Sendable {
 }
 
 /// Full persisted library snapshot, wire-compatible with v1 `workspace.snapshot` JSON and lossless for unknown keys.
-public struct LibrarySnapshot: Codable, Sendable, Equatable {
+public struct LibrarySnapshot: Sendable, Equatable {
     /// Persisted folder-level input, Auto, Enhance on Open, and Analyse on Open defaults.
     public struct FolderSettings: Codable, Sendable, Equatable {
         public var input: String?
@@ -275,7 +274,6 @@ public struct LibrarySnapshot: Codable, Sendable, Equatable {
         public var textOverlays: [TextOverlay]?
         public var timeline: TimelineEdits?
         public var shotGrades: ShotGrades?
-        public var moments: ClipMoments?
         public var audio: AudioEdits?
         public var rendering: String?
         public var stabilisation: StabilisationSettings?
@@ -306,7 +304,6 @@ public struct LibrarySnapshot: Codable, Sendable, Equatable {
             textOverlays: [TextOverlay]? = nil,
             timeline: TimelineEdits? = nil,
             shotGrades: ShotGrades? = nil,
-            moments: ClipMoments? = nil,
             audio: AudioEdits? = nil,
             rendering: String? = nil,
             stabilisation: StabilisationSettings? = nil,
@@ -335,7 +332,6 @@ public struct LibrarySnapshot: Codable, Sendable, Equatable {
             self.textOverlays = textOverlays
             self.timeline = timeline
             self.shotGrades = shotGrades
-            self.moments = moments
             self.audio = audio
             self.rendering = rendering
             self.stabilisation = stabilisation
@@ -366,7 +362,6 @@ public struct LibrarySnapshot: Codable, Sendable, Equatable {
             case textOverlays
             case timeline
             case shotGrades
-            case moments
             case audio
             case rendering
             case stabilisation
@@ -399,7 +394,6 @@ public struct LibrarySnapshot: Codable, Sendable, Equatable {
             textOverlays = try container.decodeIfPresent([TextOverlay].self, forKey: .textOverlays)
             timeline = try container.decodeIfPresent(TimelineEdits.self, forKey: .timeline)
             shotGrades = try container.decodeIfPresent(ShotGrades.self, forKey: .shotGrades)
-            moments = try container.decodeIfPresent(ClipMoments.self, forKey: .moments)
             audio = try container.decodeIfPresent(AudioEdits.self, forKey: .audio)
             rendering = try container.decodeIfPresent(String.self, forKey: .rendering)
             stabilisation = try container.decodeIfPresent(StabilisationSettings.self, forKey: .stabilisation)
@@ -437,7 +431,6 @@ public struct LibrarySnapshot: Codable, Sendable, Equatable {
             try container.encodeIfPresent(textOverlays, forKey: .textOverlays)
             try container.encodeIfPresent(timeline, forKey: .timeline)
             try container.encodeIfPresent(shotGrades, forKey: .shotGrades)
-            try container.encodeIfPresent(moments, forKey: .moments)
             try container.encodeIfPresent(audio, forKey: .audio)
             try container.encodeIfPresent(rendering, forKey: .rendering)
             try container.encodeIfPresent(stabilisation, forKey: .stabilisation)
@@ -478,19 +471,6 @@ public struct LibrarySnapshot: Codable, Sendable, Equatable {
         }
     }
 
-    /// Pending mark relink left by a pre-migration relink operation.
-    public struct MarkRelink: Codable, Equatable, Sendable {
-        public let source: String
-        public let destination: String
-        public let mark: MediaMark
-
-        public init(source: String, destination: String, mark: MediaMark) {
-            self.source = source
-            self.destination = destination
-            self.mark = mark
-        }
-    }
-
     public var edits: [String: Edit]
     public var momentsByFile: [String: MomentRecord]?
     public var recentFolders: [String]
@@ -498,16 +478,11 @@ public struct LibrarySnapshot: Codable, Sendable, Equatable {
     public var styles: [String]
     public var page: String?
     public var inheritedDefaults: [String: FolderSettings]?
-    public var pendingMarkRelinks: [MarkRelink]?
     public var enhanceByFile: [String: EnhanceRecord]?
     public var placeNames: [String: String]?
     public var marks: [String: MediaMark]?
-    public var customStyles: [CustomAdjustmentStyle]?
-    public var compositeProjects: [CompositeProject]?
     public var profileGridOrder: [String: [String]]?
     public var postNotes: [String: PostNotes]?
-    /// Unknown top-level fields preserved losslessly across decode/encode round-trips.
-    public var unknownFields: [String: LibraryJSONValue]
 
     public init(
         edits: [String: Edit] = [:],
@@ -517,15 +492,11 @@ public struct LibrarySnapshot: Codable, Sendable, Equatable {
         styles: [String] = [],
         page: String? = nil,
         inheritedDefaults: [String: FolderSettings]? = nil,
-        pendingMarkRelinks: [MarkRelink]? = nil,
         enhanceByFile: [String: EnhanceRecord]? = nil,
         placeNames: [String: String]? = nil,
         marks: [String: MediaMark]? = nil,
-        customStyles: [CustomAdjustmentStyle]? = nil,
-        compositeProjects: [CompositeProject]? = nil,
         profileGridOrder: [String: [String]]? = nil,
-        postNotes: [String: PostNotes]? = nil,
-        unknownFields: [String: LibraryJSONValue] = [:]
+        postNotes: [String: PostNotes]? = nil
     ) {
         self.edits = edits
         self.momentsByFile = momentsByFile
@@ -534,89 +505,11 @@ public struct LibrarySnapshot: Codable, Sendable, Equatable {
         self.styles = styles
         self.page = page
         self.inheritedDefaults = inheritedDefaults
-        self.pendingMarkRelinks = pendingMarkRelinks
         self.enhanceByFile = enhanceByFile
         self.placeNames = placeNames
         self.marks = marks
-        self.customStyles = customStyles
-        self.compositeProjects = compositeProjects
         self.profileGridOrder = profileGridOrder
         self.postNotes = postNotes
-        self.unknownFields = unknownFields
-    }
-
-    private enum CodingKeys: String, CodingKey, CaseIterable {
-        case edits
-        case momentsByFile
-        case recentFolders
-        case defaults
-        case styles
-        case page
-        case inheritedDefaults
-        case pendingMarkRelinks
-        case enhanceByFile
-        case placeNames
-        case marks
-        case customStyles
-        case compositeProjects
-        case profileGridOrder
-        case postNotes
-    }
-
-    private static let knownKeys = Set(CodingKeys.allCases.map(\.rawValue))
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        edits = try container.decode([String: Edit].self, forKey: .edits)
-        momentsByFile = try container.decodeIfPresent([String: MomentRecord].self, forKey: .momentsByFile)
-        recentFolders = try container.decode([String].self, forKey: .recentFolders)
-        defaults = try container.decode([String: FolderSettings].self, forKey: .defaults)
-        styles = try container.decode([String].self, forKey: .styles)
-        page = try container.decodeIfPresent(String.self, forKey: .page)
-        inheritedDefaults = try container.decodeIfPresent([String: FolderSettings].self, forKey: .inheritedDefaults)
-        pendingMarkRelinks = try container.decodeIfPresent([MarkRelink].self, forKey: .pendingMarkRelinks)
-        enhanceByFile = try container.decodeIfPresent([String: EnhanceRecord].self, forKey: .enhanceByFile)
-        placeNames = try container.decodeIfPresent([String: String].self, forKey: .placeNames)
-        marks = try container.decodeIfPresent([String: MediaMark].self, forKey: .marks)
-        customStyles = try container.decodeIfPresent([CustomAdjustmentStyle].self, forKey: .customStyles)
-        compositeProjects = try container.decodeIfPresent([CompositeProject].self, forKey: .compositeProjects)
-        profileGridOrder = try container.decodeIfPresent([String: [String]].self, forKey: .profileGridOrder)
-        postNotes = try container.decodeIfPresent([String: PostNotes].self, forKey: .postNotes)
-
-        let dynamic = try decoder.container(keyedBy: AnyCodingKey.self)
-        var extra: [String: LibraryJSONValue] = [:]
-        for key in dynamic.allKeys where !Self.knownKeys.contains(key.stringValue) {
-            extra[key.stringValue] = try dynamic.decode(LibraryJSONValue.self, forKey: key)
-        }
-        unknownFields = extra
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(edits, forKey: .edits)
-        try container.encodeIfPresent(momentsByFile, forKey: .momentsByFile)
-        try container.encode(recentFolders, forKey: .recentFolders)
-        try container.encode(defaults, forKey: .defaults)
-        try container.encode(styles, forKey: .styles)
-        try container.encodeIfPresent(page, forKey: .page)
-        try container.encodeIfPresent(inheritedDefaults, forKey: .inheritedDefaults)
-        try container.encodeIfPresent(pendingMarkRelinks, forKey: .pendingMarkRelinks)
-        try container.encodeIfPresent(enhanceByFile, forKey: .enhanceByFile)
-        try container.encodeIfPresent(placeNames, forKey: .placeNames)
-        try container.encodeIfPresent(marks, forKey: .marks)
-        try container.encodeIfPresent(customStyles, forKey: .customStyles)
-        try container.encodeIfPresent(compositeProjects, forKey: .compositeProjects)
-        try container.encodeIfPresent(profileGridOrder, forKey: .profileGridOrder)
-        try container.encodeIfPresent(postNotes, forKey: .postNotes)
-
-        if !unknownFields.isEmpty {
-            var dynamic = encoder.container(keyedBy: AnyCodingKey.self)
-            for key in unknownFields.keys.sorted() where !Self.knownKeys.contains(key) {
-                if let value = unknownFields[key] {
-                    try dynamic.encode(value, forKey: AnyCodingKey(key))
-                }
-            }
-        }
     }
 }
 
@@ -626,38 +519,26 @@ public struct LibraryGlobalState: Equatable, Sendable {
     public var defaults: [String: LibrarySnapshot.FolderSettings]
     public var styles: [String]
     public var page: String?
-    public var pendingMarkRelinks: [LibrarySnapshot.MarkRelink]?
     public var placeNames: [String: String]?
-    public var customStyles: [CustomAdjustmentStyle]?
-    public var compositeProjects: [CompositeProject]?
     public var profileGridOrder: [String: [String]]?
     public var requiredCapabilities: Set<String>
-    public var extraUnknownFields: [String: LibraryJSONValue]
 
     public init(
         recentFolders: [String] = [],
         defaults: [String: LibrarySnapshot.FolderSettings] = [:],
         styles: [String] = [],
         page: String? = nil,
-        pendingMarkRelinks: [LibrarySnapshot.MarkRelink]? = nil,
         placeNames: [String: String]? = nil,
-        customStyles: [CustomAdjustmentStyle]? = nil,
-        compositeProjects: [CompositeProject]? = nil,
         profileGridOrder: [String: [String]]? = nil,
-        requiredCapabilities: Set<String> = [],
-        extraUnknownFields: [String: LibraryJSONValue] = [:]
+        requiredCapabilities: Set<String> = []
     ) {
         self.recentFolders = recentFolders
         self.defaults = defaults
         self.styles = styles
         self.page = page
-        self.pendingMarkRelinks = pendingMarkRelinks
         self.placeNames = placeNames
-        self.customStyles = customStyles
-        self.compositeProjects = compositeProjects
         self.profileGridOrder = profileGridOrder
         self.requiredCapabilities = requiredCapabilities
-        self.extraUnknownFields = extraUnknownFields
     }
 }
 
@@ -866,9 +747,6 @@ public struct LibraryMutationBatch: Equatable, Sendable {
     public var recentFolders: [String]?
     public var styles: [String]?
     public var page: String??
-    public var pendingMarkRelinks: [LibrarySnapshot.MarkRelink]??
-    public var customStyles: [CustomAdjustmentStyle]??
-    public var compositeProjects: [CompositeProject]??
     public var profileGridOrder: [String: [String]]??
     public var extraRequiredCapabilities: Set<String>
 
@@ -893,9 +771,6 @@ public struct LibraryMutationBatch: Equatable, Sendable {
         recentFolders: [String]? = nil,
         styles: [String]? = nil,
         page: String?? = nil,
-        pendingMarkRelinks: [LibrarySnapshot.MarkRelink]?? = nil,
-        customStyles: [CustomAdjustmentStyle]?? = nil,
-        compositeProjects: [CompositeProject]?? = nil,
         profileGridOrder: [String: [String]]?? = nil,
         extraRequiredCapabilities: Set<String> = []
     ) {
@@ -919,9 +794,6 @@ public struct LibraryMutationBatch: Equatable, Sendable {
         self.recentFolders = recentFolders
         self.styles = styles
         self.page = page
-        self.pendingMarkRelinks = pendingMarkRelinks
-        self.customStyles = customStyles
-        self.compositeProjects = compositeProjects
         self.profileGridOrder = profileGridOrder
         self.extraRequiredCapabilities = extraRequiredCapabilities
     }
@@ -947,9 +819,6 @@ public struct LibraryMutationBatch: Equatable, Sendable {
             recentFolders == nil &&
             styles == nil &&
             page == nil &&
-            pendingMarkRelinks == nil &&
-            customStyles == nil &&
-            compositeProjects == nil &&
             profileGridOrder == nil &&
             extraRequiredCapabilities.isEmpty
     }
@@ -1141,15 +1010,6 @@ public struct LibraryMutationBatch: Equatable, Sendable {
         }
         if let value = newer.page {
             page = value
-        }
-        if let value = newer.pendingMarkRelinks {
-            pendingMarkRelinks = value
-        }
-        if let value = newer.customStyles {
-            customStyles = value
-        }
-        if let value = newer.compositeProjects {
-            compositeProjects = value
         }
         if let value = newer.profileGridOrder {
             profileGridOrder = value
