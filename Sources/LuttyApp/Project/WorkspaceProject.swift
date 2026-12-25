@@ -164,6 +164,10 @@ extension Workspace {
                     unify.beginNewReel()
                     // A project saved to a chosen place keeps its shape even if it is closed while still empty.
                     if !isScratch, !isCaptureSession { try persistProjectSidecarsNow() }
+                } else if kind == .stream {
+                    record.beginNewStream()
+                    // A saved stream project keeps its Screen starting layout even if closed right away.
+                    if !isScratch, !isCaptureSession { try persistProjectSidecarsNow() }
                 }
                 await addNewProjectMedia(kind, folder: folder, others: mediaURLs)
                 if loadExamples {
