@@ -399,19 +399,22 @@ struct CollectionsInspector: View {
 
     private var saveAsSection: some View {
         let folderName = collections.resolvedExportDirectory?.lastPathComponent ?? "Exports"
-        return LuttyDisclosure("Save As", id: "media.collections.saveAs", detail: collections.format.title) {
+        return LuttyDisclosure("Save As", id: "media.collections.saveAs",
+                               detail: collections.output == .proof ? "PDF" : collections.format.title) {
             LuttySegments(
-                title: "Format",
-                selection: $collections.format,
-                choices: FrameOutputFormat.allCases.map { LuttyChoice($0, $0.title) },
+                title: "Save",
+                selection: $collections.output,
+                choices: CollectionsController.Output.allCases.map { LuttyChoice($0, $0.rawValue) },
                 showsTitle: true,
-                detail: { format in
-                    format == .png
-                        ? "Lossless PNG files at full resolution."
-                        : "Smaller JPEG files at full resolution."
+                detail: { output in
+                    output == .pictures
+                        ? "Saves every picture as its own full-size file."
+                        : "Saves one PDF to look through or share, with a whole picture on each page. It isn’t meant for a printer."
                 }
             )
-            .accessibilityIdentifier("lutty.collections.saveAs.format")
+            .accessibilityIdentifier("lutty.collections.saveAs.output")
+
+            if collections.output == .proof { proofControls } else { pictureControls }
 
             LuttyFormRow("Folder") {
                 HStack(spacing: 6) {
@@ -426,18 +429,67 @@ struct CollectionsInspector: View {
                         collections.chooseDestinationDirectoryPanel()
                     }
                     .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                    .optionTooltip("Choose Folder", detail: "Choose where exported pictures are saved.")
+                    .optionTooltip("Choose Folder", detail: "Choose where the pictures or the proof are saved.")
                     .accessibilityIdentifier("lutty.collections.saveAs.chooseFolder")
                 }
             }
-
-            Toggle("Add a contact sheet", isOn: $collections.includeContactSheet)
-                .optionTooltip(
-                    "Add a Contact Sheet",
-                    detail: "Also saves a numbered contact sheet beside the exported pictures."
-                )
-                .accessibilityIdentifier("lutty.collections.saveAs.contactSheet")
         }
+    }
+
+    @ViewBuilder
+    private var pictureControls: some View {
+        LuttySegments(
+            title: "Format",
+            selection: $collections.format,
+            choices: FrameOutputFormat.allCases.map { LuttyChoice($0, $0.title) },
+            showsTitle: true,
+            detail: { format in
+                format == .png
+                    ? "Lossless PNG files at full resolution."
+                    : "Smaller JPEG files at full resolution."
+            }
+        )
+        .accessibilityIdentifier("lutty.collections.saveAs.format")
+
+        Toggle("Add a contact sheet", isOn: $collections.includeContactSheet)
+            .optionTooltip(
+                "Add a Contact Sheet",
+                detail: "Also saves a numbered contact sheet beside the exported pictures."
+            )
+            .accessibilityIdentifier("lutty.collections.saveAs.contactSheet")
+    }
+
+    @ViewBuilder
+    private var proofControls: some View {
+        LuttyPicker("Page", selection: $collections.proof.page,
+                    choices: CollectionProofOptions.Page.allCases.map { LuttyChoice($0, $0.title) })
+            .optionTooltip("Page", detail: "The size of each page in the PDF.")
+            .accessibilityIdentifier("lutty.collections.saveAs.page")
+
+        if collections.proof.page != .square {
+            LuttySegments(
+                title: "Orientation",
+                selection: $collections.proof.isPortrait,
+                choices: [LuttyChoice(false, "Landscape"), LuttyChoice(true, "Portrait")],
+                showsTitle: true,
+                detail: { $0 ? "Pages are taller than they are wide." : "Pages are wider than they are tall." }
+            )
+            .accessibilityIdentifier("lutty.collections.saveAs.orientation")
+        }
+
+        LuttySlider(
+            title: "Margin",
+            value: $collections.proof.margin,
+            range: CollectionProofOptions.margins,
+            step: 1,
+            readout: String(format: "%.0f mm", collections.proof.margin),
+            resetTo: 15
+        )
+        .accessibilityIdentifier("lutty.collections.saveAs.margin")
+
+        Toggle("Add captions", isOn: $collections.proof.captioned)
+            .optionTooltip("Add Captions", detail: "Puts each picture’s number, file name and time in the bottom margin.")
+            .accessibilityIdentifier("lutty.collections.saveAs.captions")
     }
 
     // MARK: Helpers

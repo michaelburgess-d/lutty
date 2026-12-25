@@ -48,7 +48,15 @@ final class CollectionsController: ObservableObject {
         let directory: URL
         let pictureCount: Int
         let omittedCount: Int
-        let contactSheet: String?
+        /// The PDF, when a proof was saved instead of pictures.
+        var proof: URL?
+        /// Page numbers of a proof printed at fewer than 150 pixels per inch.
+        var lowResolutionPages: [Int] = []
+    }
+
+    enum Output: String, CaseIterable, Sendable {
+        case pictures = "Pictures"
+        case proof = "PDF Proof"
     }
 
     struct LookKey: Hashable {
@@ -116,6 +124,8 @@ final class CollectionsController: ObservableObject {
 
     // MARK: - Export State
 
+    @Published var output: Output = .pictures
+    @Published var proof = CollectionProofOptions()
     @Published var format: FrameOutputFormat = .png
     @Published var destinationDirectory: URL?
     @Published var includeContactSheet = true

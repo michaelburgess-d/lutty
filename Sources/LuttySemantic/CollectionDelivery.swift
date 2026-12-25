@@ -78,12 +78,8 @@ public enum CollectionDelivery {
         for index in written.pictures.indices {
             try Task.checkCancellation()
             guard let placement = placements[written.pictures[index].id] else { continue }
-            let image: CIImage
-            do {
-                image = try await renderer.image(placement, in: collection, credited: options.credited)
-            } catch let error as LuttyError {
-                throw LuttyError.message("Picture \(written.pictures[index].position): \(error.localizedDescription)")
-            }
+            let image = try await draw(placement, at: written.pictures[index].position, in: collection, using: renderer,
+                                       credited: options.credited)
             let file = directory.appending(path: written.pictures[index].filename)
             try autoreleasepool {
                 sheet?.draw(try engine.thumbnail(image, longEdge: 320), for: index)
@@ -113,6 +109,16 @@ public enum CollectionDelivery {
             throw error
         }
         return written
+    }
+
+    /// Draws a picture for a file. A failure says which picture it was.
+    static func draw(_ placement: CollectionPlacement, at position: Int, in collection: MediaCollection,
+                     using renderer: CollectionRenderer, credited: Bool) async throws -> CIImage {
+        do {
+            return try await renderer.image(placement, in: collection, credited: credited)
+        } catch let error as LuttyError {
+            throw LuttyError.message("Picture \(position): \(error.localizedDescription)")
+        }
     }
 
     /// A file replaced while its pictures were drawn would leave a set made from two versions.

@@ -56,6 +56,9 @@ extension CollectionsController {
         let ready = max(0, total - blocked)
         if total == 0 { return "Export Collection" }
         if ready == 0 { return "Export Collection" }
+        if output == .proof {
+            return ready == 1 ? "Save 1-Page Proof" : "Save \(ready)-Page Proof"
+        }
         if blocked > 0 {
             return ready == 1 ? "Export 1 Ready Picture" : "Export \(ready) Ready Pictures"
         }
@@ -63,8 +66,9 @@ extension CollectionsController {
     }
 
     var exportConsequence: String {
-        var parts = [format.title, "full size"]
-        if includeContactSheet { parts.append("contact sheet") }
+        var parts = output == .proof
+            ? ["PDF", proof.page.title, proof.isPortrait ? "portrait" : "landscape"]
+            : [format.title, "full size"] + (includeContactSheet ? ["contact sheet"] : [])
         let folder = resolvedExportDirectory
         if let folder {
             parts.append(Self.shortPath(folder))
@@ -357,7 +361,7 @@ extension CollectionsController {
 
     func revealLastExportInFinder() {
         guard let completion = lastExportCompletion else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([completion.directory])
+        NSWorkspace.shared.activateFileViewerSelecting([completion.proof ?? completion.directory])
     }
 
     func startExport() {
@@ -374,6 +378,10 @@ extension CollectionsController {
         for placement in collection.placements {
             options.excluded[placement.id] = renderError(for: placement)
         }
+        var proofOptions = proof
+        proofOptions.skipsUnavailable = options.skipsUnavailable
+        proofOptions.excluded = options.excluded
+        let proofFile = output == .proof ? freeProofFile(for: collection, in: directory) : nil
 
         let total = exportableCount
         exportError = nil
@@ -382,12 +390,12 @@ extension CollectionsController {
         exportTotal = total
         exporting = true
 
-        let jobTitle = "Export \(collection.name)"
+        let jobTitle = proofFile == nil ? "Export \(collection.name)" : "Proof of \(collection.name)"
         let jobID = workspace.jobs.start(
             jobTitle,
             kind: .export,
             detail: directory.lastPathComponent,
-            outputURL: directory,
+            outputURL: proofFile ?? directory,
             scope: collection.name,
             sourceDestination: .exportQueue,
             cancellation: { [weak self] in
@@ -400,39 +408,43 @@ extension CollectionsController {
         var grades: [String: Grade] = [:]
         for source in collection.sources where edited.contains(source.id) { grades[source.path] = preparedGrade(for: source.url) }
         let currentRenderer = CollectionRenderer { [grades] in grades[$0.path] }
-        let chosenOptions = options
+        let chosenOptions = options, chosenProof = proofOptions
         let project = projectGeneration
         exportTask = Task { [weak self] in
             do {
-                let result = try await CollectionDelivery.export(
-                    collection,
-                    using: currentRenderer,
-                    to: directory,
-                    options: chosenOptions,
-                    progress: { [weak self] done, count in
-                        await self?.exportProgressed(done, of: count, job: jobID, project: project)
-                    }
-                )
+                let progress: @Sendable (Int, Int) async -> Void = { [weak self] done, count in
+                    await self?.exportProgressed(done, of: count, job: jobID, project: project)
+                }
+                let completion: ExportCompletion
+                if let proofFile {
+                    let made = try await CollectionDelivery.proof(
+                        collection, using: currentRenderer, to: proofFile, options: chosenProof, progress: progress)
+                    completion = ExportCompletion(
+                        directory: directory, pictureCount: made.pages.count, omittedCount: made.omitted.count, proof: proofFile,
+                        lowResolutionPages: made.pages.indices.filter { made.lowResolution.contains(made.pages[$0].position) }.map { $0 + 1 })
+                } else {
+                    let made = try await CollectionDelivery.export(
+                        collection, using: currentRenderer, to: directory, options: chosenOptions, progress: progress)
+                    completion = ExportCompletion(
+                        directory: directory, pictureCount: made.pictures.count, omittedCount: made.omitted.count)
+                }
                 // The files are saved, even if Cancel came as they were.
-                self?.exportEnded(ExportCompletion(
-                    directory: directory,
-                    pictureCount: result.pictures.count,
-                    omittedCount: result.omitted.count,
-                    contactSheet: result.contactSheet
-                ), project: project)
-                let noun = result.pictures.count == 1 ? "picture" : "pictures"
+                self?.exportEnded(completion, project: project)
+                let saved = completion.proof ?? directory
+                let noun = completion.proof == nil ? "picture" : "page"
+                let count = "\(completion.pictureCount) \(noun)\(completion.pictureCount == 1 ? "" : "s")"
                 workspace.jobs.finish(
                     jobID,
                     state: .completed,
-                    detail: "Saved \(result.pictures.count) \(noun)",
-                    outputURL: directory,
-                    attachment: ActivityAttachment(resultCount: result.pictures.count),
+                    detail: "Saved \(count)",
+                    outputURL: saved,
+                    attachment: ActivityAttachment(resultCount: completion.pictureCount),
                     actions: ActivityRowActions(onReveal: {
-                        NSWorkspace.shared.activateFileViewerSelecting([directory])
+                        NSWorkspace.shared.activateFileViewerSelecting([saved])
                     })
                 )
                 workspace.succeeded(doing: "export the collection")
-                luttyAnnounce("Exported \(result.pictures.count) \(noun) to \(directory.lastPathComponent)")
+                luttyAnnounce("Saved \(count) to \(saved.lastPathComponent)")
             } catch {
                 self?.exportEnded(nil, project: project)
                 if FailureText.isCancellation(error) || Task.isCancelled {
@@ -513,6 +525,17 @@ extension CollectionsController {
         thumbRevision &+= 1
     }
 
+    /// A proof never replaces an earlier one.
+    private func freeProofFile(for collection: MediaCollection, in directory: URL) -> URL {
+        let name = sanitizedFolderName(collection.name) + " Proof"
+        var file = directory.appending(path: name + ".pdf"), number = 2
+        while FileManager.default.fileExists(atPath: file.path) {
+            file = directory.appending(path: "\(name) \(number).pdf")
+            number += 1
+        }
+        return file
+    }
+
     private func sanitizedFolderName(_ name: String) -> String {
         let cleaned = name
             .replacingOccurrences(of: "/", with: "-")
@@ -523,5 +546,16 @@ extension CollectionsController {
 
     private static func shortPath(_ url: URL) -> String {
         url.standardizedFileURL.pathComponents.filter { $0 != "/" }.suffix(2).joined(separator: "/")
+    }
+}
+
+extension CollectionProofOptions.Page {
+    var title: String {
+        switch self {
+        case .a4: "A4"
+        case .a5: "A5"
+        case .letter: "Letter"
+        case .square: "Square"
+        }
     }
 }

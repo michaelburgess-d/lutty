@@ -31,6 +31,8 @@ public struct CollectionProofOptions: Equatable, Sendable {
     public var captioned = false
     public var credited = false
     public var skipsUnavailable = false
+    /// Pictures to leave out, each with the reason it can’t be drawn.
+    public var excluded: [UUID: String] = [:]
 
     public init() {}
 
@@ -69,6 +71,7 @@ extension CollectionDelivery {
         }
         var export = CollectionExportOptions()
         export.skipsUnavailable = options.skipsUnavailable
+        export.excluded = options.excluded
         let planned = try plan(collection, options: export)
         guard !planned.pictures.isEmpty else { throw LuttyError.message("\(collection.name) has no pictures to print.") }
         guard !exists(file) else { throw LuttyError.message("\(file.lastPathComponent) is already there. Choose another name.") }
@@ -87,7 +90,7 @@ extension CollectionDelivery {
         for (index, picture) in planned.pictures.enumerated() {
             try Task.checkCancellation()
             guard let placement = placements[picture.id] else { continue }
-            let image = try await renderer.image(placement, in: collection, credited: options.credited)
+            let image = try await draw(placement, at: picture.position, in: collection, using: renderer, credited: options.credited)
             let resolution = try autoreleasepool { try pages.add(image, caption: options.captioned ? label(picture) : nil) }
             result.pages[index].resolution = resolution
             if resolution < 150 { result.lowResolution.append(picture.position) }
