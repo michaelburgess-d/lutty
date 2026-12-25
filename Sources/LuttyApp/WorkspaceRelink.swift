@@ -325,7 +325,7 @@ extension Workspace {
             projectSession.deletedVirtualCopies.removeValue(forKey: copy)
             var updated = saved
             updated.edit.bookmark = bookmark ?? (dropsOldBookmark ? nil : updated.edit.bookmark)
-            updated.moments?.bookmark = bookmark ?? (dropsOldBookmark ? nil : updated.moments?.bookmark)
+            updated.moments?.bookmark = bookmark ?? (dropsOldBookmark ? nil : saved.moments?.bookmark)
             projectSession.deletedVirtualCopies[moved] = updated
             let movedKey = LibraryPathKey.normalizedFilePath(moved.path)
             if let name = updated.edit.virtualCopy?.name { VirtualCopyNames.set(name, for: movedKey) }
