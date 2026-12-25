@@ -854,7 +854,6 @@ final class CameraDesk: ObservableObject {
     }
 
     private func arrange(_ items: [RollItem], new: Set<RollItem.ID>) {
-        let wasEmpty = roll.items.isEmpty
         let newest = roll.items.first?.id
         // The same picture keeps one place, whichever way it came.
         roll.replace(items + sources.received(without: items), new: new)
