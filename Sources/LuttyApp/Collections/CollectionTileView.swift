@@ -16,7 +16,8 @@ struct CollectionTileView: View {
     let isSelected: Bool
     let isCurrent: Bool
     let isGridFocused: Bool
-    let isDropTarget: Bool
+    /// The side a dragged picture will land on, while one is over this tile.
+    let dropEdge: HorizontalEdge?
     let thumbnail: CGImage?
     let isUpdating: Bool
     let problemBadge: String?
@@ -57,13 +58,13 @@ struct CollectionTileView: View {
             }
         }
         .luttyFocusRing(isCurrent && isGridFocused, cornerRadius: LuttyTheme.cardCornerRadius)
-        .overlay(alignment: .leading) {
-            if isDropTarget {
+        .overlay(alignment: dropEdge == .trailing ? .trailing : .leading) {
+            if let dropEdge {
                 RoundedRectangle(cornerRadius: LuttyTheme.microCornerRadius)
                     .fill(LuttyTheme.accent)
                     .frame(width: 2)
                     .padding(.vertical, 4)
-                    .offset(x: -5)
+                    .offset(x: dropEdge == .trailing ? 5 : -5)
             }
         }
         .contentShape(Rectangle())
@@ -167,6 +168,12 @@ struct CollectionTileView: View {
                     .foregroundStyle(LuttyTheme.accent)
                     .lineLimit(1)
             }
+
+            Text(sourceName)
+                .font(LuttyTheme.captionFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
 
             Spacer(minLength: 4)
 

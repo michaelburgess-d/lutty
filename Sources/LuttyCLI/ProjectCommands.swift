@@ -530,8 +530,8 @@ enum ProjectCommands {
                 if let problem = RemovedProjectMedia.problem(removing: removedPaths.map { URL(fileURLWithPath: $0) },
                                                              collections: [.mediaEdit, .reel].contains(opened.manifest.kind)
                                                                 ? opened.collections?.files ?? [] : [],
-                                                             clipSequences: opened.manifest.kind.supportsExportTab
-                                                                ? opened.clipSequences?.files ?? [] : []) {
+                                                             clips: opened.manifest.kind.supportsExportTab
+                                                                ? opened.clips?.files ?? [] : []) {
                     throw CLIError.failed("E_MEDIA", problem)
                 }
                 if let problem = RemovedProjectMedia.problem(

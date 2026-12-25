@@ -57,7 +57,9 @@ extension CollectionsController {
         if total == 0 { return "Export Collection" }
         if ready == 0 { return "Export Collection" }
         if output == .proof {
-            return ready == 1 ? "Save 1-Page Proof" : "Save \(ready)-Page Proof"
+            let pageCount = proofPlan(for: collection).pages.count
+            guard pageCount > 0 else { return "Export Collection" }
+            return pageCount == 1 ? "Save 1-Page Proof" : "Save \(pageCount)-Page Proof"
         }
         if blocked > 0 {
             return ready == 1 ? "Export 1 Ready Picture" : "Export \(ready) Ready Pictures"
@@ -70,13 +72,19 @@ extension CollectionsController {
         if output == .proof {
             parts = ["PDF", proof.page.title]
             if proof.page != .square { parts.append(proof.isPortrait ? "portrait" : "landscape") }
+            switch proof.layout {
+            case .single: break
+            case .pair: parts.append("pair")
+            case .contactSheet(let columns): parts.append("contact sheet (\(columns) columns)")
+            }
+            if proof.fills { parts.append("fill") }
             if proof.credited { parts.append("credits") }
         } else {
             parts = [format.title, "full size"] + (includeContactSheet ? ["contact sheet"] : [])
         }
         let folder = resolvedExportDirectory
         if let folder {
-            parts.append(Self.shortPath(folder))
+            parts.append("→ \(Self.shortPath(folder))")
         }
         return parts.joined(separator: " · ")
     }
@@ -434,8 +442,13 @@ extension CollectionsController {
                     let made = try await CollectionDelivery.proof(
                         collection, using: currentRenderer, to: proofFile, options: chosenProof, progress: progress)
                     completion = ExportCompletion(
-                        directory: directory, pictureCount: made.pages.count, omittedCount: made.omitted.count, proof: proofFile,
-                        lowResolutionPages: made.pages.indices.filter { made.lowResolution.contains(made.pages[$0].position) }.map { $0 + 1 })
+                        directory: directory,
+                        pictureCount: made.pages.count,
+                        omittedCount: made.omitted.count,
+                        proof: proofFile,
+                        lowResolutionPages: made.lowResolution,
+                        lowResolutionPictures: made.lowResolutionPictures
+                    )
                 } else {
                     let made = try await CollectionDelivery.export(
                         collection, using: currentRenderer, to: directory, options: chosenOptions, progress: progress)

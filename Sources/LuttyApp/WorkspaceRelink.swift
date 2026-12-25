@@ -210,7 +210,8 @@ extension Workspace {
         return ProjectRelink.useProblem(
             replacement, reel: unifyLoaded ? unify.commit : nil, composite: loadedRecord?.composite.project,
             compositeFolder: loadedRecord?.composite.baseDirectory,
-            collections: collectionsLoaded ? collections.store : nil)
+            collections: collectionsLoaded ? collections.store : nil,
+            clips: clipsLoaded ? clips.store : nil)
     }
 
     /// Whether anything has been done to `file` in this session.

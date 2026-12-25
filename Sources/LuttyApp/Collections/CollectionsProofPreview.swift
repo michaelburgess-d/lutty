@@ -29,10 +29,8 @@ struct CollectionsProofCreditKey: Hashable, Sendable {
     }
 }
 
-/// Identifies one exact rendered proof page; any change to the picture, its order, looks, edits,
-/// credits or page layout produces a different key so stale previews are never shown.
-struct CollectionsProofPageKey: Hashable, Sendable {
-    let collectionID: UUID
+/// Hashable snapshot of one picture slot on a proof page.
+struct CollectionsProofSlotKey: Hashable, Sendable {
     let placementID: UUID
     let position: Int
     let path: String
@@ -43,28 +41,41 @@ struct CollectionsProofPageKey: Hashable, Sendable {
     let collectionLook: CollectionsController.LookKey?
     let editsRevision: Int
     let credit: CollectionsProofCreditKey?
+    let focalXBits: UInt64?
+    let focalYBits: UInt64?
+
+    func showsSamePicture(as other: Self) -> Bool {
+        placementID == other.placementID
+            && path == other.path
+            && revision == other.revision
+            && frame == other.frame
+    }
+}
+
+/// Identifies one exact rendered proof page; any change to a picture, its order, looks, edits,
+/// credits, focal point or page layout produces a different key so stale previews are never shown.
+struct CollectionsProofPageKey: Hashable, Sendable {
+    let collectionID: UUID
+    let pageNumber: Int
+    let slots: [CollectionsProofSlotKey]
     let page: CollectionProofOptions.Page
     let isPortrait: Bool
+    let layout: CollectionPageLayout
+    let fills: Bool
     let marginBits: UInt64
     let captioned: Bool
     let credited: Bool
 
-    /// Whether `other` is this picture on a page of the same shape.
-    func showsSamePicture(as other: Self) -> Bool {
-        collectionID == other.collectionID && placementID == other.placementID && path == other.path
-            && revision == other.revision && frame == other.frame && page == other.page && isPortrait == other.isPortrait
+    /// Whether `other` shows the same pictures on a page of the same shape, so the last render can
+    /// stay visible while the next one draws (for example while dragging Margin or a focal point).
+    func showsSamePage(as other: Self) -> Bool {
+        collectionID == other.collectionID
+            && page == other.page
+            && isPortrait == other.isPortrait
+            && layout == other.layout
+            && slots.count == other.slots.count
+            && zip(slots, other.slots).allSatisfy { $0.showsSamePicture(as: $1) }
     }
-}
-
-struct CollectionsProofPageItem: Identifiable, Equatable {
-    /// 1-based page number in the saved PDF.
-    let pageNumber: Int
-    /// 1-based position in `collection.placements` (matches captions and the CLI).
-    let collectionPosition: Int
-    let placement: CollectionPlacement
-    let source: CollectionSource
-
-    var id: UUID { placement.id }
 }
 
 struct CollectionsProofOmittedItem: Identifiable, Equatable {
@@ -77,8 +88,21 @@ struct CollectionsProofOmittedItem: Identifiable, Equatable {
 }
 
 struct CollectionsProofPlan: Equatable {
-    let pages: [CollectionsProofPageItem]
+    let layout: CollectionProofPageLayout
+    let pages: [CollectionProofPage]
     let omitted: [CollectionsProofOmittedItem]
+}
+
+struct CollectionsProofLowResPage: Identifiable, Equatable {
+    let page: CollectionProofPage
+    let slots: [CollectionProofPreviewPage.SlotResolution]
+
+    var id: Int { page.pageNumber }
+}
+
+struct CollectionsProofIssueSummary: Equatable {
+    let lowResolution: [CollectionsProofLowResPage]
+    let failed: [CollectionProofPage]
 }
 
 /// Single page or facing-page spread indices into `CollectionsProofPlan.pages`.
@@ -130,7 +154,7 @@ struct CollectionsProofSpread: Equatable {
 }
 
 enum CollectionsProofPageDisplayState {
-    /// `last` is the same picture before a change to its look or page, to keep up meanwhile.
+    /// `last` is the same page before a change to its look, margin or focal point, kept up meanwhile.
     case loading(last: CollectionProofPreviewPage?)
     case ready(CollectionProofPreviewPage)
     case failed(String)
@@ -172,10 +196,10 @@ extension CollectionsController {
         }
     }
 
-    /// Mirrors `CollectionDelivery.proof` page planning: ready pictures become pages in order,
-    /// while missing, changed or known unrenderable pictures are listed as omitted.
+    /// Uses the same `CollectionProofPageLayout` as `CollectionDelivery.proof`: ready pictures
+    /// flow into pages and slots without gaps, while missing, changed or failed pictures are omitted.
     func proofPlan(for collection: MediaCollection) -> CollectionsProofPlan {
-        var pages: [CollectionsProofPageItem] = []
+        var readyPictures: [CollectionProofPicture] = []
         var omitted: [CollectionsProofOmittedItem] = []
         for (index, placement) in collection.placements.enumerated() {
             guard let source = collection.source(of: placement) else { continue }
@@ -200,23 +224,30 @@ extension CollectionsController {
                 ))
                 continue
             }
-            pages.append(CollectionsProofPageItem(
-                pageNumber: pages.count + 1,
-                collectionPosition: position,
+            readyPictures.append(CollectionProofPicture(
+                position: position,
                 placement: placement,
                 source: source
             ))
         }
-        return CollectionsProofPlan(pages: pages, omitted: omitted)
+        let layout = CollectionProofPageLayout(proof)
+        let pages = layout.pages(for: readyPictures)
+        return CollectionsProofPlan(layout: layout, pages: pages, omitted: omitted)
     }
 
     func proofCurrentPageIndex(in plan: CollectionsProofPlan) -> Int {
         guard !plan.pages.isEmpty else { return 0 }
         guard let currentID = currentPlacementID else { return 0 }
-        if let index = plan.pages.firstIndex(where: { $0.id == currentID }) { return index }
+        if let index = plan.pages.firstIndex(where: { page in
+            page.slots.contains { $0.placement.id == currentID }
+        }) {
+            return index
+        }
         // A picture without a page gives way to the next one that has one.
         guard let place = activePlacements.firstIndex(where: { $0.id == currentID }) else { return 0 }
-        return plan.pages.firstIndex { $0.collectionPosition > place + 1 } ?? plan.pages.count - 1
+        return plan.pages.firstIndex { page in
+            page.slots.contains { $0.position > place + 1 }
+        } ?? (plan.pages.count - 1)
     }
 
     func proofCurrentSpread(
@@ -249,9 +280,9 @@ extension CollectionsController {
     }
 
     func selectProofPage(at index: Int, in plan: CollectionsProofPlan) {
-        guard plan.pages.indices.contains(index) else { return }
-        let target = plan.pages[index]
-        selectProofPage(placementID: target.id)
+        guard plan.pages.indices.contains(index),
+              let firstSlot = plan.pages[index].slots.first else { return }
+        selectProofPage(placementID: firstSlot.placement.id)
         if let spread = proofCurrentSpread(in: plan) {
             luttyAnnounce(spread.spread.label(totalPages: plan.pages.count, facing: proofFacingPages),
                           group: "collections.proofPage")
@@ -273,22 +304,69 @@ extension CollectionsController {
         selectProofPage(at: targetPage, in: plan)
     }
 
-    func proofPageKey(for item: CollectionsProofPageItem, in collection: MediaCollection) -> CollectionsProofPageKey {
-        let looks = collection.looks(for: item.placement)
+    /// Moves picture-by-picture through pair and contact-sheet layouts, turning pages when needed.
+    func stepProofPicture(_ direction: Direction) {
+        guard let collection = activeCollection else { return }
+        let plan = proofPlan(for: collection)
+        let entries: [(page: CollectionProofPage, slot: CollectionProofSlot)] = plan.pages.flatMap { page in
+            page.slots.map { (page: page, slot: $0) }
+        }
+        guard !entries.isEmpty else { return }
+        let currentIndex = currentPlacementID.flatMap { id in
+            entries.firstIndex { $0.slot.placement.id == id }
+        } ?? 0
+        let cols = max(1, plan.layout.columns)
+        let delta: Int = switch direction {
+        case .left: -1
+        case .right: 1
+        case .up: -cols
+        case .down: cols
+        }
+        let targetIndex = min(entries.count - 1, max(0, currentIndex + delta))
+        guard targetIndex != currentIndex else { return }
+        let previousPage = entries[currentIndex].page.pageNumber
+        let target = entries[targetIndex]
+        selectProofPage(placementID: target.slot.placement.id)
+        if target.page.pageNumber != previousPage {
+            luttyAnnounce(
+                "Picture \(target.slot.position), Page \(target.page.pageNumber) of \(plan.pages.count)",
+                group: "collections.proofPage"
+            )
+        } else {
+            luttyAnnounce(
+                "Picture \(target.slot.position), \(target.slot.source.name)",
+                group: "collections.proofPage"
+            )
+        }
+    }
+
+    func proofPageKey(for page: CollectionProofPage, in collection: MediaCollection) -> CollectionsProofPageKey {
+        let slotKeys = page.slots.map { slot -> CollectionsProofSlotKey in
+            let looks = collection.looks(for: slot.placement)
+            let focal = proof.fills ? slot.placement.focalPoint : nil
+            return CollectionsProofSlotKey(
+                placementID: slot.placement.id,
+                position: slot.position,
+                path: slot.source.path,
+                revision: slot.source.revision,
+                frame: slot.placement.frame,
+                showsEdits: slot.placement.showsEdits,
+                sourceLook: looks.source.map(LookKey.init),
+                collectionLook: looks.collection.map(LookKey.init),
+                editsRevision: slot.placement.showsEdits ? editsRevision : 0,
+                credit: proof.credited ? slot.source.credit.map(CollectionsProofCreditKey.init) : nil,
+                focalXBits: focal?.x.bitPattern,
+                focalYBits: focal?.y.bitPattern
+            )
+        }
         return CollectionsProofPageKey(
             collectionID: collection.id,
-            placementID: item.placement.id,
-            position: item.collectionPosition,
-            path: item.source.path,
-            revision: item.source.revision,
-            frame: item.placement.frame,
-            showsEdits: item.placement.showsEdits,
-            sourceLook: looks.source.map(LookKey.init),
-            collectionLook: looks.collection.map(LookKey.init),
-            editsRevision: item.placement.showsEdits ? editsRevision : 0,
-            credit: proof.credited ? item.source.credit.map(CollectionsProofCreditKey.init) : nil,
+            pageNumber: page.pageNumber,
+            slots: slotKeys,
             page: proof.page,
             isPortrait: proof.isPortrait,
+            layout: proof.layout,
+            fills: proof.fills,
             marginBits: proof.margin.bitPattern,
             captioned: proof.captioned,
             credited: proof.credited
@@ -296,66 +374,81 @@ extension CollectionsController {
     }
 
     func proofPageDisplayState(
-        for item: CollectionsProofPageItem,
+        for page: CollectionProofPage,
         in collection: MediaCollection
     ) -> CollectionsProofPageDisplayState {
-        let key = proofPageKey(for: item, in: collection)
+        let key = proofPageKey(for: page, in: collection)
         if let rendered = proofPageCache[key] {
             return .ready(rendered)
         }
         if let error = proofPageErrors[key] {
             return .failed(error)
         }
-        return .loading(last: shownProofPages[item.id].flatMap { $0.key.showsSamePicture(as: key) ? $0.page : nil })
+        let slotIDs = page.slots.map(\.placement.id)
+        return .loading(last: shownProofPages[slotIDs].flatMap { $0.key.showsSamePage(as: key) ? $0.page : nil })
     }
 
     /// A page that can't be made with its credit. The PDF can't be saved until it can.
-    var blockedProofPage: (item: CollectionsProofPageItem, reason: String)? {
+    var blockedProofPage: (page: CollectionProofPage, reason: String)? {
         guard output == .proof, proof.credited, !proofPageErrors.isEmpty, let collection = activeCollection else { return nil }
-        for item in proofPlan(for: collection).pages {
-            if let reason = proofPageError(for: item, in: collection) { return (item, reason) }
+        for page in proofPlan(for: collection).pages {
+            if let reason = proofPageError(for: page, in: collection) { return (page, reason) }
         }
         return nil
     }
 
-    /// The keys act on the page that shows, never on a picture out of sight.
+    /// Keeps selection on a picture that actually appears in the proof, never on one out of sight.
     private func selectShownProofPage(in plan: CollectionsProofPlan) {
-        let shown = plan.pages.isEmpty ? nil : plan.pages[proofCurrentPageIndex(in: plan)].id
-        guard currentPlacementID != shown || selectedPlacementIDs != Set([shown].compactMap(\.self)) else { return }
-        selectedPlacementIDs = Set([shown].compactMap(\.self))
+        let shown: UUID?
+        if let currentID = currentPlacementID,
+           plan.pages.contains(where: { page in page.slots.contains { $0.placement.id == currentID } }) {
+            shown = currentID
+        } else if !plan.pages.isEmpty {
+            shown = plan.pages[proofCurrentPageIndex(in: plan)].slots.first?.placement.id
+        } else {
+            shown = nil
+        }
+        let desiredSelection = Set([shown].compactMap(\.self))
+        guard currentPlacementID != shown || selectedPlacementIDs != desiredSelection else { return }
+        selectedPlacementIDs = desiredSelection
         currentPlacementID = shown
         selectionAnchorID = shown
     }
 
-    func proofPageResolution(for item: CollectionsProofPageItem, in collection: MediaCollection) -> Int? {
-        let key = proofPageKey(for: item, in: collection)
-        return proofPageCache[key]?.resolution ?? proofPageResolutions[key]
+    func proofPageSlotResolutions(
+        for page: CollectionProofPage,
+        in collection: MediaCollection
+    ) -> [CollectionProofPreviewPage.SlotResolution]? {
+        let key = proofPageKey(for: page, in: collection)
+        return proofPageCache[key]?.slotResolutions ?? proofPageResolutions[key]
     }
 
-    func proofPageError(for item: CollectionsProofPageItem, in collection: MediaCollection) -> String? {
-        proofPageErrors[proofPageKey(for: item, in: collection)]
+    func proofPageError(for page: CollectionProofPage, in collection: MediaCollection) -> String? {
+        proofPageErrors[proofPageKey(for: page, in: collection)]
     }
 
     func proofIssueSummary(
         for plan: CollectionsProofPlan,
         in collection: MediaCollection
-    ) -> (lowResolution: [CollectionsProofPageItem], failed: [CollectionsProofPageItem]) {
-        var lowResolution: [CollectionsProofPageItem] = []
-        var failed: [CollectionsProofPageItem] = []
-        for item in plan.pages {
-            if proofPageError(for: item, in: collection) != nil {
-                failed.append(item)
-            } else if let ppi = proofPageResolution(for: item, in: collection),
-                      ppi < CollectionProofOptions.lowResolutionPPI {
-                lowResolution.append(item)
+    ) -> CollectionsProofIssueSummary {
+        var lowResolution: [CollectionsProofLowResPage] = []
+        var failed: [CollectionProofPage] = []
+        for page in plan.pages {
+            if proofPageError(for: page, in: collection) != nil {
+                failed.append(page)
+            } else if let resolutions = proofPageSlotResolutions(for: page, in: collection) {
+                let lowSlots = resolutions.filter(\.isLowResolution)
+                if !lowSlots.isEmpty {
+                    lowResolution.append(CollectionsProofLowResPage(page: page, slots: lowSlots))
+                }
             }
         }
-        return (lowResolution, failed)
+        return CollectionsProofIssueSummary(lowResolution: lowResolution, failed: failed)
     }
 
-    func retryProofPage(for item: CollectionsProofPageItem) {
+    func retryProofPage(for page: CollectionProofPage) {
         guard let collection = activeCollection else { return }
-        let key = proofPageKey(for: item, in: collection)
+        let key = proofPageKey(for: page, in: collection)
         proofPageErrors[key] = nil
         dropRenderer()
         refreshProofPreview()
@@ -374,32 +467,42 @@ extension CollectionsController {
             cancelProofTasks()
             return
         }
-        let visibleItems = current.spread.pageIndices.compactMap { index -> CollectionsProofPageItem? in
+        let visiblePages = current.spread.pageIndices.compactMap { index -> CollectionProofPage? in
             plan.pages.indices.contains(index) ? plan.pages[index] : nil
         }
         var desiredKeys: Set<CollectionsProofPageKey> = []
-        var visibleEntries: [(CollectionsProofPageItem, CollectionsProofPageKey)] = []
-        for item in visibleItems {
-            let key = proofPageKey(for: item, in: collection)
+        var visibleEntries: [(CollectionProofPage, CollectionsProofPageKey)] = []
+        for page in visiblePages {
+            let key = proofPageKey(for: page, in: collection)
             desiredKeys.insert(key)
-            visibleEntries.append((item, key))
+            visibleEntries.append((page, key))
         }
+        // Cancel renders for pages no longer on screen, but let an in-flight render of the same page
+        // finish so dragging Margin or a focal point updates smoothly instead of cancelling every frame.
         for (key, task) in proofTasks where !desiredKeys.contains(key) {
-            task.cancel()
-            proofTasks.removeValue(forKey: key)
+            let keepsUpdatingVisiblePage = desiredKeys.contains { key.showsSamePage(as: $0) }
+            if !keepsUpdatingVisiblePage {
+                task.cancel()
+                proofTasks.removeValue(forKey: key)
+            }
         }
-        shownProofPages = shownProofPages.filter { id, _ in visibleItems.contains { $0.id == id } }
-        for (item, key) in visibleEntries {
-            if let page = proofPageCache[key] { shownProofPages[item.id] = (key, page) }
+        let visibleSlotSets = Set(visiblePages.map { $0.slots.map(\.placement.id) })
+        shownProofPages = shownProofPages.filter { visibleSlotSets.contains($0.key) }
+        for (page, key) in visibleEntries {
+            let slotIDs = page.slots.map(\.placement.id)
+            if let cached = proofPageCache[key] { shownProofPages[slotIDs] = (key, cached) }
             if proofPageCache[key] != nil || proofPageErrors[key] != nil || proofTasks[key] != nil {
                 continue
             }
-            startProofPageTask(for: item, key: key, in: collection)
+            if proofTasks.keys.contains(where: { $0.showsSamePage(as: key) }) {
+                continue
+            }
+            startProofPageTask(for: page, key: key, in: collection)
         }
     }
 
     private func startProofPageTask(
-        for item: CollectionsProofPageItem,
+        for page: CollectionProofPage,
         key: CollectionsProofPageKey,
         in collection: MediaCollection
     ) {
@@ -407,17 +510,17 @@ extension CollectionsController {
         let options = proof
         let project = projectGeneration
         let collectionID = collection.id
-        let placement = item.placement
-        let position = item.collectionPosition
-        let failureKey = thumbKey(for: placement, in: collection)
+        let slotIDs = page.slots.map(\.placement.id)
+        let failureKeys: [UUID: ThumbKey] = Dictionary(uniqueKeysWithValues: page.slots.compactMap { slot in
+            thumbKey(for: slot.placement, in: collection).map { (slot.placement.id, $0) }
+        })
         let longEdge = Self.proofPreviewLongEdge
 
         // Detached so rendering runs off the main thread; cancelling the stored handle propagates directly.
         proofTasks[key] = Task.detached(priority: .userInitiated) { [weak self] in
             do {
                 let rendered = try await CollectionDelivery.proofPreview(
-                    placement,
-                    at: position,
+                    page,
                     in: collection,
                     using: currentRenderer,
                     options: options,
@@ -430,9 +533,11 @@ extension CollectionsController {
                           self.activeCollection?.id == collectionID else { return }
                     self.proofTasks[key] = nil
                     self.storeProofPage(rendered, for: key)
-                    self.shownProofPages[placement.id] = (key, rendered)
+                    self.shownProofPages[slotIDs] = (key, rendered)
                     self.proofPageErrors[key] = nil
                     self.proofRevision &+= 1
+                    // Pick up any newer margin or focal-point value that arrived while this frame drew.
+                    self.refreshProofPreview()
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -442,13 +547,20 @@ extension CollectionsController {
                           self.activeCollection?.id == collectionID else { return }
                     self.proofTasks[key] = nil
                     if !FailureText.isCancellation(error) {
-                        let reason = FailureText.plainReason(for: error)
-                        self.recheckSource(of: placement)
-                        if !options.credited, let failureKey {
-                            // The picture itself can't be drawn, so it is left out of the pages and the PDF alike.
-                            self.renderFailures[placement.id] = RenderFailure(key: failureKey, reason: reason)
-                            self.refreshProofPreview()
+                        if let slotError = error as? CollectionProofSlotError {
+                            let reason = FailureText.plainReason(for: slotError.underlying)
+                            if let failedSlot = page.slots.first(where: { $0.placement.id == slotError.placementID }) {
+                                self.recheckSource(of: failedSlot.placement)
+                            }
+                            if !options.credited, let failureKey = failureKeys[slotError.placementID] {
+                                // The picture itself can't be drawn, so it is left out of the pages and the PDF alike.
+                                self.renderFailures[slotError.placementID] = RenderFailure(key: failureKey, reason: reason)
+                                self.refreshProofPreview()
+                            } else {
+                                self.proofPageErrors[key] = reason
+                            }
                         } else {
+                            let reason = FailureText.plainReason(for: error)
                             self.proofPageErrors[key] = reason
                         }
                     }
@@ -469,7 +581,7 @@ extension CollectionsController {
         if proofPageResolutions.count >= Self.proofResolutionLimit {
             proofPageResolutions.removeAll(keepingCapacity: true)
         }
-        proofPageResolutions[key] = page.resolution
+        proofPageResolutions[key] = page.slotResolutions
     }
 
     func cancelProofTasks() {

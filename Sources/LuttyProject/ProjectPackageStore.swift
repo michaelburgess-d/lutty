@@ -109,7 +109,7 @@ public struct OpenedProjectPackage: Sendable {
     public var recordState: ProjectRecordState?
     public var batchState: ProjectBatchState?
     public var collections: ProjectCollections?
-    public var clipSequences: ProjectClipSequences?
+    public var clips: ProjectClipSequences?
     public var resolvedMedia: [ResolvedMediaRef]
     public var resolvedLinkedFolder: URL?
     public var libraryStore: LibraryStore
@@ -130,7 +130,7 @@ public struct OpenedProjectPackage: Sendable {
         recordState: ProjectRecordState? = nil,
         batchState: ProjectBatchState? = nil,
         collections: ProjectCollections? = nil,
-        clipSequences: ProjectClipSequences? = nil,
+        clips: ProjectClipSequences? = nil,
         resolvedMedia: [ResolvedMediaRef] = [],
         resolvedLinkedFolder: URL? = nil,
         libraryStore: LibraryStore,
@@ -146,7 +146,7 @@ public struct OpenedProjectPackage: Sendable {
         self.recordState = recordState
         self.batchState = batchState
         self.collections = collections
-        self.clipSequences = clipSequences
+        self.clips = clips
         self.resolvedMedia = resolvedMedia
         self.resolvedLinkedFolder = resolvedLinkedFolder
         self.libraryStore = libraryStore
@@ -394,14 +394,14 @@ public enum ProjectPackageStore: Sendable {
             )
         }
 
-        let clipSequences: ProjectClipSequences? = try readOptionalJSON(
+        let clips: ProjectClipSequences? = try readOptionalJSON(
             ProjectClipSequences.self,
             from: standardizedPackage.appending(path: ProjectPackageLayout.clipsFileName),
             fileName: ProjectPackageLayout.clipsFileName
         )
-        if let clipSequences {
+        if let clips {
             try validateSidecarSchemaVersion(
-                clipSequences.schemaVersion,
+                clips.schemaVersion,
                 maxSupported: ProjectClipSequences.currentSchemaVersion
             )
         }
@@ -462,7 +462,7 @@ public enum ProjectPackageStore: Sendable {
             recordState: recordState,
             batchState: batchState,
             collections: collections,
-            clipSequences: clipSequences,
+            clips: clips,
             resolvedMedia: resolvedMedia,
             resolvedLinkedFolder: resolvedLinkedFolder,
             libraryStore: libraryStore,
@@ -504,7 +504,7 @@ public enum ProjectPackageStore: Sendable {
                 if let state = opened.collections, state != collections {
                     try saveCollections(state, in: standardizedPackage)
                 }
-                if let state = opened.clipSequences, state != clipSequences {
+                if let state = opened.clips, state != clips {
                     try saveClipSequences(state, in: standardizedPackage)
                 }
             }
@@ -1407,13 +1407,13 @@ public enum ProjectPackageStore: Sendable {
         }
 
         do {
-            if let clipSequences: ProjectClipSequences = try readOptionalJSON(
+            if let clips: ProjectClipSequences = try readOptionalJSON(
                 ProjectClipSequences.self,
                 from: standardized.appending(path: ProjectPackageLayout.clipsFileName),
                 fileName: ProjectPackageLayout.clipsFileName
             ) {
                 try validateSidecarSchemaVersion(
-                    clipSequences.schemaVersion,
+                    clips.schemaVersion,
                     maxSupported: ProjectClipSequences.currentSchemaVersion
                 )
             }
@@ -2073,11 +2073,11 @@ public enum ProjectPackageStore: Sendable {
         ), let updated = try remap.updated(collections) {
             try saveCollections(updated, in: packageURL)
         }
-        if let clipSequences: ProjectClipSequences = try readOptionalJSON(
+        if let clips: ProjectClipSequences = try readOptionalJSON(
             ProjectClipSequences.self,
             from: packageURL.appending(path: ProjectPackageLayout.clipsFileName),
             fileName: ProjectPackageLayout.clipsFileName
-        ), let updated = try remap.updated(clipSequences) {
+        ), let updated = try remap.updated(clips) {
             try saveClipSequences(updated, in: packageURL)
         }
     }

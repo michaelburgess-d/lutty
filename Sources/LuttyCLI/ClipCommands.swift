@@ -113,7 +113,7 @@ enum ClipCommands {
         try await ProjectWorkspaceBridge.withLockedProject(at: project, exclusive: false) { opened in
             try ProjectWorkspaceBridge.validateCommandKind(c.command.id, for: opened.manifest)
             let state = try await ProjectWorkspaceBridge.hydrateWorkspaceState(from: opened).state
-            return Snapshot(state: state, sequences: opened.clipSequences ?? ProjectClipSequences(),
+            return Snapshot(state: state, sequences: opened.clips ?? ProjectClipSequences(),
                             media: projectMediaPaths(in: opened))
         }
     }
@@ -126,7 +126,7 @@ enum ClipCommands {
     ) async throws -> [String: Any] {
         try await ProjectWorkspaceBridge.withLockedProject(at: project, exclusive: true) { opened in
             try ProjectWorkspaceBridge.validateCommandKind(c.command.id, for: opened.manifest)
-            var sequences = opened.clipSequences ?? ProjectClipSequences()
+            var sequences = opened.clips ?? ProjectClipSequences()
             let before = sequences
             let media = projectMediaPaths(in: opened)
             let reportedPath: String?
@@ -137,7 +137,7 @@ enum ClipCommands {
             }
             if sequences != before {
                 try ProjectPackageStore.saveClipSequences(sequences, in: opened.packageURL)
-                opened.clipSequences = sequences
+                opened.clips = sequences
             }
             var result = summary(sequences)
             result["changed"] = sequences != before

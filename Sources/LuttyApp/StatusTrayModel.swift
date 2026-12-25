@@ -593,13 +593,20 @@ extension Workspace {
             }
         }
 
-        let shownCount = trayMedia.count
-        let scope = InfoScope(
-            selectedCount: batchSelection.count,
-            shownCount: (libraryFiltersActive || shownCount != pictures.count) ? shownCount : nil,
-            totalCount: pictures.count,
-            filtered: libraryFiltersActive
-        )
+        let scope: InfoScope
+        if collectionsActive {
+            scope = InfoScope(selectedCount: collections.selectedPlacementIDs.count)
+        } else if clipsActive {
+            scope = InfoScope()
+        } else {
+            let shownCount = trayMedia.count
+            scope = InfoScope(
+                selectedCount: batchSelection.count,
+                shownCount: (libraryFiltersActive || shownCount != pictures.count) ? shownCount : nil,
+                totalCount: pictures.count,
+                filtered: libraryFiltersActive
+            )
+        }
         info.scope = scope.isEmpty ? nil : scope
 
         info.mode = currentCanvasToolMode

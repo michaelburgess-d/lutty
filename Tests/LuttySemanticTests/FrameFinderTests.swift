@@ -299,7 +299,7 @@ struct FrameFinderTests {
 private func expectProofMatchesPreview(_ original: MediaCollection, renderer: CollectionRenderer, in dir: URL) async throws {
     var collection = original
     let film = try #require(collection.sources.first)
-    try collection.updateSource(film.id) { $0.credit = FrameCredit(title: "Film", scale: 3) }
+    try collection.updateSource(film.id) { $0.credit = FrameCredit(title: "Film", scale: 1.5) }
     var options = CollectionProofOptions()
     options.page = .a5
     options.captioned = true
@@ -344,6 +344,79 @@ private func expectProofMatchesPreview(_ original: MediaCollection, renderer: Co
     let uncredited = try bytes(await preview(collection, 2, options))
     options.credited = false
     #expect(try uncredited == bytes(await preview(collection, 2, options)) && uncredited != credited)
+
+    // Pair layout: 7 frames produce 4 pages (3 pairs + 1 odd last picture in slot 0), matching preview and PDF.
+    var pairCollection = original
+    try pairCollection.updateSource(film.id) { $0.credit = FrameCredit(title: "Film", scale: 1.2) }
+    var pairOptions = CollectionProofOptions()
+    pairOptions.page = .a5
+    pairOptions.layout = .pair
+    pairOptions.captioned = true
+    pairOptions.credited = true
+    let pairFile = dir.appendingPathComponent("proof-pair.pdf")
+    let pairResult = try await CollectionDelivery.proof(pairCollection, using: renderer, to: pairFile, options: pairOptions)
+    let pairDoc = try #require(CGPDFDocument(pairFile as CFURL))
+    #expect(pairResult.pages.count == 4 && pairDoc.numberOfPages == 4)
+    #expect(pairResult.pages[0].pictures.count == 2 && pairResult.pages[3].pictures.count == 1)
+    #expect(pairResult.lowResolution == [1, 2, 3, 4] && pairResult.lowResolutionPictures.count == 7)
+    let pairPictures = pairCollection.placements.enumerated().compactMap { idx, placement -> CollectionProofPicture? in
+        guard let src = pairCollection.source(of: placement) else { return nil }
+        return CollectionProofPicture(position: idx + 1, placement: placement, source: src)
+    }
+    let plannedPairPages = CollectionProofPageLayout(pairOptions).pages(for: pairPictures)
+    try #require(plannedPairPages.count == 4)
+    for pageIndex in [0, 3] {
+        let shown = try await CollectionDelivery.proofPreview(
+            plannedPairPages[pageIndex], in: pairCollection, using: renderer, options: pairOptions, longEdge: 600
+        ).image
+        let pdfPage = try #require(pairDoc.page(at: pageIndex + 1))
+        let saved = try pixels(shown) { context in
+            let box = pdfPage.getBoxRect(.mediaBox)
+            context.scaleBy(x: CGFloat(shown.width) / box.width, y: CGFloat(shown.height) / box.height)
+            context.interpolationQuality = .high
+            context.drawPDFPage(pdfPage)
+        }
+        #expect(difference(try bytes(shown), saved) < 2)
+    }
+
+    // Filled page with an off-centre focal point on a two-tone 64×36 photo: PDF matches preview and shifts the crop.
+    let splitURL = dir.appendingPathComponent("split.png")
+    let splitContext = try #require(CGContext(
+        data: nil, width: 64, height: 36, bitsPerComponent: 8, bytesPerRow: 64 * 4,
+        space: GradeEngine.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ))
+    splitContext.setFillColor(red: 0.9, green: 0.15, blue: 0.15, alpha: 1)
+    splitContext.fill(CGRect(x: 0, y: 0, width: 32, height: 36))
+    splitContext.setFillColor(red: 0.15, green: 0.25, blue: 0.9, alpha: 1)
+    splitContext.fill(CGRect(x: 32, y: 0, width: 32, height: 36))
+    let splitImage = try #require(splitContext.makeImage())
+    try GradeEngine().writeCapturedFrame(CIImage(cgImage: splitImage), to: splitURL)
+
+    var fillCollection = MediaCollection(name: "FillProof")
+    let addedIDs = try fillCollection.add([try CollectionIntake.photo(splitURL, showsEdits: false)])
+    let splitID = try #require(addedIDs.first)
+    var fillOptions = CollectionProofOptions()
+    fillOptions.page = .square
+    fillOptions.margin = 0
+    fillOptions.fills = true
+
+    let centredPreview = try bytes(await preview(fillCollection, 1, fillOptions))
+    try fillCollection.update([splitID]) { $0.focalPoint = CollectionFocalPoint(x: 0.0, y: 0.5) }
+    let offCentrePreview = try await preview(fillCollection, 1, fillOptions)
+    let fillFile = dir.appendingPathComponent("proof-fill.pdf")
+    _ = try await CollectionDelivery.proof(fillCollection, using: renderer, to: fillFile, options: fillOptions)
+    let fillDoc = try #require(CGPDFDocument(fillFile as CFURL))
+    try #require(fillDoc.numberOfPages == 1)
+    let fillPDFPage = try #require(fillDoc.page(at: 1))
+    let fillSaved = try pixels(offCentrePreview) { context in
+        let box = fillPDFPage.getBoxRect(.mediaBox)
+        context.scaleBy(x: CGFloat(offCentrePreview.width) / box.width, y: CGFloat(offCentrePreview.height) / box.height)
+        context.interpolationQuality = .high
+        context.drawPDFPage(fillPDFPage)
+    }
+    let offCentreBytes = try bytes(offCentrePreview)
+    #expect(difference(offCentreBytes, fillSaved) < 2)
+    #expect(difference(offCentreBytes, centredPreview) > 20)
 }
 
 private actor ExportSteps {

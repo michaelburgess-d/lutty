@@ -6,7 +6,7 @@ import LuttyFoundation
 /// What a search found in a collection's own films and photos, and how much of each one it looked at.
 public struct CollectionSearchResult: Codable, Equatable, Sendable {
     public struct Match: Codable, Equatable, Sendable {
-        public enum Evidence: String, Codable, Sendable { case dialogue, picture }
+        public enum Evidence: String, Codable, Sendable { case dialogue, text, picture }
 
         public var source: String
         /// The file's path, for when two have the same name.
@@ -30,7 +30,9 @@ public struct CollectionSearchResult: Codable, Equatable, Sendable {
         public var file: String
         /// Subtitle files and streams that were read.
         public var tracks: [String]
-        /// Seconds between the pictures looked at. Nil when none were.
+        /// Seconds between the frames read for on-screen text (0 for a photo or single frame). Nil when none were.
+        public var textInterval: Double?
+        /// Seconds between the pictures looked at (0 for a photo or single frame). Nil when none were.
         public var pictureInterval: Double?
         /// Why part of the file could not be searched.
         public var problems: [String]
@@ -41,18 +43,27 @@ public struct CollectionSearchResult: Codable, Equatable, Sendable {
 }
 
 public enum CollectionSearch {
-    /// Finds spoken words in the films' subtitles, and pictures too when `model` is there. Dialogue comes first, in
-    /// the collection's order; pictures follow by how well they match.
+    public enum Progress: Equatable, Sendable {
+        case readingText(current: Int, total: Int)
+    }
+
+    /// Finds spoken words in the films' subtitles, words shown in the picture, and pictures too when `model` is there.
+    /// Dialogue comes first, then on-screen text in the collection's order; pictures follow by how well they match.
     public static func find(_ query: String, in collection: MediaCollection, sources ids: Set<UUID>? = nil,
+                            includeText: Bool = true,
                             model: SemanticModel? = SemanticModel.fromEnvironment(),
-                            store: SemanticIndexStore = SemanticIndexStore()) async throws -> CollectionSearchResult {
+                            store: SemanticIndexStore = SemanticIndexStore(),
+                            progress: (@Sendable (Progress) -> Void)? = nil) async throws -> CollectionSearchResult {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { throw LuttyError.message("Type what to look for.") }
         let sources = collection.sources.filter { ids?.contains($0.id) ?? true }
         let ready = sources.filter { $0.state() == .ready }
+        let readyIDs = Set(ready.map(\.id))
         var dialogue: [CollectionSearchResult.Match] = []
+        var screenText: [CollectionSearchResult.Match] = []
         var pictures: [CollectionSearchResult.Match] = []
         var coverage: [CollectionSearchResult.Coverage] = []
+        var textReadIndex = 0
 
         var vector: [Float]?
         var indexed: [String: SemanticIndexStore.StoredItem] = [:]
@@ -81,7 +92,7 @@ public enum CollectionSearch {
             try Task.checkCancellation()
             var row = CollectionSearchResult.Coverage(source: source.name, file: source.path, tracks: [], problems: [])
             defer { coverage.append(row) }
-            guard ready.contains(where: { $0.id == source.id }) else {
+            guard readyIDs.contains(source.id) else {
                 row.problems.append("The file is missing or changed.")
                 continue
             }
@@ -107,6 +118,36 @@ public enum CollectionSearch {
                 }
                 if row.tracks.isEmpty, row.problems.isEmpty { row.problems.append("No subtitles.") }
             }
+            if includeText {
+                textReadIndex += 1
+                progress?(.readingText(current: textReadIndex, total: ready.count))
+                do {
+                    let document = try await ScreenText.read(source.url, kind: source.kind)
+                    row.textInterval = document.interval
+                    for stretch in document.stretches {
+                        guard let matchedLine = try ScreenText.firstMatch(in: stretch, query: query) else { continue }
+                        let isPlaced: Bool
+                        if let start = stretch.start, let end = stretch.end {
+                            // Absorb tiny timescale rounding between AVAssetImageGenerator and the saved frame time.
+                            let epsilon = 0.002
+                            isPlaced = placements.contains {
+                                $0.frame.map { (start - epsilon...max(start, end) + epsilon).contains($0.seconds) } ?? false
+                            }
+                        } else {
+                            isPlaced = !placements.isEmpty
+                        }
+                        screenText.append(.init(
+                            source: source.name, file: source.path, evidence: .text,
+                            seconds: stretch.start, start: stretch.start, end: stretch.end,
+                            text: matchedLine, isPlaced: isPlaced
+                        ))
+                    }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    row.problems.append("On-screen text could not be read: \(error.localizedDescription)")
+                }
+            }
             guard let vector else {
                 row.problems.append("Pictures were not searched: \(pictureProblem)")
                 continue
@@ -116,6 +157,7 @@ public enum CollectionSearch {
                 continue
             }
             guard source.kind == .film else {
+                row.pictureInterval = 0
                 let score = SemanticRanking.cosineSimilarity(vector, item.meanEmbedding)
                 if score >= SemanticRanking.defaultThreshold {
                     pictures.append(.init(source: source.name, file: source.path, evidence: .picture, score: Double(score), isPlaced: !placements.isEmpty))
@@ -130,7 +172,7 @@ public enum CollectionSearch {
                       isPlaced: placements.contains { $0.frame.map { abs($0.seconds - hit.time) <= interval / 2 } ?? false })
             }
         }
-        return CollectionSearchResult(matches: dialogue + pictures.sorted { ($0.score ?? 0) > ($1.score ?? 0) },
+        return CollectionSearchResult(matches: dialogue + screenText + pictures.sorted { ($0.score ?? 0) > ($1.score ?? 0) },
                                       coverage: coverage)
     }
 

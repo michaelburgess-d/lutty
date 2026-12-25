@@ -76,6 +76,50 @@ public struct CollectionFrame: Codable, Equatable, Hashable, Sendable {
     public var seconds: Double { time.seconds }
 }
 
+/// Normalised focal point for Fill crops in a PDF proof, from 0 to 1 on each axis.
+/// `(0, 0)` is top-left, `(0.5, 0.5)` is centre, `(1, 1)` is bottom-right.
+public struct CollectionFocalPoint: Codable, Equatable, Hashable, Sendable {
+    public static let centre = CollectionFocalPoint(x: 0.5, y: 0.5)
+    public static let range: ClosedRange<Double> = 0...1
+
+    public var x: Double {
+        didSet { x = Self.clamp(x) }
+    }
+    public var y: Double {
+        didSet { y = Self.clamp(y) }
+    }
+
+    public init(x: Double, y: Double) {
+        self.x = Self.clamp(x)
+        self.y = Self.clamp(y)
+    }
+
+    public var isCentre: Bool {
+        abs(x - 0.5) < 1e-6 && abs(y - 0.5) < 1e-6
+    }
+
+    /// Returns `nil` when at the centre so default values omit redundant saved state.
+    public var normalized: CollectionFocalPoint? {
+        isCentre ? nil : self
+    }
+
+    public static func clamp(_ value: Double) -> Double {
+        guard value.isFinite else { return 0.5 }
+        return min(range.upperBound, max(range.lowerBound, value))
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case x, y
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let rawX = try container.decode(Double.self, forKey: .x)
+        let rawY = try container.decode(Double.self, forKey: .y)
+        self.init(x: rawX, y: rawY)
+    }
+}
+
 /// One appearance of a picture in a collection. The same frame can appear more than once.
 public struct CollectionPlacement: Identifiable, Codable, Equatable, Sendable {
     public let id: UUID
@@ -93,10 +137,12 @@ public struct CollectionPlacement: Identifiable, Codable, Equatable, Sendable {
     public var rating: Int
     /// Private. Never written to an export.
     public var note: String
+    /// Focal point for Fill crops in the PDF proof. Nil means centre.
+    public var focalPoint: CollectionFocalPoint?
 
     public init(id: UUID = UUID(), sourceID: UUID, frame: CollectionFrame? = nil, showsEdits: Bool = false,
                 look: FrameLook? = nil, collectionLook: FrameLook? = nil, isPinned: Bool = false,
-                rating: Int = 0, note: String = "") {
+                rating: Int = 0, note: String = "", focalPoint: CollectionFocalPoint? = nil) {
         self.id = id
         self.sourceID = sourceID
         self.frame = frame
@@ -106,6 +152,7 @@ public struct CollectionPlacement: Identifiable, Codable, Equatable, Sendable {
         self.isPinned = isPinned
         self.rating = rating
         self.note = note
+        self.focalPoint = focalPoint?.normalized
     }
 
     /// The same picture, whatever its looks, rating or note.
@@ -126,14 +173,18 @@ public struct MediaCollection: Identifiable, Codable, Equatable, Sendable {
     public var name: String
     /// Goes over every picture, after its source's own look.
     public var look: FrameLook?
+    /// Saved PDF proof page setup and credit typography. Nil uses the defaults.
+    public var pageStyle: CollectionPageStyle?
     public internal(set) var sources: [CollectionSource]
     public internal(set) var placements: [CollectionPlacement]
 
     public init(id: UUID = UUID(), name: String, look: FrameLook? = nil,
+                pageStyle: CollectionPageStyle? = nil,
                 sources: [CollectionSource] = [], placements: [CollectionPlacement] = []) {
         self.id = id
         self.name = name
         self.look = look
+        self.pageStyle = pageStyle
         self.sources = sources
         self.placements = placements
     }
@@ -145,6 +196,49 @@ public struct MediaCollection: Identifiable, Codable, Equatable, Sendable {
     /// The looks a placement is drawn with, in order: its source's, then the collection's.
     public func looks(for placement: CollectionPlacement) -> (source: FrameLook?, collection: FrameLook?) {
         (placement.look ?? source(of: placement)?.look, placement.collectionLook ?? look)
+    }
+
+    /// Page setup and credit typography for saving as a reusable page style.
+    /// Picks up credit fonts and scale from the collection's films when any have credits.
+    public func effectivePageStyle() -> CollectionPageStyle {
+        var style = pageStyle ?? CollectionPageStyle()
+        let credits = sources.compactMap(\.credit)
+        guard let first = credits.first else { return style }
+        if let titled = credits.first(where: { !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            style.creditTypography.creditFont = titled.creditFont
+        } else if let font = first.creditFont {
+            style.creditTypography.creditFont = font
+        }
+        if let subtitled = credits.first(where: \.hasSubtitles) {
+            style.creditTypography.subtitleFont = subtitled.subtitleFont
+        } else if let font = first.subtitleFont {
+            style.creditTypography.subtitleFont = font
+        }
+        style.creditTypography.scale = first.scale
+        return style
+    }
+
+    /// Applies a page style's layout and copies its credit typography onto every film credit in this collection,
+    /// leaving film titles, subtitle files, tracks and offsets untouched.
+    public mutating func applyPageStyle(
+        _ style: CollectionPageStyle,
+        creditFontOverride: String? = nil,
+        subtitleFontOverride: String? = nil
+    ) throws {
+        var resolved = try style.validated()
+        if let creditFontOverride {
+            resolved.creditTypography.creditFont = creditFontOverride == FrameCredit.defaultFont ? nil : creditFontOverride
+        }
+        if let subtitleFontOverride {
+            resolved.creditTypography.subtitleFont = subtitleFontOverride == FrameCredit.defaultFont ? nil : subtitleFontOverride
+        }
+        resolved = try resolved.validated()
+        pageStyle = resolved == CollectionPageStyle() ? nil : resolved
+        for index in sources.indices where sources[index].kind == .film && sources[index].credit != nil {
+            sources[index].credit?.creditFont = resolved.creditTypography.creditFont
+            sources[index].credit?.subtitleFont = resolved.creditTypography.subtitleFont
+            sources[index].credit?.scale = resolved.creditTypography.scale
+        }
     }
 
     /// `placements` keeps its order. Pinned placements stay at their number, or as near as the count allows.

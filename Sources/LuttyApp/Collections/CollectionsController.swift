@@ -53,14 +53,40 @@ final class CollectionsController: ObservableObject {
         }
     }
 
+    enum PageStyleSheet: Identifiable, Equatable {
+        case save(initialName: String)
+        case rename(currentName: String)
+        case remove(SavedCollectionPageStyle)
+        case replaceMissingFonts(
+            saved: SavedCollectionPageStyle,
+            missingCreditFont: String?,
+            missingSubtitleFont: String?
+        )
+
+        var id: String {
+            switch self {
+            case .save(let initialName):
+                "save-\(initialName)"
+            case .rename(let currentName):
+                "rename-\(currentName)"
+            case .remove(let saved):
+                "remove-\(saved.name)"
+            case .replaceMissingFonts(let saved, let credit, let subtitle):
+                "fonts-\(saved.name)-\(credit ?? "")-\(subtitle ?? "")"
+            }
+        }
+    }
+
     struct ExportCompletion: Equatable {
         let directory: URL
         let pictureCount: Int
         let omittedCount: Int
         /// The PDF, when a proof was saved instead of pictures.
         var proof: URL?
-        /// Page numbers of a proof printed at fewer than 150 pixels per inch.
+        /// 1-based page numbers of a proof printed at fewer than 150 pixels per inch.
         var lowResolutionPages: [Int] = []
+        /// Per-picture breakdown of low-resolution slots in a proof.
+        var lowResolutionPictures: [CollectionProofResult.LowResolutionDetail] = []
     }
 
     enum Output: String, CaseIterable, Sendable {
@@ -122,6 +148,9 @@ final class CollectionsController: ObservableObject {
     /// Set when the person clicks "Add From Media" so a return pill appears in Media's top strip.
     @Published var returnCollectionID: UUID?
     @Published var nameSheet: NameSheet?
+    @Published var pageStyleSheet: PageStyleSheet?
+    @Published var savedPageStyles: [SavedCollectionPageStyle] = []
+    @Published var pageStylesLoadError: String?
 
     /// Source availability checked off the main thread (`ready`, `missing`, `changed`).
     @Published var sourceStates: [UUID: CollectionSourceState] = [:]
@@ -139,11 +168,11 @@ final class CollectionsController: ObservableObject {
             handleOutputChanged()
         }
     }
-    @Published var proof = CollectionProofOptions() {
-        didSet {
-            guard oldValue != proof else { return }
-            handleProofOptionsChanged()
-        }
+    var activePageStyle: CollectionPageStyle {
+        activeCollection?.pageStyle ?? CollectionPageStyle()
+    }
+    var proof: CollectionProofOptions {
+        CollectionProofOptions(pageStyle: activePageStyle)
     }
     @Published var proofFacingPages = false {
         didSet {
@@ -151,6 +180,7 @@ final class CollectionsController: ObservableObject {
             if viewMode == .proof { refreshProofPreview() }
         }
     }
+    var lastContactSheetColumns = CollectionPageLayout.defaultContactSheetColumns
     @Published var format: FrameOutputFormat = .png
     @Published var destinationDirectory: URL?
     @Published var includeContactSheet = true
@@ -204,9 +234,9 @@ final class CollectionsController: ObservableObject {
     var thumbTasks: [UUID: Task<Void, Never>] = [:]
     var proofPageCache: [CollectionsProofPageKey: CollectionProofPreviewPage] = [:]
     var proofPageOrder: [CollectionsProofPageKey] = []
-    /// The last page drawn for each picture on show, kept up while the next one is drawn.
-    var shownProofPages: [UUID: (key: CollectionsProofPageKey, page: CollectionProofPreviewPage)] = [:]
-    var proofPageResolutions: [CollectionsProofPageKey: Int] = [:]
+    /// The last page drawn for each visible page's slot set, kept up while the next one is drawn.
+    var shownProofPages: [[UUID]: (key: CollectionsProofPageKey, page: CollectionProofPreviewPage)] = [:]
+    var proofPageResolutions: [CollectionsProofPageKey: [CollectionProofPreviewPage.SlotResolution]] = [:]
     var proofPageErrors: [CollectionsProofPageKey: String] = [:]
     var proofTasks: [CollectionsProofPageKey: Task<Void, Never>] = [:]
     var largeTask: Task<Void, Never>?
@@ -309,9 +339,17 @@ final class CollectionsController: ObservableObject {
         steppedOrigins = [:]
         returnCollectionID = nil
         nameSheet = nil
+        pageStyleSheet = nil
         exportError = nil
         lastExportCompletion = nil
         destinationDirectory = nil
+        func choice<Choice: RawRepresentable>(_ key: String, _ standard: Choice) -> Choice where Choice.RawValue == String {
+            guard case .string(let raw) = viewState.unknownFields[key] else { return standard }
+            return Choice(rawValue: raw) ?? standard
+        }
+        output = choice("collectionsOutput", .pictures)
+        format = choice("collectionsFormat", .png)
+        includeContactSheet = viewState.unknownFields["collectionsContactSheet"] != .bool(false)
         viewMode = .grid
         proofFacingPages = false
         clearSearch()
@@ -334,19 +372,30 @@ final class CollectionsController: ObservableObject {
         } else {
             syncSelectionToActiveCollection()
         }
+        if output == .proof, !activePlacements.isEmpty { viewMode = .proof }
 
         let savedOpen: Bool = if case .bool(let flag) = viewState.unknownFields["collectionsOpen"] { flag } else { false }
         let shouldOpen = [.mediaEdit, .reel].contains(projectKind)
             && viewState.lastPage == Page.media.automationName
             && savedOpen
         isOpen = shouldOpen
+        refreshSavedPageStyles()
         if isOpen {
             refreshSourceStates()
             refreshLargeImage()
+            refreshProofPreview()
         }
     }
 
+    func saveViewState() {
+        workspace?.scheduleProjectSidecarSave(marksChange: false)
+    }
+
     func persistViewState(into viewState: inout ProjectViewState) {
+        // Only choices that differ from the usual ones are written.
+        viewState.unknownFields["collectionsOutput"] = output == .pictures ? nil : .string(output.rawValue)
+        viewState.unknownFields["collectionsFormat"] = format == .png ? nil : .string(format.rawValue)
+        viewState.unknownFields["collectionsContactSheet"] = includeContactSheet ? nil : .bool(false)
         if isOpen {
             viewState.unknownFields["collectionsOpen"] = .bool(true)
         } else {
@@ -378,6 +427,7 @@ final class CollectionsController: ObservableObject {
         proofFacingPages = false
         returnCollectionID = nil
         nameSheet = nil
+        pageStyleSheet = nil
         sourceStates = [:]
         renderFailures = [:]
         steppedOrigins = [:]
@@ -436,6 +486,7 @@ final class CollectionsController: ObservableObject {
             isOpen = true
             workspace.scheduleProjectSidecarSave(marksChange: false)
         }
+        refreshSavedPageStyles()
         refreshSourceStates()
         scheduleVisibleThumbnails()
         refreshLargeImage()
@@ -460,6 +511,8 @@ final class CollectionsController: ObservableObject {
         if let workspace, workspace.page != .media {
             workspace.page = .media
         }
+        // Add to Collection is in this section, which starts closed.
+        workspace?.openInspectorSection("media.selection")
         workspace?.scheduleProjectSidecarSave(marksChange: false)
     }
 
@@ -482,9 +535,12 @@ final class CollectionsController: ObservableObject {
         forgetShownPictures()
         exportError = nil
         lastExportCompletion = nil
+        // A folder chosen for one collection must not collect the pictures of the next.
+        destinationDirectory = nil
         viewMode = output == .proof && !(id.flatMap { store[$0]?.placements.isEmpty } ?? true) ? .proof : .grid
         clearSearch()
         syncSelectionToActiveCollection()
+        refreshSavedPageStyles()
         refreshSourceStates()
         scheduleVisibleThumbnails()
         refreshLargeImage()

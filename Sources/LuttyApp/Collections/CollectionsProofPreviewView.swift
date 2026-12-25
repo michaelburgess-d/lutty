@@ -5,8 +5,8 @@ import LuttyDesignSystem
 import LuttySemantic
 import SwiftUI
 
-/// Live preview of the PDF proof pages in `Media › Collections`, supporting single-page and
-/// facing-page views with low-resolution and cannot-be-made status reporting.
+/// Live preview of the PDF proof pages in `Media › Collections`, supporting single-page, pair,
+/// contact-sheet and facing-page views with slot selection, focal-point dragging and status reporting.
 @MainActor
 struct CollectionsProofPreviewView: View {
     @ObservedObject var collections: CollectionsController
@@ -46,7 +46,7 @@ struct CollectionsProofPreviewView: View {
 
     private func issueStrip(
         plan: CollectionsProofPlan,
-        issues: (lowResolution: [CollectionsProofPageItem], failed: [CollectionsProofPageItem])
+        issues: CollectionsProofIssueSummary
     ) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: LuttyTheme.rowSpacing) {
@@ -91,8 +91,8 @@ struct CollectionsProofPreviewView: View {
                         ? "Page \(numbers) can’t be made"
                         : "Can’t make pages \(numbers)"
                     Button {
-                        if let first = issues.failed.first {
-                            collections.selectProofPage(placementID: first.id)
+                        if let first = issues.failed.first?.slots.first {
+                            collections.selectProofPage(placementID: first.placement.id)
                         }
                     } label: {
                         HStack(spacing: 6) {
@@ -119,13 +119,14 @@ struct CollectionsProofPreviewView: View {
                 }
 
                 if !issues.lowResolution.isEmpty {
-                    let numbers = pageNumberList(issues.lowResolution.map(\.pageNumber))
-                    // A page's figure is known once it has been drawn.
-                    let isComplete = plan.pages.allSatisfy { collections.proofPageResolution(for: $0, in: collection) != nil }
-                    let title = "Low resolution\(isComplete ? "" : " so far"): \(issues.lowResolution.count == 1 ? "page" : "pages") \(numbers)"
+                    // A page's figures are known once it has been drawn.
+                    let isComplete = plan.pages.allSatisfy {
+                        collections.proofPageSlotResolutions(for: $0, in: collection) != nil
+                    }
+                    let title = lowResolutionSummaryTitle(issues.lowResolution, isComplete: isComplete)
                     Button {
-                        if let target = nextIssuePage(from: issues.lowResolution) {
-                            collections.selectProofPage(placementID: target.id)
+                        if let targetID = nextLowResPlacementID(from: issues.lowResolution) {
+                            collections.selectProofPage(placementID: targetID)
                         }
                     } label: {
                         HStack(spacing: 6) {
@@ -148,7 +149,7 @@ struct CollectionsProofPreviewView: View {
                     .buttonStyle(.plain)
                     .optionTooltip(
                         title,
-                        detail: "These pages print below \(CollectionProofOptions.lowResolutionPPI) pixels per inch and may look soft. Click to jump to one."
+                        detail: "These pictures print below \(CollectionProofOptions.lowResolutionPPI) pixels per inch and may look soft. Click to jump to one."
                     )
                     .accessibilityLabel(title)
                     .accessibilityIdentifier("lutty.collections.proof.lowResSummary")
@@ -179,12 +180,12 @@ struct CollectionsProofPreviewView: View {
                     let halfMaxW = max(60, (availW - seamWidth) / 2)
                     let sheetW = min(halfMaxW, availH * aspect)
                     let sheetH = sheetW / aspect
-                    let leftItem = spread.left.flatMap { plan.pages.indices.contains($0) ? plan.pages[$0] : nil }
-                    let rightItem = spread.right.flatMap { plan.pages.indices.contains($0) ? plan.pages[$0] : nil }
+                    let leftPage = spread.left.flatMap { plan.pages.indices.contains($0) ? plan.pages[$0] : nil }
+                    let rightPage = spread.right.flatMap { plan.pages.indices.contains($0) ? plan.pages[$0] : nil }
 
                     HStack(alignment: .top, spacing: 0) {
-                        if let leftItem {
-                            pageSheetColumn(item: leftItem, width: sheetW, height: sheetH, selectable: true)
+                        if let leftPage {
+                            pageSheetColumn(page: leftPage, width: sheetW, height: sheetH, selectablePage: true)
                         } else {
                             Color.clear
                                 .frame(width: sheetW, height: sheetH + footerHeight)
@@ -196,8 +197,8 @@ struct CollectionsProofPreviewView: View {
                             .frame(width: seamWidth, height: sheetH)
                             .accessibilityHidden(true)
 
-                        if let rightItem {
-                            pageSheetColumn(item: rightItem, width: sheetW, height: sheetH, selectable: true)
+                        if let rightPage {
+                            pageSheetColumn(page: rightPage, width: sheetW, height: sheetH, selectablePage: true)
                         } else {
                             Color.clear
                                 .frame(width: sheetW, height: sheetH + footerHeight)
@@ -208,7 +209,7 @@ struct CollectionsProofPreviewView: View {
                           plan.pages.indices.contains(pageIndex) {
                     let sheetW = min(availW, availH * aspect)
                     let sheetH = sheetW / aspect
-                    pageSheetColumn(item: plan.pages[pageIndex], width: sheetW, height: sheetH, selectable: false)
+                    pageSheetColumn(page: plan.pages[pageIndex], width: sheetW, height: sheetH, selectablePage: false)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -216,57 +217,63 @@ struct CollectionsProofPreviewView: View {
     }
 
     private func pageSheetColumn(
-        item: CollectionsProofPageItem,
+        page: CollectionProofPage,
         width: CGFloat,
         height: CGFloat,
-        selectable: Bool
+        selectablePage: Bool
     ) -> some View {
-        let state = collections.proofPageDisplayState(for: item, in: collection)
-        let isSelected = collections.currentPlacementID == item.id
+        let state = collections.proofPageDisplayState(for: page, in: collection)
+        let pageHasSelection = page.slots.contains { $0.placement.id == collections.currentPlacementID }
 
         return VStack(spacing: 6) {
-            pageSheet(item: item, state: state, width: width, height: height)
+            pageSheet(page: page, state: state, width: width, height: height, selectablePage: selectablePage)
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    if selectable {
-                        collections.selectProofPage(placementID: item.id)
-                    }
-                }
-                .accessibilityActions {
-                    if selectable {
-                        Button("Select Page \(item.pageNumber)") { collections.selectProofPage(placementID: item.id) }
+                    if selectablePage, let first = page.slots.first {
+                        collections.selectProofPage(placementID: first.placement.id)
                     }
                 }
 
-            pageFooter(item: item, state: state, isSelected: isSelected && selectable)
+            pageFooter(page: page, state: state, isSelected: pageHasSelection && selectablePage)
                 .frame(width: width, height: 20)
         }
     }
 
     private func pageSheet(
-        item: CollectionsProofPageItem,
+        page: CollectionProofPage,
         state: CollectionsProofPageDisplayState,
         width: CGFloat,
-        height: CGFloat
+        height: CGFloat,
+        selectablePage: Bool
     ) -> some View {
-        ZStack {
+        let fills = collections.proof.fills
+        return ZStack(alignment: .topLeading) {
             switch state {
             case .ready(let rendered):
                 Image(decorative: rendered.image, scale: 2)
                     .resizable()
                     .interpolation(.high)
                     .frame(width: width, height: height)
-                    .accessibilityElement()
-                    .accessibilityLabel(spokenPageLabel(item: item, state: state))
-                    .accessibilityAddTraits(.isImage)
-                    .accessibilityIdentifier("lutty.collections.proof.page.\(item.pageNumber)")
+                    .accessibilityHidden(true)
+
+                slotOverlays(
+                    page: page,
+                    width: width,
+                    height: height,
+                    rendered: rendered,
+                    isLoading: false,
+                    selectablePage: selectablePage,
+                    fills: fills
+                )
 
             case .loading(let last):
                 Rectangle()
                     .fill(LuttyTheme.panel)
                     .overlay {
                         if let last {
-                            Image(decorative: last.image, scale: 2).resizable().interpolation(.high)
+                            Image(decorative: last.image, scale: 2)
+                                .resizable()
+                                .interpolation(.high)
                         }
                     }
                     .overlay(alignment: last == nil ? .center : .bottomTrailing) {
@@ -275,9 +282,17 @@ struct CollectionsProofPreviewView: View {
                             .padding(last == nil ? 0 : 8)
                     }
                     .frame(width: width, height: height)
-                    .accessibilityElement()
-                    .accessibilityLabel("Loading page \(item.pageNumber), \(item.source.name)")
-                    .accessibilityIdentifier("lutty.collections.proof.page.\(item.pageNumber)")
+                    .accessibilityHidden(true)
+
+                slotOverlays(
+                    page: page,
+                    width: width,
+                    height: height,
+                    rendered: last,
+                    isLoading: true,
+                    selectablePage: selectablePage,
+                    fills: fills
+                )
 
             case .failed(let reason):
                 Rectangle()
@@ -288,7 +303,7 @@ struct CollectionsProofPreviewView: View {
                                 .font(LuttyTheme.emptyStateGlyphFont)
                                 .foregroundStyle(LuttyTheme.error)
                                 .accessibilityHidden(true)
-                            Text("Page \(item.pageNumber) can’t be made")
+                            Text("Page \(page.pageNumber) can’t be made")
                                 .font(LuttyTheme.secondaryFont.weight(.semibold))
                                 .foregroundStyle(LuttyTheme.primary)
                                 .multilineTextAlignment(.center)
@@ -298,39 +313,90 @@ struct CollectionsProofPreviewView: View {
                                 .multilineTextAlignment(.center)
                                 .fixedSize(horizontal: false, vertical: true)
                             Button("Try Again") {
-                                collections.retryProofPage(for: item)
+                                collections.retryProofPage(for: page)
                             }
                             .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
                             .optionTooltip("Try Again", detail: "Checks the file and tries drawing this proof page again.")
-                            .accessibilityLabel("Try drawing page \(item.pageNumber) again")
+                            .accessibilityLabel("Try drawing page \(page.pageNumber) again")
                         }
                         .padding(16)
                         .frame(maxWidth: min(width - 16, 300))
                     }
                     .frame(width: width, height: height)
                     .accessibilityElement(children: .contain)
-                    .accessibilityLabel("Page \(item.pageNumber) can’t be made, \(reason)")
-                    .accessibilityIdentifier("lutty.collections.proof.page.\(item.pageNumber)")
+                    .accessibilityLabel("Page \(page.pageNumber) can’t be made, \(reason)")
             }
         }
+        .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.schematicCornerRadius))
         .overlay {
             RoundedRectangle(cornerRadius: LuttyTheme.schematicCornerRadius)
                 .strokeBorder(LuttyTheme.subtleHairline, lineWidth: 1)
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.collections.proof.page.\(page.pageNumber)")
+    }
+
+    private func slotOverlays(
+        page: CollectionProofPage,
+        width: CGFloat,
+        height: CGFloat,
+        rendered: CollectionProofPreviewPage?,
+        isLoading: Bool,
+        selectablePage: Bool,
+        fills: Bool
+    ) -> some View {
+        let multiSlot = page.slots.count > 1
+        return ZStack(alignment: .topLeading) {
+            ForEach(page.slots) { slot in
+                let norm = page.normalizedTopLeftRect(for: slot)
+                let slotW = max(1, norm.width * width)
+                let slotH = max(1, norm.height * height)
+                let isSelected = collections.currentPlacementID == slot.placement.id
+                let showHighlight = isSelected && (multiSlot || selectablePage)
+                let slotResolution = rendered?.resolution(for: slot.placement.id)
+
+                ProofSlotOverlay(
+                    collections: collections,
+                    pageNumber: page.pageNumber,
+                    slot: slot,
+                    slotSize: CGSize(width: slotW, height: slotH),
+                    isSelected: isSelected,
+                    showHighlight: showHighlight,
+                    selectable: multiSlot || selectablePage || fills,
+                    fills: fills,
+                    resolution: slotResolution,
+                    isLoading: isLoading && rendered == nil
+                )
+                .frame(width: slotW, height: slotH)
+                .offset(x: norm.minX * width, y: norm.minY * height)
+            }
+        }
+        .frame(width: width, height: height, alignment: .topLeading)
     }
 
     private func pageFooter(
-        item: CollectionsProofPageItem,
+        page: CollectionProofPage,
         state: CollectionsProofPageDisplayState,
         isSelected: Bool
     ) -> some View {
-        HStack(spacing: 6) {
-            Text("Page \(item.pageNumber)")
+        let selectedSlot = page.slots.first { $0.placement.id == collections.currentPlacementID }
+        let descriptor: String = if page.slots.count == 1, let only = page.slots.first {
+            only.source.name
+        } else if let selectedSlot {
+            "Picture \(selectedSlot.position) · \(selectedSlot.source.name)"
+        } else if let first = page.slots.first, let last = page.slots.last {
+            "Pictures \(first.position)–\(last.position)"
+        } else {
+            ""
+        }
+
+        return HStack(spacing: 6) {
+            Text("Page \(page.pageNumber)")
                 .font(LuttyTheme.captionFont.weight(isSelected ? .semibold : .medium).monospacedDigit())
                 .foregroundStyle(isSelected ? LuttyTheme.primary : LuttyTheme.secondary)
 
-            Text(item.source.name)
+            Text(descriptor)
                 .font(LuttyTheme.captionFont)
                 .foregroundStyle(LuttyTheme.muted)
                 .lineLimit(1)
@@ -340,23 +406,40 @@ struct CollectionsProofPreviewView: View {
 
             switch state {
             case .ready(let rendered):
-                if rendered.isLowResolution {
+                let lowSlots = rendered.slotResolutions.filter(\.isLowResolution)
+                if !lowSlots.isEmpty {
+                    let shownPPI = selectedSlot.flatMap { rendered.resolution(for: $0.placement.id) }
+                        .flatMap { $0 < CollectionProofOptions.lowResolutionPPI ? $0 : nil }
+                        ?? lowSlots.map(\.resolution).min() ?? rendered.resolution
+                    let badgeText: String = if page.slots.count == 1 {
+                        "Low resolution · \(shownPPI) ppi"
+                    } else if lowSlots.count == 1 {
+                        "Low res · Pic \(lowSlots[0].position) · \(lowSlots[0].resolution) ppi"
+                    } else {
+                        "Low res · \(lowSlots.count) pictures"
+                    }
+                    let detailText: String = {
+                        if page.slots.count == 1 {
+                            return "At this page size and margin, this picture prints at \(shownPPI) pixels per inch (under \(CollectionProofOptions.lowResolutionPPI) ppi) and may look soft."
+                        }
+                        let list = lowSlots.prefix(6).map { "Picture \($0.position) (\($0.resolution) ppi)" }.joined(separator: ", ")
+                        let more = lowSlots.count > 6 ? "…" : ""
+                        return "Pictures under \(CollectionProofOptions.lowResolutionPPI) pixels per inch on this page: \(list)\(more)."
+                    }()
                     HStack(spacing: 4) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(LuttyTheme.microFont)
                             .foregroundStyle(LuttyTheme.warning)
                             .accessibilityHidden(true)
-                        Text("Low resolution · \(rendered.resolution) ppi")
+                        Text(badgeText)
                             .font(LuttyTheme.captionFont.weight(.medium).monospacedDigit())
                             .foregroundStyle(LuttyTheme.warning)
                             .lineLimit(1)
                     }
-                    .optionTooltip(
-                        "Low Resolution",
-                        detail: "At this page size and margin, this picture prints at \(rendered.resolution) pixels per inch (under \(CollectionProofOptions.lowResolutionPPI) ppi) and may look soft."
-                    )
+                    .optionTooltip("Low Resolution", detail: detailText)
                 } else {
-                    Text("\(rendered.resolution) ppi")
+                    let ppi = selectedSlot.flatMap { rendered.resolution(for: $0.placement.id) } ?? rendered.resolution
+                    Text("\(ppi) ppi")
                         .font(LuttyTheme.captionFont.monospacedDigit())
                         .foregroundStyle(LuttyTheme.secondary)
                         .lineLimit(1)
@@ -387,6 +470,9 @@ struct CollectionsProofPreviewView: View {
         let canStepBack = current.spreadIndex > 0
         let canStepForward = current.spreadIndex + 1 < current.spreadCount
         let activeIndices = Set(current.spread.pageIndices)
+        let currentPageNumber = plan.pages.indices.contains(collections.proofCurrentPageIndex(in: plan))
+            ? plan.pages[collections.proofCurrentPageIndex(in: plan)].pageNumber
+            : nil
 
         return HStack(spacing: 12) {
             HStack(spacing: 6) {
@@ -426,15 +512,15 @@ struct CollectionsProofPreviewView: View {
                 ScrollViewReader { scroll in
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 4) {
-                            ForEach(Array(plan.pages.enumerated()), id: \.element.id) { index, item in
-                                pagePill(item: item, index: index, active: activeIndices.contains(index), in: plan)
-                                    .id(item.id)
+                            ForEach(Array(plan.pages.enumerated()), id: \.element.id) { index, page in
+                                pagePill(page: page, index: index, active: activeIndices.contains(index), in: plan)
+                                    .id(page.pageNumber)
                             }
                         }
                         .padding(.vertical, 2)
                     }
-                    .onChange(of: collections.currentPlacementID) { _, id in
-                        if let id { scroll.scrollTo(id) }
+                    .onChange(of: currentPageNumber) { _, pageNumber in
+                        if let pageNumber { scroll.scrollTo(pageNumber) }
                     }
                 }
             } else {
@@ -442,7 +528,7 @@ struct CollectionsProofPreviewView: View {
             }
 
             LuttySegments(
-                title: "Layout",
+                title: "Spread",
                 selection: $collections.proofFacingPages,
                 choices: [
                     LuttyChoice(false, "Single"),
@@ -465,21 +551,28 @@ struct CollectionsProofPreviewView: View {
     }
 
     private func pagePill(
-        item: CollectionsProofPageItem,
+        page: CollectionProofPage,
         index: Int,
         active: Bool,
         in plan: CollectionsProofPlan
     ) -> some View {
-        let hasError = collections.proofPageError(for: item, in: collection) != nil
-        let isLowRes = !hasError && (collections.proofPageResolution(for: item, in: collection)
-            .map { $0 < CollectionProofOptions.lowResolutionPPI } ?? false)
+        let hasError = collections.proofPageError(for: page, in: collection) != nil
+        let isLowRes = !hasError && (collections.proofPageSlotResolutions(for: page, in: collection)?
+            .contains(where: \.isLowResolution) ?? false)
         let statusText = hasError ? ", can’t be made" : (isLowRes ? ", low resolution" : "")
+        let summaryDetail: String = if page.slots.count == 1, let only = page.slots.first {
+            "\(only.source.name)\(statusText)"
+        } else if let first = page.slots.first, let last = page.slots.last {
+            "Pictures \(first.position)–\(last.position)\(statusText)"
+        } else {
+            statusText
+        }
 
         return Button {
             collections.selectProofPage(at: index, in: plan)
         } label: {
             HStack(spacing: 3) {
-                Text("\(item.pageNumber)")
+                Text("\(page.pageNumber)")
                     .font(LuttyTheme.captionFont.weight(active ? .semibold : .regular).monospacedDigit())
                     .foregroundStyle(active ? LuttyTheme.primary : LuttyTheme.secondary)
                 if hasError || isLowRes {
@@ -498,13 +591,10 @@ struct CollectionsProofPreviewView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .optionTooltip(
-            "Page \(item.pageNumber)",
-            detail: "\(item.source.name)\(statusText)"
-        )
-        .accessibilityLabel("Page \(item.pageNumber)\(statusText)")
+        .optionTooltip("Page \(page.pageNumber)", detail: summaryDetail)
+        .accessibilityLabel("Page \(page.pageNumber)\(statusText)")
         .accessibilityAddTraits(active ? .isSelected : [])
-        .accessibilityIdentifier("lutty.collections.proof.pill.\(item.pageNumber)")
+        .accessibilityIdentifier("lutty.collections.proof.pill.\(page.pageNumber)")
     }
 
     // MARK: - Empty / Unavailable State
@@ -531,32 +621,183 @@ struct CollectionsProofPreviewView: View {
 
     // MARK: - Helpers
 
-    private func spokenPageLabel(item: CollectionsProofPageItem, state: CollectionsProofPageDisplayState) -> String {
-        var parts = ["Page \(item.pageNumber)", item.source.name]
-        if let frame = item.placement.frame {
-            parts.append(FrameSearch.timecode(frame.seconds))
-        }
-        if case .ready(let rendered) = state {
-            if rendered.isLowResolution {
-                parts.append("Low resolution, \(rendered.resolution) pixels per inch")
-            } else {
-                parts.append("\(rendered.resolution) pixels per inch")
-            }
-        }
-        return parts.joined(separator: ", ")
-    }
-
     private func pageNumberList(_ numbers: [Int]) -> String {
         let shown = numbers.prefix(8).map(String.init).joined(separator: ", ")
         return numbers.count > 8 ? "\(shown)…" : shown
     }
 
-    private func nextIssuePage(from items: [CollectionsProofPageItem]) -> CollectionsProofPageItem? {
-        guard !items.isEmpty else { return nil }
-        if let currentID = collections.currentPlacementID,
-           let idx = items.firstIndex(where: { $0.id == currentID }) {
-            return items[(idx + 1) % items.count]
+    private func lowResolutionSummaryTitle(_ items: [CollectionsProofLowResPage], isComplete: Bool) -> String {
+        let prefix = "Low resolution\(isComplete ? "" : " so far"): "
+        if collections.proof.layout == .single {
+            let numbers = pageNumberList(items.map(\.page.pageNumber))
+            return "\(prefix)\(items.count == 1 ? "page" : "pages") \(numbers)"
         }
-        return items.first
+        let entries = items.prefix(5).map { item -> String in
+            let pics = item.slots.map(\.position)
+            if pics.count == 1 {
+                return "page \(item.page.pageNumber) (picture \(pics[0]))"
+            }
+            let picList = pics.prefix(4).map(String.init).joined(separator: ", ") + (pics.count > 4 ? "…" : "")
+            return "page \(item.page.pageNumber) (pictures \(picList))"
+        }
+        let suffix = items.count > 5 ? "…" : ""
+        return "\(prefix)\(entries.joined(separator: ", "))\(suffix)"
+    }
+
+    private func nextLowResPlacementID(from items: [CollectionsProofLowResPage]) -> UUID? {
+        let allIDs = items.flatMap { $0.slots.map(\.placementID) }
+        guard !allIDs.isEmpty else { return nil }
+        if let currentID = collections.currentPlacementID,
+           let idx = allIDs.firstIndex(of: currentID) {
+            return allIDs[(idx + 1) % allIDs.count]
+        }
+        return allIDs.first
+    }
+}
+
+// MARK: - Interactive Slot Overlay
+
+@MainActor
+private struct ProofSlotOverlay: View {
+    @ObservedObject var collections: CollectionsController
+    let pageNumber: Int
+    let slot: CollectionProofSlot
+    let slotSize: CGSize
+    let isSelected: Bool
+    let showHighlight: Bool
+    let selectable: Bool
+    let fills: Bool
+    let resolution: Int?
+    let isLoading: Bool
+
+    @StateObject private var dragOrigin = ValueBox<CollectionFocalPoint?>(nil)
+    @GestureState private var dragging = false
+
+    private var isCentred: Bool {
+        slot.placement.focalPoint?.isCentre ?? true
+    }
+
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .overlay {
+                if showHighlight {
+                    Rectangle()
+                        .strokeBorder(LuttyTheme.canvas.opacity(0.75), lineWidth: 3)
+                        .overlay {
+                            Rectangle()
+                                .strokeBorder(LuttyTheme.accent, lineWidth: 2)
+                        }
+                        .accessibilityHidden(true)
+                }
+            }
+            .onTapGesture(count: 2) {
+                if fills {
+                    collections.selectProofPage(placementID: slot.placement.id)
+                    collections.resetFocalPoint(for: slot.placement.id)
+                } else if selectable {
+                    collections.selectProofPage(placementID: slot.placement.id)
+                }
+            }
+            .onTapGesture {
+                if selectable {
+                    collections.selectProofPage(placementID: slot.placement.id)
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 4)
+                    .updating($dragging) { _, active, _ in
+                        active = true
+                    }
+                    .onChanged { value in
+                        guard fills else { return }
+                        if dragOrigin.value == nil {
+                            if collections.currentPlacementID != slot.placement.id {
+                                collections.selectProofPage(placementID: slot.placement.id)
+                            }
+                            dragOrigin.value = slot.placement.focalPoint ?? .centre
+                        }
+                        guard let origin = dragOrigin.value else { return }
+                        let dx = Double(value.translation.width / max(40, slotSize.width))
+                        let dy = Double(value.translation.height / max(40, slotSize.height))
+                        let next = CollectionFocalPoint(x: origin.x - dx, y: origin.y - dy)
+                        collections.setFocalPoint(next, for: slot.placement.id, live: true)
+                    }
+                    .onEnded { _ in
+                        guard fills else { return }
+                        dragOrigin.value = nil
+                        collections.commitPendingGesture()
+                    },
+                including: fills ? .all : .subviews
+            )
+            // Also commits if the system cancels the drag mid-gesture.
+            .onChange(of: dragging) { _, active in
+                if !active, dragOrigin.value != nil {
+                    dragOrigin.value = nil
+                    collections.commitPendingGesture()
+                }
+            }
+            .luttyContextMenu(isEnabled: fills) {
+                let menu = LuttyNativeMenu.menu(title: slot.source.name)
+                LuttyNativeMenu.addItem(
+                    to: menu,
+                    title: "Centre",
+                    symbol: "arrow.counterclockwise",
+                    enabled: !isCentred,
+                    toolTip: isCentred ? "Already centred." : "Resets this picture’s focal point to the centre."
+                ) {
+                    collections.resetFocalPoint(for: slot.placement.id)
+                }
+                return menu
+            }
+            .accessibilityElement()
+            .accessibilityLabel(spokenLabel)
+            .accessibilityAddTraits(isSelected ? [.isImage, .isSelected] : [.isImage])
+            .accessibilityActions {
+                if selectable {
+                    Button("Select Picture \(slot.position)") {
+                        collections.selectProofPage(placementID: slot.placement.id)
+                    }
+                }
+                if fills {
+                    Button("Centre") {
+                        collections.resetFocalPoint(for: slot.placement.id)
+                    }
+                    Button("Move Focal Point Left") {
+                        collections.nudgeFocalPoint(for: slot.placement.id, dx: -0.1, dy: 0)
+                    }
+                    Button("Move Focal Point Right") {
+                        collections.nudgeFocalPoint(for: slot.placement.id, dx: 0.1, dy: 0)
+                    }
+                    Button("Move Focal Point Up") {
+                        collections.nudgeFocalPoint(for: slot.placement.id, dx: 0, dy: -0.1)
+                    }
+                    Button("Move Focal Point Down") {
+                        collections.nudgeFocalPoint(for: slot.placement.id, dx: 0, dy: 0.1)
+                    }
+                }
+            }
+            .accessibilityIdentifier("lutty.collections.proof.slot.\(slot.position)")
+    }
+
+    private var spokenLabel: String {
+        if isLoading {
+            return "Loading page \(pageNumber), picture \(slot.position), \(slot.source.name)"
+        }
+        var parts = ["Page \(pageNumber)", "Picture \(slot.position)", slot.source.name]
+        if let frame = slot.placement.frame {
+            parts.append(FrameSearch.timecode(frame.seconds))
+        }
+        if let resolution {
+            if resolution < CollectionProofOptions.lowResolutionPPI {
+                parts.append("Low resolution, \(resolution) pixels per inch")
+            } else {
+                parts.append("\(resolution) pixels per inch")
+            }
+        }
+        if fills, let focal = slot.placement.focalPoint, !focal.isCentre {
+            parts.append("Focal point \(Int((focal.x * 100).rounded()))% horizontal, \(Int((focal.y * 100).rounded()))% vertical")
+        }
+        return parts.joined(separator: ", ")
     }
 }
