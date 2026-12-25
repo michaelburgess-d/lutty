@@ -757,7 +757,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.style, StockLook.richContrast.rawValue), on: "looks", "Apply Rich Contrast", "Click Rich Contrast once. The preview updates as the style is applied."),
         .init(.init(.tab, "picture"), "Open Frame", "Click Styles in the rail, then Frame, to open Edit Crop and aspect presets."),
         .init(.init(.crop, FrameCrop.square.rawValue), on: "picture", "Choose a square crop", "Click Square to set a 1:1 frame."),
-        .init(.init(.applyCrop), on: "picture", "Apply the crop", "Click Apply Crop to keep the new framing."),
+        .init(.init(.applyCrop), on: "picture", "Apply the crop", "Click Edit Crop (or press C) to move the crop, then Apply Crop to keep it."),
         .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose how to save your copy."),
         .init(.init(.preset, "instagram-feed"), on: "export", "Choose a photo preset", "Click Feed 4:5 for a shareable JPEG."),
         .init(.init(.exportScope), on: "export", "Export only the sample", "Open Files at the top of Export and choose Current file."),

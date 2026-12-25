@@ -761,6 +761,24 @@ struct TutorialCoach: View {
     @AccessibilityFocusState private var calloutFocused: Bool
     let anchors: [TutorialMarker: Anchor<CGRect>]
 
+    /// Opens the folded sections that hold this step's control.
+    private func openSections(for step: TutorialTarget) {
+        switch step {
+        case .streamConnectApp: LuttySectionRegistry.open("record.stream.connect")
+        case .streamDisplayPreset: LuttySectionRegistry.open("record.stream.display")
+        case .streamLayout, .streamRecordToo: LuttySectionRegistry.open("record.stream")
+        case .reelCover:
+            LuttySectionRegistry.open("export.settings")
+            LuttySectionRegistry.open("export.settings.reelCover")
+            // Once the sections have opened, there is something to scroll to.
+            Task { tutorials.focusTarget() }
+        case .copyCaption:
+            LuttySectionRegistry.open("export.notes")
+            Task { tutorials.focusTarget() }
+        default: break
+        }
+    }
+
     init(workspace: Workspace, anchors: [TutorialMarker: Anchor<CGRect>]) {
         _workspace = ObservedObject(wrappedValue: workspace)
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
@@ -796,20 +814,7 @@ struct TutorialCoach: View {
             calloutFocused = step != nil
             // A step can be met already when it starts, such as a selection left from earlier.
             tutorials.selectionChanged(workspace.batchSelection)
-            switch step {
-            case .streamConnectApp: LuttySectionRegistry.open("record.stream.connect")
-            case .streamDisplayPreset: LuttySectionRegistry.open("record.stream.display")
-            case .streamLayout, .streamRecordToo: LuttySectionRegistry.open("record.stream")
-            case .reelCover:
-                LuttySectionRegistry.open("export.settings")
-                LuttySectionRegistry.open("export.settings.reelCover")
-                // Once the sections have opened, there is something to scroll to.
-                Task { tutorials.focusTarget() }
-            case .copyCaption:
-                LuttySectionRegistry.open("export.notes")
-                Task { tutorials.focusTarget() }
-            default: break
-            }
+            if let step { openSections(for: step) }
         }
         .onChange(of: workspace.batchSelection) { _, selection in tutorials.selectionChanged(selection) }
         .onChange(of: pendingJobStates, initial: true) { _, _ in
@@ -1064,6 +1069,8 @@ struct TutorialCoach: View {
                         workspace.openExample(source)
                     }
                     if run.step.target == .applyCrop, !workspace.cropEditing { workspace.beginCrop() }
+                    if run.step.target == .copyForWhatsApp { workspace.showLayoutRegion(.selector) }
+                    if let step = tutorials.expected { openSections(for: step) }
                     tutorials.focusTarget()
                 }
             }

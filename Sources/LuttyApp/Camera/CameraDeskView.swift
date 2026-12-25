@@ -130,7 +130,7 @@ private struct ConnectPanel: View {
                 "Put the camera and this Mac on the same Wi-Fi or hotspot, then start.",
                 "Each photo you take appears here by itself.",
                 "Or connect the camera with a USB cable.",
-            ], actionTitle: "Start Receiving", action: desk.startReceiving, others: otherSources)
+            ], actionTitle: "Start Receiving", action: desk.startReceiving, others: otherSources + guides)
         } else {
             DeskPanel(symbol: "cable.connector", title: "Connect your camera", isWaiting: true, lines: [
                 "Switch the camera on and plug it in with a USB cable that carries data.",

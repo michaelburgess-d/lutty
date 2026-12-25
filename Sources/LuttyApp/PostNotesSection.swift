@@ -143,6 +143,8 @@ struct PostNotesSection: View {
                             showsTitle: true
                         ) {
                             if workspace.copyCaptionToPasteboard() {
+                                // The caption is finished, so ⌘↩ exports again.
+                                NSApp.keyWindow?.makeFirstResponder(nil)
                                 feedback.flashCaption()
                             }
                         }
