@@ -396,7 +396,9 @@ public enum DialogueLevelling {
             }
 
             let delta = candidateGain - current
-            if abs(delta) < 1e-9 || abs(delta) < config.deadbandDB - 1e-9 {
+            // A small step down still counts when the shot's own volume pushes it over the peak ceiling.
+            let relievesPeak = delta < 0 && rawPeak.map { $0 + current > config.truePeakCeilingDB + 1e-9 } ?? false
+            if abs(delta) < 1e-9 || (abs(delta) < config.deadbandDB - 1e-9 && !relievesPeak) {
                 let reason: LeaveAloneReason = hitPeakLimit ? .peakHeadroomLimit : .alreadyLevel
                 return unchanged(hasClearSpeech: true, speechLUFS: rawSpeech, reason: reason, flags: flags)
             }
@@ -547,14 +549,13 @@ public enum DialogueLevelling {
                   let delivery = AudioDeliveryFormat.preview(of: description) else {
                 throw LuttyError.message("Selected audio track format is unavailable.")
             }
-            let transitions = unlevelled.resolvedTransitions(segments: segments, sourceDuration: sourceDuration)
             let input = try RetimedAudioExportInput(
                 asset: original,
                 track: selectedTrack,
                 segments: segments,
                 trackRange: trackRange,
                 sampleRate: delivery.sampleRate,
-                transitions: transitions,
+                transitions: [], // Each shot is judged on its own words, not a neighbour's across a J/L cut or crossfade.
                 levels: .none
             )
             for (index, segment) in segments.enumerated() {
@@ -582,7 +583,6 @@ public enum DialogueLevelling {
                 original: original,
                 selectedTrackID: selectedTrack.trackID
             )
-            let transitions = unlevelled.resolvedTransitions(segments: segments, sourceDuration: sourceDuration)
             for (index, segment) in segments.enumerated() {
                 try Task.checkCancellation()
                 let profile: AudioMatchProfile?
@@ -591,7 +591,7 @@ public enum DialogueLevelling {
                     profile = try await AudioMatchEditedPCM.measure(
                         asset: composition,
                         track: matchedCompTrack,
-                        transitions: transitions,
+                        transitions: [],
                         levels: .none,
                         editedRange: range
                     )

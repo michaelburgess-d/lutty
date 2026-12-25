@@ -401,6 +401,13 @@ struct AudioMatchTests {
         #expect(clippedQuiet.shots[0].leaveAloneReason == .peakHeadroomLimit)
         #expect(clippedQuiet.shots[0].flags.contains(.alreadyClipped) && clippedQuiet.shots[0].flags.contains(.heldBackByPeakLimit))
         #expect(clippedQuiet.shots[1].suggestedGainDB == -5.0 && clippedQuiet.shots[1].changed)
+
+        // A volume that already breaks the ceiling comes down even when the step is under 1 dB.
+        let overCeiling = DialogueLevelling.suggest(shots: [
+            dialogueShot(index: 0, currentGainDB: 5.9, profile: AudioMatchProfile(clipClass: .speech, integratedLUFS: -29, speechLUFS: -29, speechFraction: 0.7, truePeakDBTP: -6.0)),
+            dialogueShot(index: 1, profile: AudioMatchProfile(clipClass: .speech, integratedLUFS: -11, speechLUFS: -11, speechFraction: 0.7, truePeakDBTP: -5.0)),
+        ])
+        #expect(overCeiling.shots[0].suggestedGainDB == 5.0 && overCeiling.shots[0].changed)
     }
 
     @Test func toneMatchingCleansOnlyWhatNeedsIt() {
