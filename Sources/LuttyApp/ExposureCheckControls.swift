@@ -20,13 +20,14 @@ extension Workspace {
         if exposureCheckTask != nil { return "The picture is being checked." }
         guard isVideo else { return nil }
         if playing { return "Pause to check this frame." }
-        return showingTimelineGap ? "Move the playhead to a frame with a picture." : nil
+        return showingTimelineGap ? ExposureCheck.gapMessage : nil
     }
 
     func checkExposure() {
         guard let asset = selection, exposureCheckProblem == nil else { return }
         clearExposureCheck()
-        let engine = previewEngine, grade = grade, time: Double? = isVideo ? playhead : nil
+        let engine = previewEngine, grade = grade
+        let time: Double? = isVideo ? (currentDisplayedFrameCMTime?.seconds ?? playhead) : nil
         exposureCheckTask = Task { [weak self] in
             let work = Task.detached(priority: .userInitiated) {
                 try await engine.checkExposure(source: asset, grade: grade, editedTime: time)
@@ -46,7 +47,8 @@ extension Workspace {
         }
     }
 
-    /// Called when the file, its edit or the frame changes: the answer, or the one still being measured, is out of date.
+    /// Called when the file, its edit or the frame changes, and when playback starts. The answer, or the one still being
+    /// measured, is then out of date.
     func clearExposureCheck() {
         if let task = exposureCheckTask {
             task.cancel()
@@ -66,9 +68,9 @@ extension Workspace {
 
     /// Marks the lost pixels in the viewer only.
     var lostDetailOverlay: StyleMaskOverlay? {
-        guard let shown = exposureCheck, shown.showsArea, let side = shown.check.side,
-              stylesDrilledMaskID == nil, showsPictureAsEdited else { return nil }
-        return StyleMaskOverlay(layerID: lostDetailOverlayID, lostDetail: side)
+        guard let shown = exposureCheck, shown.showsArea, shown.check.side != nil,
+              stylesDrilledMaskID == nil, !isEditingShotPicture, showsPictureAsEdited else { return nil }
+        return StyleMaskOverlay(layerID: lostDetailOverlayID, lostDetail: shown.check)
     }
 }
 
@@ -90,10 +92,6 @@ struct ExposureCheckControls: View {
                 }
             }
             if let shown = workspace.exposureCheck { answer(shown) }
-        }
-        .onDisappear {
-            // What switches it off is gone.
-            if workspace.exposureCheck?.showsArea == true { workspace.exposureCheck?.showsArea = false }
         }
     }
 

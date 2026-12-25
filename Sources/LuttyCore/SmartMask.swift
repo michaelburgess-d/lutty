@@ -456,7 +456,7 @@ public struct StyleMaskOverlay: Equatable, @unchecked Sendable {
     /// Optional preview-only selective-colour mask highlight; ignored by export.
     public var colourHighlight: ColourHighlightOverlay?
     /// Optional preview-only marks on the pixels that Check Exposure counts as lost; ignored by export.
-    public var lostDetail: ExposureCheck.Side?
+    public var lostDetail: ExposureCheck?
 
     /// It shows a layer's own mask, not a colour or lost detail.
     public var isLayerMask: Bool { colourHighlight == nil && lostDetail == nil }
@@ -467,7 +467,7 @@ public struct StyleMaskOverlay: Equatable, @unchecked Sendable {
         previewMatte: CGImage? = nil,
         previewMatteID: UInt64? = nil,
         colourHighlight: ColourHighlightOverlay? = nil,
-        lostDetail: ExposureCheck.Side? = nil
+        lostDetail: ExposureCheck? = nil
     ) {
         self.layerID = layerID
         self.mode = mode

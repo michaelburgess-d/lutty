@@ -1,8 +1,10 @@
 import CoreImage
+import CoreMedia
 import Foundation
+import ImageIO
 
 /// Where a finished picture has lost its bright or dark detail, and the one change that was seen to bring it back.
-/// It is measured as an SDR export writes it. An HLG or PQ clip is judged at its own peak instead, where HDR is lost too.
+/// It is measured as an SDR export writes it.
 public struct ExposureCheck: Encodable, Equatable, Sendable {
     public enum Side: String, Encodable, Sendable {
         case bright, dark
@@ -16,39 +18,43 @@ public struct ExposureCheck: Encodable, Equatable, Sendable {
         /// "Highlights at -50%".
         public var title: String {
             let amount = control == .exposure
-                ? (value == 0 ? "0 EV" : String(format: "%+.3g EV", value))
+                ? (value == 0 ? "0 EV" : String(format: "%+.3g EV", locale: Locale(identifier: "en_US_POSIX"), value))
                 : "\(Int((value * 100).rounded()))%"
             return "\(control.title) at \(amount)"
         }
     }
 
+    /// Why a frame can't be checked where the timeline has a gap.
+    public static let gapMessage = "Move the playhead to a frame with a picture."
+
     /// The part of the picture, from 0 to 1, where at least one colour channel is at its brightest.
     public internal(set) var brightArea = 0.0
     /// The part where all three are, so that it is plain white.
     public internal(set) var whiteArea = 0.0
-    /// The part that is black.
+    /// The part that the edit made black.
     public internal(set) var darkArea = 0.0
     /// The time of the measured frame in an edited clip. Nil for a photo.
     public internal(set) var time: Double?
-    /// The clip is HDR, so bright detail counts as lost at the HDR peak and not at SDR white.
+    /// The clip is HDR, so it was not checked.
     public internal(set) var isHDR = false
+    /// The photo is in Display P3, so a colour is lost only when that can't hold it.
+    public internal(set) var inDisplayP3 = false
     /// The side that matters. Nil when neither does, and then the rest is nil too.
     public internal(set) var side: Side?
-    /// The picture has already lost it before any edit.
+    /// The picture has already lost it before any edit. Never true for dark detail.
     public internal(set) var lostBeforeEdit: Bool?
-    /// The file still holds the detail.
-    public internal(set) var detailInFile: Bool?
     /// Only a change that brought the detail back when it was tried.
     public internal(set) var fix: Fix?
+    /// A sentence that says why there is no fix.
+    public internal(set) var noFixReason: String?
 
     public var summary: String {
+        if isHDR { return "HDR clips aren’t checked yet." }
         guard let side else { return "No large area of bright or dark detail is lost." }
         let area = "\(Int(((side == .bright ? brightArea : darkArea) * 100).rounded()))% of this \(time == nil ? "picture" : "frame")"
-        let loss = lostBeforeEdit == true ? "\(side == .bright ? "Bright" : "Dark") detail is lost in \(area)."
-            : "This edit loses \(side.rawValue) detail in \(area)."
+        let loss = lostBeforeEdit == true ? "Bright detail is lost in \(area)." : "This edit loses \(side.rawValue) detail in \(area)."
         if let fix { return "\(loss) \(fix.title) brings it back." }
-        guard detailInFile == true else { return "\(loss) That detail isn’t in this file." }
-        return "\(loss) \(side == .bright ? "Highlights" : "Shadows") and Exposure can’t bring it back."
+        return "\(loss) \(noFixReason ?? "")"
     }
 }
 
@@ -56,30 +62,22 @@ public struct ExposureCheck: Encodable, Equatable, Sendable {
 private enum ExposureLimits {
     /// The long edge that is measured. Enough to see the smallest area that counts, and quick.
     static let longEdge: CGFloat = 512
-    /// The top 8-bit step: an SDR file can't show anything brighter.
-    static let white: Float = 0.995
-    /// About 940 of the 1,000 nits that an HDR clip can hold. Its values bunch up below the top, so 0.995 is too low.
-    static let hdrWhite: Float = 0.998
+    /// Between the two top 8-bit steps, so that 254 of 255 still counts as detail.
+    static let white: Float = 0.998
     /// Half an 8-bit step, which a file writes as black.
     static let black: Float = 0.002
     /// Lamps, glints and the sun are smaller than 2% of a picture, and meant to be white.
     static let leastBright = 0.02
     /// Small black shadows give a picture its depth.
     static let leastDark = 0.05
-    /// A picture that is more than half black is meant to be.
-    static let mostDark = 0.5
     /// Two 8-bit steps of standard deviation. Less than that is a flat patch with some noise.
     static let leastDetail = 0.008
     /// A fix has to free most of the area, or saying that it brings the detail back is wrong.
     static let leastFreed = 0.75
-    /// Darkens the unedited picture by this many stops, to see what light above white the file still holds.
-    static let probeStops = -2.0
-
-    static func matters(_ share: Double, _ side: ExposureCheck.Side) -> Bool {
-        side == .bright ? share >= leastBright : (leastDark...mostDark).contains(share)
-    }
-
-    static func white(isHDR: Bool) -> Float { isHDR ? hdrWhite : white }
+    /// How much more of the picture a fix may lose on the other side.
+    static let mostHarm = 0.005
+    /// Moves the unedited picture by this many stops, to see what the file holds above white or close to black.
+    static let probeStops = 2.0
 }
 
 /// The brightest and darkest channel of each pixel, in the encoding of the finished picture.
@@ -114,11 +112,16 @@ private struct ExposureSamples {
         self.opaque = opaque
     }
 
-    func area(_ side: ExposureCheck.Side, white: Float) -> Area {
-        side == .bright ? area { peak[$0] >= white } : area { peak[$0] <= ExposureLimits.black }
+    /// Pixels that were black in `unedited`, such as letterbox bars, are meant to be black and are never lost.
+    func area(_ side: ExposureCheck.Side, unedited: Self) -> Area {
+        area { isLost($0, side) && (side == .bright || !unedited.isLost($0, .dark)) }
     }
 
-    func whiteArea(white: Float) -> Area { area { low[$0] >= white } }
+    var whiteShare: Double { area { low[$0] >= ExposureLimits.white }.share }
+
+    private func isLost(_ index: Int, _ side: ExposureCheck.Side) -> Bool {
+        side == .bright ? peak[index] >= ExposureLimits.white : peak[index] <= ExposureLimits.black
+    }
 
     private func area(_ isLost: (Int) -> Bool) -> Area {
         let lost = peak.indices.map(isLost)
@@ -137,10 +140,9 @@ private struct ExposureSamples {
     }
 
     /// How much of `area` is still lost here.
-    func lostShare(of area: Area, _ side: ExposureCheck.Side, white: Float) -> Double {
+    func lostShare(of area: Area, _ side: ExposureCheck.Side) -> Double {
         guard !area.pixels.isEmpty else { return 0 }
-        let lost = area.pixels.filter { side == .bright ? peak[$0] >= white : peak[$0] <= ExposureLimits.black }
-        return Double(lost.count) / Double(area.pixels.count)
+        return Double(area.pixels.filter { isLost($0, side) }.count) / Double(area.pixels.count)
     }
 
     func hasDetail(in area: Area) -> Bool {
@@ -152,43 +154,10 @@ private struct ExposureSamples {
     }
 }
 
-extension GradeEngine {
-    /// Looks for lost detail in a photo, or in the frame at `editedTime` of a clip (its middle without one). Changes nothing.
-    public func checkExposure(source: URL, grade: Grade, editedTime: Double? = nil) async throws -> ExposureCheck {
-        // Once, so that every picture below has the same Auto, masks and stabilisation.
-        let prepared = try await preparedGrade(for: source, with: grade)
-        let time: Double?, isHDR: Bool
-        if Self.isVideo(source) {
-            let sourceDuration = try await Self.videoInfo(source).duration
-            let length = prepared.timeline.duration(sourceDuration: sourceDuration)
-            time = min(max(0, editedTime ?? length / 2), length)
-            let frames = try await VideoFrameTimeline.load(from: source)
-            isHDR = ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: frames.hasHDRTransfer, input: prepared.input)
-        } else {
-            time = nil
-            isHDR = false
-        }
-        let white = ExposureLimits.white(isHDR: isHDR)
-        let stills = HeldStills()
-        func measure(_ grade: Grade) async throws -> ExposureSamples {
-            try Task.checkCancellation()
-            return exposureSamples(try await gradedImage(source: source, grade: grade, editedTime: time, stills: stills))
-        }
-
-        let graded = try await measure(prepared)
-        let bright = graded.area(.bright, white: white), dark = graded.area(.dark, white: white)
-        var check = ExposureCheck()
-        check.brightArea = bright.share
-        check.whiteArea = graded.whiteArea(white: white).share
-        check.darkArea = dark.share
-        check.time = time
-        check.isHDR = isHDR
-        let side: ExposureCheck.Side = ExposureLimits.matters(bright.share, .bright) ? .bright : .dark
-        let area = side == .bright ? bright : dark
-        guard ExposureLimits.matters(area.share, side) else { return check }
-
-        // The same frame without the edit, in the same framing.
-        var plain = prepared
+extension Grade {
+    /// The same frame in the same framing, without what the edit does to its light and colour.
+    var uneditedForExposure: Grade {
+        var plain = self
         plain.autoMode = .off
         plain.autoAdjustment = nil
         plain.autoBias = nil
@@ -198,47 +167,114 @@ extension GradeEngine {
         plain.picture = PictureAdjustments()
         plain.styleLayers = []
         plain.videoFX = []
-        let ungraded = try await measure(plain)
-        guard ungraded.peak.count == graded.peak.count else { return check }
-        let lostBeforeEdit = ungraded.lostShare(of: area, side, white: white) >= 0.5
-        let detailInFile: Bool
-        if side == .bright {
-            plain.picture.exposure = ExposureLimits.probeStops
-            detailInFile = try await measure(plain).hasDetail(in: area)
-        } else {
-            detailInFile = ungraded.hasDetail(in: area)
-        }
-        // A flat patch that the edit made white has lost nothing. Black that the file already has is meant to be black.
-        guard detailInFile || (side == .bright && lostBeforeEdit) else { return check }
-        check.side = side
-        check.lostBeforeEdit = lostBeforeEdit
-        check.detailInFile = detailInFile
-        guard detailInFile else { return check }
+        return plain
+    }
+}
 
-        let other: ExposureCheck.Side = side == .bright ? .dark : .bright
-        let otherShare = max(side == .bright ? dark.share : bright.share,
-                             side == .bright ? ExposureLimits.leastDark : ExposureLimits.leastBright)
-        for fix in Self.exposureFixes(side, for: prepared.picture) {
-            var changed = prepared
-            changed.picture[keyPath: fix.control.keyPath] = fix.value
-            let tried = try await measure(changed)
-            guard tried.peak.count == graded.peak.count,
-                  tried.lostShare(of: area, side, white: white) <= 1 - ExposureLimits.leastFreed,
-                  tried.hasDetail(in: area),
-                  tried.area(other, white: white).share <= otherShare else { continue }
-            check.fix = fix
-            break
+extension GradeEngine {
+    /// Looks for lost detail in a photo, or in the frame at `editedTime` of a clip (its middle without one). Changes nothing.
+    public func checkExposure(source: URL, grade: Grade, editedTime: Double? = nil) async throws -> ExposureCheck {
+        var check = ExposureCheck()
+        let prepared: Grade, image: CIImage
+        var owner: UUID?, sourceTime: CMTime?
+        // The picture is opened once, and every version below is drawn from it.
+        if Self.isVideo(source) {
+            var time = editedTime ?? 0
+            if editedTime == nil {
+                time = grade.timeline.duration(sourceDuration: try await Self.videoInfo(source).duration) / 2
+            }
+            let frame = try await editedVideoFrameWithHDR(from: source, at: time, with: grade)
+            guard !frame.isGap else { throw LuttyError.message(ExposureCheck.gapMessage) }
+            check.time = frame.time
+            check.isHDR = ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: frame.hasHDRTransfer, input: grade.input)
+            if check.isHDR { return check }
+            image = frame.image
+            owner = frame.pictureOwner
+            sourceTime = frame.sourceTime
+            prepared = try await preparedGrade(for: source, with: grade)
+        } else {
+            prepared = try await preparedGrade(for: source, with: grade)
+            let lensCorrection = prepared.geometry.rawLensCorrection
+            if Self.isRAW(source) {
+                image = try hold(openStill(source, preview: true, lensCorrection: lensCorrection, input: prepared.input))
+            } else {
+                image = try openDecodedStill(source, lensCorrection: lensCorrection, input: prepared.input)
+                let profile = image.properties[kCGImagePropertyProfileName as String] as? String
+                check.inDisplayP3 = profile?.contains("P3") == true
+            }
+        }
+        func measure(_ grade: Grade) throws -> ExposureSamples {
+            try Task.checkCancellation()
+            return exposureSamples(render(image, with: grade, at: check.time, includeText: false, pictureOwner: owner,
+                                          sourceTime: sourceTime), inDisplayP3: check.inDisplayP3)
+        }
+
+        var plain = prepared.uneditedForExposure
+        let graded = try measure(prepared), unedited = try measure(plain)
+        guard graded.peak.count == unedited.peak.count else { throw LuttyError.message("This picture can’t be checked.") }
+        let areas: [ExposureCheck.Side: ExposureSamples.Area] = [
+            .bright: graded.area(.bright, unedited: unedited), .dark: graded.area(.dark, unedited: unedited),
+        ]
+        check.brightArea = areas[.bright]?.share ?? 0
+        check.whiteArea = graded.whiteShare
+        check.darkArea = areas[.dark]?.share ?? 0
+        for side in [ExposureCheck.Side.bright, .dark] {
+            guard let area = areas[side],
+                  area.share >= (side == .bright ? ExposureLimits.leastBright : ExposureLimits.leastDark) else { continue }
+            // Black that is solid without an edit is left out of the area, so that a dark scene isn't warned about.
+            let lostBeforeEdit = side == .bright && unedited.lostShare(of: area, side) >= 0.5
+            var hasDetail = unedited.hasDetail(in: area)
+            if !hasDetail, lostBeforeEdit || side == .dark {
+                plain.picture.exposure = side == .bright ? -ExposureLimits.probeStops : ExposureLimits.probeStops
+                hasDetail = try measure(plain).hasDetail(in: area)
+            }
+            // A flat patch that the edit made white or black has lost nothing.
+            guard hasDetail || lostBeforeEdit else { continue }
+            check.side = side
+            check.lostBeforeEdit = lostBeforeEdit
+            if !hasDetail {
+                // Developing a RAW file or Log can clip what the file still holds.
+                check.noFixReason = Self.isRAW(source) || prepared.input.isSceneReferred
+                    ? "The sliders can’t bring it back." : "That detail isn’t in this file."
+                return check
+            }
+            let light: [ShotPictureDelta.Control] = [.exposure, .brilliance, .contrast, .highlights, .shadows, .blackPoint]
+            if let shot = prepared.shotGrades.pictureDelta(for: owner), light.contains(where: { shot[$0] != nil }) {
+                check.noFixReason = "This shot has its own Light changes, so there is no fix for the whole clip."
+                return check
+            }
+            // Exposure would change the whole picture for what one mask did.
+            var unmasked = prepared
+            unmasked.styleLayers.removeAll { $0.mask != .whole }
+            let maskLostIt = try unmasked.styleLayers.count < prepared.styleLayers.count
+                && measure(unmasked).lostShare(of: area, side) < 0.5
+            let other: ExposureCheck.Side = side == .bright ? .dark : .bright
+            let mostOther = (areas[other]?.share ?? 0) + ExposureLimits.mostHarm
+            for fix in Self.exposureFixes(side, for: prepared.picture) where !(maskLostIt && fix.control == .exposure) {
+                var changed = prepared
+                changed.picture[keyPath: fix.control.keyPath] = fix.value
+                let tried = try measure(changed)
+                if tried.lostShare(of: area, side) <= 1 - ExposureLimits.leastFreed, tried.hasDetail(in: area),
+                   tried.area(other, unedited: unedited).share <= mostOther {
+                    check.fix = fix
+                    return check
+                }
+            }
+            check.noFixReason = maskLostIt ? "A local mask causes it, so change that mask." : "The sliders can’t bring it back."
+            return check
         }
         return check
     }
+
+    private static func isRAW(_ source: URL) -> Bool { source.pathExtension.lowercased() == "arw" }
 
     /// The changes to try, the one that alters least of the picture first.
     private static func exposureFixes(_ side: ExposureCheck.Side, for picture: PictureAdjustments) -> [ExposureCheck.Fix] {
         let changes: [(control: StyleAutoControl, amount: Double)] = switch side {
         case .bright: [(.highlights, -0.5), (.highlights, -1), (.highlights, -2),
                        (.exposure, -0.5), (.exposure, -1), (.exposure, -2)]
-        // Shadows can't open what Black Point has already made black, so take that off.
-        case .dark: [(.shadows, 0.5), (.shadows, 1), (.blackPoint, min(0, -picture.blackPoint)),
+        // Black Point works after Shadows and can close what Shadows opened, so take it off first.
+        case .dark: [(.blackPoint, min(0, -picture.blackPoint)), (.shadows, 0.5), (.shadows, 1), (.shadows, 2),
                      (.exposure, 0.5), (.exposure, 1)]
         }
         var fixes: [ExposureCheck.Fix] = []
@@ -253,7 +289,12 @@ extension GradeEngine {
         return fixes
     }
 
-    private func exposureSamples(_ image: CIImage) -> ExposureSamples {
+    /// The colour space whose limits count, with its values in place of the working ones.
+    private static func exposureValues(_ image: CIImage, inDisplayP3: Bool) -> CIImage {
+        inDisplayP3 ? image.matchedFromWorkingSpace(to: StillColorSpace.displayP3.cgColorSpace) ?? image : image
+    }
+
+    private func exposureSamples(_ image: CIImage, inDisplayP3: Bool) -> ExposureSamples {
         let extent = image.extent
         guard !extent.isInfinite, extent.width >= 1, extent.height >= 1 else {
             return ExposureSamples(width: 0, height: 0, pixels: [])
@@ -261,7 +302,7 @@ extension GradeEngine {
         let scale = min(1, ExposureLimits.longEdge / max(extent.width, extent.height))
         let width = max(1, Int((extent.width * scale).rounded())), height = max(1, Int((extent.height * scale).rounded()))
         // Cut to white first, as a file does. Otherwise one very bright point would spread over its neighbours.
-        let picture = image.applyingFilter("CIColorClamp", parameters: [
+        let picture = Self.exposureValues(image, inDisplayP3: inDisplayP3).applyingFilter("CIColorClamp", parameters: [
             "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
             "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1),
         ])
@@ -278,21 +319,24 @@ extension GradeEngine {
     }
 
     /// Marks the lost pixels of the finished picture for the viewer, as a mask is marked. Only `render` calls it, and only
-    /// for a `StyleMaskOverlay`, which no export has.
-    func markLostDetail(_ image: CIImage, _ side: ExposureCheck.Side, sourceIsHDR: Bool) -> CIImage {
-        guard let kernel = Self.lostDetailKernel else { return image }
-        let mask = StyleKernels.apply(kernel, to: image, arguments: [
+    /// for a `StyleMaskOverlay`, which no export has. `unedited` is only read for dark detail.
+    func markLostDetail(_ image: CIImage, _ check: ExposureCheck, unedited: CIImage) -> CIImage {
+        guard let side = check.side, let kernel = Self.lostDetailKernel else { return image }
+        let mask = StyleKernels.apply(kernel, to: Self.exposureValues(image, inDisplayP3: check.inDisplayP3), arguments: [
+            Self.exposureValues(unedited, inDisplayP3: check.inDisplayP3),
             side == .bright ? 1.0 : 0.0,
-            Double(side == .bright ? ExposureLimits.white(isHDR: sourceIsHDR) : ExposureLimits.black),
+            Double(side == .bright ? ExposureLimits.white : ExposureLimits.black),
         ])
         return SmartMaskOverlayRenderer.apply(.ruby, mask: mask, to: image)
     }
 
     private static let lostDetailKernel = CIColorKernel(source: """
-        kernel vec4 lostDetail(__sample pixel, float bright, float limit) {
+        kernel vec4 lostDetail(__sample pixel, __sample unedited, float bright, float limit) {
             vec4 p = unpremultiply(pixel);
+            vec4 u = unpremultiply(unedited);
             float peak = max(p.r, max(p.g, p.b));
-            float lost = bright > 0.5 ? step(limit, peak) : step(peak, limit);
+            float before = max(u.r, max(u.g, u.b));
+            float lost = bright > 0.5 ? step(limit, peak) : step(peak, limit) * (1.0 - step(before, limit));
             return vec4(lost, lost, lost, 1.0);
         }
         """)

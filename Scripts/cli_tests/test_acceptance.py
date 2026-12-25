@@ -479,7 +479,7 @@ def edit_picture(cli, root):
         cli.call("grade", "auto", "off")
         return path
 
-    sky = grey_fixture("sky.png", lambda x: 128 if x < 40 else 234 + (x - 40) * 17 // 23)
+    sky = grey_fixture("sky.png", lambda x: 128 if x < 40 else 238 + (x - 40) * 13 // 23)
     assert "side" not in cli.call("picture", "check")["check"]
     cli.call("picture", "set", dumps({"highlights": 1, "contrast": 1}))
     saved = digest(cli.workspace)
@@ -495,6 +495,18 @@ def edit_picture(cli, root):
     source_loss = cli.call("picture", "check", clipped)
     assert Path(source_loss["file"]).name == clipped.name, source_loss
     assert source_loss["check"]["lostBeforeEdit"] and "fix" not in source_loss["check"], source_loss
+
+    # A one-second clip that turns partly white halfway, so the answer depends on the frame.
+    clip = root / "flash.mov"
+    frames = b"".join(bytes([128] * 120 + [level] * 72) * 36 for level in [128] * 6 + [255] * 6)
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "64x36", "-r", "12", "-i", "-",
+                    "-c:v", "libx264", "-qp", "1", "-pix_fmt", "yuv420p", str(clip)], input=frames, check=True, timeout=15)
+    cli.call("media", "add", clip)
+    cli.call("media", "select", clip)
+    cli.call("grade", "auto", "off")
+    early, late = (cli.call("picture", "check", clip, "--time", time)["check"] for time in (0.2, 0.8))
+    assert "side" not in early and abs(early["time"] - 0.2) < 0.1, early
+    assert late["side"] == "bright" and late["brightArea"] > 0.3 and abs(late["time"] - 0.8) < 0.1, late
 
 
 @scenario(name="picture-retouch", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("grading",), legacy_suite="extension")

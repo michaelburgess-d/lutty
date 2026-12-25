@@ -2399,6 +2399,7 @@ final class Workspace: ObservableObject {
     @Published var playing = false {
         didSet {
             if playing {
+                clearExposureCheck()
                 frameFXPreview.exitLoop(workspace: self, redraw: false)
                 frameFXPreview.cancelPausedRender()
             } else if oldValue != playing {
@@ -2547,6 +2548,7 @@ final class Workspace: ObservableObject {
     }
 
     private func gradeDidChange(from oldValue: Grade) {
+        clearExposureCheck()
         do {
             if oldValue.timeline != grade.timeline {
                 refreshTimelineSegments()
@@ -2555,7 +2557,6 @@ final class Workspace: ObservableObject {
                 shotPictureGradesChanged()
             }
             shotMatchGradeDidChange(from: oldValue, to: grade)
-            if oldValue.autoAdjustment != grade.autoAdjustment { clearExposureCheck() }
             frameFXPreview.handleEditChanged(workspace: self)
             if oldValue.styleLayers != grade.styleLayers,
                let drilledID = stylesDrilledMaskID,
@@ -2607,7 +2608,6 @@ final class Workspace: ObservableObject {
                 oldValue.timeline != grade.timeline || oldValue.audio != grade.audio ||
                 oldValue.clipMotion != grade.clipMotion || oldValue.videoFX != grade.videoFX ||
                 oldValue.reelCover != grade.reelCover {
-                clearExposureCheck()
                 if !switchingMedia, !applyingEditHistory, let selection {
                     let intent = editIntent.map { (label: $0.label, scope: $0.scope) } ?? labelEdit(from: oldValue)
                     let merge: String? = if let editIntent {
