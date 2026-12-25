@@ -259,7 +259,12 @@ package struct FrameSession: Sendable {
         creditRenderer = try await FrameCreditRenderer.load(plan.options.credit, video: source)
         let renderer = GradeEngine(context: SharedCIContexts.working)
         engine = renderer
-        self.grade = try await renderer.preparedGrade(for: source, with: decision)
+        var prepared = try await renderer.preparedGrade(for: source, with: decision)
+        // `captureVideoFrame` opens its own.
+        if options.includeFrameFX {
+            prepared.pictureReplacementSession = try await PictureReplacementRenderer.openForExport(of: prepared, clipURL: source)
+        }
+        self.grade = prepared
         timeline = try await VideoFrameTimeline.load(from: source)
         let sdr = await timeline.matchesSDRVideo
         matchesVideo = sdr && !options.edited && decision.input == .display
@@ -321,11 +326,13 @@ package struct FrameSession: Sendable {
             let fx = try await FrameFXPreviewRenderer().renderPausedFrame(
                 source: source, grade: grade, atEditedTime: time, quality: .balanced, engine: engine)
             guard !fx.isGap else { throw LuttyError.message("The selected frame is in a gap.") }
-            return engine.render(fx.image, with: grade, at: fx.editedTime.seconds,
+            let image = engine.render(fx.image, with: grade, at: fx.editedTime.seconds,
                                  pictureOwner: fx.pictureOwner, sourceTime: fx.sourceTime,
                                  sourceIsHDR: ViewerSurface.isHighDynamicRange(
                                      sourceIsTaggedHDR: await timeline.hasHDRTransfer, input: grade.input),
                                  skipSpatialNoiseReduction: fx.temporalApplied)
+            try grade.pictureReplacementSession?.checkFailure()
+            return image
         }
         if options.edited {
             return try await engine.captureVideoFrame(from: source, at: time, with: grade, timeline: timeline).image

@@ -201,6 +201,9 @@ final class CompositePlaybackEngine: ObservableObject {
 
     private var plan: CompositePlan?
     private var sourceEdits: [String: CompositeSourceEditOverrides] = [:]
+    /// Draws the replaced screens of clips edited in Video.
+    private let pictureReplacements = PictureReplacementSession(mode: .preview)
+    private var pictureReplacementsLoad: Task<Void, Never>?
     private var baseDirectory: URL?
     private var tokenContext: TextTokenContext?
 
@@ -331,6 +334,21 @@ final class CompositePlaybackEngine: ObservableObject {
 
     // MARK: - Plan & Source Sync
 
+    private func loadPictureReplacements() {
+        let wanted = sourceEdits.values.flatMap { $0.grade?.pictureReplacements ?? [] }
+        pictureReplacementsLoad?.cancel()
+        guard !wanted.isEmpty else {
+            pictureReplacements.close()
+            return
+        }
+        let session = pictureReplacements
+        pictureReplacementsLoad = Task { [weak self] in
+            await session.preloadAvailable(wanted)
+            guard !Task.isCancelled else { return }
+            self?.requestRedraw()
+        }
+    }
+
     /// Updates the engine with a newly compiled `CompositePlan`.
     /// Existing shared `AVPlayer` channels whose file/profile/timing did not change are preserved so
     /// layout switches, scene cuts, focus cycling, region tweaks, and title card edits happen instantaneously
@@ -343,6 +361,7 @@ final class CompositePlaybackEngine: ObservableObject {
     ) {
         self.plan = plan
         self.sourceEdits = sourceEdits
+        loadPictureReplacements()
         self.baseDirectory = baseDirectory
         self.tokenContext = tokenContext
 
@@ -1179,7 +1198,7 @@ final class CompositePlaybackEngine: ObservableObject {
         for (role, sample) in slotSamples {
             if let image = fetchVisualImage(
                 sourceID: sample.sourceID,
-                at: sample.sampleTime.sourceTime,
+                sample: sample.sampleTime,
                 plan: plan,
                 baseDirectory: effectiveBase
             ) {
@@ -1189,10 +1208,11 @@ final class CompositePlaybackEngine: ObservableObject {
 
         var blurredSources: [String: CIImage] = [:]
         if case let .blurredSource(blurredID) = scene.titleCard?.background {
-            let sampleTime = plan.clock.sampleTime(for: SourceSlotID(blurredID), at: masterTime)?.sourceTime ?? .zero
+            let sampleTime = plan.clock.sampleTime(for: SourceSlotID(blurredID), at: masterTime)
+                ?? SourceSampleTime(sourceTime: .zero, localEditedTime: .zero)
             if let image = fetchVisualImage(
                 sourceID: blurredID,
-                at: sampleTime,
+                sample: sampleTime,
                 plan: plan,
                 baseDirectory: effectiveBase
             ) {
@@ -1226,10 +1246,11 @@ final class CompositePlaybackEngine: ObservableObject {
 
     private func fetchVisualImage(
         sourceID: String,
-        at sourceTime: CMTime,
+        sample: SourceSampleTime,
         plan: CompositePlan,
         baseDirectory: URL?
     ) -> CIImage? {
+        let sourceTime = sample.sourceTime
         let rawImage: CIImage?
         if let stillKey = stillKeyBySourceID[sourceID], let still = stillImages[stillKey] {
             rawImage = still
@@ -1240,6 +1261,17 @@ final class CompositePlaybackEngine: ObservableObject {
         }
 
         guard var image = rawImage else { return nil }
+
+        let overrides = sourceEdits[sourceID]
+        var visualGrade = overrides?.effectiveVisualGrade()
+        visualGrade?.pictureReplacementSession = pictureReplacements
+        let gradeTime = overrides?.gradeTime(
+            for: sample, cutMap: plan.cutMap(forSourceID: sourceID))
+        var isReplaced = false
+        if var grade = visualGrade {
+            isReplaced = CompositeSourceEditOverrides.drawReplacedScreen(on: &image, grade: &grade, at: gradeTime, engine: engine)
+            visualGrade = grade
+        }
 
         // Preprocess virtual source region crop + Hide Others identically to `CompositeRender.renderFrame` / `export`.
         if let source = plan.project.source(forID: sourceID) {
@@ -1254,17 +1286,16 @@ final class CompositePlaybackEngine: ObservableObject {
             )
         }
 
-        if let overrides = sourceEdits[sourceID], let grade = overrides.effectiveVisualGrade() {
-            let timeSeconds = sourceTime.isNumeric ? sourceTime.seconds : nil
+        if let grade = visualGrade {
             let isStill = stillKeyBySourceID[sourceID].flatMap { stillImages[$0] } != nil
             let channel = channelKeyBySourceID[sourceID].flatMap { channels[$0] }
-            let sourceIsHDR = !isStill && (channel.map {
+            let sourceIsHDR = !isReplaced && !isStill && (channel.map {
                 $0.lastFrameHadHDRTransform && ViewerSurface.isHighDynamicRange(
                     sourceIsTaggedHDR: $0.trackTransfer.isHDR,
                     input: grade.input
                 )
             } ?? false)
-            image = engine.render(image, with: grade, at: timeSeconds, sourceIsHDR: sourceIsHDR)
+            image = engine.render(image, with: grade, at: gradeTime, sourceTime: sourceTime, sourceIsHDR: sourceIsHDR)
             if image.extent.origin != .zero, !image.extent.isInfinite {
                 image = image.transformed(
                     by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY)

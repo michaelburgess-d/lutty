@@ -37,6 +37,8 @@ enum ScenarioHelp {
         teachLive,
         flyPickShare,
         shareToPost,
+        dayOutToPost,
+        oneVideoManyClips,
     ]
 
     static func matching(_ topic: String) -> Example? {
@@ -113,10 +115,15 @@ enum ScenarioHelp {
                    !["whatsapp", "whatsapp-hd", "instagram-feed", "instagram-story", "full-size"].contains(target) {
                     problems.append(.init(guide: example.id, message: "ScenarioHelp command has unknown --target '\(target)': \(commandLine)"))
                 }
-                if let aspect = invocation["aspect"],
-                   aspect != "original", aspect != "free",
-                   FrameCrop(rawValue: aspect) == nil, FrameCrop.parseRatio(aspect) == nil {
-                    problems.append(.init(guide: example.id, message: "ScenarioHelp command has unknown --aspect '\(aspect)': \(commandLine)"))
+                if let aspect = invocation["aspect"] {
+                    if spec.id.hasPrefix("export ") {
+                        if !["keep", "set"].contains(aspect) {
+                            problems.append(.init(guide: example.id, message: "ScenarioHelp command has unknown --aspect '\(aspect)': \(commandLine)"))
+                        }
+                    } else if aspect != "original", aspect != "free",
+                              FrameCrop(rawValue: aspect) == nil, FrameCrop.parseRatio(aspect) == nil {
+                        problems.append(.init(guide: example.id, message: "ScenarioHelp command has unknown --aspect '\(aspect)': \(commandLine)"))
+                    }
                 }
                 if spec.id == "project init", let kind = invocation["kind"],
                    !["edit", "reel", "composite", "stream"].contains(kind) {
@@ -440,6 +447,118 @@ enum ScenarioHelp {
             "lutty-cli --project ./Clip.luttyproj edit reel-cover --time 2.5",
             "lutty-cli --project ./Clip.luttyproj notes set --caption \"Saturday at the farm\"",
             "lutty-cli --project ./Clip.luttyproj export run ./post --preset instagram-reel --scope current --export-cover --write-caption",
+        ]
+    )
+
+    static let dayOutToPost = Example(
+        id: "day-out-to-post",
+        scenario: "S4",
+        title: "From a Day Out to a Post",
+        summary: "Pull photos from a Sony card or Apple Photos, cull bursts, match colour to a chosen shot and export a numbered 4:5 carousel.",
+        text: """
+        From a Day Out to a Post (S4) — bring photos in, cull, match their look and export a carousel
+        Run lutty-cli --json help day-out-to-post for machine-readable steps.
+
+        Equipment needed for step 1: a Sony camera or card in a reader, an iPhone on a cable, or Apple Photos.
+        With photos already in a folder on disk, start at step 2.
+
+        1. Pull the day's photos without touching originals
+          lutty-cli camera detect
+          lutty-cli camera card pull ./day-out --date 2026-12-22
+          lutty-cli photos fetch ./day-out --from photos --since 2026-12-22
+          For an iPhone on a cable, pass --from iphone to photos fetch.
+
+        2. Create a project, open the folder and run Cull analysis
+          lutty-cli project init ./DayOut.luttyproj --kind edit
+          lutty-cli --project ./DayOut.luttyproj media open ./day-out
+          lutty-cli --project ./DayOut.luttyproj media cull analyze --scope all
+          lutty-cli --project ./DayOut.luttyproj media cull auto-pick
+          Use media cull reject-flagged --blurry --utility to reject blurred shots and screenshots,
+          and media mark pick or reject on individual files.
+
+        3. Give one hero shot a look and match the other five-star shots to it
+          lutty-cli --project ./DayOut.luttyproj media select ./day-out/DSC00012.ARW
+          lutty-cli --project ./DayOut.luttyproj look select warm
+          lutty-cli --project ./DayOut.luttyproj grade match apply --reference ./day-out/DSC00012.ARW --scope picked
+          Replace DSC00012.ARW with your chosen hero shot. Pass --reference-mode light to match light only.
+
+        4. Export a numbered 4:5 carousel (location left out by default)
+          lutty-cli --project ./DayOut.luttyproj export carousel ./post --scope picked --frame 4:5 --number-prefix on
+          Pass --files-from ./slide-order.txt (one file path per line) to export in a chosen slide order.
+          4:5 Feed supports both photos and short videos in the same carousel.
+
+        Variants
+          Reel from the same five-star shots (spawn a Reel project first, then render):
+            lutty-cli --project ./DayOut.luttyproj project spawn ./DayOutReel.luttyproj --kind reel --scope picked
+            lutty-cli --project ./DayOutReel.luttyproj unify run ./post/day-out.mp4 --scope all --style highlights
+          WhatsApp copy of one file: lutty-cli --project ./DayOut.luttyproj export run ./share --preset whatsapp --scope current --copy
+          In the app, click Style N Photos in Cull for Style & Send (M Match Light, ⌥←/⌥→ reorder, 1/2/3 turn Files, Carousel and Reel on or off, ↩ Export).
+          Agents never delete originals, empty cards or post on your behalf.
+        """,
+        commands: [
+            "lutty-cli camera detect",
+            "lutty-cli camera card pull ./day-out --date 2026-12-22",
+            "lutty-cli photos fetch ./day-out --from photos --since 2026-12-22",
+            "lutty-cli project init ./DayOut.luttyproj --kind edit",
+            "lutty-cli --project ./DayOut.luttyproj media open ./day-out",
+            "lutty-cli --project ./DayOut.luttyproj media cull analyze --scope all",
+            "lutty-cli --project ./DayOut.luttyproj media cull auto-pick",
+            "lutty-cli --project ./DayOut.luttyproj media select ./day-out/DSC00012.ARW",
+            "lutty-cli --project ./DayOut.luttyproj look select warm",
+            "lutty-cli --project ./DayOut.luttyproj grade match apply --reference ./day-out/DSC00012.ARW --scope picked",
+            "lutty-cli --project ./DayOut.luttyproj export carousel ./post --scope picked --frame 4:5 --number-prefix on",
+        ]
+    )
+
+    static let oneVideoManyClips = Example(
+        id: "one-video-many-clips",
+        scenario: "S5",
+        title: "One Video from Many Clips",
+        summary: "Trim clips to their best parts, plan a Reel with a template, reorder or swap clips, set transitions and sound, and export one MP4.",
+        text: """
+        One Video from Many Clips (S5) — trim clips, build a Reel, swap a shot and export one MP4
+        Run lutty-cli --json help one-video-many-clips for machine-readable steps.
+
+        1. Create a Reel project and add your clips
+          lutty-cli project init ./Reel.luttyproj --kind reel
+          lutty-cli --project ./Reel.luttyproj media add ./clip1.mov ./clip2.mov ./clip3.mov
+
+        2. Trim a clip to its best part (trims carry straight into the Reel)
+          lutty-cli --project ./Reel.luttyproj media select ./clip1.mov
+          lutty-cli --project ./Reel.luttyproj timeline trim 0 --edge leading --delta 2.0
+          lutty-cli --project ./Reel.luttyproj timeline trim 0 --edge trailing --delta -3.0
+          Or find and keep highlights with media moments analyze and media moments keep-only.
+
+        3. Check available templates and preview the Reel plan
+          lutty-cli --project ./Reel.luttyproj unify styles
+          lutty-cli --project ./Reel.luttyproj unify plan ./clip1.mov ./clip2.mov ./clip3.mov --style highlights
+          Clips play in the order you pass them.
+
+        4. Reorder or swap a clip, pass transition and sound options, and export one MP4
+          lutty-cli --project ./Reel.luttyproj unify run ./out/day-out-reel.mp4 ./clip1.mov ./clip3.mov ./clip4.mov --style highlights --options-file ./reel-options.json
+          Put transition, audio (original sound, normalise loudness, noise reduction, soundtrack) or canvas
+          choices in ./reel-options.json. Leave out --options-file to use the template's defaults.
+
+        5. Check the finished file before handing over
+          lutty-cli export inspect ./out/day-out-reel.mp4
+
+        Notes
+          Swapping a clip replaces it in the file list (or pass --files-from ./order.txt); originals are never deleted.
+          Reels do not accept clips with speed changes: undo retiming first, or export the clip and add the exported file.
+          In the app, press ⌘6 for Reel, drag shots or click Earlier/Later, press ⌫ to remove and click another clip in the Media Tray.
+          For WhatsApp, copy the finished MP4 from Finder and press ⌘V in the chat (or re-open it and press ⇧⌘E if it is over 16 MB).
+          Agents prepare drafts and never delete originals or send files.
+        """,
+        commands: [
+            "lutty-cli project init ./Reel.luttyproj --kind reel",
+            "lutty-cli --project ./Reel.luttyproj media add ./clip1.mov ./clip2.mov ./clip3.mov",
+            "lutty-cli --project ./Reel.luttyproj media select ./clip1.mov",
+            "lutty-cli --project ./Reel.luttyproj timeline trim 0 --edge leading --delta 2.0",
+            "lutty-cli --project ./Reel.luttyproj timeline trim 0 --edge trailing --delta -3.0",
+            "lutty-cli --project ./Reel.luttyproj unify styles",
+            "lutty-cli --project ./Reel.luttyproj unify plan ./clip1.mov ./clip2.mov ./clip3.mov --style highlights",
+            "lutty-cli --project ./Reel.luttyproj unify run ./out/day-out-reel.mp4 ./clip1.mov ./clip3.mov ./clip4.mov --style highlights --options-file ./reel-options.json",
+            "lutty-cli export inspect ./out/day-out-reel.mp4",
         ]
     )
 }

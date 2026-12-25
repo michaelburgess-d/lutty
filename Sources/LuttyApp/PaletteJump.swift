@@ -635,6 +635,7 @@ extension Workspace {
         }
         if sectionID == "batch.match" || sectionID == "batch.audio" {
             batchApplyKind = .match
+            tutorials.perform(.applyKind(.match))
             batchMatchSubMode = sectionID == "batch.audio" ? .audio : .colour
             openInspectorSection("batch.apply")
             return
@@ -649,6 +650,7 @@ extension Workspace {
         }
         if sectionID == "export.settings.carousel" {
             batchExportMode = .carousel
+            tutorials.perform(.exportCarousel)
             openInspectorSection("export.carousel")
             return
         }

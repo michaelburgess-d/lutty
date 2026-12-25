@@ -1053,6 +1053,7 @@ public actor SharedHistoryStore {
             guard !VolumeSpace.isUnmountedVolumePath(standardized) else { return false }
             guard isExistingRegularFile(at: standardized) else { return false }
             guard !isURL(standardized, insideDirectory: resolvedOriginalsDir) else { return false }
+            guard !isReplacedByCopy(standardized, of: item, in: resolvedOriginalsDir) else { return false }
             let key = LibraryPathKey.normalizedFilePath(standardized.path)
             guard !outputKeys.contains(key) else { return false }
             return switch comparison(of: standardized, with: item) {
@@ -1114,6 +1115,7 @@ public actor SharedHistoryStore {
             guard !VolumeSpace.isUnmountedVolumePath(standardized) else { return false }
             guard isExistingRegularFile(at: standardized) else { return false }
             guard !isURL(standardized, insideDirectory: resolvedOriginalsDir) else { return false }
+            guard !isReplacedByCopy(standardized, of: item, in: resolvedOriginalsDir) else { return false }
             let key = LibraryPathKey.normalizedFilePath(standardized.path)
             guard !outputKeys.contains(key) else { return false }
             switch comparison(of: standardized, with: item) {
@@ -1204,6 +1206,11 @@ public actor SharedHistoryStore {
             if let nanoseconds = item.originalModifiedNanoseconds, stat.mtimeNanoseconds != nanoseconds { return .newTime }
         }
         return .same
+    }
+
+    /// A camera or phone file in Lutty's cache is deleted later without asking, so its kept copy is the original.
+    private static func isReplacedByCopy(_ file: URL, of item: SharedItem, in originalsDirectory: URL) -> Bool {
+        SharedOriginalCopies.isInCache(file) && keptCopy(of: item, in: originalsDirectory) != nil
     }
 
     /// The kept copy of `item` and its size, when it is on disk.

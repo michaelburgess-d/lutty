@@ -751,7 +751,7 @@ public enum CompositeRender {
             for (role, sample) in slotSamples {
                 if let image = try fetchSourceImage(
                     sourceID: sample.sourceID,
-                    at: sample.sampleTime.sourceTime,
+                    sample: sample.sampleTime,
                     frameCache: &frameCache
                 ) {
                     slotImages[role] = image
@@ -760,8 +760,9 @@ public enum CompositeRender {
 
             var blurredSources: [String: CIImage] = [:]
             if case let .blurredSource(blurredID) = scene.titleCard?.background {
-                let sampleTime = plan.clock.sampleTime(for: SourceSlotID(blurredID), at: masterTime)?.sourceTime ?? .zero
-                if let image = try fetchSourceImage(sourceID: blurredID, at: sampleTime, frameCache: &frameCache) {
+                let sampleTime = plan.clock.sampleTime(for: SourceSlotID(blurredID), at: masterTime)
+                    ?? SourceSampleTime(sourceTime: .zero, localEditedTime: .zero)
+                if let image = try fetchSourceImage(sourceID: blurredID, sample: sampleTime, frameCache: &frameCache) {
                     blurredSources[blurredID] = image
                 }
             }
@@ -792,9 +793,10 @@ public enum CompositeRender {
 
         private func fetchSourceImage(
             sourceID: String,
-            at sourceTime: CMTime,
+            sample: SourceSampleTime,
             frameCache: inout [DecodedFrameKey: CIImage]
         ) throws -> CIImage? {
+            let sourceTime = sample.sourceTime
             let rawImage: CIImage?
             if let still = stillImages[sourceID] {
                 rawImage = still
@@ -818,6 +820,17 @@ public enum CompositeRender {
             }
             guard var image = rawImage else { return nil }
 
+            let overrides = sourceEdits[sourceID]
+            var visualGrade = overrides?.effectiveVisualGrade()
+            visualGrade?.pictureReplacementSession = pictureReplacementSessions[sourceID]
+            let gradeTime = overrides?.gradeTime(
+                for: sample, cutMap: plan.cutMap(forSourceID: sourceID))
+            var isReplaced = false
+            if var grade = visualGrade {
+                isReplaced = CompositeSourceEditOverrides.drawReplacedScreen(on: &image, grade: &grade, at: gradeTime, engine: engine)
+                visualGrade = grade
+            }
+
             let timeSeconds = sourceTime.isNumeric ? sourceTime.seconds : 0
             if let source = plan.project.source(forID: sourceID) {
                 image = CompositeRenderer.prepareSourceImage(
@@ -830,14 +843,12 @@ public enum CompositeRender {
                 )
             }
 
-            if let overrides = sourceEdits[sourceID], var grade = overrides.effectiveVisualGrade() {
-                grade.pictureReplacementSession = pictureReplacementSessions[sourceID]
-                let gradeTime = sourceTime.isNumeric ? sourceTime.seconds : nil
+            if let grade = visualGrade {
                 let sharedSlotID = decodeSlotBySourceID[sourceID] ?? SourceSlotID(sourceID)
-                let hasHDRTransfer = stillImages[sourceID] == nil
+                let hasHDRTransfer = !isReplaced && stillImages[sourceID] == nil
                     && (pool?.info(for: sharedSlotID)?.transfer.isHDR == true)
                 let sourceIsHDR = ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: hasHDRTransfer, input: grade.input)
-                image = engine.render(image, with: grade, at: gradeTime, sourceIsHDR: sourceIsHDR)
+                image = engine.render(image, with: grade, at: gradeTime, sourceTime: sourceTime, sourceIsHDR: sourceIsHDR)
                 try grade.pictureReplacementSession?.checkFailure()
                 if image.extent.origin != .zero, !image.extent.isInfinite {
                     image = image.transformed(

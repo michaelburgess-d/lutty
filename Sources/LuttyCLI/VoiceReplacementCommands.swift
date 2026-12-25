@@ -44,7 +44,7 @@ enum VoiceReplacementCommands {
             let sourceDuration: Double
             do {
                 let durations = try await VoiceReplacementMixer.validate(
-                    [candidate], forClip: clipURL, timeline: timeline, audioRemoved: false
+                    [candidate], forClip: clipURL, timeline: timeline, audioRemoved: false, startsInSource: true
                 )
                 guard let found = durations[candidate.id] else {
                     throw VoiceReplacementError.unreadableSource(

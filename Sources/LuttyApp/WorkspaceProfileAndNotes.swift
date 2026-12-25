@@ -89,6 +89,7 @@ extension Workspace {
         pendingLibraryMutations.profileGridOrder = .some(libraryGlobal.profileGridOrder)
         profileGridOrderRevision += 1
         scheduleLibraryWrite()
+        tutorials.perform(.reorderCarousel)
     }
 
     func resetProfileGridOrder() {

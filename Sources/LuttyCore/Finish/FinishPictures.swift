@@ -192,6 +192,13 @@ public final class FinishPictures: Sendable {
         plain.rendering = grade.rendering
         plain.technicalLook = grade.technicalLook
         plain.autoMode = .off
+        if !grade.pictureReplacements.isEmpty {
+            // The looks are never shown on a screen that was replaced to hide it.
+            let session = PictureReplacementSession(mode: .preview)
+            await session.preloadAvailable(grade.pictureReplacements)
+            plain.pictureReplacements = grade.pictureReplacements
+            plain.pictureReplacementSession = session
+        }
         let scaled = PreviewMedia.scaled(developed.image, longEdge: 320)
         let share = max(scaled.extent.width, scaled.extent.height) / max(1, max(developed.image.extent.width, developed.image.extent.height))
         let image = engine.render(scaled, with: plain, at: developed.video?.time, includeText: false,
@@ -385,7 +392,12 @@ public final class FinishPictures: Sendable {
         var point = Self.representativePoint(in: grade.timeline, sourceDuration: info.duration)
         if let sourceSeconds, sourceSeconds.isFinite {
             let time = min(max(0, sourceSeconds), info.duration)
-            point = (time, time, max(0, time - 0.1), info.duration, nil)
+            // Timed edits use the edited clip's time. A moment that was cut out has none.
+            let edited = grade.timeline.changesPlayback
+                ? grade.timeline.timeMap(sourceDuration: TimelineEdits.roundedTime(info.duration))
+                    .editedTimes(forSourceTime: TimelineEdits.roundedTime(time)).first?.seconds ?? -1
+                : time
+            point = (edited, time, max(0, time - 0.1), info.duration, nil)
         }
         let frame: (image: CIImage, time: Double, hasHDRTransfer: Bool)
         do {

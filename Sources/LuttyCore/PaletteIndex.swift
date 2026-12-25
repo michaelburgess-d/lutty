@@ -346,6 +346,86 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
             ],
             tutorialID: "share-to-post"
         ),
+        HelpTopic(
+            id: "day-out-to-post",
+            title: "From a Day Out to a Post",
+            summary: "Bring photos in from a Sony camera, iPhone or folder, pick the best in Cull, match their look, order slides and export a carousel or Reel.",
+            keywords: [
+                "day out", "day out to a post", "carousel", "slides", "cull", "five stars", "style and send",
+                "match", "match light", "shot match", "sony", "iphone", "photos", "instagram", "reel", "whatsapp", "s4",
+            ],
+            sections: [
+                Section(
+                    heading: "Bring your photos in",
+                    body: "Press ⇧⌘K for Camera. For a Sony camera on USB or a card in a reader, Lutty lists the day’s photos and clips (camera ratings show as stars). For an iPhone on a cable or your Apple Photos library, switch the source at the top of Camera. Press P for five stars or X to reject as you go, or import the set into a Photo & Video project. If your photos are already in a folder on your Mac, open it with ⌘O or drop it on the window. Lutty only reads cameras and cards; it never deletes originals."
+                ),
+                Section(
+                    heading: "Quickest route — Style & Send",
+                    body: "In Media, press ⌥C for Cull. Press P (or 5) for five stars, X to reject, and 1, 2 or 3 to switch between Five Stars, To Review and All. Use Five Stars for the Best of Each Burst and Reject Blurred and Screenshots in the inspector to clear obvious duds. Click Style N Photos to open Style & Send: choose a look, press M for Match Light so every shot fits the one you styled, drag or press ⌥← and ⌥→ to order slides (slide 01 is the cover), press 1, 2 or 3 to turn Files, Carousel or Reel on or off, then press ↩ to export. Location is left out by default."
+                ),
+                Section(
+                    heading: "In the main editor (and mixed carousels)",
+                    body: "The guided tutorial teaches the main editor route: Cull (⌥C), Styles (⌘2) on one shot, Batch (⌘7) › Match (⌘↩) to match colour and light across the set, then Export (⌘9) › Carousel (⌃2). Carousel’s 4:5 Feed (1080 × 1350) frame supports both photos and short videos in one numbered folder. Drag slides in the strip or open Profile Grid to check how slide 01 sits among your posts. For a single wide photo, choose Split Panorama under Carousel instead."
+                ),
+                Section(
+                    heading: "Making a Reel from the day out",
+                    body: "To turn the same picks into a short video instead of (or as well as) a carousel, press 3 in Style & Send to turn Reel on, or start a Reel project from the Project Hub and add your five-star shots. Choose a template such as Highlights or Memories, check transitions and sound, and click Export Reel. See One Video from Many Clips for the full Reel walkthrough."
+                ),
+                Section(
+                    heading: "Sending and posting",
+                    body: "Every export writes separate files and leaves your originals untouched. For WhatsApp on your Mac, click Show in Finder on the finished export card, select the files, press ⌘C and press ⌘V in the chat (for a single photo or clip in the editor, ⇧⌘E runs Copy for WhatsApp directly). To get a carousel or Reel onto your iPhone for Instagram, open Activity, choose More Export Actions (⋯) › Save to Photos, or click Share… on the export card for AirDrop."
+                ),
+                Section(
+                    heading: "If something goes wrong",
+                    body: "Carousel export says it needs two or more files? Open Files at the top of Export and choose Selected files or Five-star files. Different shapes getting cropped? Under Carousel › When shapes differ, choose Fit whole picture, Blurred backdrop or Matte colour so nothing important is cut off. Shot Match left a file unchanged? Two very different scenes are skipped rather than forced; style that one by hand or press ⌘Z to undo."
+                ),
+                Section(
+                    heading: "What agents can do",
+                    body: "An agent can pull photos from a Sony card (lutty-cli camera card pull) or Apple Photos / iPhone (lutty-cli photos fetch), run Cull analysis and burst auto-pick (lutty-cli media cull analyze and auto-pick), match colour to a chosen hero shot (lutty-cli grade match apply), and export a numbered 4:5 carousel (lutty-cli export carousel) for you to check. Run lutty-cli help day-out-to-post for the worked example. Agents never delete originals, empty cards or post on your behalf."
+                ),
+            ],
+            tutorialID: "day-out-to-post"
+        ),
+        HelpTopic(
+            id: "one-video-many-clips",
+            title: "One Video from Many Clips",
+            summary: "Trim clips to their best parts, put them in a Reel, order and swap shots, set transitions and sound, and export one MP4.",
+            keywords: [
+                "reel", "many clips", "one video", "unify", "montage", "highlights", "reorder", "swap", "replace",
+                "transition", "dissolve", "soundtrack", "music", "normalise", "noise reduction", "beat sync", "s5",
+            ],
+            sections: [
+                Section(
+                    heading: "Quickest route",
+                    body: "Start a Reel project from the Project Hub (or open Media with ⌘1 to trim clips first). On any clip, click the ruler where the good part starts and press Q, then where it ends and press W — trims carry straight into the Reel. Press ⌘6 for Reel and click clips in the Media Tray in the order you want (or press ⌥⌘A for Add All Shown). Pick a template such as Highlights or Memories. Drag shots on the Reel timeline (or click Earlier / Later) to change the order. To swap a clip, select it on the timeline, press ⌫ (or click Remove) — the file on disk is never deleted — then click another clip in the Media Tray. Set Transition and Audio in the inspector, press Space to preview, then click Export Reel (or press ⌘E)."
+                ),
+                Section(
+                    heading: "Choosing the best part of each clip",
+                    body: "Trim any clip in Media (Q and W, or drag its edges) before adding it, or use Video › Edit › Moments (press M to mark a moment, or Find Moments, then Keep Only Moments). Inside Reel, open Pacing to decide whether videos play in full or are shortened, or turn on Fit to a target length to aim for a total duration."
+                ),
+                Section(
+                    heading: "Transitions, sound and music",
+                    body: "Under Transitions and Motion, choose Cut, Dissolve, Fade Through Black, Slide or Flash Cut and set Transition length (you can also drag a transition marker directly on the Reel timeline). Under Audio, choose whether to keep or mute Original sound, turn on Normalise loudness so loud and quiet clips sit at one level, and raise Noise reduction for wind or room hiss. Click Choose Soundtrack to add an audio or movie file underneath; Lutty ducks music beneath speech when Original sound is kept, and Beat Sync snaps cuts to the beat."
+                ),
+                Section(
+                    heading: "Shape, grading and titles",
+                    body: "Click Choose format in Summary (or press ⌘9 for Export) to switch between vertical 9:16 (1080 × 1920) for Reels, 16:9 (1080p or 4K) for YouTube, or square. Under Grading, choose Use the template’s grading for one unified look, or Keep each file’s edits if you already styled the clips yourself. Under Titles and Captions, turn on Title card, End card, or date / file-name captions."
+                ),
+                Section(
+                    heading: "Sending the finished Reel",
+                    body: "Export Reel writes one MP4 and leaves your clips untouched. For WhatsApp on your Mac, open the finished file in Finder, press ⌘C and press ⌘V in the chat. If the MP4 is too large for WhatsApp, re-open the finished file in a Photo & Video project and press ⇧⌘E (Copy for WhatsApp). For Instagram on your iPhone, use AirDrop from Finder or Save to Photos in Activity."
+                ),
+                Section(
+                    heading: "If something goes wrong",
+                    body: "A clip is refused because of a speed change? Reels cannot play retimed clips yet: undo the speed change in Video › Edit, or export that clip first and add the exported file. Shots won’t drag to reorder? Under Pacing › Order, switch from Capture date or Shuffle back to As selected. Different shapes leaving bars? Open Export (⌘9) › Reel Format and switch Framing between Blurred backdrop, Fill and crop, and Black bars. Press ⌘Z inside Reel to undo any change."
+                ),
+                Section(
+                    heading: "What agents can do",
+                    body: "An agent can create a Reel project (lutty-cli project init --kind reel), trim clips or keep moments (lutty-cli timeline trim, media moments keep-only), list templates (lutty-cli unify styles), preview a dry-run plan (lutty-cli unify plan) and render the finished MP4 (lutty-cli unify run) for you to review. Run lutty-cli help one-video-many-clips for the worked example. Agents never delete originals or send files."
+                ),
+            ],
+            tutorialID: "one-video-many-clips"
+        ),
     ]
 }
 
@@ -547,6 +627,10 @@ package struct PaletteIndex: Sendable {
                 keywords.append(contentsOf: ["fly", "drone", "dji", "avata", "flight", "aerial", "footage", "rocksteady", "whatsapp", "copy for whatsapp", "share flight", "s9"])
             case .shareToPost:
                 keywords.append(contentsOf: ["post", "instagram", "reel", "story", "cover", "caption", "vertical", "9:16", "crop", "instagram version", "share again", "s3"])
+            case .dayOutToPost:
+                keywords.append(contentsOf: ["day out", "day out to a post", "carousel", "slides", "cull", "five stars", "style and send", "match", "shot match", "sony", "iphone", "instagram", "post", "s4"])
+            case .oneVideoManyClips:
+                keywords.append(contentsOf: ["one video", "many clips", "reel", "unify", "montage", "highlights", "swap clip", "reorder", "transitions", "soundtrack", "audio", "music", "s5"])
             default:
                 break
             }

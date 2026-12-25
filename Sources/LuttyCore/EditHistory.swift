@@ -944,8 +944,9 @@ public struct EditHistory: Sendable {
         return true
     }
 
-    /// The edits of any file can name the one that moved, as the reference of a Shot Match. A step only applies to an
-    /// edit that is exactly as it left it, so the steps have to follow as the saved edits do.
+    /// The edits of any file can name the one that moved, as the reference of a Shot Match or the file of a Replace Voice
+    /// or Replace Screen. A step only applies to an edit that is exactly as it left it, so the steps have to follow as the
+    /// saved edits do.
     public mutating func moveReferences(from old: URL, to replacement: URL) {
         func newPath(_ path: String) -> String? {
             VirtualCopyKey.relinkedPath(for: path, from: old.path, to: replacement.path)
@@ -955,7 +956,7 @@ public struct EditHistory: Sendable {
             var changed = false
             let patches = previous.patches.map { patch in
                 let deltas = patch.deltas.map { delta in
-                    guard delta.field == .match || delta.field == .shotGrades else { return delta }
+                    guard [.match, .shotGrades, .audio, .pictureReplacements].contains(delta.field) else { return delta }
                     let next = FieldDelta(field: delta.field, before: delta.before.movingReferences(newPath),
                                           after: delta.after.movingReferences(newPath))
                     if next.before != delta.before || next.after != delta.after { changed = true }

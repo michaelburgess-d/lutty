@@ -614,6 +614,20 @@ struct EditHistoryTests {
         #expect(redone.map { Array($0.grades.keys) } == [[], [], [moved], [], [], []])
         #expect(redone[2].grades[moved]?.picture.exposure == 0.75)
 
+        // Steps follow a relinked replacement file too, or they would no longer match the edit.
+        let take = URL(fileURLWithPath: "/takes/one.mov"), movedTake = URL(fileURLWithPath: "/moved/take.mov")
+        var spoken = Grade()
+        spoken.audio.voiceReplacements = [VoiceReplacement(start: 0, end: 1, sourcePath: take.path)]
+        var replaced = spoken
+        replaced.pictureReplacements = [PictureReplacement(start: 0, end: 1, sourcePath: take.path)]
+        session = Session()
+        session.record(.init(media: other, before: Grade(), after: spoken), label: "Replace Voice", scope: .audio)
+        session.record(.init(media: other, before: spoken, after: replaced), label: "Replace Screen", scope: .timeline)
+        session.history.moveReferences(from: take, to: movedTake)
+        session.grades[other] = replaced.movingReferences { $0 == take.path ? movedTake.path : nil }
+        #expect(try session.replay(.undo).grades[other]?.pictureReplacements.isEmpty == true)
+        #expect(try session.replay(.undo).grades[other]?.audio.voiceReplacements.isEmpty == true)
+
         // Relinking can be a step of its own. Undone, the steps before it belong to the missing file again.
         session = Session()
         session.record(.init(media: asset, before: Grade(), after: exposed), label: "Exposure", scope: .styles)

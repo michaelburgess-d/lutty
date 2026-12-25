@@ -152,6 +152,12 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 - `composite scene PROJECT.json --action add|update|set|remove|cut|focus|title-card|cut-redo|remove-range [--id ID] [--time SECONDS] [--duration SECONDS] [--start SECONDS --end SECONDS] [--layout ID] [--focus ID] [--secondary ID | --content ID] [--focus-region X,Y,W,H|clear] [--name NAME] [--transition cut|crossfade] [--transition-seconds SECONDS] [--title TEXT] [--subtitle TEXT] [--speaker TEXT] [--date TEXT] [--background-hex HEX [--background-bottom-hex HEX] | --background-image PATH | --background-source ID] [--ripple] [--redo-id ID] [--emit-workflow PATH]`
 - `composite source PROJECT.json --action add|update|remove [--id ID] [--path PATH] [--role ROLE] [--label LABEL] [--offset SECONDS] [--gain GAIN] [--mute true|false] [--input-profile PROFILE]`
 - `composite sources add-selection [PROJECT.json] [--project PROJECT.json] [--fit-layout]`
+- `composite theme apply THEME [PROJECT.json] [--font NAME] [--emit-workflow PATH]`
+- `composite theme list`
+- `composite theme remove THEME`
+- `composite theme rename THEME NEW`
+- `composite theme save THEME [--from PROJECT.json] [--replace]`
+- `composite theme show THEME`
 
 ## debug
 

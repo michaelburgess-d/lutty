@@ -246,6 +246,13 @@ public extension GradeEngine {
         } else if !Self.isVideo(source) || !prepared.stabilisation.enabled {
             prepared.stabilisationSolution = nil
         }
+        // Without a session a replaced screen draws black. Exports open their own, which fails if a file is missing.
+        if !prepared.pictureReplacements.isEmpty, prepared.pictureReplacementSession == nil {
+            let session = PictureReplacementSession(mode: .preview)
+            await session.preloadAvailable(prepared.pictureReplacements)
+            try Task.checkCancellation()
+            prepared.pictureReplacementSession = session
+        }
         return prepared
     }
 

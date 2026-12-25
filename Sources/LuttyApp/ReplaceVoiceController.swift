@@ -386,7 +386,7 @@ final class ReplaceVoiceController: ObservableObject {
                     gainDB: reqGain
                 )
                 let durations = try await VoiceReplacementMixer.validate(
-                    [candidate], forClip: clipURL, timeline: timeline, audioRemoved: false
+                    [candidate], forClip: clipURL, timeline: timeline, audioRemoved: false, startsInSource: true
                 )
                 guard !Task.isCancelled, workspace.selection == clipURL else { return }
                 let duration = durations[candidate.id]
@@ -508,30 +508,25 @@ extension Workspace {
                 let newPath = LibraryPathKey.normalizedFilePath(storedURL.path)
                 let remap: (String) -> String? = { LibraryPathKey.normalizedFilePath($0) == oldKey ? newPath : nil }
 
-                var next = self.grade
-                next.audio.voiceReplacements[currentIndex].sourcePath = newPath
-                next.audio.voiceReplacements = next.audio.voiceReplacements.movingReferences(remap)
-                self.edit("Relink Replacement Voice", scope: .audio, grade: next)
-
-                // Follow the relinked take across undo steps, virtual copies, and other clips in the project.
-                self.editHistory.moveReferences(from: URL(fileURLWithPath: oldKey), to: URL(fileURLWithPath: newPath))
-                let pathRemap = ProjectPathRemap(files: [oldKey: newPath])
-                for (url, decision) in self.decisions where url != selectedClip {
-                    let moved = decision.movingReferences(remap)
-                    if moved.audio != decision.audio { self.decisions[url] = moved }
+                // Every clip that uses the take changes in one step, so undoing it points them all at the old file again
+                // and the steps before it still match.
+                var clips = [LibraryPathKey.normalizedFilePath(selectedClip.path): selectedClip]
+                for clip in Array(self.decisions.keys) + self.librarySlice.edits.keys.map({ URL(fileURLWithPath: $0) }) {
+                    let key = LibraryPathKey.normalizedFilePath(clip.path)
+                    if clips[key] == nil { clips[key] = clip }
                 }
-                var updatedLibrary = false
-                for (path, savedEdit) in self.librarySlice.edits {
-                    guard let moved = try? pathRemap.updated(savedEdit) else { continue }
-                    self.librarySlice.edits[path] = moved
-                    self.pendingLibraryMutations.setEdit(moved, forFilePath: path)
-                    updatedLibrary = true
+                var changes: [EditHistoryChange] = []
+                for clip in clips.values.sorted(by: { $0.path < $1.path }) {
+                    let before = clip == selectedClip ? self.grade : self.resolvedGrade(for: clip)
+                    var after = before
+                    after.audio.voiceReplacements = before.audio.voiceReplacements.movingReferences(remap)
+                    if clip == selectedClip { after.audio.voiceReplacements[currentIndex].sourcePath = newPath }
+                    if after.audio.voiceReplacements != before.audio.voiceReplacements {
+                        changes.append(EditHistoryChange(media: clip, before: before, after: after))
+                    }
                 }
-                for (copy, saved) in self.projectSession.deletedVirtualCopies {
-                    guard let moved = try? pathRemap.updated(saved.edit) else { continue }
-                    self.projectSession.deletedVirtualCopies[copy]?.edit = moved
-                }
-                if updatedLibrary { self.scheduleLibraryWrite() }
+                self.applyGradeChanges(changes, grades: Dictionary(uniqueKeysWithValues: changes.map { ($0.media, $0.after) }),
+                                       label: "Relink Replacement Voice", scope: .audio, propagateLinkedLooks: false)
 
                 self.succeeded(doing: "relink the replacement voice file")
             } catch {

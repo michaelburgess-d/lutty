@@ -775,6 +775,15 @@ struct TutorialCoach: View {
         case .copyCaption:
             LuttySectionRegistry.open("export.notes")
             Task { tutorials.focusTarget() }
+        case .reorderCarousel:
+            LuttySectionRegistry.open("export.carousel")
+            Task { tutorials.focusTarget() }
+        case .reelTransition:
+            LuttySectionRegistry.open("unify.transitions")
+            Task { tutorials.focusTarget() }
+        case .reelAudio:
+            LuttySectionRegistry.open("unify.audio")
+            Task { tutorials.focusTarget() }
         default: break
         }
     }
@@ -806,7 +815,7 @@ struct TutorialCoach: View {
         }
         .background {
             // `Workspace.unify` is created on first use, so the reel is watched only while a reel step can need it.
-            if tutorials.run?.steps.contains(where: { $0.action.kind == .reelAdd }) == true {
+            if tutorials.run?.steps.contains(where: { $0.action.kind == .reelAdd || $0.action.kind == .reelSwap }) == true {
                 TutorialReelWatcher(tutorials: tutorials, unify: workspace.unify)
             }
         }

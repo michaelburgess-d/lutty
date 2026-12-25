@@ -22,6 +22,7 @@ struct CullInspectorControls: View {
         bestOfBursts
         rejectBad
         LuttyDisclosure("Options", id: "media.cull.options", level: .group) { options }
+        TutorialStartLink(guide: .dayOutToPost, workspace: workspace)
     }
 
     // MARK: Piles

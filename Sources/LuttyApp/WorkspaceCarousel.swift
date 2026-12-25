@@ -280,8 +280,21 @@ extension Workspace {
     @discardableResult
     func enqueueBatchCarousel(_ sources: [URL]) -> Bool {
         finishPendingRetouchCommits()
+        let tutorialBatch = tutorials.exportsSelectedSamples
+        if tutorialBatch {
+            guard tutorials.run?.isWaiting == false else {
+                status = "Wait for the tutorial export to finish."
+                return false
+            }
+            guard tutorials.includesTutorialSamples(sources) else {
+                status = "Select the highlighted samples, then click Export again."
+                tutorials.exportFailed(status)
+                return false
+            }
+        }
         guard let firstSource = sources.first else {
             status = "Select files to export."
+            if tutorialBatch { tutorials.exportFailed(status) }
             return false
         }
 
@@ -306,13 +319,16 @@ extension Workspace {
         )
         guard !plan.slides.isEmpty else {
             status = plan.skipped.first?.reason ?? "None of the selected files are compatible with \(options.frame.title)."
+            if tutorialBatch { tutorials.exportFailed(status) }
             return false
         }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             succeeded(doing: "create the export folder")
         } catch {
-            report(error, doing: "create the export folder", unaffected: "Nothing was exported.")
+            let failure = FailureText(doing: "create the export folder", unaffected: "Nothing was exported.", error: error)
+            report(failure)
+            if tutorialBatch { tutorials.exportFailed(failure.text) }
             return false
         }
 
@@ -346,6 +362,7 @@ extension Workspace {
         }
 
         queueExportRun(pending, name: groupTitle)
+        if tutorialBatch { tutorials.exportsQueued(pending) }
 
         var notes: [String] = ["Queued \(pending.count)-slide carousel · \(folder.lastPathComponent)"]
         if !plan.skipped.isEmpty {
@@ -413,6 +430,7 @@ extension Workspace {
         batchCarouselUseGridOrder = true
         BatchApplySessionStore.shared.batchCarouselOrderMode = .custom
         scheduleLibraryWrite()
+        tutorials.perform(.reorderCarousel)
     }
 
     /// Restores library order for both Batch Carousel and Profile Grid (`UX-251`).

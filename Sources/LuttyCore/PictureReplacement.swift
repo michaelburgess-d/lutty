@@ -231,11 +231,12 @@ public enum PictureReplacementRenderer {
     }
 
     /// The single shared check used when setting a replacement (app and CLI) and before every export.
+    /// Pass `startsInSource` when the person has just chosen the start. A trim can leave only the held last frame.
     @discardableResult
     public static func validate(
         _ replacements: [PictureReplacement], forClip clipURL: URL, timeline: TimelineEdits,
         input: InputProfile = .display, clipHasHDRTransfer: Bool? = nil,
-        clipDuration: CMTime? = nil, segments: [TimelineSegment]? = nil
+        clipDuration: CMTime? = nil, segments: [TimelineSegment]? = nil, startsInSource: Bool = false
     ) async throws -> Validated {
         let session = PictureReplacementSession(mode: .export)
         guard !replacements.isEmpty else { return Validated(session: session, clipInfo: nil, sources: [:]) }
@@ -281,7 +282,7 @@ public enum PictureReplacementRenderer {
             let decoder: VideoTrackDecoder
             if let existing = session.decoder(for: key) { decoder = existing }
             else { decoder = try await VideoTrackDecoder.load(url: mediaURL, fileName: r.sourceFileName); session.store(decoder, for: key) }
-            guard r.sourceStart < decoder.info.durationSeconds else {
+            guard !startsInSource || r.sourceStart < decoder.info.durationSeconds else {
                 throw PictureReplacementError.invalidReplacement("The start offset for “\(r.sourceFileName)” is past the end of the video (\(PictureReplacement.Fit.formatSeconds(decoder.info.durationSeconds))).")
             }
             _ = try decoder.pixelBuffer(at: r.sourceStart)
