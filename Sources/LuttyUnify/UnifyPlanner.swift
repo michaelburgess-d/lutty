@@ -19,7 +19,7 @@ public extension Unify {
     }
 }
 
-private struct UnifyPlanner {
+struct UnifyPlanner {
     static let minimumTrimmedClip = 1.0
     static let audioTrimPadding = 0.15
     static let transitionShare = 0.4
@@ -50,6 +50,9 @@ private struct UnifyPlanner {
         /// Clip range left after trimming, and the chosen window inside it.
         var range: ClosedRange<Double>?
         var windowStart = 0.0
+        var explicitStart: Double?
+        var kept = false
+        var reason: String?
     }
 
     func plan() throws -> UnifyPlan {
@@ -57,11 +60,44 @@ private struct UnifyPlanner {
         guard !items.isEmpty else { throw LuttyError.message("Add at least one photo or video to make a reel.") }
         var warnings: [String] = []
         let order = orderedIndices()
-        let ranges = try order.map { try trimmedRange(items[$0]) }
+        let ranges = try order.map { try Self.trimmedRange(items[$0], trim: options.trim) }
+        let shotConfigs: [UnifyShotSettings?] = order.map { options.shotSettings(for: items[$0].url) }
+
+        var fixedDurations: [Double?] = Array(repeating: nil, count: order.count)
+        var explicitStarts: [Double?] = Array(repeating: nil, count: order.count)
+        var effectiveRanges: [ClosedRange<Double>?] = ranges
+
+        for (position, index) in order.enumerated() {
+            guard let shot = shotConfigs[position] else { continue }
+            let item = items[index]
+            if item.kind == .clip, let fullDuration = item.duration, fullDuration.isFinite, fullDuration > 0 {
+                let baseRange = ranges[position] ?? (0...fullDuration)
+                let start: Double?
+                if let explicit = shot.sourceStart, explicit.isFinite {
+                    start = min(max(0, explicit), max(0, fullDuration - 0.1))
+                } else {
+                    start = nil
+                }
+                explicitStarts[position] = start
+                let effectiveStart = start ?? baseRange.lowerBound
+                let effectiveEnd = start != nil ? fullDuration : baseRange.upperBound
+                if start != nil {
+                    effectiveRanges[position] = effectiveStart...max(effectiveStart, effectiveEnd)
+                }
+                if let explicitDuration = shot.duration, explicitDuration.isFinite {
+                    let available = max(0.1, effectiveEnd - effectiveStart)
+                    fixedDurations[position] = min(max(0.1, explicitDuration), available)
+                }
+            } else if item.kind == .photo, let explicitDuration = shot.duration, explicitDuration.isFinite {
+                fixedDurations[position] = min(UnifyOptions.photoSecondsRange.upperBound, max(0.1, explicitDuration))
+            }
+        }
 
         func itemDurations(scale: Double) -> [Double] {
-            zip(order, ranges).map { index, range in
-                guard items[index].kind == .clip, let range else { return photoSeconds(scale: scale) }
+            order.indices.map { position in
+                if let fixed = fixedDurations[position] { return fixed }
+                let index = order[position]
+                guard items[index].kind == .clip, let range = effectiveRanges[position] else { return photoSeconds(scale: scale) }
                 let available = range.upperBound - range.lowerBound
                 return options.fullClips ? available : min(available, clipCap(scale: scale))
             }
@@ -70,15 +106,19 @@ private struct UnifyPlanner {
             var result: [Entry] = []
             if let title = options.title { result.append(Entry(kind: .title, card: title, duration: title.seconds)) }
             for (position, index) in order.enumerated() {
+                let shot = shotConfigs[position]
                 result.append(Entry(kind: items[index].kind == .clip ? .clip : .photo, item: index,
-                                    duration: durations[position], range: ranges[position]))
+                                    duration: durations[position], range: effectiveRanges[position],
+                                    explicitStart: explicitStarts[position],
+                                    kept: shot?.kept ?? false, reason: shot?.reason))
             }
             if let end = options.endCard { result.append(Entry(kind: .end, card: end, duration: end.seconds)) }
             return result
         }
 
         var scale = 1.0
-        if let target = recipe.targetSeconds {
+        let hasScalableItems = fixedDurations.contains { $0 == nil }
+        if let target = recipe.targetSeconds, hasScalableItems {
             func total(_ scale: Double) -> Double { timing(entries(itemDurations(scale: scale)).map(\.duration)).total }
             let tolerance = max(0.5, target * 0.02)
             let (low, high) = (0.01, 100.0)
@@ -105,12 +145,17 @@ private struct UnifyPlanner {
             guard let range = list[index].range, let item = list[index].item else { continue }
             let length = list[index].duration
             let available = range.upperBound - range.lowerBound
-            list[index].windowStart = if length >= available - 1e-9 {
-                range.lowerBound
-            } else if let activity = items[item].activity, activity.soundRange != nil {
-                activity.loudestWindow(length: length, in: range)
+            if let explicitStart = list[index].explicitStart {
+                let fullDuration = items[item].duration ?? range.upperBound
+                list[index].windowStart = min(max(0, explicitStart), max(0, fullDuration - length))
             } else {
-                range.lowerBound + (available - length) / 2
+                list[index].windowStart = if length >= available - 1e-9 {
+                    range.lowerBound
+                } else if let activity = items[item].activity, activity.soundRange != nil {
+                    activity.loudestWindow(length: length, in: range)
+                } else {
+                    range.lowerBound + (available - length) / 2
+                }
             }
         }
 
@@ -121,7 +166,7 @@ private struct UnifyPlanner {
             if let soundtrack {
                 if let grid = BeatGrid(soundtrack) {
                     let synced = sync(list, grid: grid, layout: layout)
-                    for index in list.indices where list[index].kind == .clip {
+                    for index in list.indices where list[index].kind == .clip && !list[index].kept {
                         let shrink = list[index].duration - synced.durations[index]
                         if shrink > 0, let range = list[index].range {
                             list[index].windowStart = min(max(range.lowerBound, list[index].windowStart + shrink / 2),
@@ -170,17 +215,17 @@ private struct UnifyPlanner {
     }
 
     /// The part of a clip left after trimming, on its edited timeline; nil for photos.
-    private func trimmedRange(_ item: UnifyItem) throws -> ClosedRange<Double>? {
+    static func trimmedRange(_ item: UnifyItem, trim: UnifyOptions.Trim) throws -> ClosedRange<Double>? {
         guard item.kind == .clip else { return nil }
         guard let duration = item.duration, duration.isFinite, duration > 0 else {
             throw LuttyError.message("\(item.url.lastPathComponent) has no playable duration.")
         }
-        switch options.trim.mode {
+        switch trim.mode {
         case .none:
             return 0...duration
         case .fixed:
-            var head = options.trim.startSeconds
-            var tail = options.trim.endSeconds
+            var head = trim.startSeconds
+            var tail = trim.endSeconds
             guard duration > Self.minimumTrimmedClip, head + tail > 0 else { return 0...duration }
             if duration - head - tail < Self.minimumTrimmedClip {
                 let shrink = (duration - Self.minimumTrimmedClip) / (head + tail)
@@ -239,23 +284,32 @@ private struct UnifyPlanner {
         }
     }
 
-    private func clampedTransition(_ before: Double, _ after: Double) -> Double {
+    static func clampedTransition(_ before: Double, _ after: Double, recipe: UnifyRecipe) -> Double {
         let share = recipe.beforeAfter ? Self.comparisonTransitionShare : Self.transitionShare
         return min(recipe.transitionSeconds, share * min(before, after))
     }
 
-    private func timing(_ durations: [Double]) -> Layout {
+    static func layout(durations: [Double], recipe: UnifyRecipe) -> Layout {
         var transitions = Array(repeating: 0.0, count: durations.count)
         var starts = Array(repeating: 0.0, count: durations.count)
         for index in durations.indices.dropFirst() {
-            transitions[index] = clampedTransition(durations[index - 1], durations[index])
+            transitions[index] = clampedTransition(durations[index - 1], durations[index], recipe: recipe)
             let overlap = recipe.transition.overlaps ? transitions[index] : 0
             starts[index] = starts[index - 1] + durations[index - 1] - overlap
         }
         return Layout(transitions: transitions, starts: starts, total: (starts.last ?? 0) + (durations.last ?? 0))
     }
 
+    private func clampedTransition(_ before: Double, _ after: Double) -> Double {
+        Self.clampedTransition(before, after, recipe: recipe)
+    }
+
+    private func timing(_ durations: [Double]) -> Layout {
+        Self.layout(durations: durations, recipe: recipe)
+    }
+
     /// Snap every visible boundary (the midpoint of an overlapping transition) onto the beat grid.
+    /// Kept shots preserve their exact length and clip window.
     private func sync(_ list: [Entry], grid: BeatGrid, layout: Layout)
         -> (durations: [Double], layout: Layout, beats: [Int?]) {
         let kind = recipe.transition
@@ -266,6 +320,12 @@ private struct UnifyPlanner {
             let nominal = list[index].duration - layout.overlap(index, kind: kind) / 2
                 - layout.overlap(index + 1, kind: kind) / 2
             let target = cursor + max(0, nominal)
+            if list[index].kept {
+                counts.append(nil)
+                cursor = target
+                boundaries.append(cursor)
+                continue
+            }
             let first = grid.firstIndex(after: cursor + grid.interval * 0.5)
             var chosen = first
             if list[index].kind == .clip {
@@ -320,7 +380,7 @@ private struct UnifyPlanner {
                 index: index, kind: entry.kind, item: entry.item, source: entry.item.map { items[$0].url.path },
                 start: layout.starts[index], duration: duration, transition: transitionIn,
                 transitionSeconds: transitionSeconds, fadeIn: fadeIn, fadeOut: fadeOut, lookTitle: "",
-                playsAudio: false, beats: beats[index])
+                playsAudio: false, beats: beats[index], reason: entry.reason, kept: entry.kept)
             if let card = entry.card {
                 segment.card = card
                 segment.lookTitle = entry.kind == .title ? "Title Card" : "End Card"

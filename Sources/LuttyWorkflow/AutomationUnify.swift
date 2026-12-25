@@ -356,7 +356,7 @@ public struct AutomationUnifyStep: Codable, Identifiable, Equatable, Sendable {
             Field("seed", \.seed), Field("styling", \.styling), Field("vibeStrength", \.vibeStrength),
             Field("beforeAfter", \.beforeAfter), Field("beatSync", \.beatSync), Field("title", \.title),
             Field("endCard", \.endCard), Field("captions", \.captions), Field("targetSeconds", \.targetSeconds),
-            Field("codec", \.codec),
+            Field("codec", \.codec), Field("shots", \.shots),
             Field("audio.clipAudio", \.audio.clipAudio), Field("audio.normalize", \.audio.normalize),
             Field("audio.noiseReduction", \.audio.noiseReduction), Field("audio.soundtrack", \.audio.soundtrack),
             Field("audio.soundtrackVolume", \.audio.soundtrackVolume), Field("audio.duck", \.audio.duck),
