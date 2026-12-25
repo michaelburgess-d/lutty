@@ -4,6 +4,10 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **Copy for WhatsApp** — Press Shift-Command-E to export and copy in one step, then paste. Lutty warns you when a clip is over 16 MB. Instagram photos now fill the frame around the people in them.
+- **Photos and iPhone on the Camera page** — Choose Photos or iPhone at the top to pick, style and send your newest photos and clips. Originals are never changed.
+- **The newest picture comes first** — Camera opens on the newest picture, and 1 shows the five-star ones. `camera latest` takes the newest photo, and `--starred` the newest five-star one.
+- **Photos and iPhone from the command line** — `photos list` and `photos fetch` copy the newest items, and `camera latest --from photos` or `--from iphone` finishes one with a look.
 - **Transcript editing (first version)** — Transcribe a video on this Mac in Text › Transcript, then click words to cut them from picture and sound together. Suggested filler words and long pauses can be listened to before you cut. Each change is one Undo step. `lutty-cli transcript analyze|show|review|apply` does the same. A take recorded as separate camera and screen files can't be cut this way yet, and Lutty says why.
 - **Virtual copies** — A second version of a photo or video with its own edit, without copying the file, in Photo & Video projects. Copies export under their own names, and Undo brings back a deleted one. `lutty-cli media copy list|create|delete`.
 - **Files that moved are followed** — When a file is moved or renamed while its project is open, Lutty finds it with its edits, or offers Find File…. Edits are no longer moved to a file the project doesn't show.
@@ -19,7 +23,7 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 - **Match Light** — Press M in Style & Send to give the other files the light of one. Each keeps its own look, and files from a different scene are left alone, with the reason.
 - **Linked looks** — Link several files, and changing the look of one changes them all, until you unlink them.
 - **Pick a colour and change it** — Click a colour in the picture to change its hue, saturation or brightness, see the area it covers, and draw a brightness curve in Light.
-- **Auto remembers your tweaks** — Lutty can add your usual changes for each camera to Auto, and shows when it has. It suggests a tweak after five files, and you can turn it off at any time.
+- **Auto remembers your tweaks** — Lutty can add your usual changes for each camera to Auto, and shows when it has. It suggests a tweak after five files from the same camera, and you can turn it off at any time.
 - **Send to several places** — One export can go to more than one place, each in its own folder, with short names such as `photo-1__web.jpg`.
 - **Volume for each shot** — Drag the line on the audio lane, or use the Shot Volume slider in Audio and Video › Edit. It sounds the same in the preview, the export, Reel and Composite.
 - **Level Dialogue** — One press evens out speech across the shots of a video, and one Undo takes it back.

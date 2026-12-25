@@ -1,5 +1,7 @@
+import AppKit
 import Combine
 import Foundation
+import LuttyCamera
 import LuttyCore
 import LuttyDesignSystem
 import LuttyFoundation
@@ -73,6 +75,8 @@ extension FinishScreen {
         var canRetry = false
 
         var shown: [URL] { files + [carousel, reel].compactMap { $0 } }
+        /// Every finished file in its order, never a folder or an original.
+        var copyable: [URL] { files + slides + (reel.map { [$0] } ?? []) }
     }
 
     private static let makesKey = "LuttyFinishMakes.v1", slideKey = "LuttyFinishSlideFrame.v1"
@@ -373,10 +377,11 @@ extension FinishScreen {
         if sent.makes == [.files] {
             let report = ExportRunReport(outputs: outcome.files, done: done.count,
                                          failures: failed.map { .init(file: $0.destination.lastPathComponent, reason: $0.error ?? "It failed.") },
-                                         cancelled: sent.files.count - done.count - failed.count)
+                                         cancelled: sent.files.count - done.count - failed.count,
+                                         warnings: done.flatMap(\.warnings))
             outcome.kind = report.outcome
             outcome.title = report.title
-            outcome.detail = report.detail
+            outcome.detail = ([report.detail] + report.warnings).filter { !$0.isEmpty }.joined(separator: " ")
             return outcome
         }
         var missing: [String] = []
@@ -398,6 +403,22 @@ extension FinishScreen {
 
     func showInFinder() {
         if let outcome { ExportSuccessCenter.shared.revealOutputs(outcome.shown) }
+    }
+
+    /// When sending files to WhatsApp, Copy is the main button once everything is finished.
+    var isCopyMainWhenDone: Bool {
+        made.contains(.files) && destinations == [.whatsApp] && outcome?.copyable.isEmpty == false
+    }
+
+    @discardableResult
+    func copyFinished(to pasteboard: NSPasteboard? = nil) -> Bool {
+        guard let files = outcome?.copyable, !files.isEmpty else { return false }
+        let board = pasteboard ?? (workspace.isCaptureSession
+            ? NSPasteboard(name: .init("LuttyCaptureSession"))
+            : .general)
+        let result = ExportClipboard.copy(files, to: board)
+        say(result.message)
+        return result.succeeded
     }
 
     // MARK: Progress

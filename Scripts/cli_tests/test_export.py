@@ -361,6 +361,116 @@ def export_quick(cli, root):
     assert json.loads(cli.workspace.read_text())["state"]["lastExport"]["preset"] == "instagram-feed"
     wait_for_export_worker()
 
+    # The disk has space again.
+    resumed_state = json.loads(cli.workspace.read_text())
+    del resumed_state["state"]["pausedExportVolumes"]
+    cli.workspace.write_text(json.dumps(resumed_state))
+    cli.call("media", "select", first)
+
+    # Instagram photo presets default to Fill Frame (`set`) without mutating edits; explicit `--aspect keep` keeps bars.
+    ig_plan = cli.call("export", "plan", root / "ig-default-plan", "--preset", "instagram-feed")
+    assert ig_plan["aspect"] == "set", ig_plan
+    assert ig_plan["details"][0]["plan"]["crop"][1] == [64, 80], ig_plan["details"][0]["plan"]
+    ig_preview = cli.call("export", "preview", root / "ig-default-preview.png", "--preset", "instagram-feed")
+    assert ig_preview["padding"] is False, ig_preview
+    ig_run = cli.call("export", "run", root / "ig-default-run", "--preset", "instagram-feed")
+    assert ig_run["failures"] == 0 and ig_run["jobs"][0]["recipe"]["aspect"] == "set", ig_run
+    assert cli.call("grade", "show")["crop"] == "original"
+
+    ig_keep_plan = cli.call("export", "plan", root / "ig-keep-plan", "--preset", "instagram-feed", "--aspect", "keep")
+    assert ig_keep_plan["aspect"] == "keep", ig_keep_plan
+    assert ig_keep_plan["details"][0]["plan"]["crop"][1] == [120, 80], ig_keep_plan["details"][0]["plan"]
+    ig_keep_preview = cli.call("export", "preview", root / "ig-keep-preview.png", "--preset", "instagram-feed", "--aspect", "keep")
+    assert ig_keep_preview["padding"] is True, ig_keep_preview
+
+    ig_fill_color_plan = cli.call(
+        "export", "plan", root / "ig-fillcolor-plan",
+        "--preset", "instagram-feed",
+        "--settings", '{"fillColor":"112233"}',
+    )
+    assert ig_fill_color_plan["aspect"] == "keep", ig_fill_color_plan
+    ig_fill_color_preview = cli.call(
+        "export", "preview", root / "ig-fillcolor-preview.png",
+        "--preset", "instagram-feed",
+        "--settings", '{"fillColor":"112233"}',
+    )
+    assert ig_fill_color_preview["padding"] is True, ig_fill_color_preview
+
+    # `export run --copy` rejects `--enqueue`, and copies finished outputs in order onto a named pasteboard.
+    cli.call("export", "run", root / "copy-enqueue", "--copy", "--enqueue", expected=("E_USAGE", 2))
+    from urllib.parse import unquote, urlparse
+
+    pb_name = f"lutty-cli-export-copy-{uuid4().hex}"
+    read_pb_js = (
+        "ObjC.import('AppKit');"
+        f"const pb = $.NSPasteboard.pasteboardWithName($({json.dumps(pb_name)}));"
+        "const items = pb.pasteboardItems;"
+        "const out = [];"
+        "if (items && !items.isNil()) {"
+        "  for (let i = 0; i < items.count; i++) {"
+        "    const item = items.objectAtIndex(i);"
+        "    const url = item.stringForType($.NSPasteboardTypeFileURL);"
+        "    const jpg = item.dataForType($('public.jpeg'));"
+        "    out.push({url: (url && !url.isNil()) ? ObjC.unwrap(url) : null, hasJpeg: Boolean(jpg && !jpg.isNil() && jpg.length > 0)});"
+        "  }"
+        "}"
+        "JSON.stringify(out);"
+    )
+    clear_pb_js = (
+        "ObjC.import('AppKit');"
+        f"const pb = $.NSPasteboard.pasteboardWithName($({json.dumps(pb_name)}));"
+        "pb.clearContents;"
+        "pb.releaseGlobally;"
+    )
+    try:
+        copy_jpg = cli.call(
+            "export", "run", root / "copy-jpg",
+            "--preset", "instagram-feed",
+            "--copy",
+            env_overrides={"LUTTY_PASTEBOARD": pb_name},
+        )
+        assert copy_jpg["failures"] == 0 and copy_jpg["copied"] is True, copy_jpg
+        jpg_out = copy_jpg["jobs"][0]["output"]
+        assert copy_jpg["copiedFiles"] == [jpg_out], copy_jpg
+        pb_items = json.loads(subprocess.check_output(["osascript", "-l", "JavaScript", "-e", read_pb_js], text=True))
+        assert len(pb_items) == 1 and pb_items[0]["hasJpeg"] is True, pb_items
+        assert Path(unquote(urlparse(pb_items[0]["url"]).path)).resolve() == Path(jpg_out).resolve(), pb_items
+        assert Path(unquote(urlparse(pb_items[0]["url"]).path)).resolve() != first.resolve(), pb_items
+
+        cli.call("media", "select", first, second)
+        copy_png = cli.call(
+            "export", "run", root / "copy-png",
+            "--scope", "selection",
+            "--preset", "custom",
+            "--settings", '{"format":"png","longEdge":48}',
+            "--copy",
+            env_overrides={"LUTTY_PASTEBOARD": pb_name},
+        )
+        assert copy_png["failures"] == 0 and copy_png["copied"] is True, copy_png
+        png_outs = [job["output"] for job in copy_png["jobs"]]
+        assert len(png_outs) == 2 and copy_png["copiedFiles"] == png_outs, copy_png
+        pb_png_items = json.loads(subprocess.check_output(["osascript", "-l", "JavaScript", "-e", read_pb_js], text=True))
+        assert [Path(unquote(urlparse(item["url"]).path)).resolve() for item in pb_png_items] == [
+            Path(p).resolve() for p in png_outs
+        ], pb_png_items
+        assert all(item["hasJpeg"] is False for item in pb_png_items), pb_png_items
+
+        # A `--copy` run that exports nothing reports `copied: false` and leaves the named pasteboard intact.
+        cli.call("media", "select", first)
+        copy_none = cli.call(
+            "export", "run", root / "copy-none",
+            "--preset", "instagram-reel",
+            "--copy",
+            env_overrides={"LUTTY_PASTEBOARD": pb_name},
+        )
+        assert copy_none["jobs"] == [] and copy_none["copied"] is False, copy_none
+        pb_after_none = json.loads(subprocess.check_output(["osascript", "-l", "JavaScript", "-e", read_pb_js], text=True))
+        assert [Path(unquote(urlparse(item["url"]).path)).resolve() for item in pb_after_none] == [
+            Path(p).resolve() for p in png_outs
+        ], pb_after_none
+    finally:
+        subprocess.run(["osascript", "-l", "JavaScript", "-e", clear_pb_js], capture_output=True)
+
 
 @scenario(name="export_sets", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("export",))
 def export_sets(cli, root):
@@ -1259,6 +1369,50 @@ def instagram_workflow(cli, root):
     mixed_fit = cli.call("export", "plan", root / "out-mixed-fit", "--preset", "instagram-feed",
                          "--scope", "filtered", "--settings", json.dumps({"autoFit8MB": "on"}))
     assert len(mixed_fit["details"]) == 2
+
+    # WhatsApp video preset caps at 30 fps and `export run --preset whatsapp --copy` copies a clip onto a named pasteboard.
+    wa_meta = cli.call("export", "preset", "whatsapp", without_workspace=True)
+    assert wa_meta["fps"] == [24, 25, 30], wa_meta
+    from urllib.parse import unquote, urlparse
+
+    wa_pb = f"lutty-cli-wa-copy-{uuid4().hex}"
+    read_wa_pb_js = (
+        "ObjC.import('AppKit');"
+        f"const pb = $.NSPasteboard.pasteboardWithName($({json.dumps(wa_pb)}));"
+        "const items = pb.pasteboardItems;"
+        "const out = [];"
+        "if (items && !items.isNil()) {"
+        "  for (let i = 0; i < items.count; i++) {"
+        "    const url = items.objectAtIndex(i).stringForType($.NSPasteboardTypeFileURL);"
+        "    out.push((url && !url.isNil()) ? ObjC.unwrap(url) : null);"
+        "  }"
+        "}"
+        "JSON.stringify(out);"
+    )
+    clear_wa_pb_js = (
+        "ObjC.import('AppKit');"
+        f"const pb = $.NSPasteboard.pasteboardWithName($({json.dumps(wa_pb)}));"
+        "pb.clearContents;"
+        "pb.releaseGlobally;"
+    )
+    try:
+        cli.call("media", "select", clip)
+        wa_copy = cli.call(
+            "export", "run", root / "out-wa-copy",
+            "--preset", "whatsapp",
+            "--copy",
+            env_overrides={"LUTTY_PASTEBOARD": wa_pb},
+        )
+        assert wa_copy["failures"] == 0 and wa_copy["copied"] is True, wa_copy
+        wa_out = wa_copy["jobs"][0]["output"]
+        assert wa_copy["copiedFiles"] == [wa_out], wa_copy
+        assert probe(Path(wa_out))["codec_name"] == "h264"
+        wa_pb_urls = json.loads(subprocess.check_output(["osascript", "-l", "JavaScript", "-e", read_wa_pb_js], text=True))
+        assert len(wa_pb_urls) == 1 and wa_pb_urls[0] is not None, wa_pb_urls
+        assert Path(unquote(urlparse(wa_pb_urls[0]).path)).resolve() == Path(wa_out).resolve(), wa_pb_urls
+        assert Path(unquote(urlparse(wa_pb_urls[0]).path)).resolve() != clip.resolve(), wa_pb_urls
+    finally:
+        subprocess.run(["osascript", "-l", "JavaScript", "-e", clear_wa_pb_js], capture_output=True)
 
     # 5. Safe-zone guides: view safe-zone, view layout, text list safeZoneOverlaps, ui action, Reset UI
     cli.call("view", "safe-zone", "instagram-reel", "--grid-crop", "on")

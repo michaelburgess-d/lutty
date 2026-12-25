@@ -18,6 +18,13 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 - **WhatsApp exports of 60 fps clips look soft,** because every frame is kept in a small file. Being fixed on `stream/shoot`.
 - **Style & Send orders two cameras by file name,** not by the time taken. Being fixed on `stream/shoot`.
 
+## Photos, iPhone and Copy for WhatsApp (Plan 191) · 25 December 2026
+
+- **Photos and iPhone sources:** check on a real iPhone and Photos library. The list is in [Plan 191](../Plans/191-iphone-to-mac-NEXT.md).
+- **HDR** of edited and slow-motion clips from Photos is unproven, and a ProRAW photo without a JPEG or HEIC can be imported but not opened.
+- **Copy for WhatsApp** hasn't been pasted into WhatsApp itself. A large JPEG is read on the main thread, which can make Lutty pause.
+- **`export run --copy`** leaves out Reel covers, and `export quick` after a run with mixed settings remembers only the first file's.
+
 ## Style & Send: files, carousel and Reel (Plan 149) · 25 December 2026
 
 - **The export notice comes too early:** when files and a Reel are exported together, it appears once the files are done, before the Reel is.

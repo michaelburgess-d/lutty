@@ -668,6 +668,24 @@ enum CanonicalMediaThumbnailMenu {
                 }
             }
         }
+        let whatsAppTargets = menuTargets.count > 1
+            ? LibrarySelection.ordered(menuTargets, shown: workspace.visibleMedia, library: workspace.media)
+            : [url]
+        let whatsAppTitle = menuTargets.count > 1
+            ? "Copy \(menuTargets.count) Files for WhatsApp"
+            : ShortcutAction.copyForWhatsApp.menuTitle("Copy for WhatsApp")
+        let whatsAppDisabled = workspace.copyForWhatsAppUnavailableReason(for: whatsAppTargets)
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: whatsAppTitle,
+            symbol: "doc.on.doc",
+            enabled: whatsAppDisabled == nil,
+            toolTip: whatsAppDisabled ?? (menuTargets.count > 1
+                ? "Export the \(menuTargets.count) selected files for WhatsApp and copy them to paste with ⌘V."
+                : "Export this file for WhatsApp and copy it to paste with ⌘V.")
+        ) {
+            workspace.copyForWhatsApp(urls: whatsAppTargets)
+        }
         LuttyNativeMenu.addItem(
             to: menu,
             title: "Show in Finder",

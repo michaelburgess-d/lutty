@@ -357,6 +357,10 @@ extension Workspace {
         }
         guard !retryIndices.isEmpty else { return }
         lastExportRun = nil
+        let refreshedChangeCount = ExportSuccessCenter.shared.pasteboard.changeCount
+        for index in exportJobs.indices where exportJobs[index].groupID == groupID && exportJobs[index].copyToClipboardAtChangeCount != nil {
+            exportJobs[index].copyToClipboardAtChangeCount = refreshedChangeCount
+        }
         var names = ExportNames(reserving: reservedExportDestinations)
         for index in retryIndices {
             let id = exportJobs[index].id
