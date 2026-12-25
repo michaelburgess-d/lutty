@@ -100,8 +100,14 @@ extension Workspace {
         case .workflowDuplicate: if let id = automation.selectedNodeID { automation.duplicateGraphNode(id) }
         case .reelRemove: unify.removeSelectedSegment()
         case .momentKeep: if let id = selectedMomentID { keepMoment(id) }
-        case .streamLayout: if let number = Int(chord.key) { record.stream.selectLayout(number: number) }
-        case .streamNextFocus: record.stream.cycleFocus()
+        case .streamLayout:
+            if let number = Int(chord.key) {
+                record.stream.selectLayout(number: number)
+                tutorials.perform(.streamLayout)
+            }
+        case .streamNextFocus:
+            record.stream.cycleFocus()
+            tutorials.perform(.streamFocus)
         case .layoutNextPart, .layoutPreviousPart: editableLayoutStudio?.cycleSelection(forward: key == .layoutNextPart)
         case .layoutNudge, .layoutNudgeTen:
             guard let studio = editableLayoutStudio else { return }
@@ -291,8 +297,7 @@ extension Workspace {
     /// Opens a page from the words at the top of the tab, or its key.
     func open(_ tabPage: TabPage) {
         func go(_ destination: Page) {
-            guard page != destination else { return }
-            page = destination
+            if page != destination { page = destination }
             tutorials.perform(.tab(destination))
         }
         func export(_ mode: BatchExportMode) {

@@ -464,6 +464,7 @@ extension Workspace {
                 default:
                     page = destination
                 }
+                tutorials.perform(.tab(page))
             }
         case .openFolder: openFolder()
         case .newProject: presentNewProjectHub()
@@ -765,6 +766,7 @@ extension Workspace {
         case .revealOutput:
             if let url = exportJobs.last(where: { $0.status == .done })?.destination {
                 NSWorkspace.shared.activateFileViewerSelecting([url])
+                tutorials.perform(.revealExport)
             }
         case .undo: performHistory(.undo)
         case .redo: performHistory(.redo)

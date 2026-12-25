@@ -708,6 +708,7 @@ extension Workspace {
         next.keepTimedItemsInStep(from: oldTimeline, sourceDuration: sourceDurationTime)
         edit(result.actionName, scope: .timeline, grade: next,
              mergeKey: mergeKey ?? timelineStepKey("trim.\(itemID).\(edge.rawValue)"))
+        if tutorials.run?.source == url { tutorials.perform(edge == .leading ? .trimStart : .trimEnd) }
         if let segment = segments.first(where: { $0.id == segmentID }), segment.isFreeze {
             let updatedHold = next.timeline.segments(sourceDuration: sourceDurationTime)
                 .first(where: { $0.id == segmentID })

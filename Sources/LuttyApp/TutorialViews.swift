@@ -532,12 +532,33 @@ struct TutorialPanel: View {
             .optionTooltip(entry.title, detail: topic?.summary ?? entry.subtitle ?? helpEntryKindBadge(entry.kind))
 
             if isExpandedTopic, let topic {
-                Text(topic.summary)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 22)
-                    .padding(.bottom, 6)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(topic.summary)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ForEach(topic.sections, id: \.heading) { section in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(section.heading)
+                                .font(LuttyTheme.captionFont.weight(.semibold))
+                                .foregroundStyle(LuttyTheme.primary)
+                            Text(section.body)
+                                .font(LuttyTheme.secondaryFont)
+                                .foregroundStyle(LuttyTheme.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    if let tutorialID = topic.tutorialID, let guide = TutorialGuide(rawValue: tutorialID) {
+                        Button("Start Tutorial: \(guide.title)") {
+                            OptionTooltips.dismissAll()
+                            Task { await workspace.beginIsolatedTutorial(guide) }
+                        }
+                        .buttonStyle(LuttyButtonStyle(compact: true))
+                        .optionTooltip(guide.title, detail: "Start the interactive walkthrough (\(guide.durationAndStepLabel)).")
+                    }
+                }
+                .padding(.leading, 22)
+                .padding(.bottom, 6)
             }
         }
     }
@@ -620,6 +641,20 @@ struct TutorialPanel: View {
             }
         }
 
+        let jobHelpTopics = HelpTopic.allHelpTopics.filter { $0.tutorialID != nil }
+        if !jobHelpTopics.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                LuttyGroupLabel("Job Guides")
+                ForEach(jobHelpTopics) { topic in
+                    Button(topic.title) {
+                        workspace.openHelp(topicQuery: topic.id)
+                    }
+                    .buttonStyle(LuttyLinkButtonStyle())
+                    .optionTooltip(topic.title, detail: topic.summary)
+                }
+            }
+        }
+
         LuttyDisclosure("Command Line", id: "help.reference.cli", systemImage: "terminal", level: .group) {
             VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                 Text(Self.cliQuickReference)
@@ -677,6 +712,16 @@ struct TutorialPanel: View {
                 } else {
                     NSWorkspace.shared.activateFileViewerSelecting([output])
                 }
+            }
+        }
+        if let topicID = completion.guide.helpTopicID {
+            LuttyIconButton(
+                title: "Full Help Page",
+                systemImage: "book",
+                detail: "Open variants, setup, troubleshooting and command-line tips for \(completion.guide.title).",
+                showsTitle: true
+            ) {
+                workspace.openHelp(topicQuery: topicID)
             }
         }
         if let next = completion.guide.nextSuggested {
@@ -747,14 +792,23 @@ struct TutorialCoach: View {
                 TutorialReelWatcher(tutorials: tutorials, unify: workspace.unify)
             }
         }
-        .onChange(of: tutorials.expected) { _, step in
+        .onChange(of: tutorials.expected, initial: true) { _, step in
             calloutFocused = step != nil
             // A step can be met already when it starts, such as a selection left from earlier.
             tutorials.selectionChanged(workspace.batchSelection)
+            switch step {
+            case .streamConnectApp: LuttySectionRegistry.open("record.stream.connect")
+            case .streamDisplayPreset: LuttySectionRegistry.open("record.stream.display")
+            case .streamLayout, .streamRecordToo: LuttySectionRegistry.open("record.stream")
+            default: break
+            }
         }
         .onChange(of: workspace.batchSelection) { _, selection in tutorials.selectionChanged(selection) }
         .onChange(of: pendingJobStates, initial: true) { _, _ in
             for job in pendingJobs { tutorials.checkExport(job) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ExportSuccessCenter.didRevealNotification)) { _ in
+            tutorials.perform(.revealExport)
         }
     }
 
@@ -777,10 +831,13 @@ struct TutorialCoach: View {
     }
 
     private func waitingDetail(_ run: GuidedTutorials.Run) -> String {
+        if run.index < run.steps.count - 1 {
+            return "The tutorial will move to the next step when your export is ready."
+        }
         switch run.step.target {
-        case .batchExport: "The tutorial will finish when every export is ready."
-        case .reelExport: "The tutorial will finish when the video is ready."
-        default: "The tutorial will finish when your export is ready."
+        case .batchExport: return "The tutorial will finish when every export is ready."
+        case .reelExport: return "The tutorial will finish when the video is ready."
+        default: return "The tutorial will finish when your export is ready."
         }
     }
 
@@ -994,6 +1051,7 @@ struct TutorialCoach: View {
                     showsTitle: true
                 ) {
                     if let page = run.step.page, workspace.page != page { workspace.page = page }
+                    if run.guide == .teachLive, workspace.page == .record { workspace.record.section = .stream }
                     if run.step.target?.followsSource ?? true, let source = run.source, workspace.selection != source {
                         workspace.openExample(source)
                     }
@@ -1100,6 +1158,16 @@ struct TutorialCoach: View {
             .optionTooltip("Return to ‘\(name)’", detail: "Close the temporary tutorial project and reopen ‘\(name)’.")
             .accessibilityIdentifier("lutty.tutorial.inPlaceCompletion.returnToProject")
         }
+        if let topicID = completion.guide.helpTopicID {
+            Button("Full Help") {
+                tutorials.dismissInPlaceCompletion()
+                workspace.openHelp(topicQuery: topicID)
+            }
+            .font(LuttyTheme.secondaryFont.weight(.medium))
+            .buttonStyle(LuttyButtonStyle())
+            .fixedSize(horizontal: true, vertical: false)
+            .optionTooltip("Full Help", detail: "Open variants, setup, troubleshooting and command-line tips for \(completion.guide.title).")
+        }
         Button("Done") {
             tutorials.dismissInPlaceCompletion()
         }
@@ -1123,6 +1191,31 @@ struct TutorialCoach: View {
         return visible
     }
 
+}
+
+/// Quiet one-line link placed on the screen where a whole-job tutorial begins.
+struct TutorialStartLink: View {
+    let guide: TutorialGuide
+    @ObservedObject private var workspace: Workspace
+    @ObservedObject private var tutorials: GuidedTutorials
+
+    init(guide: TutorialGuide, workspace: Workspace) {
+        self.guide = guide
+        _workspace = ObservedObject(wrappedValue: workspace)
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+    }
+
+    var body: some View {
+        if tutorials.run == nil {
+            Button("Guide: \(guide.title)") {
+                OptionTooltips.dismissAll()
+                Task { await workspace.beginIsolatedTutorial(guide) }
+            }
+            .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+            .optionTooltip(guide.title, detail: "\(guide.durationAndStepLabel) · \(guide.subtitle)")
+            .accessibilityIdentifier("lutty.tutorial.start.\(guide.rawValue)")
+        }
+    }
 }
 
 /// Emits `reelAdd` from the Unify reel, which `Workspace` does not publish. It draws nothing.
