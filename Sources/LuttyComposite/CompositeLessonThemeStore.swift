@@ -427,7 +427,27 @@ public final class CompositeLessonThemeStore: Sendable {
         guard let pngData = RecordLayoutAssetStore.encodePNGData(for: uprightImage) else {
             throw LuttyError.message("Couldn’t encode “\(sourceURL.lastPathComponent)” as PNG.")
         }
-        return pngData
+        return try Self.pictureChunksOnly(pngData)
+    }
+
+    /// Keeps only the parts of a PNG that draw the picture. The system encoder adds an EXIF block of its own.
+    private static func pictureChunksOnly(_ png: Data) throws -> Data {
+        let kept: Set<String> = ["IHDR", "PLTE", "IDAT", "IEND", "tRNS", "sRGB", "iCCP", "gAMA", "cHRM", "sBIT"]
+        let bytes = [UInt8](png)
+        var result = Data(bytes.prefix(8))
+        var offset = 8
+        while offset + 12 <= bytes.count {
+            // Each chunk is a length, a four-letter name, the contents and a checksum.
+            let length = bytes[offset..<offset + 4].reduce(0) { $0 << 8 | Int($1) }
+            let end = offset + 12 + length
+            guard end <= bytes.count else { break }
+            if kept.contains(String(decoding: bytes[offset + 4..<offset + 8], as: UTF8.self)) {
+                result.append(contentsOf: bytes[offset..<end])
+            }
+            offset = end
+        }
+        guard offset == bytes.count else { throw LuttyError.message("Couldn’t save the theme’s picture.") }
+        return result
     }
 
     // MARK: - Disk I/O
