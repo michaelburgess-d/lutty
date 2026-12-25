@@ -12,6 +12,7 @@ from typing import Any, Sequence
 from . import find_repo_root
 from .bundle import package_app
 from .config import DevConfig, load_config
+from .lock import run_bounded
 from .models import fetch_models, select_bundle_models, stage_models
 from .probes import discover_benchmarks, discover_probes, run_script
 from .profiles import ALL_PROFILE_NAMES, BUILD_PROFILE_NAMES, resolve_profile
@@ -467,6 +468,26 @@ def _cmd_clean(args: argparse.Namespace, repo_root: Path, config: DevConfig) -> 
     return 0
 
 
+def _cmd_docs(args: argparse.Namespace, repo_root: Path, config: DevConfig) -> int:
+    effective_cli = args.cli
+    if effective_cli is None:
+        effective_cli = build_cli_binary(repo_root, config, configuration="debug", dry_run=args.dry_run)
+    output_path = repo_root / "Docs" / "commands.md"
+    cmd = [str(effective_cli), "docs", "generate", "commands", str(output_path)]
+    if args.dry_run:
+        print(" ".join(cmd))
+        return 0
+    res = run_bounded(cmd, cwd=repo_root, capture_output=True, check=False)
+    if res.returncode != 0:
+        if res.stderr:
+            print(res.stderr, end="", file=sys.stderr)
+        if res.stdout:
+            print(res.stdout, end="", file=sys.stderr)
+        return res.returncode
+    print(f"Wrote {output_path.relative_to(repo_root)}")
+    return 0
+
+
 def _cmd_doctor(args: argparse.Namespace, repo_root: Path, config: DevConfig) -> int:
     report = doctor_report(repo_root, config)
     if args.json:
@@ -509,7 +530,7 @@ def _cmd_probe_or_bench(args: argparse.Namespace, repo_root: Path, kind: str) ->
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="Scripts/dev",
-        description="Unified Lutty developer CLI (build, check, test, release, models, clean, doctor, bench, probe).",
+        description="Unified Lutty developer CLI (build, check, test, docs, release, models, clean, doctor, bench, probe).",
     )
     parser.add_argument("--repo-root", type=Path, help="Override detected repository root.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -673,6 +694,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_clean.add_argument("--swift", action="store_true", help="Remove .build.")
     p_clean.add_argument("--dry-run", action="store_true", help="Show what would be removed.")
 
+    # --- docs ---
+    p_docs = sub.add_parser("docs", help="Build debug lutty-cli and regenerate Docs/commands.md.")
+    p_docs.add_argument("--cli", type=Path, help="Prebuilt lutty-cli binary path.")
+    p_docs.add_argument("--dry-run", action="store_true", help="Print command without building or writing.")
+
     # --- doctor ---
     p_doc = sub.add_parser("doctor", help="Check toolchain, required tools, gh auth, Samples, and .build state.")
     p_doc.add_argument("--json", action="store_true", help="Emit JSON report.")
@@ -716,6 +742,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_models(args, repo_root, config)
         if args.command == "clean":
             return _cmd_clean(args, repo_root, config)
+        if args.command == "docs":
+            return _cmd_docs(args, repo_root, config)
         if args.command == "doctor":
             return _cmd_doctor(args, repo_root, config)
         if args.command in {"probe", "bench"}:
