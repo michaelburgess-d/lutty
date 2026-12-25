@@ -1,6 +1,6 @@
 # Lutty UI Design Guide
 
-**Status:** Locked v1.1 (v1.0 approved 7 Dec 2026; UX overhaul amendments approved 22 Dec 2026, `DECISIONS.md` §5) — canonical developer reference for all UI work. What using Lutty must be like, with thresholds, is in [`UX-CRITERIA.md`](UX-CRITERIA.md)  
+**Status:** Locked v1.1 (v1.0 approved 7 Dec 2026; UX overhaul amendments approved 22 Dec 2026, `DECISIONS.md` §6) — canonical developer reference for all UI work. What using Lutty must be like, with thresholds, is in [`UX-CRITERIA.md`](UX-CRITERIA.md)  
 **Visual specimen plates:** [`Plans/design-guide-samples/`](Plans/design-guide-samples/) (`01`–`07`)  
 **Implementation roadmap:** [`Plans/130-ui-design-system-implementation-UI-NEXT.md`](Plans/130-ui-design-system-implementation-UI-NEXT.md)
 

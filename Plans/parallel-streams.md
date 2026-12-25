@@ -18,7 +18,7 @@ Not in this round: the 30-minute recording check and the camera, drone and phone
 | **Shoot** | 2 Copy for WhatsApp → 10 order by time taken → 12 Shared list → 14 Reels from whole Moments → 11 WhatsApp video, after the owner has tested the limit |
 | **Recording** | 1 hide learners → 3 frozen screen → 4 remember the class setup → 5 no trouble in class → 6 cut a whole take → chapters for 15 |
 | **Collections** | 7 iPhone photos, [Zoom advice](scenarios/investigation.md) in the teaching guide, then tutorials |
-| **Protect** | 9 honest exports → 15 captions and Course Clip. 13 Drafts waits for the owner |
+| **Protect** | 9 honest exports → 13 Drafts folder → 15 captions and Course Clip |
 
 Don't merge 146 until a Reel can hold several shots from one recording, because that changes how Reels are saved.
 
@@ -35,7 +35,7 @@ Don't merge 146 until a Reel can hold several shots from one recording, because 
 
 `DECISIONS.md` says to choose the simplest correct design, because Lutty has no users yet. The plans ask for far more. For a first version build saved project state, normal Undo, a plain CLI command and one bounded check.
 
-**Leave out for now**, whatever the plan says: draft manifests with revisions and approval states, refusing or invalidating stale approvals, before/after proofs for every change, rules for redacting external manifests, comparing editions, MCP adapters, checkpoint and backup systems, benchmark shoots, labelled query sets and soak runs. Keep what protects against lost edits, overwritten files and wrong output.
+**Leave out for now**, whatever the plan says: draft revisions and approval history (a simple Drafts folder is approved, see `DECISIONS.md` section 7), refusing or invalidating stale approvals, before/after proofs for every change, rules for redacting external manifests, comparing editions, MCP adapters, checkpoint and backup systems, benchmark shoots, labelled query sets and soak runs. Keep what protects against lost edits, overwritten files and wrong output.
 
 ## What the plans get wrong · checked 25 December 2026
 
@@ -68,13 +68,13 @@ Don't merge 146 until a Reel can hold several shots from one recording, because 
 
 ## Builds and tests
 
-The Mac has 8 cores and 16 GB. `Scripts/dev` lets two builds or test runs go at a time across all worktrees and refuses to start below 25 GB free. "Waiting for a build slot" is normal, so do other work meanwhile.
+The Mac has 8 cores and 16 GB. `Scripts/dev` lets two builds or test runs go at a time across all worktrees and refuses to start below 20 GB free. "Waiting for a build slot" is normal, so do other work meanwhile.
 
 - **Debug builds only.** Core work: `Scripts/dev build --profile core`. App work: `Scripts/dev build --profile dev`. Command line: `Scripts/dev build --config debug --target LuttyCLI`. They share their work with the tests. **Plain `Scripts/dev build` and `--profile complete` are release builds** and compile everything a second time, so leave those to the coordinator.
 - Use the worktree's own `.build`. Never a second scratch path, and never `swift build` directly. Run builds in the background.
 - **Batch the edits, then build once.** Read every error and fix them all before the next build. Two or three builds per batch is normal. Ten means you should stop and read the code.
 - **Tests:** `Scripts/dev test all --filter '<Suites you touched>'` once per batch, and one CLI scenario with `Scripts/test_cli.py --tier full --match '<name>'`. Never the whole suite, media tier, full CLI tier, soak or benchmarks: the coordinator runs what is needed after merging. Kill a filtered run after 5 minutes.
-- **There are 720 `@Test`s and the limit is 720.** Each stream's net change is zero. Add a case to an existing test, or replace a weaker one. A new feature gets at most one CLI scenario.
+- **Tests have a time limit, not a number limit** (owner, 25 December 2026). Write only tests that earn their place: see `AGENTS.md`. A new feature gets at most one CLI scenario.
 - Before a milestone: `Scripts/dev check`.
 - **Disk:** the coordinator clears build folders if space runs low. Remove exports, captures and temporary media as soon as you have looked at them.
 
