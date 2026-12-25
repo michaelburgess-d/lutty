@@ -25,26 +25,21 @@ extension CompositeCommands {
         let disabledKinds = try parseDisabledDraftChanges(command["disable"])
 
         let sourceKind: String
-        let baseline: CompositeProject
-        var improved: CompositeProject
-        let changes: [CompositeDraftChange]
-        let skippedChanges: [CompositeDraftChange]
-        let workflowSilenceStart: Double?
-        let workflowSilenceEnd: Double?
-        let workflowHideOverride: Bool?
-
+        let original: CompositeProject
+        let baseDirectory: URL?
+        if command["session"] != nil || command["recording"] != nil, !changesOnly {
+            if force {
+                try requireNotDirectory(projectURL)
+            } else {
+                try Render.requireNewFile(projectURL)
+            }
+        }
         if let rawSession = command["session"] {
             sourceKind = "session"
-            if !changesOnly {
-                if !force {
-                    try Render.requireNewFile(projectURL)
-                } else {
-                    try requireNotDirectory(projectURL)
-                }
-            }
             let sessionDir = URL(fileURLWithPath: WorkspaceState.path(rawSession), isDirectory: true)
+            baseDirectory = sessionDir
             do {
-                baseline = try await CompositeProject.fromSession(at: sessionDir)
+                original = try await CompositeProject.fromSession(at: sessionDir)
             } catch let error as RecordSessionError {
                 switch error {
                 case .ioFailed:
@@ -57,153 +52,35 @@ extension CompositeCommands {
             } catch {
                 throw CLIError.failed("E_COMPOSITE", error.localizedDescription)
             }
-
-            let proposal: CompositeDraftProposal
-            do {
-                proposal = try await CompositeDraft.analyze(
-                    for: baseline,
-                    baseDirectory: sessionDir,
-                    screenSampleCount: samples ?? 4
-                )
-            } catch is CancellationError {
-                throw CLIError.failed("E_CANCELLED", "Composite draft analysis was cancelled.")
-            } catch {
-                throw CLIError.failed("E_COMPOSITE", error.localizedDescription)
-            }
-
-            let applied = CompositeDraft.apply(
-                proposal,
-                baseline: baseline,
-                to: baseline,
-                disabling: disabledKinds
-            )
-            improved = applied.project
-            changes = CompositeDraft.summarizeChanges(from: baseline, to: improved)
-            skippedChanges = applied.skippedChanges
-            let activeKinds = Set(changes.map(\.kind))
-            workflowSilenceStart = activeKinds.contains(.trimLeadingSilence) ? proposal.leadingSilenceMasterSeconds : nil
-            let rawEnd = activeKinds.contains(.trimTrailingSilence) ? proposal.trailingSilenceMasterSeconds : nil
-            workflowSilenceEnd = validatedSilenceEnd(start: workflowSilenceStart, end: rawEnd)
-            workflowHideOverride = activeKinds.contains(.hideIgnoredRegions) ? true : nil
-
         } else if let rawRecording = command["recording"] {
             sourceKind = "recording"
-            if !changesOnly {
-                if !force {
-                    try Render.requireNewFile(projectURL)
-                } else {
-                    try requireNotDirectory(projectURL)
-                }
-            }
-            let recordingPath = WorkspaceState.path(rawRecording)
-            try requireReadableFile(recordingPath)
-            let recordingURL = URL(fileURLWithPath: recordingPath)
-
-            let probeSource = CompositeSource(id: "recording", path: recordingPath, role: .screen)
-            let probe = try? await CompositeRender.probeSource(probeSource, baseDirectory: nil)
-
-            let detection: CompositeRegionDetectionResult
-            do {
-                detection = try await CompositeAnalysis.detectRegions(
-                    at: recordingURL,
-                    sampleCount: samples ?? 8
-                )
-            } catch is CancellationError {
-                throw CLIError.failed("E_CANCELLED", "Composite region detection was cancelled.")
-            } catch {
-                throw CLIError.failed("E_COMPOSITE", error.localizedDescription)
-            }
-
-            let silenceTrim: (start: Double?, end: Double?)? =
-                (detection.silenceTrimStart != nil || detection.silenceTrimEnd != nil)
-                ? (detection.silenceTrimStart, detection.silenceTrimEnd)
-                : nil
-            let naturalSize = probe?.naturalSize ?? (detection.frameWidth > 0 && detection.frameHeight > 0 ? detection.naturalSize : nil)
-            let durationSeconds: Double? = {
-                if let dur = probe?.duration, dur.isNumeric, dur > .zero {
-                    return dur.seconds
-                }
-                return detection.durationSeconds > 0 ? detection.durationSeconds : nil
-            }()
-            let hasAudio = probe?.hasAudio ?? detection.hasAudio
-
-            var baseProj = CompositeProject.fromSingleRecording(
-                name: nil,
-                recordingPath: recordingPath,
-                stretches: detection.stretches,
-                durationSeconds: durationSeconds,
-                naturalSize: naturalSize,
-                hasAudio: hasAudio,
-                preset: nil,
-                silenceTrim: nil,
-                hideIgnoredRegions: false
-            )
-            if probe?.isStillImage ?? MediaFormats.isStill(recordingURL) {
-                for idx in baseProj.sources.indices {
-                    baseProj.sources[idx].isStillImage = true
-                }
-            }
-            baseline = baseProj
-
-            let naturalSizes: [String: CGSize] = naturalSize.map { size in
-                var map: [String: CGSize] = [recordingPath: size, recordingURL.standardizedFileURL.path: size]
-                for src in baseline.sources { map[src.id] = size }
-                return map
-            } ?? [:]
-
-            var candidate = CompositeRegions.applyCleanupPreset(
-                .tidy,
-                to: baseline,
-                naturalSizes: naturalSizes,
-                silenceTrim: silenceTrim
-            )
-            for kind in disabledKinds {
-                candidate = CompositeDraft.reverting(kind, in: candidate, baseline: baseline)
-            }
-            improved = candidate
-            changes = CompositeDraft.summarizeChanges(from: baseline, to: improved)
-            skippedChanges = []
-            let activeKinds = Set(changes.map(\.kind))
-            workflowSilenceStart = activeKinds.contains(.trimLeadingSilence) ? silenceTrim?.start : nil
-            let rawEnd = activeKinds.contains(.trimTrailingSilence) ? silenceTrim?.end : nil
-            workflowSilenceEnd = validatedSilenceEnd(start: workflowSilenceStart, end: rawEnd)
-            workflowHideOverride = activeKinds.contains(.hideIgnoredRegions) ? true : nil
-
+            baseDirectory = nil
+            original = try await projectFromRecording(at: WorkspaceState.path(rawRecording), samples: samples ?? 8)
         } else {
             sourceKind = "project"
             let loaded = try loadProject(at: command.arguments[0])
-            baseline = loaded.project
-            let baseDir = effectiveBaseDirectory(for: baseline, projectURL: loaded.url)
-
-            let proposal: CompositeDraftProposal
-            do {
-                proposal = try await CompositeDraft.analyze(
-                    for: baseline,
-                    baseDirectory: baseDir,
-                    screenSampleCount: samples ?? 4
-                )
-            } catch is CancellationError {
-                throw CLIError.failed("E_CANCELLED", "Composite draft analysis was cancelled.")
-            } catch {
-                throw CLIError.failed("E_COMPOSITE", error.localizedDescription)
-            }
-
-            let applied = CompositeDraft.apply(
-                proposal,
-                baseline: baseline,
-                to: baseline,
-                disabling: disabledKinds
-            )
-            improved = applied.project
-            changes = CompositeDraft.summarizeChanges(from: baseline, to: improved)
-            skippedChanges = applied.skippedChanges
-            let activeKinds = Set(changes.map(\.kind))
-            workflowSilenceStart = activeKinds.contains(.trimLeadingSilence) ? proposal.leadingSilenceMasterSeconds : nil
-            let rawEnd = activeKinds.contains(.trimTrailingSilence) ? proposal.trailingSilenceMasterSeconds : nil
-            workflowSilenceEnd = validatedSilenceEnd(start: workflowSilenceStart, end: rawEnd)
-            workflowHideOverride = activeKinds.contains(.hideIgnoredRegions) ? true : nil
+            original = loaded.project
+            baseDirectory = effectiveBaseDirectory(for: original, projectURL: loaded.url)
         }
 
+        var proposal: CompositeDraftProposal
+        do {
+            proposal = try await CompositeDraft.analyze(
+                for: original,
+                baseDirectory: baseDirectory,
+                screenSampleCount: samples ?? 4
+            )
+        } catch is CancellationError {
+            throw CLIError.failed("E_CANCELLED", "Composite draft analysis was cancelled.")
+        } catch {
+            throw CLIError.failed("E_COMPOSITE", error.localizedDescription)
+        }
+        proposal.kinds.removeAll { disabledKinds.contains($0) }
+
+        // A project that has a draft already loses the changes that are now disabled.
+        let turnedOff = CompositeDraft.changes(in: original).map(\.kind).filter { disabledKinds.contains($0) }
+        let kept = CompositeDraft.turningOff(turnedOff, in: original)
+        let improved = CompositeDraft.apply(proposal, to: kept)
         do {
             try improved.validate()
         } catch let error as CompositeProjectError {
@@ -216,41 +93,62 @@ extension CompositeCommands {
             try saveProject(improved, to: projectURL)
         }
 
-        let workflowPath: String?
-        if let rawWorkflow = command["emit-workflow"] {
-            let step = AutomationCompositeStep(
-                title: "Improve Recording Draft",
-                change: .cleanupPreset(
-                    .tidy,
-                    silenceTrimStart: workflowSilenceStart,
-                    silenceTrimEnd: workflowSilenceEnd,
-                    hideIgnoredRegionsOverride: workflowHideOverride
-                )
-            )
-            workflowPath = try emitCompositeWorkflowSteps([step], to: rawWorkflow)
-        } else {
-            workflowPath = nil
-        }
-
         var response: [String: Any] = [
             "path": projectURL.path,
             "sourceKind": sourceKind,
             "written": !changesOnly,
-            "changes": try json(changes),
-            "skippedChanges": try json(skippedChanges),
+            "changes": try json(CompositeDraft.changes(in: improved)),
             "project": try json(improved),
         ]
-        if let workflowPath {
-            response["workflowPath"] = workflowPath
+        if let rawWorkflow = command["emit-workflow"] {
+            var steps: [AutomationCompositeStep] = []
+            if !turnedOff.isEmpty {
+                steps.append(AutomationCompositeStep(title: "Turn Off Draft Changes", change: .turnOffDraft(turnedOff)))
+            }
+            if let made = proposal.made(from: kept, to: improved) {
+                steps.append(AutomationCompositeStep(title: "Improve Recording Draft", change: .improveDraft(made)))
+            }
+            if !steps.isEmpty {
+                response["workflowPath"] = try emitCompositeWorkflowSteps(steps, to: rawWorkflow)
+            }
         }
         return response
     }
 
-    private static func validatedSilenceEnd(start: Double?, end: Double?) -> Double? {
-        if let start, let end, end <= start {
-            return nil
+    /// The project Compose would open for one recording, before any improvement.
+    private static func projectFromRecording(at path: String, samples: Int) async throws -> CompositeProject {
+        try requireReadableFile(path)
+        let url = URL(fileURLWithPath: path)
+        let probe = try? await CompositeRender.probeSource(
+            CompositeSource(id: "recording", path: path, role: .screen), baseDirectory: nil
+        )
+        let detection: CompositeRegionDetectionResult
+        do {
+            detection = try await CompositeAnalysis.detectRegions(at: url, sampleCount: samples)
+        } catch is CancellationError {
+            throw CLIError.failed("E_CANCELLED", "Composite region detection was cancelled.")
+        } catch {
+            throw CLIError.failed("E_COMPOSITE", error.localizedDescription)
         }
-        return end
+
+        var durationSeconds = detection.durationSeconds > 0 ? detection.durationSeconds : nil
+        if let probed = probe?.duration, probed.isNumeric, probed > .zero { durationSeconds = probed.seconds }
+        let detectedSize = detection.frameWidth > 0 && detection.frameHeight > 0 ? detection.naturalSize : nil
+        var project = CompositeProject.fromSingleRecording(
+            name: nil,
+            recordingPath: path,
+            stretches: detection.stretches,
+            durationSeconds: durationSeconds,
+            naturalSize: probe?.naturalSize ?? detectedSize,
+            hasAudio: probe?.hasAudio ?? detection.hasAudio,
+            preset: nil,
+            silenceTrim: nil,
+            hideIgnoredRegions: false
+        )
+        if probe?.isStillImage ?? MediaFormats.isStill(url) {
+            for index in project.sources.indices { project.sources[index].isStillImage = true }
+        }
+        return project
     }
 
     private static func parseDisabledDraftChanges(_ raw: String?) throws -> Set<CompositeDraftChange.Kind> {
