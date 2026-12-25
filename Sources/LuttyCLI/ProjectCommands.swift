@@ -1221,8 +1221,6 @@ enum ProjectCommands {
         ) { targetURL in
             do {
                 return try await Unify.render(sources: sources, plan: unifyProject.plan, options: commit.options, to: targetURL)
-            } catch let refused as CompositeExportPrivacyRefusedError {
-                throw CLIError.failed("E_PRIVACY_CHECK", refused.blocker.message)
             } catch let failure as UnifyPublicationFailure where failure.errnoCode == EEXIST {
                 throw CLIError.failed("E_EXISTS", "Output already exists at \(outputURL.path).")
             } catch {
@@ -1253,15 +1251,18 @@ enum ProjectCommands {
         explicitOutputFileURL: URL?,
         overwrite: Bool
     ) async throws -> [String: Any] {
-        if let blocked = plan.blockedReason {
-            throw CLIError.failed("E_EXPORT", blocked)
-        }
         guard var composite = opened.compositeProject else {
             throw CLIError.failed("E_COMPOSITE", "Project has no Composite document.")
         }
+        let baseDirectory = effectiveCompositeBaseDirectory(for: composite, packageURL: opened.packageURL)
+        if let blocker = CompositeRegions.exportPrivacyBlocker(for: composite, baseDirectory: baseDirectory) {
+            throw CLIError.failed("E_PRIVACY_CHECK", blocker.message)
+        }
+        if let blocked = plan.blockedReason {
+            throw CLIError.failed("E_EXPORT", blocked)
+        }
 
         let (state, _) = try await ProjectWorkspaceBridge.hydrateWorkspaceState(from: opened)
-        let baseDirectory = effectiveCompositeBaseDirectory(for: composite, packageURL: opened.packageURL)
 
         let probes: [String: CompositeSourceProbe]
         do {
@@ -1329,7 +1330,7 @@ enum ProjectCommands {
             outputURL = destinationDirURL.appending(path: filename)
         }
 
-        let tokenContext = makeCompositeTokenContext(for: composite)
+        let tokenContext = makeCompositeTokenContext(for: composite, baseDirectory: baseDirectory)
         let exportResult: CompositionExportResult = try await writeFileAtomically(
             to: outputURL,
             fileExtension: containerExt,
@@ -1557,6 +1558,10 @@ enum ProjectCommands {
             case .proResHQ: "ProRes 422 HQ"
             }
             let dynamicRangeLabel = composite.output.dynamicRange == .hlg ? "HLG" : "SDR"
+            let privacyBlockedReason = CompositeRegions.exportPrivacyBlocker(
+                for: composite,
+                baseDirectory: baseDirectory
+            )?.message
             return ProjectExportPlan.resolveComposite(
                 projectName: opened.manifest.name,
                 packageURL: opened.packageURL,
@@ -1570,7 +1575,8 @@ enum ProjectCommands {
                 codecLabel: codecLabel,
                 containerExtension: composite.output.container.rawValue,
                 dynamicRangeLabel: dynamicRangeLabel,
-                missingSourceCount: missingCount
+                missingSourceCount: missingCount,
+                privacyBlockedReason: privacyBlockedReason
             )
 
         case .stream:
@@ -1652,8 +1658,18 @@ enum ProjectCommands {
         return packageURL.standardizedFileURL
     }
 
-    private static func makeCompositeTokenContext(for project: CompositeProject) -> TextTokenContext {
-        let cameraSource = project.sources.first(where: { $0.role == .camera })
+    private static func makeCompositeTokenContext(for project: CompositeProject, baseDirectory: URL? = nil) -> TextTokenContext {
+        let cameraSource = project.sources.first(where: { source in
+            guard source.role == .camera else { return false }
+            if project.hideIgnoredRegions {
+                return CompositeRegions.isSourceAllowedWhenHidingOthers(
+                    source,
+                    in: project,
+                    baseDirectory: baseDirectory
+                )
+            }
+            return true
+        })
         let cameraName: String?
         if let cameraSource {
             let trimmedLabel = cameraSource.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
