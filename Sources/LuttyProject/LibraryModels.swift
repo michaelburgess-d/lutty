@@ -257,6 +257,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
         public var bookmark: Data?
         public var input: String
         public var look: String?
+        public var lookLink: UUID?
         public var technical: String?
         public var strength: Double
         public var crop: String
@@ -287,6 +288,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
             bookmark: Data? = nil,
             input: String = InputProfile.display.rawValue,
             look: String? = nil,
+            lookLink: UUID? = nil,
             technical: String? = nil,
             strength: Double = 1,
             crop: String = FrameCrop.original.rawValue,
@@ -315,6 +317,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
             self.bookmark = bookmark
             self.input = input
             self.look = look
+            self.lookLink = lookLink
             self.technical = technical
             self.strength = strength
             self.crop = crop
@@ -345,6 +348,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
             case bookmark
             case input
             case look
+            case lookLink
             case technical
             case strength
             case crop
@@ -377,6 +381,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
             bookmark = try container.decodeIfPresent(Data.self, forKey: .bookmark)
             input = try container.decode(String.self, forKey: .input)
             look = try container.decodeIfPresent(String.self, forKey: .look)
+            lookLink = try container.decodeIfPresent(UUID.self, forKey: .lookLink)
             technical = try container.decodeIfPresent(String.self, forKey: .technical)
             strength = try container.decode(Double.self, forKey: .strength)
             crop = try container.decode(String.self, forKey: .crop)
@@ -414,6 +419,7 @@ public struct LibrarySnapshot: Sendable, Equatable {
             try container.encodeIfPresent(bookmark, forKey: .bookmark)
             try container.encode(input, forKey: .input)
             try container.encodeIfPresent(look, forKey: .look)
+            try container.encodeIfPresent(lookLink, forKey: .lookLink)
             try container.encodeIfPresent(technical, forKey: .technical)
             try container.encode(strength, forKey: .strength)
             try container.encode(crop, forKey: .crop)

@@ -599,6 +599,7 @@ public extension Grade {
             look?.id == other.look?.id &&
             unresolvedCreativeStyle == other.unresolvedCreativeStyle &&
             strength == other.strength &&
+            lookLink == other.lookLink &&
             crop == other.crop &&
             cropRectangle == other.cropRectangle &&
             customCropRatio == other.customCropRatio &&
@@ -624,6 +625,7 @@ public extension Grade {
             look?.id == other.look?.id &&
             unresolvedCreativeStyle == other.unresolvedCreativeStyle &&
             strength == other.strength &&
+            lookLink == other.lookLink &&
             crop == other.crop &&
             cropRectangle == other.cropRectangle &&
             customCropRatio == other.customCropRatio &&
