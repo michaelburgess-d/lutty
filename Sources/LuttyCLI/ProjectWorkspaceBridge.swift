@@ -1105,32 +1105,35 @@ enum ProjectWorkspaceBridge {
             manifestFiles: manifestFiles
         )
         let (output, update) = try await operation.run()
-        let stateToQueue = update ?? before
+        var stateToQueue = update ?? before
+        let pendingLastExport: QuickExportConfiguration?
+        if stateToQueue.lastExport != before.lastExport {
+            pendingLastExport = stateToQueue.lastExport
+            stateToQueue.lastExport = before.lastExport
+        } else {
+            pendingLastExport = nil
+        }
         try WorkspaceLock(tempWorkspace.path).save(stateToQueue)
 
-        var finalResult = output
         if let response = output as? [String: Any],
            let ids = (response["jobs"] as? [[String: Any]])?.compactMap({ $0["id"] as? String }),
            !ids.isEmpty {
             try ExportQueue.kick(tempWorkspace.path)
-            let jobs = try await ExportQueue.wait(tempWorkspace.path, ids: ids, seconds: nil)
-            var complete = response
-            complete["jobs"] = try json(jobs)
-            complete["failures"] = jobs.filter { $0.status == "failed" }.count
-            if var group = complete["group"] as? [String: Any] {
-                group["completed"] = jobs.filter { $0.status == "done" }.count
-                group["failed"] = jobs.filter { $0.status == "failed" }.count
-                group["cancelled"] = jobs.filter { $0.status == "cancelled" }.count
-                complete["group"] = group
-            }
-            try await LuttyCLI.finalizeExportHandoff(
+            return try await LuttyCLI.completeQueuedExport(
                 command: command,
                 id: id,
                 workspacePath: tempWorkspace.path,
-                jobs: jobs,
-                complete: &complete
-            )
-            finalResult = complete
+                response: response,
+                jobIDs: ids
+            ) { writtenOutputs in
+                guard update != nil, var after = try? WorkspaceLock.loadSnapshot(at: tempWorkspace) else { return }
+                if !writtenOutputs.isEmpty, let pendingLastExport {
+                    after.lastExport = pendingLastExport
+                }
+                try await withLockedProject(at: projectPath, exclusive: true) { opened in
+                    try await persistWorkspaceState(after, previous: before, previousSnapshot: snapshot, into: &opened)
+                }
+            }
         }
 
         if let after = try? WorkspaceLock.loadSnapshot(at: tempWorkspace), update != nil {
@@ -1138,7 +1141,7 @@ enum ProjectWorkspaceBridge {
                 try await persistWorkspaceState(after, previous: before, previousSnapshot: snapshot, into: &opened)
             }
         }
-        return finalResult
+        return output
     }
 
     // MARK: - Model Conversions (LibrarySnapshot <-> WorkspaceState)

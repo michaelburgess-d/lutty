@@ -1308,7 +1308,7 @@ extension WorkspaceOperation {
                 settings: splitJob.recipe?.settings ?? stringSettings
             )
             if let split = plan.carouselSplit {
-                singleSplitMetadata = (try carouselSplitSummary(split, outputs: splitOutputs), plan.warnings)
+                singleSplitMetadata = (try carouselSplitSummary(split, outputs: []), plan.warnings)
             }
         }
         let folders = Set(jobs.filter { $0.status != "failed" }.flatMap { job in
@@ -1337,7 +1337,7 @@ extension WorkspaceOperation {
                 )
             }
         }
-        var result: [String: Any] = ["jobs": try json(jobs), "outputs": allOutputs, "failures": initialFailures, "skipped": skipped]
+        var result: [String: Any] = ["jobs": try json(jobs), "outputs": [String](), "failures": initialFailures, "skipped": skipped]
         if let mixedPhotoMember { result["photoPreset"] = try json(mixedPhotoMember.preset) }
         if let mixedVideoMember { result["videoPreset"] = try json(mixedVideoMember.preset) }
         if let singleSplitMetadata {
@@ -1455,8 +1455,8 @@ extension WorkspaceOperation {
             ),
             carouselSplitOutputs: outputPaths
         )
-        let splitJSON = try carouselSplitSummary(split, outputs: outputPaths)
         if planning {
+            let splitJSON = try carouselSplitSummary(split, outputs: outputPaths)
             let result: [String: Any] = [
                 "preset": try json(preset),
                 "directory": directory.path,
@@ -1470,12 +1470,14 @@ extension WorkspaceOperation {
             return (result, nil)
         }
 
+        let splitJSON = try carouselSplitSummary(split, outputs: [])
+
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         state.jobs.append(job)
         let result: [String: Any] = [
             "preset": try json(preset),
             "directory": directory.path,
-            "outputs": outputPaths,
+            "outputs": [String](),
             "carouselSplit": splitJSON,
             "warnings": plan.warnings,
             "preflight": try json(plan.preflight),
@@ -1800,7 +1802,7 @@ extension WorkspaceOperation {
             "preset": frame.presetID,
             "directory": directory.path,
             "jobs": try json(jobs),
-            "outputs": jobs.map(\.output),
+            "outputs": planning ? jobs.map(\.output) : [String](),
             "skipped": skippedEntries,
             "warnings": carouselPlan.warnings,
             "preflight": try json(carouselPlan.preflight),

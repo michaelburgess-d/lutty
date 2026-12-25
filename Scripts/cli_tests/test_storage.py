@@ -109,12 +109,18 @@ def queue_recovery(cli, root):
                 assert len(occupied) == len(finished) and occupied != finished
         receipt = publishing["stagedIdentity"].split(":")
         assert len(receipt) == 4 and list(map(int, receipt[:2])) == [publication_inode.st_dev, publication_inode.st_ino]
-        recovered = queue.call("export", "wait", job["id"], "--seconds", 5)
-        assert publishing["publicationDestination"] == str(destination), publishing
-        assert destination.read_bytes() == occupied
         if action == "rename-crash":
+            recovered = queue.call("export", "wait", job["id"], "--seconds", 5)
+            assert publishing["publicationDestination"] == str(destination), publishing
+            assert destination.read_bytes() == occupied
             assert recovered["status"] == "done", recovered
         else:
+            recovered = queue.call(
+                "export", "wait", job["id"], "--seconds", 5,
+                expected=("E_EXPORT", 1), return_envelope=True,
+            )["result"]
+            assert publishing["publicationDestination"] == str(destination), publishing
+            assert destination.read_bytes() == occupied
             assert recovered["status"] == "failed", recovered
             assert "could not be confirmed" in recovered["error"] and str(destination) in recovered["error"], recovered
             assert staged.read_bytes() == finished
@@ -165,8 +171,20 @@ def queue_worker_killed(cli, root):
         assert len(active) <= 1, active
         interrupted += len(active)
 
-        results = queue.call("export", "wait", *[job["id"] for job in jobs], "--seconds", 20)["jobs"]
+        wait_proc = subprocess.run(
+            [queue.binary, "--json", "--workspace", queue.workspace,
+             "export", "wait", *[job["id"] for job in jobs], "--seconds", "20"],
+            capture_output=True, text=True, timeout=90, env=queue.env(),
+        )
+        wait_env = json.loads(wait_proc.stdout)
+        results = wait_env["result"]["jobs"]
         assert [job["id"] for job in results] == [job["id"] for job in jobs], results
+        had_failure = any(job["status"] == "failed" for job in results)
+        if had_failure:
+            assert wait_proc.returncode == 1 and wait_env["ok"] is False and wait_env["error"]["code"] == "E_EXPORT", wait_env
+        else:
+            assert wait_proc.returncode == 0 and wait_env["ok"] is True, wait_env
+        assert wait_env["result"]["outputs"] == [job["output"] for job in results if job["status"] == "done"], wait_env
         for job in results:
             before = killed[job["id"]]["status"]
             if job["status"] == "failed":
@@ -270,6 +288,7 @@ def queue_wait_during_write(cli, root):
             while not marker.exists() and process.poll() is None and monotonic() < deadline:
                 sleep(0.01)
             assert marker.exists(), "The waiter did not open its first snapshot under the writer lock."
+            (root / "out.png").write_bytes(b"ok")
             staged["state"]["jobs"][0]["status"] = "done"
             revision = root / "next.json"
             revision.write_text(json.dumps(staged))
@@ -281,6 +300,14 @@ def queue_wait_during_write(cli, root):
             if process.poll() is None:
                 process.kill()
                 process.communicate(timeout=3)
+
+    (root / "out.png").unlink()
+    missing_env = cli.call(
+        "export", "wait", "observed", "--seconds", "0",
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )
+    assert missing_env["result"]["status"] == "failed", missing_env
+    assert "without writing" in missing_env["result"]["error"], missing_env
 
 
 @scenario(name="auxiliary-publications", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("storage",), legacy_suite="extension")

@@ -907,7 +907,11 @@ def queue_lifecycle(cli, root):
     [job2] = cli.call("export", "run", root / "cancel-exports", "--enqueue")["jobs"]
     changed = cli.call("export", "cancel", job2["id"])
     assert changed["status"] in {"cancelling", "cancelled"}
-    assert cli.call("export", "wait", job2["id"], "--seconds", 20)["status"] == "cancelled"
+    cancelled_wait = cli.call(
+        "export", "wait", job2["id"], "--seconds", 20,
+        expected=("E_CANCELLED", 1), return_envelope=True,
+    )["result"]
+    assert cancelled_wait["status"] == "cancelled", cancelled_wait
     retry = cli.call("export", "retry", job2["id"])
     assert cli.call("export", "wait", retry["id"], "--seconds", 20)["status"] == "done"
 
@@ -920,8 +924,13 @@ def custom_pixel_budget(cli, root):
     settings = '{"format":"tiff","longEdge":50000,"aspect":"1:1"}'
     planned = cli.call("export", "plan", output, "--preset", "custom", "--settings", settings)
     assert "pixel budget" in planned["details"][0]["error"]
-    [job] = cli.call("export", "run", output, "--preset", "custom", "--settings", settings)["jobs"]
+    failed_res = cli.call(
+        "export", "run", output, "--preset", "custom", "--settings", settings,
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )["result"]
+    [job] = failed_res["jobs"]
     assert job["status"] == "failed" and not Path(job["output"]).exists()
+    assert failed_res["outputs"] == [], failed_res
 
 
 @scenario(name="cache-commands", tier="full", needs_samples=True, needs_ffmpeg=False, tags=("cache",), legacy_suite="extension")

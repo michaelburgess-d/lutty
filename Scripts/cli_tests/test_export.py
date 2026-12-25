@@ -53,9 +53,17 @@ def exports(cli, root):
     corrupted.write_bytes(b"broken")
     cli.call("media", "add", corrupted)
     cli.call("media", "select", corrupted, PHOTO)
-    partial = cli.call("export", "run", directory, "--scope", "selection")
+    partial_env = cli.call(
+        "export", "run", directory, "--scope", "selection",
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )
+    partial = partial_env["result"]
+    assert "1 of 2 exports failed" in partial_env["error"]["message"], partial_env
+    assert partial["failures"] == 1, partial
     assert [job["status"] for job in partial["jobs"]] == ["failed", "done"]
     assert not Path(partial["jobs"][0]["output"]).exists()
+    assert partial["outputs"] == [partial["jobs"][1]["output"]], partial
+    assert Path(partial["outputs"][0]).is_file()
     direct = root / "direct.jpg"
     cli.call("frame", PHOTO, direct, "--lut", WARM, without_workspace=True)
     assert probe(direct)["width"] == 7008
@@ -243,6 +251,63 @@ def export_quick(cli, root):
     cli.call("media", "select", first)
     resaved_state = json.loads(cli.workspace.read_text())["state"]
     assert "lastExport" not in resaved_state, resaved_state
+
+    # Exporting into a folder without write permission exits 1, reports no written outputs,
+    # writes no caption sidecar, and leaves lastExport unset.
+    cli.call("notes", "set", "--file", first, "--caption", "Good photo caption")
+    locked_dir = root / "no-write-dir"
+    locked_dir.mkdir()
+    os.chmod(locked_dir, 0o500)
+    try:
+        locked_env = cli.call(
+            "export", "run", locked_dir, "--preset", "whatsapp", "--write-caption",
+            expected=("E_EXPORT", 1), return_envelope=True,
+        )
+    finally:
+        os.chmod(locked_dir, 0o755)
+    locked_res = locked_env["result"]
+    assert "1 export failed" in locked_env["error"]["message"], locked_env
+    assert locked_res["failures"] == 1 and locked_res["outputs"] == [], locked_res
+    assert locked_res["jobs"][0]["status"] == "failed", locked_res
+    assert not Path(locked_res["jobs"][0]["output"]).exists()
+    assert "captionSidecar" not in locked_res and "captionSidecars" not in locked_res, locked_res
+    assert not list(locked_dir.iterdir()), list(locked_dir.iterdir())
+    assert "lastExport" not in json.loads(cli.workspace.read_text())["state"]
+
+    # A broken clip beside a good photo exits 1, lists only the good photo in outputs,
+    # writes a caption sidecar only for the good photo, and records lastExport for the written file.
+    broken = root / "broken.mp4"
+    broken.write_bytes(b"broken")
+    cli.call("media", "add", broken)
+    cli.call("notes", "set", "--file", broken, "--caption", "Broken clip caption")
+    cli.call("media", "select", broken, first)
+    mixed_dir = root / "mixed-partial"
+    mixed_env = cli.call(
+        "export", "run", mixed_dir, "--scope", "selection", "--preset", "whatsapp", "--write-caption",
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )
+    mixed_res = mixed_env["result"]
+    assert "1 of 2 exports failed" in mixed_env["error"]["message"], mixed_env
+    assert mixed_res["failures"] == 1, mixed_res
+    jobs_by_name = {Path(job["file"]).name: job for job in mixed_res["jobs"]}
+    assert jobs_by_name["broken.mp4"]["status"] == "failed", mixed_res
+    assert jobs_by_name["first.png"]["status"] == "done", mixed_res
+    good_out = jobs_by_name["first.png"]["output"]
+    broken_out = jobs_by_name["broken.mp4"]["output"]
+    assert mixed_res["outputs"] == [good_out], mixed_res
+    assert broken_out not in mixed_res["outputs"] and not Path(broken_out).exists()
+    assert Path(good_out).is_file()
+    assert mixed_res.get("captionSidecars") == [mixed_res.get("captionSidecar")], mixed_res
+    good_sidecar = Path(mixed_res["captionSidecar"])
+    assert good_sidecar.is_file() and good_sidecar.stem == Path(good_out).stem, mixed_res
+    assert len(list(mixed_dir.glob("*.txt"))) == 1, list(mixed_dir.glob("*.txt"))
+    assert json.loads(cli.workspace.read_text())["state"]["lastExport"]["preset"] == "whatsapp"
+
+    # --enqueue stays a success and does not list planned paths as written outputs.
+    cli.call("media", "select", first)
+    enqueued = cli.call("export", "run", root / "enqueued-out", "--preset", "whatsapp", "--enqueue")
+    assert enqueued["outputs"] == [] and len(enqueued["jobs"]) == 1, enqueued
+    assert cli.call("export", "wait", enqueued["jobs"][0]["id"], "--seconds", 20)["status"] == "done"
 
 
 @scenario(name="export_sets", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("export",))
@@ -527,21 +592,33 @@ def export_sets(cli, root):
         ],
     }))
     partial_out = root / "out-partial"
-    partial = cli.call("export", "run", partial_out, "--set", "Partial Failure Set")
+    partial_env = cli.call(
+        "export", "run", partial_out, "--set", "Partial Failure Set",
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )
+    partial = partial_env["result"]
     assert partial["failures"] == 1, partial
     assert partial["group"]["total"] == 2 and partial["group"]["completed"] == 1 and partial["group"]["failed"] == 1, partial
     statuses = {job["recipe"]["preset"]: job["status"] for job in partial["jobs"]}
     assert statuses == {"youtube-1080p": "failed", "poster-frame": "done"}, statuses
-    poster_ok = Path([job["output"] for job in partial["jobs"] if job["recipe"]["preset"] == "poster-frame"][0])
+    poster_job = [job for job in partial["jobs"] if job["recipe"]["preset"] == "poster-frame"][0]
+    assert partial["outputs"] == [poster_job["output"]], partial
+    poster_ok = Path(poster_job["output"])
     assert poster_ok.is_file()
 
     isolated_out = root / "out-isolated"
-    isolated = cli.call("export", "run", isolated_out, "--set", "Bad Member Settings Set")
+    isolated_env = cli.call(
+        "export", "run", isolated_out, "--set", "Bad Member Settings Set",
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )
+    isolated = isolated_env["result"]
     assert isolated["failures"] == 1, isolated
     assert isolated["group"]["total"] == 2 and isolated["group"]["completed"] == 1 and isolated["group"]["failed"] == 1, isolated
     iso_statuses = {job["recipe"]["preset"]: job["status"] for job in isolated["jobs"]}
     assert iso_statuses == {"poster-frame": "failed", "youtube-1080p": "done"}, iso_statuses
-    yt_ok = Path([job["output"] for job in isolated["jobs"] if job["recipe"]["preset"] == "youtube-1080p"][0])
+    yt_job = [job for job in isolated["jobs"] if job["recipe"]["preset"] == "youtube-1080p"][0]
+    assert isolated["outputs"] == [yt_job["output"]], isolated
+    yt_ok = Path(yt_job["output"])
     assert yt_ok.is_file()
 
     # 9. Corrupt sets.json returns E_EXPORT across set commands without clobbering disk
