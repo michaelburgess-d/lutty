@@ -36,7 +36,7 @@ struct CompositePrimaryActionHeader: View {
         .banner {
             CompositeExportResultBanner(composite: composite)
             if let notice = composite.notice {
-                LuttyBanner(message: notice, dismissal: .dismiss(composite.dismissNotice))
+                LuttyBanner(severity: composite.noticeSeverity, message: notice, dismissal: .dismiss(composite.dismissNotice))
                     .accessibilityIdentifier("lutty.composite.notice")
             }
         }

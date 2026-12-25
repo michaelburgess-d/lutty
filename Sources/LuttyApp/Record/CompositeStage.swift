@@ -194,6 +194,15 @@ struct CompositeStage: View {
                             .frame(maxWidth: 460)
                             .padding(10)
                     }
+                } else if !isExportPreview, !composite.isEditingRegions, let warning = composite.videoTimingMismatchWarning {
+                    VStack {
+                        Spacer()
+                        LuttyBanner(severity: .warning, message: warning,
+                                    dismissal: .whileTrue("Clears when every recording has matching Video edits."))
+                            .frame(maxWidth: 520)
+                            .padding(10)
+                            .accessibilityIdentifier("lutty.composite.videoTimingWarning")
+                    }
                 }
             }
         }

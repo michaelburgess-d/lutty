@@ -1,3 +1,4 @@
+import CoreMedia
 import Foundation
 import LuttyCore
 import LuttyFoundation
@@ -15,7 +16,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
     /// Whether this step needs a version 20 workflow.
     var changesScenes: Bool {
         switch change {
-        case .scenes, .titleCardLength: true
+        case .scenes, .titleCardLength, .removePassage: true
         default: false
         }
     }
@@ -43,6 +44,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
         case scenes([CompositeScene], layouts: [CompositeLayout])
         /// How long the title card that starts at `atSeconds` shows. What follows it moves too.
         case titleCardLength(seconds: Double, atSeconds: Double)
+        /// Cuts a passage out of every recording of a take at once, in Composite timeline seconds.
+        case removePassage(startSeconds: Double, endSeconds: Double)
 
         private enum CodingKeys: String, CodingKey {
             case kind
@@ -67,6 +70,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case hideIgnoredRegionsOverride
             case scenes
             case layouts
+            case startSeconds
+            case endSeconds
         }
 
         private enum Kind: String, Codable {
@@ -80,6 +85,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case cleanupPreset
             case scenes
             case titleCardLength
+            case removePassage
         }
 
         public init(from decoder: Decoder) throws {
@@ -148,6 +154,11 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                     seconds: try container.decode(Double.self, forKey: .durationSeconds),
                     atSeconds: try container.decode(Double.self, forKey: .atSeconds)
                 )
+            case .removePassage:
+                self = .removePassage(
+                    startSeconds: try container.decode(Double.self, forKey: .startSeconds),
+                    endSeconds: try container.decode(Double.self, forKey: .endSeconds)
+                )
             }
         }
 
@@ -199,6 +210,10 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 try container.encode(Kind.titleCardLength, forKey: .kind)
                 try container.encode(seconds, forKey: .durationSeconds)
                 try container.encode(atSeconds, forKey: .atSeconds)
+            case let .removePassage(startSeconds, endSeconds):
+                try container.encode(Kind.removePassage, forKey: .kind)
+                try container.encode(startSeconds, forKey: .startSeconds)
+                try container.encode(endSeconds, forKey: .endSeconds)
             }
         }
     }
@@ -344,11 +359,20 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             guard seconds.isFinite, seconds > 0, atSeconds.isFinite, atSeconds >= 0 else {
                 throw LuttyError.message("A Composite title card length step needs a positive length and a valid start time.")
             }
+        case let .removePassage(startSeconds, endSeconds):
+            guard startSeconds.isFinite, startSeconds >= 0,
+                  endSeconds.isFinite, endSeconds > startSeconds else {
+                throw LuttyError.message("A Composite remove passage step needs a valid start and end time.")
+            }
         }
     }
 
     /// Replays this single step deterministically onto `project`.
-    public func applying(to project: CompositeProject) -> CompositeProject {
+    public func applying(
+        to project: CompositeProject,
+        sourceDurations: [String: CMTime] = [:],
+        sourceEdits: [String: CompositeSourceEditOverrides] = [:]
+    ) throws -> CompositeProject {
         switch change {
         case let .layout(layoutID, atSeconds):
             guard project.layout(forID: layoutID) != nil else { return project }
@@ -538,15 +562,27 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             guard let scene = project.scenes.first(where: { $0.titleCard != nil && abs($0.startSeconds - atSeconds) <= 0.01 })
             else { return project }
             return project.settingTitleCardSeconds(seconds, sceneID: scene.id)
+
+        case let .removePassage(startSeconds, endSeconds):
+            return try CompositePlanner.removing(
+                [startSeconds..<endSeconds],
+                from: project,
+                sourceDurations: sourceDurations,
+                sourceEdits: sourceEdits
+            )
         }
     }
 }
 
 public extension CompositeProject {
     /// Replays `steps` sequentially onto this Composite project, returning the resulting project.
-    func applying(_ steps: [AutomationCompositeStep]) -> CompositeProject {
-        steps.reduce(self) { current, step in
-            step.applying(to: current)
+    func applying(
+        _ steps: [AutomationCompositeStep],
+        sourceDurations: [String: CMTime] = [:],
+        sourceEdits: [String: CompositeSourceEditOverrides] = [:]
+    ) throws -> CompositeProject {
+        try steps.reduce(self) { current, step in
+            try step.applying(to: current, sourceDurations: sourceDurations, sourceEdits: sourceEdits)
         }
     }
 }
@@ -555,10 +591,14 @@ public extension AutomationWorkflow {
     var hasCompositeSteps: Bool { !composite.isEmpty }
 
     /// Validates this workflow and replays its Composite steps sequentially onto `project`.
-    func applyingComposite(to project: CompositeProject) throws -> CompositeProject {
+    func applyingComposite(
+        to project: CompositeProject,
+        sourceDurations: [String: CMTime] = [:],
+        sourceEdits: [String: CompositeSourceEditOverrides] = [:]
+    ) throws -> CompositeProject {
         try validate()
         try project.validate()
-        let result = project.applying(composite)
+        let result = try project.applying(composite, sourceDurations: sourceDurations, sourceEdits: sourceEdits)
         try result.validate()
         return result
     }

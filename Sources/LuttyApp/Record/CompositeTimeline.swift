@@ -95,6 +95,42 @@ struct CompositeTransportBar: View {
             )
             .accessibilityIdentifier("lutty.composite.timeline.focus")
 
+            if composite.passageMarkStart != nil {
+                LuttyToolButton(
+                    "Clear Mark",
+                    title: "Clear Passage Mark",
+                    systemImage: "xmark.circle",
+                    detail: "Clears the marked passage start. Escape does the same.",
+                    isOn: true,
+                    action: composite.clearPassageMark
+                )
+                .accessibilityIdentifier("lutty.composite.timeline.clearPassageMark")
+            } else {
+                LuttyToolButton(
+                    "Mark Start",
+                    title: "Mark Passage Start",
+                    systemImage: "timeline.selection",
+                    detail: "Marks the start of a passage to remove from every recording. Move the playhead, then choose Remove Passage.",
+                    unavailable: composite.markPassageStartDisabledReason(),
+                    action: composite.markPassageStart
+                )
+                .accessibilityIdentifier("lutty.composite.timeline.markPassageStart")
+            }
+
+            CompositeRemovePassageButton(composite: composite, playback: playback)
+
+            if composite.hasRemovedPassages {
+                LuttyToolButton(
+                    "Put Back",
+                    title: "Put Back Removed Passages",
+                    systemImage: "arrow.uturn.backward",
+                    detail: "Puts back every passage removed here. Your other edits stay.",
+                    rank: .extra,
+                    action: composite.restoreRemovedPassages
+                )
+                .accessibilityIdentifier("lutty.composite.timeline.restorePassages")
+            }
+
             if redoCount > 0 {
                 LuttyToolButton(
                     "Cut Back",
@@ -129,6 +165,24 @@ struct CompositeTransportBar: View {
         .fixedSize()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.composite.timeline.suggestedScenesBar")
+    }
+}
+
+/// Remove Passage tool button that watches the playhead so it enables as soon as you move past the mark.
+private struct CompositeRemovePassageButton: View {
+    @ObservedObject var composite: CompositeWorkspace
+    @ObservedObject var playback: CompositePlaybackEngine
+
+    var body: some View {
+        LuttyToolButton(
+            "Remove Passage",
+            title: "Remove Passage",
+            systemImage: "scissors.badge.ellipsis",
+            detail: "Cuts from the mark to the playhead out of every recording so they stay in step.",
+            unavailable: composite.removePassageDisabledReason(at: playback.currentTime),
+            action: composite.removeMarkedPassage
+        )
+        .accessibilityIdentifier("lutty.composite.timeline.removePassage")
     }
 }
 
@@ -381,6 +435,18 @@ struct CompositeTimeline: View {
                                 totalDuration: effectiveDuration
                             )
                             .frame(width: contentWidth, height: Self.sourcesAreaHeight)
+                        }
+
+                        if let markStart = composite.passageMarkStart {
+                            CompositePassageMarkOverlay(
+                                markStart: markStart,
+                                playback: composite.playback,
+                                duration: effectiveDuration,
+                                pixelsPerSecond: pps,
+                                contentWidth: contentWidth,
+                                topOffset: Self.rulerHeight,
+                                height: Self.scenesRowHeight + Self.sourcesAreaHeight
+                            )
                         }
 
                         CompositeNLEPlayheadLayer(
@@ -1019,6 +1085,49 @@ private struct CompositeTimelineReadout: View {
             .monospacedDigit()
             .foregroundStyle(nleState.hoveredTime != nil ? LuttyTheme.accent : LuttyTheme.secondary)
             .lineLimit(1)
+    }
+}
+
+/// Shaded passage between the marked start and the playhead across scenes and recordings.
+private struct CompositePassageMarkOverlay: View {
+    let markStart: Double
+    @ObservedObject var playback: CompositePlaybackEngine
+    let duration: Double
+    let pixelsPerSecond: Double
+    let contentWidth: CGFloat
+    let topOffset: CGFloat
+    let height: CGFloat
+
+    var body: some View {
+        let clampedMark = min(max(0, markStart), duration)
+        let clampedPlayhead = min(max(0, playback.currentTime), duration)
+        let startSec = min(clampedMark, clampedPlayhead)
+        let endSec = max(clampedMark, clampedPlayhead)
+        let markX = CGFloat(NLETimelineGeometry.x(forTime: clampedMark, pixelsPerSecond: pixelsPerSecond))
+        let startX = CGFloat(NLETimelineGeometry.x(forTime: startSec, pixelsPerSecond: pixelsPerSecond))
+        let endX = CGFloat(NLETimelineGeometry.x(forTime: endSec, pixelsPerSecond: pixelsPerSecond))
+        let width = max(0, min(contentWidth, endX) - max(0, startX))
+
+        ZStack(alignment: .topLeading) {
+            if width > 0.5 {
+                Rectangle()
+                    .fill(LuttyTheme.warning.opacity(0.22))
+                    .overlay(alignment: .top) {
+                        Rectangle()
+                            .fill(LuttyTheme.warning.opacity(0.85))
+                            .frame(height: 2)
+                    }
+                    .frame(width: width, height: height)
+                    .offset(x: max(0, startX), y: topOffset)
+            }
+            Rectangle()
+                .fill(LuttyTheme.warning)
+                .frame(width: 1.5, height: height)
+                .offset(x: min(max(0, markX), max(0, contentWidth - 1.5)), y: topOffset)
+        }
+        .frame(width: contentWidth, height: topOffset + height, alignment: .topLeading)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

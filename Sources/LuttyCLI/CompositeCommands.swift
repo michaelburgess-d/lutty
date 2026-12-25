@@ -42,7 +42,7 @@ enum CompositeCommands {
         case "composite sources add-selection":
             return try await sourcesAddSelection(command, workspace: workspace)
         case "composite scene":
-            return try mutateScene(command)
+            return try await mutateScene(command, workspace: workspace)
         case "composite audio":
             return try mutateAudio(command)
         case "composite output":
@@ -2138,17 +2138,18 @@ enum CompositeCommands {
         return nil
     }
 
-    private static func mutateScene(_ command: Invocation) throws -> [String: Any] {
+    private static func mutateScene(_ command: Invocation, workspace: String?) async throws -> [String: Any] {
         guard let rawAction = command["action"] else {
-            throw CLIError.usage("--action add|update|set|remove|cut|focus|title-card|cut-redo is required.")
+            throw CLIError.usage("--action add|update|set|remove|cut|focus|title-card|cut-redo|remove-range is required.")
         }
         let rawChosenAction = try command.choice(
             rawAction,
-            from: ["add", "update", "set", "remove", "cut", "focus", "title-card", "cut-redo"],
+            from: ["add", "update", "set", "remove", "cut", "focus", "title-card", "cut-redo", "remove-range"],
             label: "action"
         )
         let action = rawChosenAction == "set" ? "update" : rawChosenAction
         var (project, projectURL) = try loadProject(at: command.arguments[0])
+        let beforeProject = project
 
         if command["secondary"] != nil && command["content"] != nil {
             throw CLIError.usage("Use either --secondary or --content, not both.")
@@ -2163,6 +2164,16 @@ enum CompositeCommands {
         if parsedDuration != nil, !["add", "update", "cut", "title-card"].contains(action) {
             throw CLIError.usage("Use --duration with --action add, update, cut or title-card.")
         }
+        if (command["start"] != nil || command["end"] != nil), action != "remove-range" {
+            throw CLIError.usage("Use --start and --end with --action remove-range.")
+        }
+        if command["emit-workflow"] != nil, action != "remove-range" {
+            throw CLIError.usage("Use --emit-workflow with --action remove-range.")
+        }
+
+        var workspaceLock: WorkspaceLock?
+        var workspaceState: WorkspaceState?
+        var emittedStep: AutomationCompositeStep?
 
         switch action {
         case "add":
@@ -2373,16 +2384,134 @@ enum CompositeCommands {
             }
             project = project.cuttingBackToRedoMarker(command["redo-id"])
 
+        case "remove-range":
+            guard let rawStart = command["start"], let rawEnd = command["end"] else {
+                throw CLIError.usage("--start SECONDS and --end SECONDS are required for --action remove-range.")
+            }
+            let start = try command.number(rawStart, in: 0...86_400, label: "start")
+            let end = try command.number(rawEnd, in: 0...86_400, label: "end")
+            guard end > start else {
+                throw CLIError.usage("--end must be greater than --start.")
+            }
+            let baseDirectory = effectiveBaseDirectory(for: project, projectURL: projectURL)
+            let existingSources = project.sources.filter {
+                FileManager.default.fileExists(atPath: $0.resolvedURL(relativeTo: baseDirectory).path)
+            }
+            var sourceDurations: [String: CMTime] = [:]
+            if !existingSources.isEmpty {
+                let probeProject = CompositeProject(
+                    name: project.name,
+                    sources: existingSources,
+                    sourceSessionDirectory: project.sourceSessionDirectory
+                )
+                let probes = try await probeMetadata(for: probeProject, baseDirectory: baseDirectory)
+                for source in existingSources {
+                    if let duration = probes[source.id]?.duration, duration.isNumeric, duration > .zero {
+                        sourceDurations[source.id] = duration
+                    }
+                }
+            }
+            let sourceEdits: [String: CompositeSourceEditOverrides]
+            if let workspace {
+                let lock = try await WorkspaceLock.acquire(WorkspaceState.path(workspace))
+                let state = try lock.load()
+                workspaceLock = lock
+                workspaceState = state
+                sourceEdits = try resolveWorkspaceSourceEdits(
+                    for: project.sources,
+                    baseDirectory: baseDirectory,
+                    sourceDurations: sourceDurations,
+                    state: state
+                )
+            } else {
+                sourceEdits = [:]
+            }
+            do {
+                project = try CompositePlanner.removing(
+                    [start..<end],
+                    from: project,
+                    sourceDurations: sourceDurations,
+                    sourceEdits: sourceEdits
+                )
+            } catch let error as CompositeProjectError {
+                throw mapProjectError(error)
+            } catch {
+                throw CLIError.failed("E_COMPOSITE", error.localizedDescription)
+            }
+            emittedStep = AutomationCompositeStep(
+                title: "Remove Passage",
+                change: .removePassage(startSeconds: start, endSeconds: end)
+            )
+
         default:
             throw CLIError.usage("Unsupported scene action '\(action)'.")
         }
 
-        try saveProject(project, to: projectURL)
-        return [
+        var historyRecorded = false
+        if let workspace, project != beforeProject {
+            let lock: WorkspaceLock
+            var state: WorkspaceState
+            if let existingLock = workspaceLock, let existingState = workspaceState {
+                lock = existingLock
+                state = existingState
+            } else {
+                lock = try await WorkspaceLock.acquire(WorkspaceState.path(workspace))
+                state = try lock.load()
+            }
+            let beforeState = state
+            let previousWorkspaceProject = state.compositeProject
+            state.compositeProject = project
+            let workspaceBeforeOverride: CompositeProject?? = (previousWorkspaceProject != beforeProject)
+                ? .some(previousWorkspaceProject)
+                : nil
+            try WorkspaceHistory.recordCompositeProject(
+                command: command.command.id,
+                label: sceneHistoryLabel(for: action),
+                before: beforeProject,
+                after: project,
+                projectFilePath: projectURL.path,
+                workspaceBefore: workspaceBeforeOverride,
+                in: &state
+            )
+            try lock.save(state)
+            do {
+                try saveProject(project, to: projectURL)
+            } catch {
+                try? lock.save(beforeState)
+                throw error
+            }
+            historyRecorded = true
+        } else {
+            try saveProject(project, to: projectURL)
+        }
+
+        let workflowPath: String? = if let emitPath = command["emit-workflow"], let emittedStep {
+            try emitCompositeWorkflowStep(emittedStep, to: emitPath)
+        } else {
+            nil
+        }
+
+        var response: [String: Any] = [
             "path": projectURL.path,
             "action": action,
             "project": try json(project),
         ]
+        if workspace != nil { response["historyRecorded"] = historyRecorded }
+        if let workflowPath { response["workflowPath"] = workflowPath }
+        return response
+    }
+
+    private static func sceneHistoryLabel(for action: String) -> String {
+        switch action {
+        case "remove-range": "Remove Passage"
+        case "cut-redo": "Cut Back to Redo Marker"
+        case "title-card": "Insert Title Card"
+        case "remove": "Delete Scene"
+        case "cut": "Cut Scene"
+        case "focus": "Cycle Focus"
+        case "add": "Add Scene"
+        default: "Update Scene"
+        }
     }
 
     // MARK: - composite audio
@@ -2541,6 +2670,11 @@ enum CompositeCommands {
             sourceNaturalSizes: prepared.sourceNaturalSizes
         )
         let privacySuggestionActive = CompositeRegions.privacySuggestionActive(in: plan.project)
+        let timingMismatchWarning = CompositePlanner.videoTimingMismatchWarning(
+            for: plan.project,
+            sourceDurations: plan.sourceDurations,
+            sourceEdits: prepared.sourceEdits
+        )
 
         var response: [String: Any] = [
             "projectPath": prepared.projectURL.path,
@@ -2563,6 +2697,7 @@ enum CompositeCommands {
             "scenes": scenesPayload,
             "audioVoices": audioVoicesPayload,
             "resolutionWarnings": try json(resolutionWarnings),
+            "warnings": timingMismatchWarning.map { [$0] } ?? [],
             "privacySuggestionActive": privacySuggestionActive,
         ]
         if let workflow = prepared.workflow {
@@ -2766,8 +2901,41 @@ enum CompositeCommands {
 
         let workflow = try resolveOptionalWorkflow(command)
         if let workflow {
+            var preDurations: [String: CMTime] = [:]
+            let preExisting = project.sources.filter {
+                FileManager.default.fileExists(atPath: $0.resolvedURL(relativeTo: baseDirectory).path)
+            }
+            if !preExisting.isEmpty {
+                let probeProject = CompositeProject(
+                    name: project.name,
+                    sources: preExisting,
+                    sourceSessionDirectory: project.sourceSessionDirectory
+                )
+                let probes = try await probeMetadata(for: probeProject, baseDirectory: baseDirectory)
+                for source in preExisting {
+                    if let duration = probes[source.id]?.duration, duration.isNumeric, duration > .zero {
+                        preDurations[source.id] = duration
+                    }
+                }
+            }
+            let preEdits: [String: CompositeSourceEditOverrides]
+            if let workspace {
+                let state = try await WorkspaceLock.acquire(WorkspaceState.path(workspace)).load()
+                preEdits = try resolveWorkspaceSourceEdits(
+                    for: project.sources,
+                    baseDirectory: baseDirectory,
+                    sourceDurations: preDurations,
+                    state: state
+                )
+            } else {
+                preEdits = [:]
+            }
             do {
-                project = try workflow.applyingComposite(to: project)
+                project = try workflow.applyingComposite(
+                    to: project,
+                    sourceDurations: preDurations,
+                    sourceEdits: preEdits
+                )
             } catch let error as CompositeProjectError {
                 throw mapProjectError(error)
             } catch {
