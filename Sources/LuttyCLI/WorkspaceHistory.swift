@@ -544,7 +544,8 @@ struct WorkspaceHistory: Codable {
 
         init?(command: String) {
             switch command {
-            case "picture set", "picture reset", "depth blur", "depth haze": self = .picture
+            case "picture set", "picture reset", "picture colour add", "picture colour set",
+             "picture colour remove", "picture curve", "depth blur", "depth haze": self = .picture
             case "picture retouch add", "picture retouch add-stroke", "picture retouch add-brush",
                  "picture retouch add-patch", "picture retouch find-dust",
                  "picture retouch set", "picture retouch remove", "picture retouch clear":
