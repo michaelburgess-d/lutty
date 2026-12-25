@@ -19,6 +19,7 @@ The Camera page and `camera latest` read pictures through one interface, `Camera
 **`PhotosRoll`, for Apple Photos (PhotoKit)**
 - Lutty can only add to Photos today. Reading needs full access, so ask when Photos is first chosen, never at launch, and say why. If it is refused, offer System Settings and the existing Import from Photos… picker.
 - Take the **current** version, so Portrait blur and edits made in Photos are kept. A Live Photo is its still. Leave out screenshots, screen recordings and hidden items.
+- One item can be fetched by its iCloud identifier (`PHCloudIdentifier`), which is the same on the phone and the Mac. Lutty Snap's [stage 4](190-lutty-snap-iphone-NEXT.md) needs that to open a shared photo here with its look and trim.
 - Something that is only in iCloud shows its small picture. It is downloaded only when chosen, with progress and Cancel.
 
 **`PhoneRoll`, for an iPhone on a cable (ImageCaptureCore)**
