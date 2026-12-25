@@ -38,3 +38,5 @@ default_tier = "fast"
 cli_default_tier = "smoke"
 cli_jobs = 4
 timeout_seconds = 300
+# The everyday tier's own time, without its build. Over it, `Scripts/dev test` warns. Provisional until timed on a quiet Mac.
+fast_limit_seconds = 300
