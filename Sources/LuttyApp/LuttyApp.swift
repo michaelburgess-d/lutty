@@ -719,6 +719,14 @@ private struct FileSaveMenuCommands: View {
                 .disabled(quickExportAvailability.isDisabled)
                 .help(quickExportAvailability.tooltip(whenEnabled: quickExportEnabledDetail))
 
+            let lastExportReportAvailability = ActionAvailability.firstBlocker([
+                loaded,
+                .from(disabledReason: workspace.lastExportReportUnavailableReason),
+            ])
+            Button("Show Last Export Report", action: workspace.showLastExportReport)
+                .disabled(lastExportReportAvailability.isDisabled)
+                .help(lastExportReportAvailability.tooltip(whenEnabled: "Open the check report for the latest export in Activity."))
+
             if hasActiveProject && projectKind == .composite {
                 let compositeBusy = workspace.loadedRecord?.composite.isExporting == true
                 let compositeFileAvailability = ActionAvailability.firstBlocker([

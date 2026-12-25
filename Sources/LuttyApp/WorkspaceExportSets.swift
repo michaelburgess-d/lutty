@@ -356,6 +356,7 @@ extension Workspace {
                 && job.grade != nil
         }
         guard !retryIndices.isEmpty else { return }
+        jobs.cancelFullDeliveryScan(for: groupID)
         lastExportRun = nil
         var names = ExportNames(reserving: reservedExportDestinations)
         for index in retryIndices {
@@ -490,6 +491,9 @@ extension Workspace {
                 onDismiss: { [weak self] in
                     self?.exportJobs.removeAll {
                         $0.groupID == groupID && $0.status != .waiting && $0.status != .rendering
+                    }
+                    if self?.lastExportRun?.activityJobID == groupID {
+                        self?.lastExportRun = nil
                     }
                 }
             )
