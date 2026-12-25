@@ -468,6 +468,34 @@ def edit_picture(cli, root):
     assert reset["rectangle"] == existing["rectangle"] and reset["auto"] == existing["auto"]
     assert all(value == 0 for value in cli.call("picture", "show")["picture"].values())
 
+    # Check Exposure: detail that an edit lost has a fix that works, and white that is in the file has none.
+    def grey_fixture(name, level):
+        path = root / name
+        row = b"".join(bytes([level(x)] * 3) for x in range(64))
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "64x36", "-i", "-",
+                        "-frames:v", "1", str(path)], input=row * 36, check=True, timeout=15)
+        cli.call("media", "add", path)
+        cli.call("media", "select", path)
+        cli.call("grade", "auto", "off")
+        return path
+
+    sky = grey_fixture("sky.png", lambda x: 128 if x < 40 else 234 + (x - 40) * 17 // 23)
+    assert "side" not in cli.call("picture", "check")["check"]
+    cli.call("picture", "set", dumps({"highlights": 1, "contrast": 1}))
+    saved = digest(cli.workspace)
+    lost = cli.call("picture", "check")
+    assert lost["check"]["side"] == "bright" and lost["check"]["lostBeforeEdit"] is False, lost
+    assert lost["check"]["fix"]["control"] == "highlights" and "Highlights" in lost["summary"], lost
+    assert digest(cli.workspace) == saved
+    cli.call("picture", "check", "--time", 1, expected=("E_USAGE", 2))
+    cli.call("picture", "set", dumps({"highlights": lost["check"]["fix"]["value"]}))
+    assert cli.call("picture", "check")["check"]["brightArea"] < lost["check"]["brightArea"] * 0.3
+    clipped = grey_fixture("clipped.png", lambda x: 128 if x < 40 else 255)
+    cli.call("media", "select", sky)
+    source_loss = cli.call("picture", "check", clipped)
+    assert Path(source_loss["file"]).name == clipped.name, source_loss
+    assert source_loss["check"]["lostBeforeEdit"] and "fix" not in source_loss["check"], source_loss
+
 
 @scenario(name="picture-retouch", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("grading",), legacy_suite="extension")
 def picture_retouch(cli, root):

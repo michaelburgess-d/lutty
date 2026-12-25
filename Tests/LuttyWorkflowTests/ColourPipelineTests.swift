@@ -256,6 +256,54 @@ private let colourGrid: [SIMD3<Float>] = {
         area: .point(CGPoint(x: 0.75, y: 0.5))
     ).get()
     #expect(abs(disabledSample.hue - 120) < 10, "expected green from disabled/timed layer's full earlier adjustment, got \(disabledSample)")
+
+    // Check Exposure warns about large areas that lost their detail, and offers only a change that brings it back.
+    func exposure(_ name: String, _ picture: PictureAdjustments = PictureAdjustments(),
+                  _ level: (Int, Int) -> Int) async throws -> ExposureCheck {
+        let url = folder.appending(path: name + ".png")
+        if !FileManager.default.fileExists(atPath: url.path) {
+            try writePicture(makePicture(width: 64, height: 36) { x, y in
+                let value = UInt8(level(x, y))
+                return (value, value, value)
+            }, to: url)
+        }
+        var grade = Grade()
+        grade.autoMode = .off
+        grade.picture = picture
+        return try await engine.checkExposure(source: url, grade: grade)
+    }
+    // The right side runs from light grey to nearly white, and the edit pushes all of it to white.
+    func paleSky(_ x: Int, _ y: Int) -> Int { x < 40 ? 128 : 234 + (x - 40) * 17 / 23 }
+    var harsh = PictureAdjustments()
+    harsh.highlights = 1
+    harsh.contrast = 1
+    let blown = try await exposure("sky", harsh, paleSky)
+    #expect(blown.side == .bright && blown.lostBeforeEdit == false && blown.detailInFile == true, "\(blown)")
+    #expect(abs(blown.brightArea - 0.375) < 0.05 && blown.time == nil, "\(blown)")
+    let fix = try #require(blown.fix)
+    #expect(fix.control == .highlights && fix.value < 1, "\(blown)")
+    harsh.highlights = fix.value
+    let recovered = try await exposure("sky", harsh, paleSky)
+    #expect(recovered.brightArea < blown.brightArea * 0.3, "\(recovered)")
+    let clipped = try await exposure("clipped") { x, _ in x < 40 ? 128 : 255 }
+    #expect(clipped.side == .bright && clipped.lostBeforeEdit == true && clipped.detailInFile == false && clipped.fix == nil, "\(clipped)")
+    // Shadows that Black Point closed come back without it. Black that is in the file is meant to be black, however much there is.
+    var crushed = PictureAdjustments()
+    crushed.blackPoint = 0.5
+    let closed = try await exposure("shade", crushed) { x, _ in x < 40 ? 128 : 5 + (x - 40) * 20 / 23 }
+    #expect(closed.side == .dark && closed.fix?.control == .blackPoint && closed.fix?.value == 0, "\(closed)")
+    for blackColumns in [24, 58] {
+        let night = try await exposure("night\(blackColumns)") { x, _ in x < blackColumns ? 0 : 128 }
+        #expect(night.darkArea > 0.3 && night.side == nil && night.fix == nil, "\(night)")
+    }
+    let glint = try await exposure("glint") { x, y in (30..<34).contains(x) && (16..<20).contains(y) ? 255 : 128 }
+    #expect(glint.brightArea > 0 && glint.brightArea < 0.02 && glint.side == nil, "\(glint)")
+    // Show Area leaves the lost pixels as they are and tints the rest.
+    let half = pixelRow([SIMD3(repeating: 0.5), SIMD3(repeating: 1)], height: 4)
+    var untouched = Grade()
+    untouched.autoMode = .off
+    let marked = engine.readRow(engine.render(half, with: untouched, maskOverlay: StyleMaskOverlay(lostDetail: .bright)))
+    #expect(largestDifference(marked[1], SIMD3(repeating: 1)) < 0.01 && marked[0].x > marked[0].y + 0.1, "\(marked)")
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func sceneKernelMatchesItsCPUReferenceIncludingAutoAndPictureShape() throws {
