@@ -67,7 +67,7 @@ from .test_automation_gen import (
     generation_contract,
     preview_and_tutorial,
 )
-from .test_camera import camera_capture, camera_card_and_looks, camera_desk, camera_receive, camera_settings
+from .test_camera import camera_capture, camera_card_and_looks, camera_desk, camera_receive, camera_settings, photos_and_iphone
 from .test_collections import collections
 from .test_contract import (
     cli_parity,

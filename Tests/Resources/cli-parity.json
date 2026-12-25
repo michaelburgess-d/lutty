@@ -9735,6 +9735,16 @@
       "id": "camera receive status",
       "inCapabilities": true,
       "inCLIdoc": true
+    },
+    {
+      "id": "photos list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "photos fetch",
+      "inCapabilities": true,
+      "inCLIdoc": true
     }
   ]
 }

@@ -4,6 +4,16 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **Transcript editing (first version)** — Transcribe a video on this Mac in Text › Transcript, then click words to cut them from picture and sound together. Suggested filler words and long pauses can be listened to before you cut. Each change is one Undo step. `lutty-cli transcript analyze|show|review|apply` does the same. A take recorded as separate camera and screen files can't be cut this way yet, and Lutty says why.
+- **Virtual copies** — A second version of a photo or video with its own edit, without copying the file, in Photo & Video projects. Copies export under their own names, and Undo brings back a deleted one. `lutty-cli media copy list|create|delete`.
+- **Files that moved are followed** — When a file is moved or renamed while its project is open, Lutty finds it with its edits, or offers Find File…. Edits are no longer moved to a file the project doesn't show.
+- **Reel covers, GIF and WebP are checked** — After export, for size and frame count. `export inspect` checks GIF and WebP too.
+- **Relinking updates everything** — Record attachments, snapshots and Shot Match references follow in the same Undo step. The command line matches `/private` paths, and names that differ only in capitals where the disk ignores case.
+- **Safer project replacement and masks** — A failed Save As puts the old project back in one step. Video whose picture starts late no longer gets false mask warnings. Replaying Composite scenes with an opening title card shifts the recording and no longer covers it.
+- **Undo says why** — When a step can't be taken back.
+- **Command list for scripts** — `help --all --json` describes every command.
+- **Exports from the command line say when they fail** — `lutty-cli export` returns an error if any file wasn't written, and still lists the ones that were. `export quick` repeats only an export that worked.
+- **Undo works between commands in a project** — `lutty-cli --project X history undo` takes back an earlier command's edit, and refuses if you have changed the same thing in Lutty since.
 - **Files, a carousel and a Reel in one press** — Style & Send now takes your five-star videos too, and makes separate files, numbered slides and a short Reel together.
 - **Put files in order** — Drag files in Style & Send, or press ⌥← and ⌥→, to set the order of the carousel and Reel, and see each file as its slide or Reel shot.
 - **Match Light** — Press M in Style & Send to give the other files the light of one. Each keeps its own look, and files from a different scene are left alone, with the reason.
