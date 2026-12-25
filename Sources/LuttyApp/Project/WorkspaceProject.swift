@@ -425,7 +425,7 @@ extension Workspace {
         // never suspends. Skip when there is no edits.sqlite yet so opening never creates a database.
         var projectGlobal = LibraryGlobalState()
         var globalLoadError: Error?
-        if FileManager.default.fileExists(atPath: opened.libraryStore.file.path) {
+        if await FileManager.default.fileExists(atPath: opened.libraryStore.file.path) {
             do {
                 projectGlobal = try await opened.libraryStore.loadGlobalState()
             } catch {

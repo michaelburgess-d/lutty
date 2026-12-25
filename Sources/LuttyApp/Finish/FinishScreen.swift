@@ -434,7 +434,7 @@ final class FinishScreen: ObservableObject {
             let found = await withTaskCancellationHandler { await reading.value } onCancel: { reading.cancel() }
             guard !Task.isCancelled, let self else { return }
             for url in files {
-                if let meta = found[url], meta != MediaMetadata() {
+                if let meta = found[url], meta.captureDate != nil {
                     metadataCache[url] = meta
                 } else {
                     metadataUnreadable.insert(url)
