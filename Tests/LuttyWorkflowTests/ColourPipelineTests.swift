@@ -475,8 +475,7 @@ private let colourGrid: [SIMD3<Float>] = {
 }
 
 @Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func sonyRawDevelopsToLinearSceneLight() throws {
-    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().appending(path: "Samples/Extra/Sony-RX100V-Flower.ARW")
+    let url = repositoryRoot.appending(path: "Samples/Extra/Sony-RX100V-Flower.ARW")
     let engine = GradeEngine()
     let display = try engine.openStill(url, preview: true)
     let scene = try engine.openStill(url, preview: true, input: .cameraRaw)

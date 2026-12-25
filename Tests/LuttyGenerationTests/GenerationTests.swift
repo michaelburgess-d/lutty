@@ -693,8 +693,7 @@ func openRouterCleanupSendsOnlyTheChosenFrameAfterApproval(from kind: CleanupSou
         try #require(cameraModel(in: original) == "Test Camera")
         reference = .init(file: photo, role: .reference)
     case .sonyRAW:
-        let raw = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appending(path: "Samples/Extra/Sony-RX100V-Flower.ARW")
+        let raw = repositoryRoot.appending(path: "Samples/Extra/Sony-RX100V-Flower.ARW")
         try #require(FileManager.default.fileExists(atPath: raw.path))
         reference = .init(file: raw, role: .reference)
     }

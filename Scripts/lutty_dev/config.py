@@ -322,6 +322,12 @@ class BuildConfig:
     release_commit: str | None = None
     skip_changelog_check: bool = False
     models_cache_dir: str = "~/Library/Caches/Lutty/BuildModels"
+    # Content-addressed Swift compile cache shared by every worktree (native debug builds only).
+    compile_cache: bool = False
+    compile_cache_dir: str = "~/Library/Caches/lutty-dev/compile-cache"
+    # A build that finds the cache above this size starts a new one, and the old one goes when unused.
+    # One build adds up to 1.3 GB, so with two build slots the total stays near 5 GB.
+    compile_cache_generation_gb: float = 2.5
 
 
 @dataclass(frozen=True)
@@ -417,6 +423,14 @@ def _apply_toml_layer(cfg: DevConfig, data: Mapping[str, Any]) -> None:
             cfg.build.load_limit = _parse_float(build["load_limit"], default=cfg.build.load_limit)
         if "models_cache_dir" in build:
             cfg.build.models_cache_dir = str(build["models_cache_dir"])
+        if "compile_cache" in build:
+            cfg.build.compile_cache = _parse_bool(build["compile_cache"], default=cfg.build.compile_cache)
+        if "compile_cache_dir" in build:
+            cfg.build.compile_cache_dir = str(build["compile_cache_dir"])
+        if "compile_cache_generation_gb" in build:
+            cfg.build.compile_cache_generation_gb = _parse_float(
+                build["compile_cache_generation_gb"], default=cfg.build.compile_cache_generation_gb
+            )
 
     tc = data.get("toolchain")
     if isinstance(tc, Mapping):
@@ -481,6 +495,12 @@ def _apply_env_layer(cfg: DevConfig, env: Mapping[str, str], repo_root: Path) ->
         cfg.build.skip_changelog_check = _parse_bool(env["LUTTY_SKIP_CHANGELOG_CHECK"], default=False)
     if "LUTTY_BUILD_MODELS_CACHE" in env and env["LUTTY_BUILD_MODELS_CACHE"]:
         cfg.build.models_cache_dir = env["LUTTY_BUILD_MODELS_CACHE"]
+    if "LUTTY_COMPILE_CACHE" in env:
+        cfg.build.compile_cache = _parse_bool(env["LUTTY_COMPILE_CACHE"], default=cfg.build.compile_cache)
+    if "LUTTY_COMPILE_CACHE_DIR" in env and env["LUTTY_COMPILE_CACHE_DIR"]:
+        cfg.build.compile_cache_dir = env["LUTTY_COMPILE_CACHE_DIR"]
+    if "LUTTY_COMPILE_CACHE_GENERATION_GB" in env and env["LUTTY_COMPILE_CACHE_GENERATION_GB"]:
+        cfg.build.compile_cache_generation_gb = float(env["LUTTY_COMPILE_CACHE_GENERATION_GB"])
     if "LUTTY_SHARED_DIR" in env and env["LUTTY_SHARED_DIR"]:
         cfg.release.shared_dir = env["LUTTY_SHARED_DIR"]
     if "LUTTY_LOAD_LIMIT" in env and env["LUTTY_LOAD_LIMIT"]:

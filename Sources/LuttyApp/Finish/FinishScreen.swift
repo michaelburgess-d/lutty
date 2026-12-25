@@ -37,6 +37,8 @@ final class FinishScreen: ObservableObject {
         var image: CGImage?
         /// The image is the export's, and not the tile while that is drawn.
         var isExact = false
+        /// What it shows the photo as.
+        var framing = FinishMake.files
     }
 
     private(set) static weak var loaded: FinishScreen?
@@ -54,7 +56,8 @@ final class FinishScreen: ObservableObject {
     @Published private(set) var choices = Choices()
     @Published private(set) var looks = FinishLooks()
     @Published private(set) var lookPhoto: StyleThumbnailRenderer.Photo?
-    @Published private(set) var destination = FinishDestination.web
+    /// Where the files go. More than one makes a set for each.
+    @Published private(set) var destinations: Set<FinishDestination> = [.web]
     /// What one press makes. A set of one is always sent as a file.
     @Published var makes = FinishMakes()
     @Published var slideFrame = CarouselFrame.feed4x5
@@ -65,10 +68,17 @@ final class FinishScreen: ObservableObject {
     /// back, so nothing moves under their hands.
     @Published private(set) var checking: [URL]?
     @Published private(set) var large: Large?
+    /// What the large view shows a photo as. Nil until one is chosen.
+    @Published private var framing: FinishMake?
+    /// The Reel the large view was drawn from, or is being drawn from.
+    private var largeReel: UnifyWorkspace.Signature?
+    /// What the light is being matched for. Nil: nothing is.
+    @Published var lightMatch: LightMatch?
+    var lightTask: Task<Void, Never>?
     /// How many photos still wait for their crop.
     @Published private(set) var placing = 0
     /// Return was pressed before the crops were placed.
-    @Published private(set) var isExportWaiting = false
+    @Published var isExportWaiting = false
     private var waitsForSelected = false
     /// What the last press did, beside the buttons.
     @Published private(set) var note: String?
@@ -128,7 +138,7 @@ final class FinishScreen: ObservableObject {
     }
 
     var defaults: UserDefaults? { workspace.isCaptureSession ? nil : .standard }
-    private static let autoKey = "LuttyFinishAuto.v1", cropKey = "LuttyFinishCrop.v1", destinationKey = "LuttyFinishDestination.v1"
+    private static let autoKey = "LuttyFinishAuto.v1", cropKey = "LuttyFinishCrop.v1", destinationKey = "LuttyFinishDestinations.v1"
 
     // MARK: - Opening and leaving
 
@@ -158,7 +168,8 @@ final class FinishScreen: ObservableObject {
         }
         if isSending { sent?.set = nil } else { sent = nil }
         looks = FinishLooks(workspace, defaults: defaults)
-        destination = defaults?.string(forKey: Self.destinationKey).flatMap(FinishDestination.init(rawValue:)) ?? .web
+        destinations = Set((defaults?.stringArray(forKey: Self.destinationKey) ?? []).compactMap(FinishDestination.init(rawValue:)))
+        if destinations.isEmpty { destinations = [.web] }
         readMakes()
         selection = FinishSelection()
         checking = nil
@@ -197,6 +208,7 @@ final class FinishScreen: ObservableObject {
         isExportWaiting = false
         large = nil
         checking = nil
+        framing = nil
         rest()
         if pending.isEmpty { forget() }
     }
@@ -205,6 +217,7 @@ final class FinishScreen: ObservableObject {
     func projectChanged() {
         guard preparedProject != workspace.activeProject?.id else { return }
         pending = [:]
+        stopLightMatch()
         leave()
         forget()
         preparedProject = nil
@@ -223,6 +236,10 @@ final class FinishScreen: ObservableObject {
         guard observers.isEmpty else { return }
         workspace.editHistoryChanges.dropFirst().sink { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshSoon() }
+        }.store(in: &observers)
+        workspace.$shotMatchState.map(\.phase).removeDuplicates().dropFirst().sink { [weak self] phase in
+            // The edits are saved right after it.
+            Task { @MainActor in if phase == .idle { self?.lightMatchEnded() } }
         }.store(in: &observers)
         workspace.pictureFacts.changed.sink { [weak self] in
             MainActor.assumeIsolated { self?.refreshSoon() }
@@ -247,6 +264,8 @@ final class FinishScreen: ObservableObject {
         largeTask?.cancel()
         sampleTask?.cancel()
         restReel()
+        // Shot Match goes on by itself, and shows in Activity.
+        endLightMatch()
         if pending.isEmpty { stopWork() }
     }
 
@@ -287,11 +306,17 @@ final class FinishScreen: ObservableObject {
     var targets: [URL] { selection.targets(in: shown) }
     var sendable: [URL] { photos.filter { problems[$0]?.preventsExport != true } }
     var sendableSelection: [URL] { sendable.filter(selection.selected.contains) }
+    /// A set of one is always shown large.
+    var isSingle: Bool { photos.count == 1 }
+    /// Going through a set in the large view, where Return goes to the next.
+    var isBrowsing: Bool { large != nil && !isSingle }
     var noun: FinishNoun { Self.noun(of: photos) }
     static func noun(of files: [URL]) -> FinishNoun {
         let videos = files.count(where: GradeEngine.isVideo)
         return .of(photos: files.count - videos, videos: videos)
     }
+
+    func grade(of photo: URL) -> Grade { states[photo]?.grade ?? workspace.resolvedGrade(for: photo) }
 
     func tile(_ photo: URL) -> FinishTile {
         if let tile = tiles[photo] { return tile }
@@ -310,9 +335,10 @@ final class FinishScreen: ObservableObject {
     }
 
     /// Takes over the set and the edits as the project has them now.
-    private func refresh() {
+    func refresh() {
         guard isOpen || !pending.isEmpty else { return }
-        let now = workspace.libraryMarksLoaded ? workspace.pickedMedia : []
+        let wasSingle = isSingle
+        let now = workspace.libraryMarksLoaded ? workspace.finishPicks : []
         if isOpen, now != photos {
             let before = shown
             photos = now
@@ -329,6 +355,11 @@ final class FinishScreen: ObservableObject {
             selection.settle(in: shown, before: before)
             if let large, !here.contains(large.photo) { self.large = selection.current.map { Large(photo: $0) } }
             if checking != nil, shown.isEmpty { checking = nil }
+        }
+        if isOpen {
+            // One alone is always shown large, with nothing to go back to.
+            if isSingle, large == nil { large = Large(photo: photos[0], image: tile(photos[0]).image) }
+            if wasSingle, !isSingle { large = nil }
         }
         prepareNew()
         updateGrades()
@@ -478,18 +509,20 @@ final class FinishScreen: ObservableObject {
     /// Saves the crops once every photo that waits has its people found, as one step.
     private func settlePending() {
         guard pending.keys.allSatisfy({ states[$0]?.subjects != nil || states[$0]?.failure != nil }) else { return }
-        defer {
-            if isExportWaiting {
-                isExportWaiting = false
-                export(selectedOnly: waitsForSelected)
-            }
-        }
+        defer { resumeExport() }
         guard !pending.isEmpty else { return }
         let edits = pending.filter { states[$0.key]?.failure == nil }
         pending = [:]
         commit(edits, label: pendingLabel, scope: edits.values.allSatisfy { $0.look == nil && $0.auto == nil } ? .picture : .batch)
         updateGrades()
         if !isOpen, !isAway { forget() }
+    }
+
+    /// Exports now when Return was pressed too early. It goes on waiting when something is still being worked out.
+    func resumeExport() {
+        guard isExportWaiting else { return }
+        isExportWaiting = false
+        export(selectedOnly: waitsForSelected)
     }
 
     func undo(_ direction: EditDirection) {
@@ -538,6 +571,7 @@ final class FinishScreen: ObservableObject {
     }
 
     private func move(_ direction: FinishCommand.Direction, extending: Bool) {
+        guard !isSingle else { return }
         let step = switch direction {
         case .left: -1
         case .right: 1
@@ -548,6 +582,39 @@ final class FinishScreen: ObservableObject {
         selection.move(step, extending: extending && large == nil, in: shown)
         if large != nil, let current = selection.current { show(current) }
         updateChoices()
+    }
+
+    // MARK: - The order
+
+    /// Not while only some are shown, where a move would jump past ones that nobody sees.
+    var canReorder: Bool { large == nil && checking == nil && photos.count > 1 && !isReading }
+
+    /// Moves what is selected, or `photo` when that isn't part of it.
+    func reorder(_ step: FinishReorder, _ photo: URL? = nil) {
+        let isStep = step != .first
+        reorder(photo, label: isStep ? "Move" : "Move to Front", coalescingKey: isStep ? "finish.reorder" : nil) {
+            step.applied(to: $0, moving: $1)
+        }
+    }
+
+    /// Dragged onto `target`.
+    func drop(_ photo: URL, on target: URL) {
+        reorder(photo, label: "Move") { FinishReorder.dropping($1, on: target, in: $0) }
+    }
+
+    private func reorder(_ photo: URL?, label: String, coalescingKey: String? = nil, _ order: ([URL], Set<URL>) -> [URL]) {
+        guard canReorder else { return }
+        if let photo, !selection.selected.contains(photo) {
+            selection.select(photo)
+            updateChoices()
+        }
+        let moved = photos.filter(selection.selected.contains), new = order(photos, Set(moved))
+        guard new != photos, let first = moved.first, let place = new.firstIndex(of: first) else { return }
+        workspace.reorderFinish(new, moved: moved, label: label, coalescingKey: coalescingKey)
+        // The rest follows from the undo list, once for a key held down.
+        photos = new
+        say(moved.count == 1 ? "Moved to \(place + 1) of \(new.count)"
+            : "Moved \(moved.count) to \(place + 1)–\(place + moved.count) of \(new.count)")
     }
 
     func toggleChecking() {
@@ -566,6 +633,7 @@ final class FinishScreen: ObservableObject {
     // MARK: - The large view
 
     func toggleLarge(_ photo: URL? = nil) {
+        guard !isSingle else { return }
         if large != nil, photo == nil {
             large = nil
             largeTask?.cancel()
@@ -583,19 +651,66 @@ final class FinishScreen: ObservableObject {
         drawLarge()
     }
 
+    /// What `photo` is sent as, one after the other in the large view. After the last slide it is not one.
+    func framings(of photo: URL) -> [FinishMake] {
+        made.filter { $0 != .carousel || (sendable.firstIndex(of: photo) ?? .max) < CarouselBatchPlan.maximumSlideCount }
+    }
+
+    var largeFraming: FinishMake {
+        guard let photo = large?.photo else { return .files }
+        let all = framings(of: photo)
+        return framing.flatMap { all.contains($0) ? $0 : nil } ?? all.first ?? .files
+    }
+
+    func show(as make: FinishMake) {
+        framing = make
+        drawLarge()
+        luttyAnnounce("Shown as \(make.framingTitle)")
+    }
+
+    /// The Reel has been planned again, or for the first time.
+    func largeReelChanged() {
+        guard large != nil, largeFraming == .reel, let reel = reelIfLoaded, reel.canRender, let signature = reel.prepared?.signature,
+              signature != largeReel else { return }
+        drawLarge()
+    }
+
+    /// The shot shown large can't be in the Reel.
+    var isLargeUnreadable: Bool { isReelUnreadable || large.flatMap { reelIfLoaded?.issues[$0.photo] } != nil }
+
     private func drawLarge() {
         largeTask?.cancel()
+        largeReel = nil
         guard isOpen, let photo = large?.photo, let state = states[photo], state.failure == nil, let pictures = pictures() else { return }
+        let framing = largeFraming, slideFrame = slideFrame
+        // It doesn't wait for the grid.
+        if framing == .reel { followReel() }
+        let reel = reelIfLoaded
+        if framing == .reel {
+            // The picture stays until the shots are measured. Then `largeReelChanged` comes back here.
+            guard let reel, reel.canRender else { large?.isExact = false; return }
+            largeReel = reel.prepared?.signature
+        }
         let list = shown, place = list.firstIndex(of: photo)
         let next = place.flatMap { list.indices.contains($0 + 1) ? list[$0 + 1] : nil }.flatMap { url in states[url].map { (url, $0.grade) } }
         largeTask = Task { [weak self] in
-            let image = await Task.detached(priority: .userInitiated) { [grade = state.grade] in
-                try? await pictures.drawLarge(photo, with: grade)
-            }.value
+            let image: CGImage?
+            if framing == .reel {
+                image = await reel?.picture(of: photo)
+            } else {
+                let drawing = Task.detached(priority: .userInitiated) { [grade = state.grade] in
+                    framing == .carousel ? try? await pictures.drawSlide(photo, with: grade, frame: slideFrame)
+                        : try? await pictures.drawLarge(photo, with: grade)
+                }
+                image = await withTaskCancellationHandler { await drawing.value } onCancel: { drawing.cancel() }
+            }
             guard !Task.isCancelled, let self, large?.photo == photo else { return }
-            if let image { large = Large(photo: photo, image: image, isExact: true) }
+            if let image { large = Large(photo: photo, image: image, isExact: true, framing: framing) } else { largeReel = nil }
             // The person goes on in a moment.
-            if let next { _ = await Task.detached(priority: .utility) { try? await pictures.prepareLarge(next.0, with: next.1) }.value }
+            if let next {
+                let preparing = Task.detached(priority: .utility) { _ = try? await pictures.prepareLarge(next.0, with: next.1) }
+                await withTaskCancellationHandler { await preparing.value } onCancel: { preparing.cancel() }
+            }
         }
     }
 
@@ -610,6 +725,7 @@ final class FinishScreen: ObservableObject {
     /// Leaves for another tab with a way back.
     func goAway() {
         isOpen = false
+        isExportWaiting = false
         workspace.shortcutGuide.close(.finish)
         isAway = true
         rest()
@@ -674,9 +790,11 @@ final class FinishScreen: ObservableObject {
         }
     }
 
+    private func isNearScreen(_ photo: URL) -> Bool { visible.contains(photo) || near.contains(photo) || isSingle && large?.photo == photo }
+
     private func need(of photo: URL, _ pictures: FinishPictures) -> FinishQueue.Need<URL>? {
         guard running[photo] == nil, let state = states[photo], state.failure == nil else { return nil }
-        let isShown = visible.contains(photo) || near.contains(photo)
+        let isShown = isNearScreen(photo)
         let work: FinishWork
         if state.subjects == nil {
             work = .quick
@@ -750,7 +868,7 @@ final class FinishScreen: ObservableObject {
             state.subjects = quick.subjects
             if tile(photo).duration != quick.duration { tile(photo).duration = quick.duration }
             // Only for what is drawn soon. The rest of a large set would fill the memory.
-            if visible.contains(photo) || near.contains(photo) { state.quick = quick }
+            if isNearScreen(photo) { state.quick = quick }
             states[photo] = state
             if pending[photo] != nil {
                 updateGrades()
@@ -808,16 +926,24 @@ final class FinishScreen: ObservableObject {
 
     // MARK: - Sending
 
-    func choose(_ destination: FinishDestination) {
-        self.destination = destination
-        defaults?.set(destination.rawValue, forKey: Self.destinationKey)
+    func choose(_ destination: FinishDestination) { choose([destination]) }
+
+    /// Another place for the same files, or one fewer. The last one stays.
+    func toggleAlso(_ destination: FinishDestination) {
+        let chosen = destinations.symmetricDifference([destination])
+        if !chosen.isEmpty { choose(chosen) }
+    }
+
+    private func choose(_ chosen: Set<FinishDestination>) {
+        destinations = chosen
+        defaults?.set(chosen.map(\.rawValue).sorted(), forKey: Self.destinationKey)
     }
 
     /// `list` with the edits as they are now.
     func items(_ list: [URL]) -> [SentSet.Item] { list.map { .init(photo: $0, revision: states[$0]?.revision ?? 0) } }
 
     var currentSet: SentSet {
-        SentSet(destination: destination, folder: photos.first.map(workspace.finishFolder),
+        SentSet(destinations: destinations, folder: photos.first.map(workspace.finishFolder),
                 photos: items(photos),
                 makes: made, slideFrame: slideFrame, reelStyle: reelStyle, reelShape: reelShape)
     }
@@ -828,7 +954,7 @@ final class FinishScreen: ObservableObject {
     /// Sends the whole set, or only what is selected.
     func export(selectedOnly: Bool = false) {
         guard !isSending else { return }
-        guard pending.isEmpty else {
+        guard pending.isEmpty, lightMatch == nil else {
             isExportWaiting = true
             waitsForSelected = selectedOnly
             return
@@ -880,19 +1006,22 @@ final class FinishScreen: ObservableObject {
 
     func perform(_ action: FinishCommand, isRepeat: Bool = false) {
         switch action {
-        case .make, .exportSelected, .openReel: guard canRun(action) else { return }
+        case .make, .exportSelected, .openReel, .reorder, .matchLight: guard canRun(action) else { return }
         default: break
         }
         switch action {
         case .move(let direction, let extending): move(direction, extending: extending)
+        case .reorder(let step) where step != .first: reorder(step)
         // Holding any other key down must not repeat it.
         case _ where isRepeat: break
+        case .reorder(let step): reorder(step)
         case .main: mainAction()
         case .large: if !photos.isEmpty { toggleLarge() }
         case .openInEditor: openInEditor()
         case .remove: remove()
         case .auto: toggleAuto()
-        case .make(let make): toggle(make)
+        case .matchLight: matchLight()
+        case .make(let make): if large != nil { show(as: make) } else { toggle(make) }
         case .exportSelected: export(selectedOnly: true)
         case .openReel: openReelInCompose()
         case .selectAll: selectAll()
@@ -915,10 +1044,15 @@ final class FinishScreen: ObservableObject {
         switch action {
         case .back, .leave, .fullScreen: true
         case .main: solidButton != nil
-        case .move, .large, .openInEditor: !shown.isEmpty
+        case .move, .large: !shown.isEmpty && !isSingle
+        case .openInEditor: !shown.isEmpty
+        case .reorder: canReorder && !selection.selected.isEmpty
         case .remove: large != nil || !selection.selected.isEmpty
         case .auto: !targets.isEmpty
-        case .make(let make): showsMakes && large == nil && !isSending && sendable.count >= make.minimum
+        case .matchLight: lightReference != nil && lightMatch == nil
+        case .make(let make):
+            if let large { framings(of: large.photo).contains(make) && make != largeFraming }
+            else { showsMakes && !isSending && sendable.count >= make.minimum }
         case .exportSelected: large == nil && !isSending && !sendableSelection.isEmpty
         case .openReel: large == nil && !isSending && showsMakes && made.contains(.reel)
         case .selectAll: large == nil && !shown.isEmpty
@@ -931,7 +1065,7 @@ final class FinishScreen: ObservableObject {
     enum BackStep { case large, selection, checking, screen }
 
     var backStep: BackStep {
-        if large != nil { return .large }
+        if isBrowsing { return .large }
         if !selection.selected.isEmpty { return .selection }
         return checking != nil ? .checking : .screen
     }
@@ -942,7 +1076,7 @@ final class FinishScreen: ObservableObject {
     /// Nil: there is none, or it can't be pressed now.
     var solidButton: SolidButton? {
         if photos.isEmpty { return isReading ? nil : .openCull }
-        if let large { return large.photo == shown.last ? .done : .next }
+        if isBrowsing, let large { return large.photo == shown.last ? .done : .next }
         if isDone { return .showInFinder }
         return isSending || sendable.isEmpty ? nil : .export
     }

@@ -175,12 +175,15 @@ public struct ShotMatcher: Sendable {
 
         let reference = preparedReference.input
         let referenceMode = preparedReference.referenceMode
+        // A look can also change the exposure before it is measured, so it is left out on both sides.
+        let target = referenceMode == .light ? ShotMatchInput(url: target.url, grade: target.grade.withoutLook,
+                                                              frameTime: target.frameTime, shotSectionID: target.shotSectionID) : target
 
         // When matching a clip (or shot) to a frame of the same file in `.graded` mode, strip the target's own
         // Shot Match layer so self-matching neither compounds on recompute nor marks itself stale immediately.
         let needsSameClipStrip: Bool = {
             guard reference.url.standardizedFileURL == target.url.standardizedFileURL,
-                  referenceMode == .graded else {
+                  referenceMode != .source else {
                 return false
             }
             if let targetShotID = target.shotSectionID {
@@ -263,7 +266,7 @@ public struct ShotMatcher: Sendable {
             sourceSummary: reference.url.lastPathComponent,
             facesDetected: refStats.facesDetected,
             targetFacesDetected: tgtStats.facesDetected,
-            referenceGradeHash: referenceMode == .graded ? refGradeHash : nil,
+            referenceGradeHash: referenceMode == .source ? nil : refGradeHash,
             shotSectionID: reference.shotSectionID
         )
         let layer = ShotMatchLayer(reference: refMetadata, parameters: parameters, options: resolvedOptions)
@@ -310,7 +313,7 @@ public struct ShotMatcher: Sendable {
         // Strip the target's own Shot Match layer ahead of `prepareReference` on same-clip `.graded` matches
         // so we never extract the unstripped reference before discarding it.
         let effectiveReference: ShotMatchInput
-        if reference.url.standardizedFileURL == target.url.standardizedFileURL && referenceMode == .graded {
+        if reference.url.standardizedFileURL == target.url.standardizedFileURL && referenceMode != .source {
             var strippedGrade = reference.grade
             if let targetShotID = target.shotSectionID {
                 strippedGrade.shotGrades.setShotMatch(nil, for: targetShotID)
@@ -359,6 +362,7 @@ public struct ShotMatcher: Sendable {
         allowVision: Bool = true
     ) async throws -> ShotMatchLayer {
         try Task.checkCancellation()
+        let targetGrade = reference.referenceMode == .light ? targetGrade.withoutLook : targetGrade
         let renderedReference = engine.renderForShotMatchReference(
             referenceImage,
             with: referenceGrade,
@@ -475,12 +479,12 @@ public struct ShotMatcher: Sendable {
         if resolvedReference.shotSectionID == nil {
             resolvedReference.shotSectionID = referencePictureOwner
         }
-        if resolvedReference.referenceMode == .graded && resolvedReference.referenceGradeHash == nil {
+        if resolvedReference.referenceMode != .source && resolvedReference.referenceGradeHash == nil {
             resolvedReference.referenceGradeHash = GradeEngine.shotMatchGradeHash(
                 for: referenceGrade,
                 sourceURL: nil,
                 role: .reference,
-                referenceMode: .graded,
+                referenceMode: resolvedReference.referenceMode,
                 pictureOwner: resolvedReference.shotSectionID
             )
         }
@@ -540,6 +544,11 @@ public struct ShotMatcher: Sendable {
         referenceMode: ShotMatchReference.Mode?,
         useCache: Bool = true
     ) async throws -> ExtractedStats {
+        if role == .reference, referenceMode == .light {
+            return try await extractStats(for: ShotMatchInput(url: input.url, grade: input.grade.withoutLook, frameTime: input.frameTime,
+                                                              shotSectionID: input.shotSectionID),
+                                          role: .reference, referenceMode: .graded, useCache: useCache)
+        }
         let activeCache = useCache ? cache : nil
         guard input.url.isFileURL else {
             throw LuttyError.message("Shot Match source URL must be a local file URL.")
@@ -2115,10 +2124,10 @@ public extension GradeEngine {
         sourceIsHDR: Bool = false
     ) -> CIImage {
         switch mode {
-        case .graded:
+        case .graded, .light:
             return renderPicture(
                 sourceImage,
-                with: sourceGrade,
+                with: mode == .light ? sourceGrade.withoutLook : sourceGrade,
                 at: time,
                 showFullCanvas: false,
                 sourceScale: sourceScale,
@@ -2180,6 +2189,9 @@ public extension GradeEngine {
         referenceMode: ShotMatchReference.Mode?,
         pictureOwner: UUID? = nil
     ) -> String {
+        if role == .reference, referenceMode == .light {
+            return shotMatchGradeHash(for: grade.withoutLook, sourceURL: sourceURL, role: role, referenceMode: .graded, pictureOwner: pictureOwner)
+        }
         struct GradeHashInput: Encodable {
             let role: String
             let referenceMode: String?
@@ -2474,6 +2486,8 @@ public enum ShotMatchReferenceDiagnostics: Sendable {
         switch mode {
         case .graded:
             return sourceGrade
+        case .light:
+            return sourceGrade.withoutLook
         case .source:
             var neutral = Grade()
             neutral.input = sourceGrade.input

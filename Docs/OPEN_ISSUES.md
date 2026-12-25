@@ -8,6 +8,16 @@ This file lists what is still open. Delivered work is in [CHANGELOG.md](CHANGELO
 - **Key names:** a few in Style & Send still say Photo when the set has videos.
 - **Not tested:** sending, Stop, Retry, quitting while a Reel is being prepared and switching project have no automated test. Speed with a large set or 4K clips is unknown.
 
+## Relinking and checked exports (Plan 99) · 25 December 2026
+
+- **Record attachments:** relinking in an open project doesn't change them.
+- **Relinking from the command line** doesn't match `/private` aliases, or names that differ only in upper and lower case.
+- **Not checked after export:** Reel covers, GIF and WebP. The quick check of an MKV doesn't decode its sound, and can take up to 35 seconds.
+- **Very large photos** are decoded in full to check them, on the shared thread pool.
+- **Putting a replaced file back** after a failed delivery is not atomic.
+- **Reports** are lost when Lutty quits.
+- **Needs a person:** Escape in the Activity popover, quitting and then cancelling, read-only projects, and originals on a disconnected disk.
+
 ## Shortcut guide (Plan 189) · 23 December 2026
 
 These need a person:
@@ -36,11 +46,9 @@ Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md), and the audits and plan in `Pl
 
 **Known gaps**
 - **Reels refuse retimed clips** — A clip with a speed change, freeze frame, Silent shot or changed frame rate can't join a Reel, in the export too. The app and CLI say why.
-- **Relinking can't be undone** — This applies to one file and to Locate Folder…. The summary beforehand is the safeguard.
 - **Slow motion looks less smooth in the viewer** — With Automatic, Frame Blending or Optical Flow, the viewer repeats source frames where Save Frame and the export make new ones between them. Nearest Frame matches everywhere.
 - **Automation doesn't record Composite scene edits**, including title card edits.
 - **Composite previews** play a clip's equaliser and noise edits only where the clip has a dissolve. For other clips the preview leaves out equaliser, limiter and gain above the file's own level; the export includes them. Composite exports ignore Normalise.
-- **Composite can't relink a missing file** — Its message says to open the sources again.
 - **Brighten Face** lightens whole people unless the photo carries the camera's skin mask. A real face mask is new engine work.
 - **Typing on the picture** doesn't cover mirrored cards or text parts placed on a Composite layout. Automatic correction, text replacement and Writing Tools are off while typing there.
 - **Layout Studio handles** take the keyboard after a click only, because Tab cycles its parts.
