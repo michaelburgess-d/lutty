@@ -1032,6 +1032,23 @@ extension Workspace {
         loadedRecord?.pauseReviewPlayback()
     }
 
+    /// Why the latest export's delivery report cannot be opened right now, or `nil` when it can.
+    var lastExportReportUnavailableReason: String? {
+        if jobs.latestInspectableExportJobID == nil {
+            return "Export a file first."
+        }
+        if !hasActiveProject {
+            return "Open or create a project first."
+        }
+        return nil
+    }
+
+    /// Opens the Activity delivery report for the most recent completed export without starting a full scan.
+    func showLastExportReport() {
+        guard let jobID = jobs.latestInspectableExportJobID else { return }
+        jobs.requestShowDeliveryReport(for: jobID, startFullScan: false)
+    }
+
     /// Opens the Activity delivery report for the most recent completed export, starting a full scan
     /// when the file has only passed a quick check so far.
     func inspectLastExport() {

@@ -372,10 +372,117 @@ struct ExportRunResultRow: View {
         self.result = result
     }
 
+    private struct CheckLine {
+        let symbol: String
+        let iconTint: Color
+        let text: String
+        let textTint: Color
+    }
+
+    private static func checkLine(for activityJob: BackgroundJob, activeScan: ActiveDeliveryScan?) -> CheckLine? {
+        guard !activityJob.deliveries.isEmpty else { return nil }
+        if let activeScan {
+            return CheckLine(
+                symbol: "doc.text.magnifyingglass",
+                iconTint: LuttyTheme.accent,
+                text: "Inspecting · \(activeScan.percent)%",
+                textTint: LuttyTheme.secondary
+            )
+        }
+        if activityJob.deliveries.contains(where: { $0.fileState == .missing }) {
+            return CheckLine(
+                symbol: "info.circle",
+                iconTint: LuttyTheme.secondary,
+                text: "File moved or deleted",
+                textTint: LuttyTheme.secondary
+            )
+        }
+        if activityJob.deliveries.contains(where: { $0.fileState == .replaced }) {
+            return CheckLine(
+                symbol: "exclamationmark.triangle",
+                iconTint: LuttyTheme.warning,
+                text: "File changed since it was checked",
+                textTint: LuttyTheme.secondary
+            )
+        }
+        if let cancelled = activityJob.deliveries.compactMap(\.cancelledScan).last {
+            return CheckLine(
+                symbol: "info.circle",
+                iconTint: LuttyTheme.secondary,
+                text: "Inspection cancelled at \(cancelled.percent)%",
+                textTint: LuttyTheme.secondary
+            )
+        }
+        if activityJob.deliveryHasFault {
+            let faultCount = activityJob.deliveries.reduce(0) { total, file in
+                file.fileState == .unchanged ? total + file.failureCount : total
+            }
+            let warningCount = activityJob.deliveryWarningCount
+            let text: String = if faultCount > 0 && warningCount > 0 {
+                "\(faultCount == 1 ? "1 problem" : "\(faultCount) problems"), \(warningCount) to check"
+            } else if faultCount > 0 {
+                faultCount == 1 ? "1 problem" : "\(faultCount) problems"
+            } else {
+                activityJob.deliveries.count == 1 ? "The file has a fault" : "A file has a fault"
+            }
+            return CheckLine(
+                symbol: "xmark.octagon",
+                iconTint: LuttyTheme.error,
+                text: text,
+                textTint: LuttyTheme.error
+            )
+        }
+        let warnings = activityJob.deliveryWarningCount
+        if warnings > 0 {
+            return CheckLine(
+                symbol: "exclamationmark.triangle",
+                iconTint: LuttyTheme.warning,
+                text: DeliveredFile.thingsToCheckPhrase(warnings),
+                textTint: LuttyTheme.secondary
+            )
+        }
+        if activityJob.deliveries.allSatisfy(\.isNotChecked) {
+            return CheckLine(
+                symbol: "info.circle",
+                iconTint: LuttyTheme.secondary,
+                text: "Not checked",
+                textTint: LuttyTheme.secondary
+            )
+        }
+        if activityJob.deliveries.contains(where: { $0.isPartlyChecked || $0.isNotChecked }) {
+            return CheckLine(
+                symbol: "info.circle",
+                iconTint: LuttyTheme.secondary,
+                text: "Partly checked",
+                textTint: LuttyTheme.secondary
+            )
+        }
+        if activityJob.deliveries.allSatisfy(\.isFullScanned) {
+            return CheckLine(
+                symbol: "checkmark.circle",
+                iconTint: LuttyTheme.success,
+                text: "Inspected, no problems found",
+                textTint: LuttyTheme.secondary
+            )
+        }
+        return CheckLine(
+            symbol: "checkmark.circle",
+            iconTint: LuttyTheme.success,
+            text: "No problems in the quick check",
+            textTint: LuttyTheme.secondary
+        )
+    }
+
     var body: some View {
         let report = result.report
         let activityJob = result.activityJobID.flatMap { id in
             jobs.entries.first(where: { $0.id == id })
+        }
+        let activeScan = result.activityJobID.flatMap { jobs.activeDeliveryScans[$0] }
+        let checkLine: CheckLine? = if report.done > 0, let activityJob {
+            Self.checkLine(for: activityJob, activeScan: activeScan)
+        } else {
+            nil
         }
         let hasFault = activityJob?.deliveryHasFault ?? false
         let hasFindings: Bool = if let activityJob {
@@ -397,6 +504,17 @@ struct ExportRunResultRow: View {
         } else {
             ExportRunStyle.tint(report.outcome)
         }
+        let detailText: String = if checkLine != nil && report.findingsCount > 0 {
+            ExportRunReport(
+                outputs: result.outputs,
+                done: report.done,
+                failures: report.failures,
+                cancelled: report.cancelled,
+                findingsCount: 0
+            ).detail
+        } else {
+            report.detail
+        }
         let shareable = ShareButton.shareableOutputs(finished: true, outputs: result.outputs) {
             activityJob?.cachedDeliveredFileExists($0) ?? FileManager.default.fileExists(atPath: $0.path)
         }
@@ -415,12 +533,46 @@ struct ExportRunResultRow: View {
                     workspace.lastExportRun = nil
                 }
             }
-            if !report.detail.isEmpty {
-                Text(report.detail)
+            if !detailText.isEmpty {
+                Text(detailText)
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
+            }
+            if let checkLine, let jobID = result.activityJobID {
+                Button {
+                    workspace.jobs.requestShowDeliveryReport(for: jobID)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: checkLine.symbol)
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .foregroundStyle(checkLine.iconTint)
+                            .accessibilityHidden(true)
+                        Text(checkLine.text)
+                            .font(LuttyTheme.captionFont.monospacedDigit())
+                            .foregroundStyle(checkLine.textTint)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 4)
+                        Text("See Report")
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .foregroundStyle(LuttyTheme.accent)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .luttyPressFocus(cornerRadius: LuttyTheme.badgeCornerRadius)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(checkLine.text). See Report")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction {
+                    workspace.jobs.requestShowDeliveryReport(for: jobID)
+                }
+                .optionTooltip("See Report", detail: "Shows what was checked.")
+                .accessibilityIdentifier("lutty.export.result.seeReport")
             }
             LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                 if !result.outputs.isEmpty {
@@ -435,14 +587,6 @@ struct ExportRunResultRow: View {
                     .accessibilityIdentifier("lutty.export.result.showInFinder")
                 }
                 if !shareable.isEmpty { ShareButton(urls: shareable) }
-                if hasFindings, let jobID = result.activityJobID {
-                    LuttyIconButton(title: "See Report", systemImage: "doc.text.magnifyingglass",
-                                    detail: "Shows what was checked.",
-                                    showsTitle: true) {
-                        workspace.jobs.requestShowDeliveryReport(for: jobID)
-                    }
-                    .accessibilityIdentifier("lutty.export.result.seeReport")
-                }
                 if result.canRetry {
                     LuttyIconButton(title: "Retry", systemImage: "arrow.clockwise",
                                     detail: "Exports only the files that didn't finish, with the same edits and settings.",

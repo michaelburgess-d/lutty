@@ -209,6 +209,8 @@ enum PaletteCommand: Sendable {
     case collection(CollectionPaletteCommand)
     /// Opens the Activity delivery report for the most recent completed export.
     case inspectLastExport
+    /// Opens the Activity delivery report for the most recent completed export without starting a full scan.
+    case showLastExportReport
 }
 
 struct PaletteMediaSource: Equatable, Sendable {
@@ -653,7 +655,7 @@ extension Workspace {
             return [.openFolder, .importMedia, .importStyles, .fullScreenPreview, .openSegmentSpeed, .pasteEditsSpecial, .showHistory, .focusSearch,
                     .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch, .openModels, .openCamera, .styleAndSend].contains(action)
         case .recentFolder, .control, .inspectorSection, .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew,
-             .findFrames, .goToTime, .setShotVolume, .inspectLastExport, .createVirtualCopy:
+             .findFrames, .goToTime, .setShotVolume, .inspectLastExport, .showLastExportReport, .createVirtualCopy:
             // A jump needs the palette gone to show the control, setting or help view it opens.
             return true
         case .collection(let command):
@@ -886,6 +888,8 @@ extension Workspace {
             }
         case .inspectLastExport:
             inspectLastExport()
+        case .showLastExportReport:
+            showLastExportReport()
         }
         return nil
     }
@@ -1274,6 +1278,10 @@ extension Workspace {
             }
         case .inspectLastExport:
             return jobs.latestInspectableExportJobID == nil ? "Export a file first" : nil
+        case .showLastExportReport:
+            if jobs.latestInspectableExportJobID == nil { return "Export a file first" }
+            if !hasActiveProject { return "Open or start a project first" }
+            return nil
         }
     }
 
@@ -1586,6 +1594,19 @@ extension Workspace {
             disabledReason: paletteUnavailableReason(.inspectLastExport)
         )
         entries.append((inspectLastExportEntry, .inspectLastExport))
+
+        let lastExportReportEntry = PaletteEntry(
+            id: "action.showLastExportReport",
+            kind: .action,
+            title: "Show Last Export Report",
+            keywords: [
+                "show last export report", "last export report", "export report", "delivery report",
+                "see report", "export check", "check report", "activity",
+            ],
+            suggestedAction: "Open",
+            disabledReason: paletteUnavailableReason(.showLastExportReport)
+        )
+        entries.append((lastExportReportEntry, .showLastExportReport))
 
         externalViewer.refreshDisplays()
         let secondaryDisplays = externalViewer.availableSecondaryDisplays

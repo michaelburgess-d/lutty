@@ -3,6 +3,52 @@ import Foundation
 import LuttyCore
 import SwiftUI
 
+@MainActor
+private final class ActivityPresentation: ObservableObject {
+    /// Start Recent expanded when there are only a few rows, unless the person has chosen otherwise.
+    static let autoExpandRecentLimit = 3
+
+    @Published var visible = false
+    @Published var selectedFilter: ActivityFilter = .all
+    @Published var recentExpandedOverrides: [ActivityFilter: Bool] = [:]
+    @Published var expandedPausedReasons: Set<AnalysisScheduler.PauseReason> = []
+    @Published var openReportJobID: UUID? = nil
+
+    func isRecentExpanded(for filter: ActivityFilter, recent: [BackgroundJob], hasAboveSections: Bool) -> Bool {
+        if let override = recentExpandedOverrides[filter] {
+            return override
+        }
+        if filter == .exports || filter == .cloudAI {
+            return true
+        }
+        if recent.count <= Self.autoExpandRecentLimit {
+            return true
+        }
+        if !hasAboveSections, recent.contains(where: { !$0.deliveries.isEmpty }) {
+            return true
+        }
+        return false
+    }
+
+    func toggleRecentExpanded(for filter: ActivityFilter, recent: [BackgroundJob], hasAboveSections: Bool) {
+        recentExpandedOverrides[filter] = !isRecentExpanded(
+            for: filter,
+            recent: recent,
+            hasAboveSections: hasAboveSections
+        )
+    }
+
+    func openReport(for jobID: UUID, startFullScan: Bool, in jobs: BackgroundJobs) {
+        openReportJobID = jobID
+        jobs.visibleDeliveryReportJobID = jobID
+        jobs.markDeliveryFindingsOpened(for: jobID)
+        jobs.refreshDeliveryFileStates(for: jobID)
+        if startFullScan {
+            jobs.startFullDeliveryScan(for: jobID)
+        }
+    }
+}
+
 /// Unified Activity Centre status-bar item (Plan 117): opens the 400 pt Activity popover anchored above the
 /// status bar with category filters (`All · Active · Exports · Cloud AI · Analysis`), aggregate progress header,
 /// plain-language pause groups, contextual per-category row actions, and typed `SourceDestination` routing.
@@ -17,24 +63,7 @@ struct JobsStatusItem: View {
     var openSource: ((BackgroundJob.SourceDestination) -> Void)? = nil
     /// Pauses any active main preview playback before the report's inline player starts.
     var onPauseMainPlayback: (@MainActor () -> Void)? = nil
-    @StateObject private var presentation = Presentation()
-    @FocusState private var focusedReportJobID: UUID?
-
-    @MainActor private final class Presentation: ObservableObject {
-        @Published var visible = false
-        @Published var selectedFilter: ActivityFilter = .all
-        @Published var recentExpandedOverrides: [ActivityFilter: Bool] = [:]
-        @Published var expandedPausedReasons: Set<AnalysisScheduler.PauseReason> = []
-        @Published var openReportJobID: UUID? = nil
-
-        func isRecentExpanded(for filter: ActivityFilter) -> Bool {
-            recentExpandedOverrides[filter] ?? (filter == .exports || filter == .cloudAI)
-        }
-
-        func toggleRecentExpanded(for filter: ActivityFilter) {
-            recentExpandedOverrides[filter] = !isRecentExpanded(for: filter)
-        }
-    }
+    @StateObject private var presentation = ActivityPresentation()
 
     /// With no room for a word, the symbol says what the number counts.
     static func compactSymbol(
@@ -179,7 +208,14 @@ struct JobsStatusItem: View {
             OptionTooltips.dismissAll()
             presentation.visible.toggle()
         }
-        .popover(isPresented: $presentation.visible, arrowEdge: .top) { tray }
+        .popover(isPresented: $presentation.visible, arrowEdge: .top) {
+            ActivityTrayPopover(
+                jobs: jobs,
+                presentation: presentation,
+                onRouteToSource: { routeToSource($0) },
+                onPauseMainPlayback: { onPauseMainPlayback?() }
+            )
+        }
         .onChange(of: presentation.visible) { _, visible in
             if visible {
                 jobs.acknowledgeFailures()
@@ -220,34 +256,9 @@ struct JobsStatusItem: View {
                 return
             }
             let startFullScan = (note.userInfo?[BackgroundJobs.reportStartScanUserInfoKey] as? Bool) ?? false
-            openReport(for: jobID, startFullScan: startFullScan)
+            presentation.openReport(for: jobID, startFullScan: startFullScan, in: jobs)
             presentation.visible = true
             jobs.acknowledgeFailures()
-        }
-    }
-
-    private func openReport(for jobID: UUID, startFullScan: Bool) {
-        presentation.openReportJobID = jobID
-        jobs.visibleDeliveryReportJobID = jobID
-        jobs.markDeliveryFindingsOpened(for: jobID)
-        jobs.refreshDeliveryFileStates(for: jobID)
-        if startFullScan {
-            jobs.startFullDeliveryScan(for: jobID)
-        }
-    }
-
-    private func closeReport(returningFocusTo jobID: UUID) {
-        let filter = presentation.selectedFilter
-        if let job = jobs.entries.first(where: { $0.id == jobID }),
-           filter.matches(job),
-           Self.isRecent(job),
-           !presentation.isRecentExpanded(for: filter) {
-            presentation.recentExpandedOverrides[filter] = true
-        }
-        presentation.openReportJobID = nil
-        jobs.visibleDeliveryReportJobID = nil
-        Task { @MainActor in
-            focusedReportJobID = jobID
         }
     }
 
@@ -262,6 +273,33 @@ struct JobsStatusItem: View {
             open(legacyTarget)
         } else {
             openModels?()
+        }
+    }
+}
+
+/// Popover body hosted inside `JobsStatusItem`, observing `jobs` and `presentation` directly inside the popover window.
+private struct ActivityTrayPopover: View {
+    @ObservedObject var jobs: BackgroundJobs
+    @ObservedObject var presentation: ActivityPresentation
+    let onRouteToSource: @MainActor (BackgroundJob.SourceDestination) -> Void
+    let onPauseMainPlayback: @MainActor () -> Void
+    @FocusState private var focusedReportJobID: UUID?
+
+    private func closeReport(returningFocusTo jobID: UUID) {
+        let filter = presentation.selectedFilter
+        let filteredEntries = jobs.entries.filter { filter.matches($0) }
+        let hasAbove = filteredEntries.contains { Self.isActiveOrAttention($0) || Self.isRegularPaused($0) }
+        let recent = filteredEntries.filter { Self.isRecent($0) }
+        if let job = jobs.entries.first(where: { $0.id == jobID }),
+           filter.matches(job),
+           Self.isRecent(job),
+           !presentation.isRecentExpanded(for: filter, recent: recent, hasAboveSections: hasAbove) {
+            presentation.recentExpandedOverrides[filter] = true
+        }
+        presentation.openReportJobID = nil
+        jobs.visibleDeliveryReportJobID = nil
+        Task { @MainActor in
+            focusedReportJobID = jobID
         }
     }
 
@@ -322,8 +360,7 @@ struct JobsStatusItem: View {
         }
     }
 
-    @ViewBuilder
-    private var tray: some View {
+    var body: some View {
         if let reportID = presentation.openReportJobID,
            let reportJob = jobs.entries.first(where: { $0.id == reportID && !$0.deliveries.isEmpty }) {
             DeliveryReportView(
@@ -331,8 +368,8 @@ struct JobsStatusItem: View {
                 jobs: jobs,
                 isPopoverVisible: presentation.visible,
                 onBack: { closeReport(returningFocusTo: reportID) },
-                onShow: { routeToSource(reportJob.resolvedSourceDestination) },
-                onPauseMainPlayback: { onPauseMainPlayback?() }
+                onShow: { onRouteToSource(reportJob.resolvedSourceDestination) },
+                onPauseMainPlayback: onPauseMainPlayback
             )
             .id(reportID)
         } else {
@@ -409,14 +446,15 @@ struct JobsStatusItem: View {
                     .accessibilityIdentifier("lutty.activity.empty")
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                    VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                         let attention = filteredEntries.filter { Self.isActiveOrAttention($0) }
                         let paused = filteredEntries.filter { Self.isRegularPaused($0) }
                         let recent = filteredEntries.filter { Self.isRecent($0) }
+                        let hasAboveSections = !attention.isEmpty || !paused.isEmpty
 
                         activeAttentionSection(attention)
                         pausedSection(paused)
-                        recentSection(recent, filter: selectedFilter)
+                        recentSection(recent, filter: selectedFilter, hasAboveSections: hasAboveSections)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -499,9 +537,9 @@ struct JobsStatusItem: View {
                 JobRow(
                     entry: entry,
                     jobs: jobs,
-                    onShow: { routeToSource(entry.resolvedSourceDestination) },
+                    onShow: { onRouteToSource(entry.resolvedSourceDestination) },
                     onDismissPopover: { presentation.visible = false },
-                    onOpenReport: { startScan in openReport(for: entry.id, startFullScan: startScan) },
+                    onOpenReport: { startScan in presentation.openReport(for: entry.id, startFullScan: startScan, in: jobs) },
                     focusedReportJobID: $focusedReportJobID
                 )
             }
@@ -543,9 +581,9 @@ struct JobsStatusItem: View {
                                 JobRow(
                                     entry: entry,
                                     jobs: jobs,
-                                    onShow: { routeToSource(entry.resolvedSourceDestination) },
+                                    onShow: { onRouteToSource(entry.resolvedSourceDestination) },
                                     onDismissPopover: { presentation.visible = false },
-                                    onOpenReport: { startScan in openReport(for: entry.id, startFullScan: startScan) },
+                                    onOpenReport: { startScan in presentation.openReport(for: entry.id, startFullScan: startScan, in: jobs) },
                                     focusedReportJobID: $focusedReportJobID
                                 )
                             }
@@ -559,9 +597,9 @@ struct JobsStatusItem: View {
                 JobRow(
                     entry: entry,
                     jobs: jobs,
-                    onShow: { routeToSource(entry.resolvedSourceDestination) },
+                    onShow: { onRouteToSource(entry.resolvedSourceDestination) },
                     onDismissPopover: { presentation.visible = false },
-                    onOpenReport: { startScan in openReport(for: entry.id, startFullScan: startScan) },
+                    onOpenReport: { startScan in presentation.openReport(for: entry.id, startFullScan: startScan, in: jobs) },
                     focusedReportJobID: $focusedReportJobID
                 )
             }
@@ -582,14 +620,18 @@ struct JobsStatusItem: View {
         return ids
     }
 
+    private func toggleRecent(for filter: ActivityFilter, recent: [BackgroundJob], hasAboveSections: Bool) {
+        luttyWithAnimation(.easeInOut(duration: 0.16)) {
+            presentation.toggleRecentExpanded(for: filter, recent: recent, hasAboveSections: hasAboveSections)
+        }
+    }
+
     @ViewBuilder
-    private func recentSection(_ entries: [BackgroundJob], filter: ActivityFilter) -> some View {
+    private func recentSection(_ entries: [BackgroundJob], filter: ActivityFilter, hasAboveSections: Bool) -> some View {
         if !entries.isEmpty {
-            let isExpanded = presentation.isRecentExpanded(for: filter)
+            let isExpanded = presentation.isRecentExpanded(for: filter, recent: entries, hasAboveSections: hasAboveSections)
             Button {
-                luttyWithAnimation(.easeInOut(duration: 0.16)) {
-                    presentation.toggleRecentExpanded(for: filter)
-                }
+                toggleRecent(for: filter, recent: entries, hasAboveSections: hasAboveSections)
             } label: {
                 HStack(spacing: 6) {
                     Text("Recent · \(entries.count)")
@@ -600,23 +642,31 @@ struct JobsStatusItem: View {
                         .font(LuttyTheme.microFont.weight(.semibold))
                         .foregroundStyle(LuttyTheme.secondary)
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .accessibilityHidden(true)
                 }
                 .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .luttyPressFocus(cornerRadius: LuttyTheme.badgeCornerRadius)
+            .accessibilityElement(children: .ignore)
             .accessibilityLabel("Recent, \(entries.count)")
             .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
-            .accessibilityAddTraits(.isHeader)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction {
+                toggleRecent(for: filter, recent: entries, hasAboveSections: hasAboveSections)
+            }
+            .optionTooltip("Recent", detail: isExpanded ? "Hides finished items." : "Shows finished items.")
+            .accessibilityIdentifier("lutty.activity.recent.toggle")
 
             if isExpanded {
                 ForEach(entries) { entry in
                     JobRow(
                         entry: entry,
                         jobs: jobs,
-                        onShow: { routeToSource(entry.resolvedSourceDestination) },
+                        onShow: { onRouteToSource(entry.resolvedSourceDestination) },
                         onDismissPopover: { presentation.visible = false },
-                        onOpenReport: { startScan in openReport(for: entry.id, startFullScan: startScan) },
+                        onOpenReport: { startScan in presentation.openReport(for: entry.id, startFullScan: startScan, in: jobs) },
                         focusedReportJobID: $focusedReportJobID
                     )
                 }
