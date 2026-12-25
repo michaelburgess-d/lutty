@@ -8711,6 +8711,11 @@
       "inCLIdoc": true
     },
     {
+      "id": "transcript export",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "audio show",
       "inCapabilities": true,
       "inCLIdoc": true

@@ -547,6 +547,53 @@ struct TimelineEditsTests {
         )
         #expect(blockedByAudioSplit.proposals.first?.enabled == false)
         #expect(blockedByAudioSplit.proposals.first?.blockedReason == "Touches a transition’s sound.")
+
+        // Saved captions and Markdown escape their own formatting, break lines evenly and keep a word that a split
+        // runs through at its full length.
+        func fileDoc(_ tokens: [TranscriptToken]) -> TranscriptDocument {
+            TranscriptDocument(
+                sourceFingerprintDigest: "abc", audioTrackID: 1, sourceDuration: RationalTimestamp(clipDuration),
+                language: "en-GB", languageProvenance: "selected", engine: "apple", modelVersion: "test",
+                hasAudio: true, tokens: tokens, audioActivity: nil
+            )
+        }
+        let marked = "Press <b>R&D</b> then type *my_file* in the [box], wait for it, and save.".split(separator: " ")
+        let markedDoc = fileDoc(marked.enumerated().map { index, word in
+            tok("m\(index)", String(word), 0.2 + 0.25 * Double(index), 0.4 + 0.25 * Double(index))
+        } + [tok("done", "Done!", 5, 5.4)])
+        var splitInSave = TimelineEdits()
+        let saveSplit = splitInSave.split(at: seconds(3.3), sourceDuration: clipDuration)
+        #expect(saveSplit != nil)
+        let markedSegments = splitInSave.segments(sourceDuration: clipDuration)
+        let captions = try TranscriptFile.vtt.text(title: "my_file", document: markedDoc, segments: markedSegments)
+        #expect(captions == """
+            WEBVTT
+
+            00:00:00.200 --> 00:00:03.400
+            Press &lt;b&gt;R&amp;D&lt;/b&gt; then type *my_file*
+            in the [box], wait for it, and save.
+
+            00:00:05.000 --> 00:00:06.000
+            Done!
+
+            """)
+        let transcript = try TranscriptFile.markdown.text(title: "my_file", document: markedDoc, segments: markedSegments)
+        #expect(transcript == #"""
+            # my\_file
+
+            **00:00:00** Press \<b\>R\&D\</b\> then type \*my\_file\* in the \[box\], wait for it, and save.
+
+            **00:00:05** Done!
+
+            """#)
+
+        // Speech without a sentence end or pause still stops within 7 seconds, and the rest gets its second.
+        let steadyDoc = fileDoc((0..<16).map { tok("s\($0)", "word", 0.5 * Double($0), 0.5 * Double($0) + 0.4) })
+        let wholeClip = TimelineEdits().segments(sourceDuration: clipDuration)
+        let steady = FrameSearch.parse(try TranscriptFile.vtt.text(title: "", document: steadyDoc, segments: wholeClip))
+        #expect(steady.warnings.isEmpty && steady.cues.map(\.start) == [0, 7] && steady.cues.map(\.end) == [6.9, 8])
+        let sevenWords = Array(repeating: "word", count: 7).joined(separator: " ")
+        #expect(steady.cues.map(\.text) == ["\(sevenWords)\n\(sevenWords)", "word word"])
     }
 
     @Test func deleteActsOnWhateverIsSelected() {
