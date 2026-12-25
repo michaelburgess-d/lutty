@@ -320,6 +320,8 @@ enum ExportQueue {
                                                        writing: staged, store: store)
             guard let output = started else { return next }
             let publication = Result { try ExportPublication.publish(staged, expected: output.identity, to: destination) }
+            // Cleared before the job shows as done, so nothing is left beside the file for whoever waits for it.
+            staging.finish()
             let finished = try finishPublication(job, output: output, publication: publication, at: destination, store: store)
             if finished.published {
                 await SharedCommands.recordCompletedJob(job, outputs: [destination])
@@ -538,6 +540,8 @@ enum ExportQueue {
             let publication = Result {
                 try ProductionExport.publishCarouselSplit(staged: stagedSplit.staged, to: outputs)
             }
+            // Cleared before the job shows as done, so nothing is left beside the file for whoever waits for it.
+            staging.finish()
             let finished = try finishCarouselSplitPublication(job, output: output, publication: publication,
                                                               outputs: outputs, store: store)
             if finished.published {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 from pathlib import Path
 import sys
 import tempfile
@@ -27,6 +28,7 @@ from cli_tests.harness import (  # noqa: E402
     SCENARIO_REGISTRY,
     VALID_TIERS,
     ScenarioSpec,
+    _delete_case_folder,
     get_scenarios,
     run_scenarios,
 )
@@ -88,6 +90,22 @@ class ScenarioRegistryMetaTests(unittest.TestCase):
             self.assertEqual(env["XDG_CACHE_HOME"], str(root / "xdg-cache"))
             overridden = cli.env({"LUTTY_BUNDLED_MODELS_DIR": "/custom/bundled"})
             self.assertEqual(overridden["LUTTY_BUNDLED_MODELS_DIR"], "/custom/bundled")
+
+    def test_a_file_written_during_cleanup_does_not_stop_the_run(self):
+        class BusyFolder:
+            attempts = 0
+
+            def cleanup(self):
+                self.attempts += 1
+                if self.attempts < 3:
+                    raise OSError(errno.ENOTEMPTY, "Directory not empty")
+
+        folder = BusyFolder()
+        _delete_case_folder(folder)
+        self.assertEqual(folder.attempts, 3)
+        folder = BusyFolder()
+        with self.assertRaises(OSError):
+            _delete_case_folder(folder, patience=-1)
 
     def test_pure_python_image_size_and_exif_inspection(self):
         with tempfile.TemporaryDirectory() as tmp:
