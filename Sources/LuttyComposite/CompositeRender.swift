@@ -388,6 +388,7 @@ public enum CompositeRender {
         let offsetMillis: Int64
         let trimStartMillis: Int64?
         let trimEndMillis: Int64?
+        let removedRanges: [CompositeRemovedRange]
         let hasCustomTimeMap: Bool
     }
 
@@ -444,6 +445,7 @@ public enum CompositeRender {
                     offsetMillis: offsetMillis,
                     trimStartMillis: trimStartMillis,
                     trimEndMillis: trimEndMillis,
+                    removedRanges: source.removedRanges,
                     hasCustomTimeMap: hasCustomTimeMap
                 )
                 if let sharedSlot = slotByKey[key] {

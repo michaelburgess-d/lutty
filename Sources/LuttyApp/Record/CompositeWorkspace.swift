@@ -206,7 +206,11 @@ final class CompositeWorkspace: ObservableObject {
     @Published var lastExportDelivery: DeliveredFile?
     @Published var lastCompletedExportJobID: UUID?
     @Published var exportError: String?
-    @Published private(set) var notice: String?
+    @Published private(set) var notice: String? { didSet { noticeSeverity = .info } }
+    /// Set after `notice`, which starts each one as information.
+    @Published private(set) var noticeSeverity: LuttyNoticeSeverity = .info
+    @Published private(set) var passageMarkStart: Double?
+    @Published private(set) var videoTimingMismatchWarning: String?
 
     // Ephemeral draft improvement, Compare Original, and Review Changes state (Plan 178 item 2; never saved/exported)
     @Published var isImprovingDraft = false
@@ -287,6 +291,7 @@ final class CompositeWorkspace: ObservableObject {
         let fingerprint: SourceFingerprint?
         let trimStartSeconds: Double?
         let trimEndSeconds: Double?
+        let removedRanges: [CompositeRemovedRange]
         let durationSeconds: Double?
         let timeMap: TimelineTimeMap?
     }
@@ -347,6 +352,7 @@ final class CompositeWorkspace: ObservableObject {
     /// Shows a failure in the status bar. The flag is true when Activity already has a row for it.
     var onFailure: ((FailureText, Bool) -> Void)?
     var onSuccess: ((String) -> Void)?
+    var onStatusNotice: ((String) -> Void)?
     /// Told when a failure shows somewhere better than the status bar. It still counts as failed in Activity.
     var onFailureShown: ((String) -> Void)?
     /// Whether the export's result is on screen, beside the button that starts it. A failure is told there, or in the
@@ -539,6 +545,7 @@ final class CompositeWorkspace: ObservableObject {
         syncHistoryFlags()
         replan(notifyPersistence: true)
         readFoundFiles(since: sources)
+        passageMarkStart = nil
         notice = nil
     }
 
@@ -575,6 +582,7 @@ final class CompositeWorkspace: ObservableObject {
         syncHistoryFlags()
         replan(notifyPersistence: true)
         readFoundFiles(since: sources)
+        passageMarkStart = nil
         notice = nil
     }
 
@@ -710,6 +718,8 @@ final class CompositeWorkspace: ObservableObject {
         exportError = nil
         retryLastExport = nil
         notice = nil
+        passageMarkStart = nil
+        videoTimingMismatchWarning = nil
         exportProgress = 0
         planError = nil
         suggestedRoleSourceIDs = []
@@ -1176,6 +1186,7 @@ final class CompositeWorkspace: ObservableObject {
             }
             loadedProjectDirectory = nil
             commit("Open Take in Composite") { $0 = loaded }
+            passageMarkStart = nil
             selectedSceneID = loaded.scenes.first?.id
             selectedSourceID = loaded.sources.first?.id
             seek(to: 0)
@@ -1208,6 +1219,7 @@ final class CompositeWorkspace: ObservableObject {
         resetDraftReviewState()
         annotationDragBaselineProject = nil
         pause()
+        passageMarkStart = nil
         loadedProjectDirectory = nil
         history.clear()
         recordedSteps.removeAll()
@@ -1522,8 +1534,86 @@ final class CompositeWorkspace: ObservableObject {
         commit("Cut Back to Redo Marker") { proj in
             proj = proj.cuttingBackToRedoMarker(markerID)
         }
+        passageMarkStart = nil
         seek(to: 0)
         notice = "Cut composition back to the redo marker."
+    }
+
+    // MARK: - Remove Passage
+
+    var hasCuttableRecordings: Bool { project.hasCuttableRecordings }
+
+    func markPassageStartDisabledReason() -> String? {
+        guard hasCuttableRecordings, duration > 0 else { return "Add a recording first." }
+        if isEditingRegions { return "Finish the regions first." }
+        if isEditingFocusRegion { return "Finish the focus region first." }
+        if isExporting { return "Wait until the export is finished." }
+        return nil
+    }
+
+    func removePassageDisabledReason(at time: Double? = nil) -> String? {
+        if let reason = markPassageStartDisabledReason() { return reason }
+        guard let mark = passageMarkStart else { return "Mark the start of the passage first." }
+        let playhead = time ?? currentTime
+        guard abs(playhead - mark) >= 0.01 else { return "Move the playhead to the end of the passage." }
+        return nil
+    }
+
+    func markPassageStart() {
+        guard markPassageStartDisabledReason() == nil else { return }
+        let clamped = min(max(0, currentTime), duration)
+        passageMarkStart = clamped
+        let message = "Marked passage start at \(LuttyTimeFormat.tenths(clamped)). Move the playhead and choose Remove Passage."
+        onStatusNotice?(message)
+        luttyAnnounce(message, group: "composite.passage")
+    }
+
+    func clearPassageMark() {
+        guard passageMarkStart != nil else { return }
+        passageMarkStart = nil
+        let message = "Cleared the passage mark."
+        onStatusNotice?(message)
+        luttyAnnounce(message, group: "composite.passage")
+    }
+
+    func removeMarkedPassage() {
+        guard removePassageDisabledReason() == nil, let mark = passageMarkStart else { return }
+        pause()
+        let start = min(mark, currentTime)
+        let end = min(duration, max(mark, currentTime))
+        guard end - start >= 0.01 else { return }
+        let edits = sourceEditsProvider?(project.sources) ?? [:]
+        do {
+            let updated = try CompositePlanner.removing(
+                [start..<end],
+                from: project,
+                sourceDurations: sourceDurations,
+                sourceEdits: edits
+            )
+            commit("Remove Passage") { $0 = updated }
+            emitAutomationStep(
+                "Remove Passage",
+                change: .removePassage(startSeconds: start, endSeconds: end),
+                id: recordedEditID
+            )
+            passageMarkStart = nil
+            seek(to: start)
+            let removed = Self.removedDurationText(end - start)
+            let message = "Removed \(removed) from every recording. ⌘Z brings it back."
+            notice = message
+            onStatusNotice?(message)
+            luttyAnnounce(message, group: "composite.passage")
+        } catch {
+            let reason = FailureText.plainReason(for: error)
+            notice = reason
+            noticeSeverity = .warning
+            onStatusNotice?(reason)
+            luttyAnnounce(reason, urgent: true, group: "composite.passage")
+        }
+    }
+
+    private static func removedDurationText(_ seconds: Double) -> String {
+        String(format: "%.1f s", max(0.1, (seconds * 10).rounded() / 10))
     }
 
     // MARK: - Sources Management
@@ -2615,6 +2705,7 @@ final class CompositeWorkspace: ObservableObject {
         isReplayingAutomation = true
         defer { isReplayingAutomation = false }
         commit(label) { $0 = updatedProject }
+        passageMarkStart = nil
         if let firstLayout = project.scenes.first?.layoutID {
             onLayoutSynced?(firstLayout)
         }
@@ -2668,6 +2759,7 @@ final class CompositeWorkspace: ObservableObject {
             annotationDragBaselineProject = nil
             loadedProjectDirectory = url.deletingLastPathComponent().standardizedFileURL
             commit("Open Composite Project") { $0 = loaded }
+            passageMarkStart = nil
             selectedSceneID = loaded.scenes.first?.id
             selectedSourceID = loaded.sources.first?.id
             seek(to: 0)
@@ -2895,6 +2987,11 @@ final class CompositeWorkspace: ObservableObject {
     func replan(notifyPersistence: Bool = false) {
         let edits = sourceEditsProvider?(project.sources) ?? [:]
         var planProject = project
+        videoTimingMismatchWarning = CompositePlanner.videoTimingMismatchWarning(
+            for: planProject,
+            sourceDurations: sourceDurations,
+            sourceEdits: edits
+        )
         // While Focus Region drawing mode is active, display the whole source in the slot so the user
         // can draw/resize the focus rectangle directly over the full frame (UX-249).
         if isEditingFocusRegion, let selectedID = selectedScene?.id,
@@ -2954,6 +3051,8 @@ final class CompositeWorkspace: ObservableObject {
                 sourceEdits: edits,
                 speechRanges: primaryVoiceSpeechRanges
             )
+            // A mark placed before the video changed length may not be where the person put it.
+            if passageMarkStart != nil, compiled.duration != plan?.duration { passageMarkStart = nil }
             plan = compiled
             planError = nil
             let playbackPlan = effectivePlaybackPlan(
@@ -3025,6 +3124,7 @@ final class CompositeWorkspace: ObservableObject {
             fingerprint: SourceFingerprint(url),
             trimStartSeconds: source.trimStartSeconds,
             trimEndSeconds: source.trimEndSeconds,
+            removedRanges: source.removedRanges,
             durationSeconds: durationSeconds,
             timeMap: edits[primaryVoiceID]?.timeMap
         )

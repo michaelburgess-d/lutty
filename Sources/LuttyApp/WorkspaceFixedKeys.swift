@@ -167,6 +167,7 @@ extension Workspace {
             if composite.isEditingRegions { return composite.selectedRegionID == nil ? .leaveRegions : .deselectRegion }
             if composite.isEditingFocusRegion { return .leaveFocusRegion }
             if composite.selectedAnnotationID != nil { return .deselectAnnotation }
+            if composite.passageMarkStart != nil { return .clearPassageMark }
         }
         if editableLayoutStudio?.selectedPartID != nil { return .deselectLayoutPart }
         if page == .record, loadedRecord?.isLayoutStudioOpen == true { return .leaveLayoutStudio }
@@ -214,6 +215,7 @@ extension Workspace {
         case .leaveRegions: loadedRecord?.composite.cancelRegionEditing()
         case .leaveFocusRegion: loadedRecord?.composite.cancelFocusRegionEditing()
         case .deselectAnnotation: loadedRecord?.composite.selectAnnotation(nil)
+        case .clearPassageMark: loadedRecord?.composite.clearPassageMark()
         case .deselectLayoutPart: editableLayoutStudio?.onSelectPart(nil)
         case .leaveLayoutStudio: loadedRecord?.exitLayoutStudio()
         case .leaveMatchReference: endMatchReferenceComparison()

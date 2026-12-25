@@ -535,7 +535,9 @@ extension CompositeProject {
             let start = max(annotation.startSeconds, source.trimStartSeconds ?? 0)
             let end = min(annotation.endSeconds, source.trimEndSeconds ?? .infinity)
             guard end > start else { return nil }
-            return Self.masterTime(for: source, atNativeSeconds: start)...Self.masterTime(for: source, atNativeSeconds: end)
+            let from = Self.masterTime(for: source, atNativeSeconds: start)
+            let to = Self.masterTime(for: source, atNativeSeconds: end)
+            return to > from + 1e-6 ? from...to : nil
         }
         guard let timeline = clock.source(for: SourceSlotID(sourceID)) else { return nil }
         let offset = timeline.masterOffset.seconds

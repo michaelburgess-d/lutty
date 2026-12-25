@@ -243,6 +243,15 @@ struct CompositeStage: View {
                         .padding(10)
                         .accessibilityIdentifier("lutty.composite.draft.noticeBanner")
                     }
+                } else if !isExportPreview, !composite.isEditingRegions, let warning = composite.videoTimingMismatchWarning {
+                    VStack {
+                        Spacer()
+                        LuttyBanner(severity: .warning, message: warning,
+                                    dismissal: .whileTrue("Clears when every recording has the same cuts."))
+                            .frame(maxWidth: 520)
+                            .padding(10)
+                            .accessibilityIdentifier("lutty.composite.videoTimingWarning")
+                    }
                 }
             }
         }

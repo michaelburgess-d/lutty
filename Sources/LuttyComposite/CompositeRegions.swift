@@ -3111,7 +3111,10 @@ public enum CompositeRegions {
                     }
 
                     if let validStart {
-                        let delta = validStart - previousTrimStart
+                        // Footage already removed doesn't move anything when the trim passes over it.
+                        let removed = referenceSources.first?.removedSeconds(
+                            from: min(previousTrimStart, validStart), to: max(previousTrimStart, validStart)) ?? 0
+                        let delta = validStart - previousTrimStart - (validStart >= previousTrimStart ? removed : -removed)
                         if abs(delta) > 1e-9 {
                             let eps = 1e-6
                             for idx in updated.scenes.indices {
@@ -3422,6 +3425,7 @@ public enum CompositeRegions {
         let preservedOffset = existingSources.first?.offsetSeconds ?? 0
         let preservedTrimStart = existingSources.compactMap(\.trimStartSeconds).first
         let preservedTrimEnd = existingSources.compactMap(\.trimEndSeconds).first
+        let preservedCuts = existingSources.first?.removedRanges ?? []
         let preservedInputProfile = existingSources.compactMap(\.inputProfile).first
         let existingCarrier = existingSources.first(where: { $0.hasAudio && $0.audioDuplicateOfSourceID == nil })
             ?? existingSources.first(where: \.hasAudio)
@@ -3440,6 +3444,7 @@ public enum CompositeRegions {
             src.offsetSeconds = preservedOffset
             src.trimStartSeconds = preservedTrimStart
             src.trimEndSeconds = preservedTrimEnd
+            src.removedRanges = preservedCuts
             if let preservedInputProfile {
                 src.inputProfile = preservedInputProfile
             }
@@ -3493,7 +3498,13 @@ public enum CompositeRegions {
             mergedAudio.sourceMuted.removeValue(forKey: oldID)
         }
 
-        let existingTitleCards = project.scenes.filter { $0.layoutID == "title-card" || $0.titleCard != nil }
+        let existingTitleCards = project.scenes.filter { $0.layoutID == "title-card" || $0.titleCard != nil }.map { scene in
+            // A card behind which the replaced part of the recording was blurred keeps a plain background.
+            guard case let .blurredSource(id) = scene.titleCard?.background, oldRecordingIDs.contains(id) else { return scene }
+            var copy = scene
+            copy.titleCard?.background = .solid(hex: "#111318")
+            return copy
+        }
         let existingNonCards = project.scenes.filter { $0.layoutID != "title-card" && $0.titleCard == nil }
         let referenceSource = newRecordingSources.first
         let mappedScenes: [CompositeScene] = rebuilt.scenes.map { raw in

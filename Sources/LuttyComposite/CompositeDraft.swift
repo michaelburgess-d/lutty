@@ -380,7 +380,7 @@ public enum CompositeDraft {
               voiceCount == proposal.voices.count,
               proposal.voices.allSatisfy({ isSame($0.recording, in: project) }),
               !recordings.contains(where: {
-                  $0.trimStartSeconds != nil || $0.trimEndSeconds != nil || $0.role == .music || $0.role == .background
+                  $0.trimStartSeconds != nil || $0.trimEndSeconds != nil || !$0.removedRanges.isEmpty || $0.role == .music || $0.role == .background
               }),
               !project.scenes.contains(where: { $0.titleCard != nil || $0.layoutID == "title-card" }) else { return nil }
 
