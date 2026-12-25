@@ -201,6 +201,21 @@ extension Workspace {
         return true
     }
 
+    /// Why a deleted copy can't come back beside a newer one that has taken its name, or nil.
+    func returningCopyNameProblem(_ changes: [EditHistoryMembershipChange]) -> String? {
+        let leaving = Set(changes.filter { !$0.isAdded }.map(\.media))
+        for copy in changes where copy.isAdded {
+            guard let name = projectSession.deletedVirtualCopies[copy.media]?.edit.virtualCopy?.name else { continue }
+            let taken = virtualCopies(of: copy.media.mediaFile).contains { other in
+                other != copy.media && !leaving.contains(other)
+                    && librarySlice.edits[LibraryPathKey.normalizedFilePath(other.path)]?.virtualCopy?.name
+                        .localizedCaseInsensitiveCompare(name) == .orderedSame
+            }
+            if taken { return "This file has another copy called “\(name)” now. Delete that one first, then try again." }
+        }
+        return nil
+    }
+
     /// Saves a deleted copy again once Undo has put it back.
     func saveReturnedVirtualCopy(_ copy: URL) {
         guard saveEnabled, let saved = projectSession.deletedVirtualCopies.removeValue(forKey: copy) else { return }

@@ -91,7 +91,7 @@ extension Workspace {
         if activeProject?.kind != .mediaEdit, changes.contains(where: { VirtualCopyKey.isCopy($0.media.path) }) {
             return "Virtual copies only work in a photo and video project. Change the project type back first."
         }
-        return projectUseProblem(Set(changes.filter { !$0.isAdded }.map(\.media)))
+        return returningCopyNameProblem(changes) ?? projectUseProblem(Set(changes.filter { !$0.isAdded }.map(\.media)))
     }
 
     /// Whether a file going back into the project hasn't had its saved edits read. Shown without them, it would look
@@ -119,7 +119,10 @@ extension Workspace {
     func applyHistoryMembership(_ changes: [EditHistoryMembershipChange]) -> [URL] {
         guard !changes.isEmpty else { return [] }
         let present = Set(media)
-        takeOutOfProject(Set(changes.filter { !$0.isAdded }.map(\.media)).intersection(present))
+        let leaving = Set(changes.filter { !$0.isAdded }.map(\.media))
+        takeOutOfProject(leaving.intersection(present))
+        // Undoing past a copy's creation while its file was out of the project. The copy isn't on show, but it is saved.
+        forgetVirtualCopies(leaving.subtracting(present))
         var files = media
         var returned: Set<URL> = []
         var lost: [URL] = []
