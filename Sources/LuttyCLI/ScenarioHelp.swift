@@ -240,14 +240,14 @@ enum ScenarioHelp {
         1. Check the camera or card, then finish the newest photo in one command
           lutty-cli camera detect
           lutty-cli camera latest ./share --look warm --target whatsapp
-          Five-star photos come first; if none has five stars, the newest photo is used.
+          It takes the newest photo that isn't rejected. For an iPhone photo, add --from photos or --from iphone.
           Auto Adjust is on for RAW and off for camera JPEGs unless you pass --auto auto (or tone, off; see lutty-cli camera latest --help for all modes).
           Location, serial number, owner name and maker notes are stripped automatically.
 
         2. Useful camera variants
           WhatsApp HD (4096 px): lutty-cli camera latest ./share --look warm --target whatsapp-hd
           Instagram 4:5 crop:    lutty-cli camera latest ./share --look warm --target instagram-feed
-          Ignore stars (newest): lutty-cli camera latest ./share --look warm --newest --raw
+          Newest five-star photo: lutty-cli camera latest ./share --look warm --starred --raw
           From a mounted card:   lutty-cli camera latest ./share --card /Volumes/Untitled --look warm
           One-time Wi-Fi/hotspot setup (USB once on the same network):
             lutty-cli camera receive setup

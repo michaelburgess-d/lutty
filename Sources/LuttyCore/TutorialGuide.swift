@@ -1092,7 +1092,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
 
     private static let snapAndSendSteps: [TutorialStep] = [
         .init(.init(.tab, "media"), "Open Media (no camera needed)", "Click Media (or press ⌘1) to practise without a camera. With a Sony camera or card connected, press ⇧⌘K for Camera instead."),
-        .init(.init(.example, TutorialExampleKind.photo.rawValue), on: "media", samples: ["Sony-RX100V-Flower"], "Open the Sony RAW sample", "Click the highlighted Sony RX100 V RAW photo under Examples. On the Camera page, your newest five-star photo (or newest photo) opens first by itself."),
+        .init(.init(.example, TutorialExampleKind.photo.rawValue), on: "media", samples: ["Sony-RX100V-Flower"], "Open the Sony RAW sample", "Click the highlighted Sony RX100 V RAW photo under Examples. On the Camera page, your newest photo opens first by itself."),
         .init(.init(.tab, "looks"), "Open Styles", "Click Styles in the rail (or press ⌘2) to give the photo a look."),
         .init(.init(.style, StockLook.warm.rawValue), on: "looks", "Apply Warm", "Click Warm once. On the Camera page your last look is already on, ↑ and ↓ switch looks, and A toggles Auto Adjust."),
         .init(.init(.tab, "picture"), "Open Frame", "Click Frame in the Look | TouchUp | Frame title (or press ⌃3) to crop the photo."),

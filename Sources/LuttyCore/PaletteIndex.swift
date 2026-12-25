@@ -188,7 +188,7 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
                 ),
                 Section(
                     heading: "Quickest route on the Camera page",
-                    body: "Connect the camera or card and press ⇧⌘K (or click Open Camera on the arrival banner). Five-star photos come first; if none has five stars, the newest photo opens first. Press ↑ and ↓ to switch looks (your last look is already on), A to toggle Auto Adjust, choose Full, 4:5 or 9:16 in Crop, and press ⌘C (Copy for WhatsApp) — then press ⌘V in WhatsApp."
+                    body: "Connect the camera or card and press ⇧⌘K (or click Open Camera on the arrival banner). The newest photo opens first, and 1 shows the five-star ones. For an iPhone photo, choose Photos or iPhone at the top. Press ↑ and ↓ to switch looks (your last look is already on), A to toggle Auto Adjust, choose Full, 4:5 or 9:16 in Crop, and press ⌘C (Copy for WhatsApp) — then press ⌘V in WhatsApp."
                 ),
                 Section(
                     heading: "Other destinations and variants",
@@ -204,7 +204,7 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
                 ),
                 Section(
                     heading: "What agents can do",
-                    body: "Run lutty-cli camera detect to check the camera’s USB mode, lutty-cli camera latest ./share --look warm --target whatsapp to finish the newest five-star (or newest) photo as a clean 1600 px JPEG, or lutty-cli camera receive setup and camera receive ./incoming --seconds 600 to receive photos over Wi-Fi (run lutty-cli help snap-and-send for the worked example). Agents never delete originals, empty cards or send messages for you."
+                    body: "Run lutty-cli camera detect to check the camera’s USB mode, lutty-cli camera latest ./share --look warm --target whatsapp to finish the newest photo as a clean 1600 px JPEG (add --from photos or --from iphone for an iPhone photo), or lutty-cli camera receive setup and camera receive ./incoming --seconds 600 to receive photos over Wi-Fi (run lutty-cli help snap-and-send for the worked example). Agents never delete originals, empty cards or send messages for you."
                 ),
             ],
             tutorialID: "snap-and-send"
