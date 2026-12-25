@@ -39,7 +39,15 @@ final class AudioMatchRumbleTracker: ObservableObject {
 private struct AudioMatchProfileRequest: Sendable {
     let url: URL
     let timeline: TimelineEdits
+    let voiceReplacements: [VoiceReplacement]
     let preferredTrackID: CMPersistentTrackID?
+
+    init(url: URL, grade: Grade, preferredTrackID: CMPersistentTrackID?) {
+        self.url = url
+        timeline = grade.timeline
+        voiceReplacements = grade.audio.measuredVoiceReplacements
+        self.preferredTrackID = preferredTrackID
+    }
 }
 
 /// What measuring one clip produced.
@@ -61,6 +69,7 @@ private func profileAudioMatchClips(
         try Task.checkCancellation()
         do {
             let result = try await AudioMatchProfiler.profile(url: request.url, timeline: request.timeline,
+                                                              voiceReplacements: request.voiceReplacements,
                                                               preferredTrackID: request.preferredTrackID, useCache: true)
             outcomes[request.url] = .profiled(result)
         } catch is CancellationError {
@@ -271,7 +280,7 @@ final class BatchAudioMatchController: ObservableObject {
             return
         }
         let requests = orderedVideoClips.map { url in
-            AudioMatchProfileRequest(url: url, timeline: workspace.resolvedGrade(for: url).timeline,
+            AudioMatchProfileRequest(url: url, grade: workspace.resolvedGrade(for: url),
                                      preferredTrackID: preferredTrackIDs[url])
         }
         measuredTimelines = Dictionary(uniqueKeysWithValues: requests.map { ($0.url, $0.timeline) })
@@ -541,7 +550,7 @@ final class AudioMatchToController: ObservableObject {
             return
         }
         let requests = clips.map { url in
-            AudioMatchProfileRequest(url: url, timeline: workspace.resolvedGrade(for: url).timeline,
+            AudioMatchProfileRequest(url: url, grade: workspace.resolvedGrade(for: url),
                                      preferredTrackID: preferredTrackIDs[url])
         }
         measuredTimelines = Dictionary(uniqueKeysWithValues: requests.map { ($0.url, $0.timeline) })

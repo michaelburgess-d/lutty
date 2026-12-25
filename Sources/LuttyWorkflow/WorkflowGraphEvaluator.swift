@@ -531,7 +531,9 @@ public struct WorkflowMediaContext: Sendable {
 
             var urlKeys: [AnalysisCacheKey] = []
             for track in tracks {
-                let params = AudioMatchProfiler.CacheParameters(trackID: track.id, timeline: normalizedTimeline)
+                let params = AudioMatchProfiler.CacheParameters(
+                    trackID: track.id, timeline: normalizedTimeline,
+                    voiceReplacements: item.grade.audio.measuredVoiceReplacements)
                 if let key = try? AnalysisCacheKey(
                     source: fp,
                     featureID: AudioMatchProfiler.featureID,
