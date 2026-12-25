@@ -2292,9 +2292,11 @@ def text_tokens(cli, root):
         failed_run = cli.call(
             "export", "run", retry_dir, "--preset", "custom",
             "--settings", json.dumps({"format": "png"}),
-        )
+            expected=("E_EXPORT", 1), return_envelope=True,
+        )["result"]
     finally:
         os.chmod(retry_dir, 0o755)
+    assert failed_run["outputs"] == [], failed_run
     failed_job = failed_run["jobs"][0]
     assert failed_job["status"] == "failed", failed_job
     assert failed_job["recipe"]["tokenContext"]["savedPlaceName"] == "Tokyo", failed_job
