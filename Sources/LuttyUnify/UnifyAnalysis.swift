@@ -17,11 +17,13 @@ public struct UnifyProject: Sendable {
 
 public extension Unify {
     /// Measure every source: size, duration, audio, brightness, capture date and audio activity.
+    /// Speech activity ranges are measured only when `measuresSpeech` is true.
     static func analyze(_ sources: [UnifySource], engine: GradeEngine? = nil,
+                        measuresSpeech: Bool = false,
                         progress: (@Sendable (Double) async -> Void)? = nil) async throws -> [UnifyItem] {
         try Task.checkCancellation()
         var items: [UnifyItem] = []
-        try await analyzeInOrder(sources, engine: engine ?? GradeEngine()) { index, result in
+        try await analyzeInOrder(sources, engine: engine ?? GradeEngine(), measuresSpeech: measuresSpeech) { index, result in
             let source = sources[index]
             try Task.checkCancellation()
             do {
@@ -41,14 +43,16 @@ public extension Unify {
 
     /// Analyze the sources (and the soundtrack when Beat Sync needs it), then plan the reel.
     static func prepare(_ sources: [UnifySource], options: UnifyOptions,
+                        measuresSpeech: Bool? = nil,
                         progress: (@Sendable (Double) async -> Void)? = nil) async throws -> UnifyProject {
         try options.validate()
         // The render mixes any soundtrack, Beat Sync or not, so reject one it cannot mix before planning.
         if let url = options.audio.soundtrack { try await validateSoundtrack(url) }
         let soundtrackURL = options.recipe.beatSync ? options.audio.soundtrack : nil
         let share = soundtrackURL == nil ? 0.99 : 0.85
+        let shouldMeasureSpeech = measuresSpeech ?? (options.audio.soundtrack != nil && options.audio.duck)
         async let pendingSoundtrack = analyzeSoundtrack(ifSet: soundtrackURL)
-        let items = try await analyze(sources) { await progress?($0 * share) }
+        let items = try await analyze(sources, measuresSpeech: shouldMeasureSpeech) { await progress?($0 * share) }
         let soundtrack = try await pendingSoundtrack
         try Task.checkCancellation()
         let plan = try plan(items: items, options: options, soundtrack: soundtrack)
@@ -65,6 +69,7 @@ public extension Unify {
         options: UnifyOptions,
         engine: GradeEngine = GradeEngine(),
         initialIssues: [UnifyPlan.ItemIssue] = [],
+        measuresSpeech: Bool? = nil,
         progress: (@Sendable (Double) async -> Void)? = nil
     ) async throws -> UnifyProject {
         try Task.checkCancellation()
@@ -73,11 +78,12 @@ public extension Unify {
         if let url = options.audio.soundtrack { try await validateSoundtrack(url) }
         let soundtrackURL = options.recipe.beatSync ? options.audio.soundtrack : nil
         let share = soundtrackURL == nil ? 0.99 : 0.85
+        let shouldMeasureSpeech = measuresSpeech ?? (options.audio.soundtrack != nil && options.audio.duck)
 
         var items: [UnifyItem] = []
         var itemIssues = initialIssues
         async let pendingSoundtrack = analyzeSoundtrack(ifSet: soundtrackURL)
-        try await analyzeInOrder(sources, engine: engine) { index, result in
+        try await analyzeInOrder(sources, engine: engine, measuresSpeech: shouldMeasureSpeech) { index, result in
             let source = sources[index]
             try Task.checkCancellation()
             do {
@@ -118,6 +124,7 @@ public extension Unify {
     /// Measures a few sources at a time and hands over each index and result in source order, on the caller's task.
     /// An error `consume` throws stops the rest.
     private static func analyzeInOrder(_ sources: [UnifySource], engine: GradeEngine,
+                                       measuresSpeech: Bool,
                                        consume: (Int, Result<UnifyItem, any Error>) async throws -> Void) async throws {
         let next = OSAllocatedUnfairLock(initialState: 0)
         try await withOrderedAnalysis(limit: analysisWidth(for: sources), read: { () -> Int? in
@@ -128,7 +135,7 @@ public extension Unify {
             }
         }, analyse: { index -> (Int, Result<UnifyItem, any Error>) in
             do {
-                return (index, .success(try await analyze(sources[index], engine: engine)))
+                return (index, .success(try await analyze(sources[index], engine: engine, measuresSpeech: measuresSpeech)))
             } catch {
                 return (index, .failure(error))
             }
@@ -143,7 +150,8 @@ public extension Unify {
         return try await analyzeSoundtrack(url)
     }
 
-    private static func analyze(_ source: UnifySource, engine: GradeEngine) async throws -> UnifyItem {
+    private static func analyze(_ source: UnifySource, engine: GradeEngine,
+                                measuresSpeech: Bool) async throws -> UnifyItem {
         let url = source.url
         let hasEdits = source.grade.unifyHasEdits(for: url)
         if GradeEngine.isStill(url) {
@@ -158,10 +166,12 @@ public extension Unify {
         guard GradeEngine.isVideo(url) else {
             throw LuttyError.message("This is not a supported photo or video.")
         }
-        return try await analyzeClip(source, hasEdits: hasEdits, engine: engine, on: MediaReaderQueue("unify.analysis"))
+        return try await analyzeClip(source, hasEdits: hasEdits, engine: engine,
+                                     measuresSpeech: measuresSpeech, on: MediaReaderQueue("unify.analysis"))
     }
 
     private static func analyzeClip(_ source: UnifySource, hasEdits: Bool, engine: GradeEngine,
+                                    measuresSpeech: Bool,
                                     on queue: isolated MediaReaderQueue) async throws -> UnifyItem {
         let url = source.url
         let clip = try await UnifyClip(url, timeline: source.grade.timeline)
@@ -179,7 +189,7 @@ public extension Unify {
         let hasAudio = !clip.audio.isEmpty && !source.grade.audio.silencesTrack
         let activity = hasAudio ? try activityEnvelope(clip, on: queue) : nil
         let speechRanges: [SpeechActivityRange]?
-        if hasAudio {
+        if hasAudio && measuresSpeech {
             speechRanges = try await measuredSpeechRanges(for: source)
         } else {
             speechRanges = nil
@@ -193,7 +203,7 @@ public extension Unify {
 
     /// Speech-active ranges on the clip's edited timeline via Match Audio's cached profiler,
     /// or nil when speech cannot be measured so ducking falls back to clip-presence behaviour.
-    private static func measuredSpeechRanges(for source: UnifySource) async throws -> [SpeechActivityRange]? {
+    package static func measuredSpeechRanges(for source: UnifySource) async throws -> [SpeechActivityRange]? {
         do {
             let result = try await AudioMatchProfiler.profile(
                 url: source.url,
