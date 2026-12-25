@@ -547,6 +547,127 @@ struct TimelineEditsTests {
         )
         #expect(blockedByAudioSplit.proposals.first?.enabled == false)
         #expect(blockedByAudioSplit.proposals.first?.blockedReason == "Touches a transition’s sound.")
+
+        // Saved captions and Markdown escape their own formatting, break lines evenly and keep a word that a split
+        // runs through at its full length.
+        func fileDoc(_ tokens: [TranscriptToken]) -> TranscriptDocument {
+            TranscriptDocument(
+                sourceFingerprintDigest: "abc", audioTrackID: 1, sourceDuration: RationalTimestamp(clipDuration),
+                language: "en-GB", languageProvenance: "selected", engine: "apple", modelVersion: "test",
+                hasAudio: true, tokens: tokens, audioActivity: nil
+            )
+        }
+        let marked = "Press <b>R&D</b> then type *my_file* in the [box], wait for it, and save.".split(separator: " ")
+        let markedDoc = fileDoc(marked.enumerated().map { index, word in
+            tok("m\(index)", String(word), 0.2 + 0.25 * Double(index), 0.4 + 0.25 * Double(index))
+        } + [tok("done", "Done!", 5, 5.4)])
+        var splitInSave = TimelineEdits()
+        let saveSplit = splitInSave.split(at: seconds(3.3), sourceDuration: clipDuration)
+        #expect(saveSplit != nil)
+        let markedSegments = splitInSave.segments(sourceDuration: clipDuration)
+        let captions = try TranscriptFile.vtt.text(title: "my_file", document: markedDoc, segments: markedSegments)
+        #expect(captions == """
+            WEBVTT
+
+            00:00:00.200 --> 00:00:03.400
+            Press &lt;b&gt;R&amp;D&lt;/b&gt; then type *my_file*
+            in the [box], wait for it, and save.
+
+            00:00:05.000 --> 00:00:06.000
+            Done!
+
+            """)
+        let transcript = try TranscriptFile.markdown.text(title: "my_file", document: markedDoc, segments: markedSegments)
+        #expect(transcript == #"""
+            # my\_file
+
+            **00:00:00** Press \<b\>R\&D\</b\> then type \*my\_file\* in the \[box\], wait for it, and save.
+
+            **00:00:05** Done!
+
+            """#)
+
+        // Speech without a sentence end or pause still stops within 7 seconds, and the rest gets its second.
+        let steadyDoc = fileDoc((0..<16).map { tok("s\($0)", "word", 0.5 * Double($0), 0.5 * Double($0) + 0.4) })
+        let wholeClip = TimelineEdits().segments(sourceDuration: clipDuration)
+        let steady = FrameSearch.parse(try TranscriptFile.vtt.text(title: "", document: steadyDoc, segments: wholeClip))
+        #expect(steady.warnings.isEmpty && steady.cues.map(\.start) == [0, 7] && steady.cues.map(\.end) == [6.9, 8])
+        let sevenWords = Array(repeating: "word", count: 7).joined(separator: " ")
+        #expect(steady.cues.map(\.text) == ["\(sevenWords)\n\(sevenWords)", "word word"])
+
+        // Reordered and repeated sections give their words in the order they are heard.
+        func shot(at edited: Double, from source: Double, _ length: Double) -> TimelineSegment {
+            TimelineSegment(kind: .clip, startTime: seconds(edited), endTime: seconds(edited + length),
+                            sourceStartTime: seconds(source), sourceEndTime: seconds(source + length))
+        }
+        let sectionDoc = fileDoc([tok("first", "First.", 1.2, 2.2), tok("last", "Last.", 5.2, 6.2)])
+        let repeated = try TranscriptFile.vtt.text(title: "", document: sectionDoc, segments: [
+            shot(at: 0, from: 5, 1.5), shot(at: 1.5, from: 1, 1.5), shot(at: 3, from: 1, 1.5),
+        ])
+        #expect(repeated == """
+            WEBVTT
+
+            00:00:00.200 --> 00:00:01.200
+            Last.
+
+            00:00:01.700 --> 00:00:02.700
+            First.
+
+            00:00:03.200 --> 00:00:04.200
+            First.
+
+            """)
+
+        // Cutting one word out of a group with a single time leaves the others. A title that is empty has no heading.
+        let groupDoc = fileDoc([tok("group", "save all files now", 1, 4)])
+        let ungrouped = try TranscriptFile.markdown.text(title: " ", document: groupDoc, segments: [
+            shot(at: 0, from: 0, 1.8), shot(at: 1.8, from: 2.4, 5.6),
+        ])
+        #expect(ungrouped == "**00:00:01** save files now\n")
+
+        // Words that start together all keep a caption. The next one waits, or at the end of the video shows early.
+        let eightWords = Array(repeating: "word", count: 8).joined(separator: " ")
+        for (start, firstCue, secondCue) in [
+            (2.0, "00:00:02.000 --> 00:00:03.000", "00:00:03.000 --> 00:00:04.000"),
+            (7.8, "00:00:06.000 --> 00:00:07.000", "00:00:07.000 --> 00:00:08.000"),
+        ] {
+            let together = fileDoc((0..<17).map { tok("w\($0)", "word", start, start + 0.2) })
+            let saved = try TranscriptFile.vtt.text(title: "", document: together, segments: wholeClip)
+            #expect(saved == "WEBVTT\n\n\(firstCue)\n\(eightWords)\n\(eightWords)\n\n\(secondCue)\nword\n")
+        }
+
+        // A last word waits for the words before it to finish.
+        let nearEnd = fileDoc((0..<15).map { tok("w\($0)", "word", 5 + Double($0) * 0.06, 5.06 + Double($0) * 0.06) }
+            + [tok("w15", "word", 5.9, 7.4), tok("bye", "Bye!", 7.6, 7.9)])
+        let goodbye = try TranscriptFile.vtt.text(title: "", document: nearEnd, segments: wholeClip)
+        #expect(goodbye == """
+        WEBVTT
+
+        00:00:05.000 --> 00:00:07.400
+        \(eightWords)
+        \(eightWords)
+
+        00:00:07.400 --> 00:00:08.000
+        Bye!
+
+        """)
+
+        // Japanese has no spaces added. Its full stop, and the Arabic question mark, end a caption.
+        for (texts, expected) in [
+            (["今日は", "いい", "天気です。", "明日は", "雨"], ["今日はいい天気です。", "明日は雨"]),
+            (["هل", "أنت", "بخير؟", "نعم", "شكرا"], ["هل أنت بخير؟", "نعم شكرا"]),
+        ] {
+            let tokens = texts.enumerated().map { tok("l\($0)", $1, 0.5 * Double($0), 0.5 * Double($0) + 0.5) }
+            let saved = FrameSearch.parse(try TranscriptFile.vtt.text(title: "", document: fileDoc(tokens), segments: wholeClip))
+            #expect(saved.cues.map(\.text) == expected)
+        }
+        // Text without spaces, and a word longer than a line, still wrap. Japanese characters are twice as wide.
+        for (long, limit) in [(String(repeating: "東京の空はとても青い", count: 6), 21), (String(repeating: "a", count: 100), 42)] {
+            let saved = FrameSearch.parse(try TranscriptFile.vtt.text(title: "", document: fileDoc([tok("long", long, 1, 7)]),
+                                                                      segments: wholeClip))
+            let lines = saved.cues.flatMap { $0.text.split(separator: "\n") }
+            #expect(lines.joined() == long && lines.allSatisfy { $0.count <= limit } && lines.count <= 2 * saved.cues.count)
+        }
     }
 
     @Test func deleteActsOnWhateverIsSelected() {

@@ -455,7 +455,8 @@ extension Workspace {
             currentMoments: { projectSession.deletedVirtualCopies[$0]?.moments?.moments ?? clipMoments(for: $0) },
             currentMark: { projectSession.deletedVirtualCopies[$0]?.mark ?? workflow.mark(for: $0) },
             currentNotes: { projectSession.deletedVirtualCopies[$0]?.postNotes ?? postNotes(for: $0) },
-            currentSnapshots: { Self.encoded(projectSession.deletedVirtualCopies[$0]?.edit.snapshots ?? snapshots(for: $0)) }
+            currentSnapshots: { Self.encoded(projectSession.deletedVirtualCopies[$0]?.edit.snapshots ?? snapshots(for: $0)) },
+            currentName: { projectSession.deletedVirtualCopies[$0]?.edit.virtualCopy?.name ?? virtualCopyName(of: $0) }
         ) else {
             let next = editHistory.availability(direction, scope: scope, target: target)
             if let problem = next.reason ?? next.entry.map({
@@ -469,7 +470,8 @@ extension Workspace {
         let relinked = Set(application.relinks.flatMap { [$0.from, $0.to] })
         let mixed = application.membership.contains { relinked.contains($0.media.mediaFile) }
             ? "A file was relinked and added or removed in these steps. Take them one at a time." : nil
-        if let problem = mixed ?? historyMembershipProblem(application.membership)
+        if let problem = mixed ?? historyMembershipProblem(application.membership, renames: application.renames)
+            ?? historyRenameProblem(application.renames)
             ?? historyRelinkProblem(application.relinks, direction) {
             status = problem
             luttyAnnounce(problem)
@@ -500,9 +502,9 @@ extension Workspace {
         defer { applyingEditHistory = false }
         let styles = currentStyles
         // Returning copies need their edit row back before grades, marks or snapshots from the same jump write over it.
-        for change in application.membership where change.isAdded && !media.contains(change.media)
+        for change in application.membership where (change.isAdded || change.keepsSavedCopy) && !media.contains(change.media)
             && VirtualCopyKey.isCopy(change.media.path) {
-            if (try? change.media.mediaFile.resourceValues(forKeys: [.contentModificationDateKey])) != nil {
+            if !change.isAdded || (try? change.media.mediaFile.resourceValues(forKeys: [.contentModificationDateKey])) != nil {
                 saveReturnedVirtualCopy(change.media)
             }
         }
@@ -543,6 +545,7 @@ extension Workspace {
         }
         if !notes.isEmpty { applyHistoryNotes(notes) }
         applyHistorySnapshots(application.snapshots)
+        applyHistoryRenames(application.renames)
         if let order = application.order { saveFinishOrder(order) }
         if let clocks = application.clocks { saveCameraClocks(clocks) }
         let lost = applyHistoryMembership(application.membership)
@@ -551,6 +554,7 @@ extension Workspace {
             .union(application.marks.keys)
             .union(application.notes.keys)
             .union(application.snapshots.keys)
+            .union(application.renames.keys)
             .union(application.membership.map(\.media))
             .union(applyHistoryRelinks(application.relinks, direction))
         if let currentSelection, application.grades[currentSelection] != nil,

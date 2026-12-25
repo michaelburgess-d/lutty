@@ -38,6 +38,12 @@ enum ExportClipboard {
 
 /// Describes a settled export shown in the floating `ExportSuccessBanner` HUD.
 struct ExportSuccessNotice: Identifiable {
+    enum CheckState: Equatable, Sendable {
+        case checked
+        case notChecked
+        case partlyChecked
+    }
+
     let id = UUID()
     let title: String
     let detail: String
@@ -49,8 +55,27 @@ struct ExportSuccessNotice: Identifiable {
     var findingsCount: Int = 0
     /// Post-export warnings reported for the finished files (such as exceeding WhatsApp’s size limit).
     var warnings: [String] = []
-    /// Opens the delivery report in Activity when there are findings.
+    /// Delivery check coverage when there are no actionable findings.
+    var checkState: CheckState = .checked
+    /// Opens the delivery report in Activity when there are findings or the check could not finish.
     var seeReport: (() -> Void)? = nil
+
+    static func checkState(for deliveries: [DeliveredFile], outputs: [URL]) -> CheckState {
+        guard !outputs.isEmpty else { return .checked }
+        if deliveries.isEmpty || deliveries.allSatisfy(\.isNotChecked) {
+            return .notChecked
+        }
+        let writtenURLs = Set(outputs.map(\.standardizedFileURL))
+        let checkedURLs = Set(deliveries.map(\.url))
+        let allWrittenPassed = writtenURLs.isSubset(of: checkedURLs)
+            && deliveries.allSatisfy { file in
+                file.fileState == .unchanged
+                    && !file.isNotChecked
+                    && !file.isPartlyChecked
+                    && file.record.report.outcome == .passed
+            }
+        return allWrittenPassed ? .checked : .partlyChecked
+    }
 }
 
 /// Holds and auto-expires the latest `ExportSuccessNotice` after an export completes.
@@ -82,14 +107,28 @@ final class ExportSuccessCenter: ObservableObject {
         retry: (() -> Void)? = nil,
         seeReport: (() -> Void)? = nil
     ) {
+        let checkNote: String? = if result.report.done > 0 && result.findingsCount == 0 {
+            switch result.checkState {
+            case .checked: nil
+            case .notChecked: "Not checked."
+            case .partlyChecked: "Partly checked."
+            }
+        } else {
+            nil
+        }
+        let detail = [detailOverride ?? result.report.detail, checkNote]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
         present(ExportSuccessNotice(
             title: titleOverride ?? result.report.title,
-            detail: detailOverride ?? result.report.detail,
+            detail: detail,
             outputs: result.outputs,
             outcome: result.report.outcome,
             retry: retry,
             findingsCount: result.findingsCount,
             warnings: result.report.warnings,
+            checkState: result.checkState,
             seeReport: seeReport
         ))
     }
@@ -98,6 +137,7 @@ final class ExportSuccessCenter: ObservableObject {
         outputs: [URL],
         summary: String? = nil,
         findingsCount: Int = 0,
+        checkState: ExportSuccessNotice.CheckState = .checked,
         seeReport: (() -> Void)? = nil
     ) {
         let title = "Export Complete"
@@ -111,6 +151,9 @@ final class ExportSuccessCenter: ObservableObject {
         if findingsCount > 0 {
             let checkText = "\(DeliveredFile.thingsToCheckPhrase(findingsCount))."
             detail = baseDetail.isEmpty ? checkText : "\(baseDetail) · \(checkText)"
+        } else if checkState != .checked {
+            let checkText = checkState == .notChecked ? "Not checked." : "Partly checked."
+            detail = baseDetail.isEmpty ? checkText : "\(baseDetail) · \(checkText)"
         } else {
             detail = baseDetail
         }
@@ -119,6 +162,7 @@ final class ExportSuccessCenter: ObservableObject {
             detail: detail,
             outputs: outputs,
             findingsCount: findingsCount,
+            checkState: checkState,
             seeReport: seeReport
         ))
     }
@@ -251,8 +295,21 @@ struct ExportSuccessBanner: View {
     private func bannerCard(for notice: ExportSuccessNotice) -> some View {
         let shape = RoundedRectangle(cornerRadius: LuttyTheme.panelCornerRadius)
         let hasFindings = notice.outcome == .done && (notice.findingsCount > 0 || !notice.warnings.isEmpty)
-        let iconName = hasFindings ? "exclamationmark.triangle.fill" : ExportRunStyle.icon(notice.outcome)
-        let accentTint = hasFindings ? LuttyTheme.warning : ExportRunStyle.tint(notice.outcome)
+        let isUnverified = notice.outcome == .done && !hasFindings && notice.checkState != .checked
+        let iconName: String = if hasFindings {
+            "exclamationmark.triangle.fill"
+        } else if isUnverified {
+            "info.circle"
+        } else {
+            ExportRunStyle.icon(notice.outcome)
+        }
+        let accentTint: Color = if hasFindings {
+            LuttyTheme.warning
+        } else if isUnverified {
+            LuttyTheme.secondary
+        } else {
+            ExportRunStyle.tint(notice.outcome)
+        }
         return HStack(spacing: 10) {
             Image(systemName: iconName)
                 .font(LuttyTheme.largeIconRegularFont)

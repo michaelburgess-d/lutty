@@ -311,8 +311,10 @@ extension ProductionExport {
         aspect: String,
         includeLocation: Bool,
         settings: [String: String],
-        progress: (@Sendable (Progress) async -> Void)? = nil
+        progress: (@Sendable (Progress) async -> Void)? = nil,
+        onActivity: (@Sendable (String) -> Void)? = nil
     ) async throws -> StagedCarouselSplit {
+        onActivity?("preparing")
         let (configuration, slideCount, ext) = try validateCarouselSplitRequest(
             source: source, grade: grade, destinations: destinations,
             preset: preset, aspect: aspect, settings: settings
@@ -363,6 +365,7 @@ extension ProductionExport {
         var quality = initialPlan.jpegQuality ?? 0.85
         for attempt in 0..<6 {
             try Task.checkCancellation()
+            onActivity?("image encoding")
             for staged in stagedFiles { try folder.requireUnused(staged) }
             let attemptQuality = quality
             typealias SlideResult = (index: Int, failure: (any Error)?)
@@ -382,6 +385,7 @@ extension ProductionExport {
                                     stripGPS: initialPlan.stripGPS, tiffCompression: initialPlan.tiffCompression,
                                     stillHDR: initialPlan.stillHDR, sourceProperties: inputs.value.properties)
                             }
+                            onActivity?("image encoding")
                             return (index, nil)
                         } catch {
                             return (index, error)
@@ -409,6 +413,7 @@ extension ProductionExport {
             for staged in stagedFiles {
                 try folder.discard(staged)
             }
+            onActivity?("retrying")
             await progress?(.retrying)
         }
         let verified = try stagedFiles.map { try folder.verifiedFile($0) }
@@ -417,8 +422,10 @@ extension ProductionExport {
         expectation.width = split.slideWidth
         expectation.height = split.slideHeight
         var slides: [StagedCarouselSlide] = []
+        onActivity?("file verification")
         for (url, file) in zip(stagedFiles, verified) {
-            let delivery = try await DeliveryRecord.beforeDelivery(of: url, expecting: expectation)
+            let delivery = try await DeliveryRecord.beforeDelivery(of: url, expecting: expectation,
+                                                                   onProgress: { onActivity?("file verification") })
             slides.append(StagedCarouselSlide(stagedURL: url, identity: file.identity, bytes: file.size, delivery: delivery))
         }
         return StagedCarouselSplit(slides: slides, split: split, warnings: smartMaskWarnings + initialPlan.warnings)
