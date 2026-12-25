@@ -26,11 +26,12 @@ package struct CompositeEditedSound: @unchecked Sendable {
         }
     }
 
-    /// The adjustments to play. A player can't go above the file's own level, so a level over 100% is added to the gain.
+    /// The adjustments to play. A player can't go above the file's own level, so a level over 100% is added to the gain,
+    /// which can then be above what a person can set.
     package static func previewEdits(_ edits: AudioEdits, baseGain: Double) -> AudioEdits {
         guard baseGain > 1 else { return edits }
         var raised = edits
-        raised.gainDB = min(AudioEdits.gainRange.upperBound, edits.gainDB + 20 * log10(baseGain))
+        raised.gainDB += 20 * log10(baseGain)
         return raised
     }
 
