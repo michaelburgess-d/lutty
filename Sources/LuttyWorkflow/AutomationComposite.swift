@@ -12,6 +12,14 @@ import LuttyUnify
 /// Each step holds one committed Composite setting or scene action (`layout`, `output`, `audio`, `titleCard`,
 /// `layoutStudio`, `partStyle`, `applyRegions`, `cleanupPreset`, `scenes`, or `titleCardLength`) so the App and CLI replay identical deterministic project states.
 public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendable {
+    /// Whether this step needs a version 20 workflow.
+    var changesScenes: Bool {
+        switch change {
+        case .scenes, .titleCardLength: true
+        default: false
+        }
+    }
+
     public enum Change: Codable, Equatable, Sendable {
         case layout(layoutID: String, atSeconds: Double?)
         case output(CompositeOutputSettings)

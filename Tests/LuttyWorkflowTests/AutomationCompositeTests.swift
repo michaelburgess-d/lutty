@@ -103,10 +103,15 @@ struct AutomationCompositeTests {
         scenes[0].titleCard?.title = "Chapter 2"
         scenes[1].cameraSourceID = "missing-source"
         scenes[1].layoutID = "missing-layout"
-        let edited = try Self.saved(steps(shifting: true) + [
+        let edits = try Self.saved(steps(shifting: true) + [
             AutomationCompositeStep(title: "Edit Title Card", change: .scenes(scenes, layouts: [])),
             AutomationCompositeStep(title: "Change Title Card Length", change: .titleCardLength(seconds: 4, atSeconds: 0)),
-        ]).applyingComposite(to: base)
+        ])
+        // An older Lutty can't read these two, so the file has to say it needs a newer one.
+        #expect(workflow.version == 12)
+        #expect(edits.version == 20)
+        for step in edits.composite.suffix(2) { #expect(try Self.saved([step]).version == 20) }
+        let edited = try edits.applyingComposite(to: base)
         #expect(edited.scenes.first?.titleCard?.title == "Chapter 2")
         #expect(edited.scenes[1].cameraSourceID == nil)
         #expect(edited.scenes[1].layoutID == "presenter")
