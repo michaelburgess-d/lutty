@@ -487,6 +487,7 @@ struct LuttyCLI {
         "history list",
         "notes get",
         "edit snapshot list",
+        "media copy list",
         "audio profile",
         "grade match show",
         "export preflight",

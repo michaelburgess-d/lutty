@@ -77,6 +77,10 @@ struct WorkspaceOperation {
             var operation = self
             return try operation.editSnapshots()
         }
+        if id == "media copy list" {
+            var operation = self
+            return try operation.virtualCopies()
+        }
         if id == "notes get" {
             var operation = self
             return try operation.editNotes()
@@ -293,6 +297,8 @@ struct WorkspaceOperation {
             return try await editReelCover()
         case "edit snapshot create", "edit snapshot restore", "edit snapshot delete":
             return try editSnapshots()
+        case "media copy create", "media copy delete":
+            return try virtualCopies()
         case "notes get", "notes set", "notes clear":
             return try editNotes()
         case "recipe save":

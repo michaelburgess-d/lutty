@@ -48,7 +48,8 @@ enum AdditionalCommands {
         if let marks = state.marks { referenced.formUnion(marks.keys) }
         if let enhance = state.enhanceByFile { referenced.formUnion(enhance.keys) }
         if let snapshots = state.editSnapshots { referenced.formUnion(snapshots.keys) }
-        return referenced.filter { !FileManager.default.fileExists(atPath: $0) }.sorted()
+        // A virtual copy is missing when its file is, and comes back with it.
+        return Set(referenced.map(VirtualCopyKey.sourcePath)).filter { !FileManager.default.fileExists(atPath: $0) }.sorted()
     }
 
     private static func allReferencedPaths(in state: WorkspaceState) -> Set<String> {
@@ -182,28 +183,38 @@ enum AdditionalCommands {
             }
         }
         for target in targets {
-            state.files.removeAll { $0 == target }
-            state.dropped.removeAll { $0 == target }
-            state.selected.removeAll { $0 == target }
-            if state.current == target { state.current = state.pictures.first }
-            state.decisions.removeValue(forKey: target)
-            state.history?.removeReferences(to: target)
-            state.inheritedDefaults?.removeValue(forKey: target)
-            state.momentsByFile?.removeValue(forKey: target)
-            state.enhanceByFile?.removeValue(forKey: target)
-            state.marks?.removeValue(forKey: target)
-            state.postNotes?.removeValue(forKey: target)
-            state.setSnapshots([], for: target)
-            state.cameraFacts?.removeValue(forKey: target)
-            if var orders = state.profileGridOrder {
-                for (folderKey, list) in orders {
-                    let filtered = list.filter { $0 != target }
-                    orders[folderKey] = filtered.isEmpty ? nil : filtered
-                }
-                state.profileGridOrder = orders.isEmpty ? nil : orders
-            }
-            state.cameraLogTags?.removeValue(forKey: target)
+            for copy in state.virtualCopyPaths(of: target) { forget(copy, in: &state) }
+            forget(target, in: &state)
         }
+        let remaining = missingPaths(in: state)
+        return (["dismissed": targets, "remaining": remaining], targets.isEmpty ? nil : state)
+    }
+
+    /// Takes `target` out of the workspace with everything saved for it.
+    static func forget(_ target: String, in state: inout WorkspaceState) {
+        state.files.removeAll { $0 == target }
+        state.dropped.removeAll { $0 == target }
+        state.selected.removeAll { $0 == target }
+        if state.current == target { state.current = state.pictures.first }
+        state.decisions.removeValue(forKey: target)
+        state.history?.removeReferences(to: target)
+        state.inheritedDefaults?.removeValue(forKey: target)
+        state.momentsByFile?.removeValue(forKey: target)
+        state.enhanceByFile?.removeValue(forKey: target)
+        state.marks?.removeValue(forKey: target)
+        state.postNotes?.removeValue(forKey: target)
+        state.setSnapshots([], for: target)
+        state.cameraFacts?.removeValue(forKey: target)
+        if var orders = state.profileGridOrder {
+            for (folderKey, list) in orders {
+                let filtered = list.filter { $0 != target }
+                orders[folderKey] = filtered.isEmpty ? nil : filtered
+            }
+            state.profileGridOrder = orders.isEmpty ? nil : orders
+        }
+        state.cameraLogTags?.removeValue(forKey: target)
+        state.virtualCopies?.removeValue(forKey: target)
+        if state.virtualCopies?.isEmpty == true { state.virtualCopies = nil }
         if state.history?.isEmpty == true { state.history = nil }
         if state.inheritedDefaults?.isEmpty == true { state.inheritedDefaults = nil }
         if state.momentsByFile?.isEmpty == true { state.momentsByFile = nil }
@@ -212,8 +223,6 @@ enum AdditionalCommands {
         if state.postNotes?.isEmpty == true { state.postNotes = nil }
         if state.cameraFacts?.isEmpty == true { state.cameraFacts = nil }
         if state.cameraLogTags?.isEmpty == true { state.cameraLogTags = nil }
-        let remaining = missingPaths(in: state)
-        return (["dismissed": targets, "remaining": remaining], targets.isEmpty ? nil : state)
     }
 
     static func recordFolder(in state: inout WorkspaceState) {
@@ -326,6 +335,7 @@ enum AdditionalCommands {
         if let mark = state.marks?.removeValue(forKey: old) { state.marks?[new] = mark }
         if let notes = state.postNotes?.removeValue(forKey: old) { state.postNotes?[new] = notes }
         if let snapshots = state.editSnapshots?.removeValue(forKey: old) { state.editSnapshots?[new] = snapshots }
+        if let copy = state.virtualCopies?.removeValue(forKey: old) { state.virtualCopies?[new] = copy }
         // With its stars known, the file is not new, so a mark that was cleared stays cleared.
         if let facts = state.cameraFacts?.removeValue(forKey: old) { state.cameraFacts?[new] = facts }
         if var orders = state.profileGridOrder {
@@ -339,6 +349,10 @@ enum AdditionalCommands {
         state.dropped = state.dropped.map { $0 == old ? new : $0 }
         state.selected = state.selected.map { $0 == old ? new : $0 }
         if state.current == old { state.current = new }
+        for copy in state.virtualCopyPaths(of: old) {
+            guard let id = VirtualCopyKey.parts(of: copy)?.id else { continue }
+            moveAsset(from: copy, to: VirtualCopyKey.path(copying: new, id: id), in: &state)
+        }
     }
 
     private static func debugInfo(_ command: Invocation, state: WorkspaceState) throws -> [String: String] {
@@ -351,7 +365,7 @@ enum AdditionalCommands {
             "macOS": "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
             "workspace": [
                 "mediaCount": state.pictures.count,
-                "missingMediaCount": state.files.count { !manager.fileExists(atPath: $0) },
+                "missingMediaCount": state.files.count { !VirtualCopyKey.isCopy($0) && !manager.fileExists(atPath: $0) },
                 "selectionCount": state.selected.count,
                 "lookCount": state.looks.count,
                 "decisionCount": state.decisions.count,

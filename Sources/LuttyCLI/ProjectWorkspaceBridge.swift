@@ -126,6 +126,16 @@ enum ProjectWorkspaceBridge {
             }
             return
         }
+        if commandID.hasPrefix("media copy ") {
+            guard manifest.kind == .mediaEdit else {
+                throw CLIError.failed(
+                    "E_PROJECT_KIND_MISMATCH",
+                    "Project '\(manifest.name)' is a \(manifest.kind.displayName) project. "
+                        + "Virtual copies can only be made in a Photo & Video project."
+                )
+            }
+            return
+        }
         if commandID.hasPrefix("export ") {
             guard manifest.kind.supportsExportTab else {
                 throw CLIError.failed(
@@ -297,6 +307,15 @@ enum ProjectWorkspaceBridge {
             state.decisions[key] = decision(from: edit)
         }
 
+        // Other kinds of project use whole files, so a copy that an earlier kind left behind stays saved but unlisted.
+        let copies = snapshot.edits.compactMap { path, edit in
+            edit.virtualCopy.map { (LibraryPathKey.normalizedFilePath(path), $0) }
+        }
+        if !copies.isEmpty {
+            state.virtualCopies = Dictionary(copies) { $1 }
+            if opened.manifest.kind == .mediaEdit { state.showVirtualCopies() }
+        }
+
         if let momentsByFile = snapshot.momentsByFile, !momentsByFile.isEmpty {
             var hydratedMoments: [String: ClipMoments] = [:]
             for (rawPath, record) in momentsByFile where !record.moments.moments.isEmpty {
@@ -449,12 +468,15 @@ enum ProjectWorkspaceBridge {
             if decisions[file] == nil { decisions[file] = updated.decision(file) }
         }
         let savedSnapshots = snapshots
+        // So does a virtual copy, which is saved only as an edit.
+        let copies = updated.virtualCopies ?? [:]
+        for file in copies.keys where decisions[file] == nil { decisions[file] = updated.decision(file) }
         // Compare converted edits rather than decisions, so that a row in an older form is still rewritten.
         let converted = concurrentMap(Array(decisions), width: 4, minimumCount: 256) { entry in
             let key = LibraryPathKey.normalizedFilePath(entry.key)
             var edit = libraryEdit(from: entry.value, preserving: previousEdits[key])
             edit.snapshots = savedSnapshots[key]
-            edit.virtualCopy = previousEdits[key]?.virtualCopy
+            edit.virtualCopy = copies[key]
             return (key: key, edit: edit, isChanged: previousEdits[key] != edit)
         }
         var nextEdits: [String: (edit: LibrarySnapshot.Edit, isChanged: Bool)] = [:]
@@ -619,7 +641,7 @@ enum ProjectWorkspaceBridge {
         nextMediaItems.reserveCapacity(updated.files.count)
 
         let nextPaths = updated.files.map(LibraryPathKey.normalizedFilePath).filter {
-            !$0.isEmpty && seenPaths.insert($0).inserted
+            !$0.isEmpty && !VirtualCopyKey.isCopy($0) && seenPaths.insert($0).inserted
         }
         let newPaths = nextPaths.filter { existingByPath[$0] == nil }
         let newRefs = ProjectPathResolver.makeMediaRefs(
@@ -927,6 +949,7 @@ enum ProjectWorkspaceBridge {
                     // An edit can name other files, such as the one its colours were matched to.
                     update.decisions = before.state.decisions
                     update.editSnapshots = before.state.editSnapshots
+                    update.virtualCopies = before.state.virtualCopies
                 }
                 try await persistWorkspaceState(
                     update, previous: before.state, previousSnapshot: before.snapshot, into: &opened)

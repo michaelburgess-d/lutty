@@ -923,8 +923,7 @@ final class CullController: ObservableObject {
             groupingPending = true
             return
         }
-        // A virtual copy is the same picture as its file, not another one from the burst.
-        let urls = analyzedMedia.filter { !VirtualCopyKey.isCopy($0.path) }
+        let urls = analyzedMedia
         let snapshot = analyses
         let sensitivity = sensitivity
         let cache = featurePrintCache

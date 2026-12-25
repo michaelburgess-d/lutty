@@ -309,9 +309,9 @@ enum AutomationCommands {
     }
 
     private static func isReadableRegularFile(_ path: String) -> Bool {
-        let url = URL(fileURLWithPath: path)
+        let url = URL(fileURLWithPath: path).mediaFile
         return (try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-            && FileManager.default.isReadableFile(atPath: path)
+            && FileManager.default.isReadableFile(atPath: url.path)
     }
 
     private static func resolveScopeFiles(
@@ -510,8 +510,8 @@ enum AutomationCommands {
         ) async throws -> Result {
             try Task.checkCancellation()
             let source = URL(fileURLWithPath: file)
-            guard try source.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
-                  FileManager.default.isReadableFile(atPath: file) else {
+            guard try source.mediaFile.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
+                  FileManager.default.isReadableFile(atPath: source.mediaFile.path) else {
                 throw LuttyError.message("The source is unavailable.")
             }
             let video = GradeEngine.isVideo(source)
@@ -580,8 +580,8 @@ enum AutomationCommands {
                 throw LuttyError.message("Branched workflow graphs must be evaluated with applyGraph.")
             }
             let source = URL(fileURLWithPath: file)
-            guard try source.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
-                  FileManager.default.isReadableFile(atPath: file) else {
+            guard try source.mediaFile.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
+                  FileManager.default.isReadableFile(atPath: source.mediaFile.path) else {
                 throw LuttyError.message("The source is unavailable.")
             }
             let video = GradeEngine.isVideo(source)

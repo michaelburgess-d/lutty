@@ -148,6 +148,8 @@ struct WorkspaceState: Codable {
     var postNotes: [String: PostNotes]?
     /// Named copies of each file's earlier edits, newest first.
     var editSnapshots: [String: [EditSnapshot]]?
+    /// The second versions of files, by the path that stands for each. Only a project has any.
+    var virtualCopies: [String: VirtualCopy]?
     /// Custom Profile Grid drag order keyed by folder path (plan 86).
     var profileGridOrder: [String: [String]]?
     var filter = Filter()
@@ -168,7 +170,7 @@ struct WorkspaceState: Codable {
     enum CodingKeys: String, CodingKey {
         case folder, files, dropped, removed, selected, current, looks, decisions, history, momentsByFile, filter, view, transport, jobs
         case recentFolders, folderDefaults, inheritedDefaults, pausedExportVolumes, marks, cameraLogTags, enhanceByFile, placeNames
-        case postNotes, editSnapshots, profileGridOrder, cameraFacts, stream, compositeProject, recordAttachments
+        case postNotes, editSnapshots, virtualCopies, profileGridOrder, cameraFacts, stream, compositeProject, recordAttachments
         case storedLastExport = "lastExport"
     }
 
@@ -540,10 +542,10 @@ struct WorkspaceState: Codable {
         // Read each name and date once. The comparator runs about twelve times per file in a full library.
         let candidates = pictures.compactMap { file -> (path: String, name: String, modified: Date?)? in
             let url = URL(filePath: file, directoryHint: .notDirectory)
-            let name = url.lastPathComponent
+            let name = url.itemName
             guard library.matches(name: name, isVideo: GradeEngine.isVideo(url), mark: mark(for: file)) else { return nil }
             guard byDate else { return (file, name, nil) }
-            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey])
+            let values = try? url.mediaFile.resourceValues(forKeys: [.contentModificationDateKey])
             return (file, name, values?.contentModificationDate ?? .distantPast)
         }
         return candidates.sorted { left, right in

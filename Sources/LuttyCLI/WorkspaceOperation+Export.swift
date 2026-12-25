@@ -299,7 +299,7 @@ extension WorkspaceOperation {
             }
             let decision = state.decision(file)
             for ext in formats {
-                let stem = input.deletingPathExtension().lastPathComponent + "__" + ProductionExport.presetFilenameSlug(preset.id)
+                let stem = input.itemStem + "__" + ProductionExport.presetFilenameSlug(preset.id)
                 let output = names.allocate(destination.appending(path: "\(stem).\(ext)"))
                 if preset.id == "prototype" {
                     items.append([
@@ -820,8 +820,8 @@ extension WorkspaceOperation {
         for file in files {
             let input = URL(fileURLWithPath: file)
             var info = stat()
-            if batch, !MediaFiles.isMedia(input) || stat(file, &info) != 0 || (info.st_mode & S_IFMT) != S_IFREG
-                || !FileManager.default.isReadableFile(atPath: file) {
+            if batch, !MediaFiles.isMedia(input) || stat(input.mediaFile.path, &info) != 0 || (info.st_mode & S_IFMT) != S_IFREG
+                || !FileManager.default.isReadableFile(atPath: input.mediaFile.path) {
                 skipped.append(file)
                 if automation != nil {
                     workflowSkipped.append(["file": file, "error": "The source is unavailable or its format is unsupported."])
@@ -1033,7 +1033,7 @@ extension WorkspaceOperation {
                GradeEngine.isVideo(input),
                (preparedDecision.timeline?.hasRetimeEdits ?? false) == false {
                 let prepared = try? await MediaFormats.prepareVideoWithWarnings(input)
-                let asset = prepared?.makeAsset(preciseTiming: true) ?? AVURLAsset(url: input)
+                let asset = prepared?.makeAsset(preciseTiming: true) ?? AVURLAsset(url: input.mediaFile)
                 if let track = try? await asset.loadTracks(withMediaType: .video).first {
                     let fps = Double((try? await track.load(.nominalFrameRate)) ?? 0)
                     let minFrame = try? await track.load(.minFrameDuration)
@@ -1148,7 +1148,7 @@ extension WorkspaceOperation {
                     let fallbackExt = (GradeEngine.isVideo(item.input)
                         ? outputSpec.entry.preset.video.first
                         : outputSpec.entry.preset.still.first) ?? "out"
-                    let stem = item.input.deletingPathExtension().lastPathComponent + "__" + ProductionExport.presetFilenameSlug(outputSpec.entry.preset.id)
+                    let stem = item.input.itemStem + "__" + ProductionExport.presetFilenameSlug(outputSpec.entry.preset.id)
                     let output = names.allocate(item.destination.appending(path: "\(stem).\(fallbackExt)"))
                     jobs.append(.init(
                         file: item.file,
@@ -1171,7 +1171,7 @@ extension WorkspaceOperation {
                 }
                 let splitCount = requestedCarouselSlides(in: outputSpec.settings)
                 if let splitCount, !GradeEngine.isVideo(item.input), let ext = outputSpec.formats.first {
-                    let stem = item.input.deletingPathExtension().lastPathComponent + "__" + ProductionExport.presetFilenameSlug(outputSpec.entry.preset.id)
+                    let stem = item.input.itemStem + "__" + ProductionExport.presetFilenameSlug(outputSpec.entry.preset.id)
                     let outputs = (1...splitCount).map { slideIndex in
                         names.allocateNumbered(in: item.destination, index: slideIndex, total: splitCount,
                                                stem: stem, ext: ext)
@@ -1197,7 +1197,7 @@ extension WorkspaceOperation {
                     continue
                 }
                 for ext in outputSpec.formats {
-                    let stem = item.input.deletingPathExtension().lastPathComponent + "__" + ProductionExport.presetFilenameSlug(outputSpec.entry.preset.id)
+                    let stem = item.input.itemStem + "__" + ProductionExport.presetFilenameSlug(outputSpec.entry.preset.id)
                     let output = names.allocate(item.destination.appending(path: "\(stem).\(ext)"))
                     jobs.append(.init(
                         file: item.file,
@@ -1416,7 +1416,7 @@ extension WorkspaceOperation {
             throw CLIError.usage("carouselSlides must be between \(CarouselSplitPlan.slideRange.lowerBound) and \(CarouselSplitPlan.slideRange.upperBound).")
         }
 
-        let stem = input.deletingPathExtension().lastPathComponent
+        let stem = input.itemStem
         let defaultDir = input.deletingLastPathComponent()
             .appending(path: "export", directoryHint: .isDirectory)
             .appending(path: "\(stem)__carousel", directoryHint: .isDirectory)
@@ -1642,8 +1642,8 @@ extension WorkspaceOperation {
         for file in files {
             let input = URL(fileURLWithPath: file)
             var info = stat()
-            if !MediaFiles.isMedia(input) || stat(file, &info) != 0 || (info.st_mode & S_IFMT) != S_IFREG
-                || !FileManager.default.isReadableFile(atPath: file) {
+            if !MediaFiles.isMedia(input) || stat(input.mediaFile.path, &info) != 0 || (info.st_mode & S_IFMT) != S_IFREG
+                || !FileManager.default.isReadableFile(atPath: input.mediaFile.path) {
                 let reason = "The source is unavailable or its format is unsupported."
                 skippedEntries.append(["file": file, "reason": reason])
                 if automation != nil { workflowSkipped.append(["file": file, "error": reason]) }

@@ -485,6 +485,57 @@ def project_relink_folder(cli, root):
     assert [item["id"] for item in status["items"]] == ids and status["missingCount"] == 0, status
 
 
+@scenario(name="virtual_copies", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("project", "edit"))
+def virtual_copies(cli, root):
+    """A copy has its own edit and exports it under its own name, follows a relinked file, and never touches the original."""
+    folder = root / "shoot"
+    folder.mkdir()
+    photo = folder / "IMG_0001.png"
+    tiny_png(photo, rgb=(180, 90, 60))
+    project = root / "Shoot.luttyproj"
+    cli.call("project", "init", project, "--kind", "edit", "--folder", folder, without_workspace=True)
+    call = lambda *args, **kw: _pcall(cli, project, *args, **kw)
+    exposure = lambda file: call("picture", "show", "--file", file)["picture"]["exposure"]
+    copies = lambda: call("media", "copy", "list", "--file", photo)["copies"]
+
+    call("picture", "set", '{"exposure":0.5}', "--file", photo)
+    copy = call("media", "copy", "create", "--name", "Dark", "--file", photo)["copies"][0]["file"]
+    call("media", "copy", "create", "--name", "dark", "--file", photo, expected=("E_INVALID", 1))
+    assert exposure(copy) == 0.5
+    call("picture", "set", '{"exposure":-2}', "--file", copy)
+    assert (exposure(photo), exposure(copy)) == (0.5, -2)
+    assert [item["name"] for item in call("media", "list")["items"]] == ["IMG_0001.png", "IMG_0001.png · Dark"]
+    # The project's list of files names only real ones.
+    assert "lutty-vc" not in (project / "project.json").read_text()
+
+    # Each version exports its own picture under its own name.
+    call("media", "select", photo, copy)
+    out = root / "out"
+    call("export", "batch", out, "--scope", "selection")
+    made = {path.name: path.read_bytes() for path in out.iterdir() if path.is_file()}
+    dark = [data for name, data in made.items() if name.startswith("IMG_0001 - Dark")]
+    assert len(made) == 2 and len(dark) == 1 and len(set(made.values())) == 2, sorted(made)
+
+    # A reset leaves the copy in place, and a file that is missing takes its copy along when it is found.
+    call("media", "mark", "reject", "--scope", "current")
+    call("edit", "reset", "--file", copy)
+    assert [c["name"] for c in copies()] == ["Dark"] and exposure(copy) == 0
+    call("picture", "set", '{"exposure":-1}', "--file", copy)
+    moved = folder / "copied.png"
+    shutil.copyfile(photo, moved)
+    photo.unlink()
+    assert [item["path"] for item in call("media", "missing", "list")["missing"]] == [str(photo)]
+    call("media", "missing", "relink", photo, moved)
+    photo = moved
+    [found] = copies()
+    assert found["name"] == "Dark" and (exposure(photo), exposure(found["file"])) == (0.5, -1)
+    marks = {item["name"]: item["mark"] for item in call("media", "list")["items"]}
+    assert marks["copied.png · Dark"] == "reject" and marks["copied.png"] == "unmarked", marks
+
+    call("media", "copy", "delete", "--name", "Dark", "--file", photo)
+    assert copies() == [] and photo.exists() and exposure(photo) == 0.5
+
+
 @scenario(name="edit_snapshots", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("project", "edit"))
 def edit_snapshots(cli, root):
     """Named copies of an edit outlast later edits, a reset and a relink, and come back as one step."""

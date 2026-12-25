@@ -7851,6 +7851,21 @@
       "inCLIdoc": true
     },
     {
+      "id": "media copy list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media copy create",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media copy delete",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "media missing list",
       "inCapabilities": true,
       "inCLIdoc": true
