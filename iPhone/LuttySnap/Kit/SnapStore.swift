@@ -8,6 +8,15 @@ struct SentItem: Codable, Equatable, Identifiable, Sendable {
     var isVideo: Bool
     var date: Date
     var edit: SnapEdit
+    var origin: PhotoOrigin?
+}
+
+/// What lets a Mac find the same original, because `photo` means something on this phone only.
+struct PhotoOrigin: Codable, Equatable, Sendable {
+    var originalFilename: String?
+    var creationDate: Date?
+    /// Only when iCloud Photos is on.
+    var cloudIdentifier: String?
 }
 
 /// What Snap remembers between launches. It holds names and choices, never pictures, and stays on the phone.

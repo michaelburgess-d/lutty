@@ -95,7 +95,7 @@ def iphone(*options, configuration="Release"):
     log.parent.mkdir(parents=True, exist_ok=True)
     environment = {**os.environ, "DEVELOPER_DIR": str(XCODE)}
     command = ["xcodebuild", "-project", SNAP / "LuttySnap.xcodeproj", "-scheme", "LuttySnap", "-configuration", configuration,
-               "-destination", "generic/platform=iOS", "-derivedDataPath", ROOT / ".build" / "snap-xcode", "-jobs", "4",
+               "-destination", "generic/platform=iOS", "-derivedDataPath", ROOT / ".build" / "snap-xcode", "-jobs", "3",
                "-skipMacroValidation", *(options or ["CODE_SIGNING_ALLOWED=NO"]), "build"]
     with open(log, "w") as file:
         code = subprocess.run([str(part) for part in command], cwd=ROOT, env=environment, stdout=file, stderr=file).returncode

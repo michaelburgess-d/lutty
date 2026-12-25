@@ -52,10 +52,12 @@ import UniformTypeIdentifiers
         let store = SnapStore(folder: place)
         try await store.learn(SnapEdit(look: "warm", strength: 0.6, auto: true, shape: .story, trimStart: 1), isVideo: false)
         for number in 0..<205 {
-            try await store.record(SentItem(photo: "\(number)", isVideo: false, date: .now, edit: SnapEdit(look: "mono", trimEnd: 3)))
+            try await store.record(SentItem(photo: "\(number)", isVideo: false, date: .now, edit: SnapEdit(look: "mono", trimEnd: 3),
+                                            origin: PhotoOrigin(originalFilename: "IMG_\(number).HEIC")))
         }
         let again = await SnapStore(folder: place).load()
         check(again.sent.count == 200 && again.sent[0].photo == "204", "Sent keeps the newest 200 after a restart")
+        check(again.sent[0].origin?.originalFilename == "IMG_204.HEIC", "Sent keeps what a Mac needs to find the original")
         check(again.sent[0].edit == SnapEdit(look: "mono", trimEnd: 3), "Sent keeps the look and trim")
         check(again.habits.edit(isVideo: false) == SnapEdit(look: "warm", strength: 0.6, auto: true), "the last look returns without the shape or trim")
         check(again.habits.edit(isVideo: true) == SnapEdit(), "photos and clips remember separately")

@@ -45,7 +45,9 @@ The earlier plan was to bake looks into `.cube` files on the Mac. That doesn't w
 
 `QuickDelivery` already does most of the photo job: it opens a photo, applies a grade, crops around faces, and writes a 1600 px JPEG with only a short list of safe tags. So **build `LuttyCore` for iOS and call it**.
 
-**It builds.** On 25 December 2026 `LuttyCore` and the four modules below it compiled against iOS rules with small changes to 14 files: eight missing `import CoreAudio` lines, two home folder calls, and `#if os(macOS)` around FFmpeg, Spotlight and the folder watcher. This used Mac Catalyst, which runs on the Mac, so it doesn't prove that a phone draws the same picture.
+**It builds.** On 25 December 2026 `LuttyCore` and the four modules below it compiled against iOS rules with small changes to 14 files: eight missing `import CoreAudio` lines, two home folder calls, and `#if os(macOS)` around FFmpeg, Spotlight and the folder watcher. This used Mac Catalyst, which runs on the Mac, so it doesn't prove that a phone draws the same picture. `Scripts/snap/phone.py` settles that once a phone is connected: the phone draws every look, Auto, crop and trim itself, and the results are compared with the Mac's.
+
+**Speed is the open risk.** On a busy Mac on 25 December, a 37-megapixel photo took about 1 s to make and 15 seconds of 4K HDR took 20 s, against 5 s wanted. So Snap starts making the file 0.7 s after the last change, and Share uses it. A look's first use took up to 4 s, and the looks strip gets that over with when an item opens.
 
 **If it won't build in reasonable time,** move the still renderer, looks, Auto and crop into a smaller module that both apps use. Don't write a second renderer.
 
@@ -100,7 +102,7 @@ The Sony part starts after the two-week trial, if it goes well. It adds one more
 
 | Need | When | Recommendation |
 |---|---|---|
-| **Xcode on one Mac.** This one has only Command Line Tools | Stage 0 | mac00. It couldn't be reached on 25 December to check its space or whether Xcode is there. This Mac has 53 GB free, and the streams need 25 of it |
+| **Xcode** | Stage 0 | Done on 25 December: 27.3 on this Mac, without simulators |
 | **The phone, plugged into that Mac** | Stage 0 | A few minutes, with Developer Mode switched on |
 | **Paid Apple account,** US$99 a year | Before the two weeks of real use | Not before. A free account is enough for stages 0 to 2, but the app stops working after 7 days and has to be installed again |
 | **Ten photos and five clips** of the usual kind | Stage 0 | Include Portrait, Live, night, and 4K HDR. They stay out of the repository |
@@ -110,7 +112,7 @@ The Sony part starts after the two-week trial, if it goes well. It adds one more
 - `iPhone/LuttySnap/`, with its own Xcode project that uses the Lutty package by path. `Scripts/dev build` and the Mac release tools stay as they are. Leave `xcode-select` on Command Line Tools and set `DEVELOPER_DIR` for iPhone builds only.
 - iOS 26 or later. There is one user, with one new phone.
 - `Package.swift` needs an iOS platform and a library product for `LuttyCore`. Mac-only code goes behind `#if os(macOS)`. Four streams share that file, so agree the edit with the coordinator first, and check that the Mac output is unchanged.
-- Agents can build, and try most of it in the simulator with sample photos. Speed, colour, the Action button and WhatsApp need the real phone.
+- Agents build and check it with `Scripts/snap` ([how](../iPhone/LuttySnap/README.md)). No simulator is installed, to save disk space. Speed, colour, the Action button and WhatsApp need the real phone.
 - Colours, type and names come from the [design guide](../Docs/DESIGN-GUIDE.md), laid out for one thumb.
 
 ## Checks

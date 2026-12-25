@@ -23,6 +23,8 @@ struct FolderLibrary: SnapLibrary {
 
     func item(_ id: String) async -> LibraryItem? { await recent(limit: 100, hiding: []).first { $0.id == id } }
 
+    func origin(of id: String) async -> PhotoOrigin? { PhotoOrigin(originalFilename: id) }
+
     func thumbnail(_ item: LibraryItem, side: Int) async -> CGImage? {
         try? await FinishPictures().draw(folder.appending(path: item.id), with: Grade())
     }
@@ -94,7 +96,7 @@ final class Screens: UIResponder, UIApplicationDelegate, UIWindowSceneDelegate {
             throw LuttyError.message("Share made nothing.")
         }
         await model.finishSharing(ready, completed: true)
-        guard model.sent.first?.edit.look == "mono", !FileManager.default.fileExists(atPath: ready.file.path) else {
+        guard model.sent.first?.edit.look == "mono", model.sent.first?.origin?.originalFilename == first.id, !FileManager.default.fileExists(atPath: ready.file.path) else {
             throw LuttyError.message("Sharing wasn't remembered, or left its file behind.")
         }
         // Made ahead of time, so Share is quick.

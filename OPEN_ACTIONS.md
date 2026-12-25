@@ -6,7 +6,7 @@ Nothing here stops work. Agents carry on with what each row says happens meanwhi
 
 | Do | Takes | Then | Meanwhile |
 |---|---|---|---|
-| **Plug the iPhone into this Mac**, unlock it, tap Trust, and switch on Settings › Privacy & Security › Developer Mode (it restarts) | 5 min | Snap goes on your phone, and the real speed, colour and heat can be measured | It is built and checked on the Mac |
+| **Plug the iPhone into this Mac**, unlock it, tap Trust, and switch on Settings › Privacy & Security › Developer Mode (it restarts) | 5 min | Snap goes on your phone, and the real speed, colour and heat can be measured | Built and checked on the Mac only |
 | **Sign in to Xcode with your Apple account:** Xcode › Settings › Accounts. Free is enough | 2 min | Apple allows the install. It stops working after 7 days and then has to be installed again | As above |
 | **Put ten photos and five clips in `~/Pictures/Snap Test`:** Portrait, Live, night, 4K HDR, slow motion | 5 min | Colour and awkward files are checked on your own pictures. They stay out of the repository | Lutty's own sample files are used |
 | **Set the Action button** to Shortcut › Open Newest, once Snap is on the phone | 1 min | One press to the newest photo | Open Snap from its icon |
@@ -16,6 +16,7 @@ Nothing here stops work. Agents carry on with what each row says happens meanwhi
 
 | Do | Takes | Settles |
 |---|---|---|
+| **Send yourself clips of about 15, 40, 70 and 100 MB in WhatsApp** | 10 min | WhatsApp's real limit, and so how sharp clips can be. Lutty aims for 16 MB until then |
 | **Record 30 minutes** with your real camera and microphone, clapping at the start and end | 35 min | Whether sound and picture stay together. Correcting drift waits for this |
 | **Join a Zoom or Teams call from a second device** while Lutty Stream is the camera | 15 min | What students see and hear, including echo |
 | **Run the Sony checks,** above all sending photos over the phone's hotspot: [camera-checks](Plans/sony-a7c2/camera-checks.md) | 1 hour | Lutty's receiver has never had a photo from the real camera |

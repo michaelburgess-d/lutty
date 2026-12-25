@@ -395,6 +395,8 @@ final class SnapModel {
 
     private func remember(_ record: SentItem) async {
         guard !record.photo.isEmpty else { return }
+        var record = record
+        record.origin = await library.origin(of: record.photo)
         await keep {
             try await $0.record(record)
             try await $0.keepDraft(nil)

@@ -34,6 +34,7 @@ struct SentView: View {
                                 dismiss()
                                 Task { await model.open(item) }
                             } label: { row(item) }
+                            .foregroundStyle(SnapTheme.primary)
                         }
                         .onDelete { rows in
                             let items = rows.map { model.sent[$0] }

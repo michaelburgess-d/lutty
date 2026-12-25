@@ -5,7 +5,7 @@
 
 Without files it uses Lutty's own samples. Results go to .build/snap/checks.
 """
-import shutil, subprocess, sys
+import re, shutil, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -13,13 +13,23 @@ OUT = ROOT / ".build" / "snap" / "checks"
 SAMPLES = ["Samples/Fixtures/Portrait-PD-Gardner-1863.jpg", "Samples/Extra/Lavender-Stereo-Demo.mp4"]
 # The largest difference allowed at any point, in levels of 255.
 LIMIT = 2
+# The Mac's video encoder writes a slightly different clip each time: two runs of one program measured 41 to 46 dB. So
+# clips are compared as a whole. The drawn pictures above cover the exact colours.
+CLIP_LIMIT = 38
 
 
 def pixels(file):
-    """RGB bytes of a picture, or of the middle frame of a clip."""
-    seek = ["-ss", "0.4"] if file.suffix == ".mp4" else []
-    return subprocess.run(["ffmpeg", "-v", "error", *seek, "-i", str(file), "-frames:v", "1", "-f", "rawvideo",
+    """RGB bytes of a picture."""
+    return subprocess.run(["ffmpeg", "-v", "error", "-i", str(file), "-frames:v", "1", "-f", "rawvideo",
                            "-pix_fmt", "rgb24", "-"], check=True, capture_output=True).stdout
+
+
+def likeness(a, b):
+    """The least alike frame of two clips, in dB. Identical clips are infinite."""
+    done = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(a), "-i", str(b), "-lavfi", "[0:v][1:v]psnr", "-f", "null", "-"],
+                          capture_output=True, text=True)
+    found = re.search(r"min:(\S+)", done.stderr)
+    return float(found[1]) if done.returncode == 0 and found else 0
 
 
 def compare(ours, mac):
@@ -35,6 +45,11 @@ def compare(ours, mac):
         if not (mac / name).exists():
             print(f"FAIL {name} is missing on the Mac side")
             failed += 1
+            continue
+        if file.suffix == ".mp4":
+            least = likeness(file, mac / name)
+            failed += least < CLIP_LIMIT
+            print(f"{'ok  ' if least >= CLIP_LIMIT else 'FAIL'} {name}: every frame at least {least} dB alike")
             continue
         a, b = pixels(file), pixels(mac / name)
         worst = max((abs(x - y) for x, y in zip(a, b)), default=0) if len(a) == len(b) and a else 255

@@ -23,6 +23,7 @@ protocol SnapLibrary: Sendable {
     /// Newest first, without screenshots and the items in `hidden`.
     func recent(limit: Int, hiding hidden: Set<String>) async -> [LibraryItem]
     func item(_ id: String) async -> LibraryItem?
+    func origin(of id: String) async -> PhotoOrigin?
     func thumbnail(_ item: LibraryItem, side: Int) async -> CGImage?
     /// A readable copy of the item as it looks in Photos now. It may come from iCloud, with progress from 0 to 1.
     func file(for item: LibraryItem, into folder: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> URL
@@ -74,6 +75,13 @@ struct PhotosLibrary: SnapLibrary {
     }
 
     func item(_ id: String) async -> LibraryItem? { Self.asset(id).map(Self.item) }
+
+    func origin(of id: String) async -> PhotoOrigin? {
+        guard let asset = Self.asset(id) else { return nil }
+        let cloud = try? PHPhotoLibrary.shared().cloudIdentifierMappings(forLocalIdentifiers: [id])[id]?.get()
+        return PhotoOrigin(originalFilename: PHAssetResource.assetResources(for: asset).first?.originalFilename,
+                           creationDate: asset.creationDate, cloudIdentifier: cloud?.stringValue)
+    }
 
     func thumbnail(_ item: LibraryItem, side: Int) async -> CGImage? {
         guard let asset = Self.asset(item.id) else { return nil }
