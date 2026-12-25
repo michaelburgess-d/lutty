@@ -2,6 +2,8 @@
 
 Give every shot on the timeline its own volume in dB, set by dragging a line on the audio lane or with a slider, and heard identically in preview and export. The owner accepted this plan and its recommended choices for work after the UX overhaul release ([DECISIONS §5](../DECISIONS.md)).
 
+**Stages 1–3 are built** (25 December 2026, `stream/recording`). Left: listening, hover, cursor and VoiceOver checks by a person, and the checks this plan lists that need real footage.
+
 Line numbers are from `experiment/ux-overhaul` at `7f12954` and will drift, so trust the names. The plan comes from reading the code; nothing was built or run. **[inferred]** marks a conclusion to confirm before relying on it.
 
 ## Why
