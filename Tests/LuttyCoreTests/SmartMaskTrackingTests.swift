@@ -715,6 +715,34 @@ struct SmartMaskTrackingMediaTests {
         #expect(shown.map(\.end).first.map { abs($0 - 0.6) < 0.01 } == true, "\(shown)")
         #expect(shown.map(\.start).last.map { abs($0 - 0.4) < 0.01 } == true, "\(shown)")
 
+        // A late-starting picture track (frames only on 0.4...1.0) is neither untracked nor falsely blank before 0.4.
+        let lateShown = TimelineEdits().timeMap(sourceDuration: CMTime(value: 1, timescale: 1))
+            .shownSourceRanges(excluding: [], within: MaskTrackRange(start: 0.4, end: 1.0))
+        #expect(lateShown.count == 1 && abs(lateShown[0].start - 0.4) < 1e-6 && abs(lateShown[0].end - 1.0) < 1e-6)
+        let lateFrames = (4...9).map { idx in
+            MaskTrackStore.compressFrame(
+                pts: CMTime(value: CMTimeValue(idx), timescale: 10),
+                shotIndex: 0,
+                pixels: [UInt8](repeating: 255, count: 16 * 16)
+            )
+        }
+        let lateKey = try AnalysisCacheKey(
+            source: try #require(SourceFingerprint(clipURL)),
+            featureID: "smartMask.lateStartTest",
+            modelID: "test",
+            modelVersion: "1",
+            parameters: "late",
+            schemaVersion: 1
+        )
+        let lateTrack = try MaskTrackStore.saveCompressed(
+            width: 16, height: 16, frames: lateFrames, cuts: [],
+            coverage: [MaskTrackRange(start: 0.0, end: 1.0)],
+            for: lateKey, cache: cache
+        )
+        #expect(lateTrack.covers(rangeStart: 0.0, rangeEnd: 1.0))
+        let lateCoverage = MaskCoverage(track: lateTrack, excluded: [], timeline: TimelineEdits(), duration: 1.0)
+        #expect(lateCoverage.missing.isEmpty && !lateCoverage.isEmpty)
+
         // Cut down to the three dark frames, the same track finds nothing that the export shows, as in a photo without
         // a subject.
         var dark = grade

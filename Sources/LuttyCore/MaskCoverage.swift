@@ -101,9 +101,16 @@ extension StyleLayerDecision {
 
 extension TimelineTimeMap {
     /// The part of the source each shot shows, including the footage beyond the cut that a transition uses.
-    package func shownSourceRanges(excluding excluded: [UUID]) -> [MaskTrackRange] {
-        segments.filter { !$0.isGap && !excluded.contains($0.id) && !excluded.contains($0.sectionID) }.map { segment in
-            guard !segment.isFreeze else { return MaskTrackRange(start: segment.sourceStart, end: segment.sourceStart) }
+    /// When `pictureRange` is given, each span is clipped to where the video track actually has picture frames.
+    package func shownSourceRanges(
+        excluding excluded: [UUID],
+        within pictureRange: MaskTrackRange? = nil
+    ) -> [MaskTrackRange] {
+        segments.filter { !$0.isGap && !excluded.contains($0.id) && !excluded.contains($0.sectionID) }.compactMap { segment in
+            if segment.isFreeze {
+                if let pictureRange, !pictureRange.contains(segment.sourceStart, tolerance: 1e-4) { return nil }
+                return MaskTrackRange(start: segment.sourceStart, end: segment.sourceStart)
+            }
             var start = min(segment.sourceStart, segment.sourceEnd)
             var end = max(segment.sourceStart, segment.sourceEnd)
             for transition in transitions where transition.effectiveDuration > 1e-3 {
@@ -118,6 +125,12 @@ extension TimelineTimeMap {
                     start = min(start, sample.sourceTime.seconds)
                     end = max(end, sample.sourceTime.seconds)
                 }
+            }
+            if let pictureRange {
+                start = max(start, pictureRange.start)
+                end = min(end, pictureRange.end)
+                guard start <= end + 1e-6 else { return nil }
+                end = max(start, end)
             }
             return MaskTrackRange(start: start, end: end)
         }

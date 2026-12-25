@@ -921,7 +921,7 @@ public enum SmartMaskTracker {
         if !forceRetrack,
            let existingTrack,
            existingTrack.covers(rangeStart: prepared.rangeStart, rangeEnd: prepared.rangeEnd) {
-            let coveredIDs = coveredSegmentIDs(in: prepared.clipSegments, track: existingTrack)
+            let coveredIDs = coveredSegmentIDs(in: prepared.clipSegments, track: existingTrack, pictureRange: prepared.pictureRange)
             return MaskTrackResult(
                 handle: existingTrack,
                 modelID: prepared.modelID,
@@ -1014,7 +1014,7 @@ public enum SmartMaskTracker {
             return saved
         }
 
-        let coveredIDs = coveredSegmentIDs(in: prepared.clipSegments, track: handle)
+        let coveredIDs = coveredSegmentIDs(in: prepared.clipSegments, track: handle, pictureRange: prepared.pictureRange)
         return MaskTrackResult(
             handle: handle,
             modelID: prepared.modelID,
@@ -1045,6 +1045,8 @@ public enum SmartMaskTracker {
         let pixelSettings: [String: NSNumber]
         let input: InputProfile
         let duration: Double
+        let pictureStart: Double
+        let pictureEnd: Double
         let nominalFrameDuration: Double
         let nominalFPS: Double
 
@@ -1060,6 +1062,7 @@ public enum SmartMaskTracker {
                 track.load(.nominalFrameRate),
                 asset.load(.duration)
             )
+            let pictureRange = await GradeEngine.videoPictureTimeRange(asset)
             let geometry = VideoFrameGeometry(naturalSize: naturalSize, orientation: preferredTransform)
             let pixelSettings = try await GradeEngine.videoPixelSettings(for: track)
             let fps = (nominalRate.isFinite && nominalRate > 1) ? Double(nominalRate) : 30.0
@@ -1071,6 +1074,8 @@ public enum SmartMaskTracker {
                 pixelSettings: pixelSettings,
                 input: input,
                 duration: dur,
+                pictureStart: pictureRange?.start ?? 0,
+                pictureEnd: pictureRange?.end ?? dur,
                 nominalFrameDuration: 1.0 / fps,
                 nominalFPS: fps
             )
@@ -1679,7 +1684,7 @@ public enum SmartMaskTracker {
             // A cut on the final frame has no confirming successor; treat it as real.
             confirmPendingClipCut()
 
-            let ranges = coverageRanges(from: compressed)
+            let ranges = coverageRanges(from: compressed, coveredStart: 0, coveredEnd: max(rangeEnd, stream.duration))
             return StreamTrackOutput(
                 width: width,
                 height: height,
@@ -1722,6 +1727,7 @@ public enum SmartMaskTracker {
         var pendingCut: (time: Double, beforeSig: MaskCutDetector.Signature?, spikeSig: MaskCutDetector.Signature?, savedPixels: [UInt8], savedImage: CGImage, savedSig: MaskCutDetector.Signature?, savedTime: Double, compressedCount: Int)?
 
         let forwardStart = anchorFrame.pts.seconds + 1e-5
+        var stoppedForwardAtCut = false
         try await stream.forEachFrame(
             from: anchorFrame.pts.seconds, to: rangeEnd, context: context
         ) { (frame, previous) -> SemanticFrame? in
@@ -1754,6 +1760,7 @@ public enum SmartMaskTracker {
                     compressed.removeLast(compressed.count - pending.compressedCount)
                     detectedCuts.append(pending.time)
                     pendingCut = nil
+                    stoppedForwardAtCut = true
                     return false
                 }
             }
@@ -1762,6 +1769,7 @@ public enum SmartMaskTracker {
             let isExplicitCut = explicitCuts.contains(where: { $0 > prevTime + 1e-4 && $0 <= currTime + 1e-4 })
             if isExplicitCut {
                 detectedCuts.append(currTime)
+                stoppedForwardAtCut = true
                 return false
             }
             if isVisualCut && !suppressCutThisFrame && pendingCut == nil {
@@ -1794,6 +1802,7 @@ public enum SmartMaskTracker {
             compressed.removeLast(compressed.count - pending.compressedCount)
             detectedCuts.append(pending.time)
             pendingCut = nil
+            stoppedForwardAtCut = true
         }
 
         // 2. Bounded-chunk backward pass from anchor -> rangeStart
@@ -1801,6 +1810,7 @@ public enum SmartMaskTracker {
         prevImage = anchorFrame.image
         prevSig = anchorSig
         var lastProcessedTime = anchorFrame.pts.seconds
+        var stoppedBackwardAtCut = false
 
         try await stream.forEachFrameBackward(from: anchorFrame, to: rangeStart, context: context) { (frame, previous) -> SemanticFrame in
             await analyseSemanticFrame(
@@ -1815,6 +1825,7 @@ public enum SmartMaskTracker {
             let isExplicitCut = explicitCuts.contains(where: { $0 > currTime + 1e-4 && $0 <= lastProcessedTime + 1e-4 })
             if isVisualCut || isExplicitCut {
                 detectedCuts.append(lastProcessedTime)
+                stoppedBackwardAtCut = true
                 return false
             }
             let pixels = try Self.semanticFramePixels(
@@ -1837,12 +1848,14 @@ public enum SmartMaskTracker {
         }
 
         let ordered = compressed.sorted { $0.pts < $1.pts }
+        let coveredStart: Double? = stoppedBackwardAtCut ? nil : (rangeStart <= stream.pictureStart + 1e-4 ? 0 : rangeStart)
+        let coveredEnd: Double? = stoppedForwardAtCut ? nil : (rangeEnd >= stream.pictureEnd - 1e-4 ? max(rangeEnd, stream.duration) : rangeEnd)
         return StreamTrackOutput(
             width: width,
             height: height,
             frames: ordered,
             cuts: deduplicateCuts(detectedCuts),
-            ranges: coverageRanges(from: ordered)
+            ranges: coverageRanges(from: ordered, coveredStart: coveredStart, coveredEnd: coveredEnd)
         )
     }
 
@@ -2289,12 +2302,14 @@ public enum SmartMaskTracker {
         }
 
         let ordered = compressed.sorted { $0.pts < $1.pts }
+        let coveredStart: Double? = scope == .clip ? 0 : nil
+        let coveredEnd: Double? = scope == .clip ? max(rangeEnd, stream.duration) : nil
         return StreamTrackOutput(
             width: width,
             height: height,
             frames: ordered,
             cuts: deduplicateCuts(detectedCuts),
-            ranges: coverageRanges(from: ordered)
+            ranges: coverageRanges(from: ordered, coveredStart: coveredStart, coveredEnd: coveredEnd)
         )
     }
 
@@ -2458,12 +2473,14 @@ public enum SmartMaskTracker {
         }
 
         let ordered = compressed.sorted { $0.pts < $1.pts }
+        let coveredStart: Double? = scope == .clip ? 0 : nil
+        let coveredEnd: Double? = scope == .clip ? max(rangeEnd, stream.duration) : nil
         return StreamTrackOutput(
             width: width,
             height: height,
             frames: ordered,
             cuts: deduplicateCuts(detectedCuts),
-            ranges: coverageRanges(from: ordered)
+            ranges: coverageRanges(from: ordered, coveredStart: coveredStart, coveredEnd: coveredEnd)
         )
     }
 
@@ -2529,12 +2546,20 @@ public enum SmartMaskTracker {
         return result
     }
 
-    package static func coveredSegmentIDs(in segments: [TimelineSegment], track: MaskTrackHandle) -> [UUID] {
+    package static func coveredSegmentIDs(
+        in segments: [TimelineSegment],
+        track: MaskTrackHandle,
+        pictureRange: MaskTrackRange? = nil
+    ) -> [UUID] {
         segments.compactMap { seg in
             if seg.isFreeze {
+                if let pictureRange, !pictureRange.contains(seg.sourceStart, tolerance: 1e-4) { return seg.id }
                 return track.covers(sourceSeconds: seg.sourceStart) ? seg.id : nil
             }
-            return track.covers(rangeStart: seg.sourceStart, rangeEnd: seg.sourceEnd) ? seg.id : nil
+            let lo = max(min(seg.sourceStart, seg.sourceEnd), pictureRange?.start ?? 0)
+            let hi = min(max(seg.sourceStart, seg.sourceEnd), pictureRange?.end ?? max(seg.sourceStart, seg.sourceEnd))
+            guard lo <= hi + 1e-6 else { return seg.id }
+            return track.covers(rangeStart: lo, rangeEnd: max(lo, hi)) ? seg.id : nil
         }
     }
 
@@ -2550,9 +2575,15 @@ public enum SmartMaskTracker {
         return kept
     }
 
-    private static func coverageRanges(from frames: [MaskTrackCompressedFrame]) -> [MaskTrackRange] {
+    private static func coverageRanges(
+        from frames: [MaskTrackCompressedFrame],
+        coveredStart: Double? = nil,
+        coveredEnd: Double? = nil
+    ) -> [MaskTrackRange] {
         guard let first = frames.first, let last = frames.last else { return [] }
-        return [MaskTrackRange(start: first.pts.seconds, end: last.pts.seconds)]
+        let start = coveredStart.map { min($0, first.pts.seconds) } ?? first.pts.seconds
+        let end = coveredEnd.map { max($0, last.pts.seconds) } ?? last.pts.seconds
+        return [MaskTrackRange(start: start, end: end)]
     }
 
     // MARK: - Cache Key
@@ -2567,6 +2598,7 @@ public enum SmartMaskTracker {
         let anchorSeconds: Double
         let rangeStart: Double
         let rangeEnd: Double
+        let pictureRange: MaskTrackRange?
         let explicitCutTimes: [Double]
         let clipSegments: [TimelineSegment]
     }
@@ -2585,30 +2617,33 @@ public enum SmartMaskTracker {
         }
         let info = try await GradeEngine.videoInfo(source)
         let duration = max(0, info.duration)
+        let pictureRange = await GradeEngine.videoPictureTimeRange(source)
+        let picStart = pictureRange?.start ?? 0
+        let picEnd = pictureRange?.end ?? duration
         let input = grade.input.supported(for: source)
         let segments = grade.timeline.segments(sourceDuration: duration)
         let clipSegments = segments.filter { !$0.isGap }
 
         let anchor: Double
         if let explicit = anchorSourceTime ?? config.sourceTime, explicit.isFinite, explicit >= 0 {
-            anchor = min(duration, explicit)
+            anchor = min(picEnd, max(picStart, explicit))
         } else if config.kind == .object,
                   let seedTime = config.objectTrack?.keyframes.first?.sourceTime,
                   seedTime.isFinite, seedTime >= 0 {
-            anchor = min(duration, seedTime)
+            anchor = min(picEnd, max(picStart, seedTime))
         } else {
-            anchor = clipSegments.first?.sourceStart ?? 0
+            anchor = min(picEnd, max(picStart, clipSegments.first?.sourceStart ?? 0))
         }
 
         let rangeStart: Double
         let rangeEnd: Double
         if scope == .segment,
            let enclosing = clipSegments.first(where: { $0.sourceStart - 1e-4 <= anchor && anchor <= $0.sourceEnd + 1e-4 }) {
-            rangeStart = max(0, enclosing.sourceStart)
-            rangeEnd = min(duration, enclosing.sourceEnd)
+            rangeStart = max(picStart, enclosing.sourceStart)
+            rangeEnd = max(rangeStart, min(picEnd, enclosing.sourceEnd))
         } else {
-            rangeStart = 0
-            rangeEnd = duration
+            rangeStart = picStart
+            rangeEnd = max(picStart, picEnd)
         }
 
         var explicitCuts: [Double] = []
@@ -2665,6 +2700,7 @@ public enum SmartMaskTracker {
             anchorSeconds: anchor,
             rangeStart: rangeStart,
             rangeEnd: rangeEnd,
+            pictureRange: pictureRange,
             explicitCutTimes: deduplicateCuts(explicitCuts),
             clipSegments: clipSegments
         )

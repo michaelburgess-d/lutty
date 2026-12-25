@@ -267,11 +267,13 @@ public final class MaskTrackHandle: @unchecked Sendable, Equatable {
     /// Whether the mask picks anything out in the frame shown at `time`, or nil when that time was never tracked.
     /// `known` keeps the answer for each frame.
     func findsAnything(atSourceTime time: CMTime, known: inout [Int: Bool]) -> Bool? {
-        guard time.isNumeric else { return nil }
+        guard time.isNumeric, let first = records.first, let last = records.last else { return nil }
         // The same tolerances as `frameWithTag`, which finds the frame to draw.
         let tolerance = localTolerance(atSeconds: time.seconds)
         let coverageTolerance = max(1e-3, 1.5 * nominalFrameDuration, tolerance)
         guard coverageRanges.contains(where: { $0.contains(time.seconds, tolerance: coverageTolerance) }) else { return nil }
+        // Times before the first picture frame or after the last have no video frame to mask (e.g. a late-starting video track).
+        guard time.seconds >= first.seconds - tolerance, time.seconds <= last.seconds + tolerance else { return nil }
         guard let index = nearestRecordIndex(to: time.seconds, maxDistance: tolerance) else { return false }
         if let found = known[index] { return found }
         // A blank frame packs down to almost nothing, so most frames needn't be unpacked.

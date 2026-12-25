@@ -805,7 +805,8 @@ package enum ObjectTracker {
            let existingSidecar,
            (existingTrack.covers(rangeStart: prepared.rangeStart, rangeEnd: prepared.rangeEnd) ||
             sidecarCovers(existingSidecar, rangeStart: prepared.rangeStart, rangeEnd: prepared.rangeEnd)) {
-            let coveredIDs = SmartMaskTracker.coveredSegmentIDs(in: prepared.clipSegments, track: existingTrack)
+            let coveredIDs = SmartMaskTracker.coveredSegmentIDs(
+                in: prepared.clipSegments, track: existingTrack, pictureRange: prepared.pictureRange)
             return ObjectTrackResult(
                 handle: existingTrack,
                 sidecar: existingSidecar,
@@ -1196,7 +1197,8 @@ package enum ObjectTracker {
             return ScheduledOutput(handle: saved, sidecar: sidecar)
         }
 
-        let coveredIDs = SmartMaskTracker.coveredSegmentIDs(in: prepared.clipSegments, track: scheduled.handle)
+        let coveredIDs = SmartMaskTracker.coveredSegmentIDs(
+            in: prepared.clipSegments, track: scheduled.handle, pictureRange: prepared.pictureRange)
         return ObjectTrackResult(
             handle: scheduled.handle,
             sidecar: scheduled.sidecar,
