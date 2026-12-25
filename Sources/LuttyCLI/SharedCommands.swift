@@ -152,6 +152,7 @@ enum SharedCommands {
             guard command.arguments.isEmpty else {
                 throw CLIError.usage("Use --copies without an ID, or pass an ID with --copy.")
             }
+            try await refuseToDeleteLastOriginals(command, removing: nil)
             let cleared: Int
             do {
                 cleared = try await SharedHistoryStore.shared.removeAllCopies()
@@ -171,6 +172,7 @@ enum SharedCommands {
         guard await SharedHistoryStore.shared.item(id: id) != nil else {
             throw CLIError.failed("E_NOT_FOUND", "No shared item matches '\(rawID)'.")
         }
+        try await refuseToDeleteLastOriginals(command, removing: id)
         if removeCopy {
             let removedCopy: Bool
             do {
@@ -195,6 +197,28 @@ enum SharedCommands {
             "id": id.uuidString,
             "removed": true,
         ]
+    }
+
+    /// Without `--confirm`, refuses to delete a kept copy that may be the last original. `nil` means every copy.
+    private static func refuseToDeleteLastOriginals(_ command: Invocation, removing id: UUID?) async throws {
+        guard command["confirm"] == nil else { return }
+        let store = SharedHistoryStore.shared
+        let last = await store.lastOriginals(removing: id)
+        let message: String
+        if id != nil, let only = last.first {
+            message = "The kept copy of ‘\(only.item.displayName)’ may be the only original left, because the original "
+                + "is gone or isn’t connected. Pass --confirm to delete it."
+        } else if !last.isEmpty {
+            message = (last.count == 1 ? "1 of the kept copies may be the only original left"
+                       : "\(last.count) of the kept copies may be the only originals left")
+                + ", because originals are gone or aren’t connected. Pass --confirm to delete all copies."
+        } else if id == nil, await store.hasUnlistedCopies() {
+            message = "Some kept copies aren’t on the Shared list, and may be the only originals left. "
+                + "Pass --confirm to delete all copies."
+        } else {
+            return
+        }
+        throw CLIError.failed("E_OPERATION", message)
     }
 
     // MARK: - Recording Completed CLI Shares

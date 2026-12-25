@@ -608,14 +608,14 @@ def export_quick(cli, root):
         )
         return base_bytes[:-12] + chunk + base_bytes[-12:]
 
-    def wait_shared(env, expected_count: int, *, require_copies: bool = True, timeout: float = 10.0):
+    def wait_shared(env, expected_count: int, *, timeout: float = 60.0):  # Copying runs at background priority.
         deadline = time.monotonic() + timeout
         last = None
         while True:
             last = cli.call("shared", "list", without_workspace=True, env_overrides=env)
-            if last["count"] == expected_count and (
-                not require_copies or all(item["hasKeptCopy"] for item in last["items"])
-            ):
+            # A finished export is listed at once. Only its copy is made in the background.
+            assert last["count"] == expected_count, last
+            if all(item["hasKeptCopy"] for item in last["items"]):
                 return last
             if time.monotonic() >= deadline:
                 raise AssertionError(f"Timed out waiting for {expected_count} shared entries with copies: {last}")
@@ -795,15 +795,23 @@ def export_quick(cli, root):
     assert not first_copy_path.exists()
     assert restored_path.is_file() and restored_path.read_bytes() == shared_photo_bytes
 
-    # Removing the kept copy with `--copy` and deleting the original makes `shared open` fail cleanly
+    # Deleting the original and removing the kept copy with `--copy` makes `shared open` fail cleanly
     # while leaving the entry in the list.
+    # While the original is gone, every way to delete that copy needs `--confirm`.
+    same_size_photo.unlink()
+    for target in ([same_size_entry["id"]], [same_size_entry["id"], "--copy"], ["--copies"]):
+        refusal = cli.call(
+            "shared", "remove", *target,
+            without_workspace=True, env_overrides=shared_env, expected=("E_OPERATION", 1),
+        )
+        assert "--confirm" in refusal and "only original left" in refusal, (target, refusal)
+        assert second_copy_path.is_file(), target
     removed_second_copy = cli.call(
-        "shared", "remove", same_size_entry["id"], "--copy",
+        "shared", "remove", same_size_entry["id"], "--copy", "--confirm",
         without_workspace=True, env_overrides=shared_env,
     )
     assert removed_second_copy["removed"] is False and removed_second_copy["removedCopy"] is True, removed_second_copy
     assert removed_second_copy["totalCopyBytes"] == 0 and not second_copy_path.exists(), removed_second_copy
-    same_size_photo.unlink()
     missing_msg = cli.call(
         "shared", "open", same_size_entry["id"], "--project", root / "missing-shared.luttyproj",
         without_workspace=True, env_overrides=shared_env, expected=("E_MEDIA", 1),
