@@ -620,6 +620,13 @@ extension Workspace {
             status = plan.blockedReason ?? "Add sources before exporting."
             return
         }
+        if let blocker = comp.exportPrivacyBlocker {
+            status = blocker.message
+            openCompositeTab()
+            LuttySectionRegistry.open("record.composite.regions")
+            comp.goToPrivacyIssue(blocker.firstIssue)
+            return
+        }
         let compSettings = activeProject?.exportConfiguration.composite ?? CompositeExportSettings()
         let folder = projectExportDestinationURL()
         let ext = comp.project.output.container == .mov ? "mov" : "mp4"

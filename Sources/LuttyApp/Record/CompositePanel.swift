@@ -50,7 +50,11 @@ extension CompositeWorkspace {
     }
 
     /// Why the talk can't be exported yet, in the same words on Compose and Export. Nil when it can.
-    func exportBlockedReason(missingFiles: Int, openSources: @escaping () -> Void) -> PrimaryActionHeader.BlockedReason? {
+    func exportBlockedReason(
+        missingFiles: Int,
+        openSources: @escaping () -> Void,
+        openPrivacyIssue: ((CompositePrivacyIssue) -> Void)? = nil
+    ) -> PrimaryActionHeader.BlockedReason? {
         if missingFiles > 0 {
             return .init(
                 message: missingFiles == 1 ? "1 source file is missing" : "\(missingFiles) source files are missing",
@@ -64,6 +68,20 @@ extension CompositeWorkspace {
         }
         if plan == nil || duration <= 0 {
             return .init(message: planError == nil ? "Getting the timeline ready" : "Fix the problem under the preview to export")
+        }
+        if let blocker = exportPrivacyBlocker {
+            return .init(
+                message: blocker.message,
+                detail: "Goes to the first part that needs checking.",
+                openFixingSection: { [weak self] in
+                    if let openPrivacyIssue {
+                        openPrivacyIssue(blocker.firstIssue)
+                    } else {
+                        LuttySectionRegistry.open("record.composite.regions")
+                        self?.goToPrivacyIssue(blocker.firstIssue)
+                    }
+                }
+            )
         }
         return nil
     }

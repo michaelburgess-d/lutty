@@ -125,6 +125,8 @@ public struct CompositeRegionStretch: Codable, Equatable, Hashable, Identifiable
     /// True when Lutty is unsure of the layout here (transition gap, unreadable frame, single-sample layout,
     /// or a newly added section). Always covered with `.cover` while Hide Others is on.
     public var isUnsure: Bool
+    /// True when the user checked this stretch (accepted or kept covered). Reset when regions or times change.
+    public var isReviewed: Bool
 
     public init(
         id: String,
@@ -132,7 +134,8 @@ public struct CompositeRegionStretch: Codable, Equatable, Hashable, Identifiable
         endSeconds: Double,
         regions: [CompositeDetectedRegion],
         activeSpeakerRegionID: String? = nil,
-        isUnsure: Bool = false
+        isUnsure: Bool = false,
+        isReviewed: Bool = false
     ) {
         self.id = id
         self.startSeconds = startSeconds
@@ -140,6 +143,7 @@ public struct CompositeRegionStretch: Codable, Equatable, Hashable, Identifiable
         self.regions = regions
         self.activeSpeakerRegionID = activeSpeakerRegionID
         self.isUnsure = isUnsure
+        self.isReviewed = isReviewed
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -149,6 +153,7 @@ public struct CompositeRegionStretch: Codable, Equatable, Hashable, Identifiable
         case regions
         case activeSpeakerRegionID
         case isUnsure
+        case isReviewed
     }
 
     public init(from decoder: Decoder) throws {
@@ -159,6 +164,7 @@ public struct CompositeRegionStretch: Codable, Equatable, Hashable, Identifiable
         self.regions = try container.decode([CompositeDetectedRegion].self, forKey: .regions)
         self.activeSpeakerRegionID = try container.decodeIfPresent(String.self, forKey: .activeSpeakerRegionID)
         self.isUnsure = try container.decodeIfPresent(Bool.self, forKey: .isUnsure) ?? false
+        self.isReviewed = try container.decodeIfPresent(Bool.self, forKey: .isReviewed) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -170,6 +176,9 @@ public struct CompositeRegionStretch: Codable, Equatable, Hashable, Identifiable
         try container.encodeIfPresent(activeSpeakerRegionID, forKey: .activeSpeakerRegionID)
         if isUnsure {
             try container.encode(true, forKey: .isUnsure)
+        }
+        if isReviewed {
+            try container.encode(true, forKey: .isReviewed)
         }
     }
 }
@@ -458,6 +467,38 @@ public struct CompositePrivacyIssue: Codable, Equatable, Hashable, Identifiable,
         self.sourcePath = sourcePath
         self.regionID = regionID
     }
+}
+
+/// How the person checks off one privacy issue: accept what Lutty shows, or keep it covered.
+public enum CompositePrivacyReviewAction: String, Codable, CaseIterable, Hashable, Sendable {
+    case accept = "accept"
+    case keepCovered = "keep-covered"
+}
+
+/// Export refusal produced when Hide Others is on and unchecked or unsure parts remain in the exported range.
+public struct CompositeExportPrivacyBlocker: Equatable, Hashable, Sendable {
+    public let issues: [CompositePrivacyIssue]
+    public let firstIssue: CompositePrivacyIssue
+    public let message: String
+
+    public var count: Int { issues.count }
+
+    public init(issues: [CompositePrivacyIssue], firstIssue: CompositePrivacyIssue, message: String) {
+        self.issues = issues
+        self.firstIssue = firstIssue
+        self.message = message
+    }
+}
+
+/// Thrown by `CompositeRender.export` when Hide Others is on and unchecked or unsure parts remain.
+public struct CompositeExportPrivacyRefusedError: LocalizedError, Equatable, Sendable {
+    public let blocker: CompositeExportPrivacyBlocker
+
+    public init(blocker: CompositeExportPrivacyBlocker) {
+        self.blocker = blocker
+    }
+
+    public var errorDescription: String? { blocker.message }
 }
 
 /// Pure, media-free Single-Recording Composite region detection, stretch splitting, privacy check,
@@ -2012,7 +2053,7 @@ public enum CompositeRegions {
         }
 
         // 2. Stretches or regions waiting for review (reported even when Hide Others is on).
-        for ignore in project.ignoreRegions where ignore.kind == .unsure {
+        for ignore in project.ignoreRegions where ignore.kind == .unsure && !ignore.isReviewed {
             let canon = resolvedCanonical(ignore.sourcePath)
             let key = rangeKey(canon, ignore.startSeconds, ignore.endSeconds)
             if reportedUnsureRangeKeys.insert(key).inserted {
@@ -2039,7 +2080,7 @@ public enum CompositeRegions {
             }
         }
 
-        // Unconfirmed cameras in stretches that do not yet have a confirmed presenter.
+        // Unconfirmed cameras in stretches that do not yet have a confirmed presenter and were not kept covered.
         struct StretchBucketKey: Hashable {
             let canonPath: String
             let startMS: Int64
@@ -2060,14 +2101,15 @@ public enum CompositeRegions {
         }
         for (_, bucket) in cameraBuckets {
             let hasConfirmedPresenter = bucket.cameras.contains { $0.region?.isPresenter == true }
-            guard !hasConfirmedPresenter, let firstCam = bucket.cameras.first else { continue }
+            let allReviewed = bucket.cameras.allSatisfy { $0.region?.isReviewed == true }
+            guard !hasConfirmedPresenter, !allReviewed, let firstCam = bucket.cameras.first else { continue }
             let canon = resolvedCanonical(bucket.path)
             let key = rangeKey(canon, bucket.start, bucket.end)
             guard !reportedUnsureRangeKeys.contains(key) else { continue }
             reportedUnsureRangeKeys.insert(key)
             let msg = bucket.cameras.count == 1
-                ? "Camera not confirmed — pick This Is Me or mark as Ignore."
-                : "No presenter chosen — pick This Is Me or mark others as Ignore."
+                ? "Camera not confirmed — pick This Is Me or keep covered."
+                : "No presenter chosen — pick This Is Me or keep covered."
             issues.append(CompositePrivacyIssue(
                 id: "review-cam:\(firstCam.id)",
                 kind: .needsReview,
@@ -2082,7 +2124,7 @@ public enum CompositeRegions {
         // Small or uncertain screens not already reported via an unsure cover at the same range.
         for source in project.sources where source.role == .screen && source.region != nil {
             let region = source.region!
-            guard !isConfidentScreen(region) else { continue }
+            guard !isConfidentScreen(region), !region.isReviewed else { continue }
             let canon = resolvedCanonical(source.path)
             let key = rangeKey(canon, region.startSeconds, region.endSeconds)
             guard reportedUnsureRangeKeys.insert(key).inserted else { continue }
@@ -2145,7 +2187,20 @@ public enum CompositeRegions {
             let matchingChecked = project.checkedRanges?.first {
                 $0.sourcePath == info.rawPath || resolvedCanonical($0.sourcePath) == canon
             }
-            guard let matchingChecked, !matchingChecked.ranges.isEmpty else {
+            // A part explicitly kept covered with full-frame .cover counts as checked.
+            let reviewedCoveredRanges: [CompositeCheckedTimeRange] = project.ignoreRegions.compactMap { ignore in
+                guard ignore.isReviewed, ignore.style == .cover,
+                      ignore.rect.width >= 0.99 && ignore.rect.height >= 0.99 else { return nil }
+                guard ignore.sourcePath == info.rawPath || resolvedCanonical(ignore.sourcePath) == canon else {
+                    return nil
+                }
+                let s = max(0, ignore.startSeconds ?? 0)
+                let e = ignore.endSeconds ?? info.duration ?? Double.infinity
+                guard e >= s else { return nil }
+                return CompositeCheckedTimeRange(startSeconds: s, endSeconds: e)
+            }
+            let combinedRanges = (matchingChecked?.ranges ?? []) + reviewedCoveredRanges
+            guard !combinedRanges.isEmpty else {
                 issues.append(CompositePrivacyIssue(
                     id: "unchecked:\(canon):all",
                     kind: .uncheckedRange,
@@ -2162,9 +2217,9 @@ public enum CompositeRegions {
                 continue
             }
 
-            // Merge checked ranges and compute uncovered gaps inside [0, totalDur].
-            let sortedRanges = matchingChecked.ranges
-                .filter { $0.startSeconds.isFinite && $0.endSeconds.isFinite && $0.endSeconds >= $0.startSeconds }
+            // Merge checked + kept-covered ranges and compute uncovered gaps inside [0, totalDur].
+            let sortedRanges = combinedRanges
+                .filter { $0.startSeconds.isFinite && ($0.endSeconds.isFinite || $0.endSeconds == .infinity) && $0.endSeconds >= $0.startSeconds }
                 .sorted { $0.startSeconds < $1.startSeconds }
 
             var merged: [CompositeCheckedTimeRange] = []
@@ -2233,6 +2288,331 @@ public enum CompositeRegions {
         baseDirectory: URL? = nil
     ) -> Bool {
         !privacyIssues(in: project, sourceDurations: sourceDurations, baseDirectory: baseDirectory).isEmpty
+    }
+
+    /// Single shared export-refusal check used by `CompositeRender.export`, the App (Compose, Export, Quick Export),
+    /// and `lutty-cli` (`composite run`, `project export`).
+    ///
+    /// Returns `nil` when Hide Others is off, or when no unchecked/unsure part falls inside the exported recording span.
+    public static func exportPrivacyBlocker(
+        for project: CompositeProject,
+        sourceDurations: [String: Double] = [:],
+        baseDirectory: URL? = nil
+    ) -> CompositeExportPrivacyBlocker? {
+        guard project.hideIgnoredRegions else { return nil }
+        let issues = privacyIssues(in: project, sourceDurations: sourceDurations, baseDirectory: baseDirectory)
+        guard !issues.isEmpty else { return nil }
+
+        func resolvedCanonical(_ rawPath: String) -> String {
+            CompositeSource.resolveFilePath(rawPath, relativeTo: baseDirectory).standardizedFileURL.path
+        }
+
+        // Filter out issues wholly outside every source's trimmed export window for that recording.
+        let included: [CompositePrivacyIssue] = issues.filter { issue in
+            guard let rawPath = issue.sourcePath else { return true }
+            let canon = resolvedCanonical(rawPath)
+            let matchingSources = project.sources.filter {
+                $0.path == rawPath || resolvedCanonical($0.path) == canon
+            }
+            guard !matchingSources.isEmpty else { return true }
+            let issueEnd = issue.endSeconds ?? Double.infinity
+            return matchingSources.contains { src in
+                let trimStart = src.trimStartSeconds ?? 0.0
+                let trimEnd = src.trimEndSeconds ?? src.durationSeconds ?? Double.infinity
+                return max(issue.startSeconds, trimStart) < min(issueEnd, trimEnd) - 1e-4
+                    || (abs(issue.startSeconds - issueEnd) <= 1e-4 && issue.startSeconds >= trimStart - 1e-4 && issue.startSeconds <= trimEnd + 1e-4)
+            }
+        }
+
+        guard let first = included.first else { return nil }
+        let whereText = formatClock(first.startSeconds)
+        let message: String = included.count == 1
+            ? "1 part needs checking before exporting (first at \(whereText))."
+            : "\(included.count) parts need checking before exporting (first at \(whereText))."
+        return CompositeExportPrivacyBlocker(issues: included, firstIssue: first, message: message)
+    }
+
+    /// Convenience overload checking `plan.project` via the same shared export-refusal function.
+    public static func exportPrivacyBlocker(
+        for plan: CompositePlan,
+        sourceDurations: [String: Double] = [:],
+        baseDirectory: URL? = nil
+    ) -> CompositeExportPrivacyBlocker? {
+        exportPrivacyBlocker(for: plan.project, sourceDurations: sourceDurations, baseDirectory: baseDirectory)
+    }
+
+    /// Checks off one privacy issue by either accepting what Lutty would show (`.accept`) or keeping it covered
+    /// (`.keepCovered`). Persists on the project and resets automatically if regions or times are later edited.
+    public static func applyingPrivacyReview(
+        _ action: CompositePrivacyReviewAction,
+        to project: CompositeProject,
+        regionID: String? = nil,
+        startSeconds: Double? = nil,
+        endSeconds: Double? = nil,
+        sourcePath: String? = nil,
+        baseDirectory: URL? = nil
+    ) -> CompositeProject {
+        var copy = project
+        func resolvedCanonical(_ rawPath: String) -> String {
+            CompositeSource.resolveFilePath(rawPath, relativeTo: baseDirectory).standardizedFileURL.path
+        }
+
+        let targetSourceIdx = regionID.flatMap { id in copy.sources.firstIndex(where: { $0.id == id }) }
+        let targetIgnoreIdx = regionID.flatMap { id in copy.ignoreRegions.firstIndex(where: { $0.id == id }) }
+
+        let targetPath: String? = sourcePath
+            ?? targetSourceIdx.map { copy.sources[$0].path }
+            ?? targetIgnoreIdx.map { copy.ignoreRegions[$0].sourcePath }
+            ?? copy.sources.first(where: { $0.region != nil })?.path
+            ?? copy.ignoreRegions.first?.sourcePath
+        let targetStart: Double? = startSeconds
+            ?? targetSourceIdx.flatMap { copy.sources[$0].region?.startSeconds }
+            ?? targetIgnoreIdx.flatMap { copy.ignoreRegions[$0].startSeconds }
+        let targetEnd: Double? = endSeconds
+            ?? targetSourceIdx.flatMap { copy.sources[$0].region?.endSeconds }
+            ?? targetIgnoreIdx.flatMap { copy.ignoreRegions[$0].endSeconds }
+
+        func sameRange(_ aStart: Double?, _ aEnd: Double?, _ bStart: Double?, _ bEnd: Double?) -> Bool {
+            let sMatch = abs((aStart ?? 0) - (bStart ?? 0)) <= 1e-2
+            switch (aEnd, bEnd) {
+            case (nil, nil): return sMatch
+            case let (a?, b?): return sMatch && abs(a - b) <= 1e-2
+            default: return false
+            }
+        }
+
+        func matchesTargetPath(_ path: String) -> Bool {
+            guard let targetPath else { return true }
+            return path == targetPath || resolvedCanonical(path) == resolvedCanonical(targetPath)
+        }
+
+        switch action {
+        case .keepCovered:
+            var handled = false
+            if let iIdx = targetIgnoreIdx {
+                copy.ignoreRegions[iIdx].isReviewed = true
+                if copy.ignoreRegions[iIdx].kind == .unsure {
+                    copy.ignoreRegions[iIdx].style = .cover
+                }
+                let s = copy.ignoreRegions[iIdx].startSeconds
+                let e = copy.ignoreRegions[iIdx].endSeconds
+                let p = copy.ignoreRegions[iIdx].sourcePath
+                let pCanon = resolvedCanonical(p)
+                for idx in copy.sources.indices where copy.sources[idx].region != nil {
+                    guard copy.sources[idx].path == p || resolvedCanonical(copy.sources[idx].path) == pCanon else { continue }
+                    if sameRange(copy.sources[idx].region?.startSeconds, copy.sources[idx].region?.endSeconds, s, e) {
+                        copy.sources[idx].region?.isReviewed = true
+                    }
+                }
+                handled = true
+            }
+
+            if let sIdx = targetSourceIdx, let reg = copy.sources[sIdx].region {
+                let p = copy.sources[sIdx].path
+                let pCanon = resolvedCanonical(p)
+                let defaultStyle = copy.ignoreRegions.first(where: { $0.kind != .unsure })?.style
+                    ?? copy.ignoreRegions.first?.style
+                    ?? .cover
+                for idx in copy.sources.indices where copy.sources[idx].region != nil {
+                    guard copy.sources[idx].path == p || resolvedCanonical(copy.sources[idx].path) == pCanon else { continue }
+                    guard sameRange(copy.sources[idx].region?.startSeconds, copy.sources[idx].region?.endSeconds, reg.startSeconds, reg.endSeconds) else {
+                        continue
+                    }
+                    let src = copy.sources[idx]
+                    let isUnconfirmedCam = src.role == .camera && src.region?.isPresenter != true
+                    let isUncertainScreen = src.role == .screen && !isConfidentScreen(src.region!)
+                    if isUnconfirmedCam || src.role == .content || isUncertainScreen {
+                        copy.sources[idx].region?.isReviewed = true
+                        if !copy.ignoreRegions.contains(where: { $0.linkedSourceID == src.id }) {
+                            let kind: CompositeIgnoreRegion.ProtectionKind = isUncertainScreen ? .unsure : .unconfirmedSource
+                            copy.ignoreRegions.append(CompositeIgnoreRegion(
+                                id: copy.nextIgnoreRegionID(prefix: "ignore-\(src.role.rawValue)"),
+                                sourcePath: src.path,
+                                rect: src.region!.rect,
+                                startSeconds: src.region?.startSeconds,
+                                endSeconds: src.region?.endSeconds,
+                                label: src.label ?? src.region?.label ?? src.role.rawValue.capitalized,
+                                style: kind == .unsure ? .cover : defaultStyle,
+                                kind: kind,
+                                linkedSourceID: src.id,
+                                isReviewed: true
+                            ))
+                        }
+                    }
+                }
+                for idx in copy.ignoreRegions.indices {
+                    guard copy.ignoreRegions[idx].sourcePath == p
+                        || resolvedCanonical(copy.ignoreRegions[idx].sourcePath) == pCanon else { continue }
+                    if sameRange(copy.ignoreRegions[idx].startSeconds, copy.ignoreRegions[idx].endSeconds, reg.startSeconds, reg.endSeconds) {
+                        copy.ignoreRegions[idx].isReviewed = true
+                    }
+                }
+                handled = true
+            }
+
+            if !handled, let targetPath {
+                // Unchecked range or time-range review: cover the entire frame with .cover and mark reviewed.
+                let s = max(0, targetStart ?? 0)
+                let matchingIdx = copy.ignoreRegions.firstIndex { ignore in
+                    ignore.kind == .unsure
+                        && ignore.rect.width >= 0.99 && ignore.rect.height >= 0.99
+                        && matchesTargetPath(ignore.sourcePath)
+                        && sameRange(ignore.startSeconds, ignore.endSeconds, targetStart, targetEnd)
+                }
+                if let matchingIdx {
+                    copy.ignoreRegions[matchingIdx].style = .cover
+                    copy.ignoreRegions[matchingIdx].isReviewed = true
+                } else {
+                    copy.ignoreRegions.append(CompositeIgnoreRegion(
+                        id: copy.nextIgnoreRegionID(prefix: "ignore-covered"),
+                        sourcePath: targetPath,
+                        rect: .full,
+                        startSeconds: targetStart ?? s,
+                        endSeconds: targetEnd,
+                        label: "Kept covered",
+                        style: .cover,
+                        kind: .unsure,
+                        isReviewed: true
+                    ))
+                }
+            }
+
+        case .accept:
+            if let iIdx = targetIgnoreIdx {
+                let ignore = copy.ignoreRegions[iIdx]
+                if let linkedID = ignore.linkedSourceID,
+                   let sIdx = copy.sources.firstIndex(where: { $0.id == linkedID }),
+                   copy.sources[sIdx].role == .screen {
+                    // Accept a small/uncertain screen region.
+                    copy.sources[sIdx].region?.isUnsure = false
+                    copy.sources[sIdx].region?.confidence = 1.0
+                    copy.sources[sIdx].region?.isReviewed = true
+                    copy.ignoreRegions.remove(at: iIdx)
+                    for scIdx in copy.scenes.indices where copy.scenes[scIdx].layoutID != "title-card" && copy.scenes[scIdx].titleCard == nil {
+                        let t = copy.scenes[scIdx].startSeconds
+                        if copy.isSourceActive(copy.sources[sIdx], at: t), copy.scenes[scIdx].focusSourceID == nil {
+                            copy.scenes[scIdx].focusSourceID = linkedID
+                            if copy.scenes[scIdx].cameraSourceID != nil {
+                                copy.scenes[scIdx].layoutID = "presenter"
+                            } else {
+                                copy.scenes[scIdx].layoutID = "screen"
+                            }
+                        }
+                    }
+                    return copy
+                }
+
+                // If this stretch has a single unconfirmed camera and no screen, accepting confirms that camera.
+                let pCanon = resolvedCanonical(ignore.sourcePath)
+                let stretchSources = copy.sources.filter { src in
+                    guard src.region != nil else { return false }
+                    guard src.path == ignore.sourcePath || resolvedCanonical(src.path) == pCanon else { return false }
+                    return sameRange(src.region?.startSeconds, src.region?.endSeconds, ignore.startSeconds, ignore.endSeconds)
+                }
+                let stretchScreens = stretchSources.filter { $0.role == .screen && ($0.region?.confidence ?? 1.0) > 1e-6 }
+                let stretchCameras = stretchSources.filter { $0.role == .camera }
+                if stretchScreens.isEmpty && stretchCameras.count == 1 {
+                    return copy.settingPresenter(sourceID: stretchCameras[0].id)
+                }
+                if !stretchScreens.isEmpty {
+                    // Accept showing the screen(s) while keeping unconfirmed cameras covered.
+                    copy.ignoreRegions[iIdx].isReviewed = true
+                    for idx in copy.sources.indices where copy.sources[idx].region != nil {
+                        guard copy.sources[idx].path == ignore.sourcePath
+                            || resolvedCanonical(copy.sources[idx].path) == pCanon else { continue }
+                        if sameRange(copy.sources[idx].region?.startSeconds, copy.sources[idx].region?.endSeconds, ignore.startSeconds, ignore.endSeconds) {
+                            if copy.sources[idx].role == .screen && (copy.sources[idx].region?.confidence ?? 1.0) > 1e-6 {
+                                copy.sources[idx].region?.isUnsure = false
+                                copy.sources[idx].region?.confidence = 1.0
+                            }
+                            copy.sources[idx].region?.isReviewed = true
+                        }
+                    }
+                    if stretchScreens.contains(where: { isConfidentScreen($0.region!) }) {
+                        copy.ignoreRegions.remove(at: iIdx)
+                    }
+                    return copy
+                }
+                // Pure unsure transition gap / unreadable frame / added section: what Lutty shows is the cover.
+                copy.ignoreRegions[iIdx].isReviewed = true
+                copy.ignoreRegions[iIdx].style = .cover
+                return copy
+            }
+
+            if let sIdx = targetSourceIdx, let reg = copy.sources[sIdx].region {
+                let src = copy.sources[sIdx]
+                if src.role == .screen {
+                    copy.sources[sIdx].region?.isUnsure = false
+                    copy.sources[sIdx].region?.confidence = 1.0
+                    copy.sources[sIdx].region?.isReviewed = true
+                    copy.ignoreRegions.removeAll { $0.linkedSourceID == src.id }
+                    return copy
+                }
+                if src.role == .camera {
+                    // If the stretch already has a confident screen, "Accept" accepts showing the screen with
+                    // unconfirmed cameras kept covered; if there is no screen and one camera, confirms that camera.
+                    let pCanon = resolvedCanonical(src.path)
+                    let stretchHasConfidentScreen = copy.sources.contains { other in
+                        guard other.role == .screen, let oReg = other.region else { return false }
+                        guard other.path == src.path || resolvedCanonical(other.path) == pCanon else { return false }
+                        return sameRange(oReg.startSeconds, oReg.endSeconds, reg.startSeconds, reg.endSeconds)
+                            && isConfidentScreen(oReg)
+                    }
+                    let stretchCameras = copy.sources.filter { other in
+                        guard other.role == .camera, let oReg = other.region else { return false }
+                        guard other.path == src.path || resolvedCanonical(other.path) == pCanon else { return false }
+                        return sameRange(oReg.startSeconds, oReg.endSeconds, reg.startSeconds, reg.endSeconds)
+                    }
+                    if !stretchHasConfidentScreen && stretchCameras.count == 1 {
+                        return copy.settingPresenter(sourceID: src.id)
+                    }
+                    // Keep unconfirmed cameras covered while accepting the stretch.
+                    return applyingPrivacyReview(
+                        .keepCovered,
+                        to: copy,
+                        regionID: src.id,
+                        startSeconds: reg.startSeconds,
+                        endSeconds: reg.endSeconds,
+                        sourcePath: src.path,
+                        baseDirectory: baseDirectory
+                    )
+                }
+            }
+
+            if let targetPath {
+                // Accepting an unchecked time range records that the user checked that range.
+                let s = max(0, targetStart ?? 0)
+                let fallbackDur = copy.sources
+                    .filter { matchesTargetPath($0.path) }
+                    .compactMap(\.durationSeconds)
+                    .max() ?? s
+                let e = max(s, targetEnd ?? fallbackDur)
+                var ranges = copy.checkedRanges ?? []
+                if let entryIdx = ranges.firstIndex(where: { matchesTargetPath($0.sourcePath) }) {
+                    ranges[entryIdx].ranges.append(CompositeCheckedTimeRange(startSeconds: s, endSeconds: e))
+                } else {
+                    ranges.append(CompositeRecordingCheckedRanges(
+                        sourcePath: targetPath,
+                        ranges: [CompositeCheckedTimeRange(startSeconds: s, endSeconds: e)]
+                    ))
+                }
+                copy.checkedRanges = ranges
+            }
+        }
+
+        return copy
+    }
+
+    private static func formatClock(_ seconds: Double) -> String {
+        guard seconds.isFinite else { return "0:00" }
+        let total = max(0, Int(seconds.rounded()))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%d:%02d", m, s)
     }
 
     // MARK: - Clean-Up Presets

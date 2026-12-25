@@ -693,9 +693,13 @@ private struct FileSaveMenuCommands: View {
                 .when(workspace.unifyLoaded && workspace.unify.canRender,
                       disabledReason: "Add photos or clips in Reel before exporting.")
             case .composite:
-                .when(workspace.loadedRecord?.composite.plan != nil
-                      && (workspace.loadedRecord?.composite.duration ?? 0) > 0,
-                      disabledReason: "Add sources in Composite before exporting.")
+                if let blocker = workspace.loadedRecord?.composite.exportPrivacyBlocker {
+                    ActionAvailability.disabled(blocker.message)
+                } else {
+                    ActionAvailability.when(workspace.loadedRecord?.composite.plan != nil
+                          && (workspace.loadedRecord?.composite.duration ?? 0) > 0,
+                          disabledReason: "Add sources in Composite before exporting.")
+                }
             case .stream:
                 .when(false, disabledReason: "Live Stream projects present On Air rather than exporting files.")
             }

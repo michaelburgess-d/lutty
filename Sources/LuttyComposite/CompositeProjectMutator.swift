@@ -353,6 +353,9 @@ extension CompositeProject {
 
         guard let nextSourceRole = role.sourceRole else { return nil }
         let previousRole = source.role
+        let geometryOrTimingChanged = rect != nil || startSeconds != nil || endSeconds != nil || previousRole != nextSourceRole
+        let oldStart = source.region?.startSeconds
+        let oldEnd = source.region?.endSeconds
         copy.sources[idx].role = nextSourceRole
         if let label {
             copy.sources[idx].label = label
@@ -369,6 +372,22 @@ extension CompositeProject {
         }
         if nextSourceRole != .camera {
             copy.sources[idx].region?.isPresenter = false
+        }
+        // If a part's regions or times changed, it needs checking again.
+        if geometryOrTimingChanged {
+            copy.sources[idx].region?.isReviewed = false
+            let srcCanon = CompositeSource.resolveFilePath(source.path, relativeTo: baseDirectory).standardizedFileURL.path
+            for igIdx in copy.ignoreRegions.indices {
+                let ig = copy.ignoreRegions[igIdx]
+                let igCanon = CompositeSource.resolveFilePath(ig.sourcePath, relativeTo: baseDirectory).standardizedFileURL.path
+                guard ig.sourcePath == source.path || igCanon == srcCanon else { continue }
+                let matchesOld = ig.startSeconds == oldStart && ig.endSeconds == oldEnd
+                let matchesNew = ig.startSeconds == copy.sources[idx].region?.startSeconds
+                    && ig.endSeconds == copy.sources[idx].region?.endSeconds
+                if ig.linkedSourceID == sourceID || matchesOld || matchesNew {
+                    copy.ignoreRegions[igIdx].isReviewed = false
+                }
+            }
         }
         // Keep auto-cover ignore regions in sync with the updated region role, size, and time range.
         if let updatedRegion = copy.sources[idx].region {
@@ -465,7 +484,7 @@ extension CompositeProject {
             let startMS: Int64
             let endMS: Int64
         }
-        var grouped: [RangeKey: (start: Double, end: Double, regions: [CompositeDetectedRegion], activeSpeaker: String?, isUnsure: Bool)] = [:]
+        var grouped: [RangeKey: (start: Double, end: Double, regions: [CompositeDetectedRegion], activeSpeaker: String?, isUnsure: Bool, isReviewed: Bool, hasUnreviewedCamera: Bool, hasReviewedCamera: Bool)] = [:]
 
         func keyFor(start: Double?, end: Double?) -> (RangeKey, Double, Double) {
             let s = max(0, start ?? 0)
@@ -480,8 +499,9 @@ extension CompositeProject {
             // Skip synthetic full-frame placeholder sources created solely for unsure stretches.
             if src.role == .screen && src.region?.isUnsure == true && (src.region?.confidence ?? 1.0) <= 1e-6
                 && rect.width >= 0.99 && rect.height >= 0.99 {
-                var entry = grouped[key] ?? (start: s, end: e, regions: [], activeSpeaker: nil, isUnsure: true)
+                var entry = grouped[key] ?? (start: s, end: e, regions: [], activeSpeaker: nil, isUnsure: true, isReviewed: src.region?.isReviewed ?? false, hasUnreviewedCamera: false, hasReviewedCamera: false)
                 entry.isUnsure = true
+                if src.region?.isReviewed == true { entry.isReviewed = true }
                 grouped[key] = entry
                 continue
             }
@@ -494,10 +514,17 @@ extension CompositeProject {
                 label: src.label ?? src.region?.label,
                 isPresenter: src.region?.isPresenter ?? false
             )
-            var entry = grouped[key] ?? (start: s, end: e, regions: [], activeSpeaker: nil, isUnsure: false)
+            var entry = grouped[key] ?? (start: s, end: e, regions: [], activeSpeaker: nil, isUnsure: false, isReviewed: false, hasUnreviewedCamera: false, hasReviewedCamera: false)
             entry.regions.append(detected)
             if detected.isPresenter && entry.activeSpeaker == nil {
                 entry.activeSpeaker = detected.id
+            }
+            if src.role == .camera && !detected.isPresenter {
+                if src.region?.isReviewed == true {
+                    entry.hasReviewedCamera = true
+                } else {
+                    entry.hasUnreviewedCamera = true
+                }
             }
             grouped[key] = entry
         }
@@ -508,9 +535,10 @@ extension CompositeProject {
                 continue
             }
             let (key, s, e) = keyFor(start: ignore.startSeconds, end: ignore.endSeconds)
-            var entry = grouped[key] ?? (start: s, end: e, regions: [], activeSpeaker: nil, isUnsure: false)
+            var entry = grouped[key] ?? (start: s, end: e, regions: [], activeSpeaker: nil, isUnsure: false, isReviewed: false, hasUnreviewedCamera: false, hasReviewedCamera: false)
             if ignore.kind == .unsure && ignore.rect.width >= 0.99 && ignore.rect.height >= 0.99 {
                 entry.isUnsure = true
+                entry.isReviewed = ignore.isReviewed
                 if entry.regions.isEmpty {
                     entry.regions.append(CompositeDetectedRegion(
                         id: ignore.id,
@@ -541,13 +569,15 @@ extension CompositeProject {
             return lhs.end < rhs.end
         }
         var stretches = sortedEntries.enumerated().map { idx, entry in
-            CompositeRegionStretch(
+            let reviewed = entry.isReviewed || (!entry.isUnsure && entry.hasReviewedCamera && !entry.hasUnreviewedCamera)
+            return CompositeRegionStretch(
                 id: "stretch-\(idx + 1)",
                 startSeconds: entry.start,
                 endSeconds: entry.end,
                 regions: entry.regions,
                 activeSpeakerRegionID: entry.activeSpeaker,
-                isUnsure: entry.isUnsure
+                isUnsure: entry.isUnsure,
+                isReviewed: reviewed
             )
         }
         if stretches.isEmpty && defaultFullScreenIfEmpty {

@@ -288,6 +288,9 @@ public enum CompositeRender {
     ) async throws -> CompositionExportResult {
         try Task.checkCancellation()
         let effectiveBase = effectiveBaseDirectory(for: plan.project, override: baseDirectory)
+        if let blocker = CompositeRegions.exportPrivacyBlocker(for: plan, baseDirectory: effectiveBase) {
+            throw CompositeExportPrivacyRefusedError(blocker: blocker)
+        }
         let engine = GradeEngine(context: GradeEngine.overlappedContext())
 
         // 1. Open one shared reader pool for all visual video sources (deduplicated per parent file) and preload stills.

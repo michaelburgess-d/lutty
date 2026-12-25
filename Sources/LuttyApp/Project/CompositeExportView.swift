@@ -33,10 +33,18 @@ struct CompositeExportPinnedHeader: View {
             systemImage: "square.and.arrow.up",
             shortcut: .quickExport,
             consequence: plan.consequenceLine,
-            blockedReason: composite.exportBlockedReason(missingFiles: composite.missingSourceCount) {
-                workspace.openCompositeTab()
-                LuttySectionRegistry.open("record.composite.sources")
-            },
+            blockedReason: composite.exportBlockedReason(
+                missingFiles: composite.missingSourceCount,
+                openSources: {
+                    workspace.openCompositeTab()
+                    LuttySectionRegistry.open("record.composite.sources")
+                },
+                openPrivacyIssue: { issue in
+                    workspace.openCompositeTab()
+                    LuttySectionRegistry.open("record.composite.regions")
+                    composite.goToPrivacyIssue(issue)
+                }
+            ),
             identifier: "lutty.export.primaryAction",
             running: composite.headerRunning
         ) {
@@ -455,11 +463,20 @@ struct CompositeExportView: View {
             VStack(alignment: .leading, spacing: 6) {
                 LuttyGroupLabel("Privacy Check", detail: "\(composite.privacyIssues.count)")
                 ForEach(composite.privacyIssues) { issue in
-                    CompositePrivacyIssueRow(issue: issue) {
-                        workspace.openCompositeTab()
-                        LuttySectionRegistry.open("record.composite.regions")
-                        composite.goToPrivacyIssue(issue)
-                    }
+                    CompositePrivacyIssueRow(
+                        issue: issue,
+                        onGoTo: {
+                            workspace.openCompositeTab()
+                            LuttySectionRegistry.open("record.composite.regions")
+                            composite.goToPrivacyIssue(issue)
+                        },
+                        onAccept: issue.kind == .visibleRegion ? nil : {
+                            composite.reviewPrivacyIssue(issue, action: .accept)
+                        },
+                        onKeepCovered: issue.kind == .visibleRegion ? nil : {
+                            composite.reviewPrivacyIssue(issue, action: .keepCovered)
+                        }
+                    )
                 }
             }
             .accessibilityIdentifier("lutty.export.composite.preflight.privacyIssues")

@@ -78,6 +78,8 @@ public struct CompositeSourceRegion: Codable, Equatable, Hashable, Sendable {
     public var isPresenter: Bool
     /// True when this region belongs to an unsure stretch waiting for review.
     public var isUnsure: Bool
+    /// True when the user has checked this region (accepted or kept covered). Reset on geometry/time edits.
+    public var isReviewed: Bool
 
     public init(
         rect: CompositeRect,
@@ -86,7 +88,8 @@ public struct CompositeSourceRegion: Codable, Equatable, Hashable, Sendable {
         label: String? = nil,
         confidence: Double? = nil,
         isPresenter: Bool = false,
-        isUnsure: Bool = false
+        isUnsure: Bool = false,
+        isReviewed: Bool = false
     ) {
         self.rect = rect
         self.startSeconds = startSeconds
@@ -95,6 +98,7 @@ public struct CompositeSourceRegion: Codable, Equatable, Hashable, Sendable {
         self.confidence = confidence
         self.isPresenter = isPresenter
         self.isUnsure = isUnsure
+        self.isReviewed = isReviewed
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -105,6 +109,7 @@ public struct CompositeSourceRegion: Codable, Equatable, Hashable, Sendable {
         case confidence
         case isPresenter
         case isUnsure
+        case isReviewed
     }
 
     public init(from decoder: Decoder) throws {
@@ -116,6 +121,7 @@ public struct CompositeSourceRegion: Codable, Equatable, Hashable, Sendable {
         self.confidence = try container.decodeIfPresent(Double.self, forKey: .confidence)
         self.isPresenter = try container.decodeIfPresent(Bool.self, forKey: .isPresenter) ?? false
         self.isUnsure = try container.decodeIfPresent(Bool.self, forKey: .isUnsure) ?? false
+        self.isReviewed = try container.decodeIfPresent(Bool.self, forKey: .isReviewed) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -130,6 +136,9 @@ public struct CompositeSourceRegion: Codable, Equatable, Hashable, Sendable {
         }
         if isUnsure {
             try container.encode(true, forKey: .isUnsure)
+        }
+        if isReviewed {
+            try container.encode(true, forKey: .isReviewed)
         }
     }
 
@@ -174,6 +183,8 @@ public struct CompositeIgnoreRegion: Codable, Equatable, Hashable, Identifiable,
     public var style: Style
     public var kind: ProtectionKind
     public var linkedSourceID: String?
+    /// True when the user checked this covered part and chose to keep it covered. Reset on geometry/time edits.
+    public var isReviewed: Bool
 
     public init(
         id: String,
@@ -184,7 +195,8 @@ public struct CompositeIgnoreRegion: Codable, Equatable, Hashable, Identifiable,
         label: String? = nil,
         style: Style = .blur,
         kind: ProtectionKind = .ignored,
-        linkedSourceID: String? = nil
+        linkedSourceID: String? = nil,
+        isReviewed: Bool = false
     ) {
         self.id = id
         self.sourcePath = sourcePath
@@ -195,6 +207,7 @@ public struct CompositeIgnoreRegion: Codable, Equatable, Hashable, Identifiable,
         self.style = kind == .unsure ? .cover : style
         self.kind = kind
         self.linkedSourceID = linkedSourceID
+        self.isReviewed = isReviewed
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -207,6 +220,7 @@ public struct CompositeIgnoreRegion: Codable, Equatable, Hashable, Identifiable,
         case style
         case kind
         case linkedSourceID
+        case isReviewed
     }
 
     public init(from decoder: Decoder) throws {
@@ -222,6 +236,7 @@ public struct CompositeIgnoreRegion: Codable, Equatable, Hashable, Identifiable,
         self.kind = decodedKind
         self.style = decodedKind == .unsure ? .cover : decodedStyle
         self.linkedSourceID = try container.decodeIfPresent(String.self, forKey: .linkedSourceID)
+        self.isReviewed = try container.decodeIfPresent(Bool.self, forKey: .isReviewed) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -237,6 +252,9 @@ public struct CompositeIgnoreRegion: Codable, Equatable, Hashable, Identifiable,
             try container.encode(kind, forKey: .kind)
         }
         try container.encodeIfPresent(linkedSourceID, forKey: .linkedSourceID)
+        if isReviewed {
+            try container.encode(true, forKey: .isReviewed)
+        }
     }
 
     /// Returns `true` when `timeSeconds` falls inside `[startSeconds ?? 0, endSeconds ?? +inf)`.
@@ -2014,7 +2032,8 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
                             endSeconds: regionEnd,
                             label: region.label ?? "Ignore \(count)",
                             style: isStretchUnsureFull ? .cover : ignoreStyle,
-                            kind: isStretchUnsureFull ? .unsure : .ignored
+                            kind: isStretchUnsureFull ? .unsure : .ignored,
+                            isReviewed: isStretchUnsureFull ? stretch.isReviewed : false
                         ))
                         continue
                     }
@@ -2063,7 +2082,8 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
                             label: finalLabel,
                             confidence: region.confidence,
                             isPresenter: isPresenter,
-                            isUnsure: stretch.isUnsure || (sourceRole == .screen && !confidentScreen)
+                            isUnsure: stretch.isUnsure || (sourceRole == .screen && !confidentScreen),
+                            isReviewed: stretch.isReviewed
                         )
                     )
                     sources.append(source)
@@ -2156,7 +2176,8 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
                             endSeconds: regionEnd,
                             label: unsureLabel,
                             style: .cover,
-                            kind: .unsure
+                            kind: .unsure,
+                            isReviewed: stretch.isReviewed
                         ))
                     }
                     if stretchScreenIDs.isEmpty && stretchContentIDs.isEmpty && stretchCameraIDs.isEmpty {

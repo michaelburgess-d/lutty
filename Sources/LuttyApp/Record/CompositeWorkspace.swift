@@ -2558,10 +2558,18 @@ final class CompositeWorkspace: ObservableObject {
             exportError = "Add a source or title card before exporting."
             return
         }
+        let effectiveBase = baseDirectoryOverride ?? baseDirectory
+        if let blocker = CompositeRegions.exportPrivacyBlocker(
+            for: targetPlan,
+            sourceDurations: effectiveSourceDurationSeconds,
+            baseDirectory: effectiveBase
+        ) {
+            exportError = blocker.message
+            return
+        }
 
         let jobTitle = titleOverride ?? "Export \(targetPlan.project.name)"
         let edits = sourceEditsProvider?(targetPlan.project.sources) ?? [:]
-        let effectiveBase = baseDirectoryOverride ?? baseDirectory
         let context = tokenContext
 
         exportGeneration &+= 1
@@ -3037,8 +3045,38 @@ final class CompositeWorkspace: ObservableObject {
         )
     }
 
+    var exportPrivacyBlocker: CompositeExportPrivacyBlocker? {
+        CompositeRegions.exportPrivacyBlocker(
+            for: project,
+            sourceDurations: effectiveSourceDurationSeconds,
+            baseDirectory: baseDirectory
+        )
+    }
+
     var privacySuggestionActive: Bool {
         !privacyIssues.isEmpty
+    }
+
+    /// Marks one privacy check item as reviewed (either accepted or kept covered) in one Undo step + Automation step.
+    func reviewPrivacyIssue(_ issue: CompositePrivacyIssue, action: CompositePrivacyReviewAction) {
+        let baseDir = baseDirectory
+        let title = action == .keepCovered ? "Keep Section Covered" : "Accept Region Section"
+        let before = project
+        commit(title) { proj in
+            proj = CompositeRegions.applyingPrivacyReview(
+                action,
+                to: proj,
+                regionID: issue.regionID,
+                startSeconds: issue.startSeconds,
+                endSeconds: issue.endSeconds,
+                sourcePath: issue.sourcePath,
+                baseDirectory: baseDir
+            )
+        }
+        if project != before {
+            let recURL = issue.sourcePath.map { CompositeSource.resolveFilePath($0, relativeTo: baseDir) }
+            emitCommittedRegionsAutomationStep(title, recordingURL: recURL)
+        }
     }
 
     var regionsSectionBadgeCount: Int {
@@ -3226,6 +3264,7 @@ final class CompositeWorkspace: ObservableObject {
                     $0.role == .ignore && $0.rect.width >= 0.99 && $0.rect.height >= 0.99
                 }
             }
+            regionDraftStretches[idx].isReviewed = false
             regionDraftStretches[idx].regions.append(region)
         }
         selectedRegionID = newID
@@ -3294,8 +3333,10 @@ final class CompositeWorkspace: ObservableObject {
                     for: clamped,
                     frameSize: regionDraftNaturalSize
                 )
+                regionDraftStretches[sIdx].isReviewed = false
             }
             if let role {
+                regionDraftStretches[sIdx].isReviewed = false
                 regionDraftStretches[sIdx].regions[rIdx].role = role
                 if role != .camera {
                     regionDraftStretches[sIdx].regions[rIdx].isPresenter = false
@@ -3336,6 +3377,7 @@ final class CompositeWorkspace: ObservableObject {
             guard let rIdx else { continue }
             let matchedID = regionDraftStretches[sIdx].regions[rIdx].id
             regionDraftStretches[sIdx].regions.remove(at: rIdx)
+            regionDraftStretches[sIdx].isReviewed = false
             if regionDraftStretches[sIdx].activeSpeakerRegionID == matchedID {
                 regionDraftStretches[sIdx].activeSpeakerRegionID = nil
             }
@@ -3464,7 +3506,8 @@ final class CompositeWorkspace: ObservableObject {
                 endSeconds: safeEnd,
                 regions: safeRegions,
                 activeSpeakerRegionID: stretch.activeSpeakerRegionID,
-                isUnsure: stretch.isUnsure
+                isUnsure: stretch.isUnsure,
+                isReviewed: stretch.isReviewed
             )
         }
 

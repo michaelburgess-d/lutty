@@ -1115,9 +1115,16 @@ struct CompositeRegionsSectionContent: View {
             }
 
             ForEach(issues) { issue in
-                CompositePrivacyIssueRow(issue: issue) {
-                    composite.goToPrivacyIssue(issue)
-                }
+                CompositePrivacyIssueRow(
+                    issue: issue,
+                    onGoTo: { composite.goToPrivacyIssue(issue) },
+                    onAccept: issue.kind == .visibleRegion ? nil : {
+                        composite.reviewPrivacyIssue(issue, action: .accept)
+                    },
+                    onKeepCovered: issue.kind == .visibleRegion ? nil : {
+                        composite.reviewPrivacyIssue(issue, action: .keepCovered)
+                    }
+                )
             }
         }
         .accessibilityIdentifier("lutty.composite.regions.privacyCheck")
@@ -1171,10 +1178,13 @@ struct CompositeRegionsSectionContent: View {
 
 // MARK: - Shared Privacy Issue Row & Add Section Action
 
-/// Compact row showing one `CompositePrivacyIssue` with its time range, plain message, and a Go To button.
+/// Compact row showing one `CompositePrivacyIssue` with its time range, plain message, Go To button,
+/// and one-click Accept / Keep Covered actions.
 struct CompositePrivacyIssueRow: View {
     let issue: CompositePrivacyIssue
     let onGoTo: () -> Void
+    var onAccept: (() -> Void)? = nil
+    var onKeepCovered: (() -> Void)? = nil
 
     private var rangeText: String {
         let start = LuttyTimeFormat.clock(max(0, issue.startSeconds), rounding: .toNearestOrAwayFromZero)
@@ -1186,27 +1196,44 @@ struct CompositePrivacyIssueRow: View {
 
     var body: some View {
         LuttyListRow(isSelected: false, horizontalPadding: 8, verticalPadding: 6) {
-            HStack(alignment: .center, spacing: 6) {
-                Image(systemName: issue.kind == .visibleRegion ? "eye.slash" : "exclamationmark.triangle")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.warning)
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(rangeText)
-                        .font(LuttyTheme.captionFont.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(LuttyTheme.primary)
-                    Text(issue.message)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 6) {
+                    Image(systemName: issue.kind == .visibleRegion ? "eye.slash" : "exclamationmark.triangle")
                         .font(LuttyTheme.captionFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .foregroundStyle(LuttyTheme.warning)
+                        .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(rangeText)
+                            .font(LuttyTheme.captionFont.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(LuttyTheme.primary)
+                        Text(issue.message)
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Button("Go to", action: onGoTo)
+                        .buttonStyle(LuttyButtonStyle())
+                        .optionTooltip("Go to \(rangeText)", detail: "Moves the playhead to this place so you can check it.")
                 }
 
-                Spacer(minLength: 4)
-
-                Button("Go to", action: onGoTo)
-                    .buttonStyle(LuttyButtonStyle())
-                    .optionTooltip("Go to \(rangeText)", detail: "Moves the playhead to this place so you can check it.")
+                if onAccept != nil || onKeepCovered != nil {
+                    HStack(spacing: 6) {
+                        if let onKeepCovered {
+                            Button("Keep Covered", action: onKeepCovered)
+                                .buttonStyle(LuttyButtonStyle())
+                                .optionTooltip("Keep Covered", detail: "Keeps this part covered and marks it checked.")
+                        }
+                        if let onAccept {
+                            Button("Accept", action: onAccept)
+                                .buttonStyle(LuttyButtonStyle())
+                                .optionTooltip("Accept", detail: "Accepts what Lutty shows here and marks it checked.")
+                        }
+                    }
+                }
             }
         }
     }
