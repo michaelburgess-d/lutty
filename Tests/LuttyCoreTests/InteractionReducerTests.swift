@@ -292,6 +292,11 @@ struct InteractionReducerTests {
                 case nil: Issue.record("\(label): \(key.title) runs nothing")
                 }
             }
+            if context.clipsMode {
+                for fixed in [FixedKey.clipNavigate, .clipReorder, .clipRemove] {
+                    #expect(keys.filter { $0.command == .fixed(fixed) }.map(\.chord) == fixed.chords, "\(label): \(fixed.title)")
+                }
+            }
             // Nothing that works is missing.
             guard context.page != ShortcutContext.hubPage else { continue }
             let listed = Set(keys.map(\.chord))
