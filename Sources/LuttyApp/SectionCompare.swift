@@ -146,6 +146,7 @@ func applyingGlobalCompare(mode: String, to grade: inout Grade) {
         grade.autoAdjustment = nil
         grade.autoBias = nil
         grade.videoFX = []
+        grade.pictureReplacements = []
         grade.clipMotion = ClipMotion()
         grade.stabilisation.enabled = false
         grade.stabilisationSolution = nil

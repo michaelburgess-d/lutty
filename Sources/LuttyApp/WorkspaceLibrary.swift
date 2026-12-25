@@ -442,7 +442,7 @@ extension Workspace {
             } else if self.missingFiles.isEmpty, !followed.relinked.isEmpty {
                 let count = followed.relinked.count
                 self.status = count == 1
-                    ? "Found \(followed.relinked[0].lastPathComponent) in its new place, with its edits."
+                    ? "Found \(followed.relinked[0].itemName) in its new place, with its edits."
                     : "Found \(count) files in their new places, with their edits."
             } else {
                 self.status = Self.missingCheckStatusMessage(
@@ -763,6 +763,7 @@ extension Workspace {
             stabilisation: edit.stabilisation,
             clipMotion: edit.clipMotion,
             videoFX: edit.videoFX,
+            pictureReplacements: edit.pictureReplacements,
             reelCover: edit.reelCover,
             hasUnknownFields: !edit.unknownFields.isEmpty || edit.snapshots?.isEmpty == false || edit.virtualCopy != nil
         )
@@ -827,46 +828,7 @@ extension Workspace {
     }
 
     func savedGrade(_ edit: LibrarySnapshot.Edit, for file: URL) -> Grade {
-        var restored = Grade()
-        // Log profiles return for video and RAW scene development for a Sony RAW still.
-        restored.input = (InputProfile(rawValue: edit.input) ?? .display).supported(for: file)
-        if GradeEngine.isVideo(file) {
-            restored.technicalLook = libraryStyle(edit.technical)
-        }
-        if restored.technicalLook == nil { restored.unresolvedTechnicalStyle = edit.technical }
-        restored.rendering = edit.rendering.flatMap(LogRendering.init(rawValue:)) ?? .standard
-        restored.look = libraryStyle(edit.look)
-        if restored.look == nil { restored.unresolvedCreativeStyle = edit.look }
-        restored.lookLink = edit.lookLink
-        restored.strength = edit.strength
-        restored.crop = FrameCrop(rawValue: edit.crop) ?? .original
-        restored.cropRectangle = edit.rectangle
-        // A saved ratio outside the accepted range restores as unset, the crop controls' own default.
-        restored.customCropRatio = FrameCrop.validCustomRatio(edit.customCropRatio)
-        restored.cropVariants = edit.cropVariants ?? [:]
-        restored.geometry = edit.geometry ?? PictureGeometry()
-        restored.autoMode = AutoMode(rawValue: edit.auto) ?? .folderDefault
-        restored.autoBias = edit.autoBias
-        restored.shotMatch = edit.shotMatch
-        restored.picture = edit.picture ?? PictureAdjustments()
-        restored.retouch = edit.retouch ?? []
-        restored.retouchOperations = edit.retouchOperations ?? []
-        restored.styleLayers = edit.styleLayers ?? []
-        restored.textOverlays = edit.textOverlays ?? []
-        restored.timeline = edit.timeline ?? TimelineEdits()
-        restored.shotGrades = edit.shotGrades ?? ShotGrades()
-        restored.audio = edit.audio ?? AudioEdits()
-        if GradeEngine.isVideo(file), let stabilisation = edit.stabilisation {
-            restored.stabilisation = stabilisation.clamped
-        }
-        if GradeEngine.isVideo(file), let clipMotion = edit.clipMotion {
-            restored.clipMotion = clipMotion
-        }
-        if GradeEngine.isVideo(file), let videoFX = edit.videoFX {
-            restored.videoFX = videoFX
-        }
-        restored.reelCover = edit.reelCover
-        return restored
+        edit.grade(for: file) { libraryStyle($0) }
     }
 
     private func libraryStyle(_ token: String?) -> Cube? {
@@ -1093,6 +1055,7 @@ extension Workspace {
             stabilisation: decision.stabilisation.isDefault ? nil : decision.stabilisation.clamped,
             clipMotion: decision.clipMotion.isNeutral ? nil : decision.clipMotion,
             videoFX: decision.videoFX.isEmpty ? nil : decision.videoFX,
+            pictureReplacements: decision.pictureReplacements.isEmpty ? nil : decision.pictureReplacements,
             reelCover: decision.reelCover,
             unknownFields: unknownFields
         )
@@ -1208,8 +1171,8 @@ extension Workspace {
         guard saveEnabled else { return }
         let panel = NSOpenPanel()
         // A Mac open panel has no visible title bar, so the message carries it.
-        panel.title = "Find \(missing.lastPathComponent)"
-        panel.message = "Find \(missing.lastPathComponent)"
+        panel.title = "Find \(missing.itemName)"
+        panel.message = "Find \(missing.itemName)"
         panel.prompt = "Relink"
         let extensions = GradeEngine.isVideo(missing) ? MediaFormats.videoExtensions : MediaFormats.stillExtensions
         panel.allowedContentTypes = extensions.sorted().compactMap { UTType(filenameExtension: $0) }
@@ -1220,7 +1183,7 @@ extension Workspace {
             if let relinked = result.relinked.first {
                 succeeded(doing: "relink the file")
                 select(relinked)
-                status = "Relinked \(missing.lastPathComponent)."
+                status = "Relinked \(missing.itemName)."
                 luttyAnnounce(status)
             } else if let reason = result.refusals.first {
                 report(FailureText(doing: "relink the file", unaffected: "Its saved edits are unchanged.", reason: reason))
@@ -1337,11 +1300,11 @@ extension Workspace {
         sampleMissingFiles.removeAll { $0 == missing || $0.standardizedFileURL == target }
         guard !FileManager.default.fileExists(atPath: target.path) else {
             addReturnedProjectFiles()
-            status = "\(missing.lastPathComponent) is back, so its edits were kept."
+            status = "\(missing.itemName) is back, so its edits were kept."
             return
         }
         removeMissing(missing)
-        status = "Removed \(missing.lastPathComponent) from missing media."
+        status = "Removed \(missing.itemName) from missing media."
         scheduleLibraryWrite()
     }
 
@@ -1358,7 +1321,7 @@ extension Workspace {
         }
         for url in removed { removeMissing(url) }
         status = removed.count == 1
-            ? "Removed \(removed[0].lastPathComponent) from missing media."
+            ? "Removed \(removed[0].itemName) from missing media."
             : "Cleared \(removed.count) missing media items."
         scheduleLibraryWrite()
     }

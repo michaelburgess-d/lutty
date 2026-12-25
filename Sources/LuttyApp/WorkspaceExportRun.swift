@@ -195,7 +195,7 @@ extension Workspace {
                     settings: settings
                 )
                 guard !formats.isEmpty else {
-                    skipped.append("\(source.lastPathComponent) is incompatible with WhatsApp.")
+                    skipped.append("\(source.itemName) is incompatible with WhatsApp.")
                     continue
                 }
                 if !preparedFolders.contains(directory) {
@@ -208,7 +208,7 @@ extension Workspace {
                     decision.textTokenContext = textTokenContext(for: source)
                 }
                 for ext in formats {
-                    let stem = source.deletingPathExtension().lastPathComponent + "__" + filenameSlug
+                    let stem = source.itemStem + "__" + filenameSlug
                     let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
                     pending.append(AppExportJob(
                         source: source,
@@ -223,7 +223,7 @@ extension Workspace {
                     ))
                 }
             } catch {
-                skipped.append("\(source.lastPathComponent) · \(FailureText.plainReason(for: error))")
+                skipped.append("\(source.itemName) · \(FailureText.plainReason(for: error))")
             }
         }
 

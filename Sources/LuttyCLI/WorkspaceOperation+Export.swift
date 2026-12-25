@@ -80,7 +80,7 @@ extension WorkspaceOperation {
                 source: file,
                 grade: grade,
                 plan: plan,
-                center: CMTime(seconds: centerSeconds, preferredTimescale: 60_000),
+                center: CMTime(seconds: centerSeconds, preferredTimescale: TimelineEdits.timeScale),
                 duration: previewDuration,
                 frameRate: targetRate,
                 frameRateMode: frameProcessing.frameRateMode,
@@ -109,7 +109,11 @@ extension WorkspaceOperation {
         let render = Render()
         var grade = try state.decision(file.path).grade(library: state.styleURLs)
         grade.textTokenContext = await TextCommands.tokenContext(for: file.path, in: state, overlays: grade.textOverlays)
+        let replacementSession = GradeEngine.isVideo(file)
+            ? try await PictureReplacementRenderer.openForExport(of: grade, clipURL: file) : nil
+        defer { replacementSession?.close() }
         grade = try await render.prepare(grade, source: file.path)
+        grade.pictureReplacementSession = replacementSession
         let previewTimeOverride = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") }
         let frame: Render.Frame
         let frameImage: CIImage
@@ -175,6 +179,7 @@ extension WorkspaceOperation {
                                                        sourceTime: frame.isGap ? nil : frame.sourceTime,
                                                        sourceIsHDR: frame.isGap ? false : frame.sourceIsHDR)
         }
+        try replacementSession?.checkFailure()
         try render.write(frameImage, to: output)
         var result = render.stillResult(frameImage, file: output, time: frame.time)
         result["padding"] = padding
@@ -927,7 +932,7 @@ extension WorkspaceOperation {
                 decision = applied.decision
                 ranAudioMatch = applied.trace?.ranEnabledAudioMatch == true
                 skippedMoments += applied.skippedMomentOperations
-                workflowWarnings += applied.warnings.map { "\(input.lastPathComponent): \($0)" }
+                workflowWarnings += applied.warnings.map { "\(input.itemName): \($0)" }
                 if useGraphExportTargets {
                     let scheduled = applied.scheduledExports
                     let inputIsVideo = GradeEngine.isVideo(input)
@@ -1064,7 +1069,7 @@ extension WorkspaceOperation {
                                                                  enhanceDeclined: state.enhanceRecord(for: file).declined)
                         decision = applied.decision
                         skippedMoments += applied.skippedMomentOperations
-                        workflowWarnings += applied.warnings.map { "\(input.lastPathComponent): \($0)" }
+                        workflowWarnings += applied.warnings.map { "\(input.itemName): \($0)" }
                     } catch is CancellationError { throw CancellationError() }
                     catch {
                         skipped.append(file)
@@ -1750,14 +1755,14 @@ extension WorkspaceOperation {
                 decision = applied.decision
                 ranAudioMatch = applied.trace?.ranEnabledAudioMatch == true
                 skippedMoments += applied.skippedMomentOperations
-                workflowWarnings += applied.warnings.map { "\(input.lastPathComponent): \($0)" }
+                workflowWarnings += applied.warnings.map { "\(input.itemName): \($0)" }
             } else if let automation {
                 do {
                     let applied = try await automation.apply(to: original, file: file, moments: state.moments(for: file),
                                                              enhanceDeclined: state.enhanceRecord(for: file).declined)
                     decision = applied.decision
                     skippedMoments += applied.skippedMomentOperations
-                    workflowWarnings += applied.warnings.map { "\(input.lastPathComponent): \($0)" }
+                    workflowWarnings += applied.warnings.map { "\(input.itemName): \($0)" }
                 } catch is CancellationError { throw CancellationError() }
                 catch {
                     skippedEntries.append(["file": file, "reason": error.localizedDescription])

@@ -83,83 +83,15 @@ enum ProjectCommands {
         }
 
         let name = try resolveProjectName(command["name"], fallbackPackageURL: packageURL, kind: kind)
-
-        var linkedFolder: ProjectFolderRef?
-        var mediaItems: [ProjectMediaRef] = []
-        var scannedURLs: [URL] = []
-
-        if let rawFolder = command["folder"] {
-            let folderURL = URL(fileURLWithPath: WorkspaceState.path(rawFolder), isDirectory: true)
-            try requireDirectory(folderURL, label: "folder")
-            scannedURLs = try MediaFiles.scan(folderURL, recursive: includeSubfolders)
-            linkedFolder = ProjectPathResolver.makeFolderRef(
-                for: folderURL,
-                packageURL: packageURL,
-                includeSubfolders: includeSubfolders
-            )
-            mediaItems = ProjectPathResolver.makeMediaRefs(for: scannedURLs, packageURL: packageURL)
-        } else if includeSubfolders {
-            throw CLIError.usage("--include-subfolders requires --folder.")
-        }
-
-        let initialStorageMode: MediaStorageMode = (mediaMode == .managed && !mediaItems.isEmpty) ? .referenced : mediaMode
-        let manifest = ProjectManifest(
+        let opened = try await createPackage(
+            at: packageURL,
             name: name,
             kind: kind,
-            mediaStorageMode: initialStorageMode,
-            linkedFolder: linkedFolder,
-            mediaItems: mediaItems
+            folder: command["folder"],
+            includeSubfolders: includeSubfolders,
+            mediaMode: mediaMode,
+            overwrite: force
         )
-
-        var unifyState: ProjectUnifyState?
-        if kind == .reel {
-            // A reel uses each picture once, not its RAW and its JPEG.
-            var scanned = WorkspaceState()
-            scanned.files = scannedURLs.map(\.path)
-            await scanned.readNewCameraFacts()
-            unifyState = await newReelState(scanned.pictures.map { UnifySource(url: WorkspaceState.url($0)) })
-        }
-        let compositeProject: CompositeProject? = kind == .composite
-            ? CompositeProject(name: name)
-            : nil
-        let recordState: ProjectRecordState? = (kind == .composite || kind == .stream)
-            ? ProjectRecordState(layoutID: kind == .stream ? "screen" : "default")
-            : nil
-        let batchState: ProjectBatchState? = kind == .mediaEdit
-            ? ProjectBatchState()
-            : nil
-
-        let opened: OpenedProjectPackage
-        do {
-            let created = try await ProjectPackageStore.create(
-                at: packageURL,
-                manifest: manifest,
-                exportConfiguration: ProjectExportConfiguration.newProject(kind),
-                unifyState: unifyState,
-                compositeProject: compositeProject,
-                recordState: recordState,
-                batchState: batchState,
-                overwrite: force,
-                keepsReplaced: true
-            )
-            opened = try await ProjectPackageStore.complete(created) { opened in
-                try await ProjectWorkspaceBridge.readNewCameraFacts(of: scannedURLs, in: opened.libraryStore)
-                guard mediaMode == .managed && !mediaItems.isEmpty else { return }
-                let consolidated = try await ProjectPackageStore.consolidateMedia(
-                    in: opened.packageURL,
-                    libraryStore: opened.libraryStore,
-                    stylePaths: [],
-                    includeStyles: false,
-                    dryRun: false
-                )
-                opened.manifest = consolidated.updatedManifest
-                opened.resolvedMedia = ProjectPathResolver.resolve(
-                    mediaRefs: consolidated.updatedManifest.mediaItems, packageURL: opened.packageURL)
-            }
-            await opened.libraryStore.checkpointAndClose()
-        } catch {
-            throw ProjectWorkspaceBridge.mapProjectError(error)
-        }
 
         let policy = opened.manifest.tabPolicy
         return [
@@ -176,6 +108,107 @@ enum ProjectCommands {
             "visibleRailPages": policy.visibleRailPages,
             "deliverable": opened.manifest.kind.deliverableSummary,
         ]
+    }
+
+    /// Shared package creator used by `project init` and `draft create`.
+    static func createPackage(
+        at packageURL: URL,
+        name: String,
+        kind: ProjectKind,
+        folder rawFolder: String?,
+        includeSubfolders: Bool,
+        extraMedia: [String] = [],
+        mediaMode: MediaStorageMode,
+        overwrite: Bool = false,
+        afterCreate: ((inout OpenedProjectPackage) async throws -> Void)? = nil
+    ) async throws -> OpenedProjectPackage {
+        var linkedFolder: ProjectFolderRef?
+        var collectedURLs: [URL] = []
+        var seenPaths: Set<String> = []
+        func appendMedia(_ url: URL) {
+            let normalized = LibraryPathKey.normalizedFilePath(url.path)
+            if seenPaths.insert(normalized).inserted { collectedURLs.append(URL(fileURLWithPath: normalized)) }
+        }
+
+        if let rawFolder {
+            let folderURL = URL(fileURLWithPath: WorkspaceState.path(rawFolder), isDirectory: true)
+            try requireDirectory(folderURL, label: "folder")
+            linkedFolder = ProjectPathResolver.makeFolderRef(for: folderURL, packageURL: packageURL, includeSubfolders: includeSubfolders)
+            try MediaFiles.scan(folderURL, recursive: includeSubfolders).forEach(appendMedia)
+        } else if includeSubfolders {
+            throw CLIError.usage("--include-subfolders requires --folder.")
+        }
+
+        var explicitPaths: Set<String> = []
+        for rawMedia in extraMedia {
+            let url = URL(fileURLWithPath: WorkspaceState.path(rawMedia))
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else {
+                throw CLIError.failed("E_MEDIA", "Media file does not exist: \(url.path).")
+            }
+            let items: [URL] = isDir.boolValue ? try MediaFiles.scan(url, recursive: false) : [url]
+            for item in items {
+                guard MediaFiles.isMedia(item) else {
+                    throw CLIError.failed("E_MEDIA", "Unsupported media item \(item.itemName).")
+                }
+                explicitPaths.insert(LibraryPathKey.normalizedFilePath(item.path))
+                appendMedia(item)
+            }
+        }
+
+        var mediaItems = ProjectPathResolver.makeMediaRefs(for: collectedURLs, packageURL: packageURL)
+        for index in mediaItems.indices where explicitPaths.contains(LibraryPathKey.normalizedFilePath(mediaItems[index].absolutePath)) {
+            mediaItems[index].addedIndividually = true
+        }
+
+        let initialStorageMode: MediaStorageMode = (mediaMode == .managed && !mediaItems.isEmpty) ? .referenced : mediaMode
+        var manifest = ProjectManifest(
+            name: name, kind: kind, mediaStorageMode: initialStorageMode,
+            linkedFolder: linkedFolder, mediaItems: mediaItems
+        )
+        manifest.viewState.selectedMediaID = mediaItems.first?.id
+
+        var unifyState: ProjectUnifyState?
+        if kind == .reel {
+            // A reel uses each picture once, not its RAW and its JPEG.
+            var scanned = WorkspaceState()
+            scanned.files = collectedURLs.map(\.path)
+            await scanned.readNewCameraFacts()
+            unifyState = await newReelState(scanned.pictures.map { UnifySource(url: WorkspaceState.url($0)) })
+        }
+
+        do {
+            let created = try await ProjectPackageStore.create(
+                at: packageURL,
+                manifest: manifest,
+                exportConfiguration: ProjectExportConfiguration.newProject(kind),
+                unifyState: unifyState,
+                compositeProject: kind == .composite ? CompositeProject(name: name) : nil,
+                recordState: (kind == .composite || kind == .stream)
+                    ? ProjectRecordState(layoutID: kind == .stream ? "screen" : "default") : nil,
+                batchState: kind == .mediaEdit ? ProjectBatchState() : nil,
+                overwrite: overwrite,
+                keepsReplaced: true
+            )
+            let opened = try await ProjectPackageStore.complete(created) { opened in
+                try await ProjectWorkspaceBridge.readNewCameraFacts(of: collectedURLs, in: opened.libraryStore)
+                if mediaMode == .managed && !mediaItems.isEmpty {
+                    let consolidated = try await ProjectPackageStore.consolidateMedia(
+                        in: opened.packageURL, libraryStore: opened.libraryStore,
+                        stylePaths: [], includeStyles: false, dryRun: false
+                    )
+                    opened.manifest = consolidated.updatedManifest
+                    opened.resolvedMedia = ProjectPathResolver.resolve(
+                        mediaRefs: consolidated.updatedManifest.mediaItems, packageURL: opened.packageURL
+                    )
+                }
+                if let afterCreate { try await afterCreate(&opened) }
+            }
+            await opened.libraryStore.checkpointAndClose()
+            return opened
+        } catch {
+            throw ProjectWorkspaceBridge.mapProjectError(error)
+        }
     }
 
     // MARK: - project info
@@ -249,23 +282,20 @@ enum ProjectCommands {
             await opened.libraryStore.checkpointAndClose()
 
             if renamePackage {
-                let stem = sanitisedStem(newName)
+                let stem = ProjectExportPlan.sanitisedStem(newName)
                 let targetURL = opened.packageURL
                     .deletingLastPathComponent()
                     .appending(path: "\(stem).\(ProjectPackageLayout.fileExtension)")
                     .standardizedFileURL
                 if targetURL != opened.packageURL {
                     try Render.requireNewFile(targetURL)
-                    do {
-                        try FileManager.default.moveItem(at: opened.packageURL, to: targetURL)
-                    } catch {
-                        throw CLIError.failed("E_IO", "Could not rename project package: \(error.localizedDescription)")
-                    }
+                    _ = try await ProjectPackageStore.movePackage(
+                        from: opened.packageURL,
+                        to: targetURL,
+                        holdLock: false
+                    )
                     finalURL = targetURL
                     didRenamePackage = true
-                    // Reopen briefly so any package-relative managed media paths remap in edits.sqlite.
-                    let reopened = try await ProjectPackageStore.open(at: targetURL, readOnly: false)
-                    await reopened.libraryStore.checkpointAndClose()
                     ProjectWorkspaceBridge.removeProjectHistoryIfPresent(in: targetURL)
                 }
             }
@@ -412,7 +442,7 @@ enum ProjectCommands {
                 expandedURLs.append(contentsOf: try MediaFiles.scan(url, recursive: false))
             } else {
                 guard MediaFiles.isMedia(url) else {
-                    throw CLIError.failed("E_MEDIA", "Unsupported media item \(url.lastPathComponent).")
+                    throw CLIError.failed("E_MEDIA", "Unsupported media item \(url.itemName).")
                 }
                 expandedURLs.append(url)
             }
@@ -1654,7 +1684,7 @@ enum ProjectCommands {
     }
 
     /// A new Reel of `sources`, whose shape follows them as it does in the app. An empty one waits for its first media.
-    private static func newReelState(_ sources: [UnifySource]) async -> ProjectUnifyState {
+    static func newReelState(_ sources: [UnifySource]) async -> ProjectUnifyState {
         ProjectUnifyState(commit: UnifyCommit(files: sources.map(\.url), options: await UnifyOptions.newReel(of: sources)),
                           canvasFollowsMedia: sources.isEmpty)
     }
@@ -1766,7 +1796,7 @@ enum ProjectCommands {
         }
     }
 
-    private static func parseKind(_ raw: String) throws -> ProjectKind {
+    static func parseKind(_ raw: String) throws -> ProjectKind {
         guard let kind = ProjectKind(cliName: raw) else {
             throw CLIError.usage("Kind must be one of edit, reel, composite, stream.")
         }
@@ -1812,7 +1842,7 @@ enum ProjectCommands {
         return stem.isEmpty ? kind.untitledName : stem
     }
 
-    private static func requireDirectory(_ url: URL, label: String) throws {
+    static func requireDirectory(_ url: URL, label: String) throws {
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
             throw CLIError.failed("E_MEDIA", "The --\(label) directory does not exist: \(url.path).")
@@ -1820,12 +1850,7 @@ enum ProjectCommands {
     }
 
     private static func sanitisedStem(_ name: String) -> String {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let replaced = trimmed.unicodeScalars.map { scalar -> Character in
-            (scalar == "/" || scalar == ":") ? "-" : Character(scalar)
-        }
-        let result = String(replaced).trimmingCharacters(in: .whitespacesAndNewlines)
-        return result.isEmpty ? "Untitled" : result
+        ProjectExportPlan.sanitisedStem(name)
     }
 
     private static func jsonISO8601<T: Encodable>(_ value: T) throws -> Any {

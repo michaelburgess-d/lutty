@@ -63,8 +63,16 @@ extension Unify {
         guard !FileManager.default.fileExists(atPath: destination.path) else {
             throw UnifyPublicationFailure("Output already exists at \(destination.path)", url: destination, code: EEXIST)
         }
+        for source in sources {
+            try VoiceReplacementMixer.refuseUnsupportedExport(
+                clipName: source.url.itemName, audio: source.grade.audio, exportKind: "Reel"
+            )
+        }
         let engine = GradeEngine(context: GradeEngine.overlappedContext())
-        let compositor = try UnifyCompositor(sources: sources, plan: plan, options: options, engine: engine)
+        let replacementSessions = try await UnifyCompositor.openPictureReplacementSessions(for: sources)
+        defer { replacementSessions.values.forEach { $0.close() } }
+        let compositor = try UnifyCompositor(sources: sources, plan: plan, options: options, engine: engine,
+                                             pictureReplacementSessions: replacementSessions)
         let preparation = plan.hasAudio ? 0.05 : 0
         let mixer = plan.hasAudio ? try await UnifyAudioMixer(sources: sources, plan: plan, options: options, isolation: queue) {
             await progress?($0 * preparation)
@@ -138,7 +146,10 @@ public extension Unify {
     private static func frame(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, at seconds: Double,
                               engine: GradeEngine, on queue: isolated MediaReaderQueue) async throws -> CIImage {
         try Task.checkCancellation()
-        let compositor = try UnifyCompositor(sources: sources, plan: plan, options: options, engine: engine)
+        let replacementSessions = try await UnifyCompositor.openPictureReplacementSessions(for: sources)
+        defer { replacementSessions.values.forEach { $0.close() } }
+        let compositor = try UnifyCompositor(sources: sources, plan: plan, options: options, engine: engine,
+                                             pictureReplacementSessions: replacementSessions)
         return try await compositor.frame(at: seconds, on: queue)
     }
 }

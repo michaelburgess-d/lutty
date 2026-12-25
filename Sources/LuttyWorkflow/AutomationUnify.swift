@@ -262,7 +262,7 @@ public struct AutomationUnifyStep: Codable, Identifiable, Equatable, Sendable {
                 return !FileManager.default.fileExists(atPath: url.path, isDirectory: &folder) || folder.boolValue
             }
             guard missing.isEmpty else {
-                let names = missing.prefix(3).map(\.lastPathComponent).joined(separator: ", ")
+                let names = missing.prefix(3).map(\.itemName).joined(separator: ", ")
                 throw LuttyError.message("The recorded media is missing: \(names)\(missing.count > 3 ? ", …" : "").")
             }
             files = urls

@@ -17,6 +17,12 @@ public struct EditSnapshot: Codable, Equatable, Identifiable, Sendable {
         self.createdAt = Date(timeIntervalSinceReferenceDate: createdAt.timeIntervalSinceReferenceDate.rounded())
         self.edit = edit
     }
+
+    private init(id: UUID, name: String, createdAt: Date, edit: LibrarySnapshot.Edit) {
+        self.id = id; self.name = name; self.createdAt = createdAt; self.edit = edit
+    }
+
+    public func withEdit(_ edit: LibrarySnapshot.Edit) -> EditSnapshot { EditSnapshot(id: id, name: name, createdAt: createdAt, edit: edit) }
 }
 
 public extension [EditSnapshot] {

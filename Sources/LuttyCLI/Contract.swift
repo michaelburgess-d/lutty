@@ -43,7 +43,7 @@ struct Command {
     private static let recordPlanOptions = "[--camera ID] [--microphone ID] [--mic-channels mono|1|2|stereo] [--hdr on|off] [--display ID | --window ID | --app BUNDLEID [--display ID]] [--system-audio] [--voice-wav] [--background PATH] [--content PATH]... [--copy-attachments] [--layout ID] [--screen-fps 30|60] [--full-retina] [--pointer-log] [--hide-cursor] [--camera-codec hevc|h264|prores] [--screen-codec hevc|h264|prores] --folder PATH [--name NAME]"
 
     static let all: [Command] = FrameCommands.commands + CollectionCommands.commands + CameraCommands.commands
-        + PhotosCommands.commands + [
+        + PhotosCommands.commands + DraftCommands.commands + [
         .init("workspace init"),
         .init("workspace status"),
         .init("workspace defaults [--input PROFILE] [--auto MODE] [--enhance on|off] [--analyze on|off]",
@@ -346,6 +346,13 @@ struct Command {
         .init("audio match [--file PATH | --scope SCOPE] [--mode off|levels|tone] [--reference PATH] [--keep-reference] [--speech-target LUFS] [--ambience-offset DB] [--max-boost DB] [--track SPEC] [--dry-run] [--no-cache]",
               values: ["file", "scope", "mode", "reference", "speech-target", "ambience-offset", "max-boost", "track"],
               flags: ["keep-reference", "dry-run", "no-cache"]),
+        .init("audio replace list [--file PATH]", values: ["file"], nameWords: 3),
+        .init("audio replace set --start SECONDS --end SECONDS --source PATH [--source-start SECONDS] [--gain DB] [--file PATH] [--dry-run]",
+              values: ["start", "end", "source", "source-start", "gain", "file"],
+              flags: ["dry-run"], nameWords: 3),
+        .init("audio replace remove [ID] [--start SECONDS] [--end SECONDS] [--all] [--file PATH] [--dry-run]",
+              0...1, values: ["start", "end", "file"],
+              flags: ["all", "dry-run"], nameWords: 3),
         .init("picture show [--file PATH]", values: ["file"]),
         .init("picture set JSON [--file PATH | --scope SCOPE] [--dry-run]", 1...1, values: ["file", "scope"], flags: ["dry-run"]),
         .init("picture reset [--file PATH | --scope SCOPE] [--dry-run]", values: ["file", "scope"], flags: ["dry-run"]),
@@ -393,6 +400,13 @@ struct Command {
         .init("picture stabilize [--mode smooth|tripod] [--strength N] [--max-zoom N] [--framing crop-to-fill|keep-full-frame] [--rolling-shutter off|low|medium|high] [--reference-time SECONDS] [--reanalyse] [--status] [--off] [--file PATH]",
               values: ["mode", "strength", "max-zoom", "framing", "rolling-shutter", "reference-time", "file"],
               flags: ["reanalyse", "status", "off"]),
+        .init("picture replace list [--file PATH]", values: ["file"], nameWords: 3),
+        .init("picture replace set --start SECONDS --end SECONDS --source PATH [--source-start SECONDS] [--file PATH] [--dry-run]",
+              values: ["start", "end", "source", "source-start", "file"],
+              flags: ["dry-run"], nameWords: 3),
+        .init("picture replace remove [ID] [--start SECONDS] [--end SECONDS] [--all] [--file PATH] [--dry-run]",
+              0...1, values: ["start", "end", "file"],
+              flags: ["all", "dry-run"], nameWords: 3),
         .init("view page media|looks|touchup|picture|video|video-effects|audio|text|export|record|unify|batch|generation|automation|workflows|settings|help|updates [--section capture|composite|stream]",
               1...1, values: ["section"]),
         .init("view fullscreen on|off|toggle", 1...1),

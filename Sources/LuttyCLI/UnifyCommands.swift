@@ -166,7 +166,7 @@ enum UnifyCommands {
                         let normalizedPath = URL(fileURLWithPath: file).standardizedFileURL.path
                         if seenIssuePaths.insert(normalizedPath).inserted {
                             preflightIssues.append(UnifyPlan.ItemIssue(
-                                file: URL(fileURLWithPath: file).lastPathComponent,
+                                file: URL(fileURLWithPath: file).itemName,
                                 readError: error.localizedDescription
                             ))
                         }
@@ -282,13 +282,13 @@ enum UnifyCommands {
                     let applied = try await replay.apply(to: decisions[index], file: source.url.path, moments: moments[index],
                                                          enhanceDeclined: enhanceDeclines[index])
                     skippedMoments += applied.skippedMomentOperations
-                    warnings += applied.warnings.map { "\(source.url.lastPathComponent): \($0)" }
+                    warnings += applied.warnings.map { "\(source.url.itemName): \($0)" }
                     graded.append(UnifySource(url: source.url, grade: try applied.decision.grade(library: library),
                                               moments: moments[index]))
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
-                    throw CLIError.failed("E_AUTOMATION", "\(source.url.lastPathComponent): \(error.localizedDescription)")
+                    throw CLIError.failed("E_AUTOMATION", "\(source.url.itemName): \(error.localizedDescription)")
                 }
             }
             return Input(sources: graded, options: options, workflow: workflow, preflightIssues: preflightIssues,

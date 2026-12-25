@@ -1846,7 +1846,7 @@ final class UnifyWorkspace: ObservableObject {
             let key = keys[index]
             do {
                 guard let item = try result.get() else {
-                    throw LuttyError.message("\(key.url.lastPathComponent) could not be read.")
+                    throw LuttyError.message("\(key.url.itemName) could not be read.")
                 }
                 if currentCameraClocks == cameraClocks {
                     items[key] = item
@@ -1890,7 +1890,7 @@ final class UnifyWorkspace: ObservableObject {
             var seenNames: Set<String> = []
             let names = snapshot.keys.map(\.url).compactMap { url -> String? in
                 guard failed[url] != nil, seenNames.insert(url.standardizedFileURL.path).inserted else { return nil }
-                return url.lastPathComponent
+                return url.itemName
             }
             throw ItemFailure(names: names)
         }
@@ -2069,7 +2069,7 @@ final class UnifyWorkspace: ObservableObject {
     /// A plain reason for a file that cannot be read, naming a file that is no longer where it was.
     private nonisolated static func describe(_ error: Error, for url: URL) -> String {
         if !FileManager.default.isReadableFile(atPath: url.path) {
-            return "\(url.lastPathComponent) can no longer be found. It may have been moved, renamed or deleted."
+            return "\(url.itemName) can no longer be found. It may have been moved, renamed or deleted."
         }
         return FailureText.plainReason(for: error)
     }
@@ -2996,7 +2996,11 @@ final class UnifyWorkspace: ObservableObject {
         }
         let snapshot = snapshot()
         guard !snapshot.sources.isEmpty else { return }
-        let protected = snapshot.sources.map(\.url) + [snapshot.options.audio.soundtrack].compactMap { $0 }
+        let replacementFiles = snapshot.sources.flatMap { source in
+            source.grade.pictureReplacements.map(\.sourceURL)
+                + source.grade.audio.voiceReplacements.map(\.sourceURL)
+        }
+        let protected = snapshot.sources.map(\.url) + replacementFiles + [snapshot.options.audio.soundtrack].compactMap { $0 }
         if let authorized, protected.contains(where: {
             $0.standardizedFileURL == target || UnifyFileIdentity.resolved($0) == authorized
         }) {

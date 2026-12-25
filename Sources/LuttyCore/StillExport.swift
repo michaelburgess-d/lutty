@@ -50,6 +50,7 @@ extension ProductionExport {
                               opaque: !plan.preservesAlpha, time: time,
                               pictureUnavailable: pictureUnavailable, pictureOwner: pictureOwner,
                               sourceTime: sourceTime, sourceIsHDR: sourceIsHDR)
+        try grade.pictureReplacementSession?.checkFailure()
         let space = plan.stillColorSpace
         let viewed = plan.viewingTransform.apply(to: rendered)
         if format == .heif, plan.stillHDR {

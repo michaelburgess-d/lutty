@@ -344,7 +344,7 @@ public struct AutomationAudioMatchStep: Codable, Identifiable, Equatable, Sendab
                 details.append("missing recorded clip(s): \(missingNames)")
             }
             if !unmatchedTargets.isEmpty {
-                let extraNames = unmatchedTargets.map(\.lastPathComponent).joined(separator: ", ")
+                let extraNames = unmatchedTargets.map(\.itemName).joined(separator: ", ")
                 details.append("unmatched replay clip(s): \(extraNames)")
             }
             throw LuttyError.message("Match Audio targets did not match: \(details.joined(separator: "; ")).")
@@ -358,7 +358,7 @@ public struct AutomationAudioMatchStep: Codable, Identifiable, Equatable, Sendab
             guard let resolved = resolvedEdits[target] else { continue }
             let replayed = entries[entryIndex].replayingSavedDecision(onto: resolved.value)
             guard replayed.isValid else {
-                throw LuttyError.message("Replayed Match Audio edits are invalid for clip: \(target.lastPathComponent).")
+                throw LuttyError.message("Replayed Match Audio edits are invalid for clip: \(target.itemName).")
             }
             if replayed != resolved.value {
                 updatedAudioEdits[resolved.originalKey] = replayed
@@ -397,7 +397,7 @@ public struct AutomationAudioMatchStep: Codable, Identifiable, Equatable, Sendab
             }
             let standardized = url.standardizedFileURL
             guard seenPaths.insert(standardized.path).inserted else {
-                throw LuttyError.message("Duplicate clip in Match Audio replay targets: \(standardized.lastPathComponent).")
+                throw LuttyError.message("Duplicate clip in Match Audio replay targets: \(standardized.itemName).")
             }
             standardizedTargets.append(standardized)
         }
@@ -410,17 +410,17 @@ public struct AutomationAudioMatchStep: Codable, Identifiable, Equatable, Sendab
             let standardized = rawKey.standardizedFileURL
             guard targetSet.contains(standardized) else { continue }
             guard resolvedEdits[standardized] == nil else {
-                throw LuttyError.message("Conflicting duplicate audio edit entries for clip: \(standardized.lastPathComponent).")
+                throw LuttyError.message("Conflicting duplicate audio edit entries for clip: \(standardized.itemName).")
             }
             resolvedEdits[standardized] = (originalKey: rawKey, value: edits)
         }
 
         for target in standardizedTargets {
             guard let resolved = resolvedEdits[target] else {
-                throw LuttyError.message("Audio edits are missing for clip: \(target.lastPathComponent).")
+                throw LuttyError.message("Audio edits are missing for clip: \(target.itemName).")
             }
             guard resolved.value.isValid else {
-                throw LuttyError.message("Audio edits are invalid for clip: \(target.lastPathComponent).")
+                throw LuttyError.message("Audio edits are invalid for clip: \(target.itemName).")
             }
         }
 

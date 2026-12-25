@@ -1201,6 +1201,475 @@ def audio_match(cli, root):
     assert not still_out.exists()
 
 
+@scenario(name="audio_replace_voice", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("audio",))
+def audio_replace_voice(cli, root):
+    import math
+    import struct
+
+    clip = root / "voice-base.mov"
+    replacement = root / "voice-take.wav"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=64x36:rate=30:duration=3.0",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3.0",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest", str(clip),
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000:duration=1.5",
+            "-c:a", "pcm_s24le", str(replacement),
+        ],
+        check=True,
+    )
+
+    cli.call("workspace", "init")
+    cli.call("media", "add", str(clip))
+
+    # 0. Baseline export with no voice replacement so we can verify sound outside the range is identical.
+    baseline_dir = root / "replace-baseline-out"
+    baseline_dir.mkdir(parents=True, exist_ok=True)
+    baseline_exp = cli.call("export", "run", baseline_dir, "--preset", "custom")
+    assert baseline_exp["failures"] == 0 and len(baseline_exp["jobs"]) == 1, baseline_exp
+    baseline_file = Path(baseline_exp["jobs"][0]["output"])
+    assert baseline_file.is_file()
+
+    # 1. Read-only list starts empty and writes no history.
+    initial = cli.call("audio", "replace", "list", "--file", str(clip))
+    assert initial["replacements"] == [] and initial["missing"] == [], initial
+    assert cli.call("history", "list")["undo"] == []
+
+    # 2. Dry-run previews length mismatch without touching the workspace.
+    before_ws = cli.workspace.read_text()
+    preview = cli.call(
+        "audio", "replace", "set",
+        "--file", str(clip), "--start", "1.0", "--end", "2.0",
+        "--source", str(replacement), "--gain", "0", "--dry-run",
+    )
+    assert preview["dryRun"] is True, preview
+    assert abs(preview["differenceSeconds"] - 0.5) < 0.08, preview
+    assert "trimmed" in preview.get("notice", "").lower(), preview
+    assert cli.workspace.read_text() == before_ws
+
+    # 3. Commit replacement and export; verify 1000 Hz inside [1.0, 2.0] and 440 Hz outside.
+    applied = cli.call(
+        "audio", "replace", "set",
+        "--file", str(clip), "--start", "1.0", "--end", "2.0",
+        "--source", str(replacement), "--gain", "0",
+    )
+    assert applied["dryRun"] is False and len(applied["replacements"]) == 1, applied
+    listed = cli.call("audio", "replace", "list", "--file", str(clip))
+    assert len(listed["replacements"]) == 1 and listed["missing"] == [], listed
+
+    out_dir = root / "replace-out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    exported = cli.call("export", "run", out_dir, "--preset", "custom")
+    assert exported["failures"] == 0 and len(exported["jobs"]) == 1, exported
+    exported_file = Path(exported["jobs"][0]["output"])
+    assert exported_file.is_file()
+
+    def tone_power(path: Path, start: float, duration: float, freq_hz: float) -> float:
+        rate = 48_000
+        raw = subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error",
+                "-ss", f"{start:.2f}", "-t", f"{duration:.2f}",
+                "-i", str(path), "-ac", "1", "-ar", str(rate), "-f", "f32le", "-",
+            ],
+            capture_output=True, check=True, timeout=30,
+        ).stdout
+        samples = struct.unpack(f"<{len(raw) // 4}f", raw)
+        assert len(samples) > 1000, len(samples)
+        w = 2.0 * math.pi * freq_hz / rate
+        coeff = 2.0 * math.cos(w)
+        s1 = s2 = 0.0
+        for x in samples:
+            s0 = x + coeff * s1 - s2
+            s2 = s1
+            s1 = s0
+        power = s1 * s1 + s2 * s2 - coeff * s1 * s2
+        return math.sqrt(max(0.0, power)) / len(samples)
+
+    # Before range [0.2, 0.8]: original 440 Hz unchanged.
+    p440_before = tone_power(exported_file, 0.20, 0.60, 440.0)
+    p1000_before = tone_power(exported_file, 0.20, 0.60, 1000.0)
+    assert p440_before > 0.05 and p440_before > p1000_before * 10.0, (p440_before, p1000_before)
+
+    # Inside range [1.2, 1.8]: replacement 1000 Hz replaces original 440 Hz.
+    p440_inside = tone_power(exported_file, 1.20, 0.60, 440.0)
+    p1000_inside = tone_power(exported_file, 1.20, 0.60, 1000.0)
+    assert p1000_inside > 0.05 and p1000_inside > p440_inside * 10.0, (p440_inside, p1000_inside)
+
+    # After range [2.2, 2.8]: original 440 Hz unchanged.
+    p440_after = tone_power(exported_file, 2.20, 0.60, 440.0)
+    p1000_after = tone_power(exported_file, 2.20, 0.60, 1000.0)
+    assert p440_after > 0.05 and p440_after > p1000_after * 10.0, (p440_after, p1000_after)
+
+    # Sound outside the replaced range matches the unedited baseline export (limiter was not switched on).
+    def pcm_slice(path: Path, start: float, duration: float) -> tuple[float, ...]:
+        raw = subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error",
+                "-ss", f"{start:.2f}", "-t", f"{duration:.2f}",
+                "-i", str(path), "-ac", "1", "-ar", "48000", "-f", "f32le", "-",
+            ],
+            capture_output=True, check=True, timeout=30,
+        ).stdout
+        return struct.unpack(f"<{len(raw) // 4}f", raw)
+
+    for label, start_s in [("before range", 0.20), ("after range", 2.20)]:
+        a = pcm_slice(baseline_file, start_s, 0.60)
+        b = pcm_slice(exported_file, start_s, 0.60)
+        n = min(len(a), len(b))
+        assert n > 1000, (label, n)
+        max_diff = max(abs(a[i] - b[i]) for i in range(n))
+        assert max_diff < 0.002, (label, max_diff)
+
+    # Reel export using a clip with a replaced voice is refused cleanly.
+    blocked_reel = root / "voice-reel.mp4"
+    reel_err = cli.call("unify", "run", str(blocked_reel), "--scope", "current", expected=("E_UNIFY", 1))
+    assert clip.name in reel_err or "voice" in reel_err.lower(), reel_err
+    assert not blocked_reel.exists()
+
+    # Captions overlapping a replaced voice are refused cleanly.
+    fixture = root / "voice-transcript-fixture.json"
+    fixture.write_text(json.dumps({
+        "language": "en-GB",
+        "tokens": [
+            {"id": "w1", "text": "Hello", "startSeconds": 0.20, "endSeconds": 0.60, "confidence": 0.96},
+            {"id": "w2", "text": "replaced", "startSeconds": 1.20, "endSeconds": 1.70, "confidence": 0.96},
+            {"id": "w3", "text": "world.", "startSeconds": 2.30, "endSeconds": 2.70, "confidence": 0.96},
+        ],
+    }))
+    voice_env = {"LUTTY_TRANSCRIPT_FIXTURE": str(fixture)}
+    cli.call("transcript", "analyze", env_overrides=voice_env)
+    blocked_vtt = root / "voice-captions.vtt"
+    cap_err = cli.call(
+        "transcript", "export", "--format", "vtt", "--output", str(blocked_vtt),
+        env_overrides=voice_env,
+        expected=("E_OPERATION", 1),
+    )
+    assert "export" in cap_err.lower() and "voice" in cap_err.lower(), cap_err
+    assert not blocked_vtt.exists()
+
+    # Damaged replacement audio is refused by name when setting.
+    damaged = root / "voice-damaged.wav"
+    damaged.write_bytes(b"not a valid audio file" * 64)
+    damaged_err = cli.call(
+        "audio", "replace", "set",
+        "--file", str(clip), "--start", "1.0", "--end", "2.0",
+        "--source", str(damaged),
+        expected=("E_AUDIO", 1),
+    )
+    assert damaged.name in damaged_err, damaged_err
+
+    # 4. Missing replacement source is reported by list and blocks export cleanly.
+    moved = root / "voice-take-moved.wav"
+    replacement.rename(moved)
+    missing_list = cli.call("audio", "replace", "list", "--file", str(clip))
+    assert missing_list["missing"] == [str(replacement)], missing_list
+
+    blocked_out = root / "replace-missing-out"
+    blocked_out.mkdir(parents=True, exist_ok=True)
+    blocked = cli.call("export", "run", blocked_out, "--preset", "custom",
+                       expected=("E_EXPORT", 1), return_envelope=True)["result"]
+    assert blocked["failures"] == 1, blocked
+    assert blocked["jobs"][0]["status"] == "failed", blocked
+    assert replacement.name in blocked["jobs"][0].get("error", ""), blocked
+    assert not Path(blocked["jobs"][0]["output"]).exists()
+
+    # 5. Undo restores original sound, redo restores take; trimming before the range keeps the take on its words.
+    moved.rename(replacement)
+    cli.call("history", "undo")
+    assert cli.call("audio", "replace", "list", "--file", str(clip))["replacements"] == []
+    cli.call("history", "redo")
+    assert len(cli.call("audio", "replace", "list", "--file", str(clip))["replacements"]) == 1
+
+    trimmed_tl = cli.call("timeline", "trim", "0", "--edge", "leading", "--delta", "0.51")
+    assert trimmed_tl["trimKind"] == "headTrim", trimmed_tl
+    after_trim = cli.call("audio", "replace", "list", "--file", str(clip))
+    assert len(after_trim["replacements"]) == 1, after_trim
+    shifted = after_trim["replacements"][0]
+    assert abs(shifted["start"] - 0.5) < 0.05 and abs(shifted["end"] - 1.5) < 0.05, shifted
+    trim_out = root / "replace-trim-out"
+    trim_out.mkdir(parents=True, exist_ok=True)
+    trim_exp = cli.call("export", "run", trim_out, "--preset", "custom")
+    assert trim_exp["failures"] == 0 and len(trim_exp["jobs"]) == 1, trim_exp
+    trim_file = Path(trim_exp["jobs"][0]["output"])
+    assert tone_power(trim_file, 0.70, 0.60, 1000.0) > tone_power(trim_file, 0.70, 0.60, 440.0) * 10.0
+    assert tone_power(trim_file, 1.70, 0.50, 440.0) > tone_power(trim_file, 1.70, 0.50, 1000.0) * 10.0
+
+    # 6. Remove with --dry-run leaves replacement; remove without --dry-run clears it.
+    dry_rm = cli.call("audio", "replace", "remove", "--file", str(clip), "--start", "0.4", "--end", "1.6", "--dry-run")
+    assert dry_rm["dryRun"] is True and dry_rm["removed"] == 1, dry_rm
+    assert len(cli.call("audio", "replace", "list", "--file", str(clip))["replacements"]) == 1
+
+    removed = cli.call("audio", "replace", "remove", "--file", str(clip), "--start", "0.4", "--end", "1.6")
+    assert removed["dryRun"] is False and removed["removed"] == 1 and removed["replacements"] == [], removed
+    assert cli.call("audio", "replace", "list", "--file", str(clip))["replacements"] == []
+
+
+@scenario(name="picture_replace_screen", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("picture", "video"))
+def picture_replace_screen(cli, root):
+    import math
+    import struct
+
+    clip = root / "screen-base.mov"
+    replacement = root / "screen-step.mov"
+    # 3.0 s 64x36 30fps red clip with 440 Hz tone.
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=c=red:size=64x36:rate=30:duration=3.0",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3.0",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest", str(clip),
+        ],
+        check=True,
+    )
+    # 0.5 s 36x36 24fps blue replacement (shorter than 1.0 s range, 1:1 proportions -> pillarboxed) with 1000 Hz tone.
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=c=blue:size=36x36:rate=24:duration=0.5",
+            "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000:duration=0.5",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest", str(replacement),
+        ],
+        check=True,
+    )
+
+    cli.call("workspace", "init")
+    cli.call("media", "add", str(clip))
+
+    # 1. Read-only list starts empty and writes no history.
+    initial = cli.call("picture", "replace", "list", "--file", str(clip))
+    assert initial["replacements"] == [] and initial["missing"] == [], initial
+    assert cli.call("history", "list")["undo"] == []
+
+    # 2. Dry-run reports both shorter length (held last frame) and black bars without touching the workspace.
+    before_ws = cli.workspace.read_text()
+    preview = cli.call(
+        "picture", "replace", "set",
+        "--file", str(clip), "--start", "1.0", "--end", "2.0",
+        "--source", str(replacement), "--dry-run",
+    )
+    assert preview["dryRun"] is True, preview
+    assert preview["addsBlackBars"] is True, preview
+    assert abs(preview["differenceSeconds"] - (-0.5)) < 0.1, preview
+    notice = preview.get("notice", "").lower()
+    assert "held" in notice and "black bars" in notice, preview
+    assert cli.workspace.read_text() == before_ws
+
+    # 3. Commit replacement, export video and frames; verify pixels inside/outside, held last frame, black bars, and unchanged sound.
+    applied = cli.call(
+        "picture", "replace", "set",
+        "--file", str(clip), "--start", "1.0", "--end", "2.0",
+        "--source", str(replacement),
+    )
+    assert applied["dryRun"] is False and len(applied["replacements"]) == 1, applied
+
+    out_dir = root / "screen-out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    exported = cli.call("export", "run", out_dir, "--preset", "custom")
+    assert exported["failures"] == 0 and len(exported["jobs"]) == 1, exported
+    exported_file = Path(exported["jobs"][0]["output"])
+    assert exported_file.is_file()
+
+    def sample_rgb(path: Path, at_seconds: float | None, x: int, y: int) -> tuple[int, int, int]:
+        cmd = ["ffmpeg", "-v", "error"]
+        if at_seconds is not None:
+            cmd += ["-ss", f"{at_seconds:.2f}"]
+        cmd += ["-i", str(path), "-frames:v", "1", "-vf", "scale=64:36:flags=neighbor", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+        raw = subprocess.run(cmd, capture_output=True, check=True, timeout=30).stdout
+        offset = (y * 64 + x) * 3
+        return raw[offset], raw[offset + 1], raw[offset + 2]
+
+    def expect_red(rgb, label):
+        r, g, b = rgb
+        assert r > 170 and b < 70, (label, rgb)
+
+    def expect_blue(rgb, label):
+        r, g, b = rgb
+        assert b > 170 and r < 70, (label, rgb)
+
+    def expect_black(rgb, label):
+        r, g, b = rgb
+        assert r < 30 and g < 30 and b < 30, (label, rgb)
+
+    # Exported video: red outside, blue centre + black pillarbox inside, held last frame at 1.8 s.
+    expect_red(sample_rgb(exported_file, 0.50, 32, 18), "video before")
+    expect_blue(sample_rgb(exported_file, 1.20, 32, 18), "video inside centre")
+    expect_black(sample_rgb(exported_file, 1.20, 4, 18), "video inside left bar")
+    expect_blue(sample_rgb(exported_file, 1.80, 32, 18), "video held last frame centre")
+    expect_black(sample_rgb(exported_file, 1.80, 4, 18), "video held last frame left bar")
+    expect_red(sample_rgb(exported_file, 2.50, 32, 18), "video after")
+
+    # Frame export matches video export at the same timestamps.
+    frame_inside = root / "frame-inside.png"
+    frame_outside = root / "frame-outside.png"
+    cli.call("export", "frame", str(frame_inside), "--time", "1.2")
+    cli.call("export", "frame", str(frame_outside), "--time", "0.5")
+    expect_blue(sample_rgb(frame_inside, None, 32, 18), "frame inside centre")
+    expect_black(sample_rgb(frame_inside, None, 4, 18), "frame inside left bar")
+    expect_red(sample_rgb(frame_outside, None, 32, 18), "frame outside")
+
+    # Sound inside the replaced range stays 440 Hz (never mixes in the replacement's 1000 Hz).
+    def tone_power(path: Path, start: float, duration: float, freq_hz: float) -> float:
+        rate = 48_000
+        raw = subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error",
+                "-ss", f"{start:.2f}", "-t", f"{duration:.2f}",
+                "-i", str(path), "-ac", "1", "-ar", str(rate), "-f", "f32le", "-",
+            ],
+            capture_output=True, check=True, timeout=30,
+        ).stdout
+        samples = struct.unpack(f"<{len(raw) // 4}f", raw)
+        assert len(samples) > 1000, len(samples)
+        w = 2.0 * math.pi * freq_hz / rate
+        coeff = 2.0 * math.cos(w)
+        s1 = s2 = 0.0
+        for x in samples:
+            s0 = x + coeff * s1 - s2
+            s2 = s1
+            s1 = s0
+        power = s1 * s1 + s2 * s2 - coeff * s1 * s2
+        return math.sqrt(max(0.0, power)) / len(samples)
+
+    p440 = tone_power(exported_file, 1.20, 0.60, 440.0)
+    p1000 = tone_power(exported_file, 1.20, 0.60, 1000.0)
+    assert p440 > 0.05 and p440 > p1000 * 10.0, (p440, p1000)
+
+    # 4. Missing replacement video is reported by list and refuses both video and frame export with the file's name.
+    moved = root / "screen-step-moved.mov"
+    replacement.rename(moved)
+    missing_list = cli.call("picture", "replace", "list", "--file", str(clip))
+    assert missing_list["missing"] == [str(replacement)], missing_list
+
+    blocked_out = root / "screen-missing-out"
+    blocked_out.mkdir(parents=True, exist_ok=True)
+    blocked = cli.call("export", "run", blocked_out, "--preset", "custom",
+                       expected=("E_EXPORT", 1), return_envelope=True)["result"]
+    assert blocked["failures"] == 1 and blocked["jobs"][0]["status"] == "failed", blocked
+    assert replacement.name in blocked["jobs"][0].get("error", ""), blocked
+    assert not Path(blocked["jobs"][0]["output"]).exists()
+
+    blocked_frame = root / "frame-missing.png"
+    frame_err = cli.call("export", "frame", str(blocked_frame), "--time", "1.2", expected=("E_OPERATION", 1))
+    assert replacement.name in frame_err, frame_err
+    assert not blocked_frame.exists()
+
+    # Reel export with a missing replacement is refused by name.
+    blocked_reel = root / "screen-missing-reel.mp4"
+    reel_err = cli.call("unify", "run", str(blocked_reel), "--scope", "current", expected=("E_UNIFY", 1))
+    assert replacement.name in reel_err, reel_err
+    assert not blocked_reel.exists()
+
+    # Damaged replacement video is refused by name when setting.
+    damaged = root / "screen-damaged.mov"
+    damaged.write_bytes(b"not a valid video container" * 64)
+    damaged_err = cli.call(
+        "picture", "replace", "set",
+        "--file", str(clip), "--start", "1.0", "--end", "2.0",
+        "--source", str(damaged),
+        expected=("E_MEDIA", 1),
+    )
+    assert damaged.name in damaged_err, damaged_err
+
+    # 5. Undo restores original picture, redo restores replacement; trimming before the range moves it even without --retime-overlays.
+    moved.rename(replacement)
+    cli.call("history", "undo")
+    assert cli.call("picture", "replace", "list", "--file", str(clip))["replacements"] == []
+    cli.call("history", "redo")
+    assert len(cli.call("picture", "replace", "list", "--file", str(clip))["replacements"]) == 1
+
+    trimmed_tl = cli.call("timeline", "trim", "0", "--edge", "leading", "--delta", "0.51")
+    assert trimmed_tl["trimKind"] == "headTrim", trimmed_tl
+    after_trim = cli.call("picture", "replace", "list", "--file", str(clip))
+    assert len(after_trim["replacements"]) == 1, after_trim
+    trimmed_rep = after_trim["replacements"][0]
+    assert abs(trimmed_rep["start"] - 0.5) < 0.05 and abs(trimmed_rep["end"] - 1.5) < 0.05, trimmed_rep
+    frame_shifted = root / "frame-after-trim.png"
+    frame_past_shifted = root / "frame-past-trim.png"
+    cli.call("export", "frame", str(frame_shifted), "--time", "0.8")
+    cli.call("export", "frame", str(frame_past_shifted), "--time", "1.7")
+    expect_blue(sample_rgb(frame_shifted, None, 32, 18), "frame inside shifted replacement")
+    expect_red(sample_rgb(frame_past_shifted, None, 32, 18), "frame past shifted replacement")
+
+    removed = cli.call("picture", "replace", "remove", "--file", str(clip), "--all")
+    assert removed["removed"] == 1 and removed["replacements"] == [], removed
+
+    # 6. 29.97 fps clip: frame export and video export agree at both snapped edges.
+    clip_2997 = root / "screen-2997.mov"
+    rep_2997 = root / "screen-2997-rep.mov"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=c=red:size=64x36:rate=30000/1001:duration=2.0",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip_2997),
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=c=green:size=64x36:rate=30000/1001:duration=1.0",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(rep_2997),
+        ],
+        check=True,
+    )
+    cli.call("media", "add", str(clip_2997))
+    cli.call("media", "select", str(clip_2997))
+    set_2997 = cli.call(
+        "picture", "replace", "set",
+        "--file", str(clip_2997), "--start", "0.5", "--end", "1.0",
+        "--source", str(rep_2997),
+    )
+    snapped_start = set_2997["replacement"]["start"]
+    snapped_end = set_2997["replacement"]["end"]
+    step_2997 = 1001.0 / 30000.0
+    out_2997 = root / "screen-2997-out"
+    out_2997.mkdir(parents=True, exist_ok=True)
+    exp_2997 = cli.call("export", "run", out_2997, "--preset", "custom")
+    assert exp_2997["failures"] == 0 and len(exp_2997["jobs"]) == 1, exp_2997
+    vid_2997 = Path(exp_2997["jobs"][0]["output"])
+
+    raw_frames = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(vid_2997), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        capture_output=True, check=True, timeout=30,
+    ).stdout
+    frame_bytes = 64 * 36 * 3
+    frame_count = len(raw_frames) // frame_bytes
+    assert frame_count >= 45, frame_count
+
+    def video_frame_rgb(index: int) -> tuple[int, int, int]:
+        offset = index * frame_bytes + (18 * 64 + 32) * 3
+        return raw_frames[offset], raw_frames[offset + 1], raw_frames[offset + 2]
+
+    def expect_green(rgb, label):
+        r, g, b = rgb
+        assert g > 110 and r < 70 and b < 70, (label, rgb)
+
+    start_idx = round(snapped_start / step_2997)
+    end_idx = round(snapped_end / step_2997)
+    for label, idx, is_replaced in [
+        ("29.97 before start", start_idx - 1, False),
+        ("29.97 at start", start_idx, True),
+        ("29.97 before end", end_idx - 1, True),
+        ("29.97 at end", end_idx, False),
+    ]:
+        t = (idx + 0.25) * step_2997
+        frame_path = root / f"frame-2997-{idx}.png"
+        cli.call("export", "frame", str(frame_path), "--time", f"{t:.6f}")
+        v_rgb = video_frame_rgb(idx)
+        f_rgb = sample_rgb(frame_path, None, 32, 18)
+        check = expect_green if is_replaced else expect_red
+        check(v_rgb, f"video {label}")
+        check(f_rgb, f"frame {label}")
+
+
 @scenario(name="transcript_editing", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("timeline", "transcript"))
 def transcript_editing(cli, root):
     """Transcript analyze, show, filler/pause/selection review, apply, stale rejection, and single-step undo."""

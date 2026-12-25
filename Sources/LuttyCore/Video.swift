@@ -199,6 +199,15 @@ public extension GradeEngine {
         onActivity?("preparing")
         try grade.timeline.requireUnretimedPlayback()
         var exportGrade = grade
+        if !exportGrade.audio.removed, !exportGrade.audio.voiceReplacements.isEmpty {
+            try await VoiceReplacementMixer.validate(
+                exportGrade.audio.voiceReplacements, forClip: source,
+                timeline: exportGrade.timeline, audioRemoved: exportGrade.audio.removed
+            )
+        }
+        let replacementSession = try await PictureReplacementRenderer.openForExport(of: exportGrade, clipURL: source)
+        defer { replacementSession?.close() }
+        exportGrade.pictureReplacementSession = replacementSession
         if DepthResolver.gradeRequiresDepth(exportGrade) {
             let depthResolver = DepthResolver.override ?? .live
             let duration = (try? await Self.videoInfo(source).duration) ?? exportGrade.depthMap?.sourceDuration?.seconds ?? maximumDuration
@@ -296,6 +305,7 @@ public extension GradeEngine {
             let image = geometry.present(pixels, using: self, input: grade.input)
             let sourceIsHDR = Self.receivesHDRInputTransform(pixels, input: grade.input)
             let result = render(image, with: grade, at: time.seconds, sourceTime: pts, sourceIsHDR: sourceIsHDR)
+            try grade.pictureReplacementSession?.checkFailure()
             // Same Lanczos minification and 8-bit dither as the production video path.
             let scaled = ProductionExport.resample(result, to: CGSize(width: width, height: height))
             let quantized = ExportDither.apply8Bit(scaled, in: Self.rec709, seed: frameIndex)

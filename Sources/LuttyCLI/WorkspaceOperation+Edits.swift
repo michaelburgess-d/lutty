@@ -153,7 +153,7 @@ extension WorkspaceOperation {
             let source = URL(fileURLWithPath: file)
             guard (GradeEngine.isVideo(source) || GradeEngine.isStill(source)),
                   let revision = UnifyFileFingerprint.resolved(source) else {
-                throw CLIError.failed("E_MEDIA", "Could not read \(source.lastPathComponent) as media.")
+                throw CLIError.failed("E_MEDIA", "Could not read \(source.itemName) as media.")
             }
             revisions[source] = revision
         }
@@ -278,7 +278,7 @@ extension WorkspaceOperation {
         }
         try Task.checkCancellation()
         for (source, revision) in revisions where UnifyFileFingerprint.resolved(source) != revision {
-            throw CLIError.failed("E_MEDIA", "\(source.lastPathComponent) changed during Enhance.")
+            throw CLIError.failed("E_MEDIA", "\(source.itemName) changed during Enhance.")
         }
         var output: [String: Any] = ["files": files, "dryRun": dryRun, "results": rows]
         if unedited { output["skipped"] = files.count - rows.count }

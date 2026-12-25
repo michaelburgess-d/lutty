@@ -82,7 +82,7 @@ public struct RemovedProjectMedia: Codable, Equatable, Sendable {
     /// that removing a file never changes the finished piece.
     public static func problem(removing files: [URL], reel: [URL] = [], composite: [URL] = [],
                                collections: [URL] = []) -> String? {
-        let names = Dictionary(files.map { (LibraryPathKey.normalizedFilePath($0.path), $0.lastPathComponent) },
+        let names = Dictionary(files.map { (LibraryPathKey.normalizedFilePath($0.path), $0.itemName) },
                                uniquingKeysWith: { first, _ in first })
         for (place, used) in [("the Reel", reel), ("the Composite", composite), ("a collection", collections)] {
             let inUse = Set(used.map { LibraryPathKey.normalizedFilePath($0.path) }).intersection(names.keys)

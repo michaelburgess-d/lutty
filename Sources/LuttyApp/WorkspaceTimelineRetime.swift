@@ -184,7 +184,7 @@ extension Workspace {
             status = "Could not set \(Self.speedTitle(effectiveRate.value)) on \(shotName). It may be too short for that speed."
             return
         }
-        if retimeOverlays { next.keepTimedItemsInStep(from: oldTimeline, sourceDuration: sourceDurationTime) }
+        next.keepTimedItemsInStep(from: oldTimeline, sourceDuration: sourceDurationTime, includeOverlays: retimeOverlays)
         edit("Set Shot Speed \(Self.speedTitle(effectiveRate.value)) · \(shotName)", scope: .timeline, grade: next, leavesTimedItems: !retimeOverlays)
         if tutorials.run?.source == url { tutorials.perform(.speed) }
         selectSpeedTarget(target.id, named: segmentID)
@@ -227,7 +227,7 @@ extension Workspace {
             status = "Could not apply speed ramp to \(shotName)."
             return
         }
-        if retimeOverlays { next.keepTimedItemsInStep(from: oldTimeline, sourceDuration: sourceDurationTime) }
+        next.keepTimedItemsInStep(from: oldTimeline, sourceDuration: sourceDurationTime, includeOverlays: retimeOverlays)
         let label = ramp == nil ? "Clear Speed Ramp · \(shotName)" : "Set Speed Ramp · \(shotName)"
         edit(label, scope: .timeline, grade: next, leavesTimedItems: !retimeOverlays)
         if tutorials.run?.source == url { tutorials.perform(.speed) }
@@ -259,7 +259,7 @@ extension Workspace {
             status = "Could not change freeze frame duration."
             return
         }
-        if retimeOverlays { next.keepTimedItemsInStep(from: oldTimeline, sourceDuration: sourceDurationTime) }
+        next.keepTimedItemsInStep(from: oldTimeline, sourceDuration: sourceDurationTime, includeOverlays: retimeOverlays)
         // UX-086: remember the last-used hold length for subsequent Freeze Frame insertions.
         LuttySettings.shared.freezeFrameDefaultSeconds = seconds
         edit("Change Freeze Length", scope: .timeline, grade: next, leavesTimedItems: !retimeOverlays)
@@ -293,7 +293,7 @@ extension Workspace {
             status = "Could not conform this clip to \(target?.title ?? "original") fps."
             return
         }
-        if retimeOverlays { next.keepTimedItemsInStep(from: oldTimeline, sourceDuration: sourceDurationTime) }
+        next.keepTimedItemsInStep(from: oldTimeline, sourceDuration: sourceDurationTime, includeOverlays: retimeOverlays)
         let label = target.map { "Conform to \($0.title) fps" } ?? "Restore Original Frame Rate"
         edit(label, scope: .timeline, grade: next, leavesTimedItems: !retimeOverlays)
         let resume = sourceTime.flatMap {
@@ -321,7 +321,7 @@ extension Workspace {
             status = "\(shotName) is already at 1× speed."
             return
         }
-        if retimeOverlays { next.keepTimedItemsInStep(from: oldTimeline, sourceDuration: sourceDurationTime) }
+        next.keepTimedItemsInStep(from: oldTimeline, sourceDuration: sourceDurationTime, includeOverlays: retimeOverlays)
         edit("Reset Shot Speed · \(shotName)", scope: .timeline, grade: next, leavesTimedItems: !retimeOverlays)
         selectSpeedTarget(target.id, named: segmentID)
         let resume = sourceTime.flatMap {
@@ -384,7 +384,7 @@ extension Workspace {
             next.timeline = updated
             next.timeline.rippleDelete = rippleDelete
             TimelineEdits.syncShotGrades(&next.shotGrades, from: cuts, to: next.timeline)
-            if retimeOverlays { next.keepTimedItemsInStep(from: cuts, sourceDuration: sourceDurationTime) }
+            next.keepTimedItemsInStep(from: cuts, sourceDuration: sourceDurationTime, includeOverlays: retimeOverlays)
             let updatedSegments = updated.segments(sourceDuration: sourceLength)
             let insertedFreeze = updatedSegments.first { $0.id == id }
             let afterShot = insertedFreeze.flatMap { SingleClipShotNaming.precedingShotNumber(before: $0, in: updatedSegments) }
@@ -416,7 +416,7 @@ extension Workspace {
             return
         }
         TimelineEdits.syncShotGrades(&next.shotGrades, from: previousTimeline, to: next.timeline)
-        if retimeOverlays { next.keepTimedItemsInStep(from: previousTimeline, sourceDuration: sourceDurationTime) }
+        next.keepTimedItemsInStep(from: previousTimeline, sourceDuration: sourceDurationTime, includeOverlays: retimeOverlays)
         edit("Remove Freeze", scope: .timeline, grade: next, leavesTimedItems: !retimeOverlays)
         selectedTimelineSegment = nil
         reloadTimeline(url, at: freeze.start)

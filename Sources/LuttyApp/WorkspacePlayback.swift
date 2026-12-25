@@ -90,6 +90,11 @@ extension Workspace {
         measuringLoudness = false
         audioEngines = nil
         audioPlaybackSession = nil
+        voiceReplacementPreview = nil
+        pictureReplacementPreview = nil
+        pictureReplacementPreloadTask?.cancel()
+        pictureReplacementPreloadTask = nil
+        previewPictureReplacements.close()
         audioPlaybackItem = nil
         audioPlaybackTransitions = []
         transitionMailbox.clear()
@@ -189,6 +194,9 @@ extension Workspace {
         let carrier = retimedCarrier
         let source = carrier?.playbackSource ?? AudioEditing.PlaybackSource(item.asset)
         var audioEdits = grade.audio
+        if let preview = voiceReplacementPreview {
+            audioEdits.setVoiceReplacement(preview)
+        }
         applyingAudioCompare(
             compareMode: compareMode,
             sectionCompare: activeSectionCompare,
@@ -239,6 +247,12 @@ extension Workspace {
                     audioPlaybackTransitions = resolvedTransitions
                     guard let built else { return }
                     session = built.session
+                    if let voiceFailure = session.voiceReplacementFailure {
+                        report(voiceFailure, doing: "play this clip’s replacement voice",
+                               unaffected: "That passage plays silently until you relink or remove the file in Audio.")
+                    } else if !edits.voiceReplacements.isEmpty {
+                        succeeded(doing: "play this clip’s replacement voice")
+                    }
                     reportAudioPreviewIssue(of: session, item: item)
                 }
                 guard needsAnalysis else { return }
@@ -255,6 +269,9 @@ extension Workspace {
                 } else {
                     session.update(edits: edits, levels: levels, analysis: analysis)
                 }
+            } catch let error as VoiceReplacementError {
+                guard !Task.isCancelled, player.currentItem === item else { return }
+                report(error, doing: "play this clip’s replacement voice", unaffected: "Relink or remove the missing file in Audio.")
             } catch {
                 guard !Task.isCancelled, player.currentItem === item else { return }
                 if audioPlaybackItem === item { audioPlaybackSession?.updateWithoutLoudness(edits: edits, levels: levels) }

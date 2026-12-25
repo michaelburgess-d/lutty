@@ -1330,7 +1330,7 @@ extension Workspace {
             jobTitle,
             kind: .analysis,
             detail: initialStage,
-            scope: asset.lastPathComponent,
+            scope: asset.itemName,
             resumable: true,
             sourceDestination: .picture(file: asset, section: "picture.depth"),
             deduplicationKey: dedupKey,

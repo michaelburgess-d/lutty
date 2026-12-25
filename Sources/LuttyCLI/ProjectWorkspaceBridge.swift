@@ -1100,7 +1100,8 @@ enum ProjectWorkspaceBridge {
                 state: state,
                 manifestFiles: manifest,
                 shotMatchWarm: shotMatchWarm,
-                mediaFingerprints: mediaFingerprints(in: opened)
+                mediaFingerprints: mediaFingerprints(in: opened),
+                projectPackageURL: opened.packageURL
             )
             let (output, update) = try await operation.run()
             if var update {
@@ -1378,6 +1379,7 @@ enum ProjectWorkspaceBridge {
         decision.timeline = edit.timeline
         decision.shotGrades = edit.shotGrades
         decision.audio = edit.audio
+        decision.pictureReplacements = edit.pictureReplacements
         decision.reelCover = edit.reelCover
         return decision
     }
@@ -1433,6 +1435,7 @@ enum ProjectWorkspaceBridge {
             stabilisation: decision.stabilisation,
             clipMotion: decision.clipMotion,
             videoFX: decision.videoFX,
+            pictureReplacements: decision.pictureReplacements,
             reelCover: decision.reelCover,
             unknownFields: existing?.unknownFields ?? [:]
         )

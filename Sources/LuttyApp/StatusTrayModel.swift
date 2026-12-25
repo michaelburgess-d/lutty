@@ -413,7 +413,7 @@ extension Workspace {
         } else if cullActive {
             status = cullReviewProgressSummary
         } else {
-            status = selection?.lastPathComponent ?? ""
+            status = selection?.itemName ?? ""
         }
     }
 
@@ -428,7 +428,7 @@ extension Workspace {
         preview.inspectorShown = regions.showsInspector
         let hasCompositeReturn = compositeReturn.isActive || loadedRecord?.composite.activeEditorReturnContext != nil
         preview.compositeReturnLabel = (!isCompositeActive && hasCompositeReturn)
-            ? (compositeReturn.returnLabel ?? loadedRecord?.composite.activeEditorReturnContext?.sourceURL.lastPathComponent ?? "Composite") : nil
+            ? (compositeReturn.returnLabel ?? loadedRecord?.composite.activeEditorReturnContext?.sourceURL.itemName ?? "Composite") : nil
 
         // Left zone (`OA-1`, `OA-2`): Inspector first, then Timeline, then Media (without file-count trivia).
         var leftToggles = statusToggles(for: regions).map { toggle -> TrayToggleState in
@@ -557,7 +557,7 @@ extension Workspace {
             )
         } else if let url = selection {
             info.identity = InfoIdentity(
-                fileName: url.lastPathComponent,
+                fileName: url.itemName,
                 detail: isReferenceTab ? nil : currentIdentityDetail(for: url),
                 isEdited: isEdited(url),
                 muted: isReferenceTab
@@ -691,7 +691,7 @@ extension Workspace {
         let normalized = entry.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if normalized == "reset edits" || normalized == "revert edits" {
             if entry.media.count == 1 {
-                return "Reverted edits on \(entry.media[0].lastPathComponent) — Undo restores"
+                return "Reverted edits on \(entry.media[0].itemName) — Undo restores"
             }
             return "Reverted edits — Undo restores"
         }
@@ -791,7 +791,7 @@ extension Workspace {
         }
         if automation.isRecording, let summary = automation.recordingInfoSummary {
             let detail: String = if let asset = automation.recordingAsset {
-                "Recording steps for \(asset.lastPathComponent). Click to pause recording."
+                "Recording steps for \(asset.itemName). Click to pause recording."
             } else if automation.recordingUnify {
                 "Recording Reel steps. Click to pause recording."
             } else {

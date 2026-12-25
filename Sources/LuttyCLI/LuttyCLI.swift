@@ -186,7 +186,7 @@ struct LuttyCLI {
             let profile = try command.choice(name, from: InputProfile.allCases.map(\.cliName), label: "input")
             let input = InputProfile(cliName: profile) ?? .display
             guard input.supported(for: file) == input else {
-                throw CLIError.usage("\(file.lastPathComponent) cannot use the \(profile) input.")
+                throw CLIError.usage("\(file.itemName) cannot use the \(profile) input.")
             }
             grade.input = input
         } else {
@@ -222,6 +222,12 @@ struct LuttyCLI {
         }
         if command.command.id.hasPrefix("collection ") {
             return try await CollectionCommands.run(command, project: project)
+        }
+        if command.command.id.hasPrefix("draft ") {
+            guard project == nil, workspace == nil else {
+                throw CLIError.usage("\(command.command.id) does not take --project or --workspace.")
+            }
+            return try await DraftCommands.run(command)
         }
         if command.command.id.hasPrefix("project ") {
             if ProjectCommands.directCommandIDs.contains(command.command.id) {
@@ -547,6 +553,8 @@ struct LuttyCLI {
         "edit snapshot list",
         "media copy list",
         "audio profile",
+        "audio replace list",
+        "picture replace list",
         "grade match show",
         "export preflight",
         "export course",
@@ -568,6 +576,10 @@ struct LuttyCLI {
         "picture curve",
         "picture auto-frame",
         "audio match",
+        "audio replace set",
+        "audio replace remove",
+        "picture replace set",
+        "picture replace remove",
         "export quick",
         "export split",
         "grade match apply",

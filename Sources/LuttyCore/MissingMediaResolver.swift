@@ -108,6 +108,7 @@ public enum MissingMediaResolver {
         public var stabilisation: StabilisationSettings?
         public var clipMotion: ClipMotion?
         public var videoFX: [VideoFXSpan]?
+        public var pictureReplacements: [PictureReplacement]?
         public var reelCover: ReelCover?
         public var hasUnknownFields: Bool
 
@@ -137,6 +138,7 @@ public enum MissingMediaResolver {
             stabilisation: StabilisationSettings? = nil,
             clipMotion: ClipMotion? = nil,
             videoFX: [VideoFXSpan]? = nil,
+            pictureReplacements: [PictureReplacement]? = nil,
             reelCover: ReelCover? = nil,
             hasUnknownFields: Bool = false
         ) {
@@ -165,6 +167,7 @@ public enum MissingMediaResolver {
             self.stabilisation = stabilisation
             self.clipMotion = clipMotion
             self.videoFX = videoFX
+            self.pictureReplacements = pictureReplacements
             self.reelCover = reelCover
             self.hasUnknownFields = hasUnknownFields
         }
@@ -281,6 +284,7 @@ public enum MissingMediaResolver {
         if let stabilisation = edit.stabilisation, !stabilisation.isDefault { return false }
         if let clipMotion = edit.clipMotion, !clipMotion.isNeutral { return false }
         if let videoFX = edit.videoFX, !videoFX.isEmpty { return false }
+        if let replacements = edit.pictureReplacements, !replacements.isEmpty { return false }
         if edit.reelCover != nil { return false }
         return true
     }

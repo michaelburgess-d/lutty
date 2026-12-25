@@ -382,9 +382,9 @@ struct GenerationPanel: View {
     @ViewBuilder private var cleanupSourceControls: some View {
         if let source = model.cleanupSource {
             let sourceTitle: String = if source.isVideo, let frame = source.frame {
-                "\(source.file.lastPathComponent) · \(Self.formatFrameTime(frame.seconds))"
+                "\(source.file.itemName) · \(Self.formatFrameTime(frame.seconds))"
             } else {
-                source.file.lastPathComponent
+                source.file.itemName
             }
             VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                 Label("Editing \(sourceTitle)", systemImage: source.isVideo ? "film" : "photo")

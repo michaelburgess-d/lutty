@@ -54,6 +54,8 @@ enum TranscriptCommands {
             )
         } catch let error as LuttyError {
             throw CLIError.failed("E_OPERATION", error.localizedDescription)
+        } catch let error as TranscriptSetupError {
+            throw CLIError.failed("E_OPERATION", error.message)
         } catch {
             throw CLIError.failed("E_OPERATION", "Transcript analysis failed: \(error.localizedDescription)")
         }

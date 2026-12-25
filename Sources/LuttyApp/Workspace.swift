@@ -1206,7 +1206,7 @@ final class Workspace: ObservableObject {
             ordered.reserveCapacity(1 + semantic.rankedMatches.count)
             var seen: Set<URL> = []
             if available.contains(anchor),
-               kindFilter.matches(name: anchor.lastPathComponent, isVideo: GradeEngine.isVideo(anchor), mark: .unmarked),
+               kindFilter.matches(name: anchor.itemName, isVideo: GradeEngine.isVideo(anchor), mark: .unmarked),
                seen.insert(anchor).inserted {
                 ordered.append(anchor)
             }
@@ -1288,7 +1288,7 @@ final class Workspace: ObservableObject {
         case "SLog3-Cine-MovingChart": "Moving colour chart"
         case "Sony-a7IV": "Sony a7 IV · RAW"
         case "Sony-RX100V-Flower": "Sony RX100 V · RAW"
-        default: url.deletingPathExtension().lastPathComponent
+        default: url.itemStem
         }
     }
 
@@ -2289,6 +2289,30 @@ final class Workspace: ObservableObject {
     /// RNNoise and Apple Sound Isolation availability, probed off the main thread for each clip.
     @Published var audioEngines: AudioCleanupEngines?
     @Published var audioPlaybackSession: AudioEditing.PlaybackSession?
+    /// In-progress voice replacement auditioned in the Replace Voice sheet before Keep.
+    @Published var voiceReplacementPreview: VoiceReplacement? = nil {
+        didSet {
+            if voiceReplacementPreview != oldValue {
+                refreshAudioMix()
+            }
+        }
+    }
+    /// True while Replace Voice is starting or recording from the microphone.
+    @Published var isRecordingVoiceTake = false
+    /// Stops an in-progress Replace Voice take before closing the project or quitting.
+    var stopVoiceTakeForClose: (@MainActor () async -> Void)?
+    /// In-progress screen replacement previewed in the Replace Screen sheet before Keep.
+    @Published var pictureReplacementPreview: PictureReplacement? = nil {
+        didSet {
+            if pictureReplacementPreview != oldValue {
+                preloadPictureReplacements()
+                viewerRedraw.send()
+            }
+        }
+    }
+    /// Preview-owned screen replacement decoders, cleared when the clip or project changes.
+    let previewPictureReplacements = PictureReplacementSession(mode: .preview)
+    var pictureReplacementPreloadTask: Task<Void, Never>?
     weak var audioPlaybackItem: AVPlayerItem?
     var audioPlaybackTransitions: [ResolvedTransitionSpan] = []
     var retimedCarrier: RetimedPlaybackCarrier?
@@ -2626,7 +2650,11 @@ final class Workspace: ObservableObject {
                 oldValue.styleLayers != grade.styleLayers || oldValue.textOverlays != grade.textOverlays ||
                 oldValue.timeline != grade.timeline || oldValue.audio != grade.audio ||
                 oldValue.clipMotion != grade.clipMotion || oldValue.videoFX != grade.videoFX ||
+                oldValue.pictureReplacements != grade.pictureReplacements ||
                 oldValue.reelCover != grade.reelCover {
+                if oldValue.pictureReplacements != grade.pictureReplacements {
+                    preloadPictureReplacements()
+                }
                 if !switchingMedia, !applyingEditHistory, let selection {
                     let intent = editIntent.map { (label: $0.label, scope: $0.scope) } ?? labelEdit(from: oldValue)
                     let merge: String? = if let editIntent {
@@ -3376,6 +3404,7 @@ final class Workspace: ObservableObject {
             return grade.reelCover == nil ? ("Clear Reel Cover", .timeline) : ("Set Reel Cover", .timeline)
         }
         if original.audio != grade.audio { return ("Adjust Audio", .audio) }
+        if original.pictureReplacements != grade.pictureReplacements { return ("Replace Screen", .timeline) }
         if original.textOverlays != grade.textOverlays { return ("Edit Text Overlays", .text) }
         if original.geometry.normalized != grade.geometry.normalized {
             if original.geometry.straighten != grade.geometry.straighten { return ("Straighten", .picture) }
