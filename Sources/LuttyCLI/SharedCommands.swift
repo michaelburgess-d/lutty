@@ -203,7 +203,7 @@ enum SharedCommands {
     /// `export batch`, `export split`, `export carousel`) into `SharedHistoryStore`. Never throws.
     static func recordCompletedJob(_ job: WorkspaceState.Job, outputs: [URL]) async {
         guard let recipe = job.recipe, !outputs.isEmpty else { return }
-        let sourceURL = URL(fileURLWithPath: job.file).mediaFile.standardizedFileURL
+        let sourceURL = URL(fileURLWithPath: job.file)
         let presetID = recipe.preset
         let presetTitle = (try? Preset.named(presetID))?.title ?? presetID
         let edit = ProjectWorkspaceBridge.libraryEdit(from: recipe.decision, preserving: nil)
@@ -230,12 +230,11 @@ enum SharedCommands {
         projectPath: String
     ) async {
         guard !outputs.isEmpty else { return }
-        let realSource = source.mediaFile.standardizedFileURL
         let presetTitle = (try? Preset.named(presetID))?.title ?? presetID
         let edit = ProjectWorkspaceBridge.libraryEdit(from: decision, preserving: nil)
         let saved = await SharedHistoryStore.recordShareOffMain(
             store: .shared,
-            source: realSource,
+            source: source,
             outputs: outputs,
             edit: edit,
             destinationID: presetID,
@@ -377,6 +376,7 @@ enum SharedCommands {
             "isVideo": item.isVideo,
             "kind": item.isVideo ? "video" : "photo",
             "originalPath": item.originalPath ?? NSNull(),
+            "virtualCopyName": item.virtualCopyName ?? NSNull(),
             "resolvedOriginalPath": resolved.resolvedOriginalURL?.path ?? NSNull(),
             "originalAvailable": resolved.isOriginalAvailable,
             "originalFileSize": item.originalFileSize ?? NSNull(),

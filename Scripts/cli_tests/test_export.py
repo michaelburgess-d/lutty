@@ -564,6 +564,9 @@ def export_quick(cli, root):
     assert vc_quick["failures"] == 0 and len(vc_quick["jobs"]) == 1, vc_quick
     assert vc_quick["jobs"][0]["file"] == copy_path, vc_quick
     assert Path(vc_quick["jobs"][0]["output"]).is_file(), vc_quick
+    # The Shared list knows which copy was shared, so reopening it can't put the copy's edit on the photo itself.
+    vc_shared = cli.call("shared", "list", without_workspace=True)["items"]
+    assert "Mono" in [item["virtualCopyName"] for item in vc_shared], vc_shared
     assert Path(cli.call("--project", vc_project, "workspace", "status", without_workspace=True)["current"]).resolve() == first.resolve()
 
     vc_outside_dir = root / "vc-outside-out"
