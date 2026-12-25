@@ -56,6 +56,10 @@ enum TranscriptCommands {
             throw CLIError.failed("E_OPERATION", "Transcript analysis failed: \(error.localizedDescription)")
         }
 
+        if let saveError = result.cacheSaveError {
+            throw CLIError.failed("E_ANALYSIS_CACHE", saveError)
+        }
+
         let doc = result.document
         let status: String = if !doc.hasAudio {
             "no-audio"
@@ -91,7 +95,7 @@ enum TranscriptCommands {
     ) async throws -> [String: Any] {
         let limit = try command.integer(command["limit"] ?? "250", in: 1...1_000, label: "limit")
         guard let doc = TranscriptAnalyzer.cachedDocument(for: url) else {
-            throw CLIError.failed("E_OPERATION", "No transcript is cached for this video. Run transcript analyze first.")
+            throw CLIError.failed("E_OPERATION", "No transcript is cached for this video. Transcribe the clip first.")
         }
 
         let decision = state.decision(file)
@@ -190,7 +194,7 @@ enum TranscriptCommands {
         }
 
         guard let doc = TranscriptAnalyzer.cachedDocument(for: url) else {
-            throw CLIError.failed("E_OPERATION", "No transcript is cached for this video. Run transcript analyze first.")
+            throw CLIError.failed("E_OPERATION", "No transcript is cached for this video. Transcribe the clip first.")
         }
 
         let decision = state.decision(file)
@@ -237,13 +241,13 @@ enum TranscriptCommands {
 
         let savedReview = try readSavedReview(at: reviewPath)
         guard let doc = TranscriptAnalyzer.cachedDocument(for: url) else {
-            throw CLIError.failed("E_OPERATION", "No transcript is cached for this video. Run transcript analyze first.")
+            throw CLIError.failed("E_OPERATION", "No transcript is cached for this video. Transcribe the clip first.")
         }
 
         let decision = state.decision(file)
         let previousTimeline = decision.timeline ?? TimelineEdits()
         let frames = try await loadFrames(for: url)
-        let sourceDuration = await frames.durationTime
+        let sourceDuration = frames.durationTime
 
         let regenerated: TranscriptReview
         do {
@@ -337,7 +341,7 @@ enum TranscriptCommands {
         timeline: TimelineEdits,
         frames: VideoFrameTimeline
     ) async throws -> [TimelineSegment] {
-        let sourceDuration = await frames.durationTime
+        let sourceDuration = frames.durationTime
         if timeline.hasRetimeEdits {
             return try await frames.retimedSegments(for: timeline)
         }
