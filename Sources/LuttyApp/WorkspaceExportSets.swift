@@ -252,7 +252,7 @@ extension Workspace {
                     let includeCover = !batch && target == .instagramReel && GradeEngine.isVideo(source) && exportReelCover
                     let writeSidecar = !batch && exportWriteCaptionSidecar
                     for ext in formats {
-                        let stem = source.deletingPathExtension().lastPathComponent + "__" + slug
+                        let stem = source.itemStem + "__" + slug
                         let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
                         pending.append(AppExportJob(
                             source: source,

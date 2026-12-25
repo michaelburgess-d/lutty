@@ -52,7 +52,7 @@ public enum QuickDelivery {
         let picture = try autoreleasepool { try render(photo, target: target, engine: engine) }
         try Task.checkCancellation()
 
-        let stem = "\(source.deletingPathExtension().lastPathComponent)-\(target.rawValue)"
+        let stem = "\(source.itemStem)-\(target.rawValue)"
         let staging = try ExportStaging(beside: folder.appending(path: "\(stem).jpg"))
         defer { staging.finish() }
         let staged = staging.url.appending(path: "picture.jpg")

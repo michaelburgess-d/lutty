@@ -103,6 +103,9 @@ final class ProjectSessionStore {
     @ObservationIgnored var relinks = ProjectPathRemap()
     /// What Undo and Redo need to put a relinked file back, by the path of the missing one.
     @ObservationIgnored var relinkedFiles: [String: RelinkedFile] = [:]
+    /// What Undo needs to put back a virtual copy that was deleted.
+    @ObservationIgnored var deletedVirtualCopies: [URL: LibrarySnapshot.Edit] = [:]
+    @ObservationIgnored var deletedVirtualCopyMarks: [URL: MediaMark] = [:]
     /// What failed while this project was open, in the words given to `FailureText`. It is over once the project closes.
     @ObservationIgnored var failedActions: Set<String> = []
     /// Files the project lists that aren't in the Media Tray, so saving doesn't drop them.
@@ -193,7 +196,7 @@ final class ProjectSessionStore {
             var known = Set(saved.map { LibraryPathKey.normalizedFilePath($0.absolutePath) })
             known.formUnion(prepared.keys)
             var added: [(key: String, url: URL)] = []
-            for url in media {
+            for url in media where !VirtualCopyKey.isCopy(url.path) {
                 let standardized = url.standardizedFileURL
                 let key = LibraryPathKey.normalizedFilePath(standardized.path)
                 if known.insert(key).inserted { added.append((key, standardized)) }
@@ -225,6 +228,8 @@ final class ProjectSessionStore {
         mountID = UUID()
         relinks = ProjectPathRemap()
         relinkedFiles = [:]
+        deletedVirtualCopies = [:]
+        deletedVirtualCopyMarks = [:]
         activeProject = nil
         preparedMediaRefs = nil
     }

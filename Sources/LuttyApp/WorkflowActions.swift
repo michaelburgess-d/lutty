@@ -53,7 +53,7 @@ extension Workspace {
                    next: chooseExportFolderRemedy)
             return
         }
-        let stem = source.deletingPathExtension().lastPathComponent + "__frame"
+        let stem = source.itemStem + "__frame"
         var names = ExportNames(reserving: reservedExportDestinations)
         let target = names.allocate(directory.appending(path: "\(stem).png"))
         captureAndSaveCurrentFrame(source: source, destination: target)
@@ -63,7 +63,7 @@ extension Workspace {
         guard let source = selection, isVideo else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png, .jpeg]
-        panel.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + "-frame.png"
+        panel.nameFieldStringValue = source.itemStem + "-frame.png"
         panel.directoryURL = mainExportDestination ?? source.deletingLastPathComponent()
         guard panel.runModal() == .OK, let path = panel.url else { return }
         var names = ExportNames(reserving: reservedExportDestinations)

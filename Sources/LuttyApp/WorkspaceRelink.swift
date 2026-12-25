@@ -149,13 +149,13 @@ extension Workspace {
     /// Whether the project lists `file` and it is gone, which may have happened since the project was opened.
     private func isMissing(_ file: URL) -> Bool {
         missingFiles.contains { $0 == file || $0.standardizedFileURL == file }
-            || (media.contains(file) && !FileManager.default.fileExists(atPath: file.path))
+            || (media.contains(file) && !FileManager.default.fileExists(atPath: file.mediaFile.path))
     }
 
     /// The file is in neither the tray nor the missing list any more.
     private func takeOut(_ file: URL) {
         batchSelection.remove(file)
-        media.removeAll { $0 == file }
+        media.removeAll { $0.mediaFile == file }
         projectSession.unresolvedMedia.forget(file)
         missingFiles.removeAll { $0.standardizedFileURL == file }
         sampleMissingFiles.removeAll { $0.standardizedFileURL == file }
@@ -189,7 +189,7 @@ extension Workspace {
 
     private func show(_ file: URL, at position: Int) {
         mediaDates[file] = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-        media.insert(file, at: min(position, media.count))
+        media.insert(contentsOf: withVirtualCopies([file]), at: min(position, media.count))
     }
 
     /// Where a file that isn't in the tray belongs, from its place in the project.
@@ -243,8 +243,17 @@ extension Workspace {
         if selection == replacement {
             select(nil)
             decisions[replacement] = nil
-        } else if selection == missing {
+        } else if selection?.mediaFile == missing {
             select(nil)
+        }
+        for copy in virtualCopies(of: missing) {
+            let moved = URL(fileURLWithPath: relink.pathRemap.newPath(for: copy.path) ?? copy.path)
+            libraryBookmarkTasks.removeValue(forKey: LibraryPathKey.normalizedFilePath(copy.path))?.task.cancel()
+            editHistory.relink(from: copy, to: moved)
+            decisions[moved] = decisions.removeValue(forKey: copy)
+            let copyMark = workflow.mark(for: copy)
+            if copyMark != .unmarked { librarySlice.marks[LibraryPathKey.normalizedFilePath(copy.path)] = copyMark }
+            loadedLibraryFiles.insert(LibraryPathKey.normalizedFilePath(moved.path))
         }
         editHistory.relink(from: missing, to: replacement)
         if let decision = decisions.removeValue(forKey: missing) {

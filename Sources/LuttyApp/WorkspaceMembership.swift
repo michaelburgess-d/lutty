@@ -35,13 +35,18 @@ extension Workspace {
         }
         LuttyOpenEdits.finish()
         let shown = pictures.filter(files.contains)
-        let files = picturePairs.covering(files)
+        let files = coveringVirtualCopies(picturePairs.covering(files))
         let changes = media.enumerated().filter { files.contains($0.element) }.map {
             EditHistoryMembershipChange(media: $0.element, isAdded: false, position: $0.offset)
         }
         takeOutOfProject(Set(changes.map(\.media)))
         editHistory.record(changes, label: Self.removeFromProjectLabel)
         scheduleProjectSidecarSave()
+        if shown.count == 1, VirtualCopyKey.isCopy(shown[0].path) {
+            status = "Deleted the copy “\(shown[0].itemName)”. Its original is still here, and Undo brings the copy back."
+            luttyAnnounce(status)
+            return
+        }
         let name = shown.count == 1 ? shown[0].lastPathComponent : "\(shown.count) files"
         status = "Removed \(name) from the project. The \(changes.count == 1 ? "original and its" : "originals and their") "
             + "edits are kept."
@@ -101,13 +106,14 @@ extension Workspace {
         var returned: Set<URL> = []
         var lost: [URL] = []
         for change in changes where change.isAdded && !present.contains(change.media) {
-            guard let values = try? change.media.resourceValues(forKeys: [.contentModificationDateKey]) else {
+            guard let values = try? change.media.mediaFile.resourceValues(forKeys: [.contentModificationDateKey]) else {
                 lost.append(change.media)
                 continue
             }
             mediaDates[change.media] = values.contentModificationDate
             files.insert(change.media, at: min(change.position, files.count))
             returned.insert(change.media)
+            saveReturnedVirtualCopy(change.media)
         }
         if !returned.isEmpty {
             removedMedia.removeAll(where: returned.contains)
@@ -127,7 +133,10 @@ extension Workspace {
                 ?? pictures.first { !files.contains($0) })
         }
         batchSelection.subtract(files)
-        removedMedia += media.filter { files.contains($0) && !removedMedia.contains($0) }
+        removedMedia += media.filter {
+            files.contains($0) && !removedMedia.contains($0) && !VirtualCopyKey.isCopy($0.path)
+        }
+        forgetVirtualCopies(files)
         media.removeAll(where: files.contains)
         for file in files { projectSession.unresolvedMedia.forget(file) }
     }

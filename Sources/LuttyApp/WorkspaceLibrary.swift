@@ -157,7 +157,7 @@ extension Workspace {
         }
         let effective = effectivePendingLibraryMutations
         let overlaid = prepared.rawSlice.applying(effective) { path in
-            if extraPaths.contains(path) { return true }
+            if extraPaths.contains(VirtualCopyKey.sourcePath(of: path)) || extraPaths.contains(path) { return true }
             if recursive {
                 return LibraryPathKey.isDescendant(filePath: path, ofFolderPath: folderPath)
             }
@@ -211,7 +211,7 @@ extension Workspace {
         do {
             let loaded = try await activeLibraryStore.loadFiles(pathsToLoad)
             mergeSliceWithPendingOverlay(loaded, keys: requestedSet)
-            loadedLibraryFiles.formUnion(requestedSet)
+            loadedLibraryFiles.formUnion(requestedSet.union(loaded.edits.keys))
             workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
         } catch {
             // Leave current in-memory slice untouched on read failure.
@@ -256,9 +256,13 @@ extension Workspace {
         return compositeSourceURLs(from: [active])
     }
 
-    func mergeSliceWithPendingOverlay(_ loaded: LibraryFolderSlice, keys: Set<String>) {
+    /// `keys` names the files. Their virtual copies come with them.
+    func mergeSliceWithPendingOverlay(_ loaded: LibraryFolderSlice, keys files: Set<String>) {
         let previousPostNotes = librarySlice.postNotes
         let effective = effectivePendingLibraryMutations
+        let copies = Set(loaded.edits.keys).union(effective.upsertEdits.keys).union(effective.deleteEdits)
+            .filter { VirtualCopyKey.parts(of: $0).map { files.contains($0.source) } == true }
+        let keys = files.union(copies)
         let overlaid = loaded.applying(effective) { keys.contains($0) }
         librarySlice.merge(overlaid)
         for path in effective.deleteEdits where keys.contains(path) {
@@ -824,6 +828,8 @@ extension Workspace {
         guard saveEnabled else { return }
         let key = LibraryPathKey.normalizedFilePath(file.path)
         let previous = librarySlice.edits[key]
+        // A copy that was deleted a moment ago isn't saved again.
+        guard previous?.virtualCopy != nil || !VirtualCopyKey.isCopy(key) else { return }
         let bookmark = previous?.bookmark ?? librarySlice.momentsByFile[key]?.bookmark
         var edit = libraryEdit(decision, bookmark: bookmark, unknownFields: previous?.unknownFields ?? [:])
         edit.snapshots = previous?.snapshots
@@ -864,8 +870,8 @@ extension Workspace {
 
     private func scheduleBookmarkCapture(for file: URL, updateEdit: Bool, updateMoments: Bool) {
         guard saveEnabled, updateEdit || updateMoments else { return }
-        let standardized = file.standardizedFileURL
-        let key = LibraryPathKey.normalizedFilePath(standardized.path)
+        let standardized = file.mediaFile.standardizedFileURL
+        let key = LibraryPathKey.normalizedFilePath(file.path)
         if var existing = libraryBookmarkTasks[key] {
             existing.updateEdit = existing.updateEdit || updateEdit
             existing.updateMoments = existing.updateMoments || updateMoments

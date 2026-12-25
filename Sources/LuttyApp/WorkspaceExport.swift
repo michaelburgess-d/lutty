@@ -542,7 +542,7 @@ extension Workspace {
                 let includeCover = target == .instagramReel && isVideo && exportReelCover
                 let conformRate = isVideo ? batchConformHighFPS.frameRate : nil
                 for ext in formats {
-                    let stem = source.deletingPathExtension().lastPathComponent + "__" + slug
+                    let stem = source.itemStem + "__" + slug
                     let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
                     pending.append(AppExportJob(
                         source: source,
@@ -1019,7 +1019,7 @@ extension Workspace {
                 let includeCover = !batch && preset == .instagramReel && GradeEngine.isVideo(source) && exportReelCover
                 let applyHighFPSConform = GradeEngine.isVideo(source) && (batch || sources.count > 1)
                 for ext in formats {
-                    let stem = source.deletingPathExtension().lastPathComponent + "__" + filenameSlug
+                    let stem = source.itemStem + "__" + filenameSlug
                     let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
                     let batchConform = applyHighFPSConform ? batchConformHighFPS.frameRate : nil
                     pending.append(AppExportJob(source: source, destination: destination, grade: decision, preset: preset,
@@ -1479,7 +1479,7 @@ extension Workspace {
             }
             let total = exportJobs[index].carouselSplitOutputs.count
             let slug = ProductionExport.presetFilenameSlug(exportJobs[index].effectivePresetID)
-            let stem = exportJobs[index].source.deletingPathExtension().lastPathComponent + "__" + slug
+            let stem = exportJobs[index].source.itemStem + "__" + slug
             let outputs = (1...total).map { slideIndex in
                 names.allocateNumbered(in: folder, index: slideIndex, total: total, stem: stem, ext: "jpg")
             }
@@ -1951,7 +1951,7 @@ extension Workspace {
         let presetID = activeExportPresetID
         let slug = ProductionExport.presetFilenameSlug(presetID)
         if isCarouselSplitActive, exportScope == .current, let source = selection {
-            let stem = source.deletingPathExtension().lastPathComponent
+            let stem = source.itemStem
             let firstSlide = ExportNames.numberedPrefix(index: 1, total: carouselSplitSlides) + "\(stem)__\(slug).jpg"
             return "\(carouselSplitSlides) files, e.g. \(firstSlide)"
         }
@@ -1963,7 +1963,7 @@ extension Workspace {
                   !formats.isEmpty else { continue }
             compatibleCount += formats.count
             if firstExample == nil, let ext = formats.first {
-                let stem = source.deletingPathExtension().lastPathComponent
+                let stem = source.itemStem
                 firstExample = "\(stem)__\(slug).\(ext)"
             }
         }
@@ -2007,7 +2007,7 @@ extension Workspace {
                       !formats.isEmpty else { continue }
                 totalOutputs += formats.count
                 if firstExample == nil, let ext = formats.first {
-                    let stem = source.deletingPathExtension().lastPathComponent
+                    let stem = source.itemStem
                     let slug = ProductionExport.presetFilenameSlug(presetID)
                     firstExample = "\(stem)__\(slug).\(ext)"
                 }
@@ -2027,7 +2027,7 @@ extension Workspace {
                       let ext = formats.first else { continue }
                 total += formats.count
                 if example == nil {
-                    let stem = source.deletingPathExtension().lastPathComponent
+                    let stem = source.itemStem
                     example = "\(stem)__\(ProductionExport.presetFilenameSlug(member.preset)).\(ext)"
                 }
             }

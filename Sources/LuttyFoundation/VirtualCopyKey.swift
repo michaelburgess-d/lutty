@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The path that stands for a virtual copy: its file's path with `::lutty-vc=<uuid>` before the extension, so that
 /// `/Shoot/A.jpg` has copies such as `/Shoot/A::lutty-vc=….jpg`. Nothing is ever at that path. Whatever opens the file
@@ -34,5 +35,27 @@ public extension URL {
     var mediaFile: URL {
         guard isFileURL, let copy = VirtualCopyKey.parts(of: path) else { return self }
         return URL(fileURLWithPath: copy.source)
+    }
+}
+
+/// The names of the virtual copies in the open project, for whatever shows or exports an item and has only its URL.
+public enum VirtualCopyNames {
+    private static let names = OSAllocatedUnfairLock(initialState: [String: String]())
+
+    public static func set(_ name: String, for copy: String) { names.withLock { $0[copy] = name } }
+    static func name(of copy: String) -> String { names.withLock { $0[copy] } ?? "Copy" }
+}
+
+public extension URL {
+    /// The item's name as shown: `A.jpg`, or `A.jpg · Mono` for a virtual copy.
+    var itemName: String {
+        guard let copy = VirtualCopyKey.parts(of: path) else { return lastPathComponent }
+        return "\(URL(fileURLWithPath: copy.source).lastPathComponent) · \(VirtualCopyNames.name(of: path))"
+    }
+
+    /// What an exported file's name starts with: `A`, or `A - Mono` for a virtual copy.
+    var itemStem: String {
+        guard let copy = VirtualCopyKey.parts(of: path) else { return deletingPathExtension().lastPathComponent }
+        return "\(URL(fileURLWithPath: copy.source).deletingPathExtension().lastPathComponent) - \(VirtualCopyNames.name(of: path))"
     }
 }

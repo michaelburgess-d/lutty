@@ -576,7 +576,7 @@ private struct CompareBestView: View {
                 HStack(spacing: 4) {
                     if url == best { Image(systemName: "checkmark.seal.fill").foregroundStyle(LuttyTheme.success) }
                     Text(title)
-                    Text("· \(url.deletingPathExtension().lastPathComponent)").lineLimit(1).truncationMode(.middle)
+                    Text("· \(url.itemStem)").lineLimit(1).truncationMode(.middle)
                 }
                 .modifier(CullChipStyle())
                 .padding(.bottom, 10)

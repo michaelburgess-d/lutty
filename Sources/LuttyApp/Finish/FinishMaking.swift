@@ -239,7 +239,7 @@ extension FinishScreen {
 
     private func startReel(_ files: [URL], with reel: UnifyWorkspace) {
         guard let first = files.first else { return }
-        let name = workspace.activeProject.map(\.displayName) ?? first.deletingPathExtension().lastPathComponent
+        let name = workspace.activeProject.map(\.displayName) ?? first.itemStem
         let folder = workspace.finishFolder(for: first)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

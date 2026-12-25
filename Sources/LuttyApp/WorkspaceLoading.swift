@@ -931,7 +931,7 @@ extension Workspace {
         if !replaceMedia {
             for url in ordered where !styles.contains(url) { succeeded(doing: "add \(url.lastPathComponent)") }
         }
-        media = (replaceMedia ? [] : media) + imported
+        media = (replaceMedia ? [] : media) + withVirtualCopies(imported)
         if individually { individuallyAddedFiles.formUnion(imported) }
         if !replaceMedia { recordReturnOfRemovedFiles(imported) }
         forgetMissing(imported)

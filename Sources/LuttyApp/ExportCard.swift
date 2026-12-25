@@ -151,7 +151,7 @@ extension Workspace {
         let presetID = activeExportPresetID
         let settings = exportSettings(for: source, includeCarouselSplit: false)
         let formats = (try? ProductionExport.outputExtensions(source: source, preset: presetID, settings: settings)) ?? []
-        let stem = source.deletingPathExtension().lastPathComponent + "__" + ProductionExport.presetFilenameSlug(presetID)
+        let stem = source.itemStem + "__" + ProductionExport.presetFilenameSlug(presetID)
         return formats.map { "\(stem).\($0)" }
     }
 
@@ -189,7 +189,7 @@ extension Workspace {
     /// What the chosen set makes from the file on screen, in the set's order.
     var exportSetOutputs: [ExportSetOutput] {
         guard let set = selectedExportSet, let selection else { return [] }
-        let stem = selection.deletingPathExtension().lastPathComponent
+        let stem = selection.itemStem
         return set.members.enumerated().flatMap { index, member -> [ExportSetOutput] in
             let settings = member.resolvedSettings(for: selection)
             let formats = (try? ProductionExport.outputExtensions(source: selection, preset: member.preset, settings: settings)) ?? []

@@ -756,7 +756,7 @@ extension Workspace {
                 }
                 let slug = ProductionExport.presetFilenameSlug(presetID)
                 for ext in formats {
-                    let stem = source.deletingPathExtension().lastPathComponent + "__" + slug
+                    let stem = source.itemStem + "__" + slug
                     let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
                     let batchConform = isVideo ? batchConformHighFPS.frameRate : nil
                     pending.append(AppExportJob(

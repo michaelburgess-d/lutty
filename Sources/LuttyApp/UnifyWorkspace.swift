@@ -420,12 +420,14 @@ final class UnifyWorkspace: ObservableObject {
     func position(of url: URL) -> Int? { selection.firstIndex(of: url).map { $0 + 1 } }
 
     func toggle(_ url: URL) {
+        guard !VirtualCopyKey.isCopy(url.path) else { return }
         if let index = selection.firstIndex(of: url) { selection.remove(at: index) } else { selection.append(url) }
         scheduleRefresh()
     }
 
     func add(_ urls: [URL]) {
-        let new = urls.filter { !selection.contains($0) }
+        // A Reel plays files with their own edits, not virtual copies.
+        let new = urls.filter { !selection.contains($0) && !VirtualCopyKey.isCopy($0.path) }
         guard !new.isEmpty else { return }
         selection += new
         scheduleRefresh()

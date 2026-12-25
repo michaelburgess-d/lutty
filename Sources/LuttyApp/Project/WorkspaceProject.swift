@@ -2187,7 +2187,7 @@ extension Workspace {
         let individual = Set(individuallyAddedFiles.map { LibraryPathKey.normalizedFilePath($0.path) })
         let items = UnresolvedProjectMedia.list(
             existing: manifest.mediaItems,
-            present: media,
+            present: media.filter { !VirtualCopyKey.isCopy($0.path) },
             isKept: { unresolved.keeps($0) || missing.contains($0) },
             makeRef: {
                 preparedRefs[LibraryPathKey.normalizedFilePath($0.path)]
