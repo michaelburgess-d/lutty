@@ -1374,7 +1374,8 @@ def audio_replace_voice(cli, root):
 
     blocked_out = root / "replace-missing-out"
     blocked_out.mkdir(parents=True, exist_ok=True)
-    blocked = cli.call("export", "run", blocked_out, "--preset", "custom")
+    blocked = cli.call("export", "run", blocked_out, "--preset", "custom",
+                       expected=("E_EXPORT", 1), return_envelope=True)["result"]
     assert blocked["failures"] == 1, blocked
     assert blocked["jobs"][0]["status"] == "failed", blocked
     assert replacement.name in blocked["jobs"][0].get("error", ""), blocked
@@ -1549,7 +1550,8 @@ def picture_replace_screen(cli, root):
 
     blocked_out = root / "screen-missing-out"
     blocked_out.mkdir(parents=True, exist_ok=True)
-    blocked = cli.call("export", "run", blocked_out, "--preset", "custom")
+    blocked = cli.call("export", "run", blocked_out, "--preset", "custom",
+                       expected=("E_EXPORT", 1), return_envelope=True)["result"]
     assert blocked["failures"] == 1 and blocked["jobs"][0]["status"] == "failed", blocked
     assert replacement.name in blocked["jobs"][0].get("error", ""), blocked
     assert not Path(blocked["jobs"][0]["output"]).exists()
