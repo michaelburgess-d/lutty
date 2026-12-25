@@ -30,7 +30,7 @@ public enum EditorLabels {
     /// A folder's path with the home folder shortened to `~`.
     static func shortened(_ folder: URL, home: URL? = nil) -> String {
         let path = folder.standardizedFileURL.path
-        let homePath = (home ?? FileManager.default.homeDirectoryForCurrentUser).standardizedFileURL.path
+        let homePath = (home ?? URL.homeDirectory).standardizedFileURL.path
         if path == homePath { return "~" }
         if path.hasPrefix(homePath + "/") { return "~" + path.dropFirst(homePath.count) }
         return path

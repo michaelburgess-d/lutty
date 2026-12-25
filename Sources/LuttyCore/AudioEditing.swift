@@ -1,5 +1,6 @@
 import Accelerate
 @preconcurrency import AVFoundation
+import CoreAudio
 import Foundation
 import LuttyFoundation
 import MediaToolbox
