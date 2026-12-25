@@ -45,6 +45,9 @@ extension WorkspaceOperation {
         let cut = current.timeline ?? TimelineEdits()
         var restoredCut = restored.timeline ?? TimelineEdits()
         restoredCut.rippleDelete = cut.rippleDelete
+        if restored.timeline != nil || !cut.rippleDelete {
+            restored.timeline = restoredCut
+        }
         if file == state.current, cut != restoredCut {
             state.transport.time = 0
             state.transport.playing = false
