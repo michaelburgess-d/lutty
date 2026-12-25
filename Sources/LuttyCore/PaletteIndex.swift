@@ -148,23 +148,27 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
         HelpTopic(
             id: "trim-and-send",
             title: "Trim & Send a Clip",
-            summary: "Cut both ends of a clip with Q and W, add a look, export a WhatsApp-sized MP4 and copy it into the chat.",
+            summary: "Cut both ends of a clip with Q and W, add a look and copy a WhatsApp-sized MP4 with ⇧⌘E.",
             keywords: [
-                "trim", "send", "clip", "whatsapp", "cut", "shorten", "video", "share", "copy", "finder",
+                "trim", "send", "clip", "whatsapp", "copy for whatsapp", "cut", "shorten", "video", "share", "copy", "finder",
                 "hdr", "slog3", "s-log3", "480p", "16 mb", "quick export", "s2",
             ],
             sections: [
                 Section(
                     heading: "Quickest route",
-                    body: "Drop the clip onto Lutty (or press ⇧⌘I). Click the timeline ruler where the good part starts and press Q, then where it ends and press W. Press ⌘2 to pick a look, press ⌘9 for Export › WhatsApp (or ⌘E for Quick Export if WhatsApp was your last preset), then click Show in Finder (the MP4 is already selected), press ⌘C and press ⌘V in WhatsApp. WhatsApp isn’t in the Mac’s Share menu; use Share… on the export card for Messages, Mail or AirDrop."
+                    body: "Drop the clip onto Lutty (or press ⇧⌘I). Click the timeline ruler where the good part starts and press Q, then where it ends and press W. Press ⌘2 to pick a look. Press ⇧⌘E for Copy for WhatsApp, then ⌘V in the chat."
+                ),
+                Section(
+                    heading: "Another route: Export and Show in Finder",
+                    body: "Press ⌘9 for Export and choose WhatsApp, or press ⌘E for Quick Export if WhatsApp was your last preset. On the finished export card, click Show in Finder (the MP4 is already selected), press ⌘C, then ⌘V in WhatsApp. WhatsApp isn’t in the Mac’s Share menu; use Share… on the card for Messages, Mail or AirDrop."
                 ),
                 Section(
                     heading: "Variants and finer cuts",
-                    body: "For longer clips, choose WhatsApp 480p (854 × 480 MP4 targeting 16 MB). You can also drag a shot’s left and right edges on the timeline, nudge the start by one frame with ⌃, and ⌃., nudge the end with ⌃⇧, and ⌃⇧., or cut out a middle pause by pressing B at both ends and ⌫ to remove it. iPhone HDR and Sony S-Log3 clips are colour-managed automatically so they look right on the receiving phone, and sideways clips export upright. Location is left out by default."
+                    body: "For longer clips, choose WhatsApp 480p in Export (854 × 480 MP4 targeting 16 MB). You can also drag a shot’s left and right edges on the timeline, nudge the start by one frame with ⌃, and ⌃., nudge the end with ⌃⇧, and ⌃⇧., or cut out a middle pause by pressing B at both ends and ⌫ to remove it. iPhone HDR and Sony S-Log3 clips are colour-managed automatically so they look right on the receiving phone, and sideways clips export upright. Location is left out by default."
                 ),
                 Section(
                     heading: "If something goes wrong",
-                    body: "Nothing trimmed? Move the playhead inside the clip first — Q and W do nothing at 0.0 s or the very end. Clip looks flat or grey? Open Styles › Input Profile and choose the camera’s log profile (such as S-Log3 / S-Gamut3.Cine). Export looks soft on a long clip? Trim tighter or switch from WhatsApp 480p to WhatsApp (1280 px). Press ⌘Z to undo any trim or look."
+                    body: "Nothing trimmed? Move the playhead inside the clip first — Q and W do nothing at 0.0 s or the very end. “Kept what you copied”? You copied something else while Lutty worked: click Copy on the finished export. Clip looks flat or grey? Open Styles › Input Profile and choose the camera’s log profile (such as S-Log3 / S-Gamut3.Cine). Export looks soft on a long clip? Trim tighter or switch from WhatsApp 480p to WhatsApp (1280 px). Press ⌘Z to undo any trim or look."
                 ),
                 Section(
                     heading: "What agents can do",
@@ -176,15 +180,15 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
         HelpTopic(
             id: "snap-and-send",
             title: "Snap & Send (Sony Photo at the Mac)",
-            summary: "Take the newest Sony photo, pick a look and crop, and copy it for WhatsApp with ⌘C on the Camera page (⇧⌘K) or with lutty-cli camera latest.",
+            summary: "Take the newest Sony photo, pick a look and crop, and copy it for WhatsApp: ⌘C on the Camera page (⇧⌘K), or ⇧⌘E for a photo open in Lutty.",
             keywords: [
-                "snap", "send", "sony", "a7c", "camera", "whatsapp", "copy", "newest", "hotspot",
+                "snap", "send", "sony", "a7c", "camera", "whatsapp", "copy for whatsapp", "copy", "newest", "hotspot",
                 "wifi", "wi-fi", "usb", "remote shoot", "mass storage", "card reader", "five stars", "s1",
             ],
             sections: [
                 Section(
                     heading: "Equipment needed",
-                    body: "The Camera page (⇧⌘K) needs a Sony camera (tested on A7C II) over USB in Remote Shoot (PC Remote) or Mass Storage mode, a camera card in a reader, or wireless receiving over Wi-Fi or your iPhone’s Personal Hotspot. Without a camera, start the Snap & Send tutorial to practise the same look, crop and WhatsApp export on the bundled Sony RAW sample — then click Show in Finder, press ⌘C and press ⌘V in WhatsApp."
+                    body: "The Camera page (⇧⌘K) needs a Sony camera (tested on A7C II) over USB in Remote Shoot (PC Remote) or Mass Storage mode, a camera card in a reader, or wireless receiving over Wi-Fi or your iPhone’s Personal Hotspot. Without a camera, start the Snap & Send tutorial to practise the same look and crop on the bundled Sony RAW sample. Then press ⇧⌘E for Copy for WhatsApp, and ⌘V in the chat."
                 ),
                 Section(
                     heading: "Quickest route on the Camera page",
@@ -193,6 +197,10 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
                 Section(
                     heading: "Other destinations and variants",
                     body: "Open the menu beside Copy for WhatsApp for Copy for WhatsApp HD (4096 px), Copy for Instagram (4:5), Copy for Instagram Story (9:16), Share… (for AirDrop, Messages and Mail — WhatsApp isn’t in the Mac’s Share menu), Save to Photos, Import (⌘S) or Open in Lutty (⌘O). To style several shots together, press P to give each five stars and press ↩ (Style N Photos). Delivered photos strip GPS location, serial number and owner name by default."
+                ),
+                Section(
+                    heading: "Another route: Export and Show in Finder",
+                    body: "For a photo open in Lutty, press ⌘9 for Export and choose WhatsApp, then press ⌘↩. Click Show in Finder on the finished export card (the JPEG is already selected), press ⌘C, then ⌘V in WhatsApp."
                 ),
                 Section(
                     heading: "One-time Wi-Fi or iPhone hotspot setup",
@@ -530,7 +538,7 @@ package struct PaletteIndex: Sendable {
                 keywords.append(contentsOf: ["moments", "moment", "highlights", "best bits", "keep only moments", "add moment", "trim to highlights"])
             // Whole-job scenario tutorials
             case .trimAndSend:
-                keywords.append(contentsOf: ["trim", "trim and send", "send clip", "whatsapp", "shorten", "cut ends", "trim start", "trim end", "share video", "quick video", "s2"])
+                keywords.append(contentsOf: ["trim", "trim and send", "send clip", "whatsapp", "copy for whatsapp", "shorten", "cut ends", "trim start", "trim end", "share video", "quick video", "s2"])
             case .snapAndSend:
                 keywords.append(contentsOf: ["snap", "snap and send", "sony", "a7c", "camera", "whatsapp", "copy for whatsapp", "newest photo", "hotspot", "wifi", "share photo", "s1"])
             case .teachLive:

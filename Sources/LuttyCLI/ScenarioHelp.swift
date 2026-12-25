@@ -184,9 +184,9 @@ enum ScenarioHelp {
         id: "trim-and-send",
         scenario: "S2",
         title: "Trim & Send a Clip",
-        summary: "Trim both ends of a clip, apply a look and export a WhatsApp-sized MP4.",
+        summary: "Trim both ends of a clip, apply a look and copy a WhatsApp-sized MP4.",
         text: """
-        Trim & Send a Clip (S2) — trim both ends, apply a look and export for WhatsApp
+        Trim & Send a Clip (S2) — trim both ends, apply a look and copy it for WhatsApp
         Run lutty-cli --json help trim-and-send for machine-readable steps.
 
         1. Create a project and select the clip
@@ -199,13 +199,15 @@ enum ScenarioHelp {
           lutty-cli --project ./Clip.luttyproj timeline trim 0 --edge leading --delta 2.0
           lutty-cli --project ./Clip.luttyproj timeline trim 0 --edge trailing --delta -3.0
 
-        3. Apply a look and export a WhatsApp-sized MP4 (location omitted by default)
+        3. Apply a look, then export a WhatsApp-sized MP4 and copy it (location omitted by default)
           lutty-cli --project ./Clip.luttyproj look select warm
-          lutty-cli --project ./Clip.luttyproj export run ./out --preset whatsapp --scope current
+          lutty-cli --project ./Clip.luttyproj export run ./out --preset whatsapp --scope current --copy
 
-        Sending to WhatsApp (in the app or Finder)
-          WhatsApp isn’t in the Mac’s Share menu: click Show in Finder on the export card (the MP4 is
-          already selected), press ⌘C, then press ⌘V in the chat. Use Share… for Messages, Mail or AirDrop.
+        Sending to WhatsApp
+          --copy replaces what is on the clipboard with the finished file: press ⌘V in the chat. Leave it out
+          to keep the clipboard. In the app, ⇧⌘E (Copy for WhatsApp) does this step.
+          Another route in the app: Export, then Show in Finder on the export card (the MP4 is already
+          selected), ⌘C, then ⌘V in the chat. Use Share… for Messages, Mail or AirDrop.
 
         Variants
           Longer clip: use --preset whatsapp-480p (854 × 480 targeting 16 MB).
@@ -222,7 +224,7 @@ enum ScenarioHelp {
             "lutty-cli --project ./Clip.luttyproj timeline trim 0 --edge leading --delta 2.0",
             "lutty-cli --project ./Clip.luttyproj timeline trim 0 --edge trailing --delta -3.0",
             "lutty-cli --project ./Clip.luttyproj look select warm",
-            "lutty-cli --project ./Clip.luttyproj export run ./out --preset whatsapp --scope current",
+            "lutty-cli --project ./Clip.luttyproj export run ./out --preset whatsapp --scope current --copy",
         ]
     )
 
@@ -262,13 +264,14 @@ enum ScenarioHelp {
           lutty-cli --project ./Photo.luttyproj media select ./photo.ARW
           lutty-cli --project ./Photo.luttyproj look select warm
           lutty-cli --project ./Photo.luttyproj picture crop --aspect 4:5
-          lutty-cli --project ./Photo.luttyproj export run ./share --preset whatsapp --scope current
+          lutty-cli --project ./Photo.luttyproj export run ./share --preset whatsapp --scope current --copy
 
         Notes
-          WhatsApp isn’t in the Mac’s Share menu: in the app’s Camera page (⇧⌘K), press ⌘C to copy a
-          1600 px WhatsApp photo straight to the clipboard, then ⌘V in WhatsApp. After an ordinary Export,
-          click Show in Finder (the file is selected), press ⌘C and press ⌘V in WhatsApp. Use Share… for
-          Messages, Mail or AirDrop.
+          --copy replaces what is on the clipboard with the finished file: press ⌘V in the chat. Leave it out
+          to keep the clipboard. In the app, press ⌘C on the Camera page (⇧⌘K), or ⇧⌘E for a photo open
+          in Lutty, then ⌘V in the chat.
+          Another route in the app: Export, then Show in Finder on the export card (the JPEG is already
+          selected), ⌘C, then ⌘V in the chat. Use Share… for Messages, Mail or AirDrop.
           Agents never delete originals, empty cards or send messages on your behalf.
         """,
         commands: [
@@ -281,7 +284,7 @@ enum ScenarioHelp {
             "lutty-cli --project ./Photo.luttyproj media select ./photo.ARW",
             "lutty-cli --project ./Photo.luttyproj look select warm",
             "lutty-cli --project ./Photo.luttyproj picture crop --aspect 4:5",
-            "lutty-cli --project ./Photo.luttyproj export run ./share --preset whatsapp --scope current",
+            "lutty-cli --project ./Photo.luttyproj export run ./share --preset whatsapp --scope current --copy",
         ]
     )
 
@@ -339,9 +342,9 @@ enum ScenarioHelp {
         id: "fly-pick-share",
         scenario: "S9",
         title: "Fly, Pick, Share",
-        summary: "Copy a flight from a DJI drone or its card, trim it to the best part and export a WhatsApp-sized MP4.",
+        summary: "Copy a flight from a DJI drone or its card, trim it to the best part and copy a WhatsApp-sized MP4.",
         text: """
-        Fly, Pick, Share (S9) — copy a flight, trim it, add a look and export for WhatsApp
+        Fly, Pick, Share (S9) — copy a flight, trim it, add a look and copy it for WhatsApp
         Run lutty-cli --json help fly-pick-share for machine-readable steps.
 
         Equipment needed for steps 1 and 2: a DJI drone on a USB data cable, or its card in a reader.
@@ -368,14 +371,15 @@ enum ScenarioHelp {
           lutty-cli --project ./Flight.luttyproj timeline trim 0 --edge trailing --delta -140
           lutty-cli --project ./Flight.luttyproj look select warm
 
-        5. Export for WhatsApp (location and serial number are left out)
-          lutty-cli --project ./Flight.luttyproj export run ./out --preset whatsapp --scope current
+        5. Export for WhatsApp and copy the file (location and serial number are left out)
+          lutty-cli --project ./Flight.luttyproj export run ./out --preset whatsapp --scope current --copy
 
         Notes
           Do not stabilise a clip the drone steadied (RockSteady or HorizonSteady): it crops the picture
           and can add wobble.
           Hand over the exported file. The copied original still holds the location and serial number.
-          In the app, ⇧⌘E is Copy for WhatsApp; then press ⌘V in the chat.
+          --copy replaces what is on the clipboard: press ⌘V in the chat. Leave it out to keep the clipboard.
+          In the app, ⇧⌘E (Copy for WhatsApp) does step 5.
           Agents never delete from the drone or send files.
         """,
         commands: [
@@ -388,7 +392,7 @@ enum ScenarioHelp {
             "lutty-cli --project ./Flight.luttyproj timeline trim 0 --edge leading --delta 95",
             "lutty-cli --project ./Flight.luttyproj timeline trim 0 --edge trailing --delta -140",
             "lutty-cli --project ./Flight.luttyproj look select warm",
-            "lutty-cli --project ./Flight.luttyproj export run ./out --preset whatsapp --scope current",
+            "lutty-cli --project ./Flight.luttyproj export run ./out --preset whatsapp --scope current --copy",
         ]
     )
 

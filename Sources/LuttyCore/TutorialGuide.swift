@@ -536,8 +536,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .customStyle: "Turn your adjustments into a reusable style"
         case .straightenLens: "Level, fix perspective and correct the lens"
         // Whole-job scenario tutorials
-        case .trimAndSend: "Trim both ends, add a look and send for WhatsApp"
-        case .snapAndSend: "Sony photo: look, crop and send for WhatsApp"
+        case .trimAndSend: "Trim both ends, add a look and copy it for WhatsApp"
+        case .snapAndSend: "Sony photo: look, crop and copy it for WhatsApp"
         case .teachLive: "Set up your own class, check layouts and learn the live keys"
         case .flyPickShare: "Trim a drone flight, colour it and copy it for WhatsApp"
         case .shareToPost: "Give a clip you sent a new shape, cover and caption"
@@ -681,8 +681,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .customStyle: "You warmed the Sony RAW sample, saved the adjustments as your own Custom Style, opened a video clip and applied the same style to it from the Style Library. Next, click Custom above the styles to see only your styles, double-click one to stack it on a look, or right-click it to rename or delete it."
         case .straightenLens: "You opened the Sony RAW sample on Styles › Frame, straightened it, corrected its perspective and lens, compared the photo before and after, and exported it. Next, try Auto Frame to level and recompose in one click, or Rotate and Flip under Crop & Framing."
         // Whole-job scenario tutorials
-        case .trimAndSend: "You trimmed both ends with Q and W, applied Warm, exported a WhatsApp MP4 and revealed it in Finder. Press ⌘C, then ⌘V in WhatsApp (or click Share… for Messages, Mail or AirDrop). Open Full Help for finer cuts and Quick Export (⌘E)."
-        case .snapAndSend: "You styled the Sony RAW sample, cropped to 4:5, exported a 1600 px WhatsApp JPEG and revealed it in Finder — press ⌘C, then ⌘V in WhatsApp. With a real Sony camera, press ⇧⌘K for Camera and ⌘C directly. Open Full Help for Wi-Fi setup and CLI."
+        case .trimAndSend: "You trimmed both ends with Q and W, applied Warm and copied a WhatsApp-sized MP4 with ⇧⌘E. Press ⌘V in the chat to send it. Another route is Export › WhatsApp (⌘9), then Show in Finder, ⌘C and ⌘V. Open Full Help for finer cuts and longer clips."
+        case .snapAndSend: "You styled the Sony RAW sample, cropped it to 4:5 and copied a 1600 px JPEG with ⇧⌘E. Press ⌘V in WhatsApp to send it. With a real Sony camera, press ⇧⌘K for Camera and ⌘C there. Another route is Export › WhatsApp (⌘9), then Show in Finder, ⌘C and ⌘V. Open Full Help for Wi-Fi setup."
         case .teachLive: "Your Stream setup is ready and kept. When you are ready to rehearse or teach, choose your camera and screen under Sources, press Go On Air, share \"Lutty Stream\" in Zoom or Teams, and leave Zoom’s \"Optimize for video clip\" off. Open Full Help for live keys and the 15-minute rehearsal."
         case .flyPickShare: "You trimmed a clip to its best part, coloured it and copied a WhatsApp-sized MP4 with ⇧⌘E. Press ⌘V in the chat to send it. With a real drone, press ⇧⌘K, choose a flight and press ↩ to open it in Lutty. Open Full Help for drone settings, cards and what to check."
         case .shareToPost: "You gave a clip a 9:16 crop, chose its cover, copied its caption and exported a Reel, all from the original file. For your iPhone, use Share… for AirDrop, or Save to Photos in Activity. Open Full Help for keeping the WhatsApp version as it was, feed posts and Stories."
@@ -1107,10 +1107,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.trimEnd), on: "media", "Trim the end", "Click further along the ruler where it should end and press W to trim everything after the playhead — or drag the shot’s right edge left."),
         .init(.init(.tab, "looks"), "Open Styles", "Click Styles in the rail (or press ⌘2) to give the clip a look."),
         .init(.init(.style, StockLook.warm.rawValue), on: "looks", "Apply Warm", "Click Warm once to give the clip warmer colour. Hold ⇧` to compare before and after."),
-        .init(.init(.tab, "export"), "Open Export", "Click Export in the rail (or press ⌘9) to choose a WhatsApp size."),
-        .init(.init(.preset, "whatsapp"), on: "export", "Choose WhatsApp", "Click WhatsApp under Social & Messaging to size the clip for WhatsApp (1280 px MP4 targeting 16 MB). For a longer clip, choose WhatsApp 480p."),
-        .init(.init(.export), on: "export", "Export your clip", "Click Export (or press ⌘↩). Lutty writes a separate MP4 sized for WhatsApp and leaves the original untouched."),
-        .init(.init(.revealExport), on: "export", "Show in Finder to copy for WhatsApp", "Click Show in Finder on the finished export card — the MP4 is already selected. Press ⌘C, then ⌘V in WhatsApp (WhatsApp isn’t in the Mac’s Share menu; use Share… for Messages, Mail or AirDrop).")
+        .init(.init(.copyForWhatsApp), on: "looks", "Copy for WhatsApp", "Press ⇧⌘E, or right-click the clip in the Media Tray and choose Copy for WhatsApp. Lutty makes a separate MP4 and copies it. Then press ⌘V in the chat.")
     ]
 
     private static let snapAndSendSteps: [TutorialStep] = [
@@ -1120,10 +1117,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.style, StockLook.warm.rawValue), on: "looks", "Apply Warm", "Click Warm once. On the Camera page your last look is already on, ↑ and ↓ switch looks, and A toggles Auto Adjust."),
         .init(.init(.tab, "picture"), "Open Frame", "Click Frame in the Look | TouchUp | Frame title (or press ⌃3) to crop the photo."),
         .init(.init(.crop, FrameCrop.portrait.rawValue), on: "picture", "Choose a 4:5 crop", "Click 4:5 under Aspect Ratio. It applies in one click; click Edit Crop (or press C) when you want to reframe by hand."),
-        .init(.init(.tab, "export"), "Open Export", "Click Export in the rail (or press ⌘9) to size the photo for WhatsApp."),
-        .init(.init(.preset, "whatsapp"), on: "export", "Choose WhatsApp", "Click WhatsApp under Social & Messaging for a clean 1600 px sRGB JPEG with location stripped."),
-        .init(.init(.export), on: "export", "Export for WhatsApp", "Click Export (or press ⌘↩). Lutty writes a separate WhatsApp JPEG and leaves the RAW untouched."),
-        .init(.init(.revealExport), on: "export", "Show in Finder to copy for WhatsApp", "Click Show in Finder on the finished export card — the JPEG is already selected. Press ⌘C, then ⌘V in WhatsApp (or on the Camera page, press ⌘C directly). Use Share… for Messages, Mail or AirDrop.")
+        .init(.init(.copyForWhatsApp), on: "picture", "Copy for WhatsApp", "Press ⇧⌘E, or right-click the photo in the Media Tray and choose Copy for WhatsApp. Lutty makes a separate JPEG without the location and copies it. Then press ⌘V in the chat. On the Camera page, press ⌘C instead.")
     ]
 
     private static let teachLiveSteps: [TutorialStep] = [

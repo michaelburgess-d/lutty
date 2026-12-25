@@ -977,11 +977,11 @@ def preview_and_tutorial(cli, root):
     expected_scenario_steps = {
         "trim-and-send": [
             "tab:media", "example:video", "trim-start", "trim-end", "tab:looks", "style:warm",
-            "tab:export", "preset:whatsapp", "export", "reveal-export",
+            "copy-for-whatsapp",
         ],
         "snap-and-send": [
             "tab:media", "example:photo", "tab:looks", "style:warm", "tab:picture", "crop:4:5",
-            "tab:export", "preset:whatsapp", "export", "reveal-export",
+            "copy-for-whatsapp",
         ],
         "teach-live": [
             "tab:record", "stream-connect-app", "stream-display-preset", "stream-safe-area",
