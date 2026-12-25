@@ -229,6 +229,8 @@ final class MediaCatalog: ObservableObject {
         let cullGroupsCount: Int
         /// Whether capture info is still streaming (surfaces trailing `Info Pending` section).
         let isReading: Bool
+        /// Camera clock corrections change Captured sort and Day/Event groups without re-reading metadata.
+        let cameraClocksRevision: Int
     }
 
     @Published private(set) var phase = Phase.idle
@@ -242,6 +244,8 @@ final class MediaCatalog: ObservableObject {
     private(set) var entries: [URL: MediaMetadata] = [:]
     /// Bumped whenever `entries` changes, so cached orders and sections are rebuilt.
     private(set) var revision = 0
+    /// Project-wide camera clock corrections, mirrored here so tile tooltips reflect them automatically.
+    private(set) var cameraClocks = CameraClocks()
     var onChange: (@MainActor () -> Void)?
     var onFinish: (@MainActor () -> Void)?
     var sectionCache: (key: SectionKey, sections: [MediaSection])?
@@ -273,6 +277,19 @@ final class MediaCatalog: ObservableObject {
     private var visibleTask: Task<Void, Never>?
 
     func metadata(for url: URL) -> MediaMetadata? { entries[url] }
+
+    /// Confirmed native metadata for `url`, excluding provisional Spotlight entries whose dates have no time zone.
+    func confirmedMetadata(for url: URL) -> MediaMetadata? {
+        guard !provisionalURLs.contains(url) else { return nil }
+        return entries[url]
+    }
+
+    func setCameraClocks(_ clocks: CameraClocks) {
+        guard cameraClocks != clocks else { return }
+        cameraClocks = clocks
+        sectionCache = nil
+        badgeRevision &+= 1
+    }
 
     var isReading: Bool {
         if case .reading = phase { return true }
@@ -773,7 +790,8 @@ extension Workspace {
                 cullScore: score,
                 burstGroupID: groupID,
                 burstRank: rank,
-                stars: stars(of: url)
+                stars: stars(of: url),
+                cameraClocks: cameraClocks
             )
         }
     }
@@ -835,7 +853,8 @@ extension Workspace {
                                           momentsRevision: moments.revision,
                                           cullAnalysesCount: cull.analyses.count,
                                           cullGroupsCount: cull.groups.count,
-                                          isReading: isReading)
+                                          isReading: isReading,
+                                          cameraClocksRevision: cameraClocksRevision)
         if let cached = mediaCatalog.sectionCache, cached.key == key { return cached.sections }
         var sections: [MediaSection]
         if mediaGroup == .stacks {
@@ -970,7 +989,7 @@ enum MediaSectionTitle {
 
     /// The event's capture span, shown in the first clip's own time zone when it stored one.
     private static func eventTitle(_ items: [MediaGrouping.Item], currentZone: TimeZone) -> String? {
-        let dated = items.compactMap { item in item.metadata?.captureDate.map { ($0, item.metadata?.utcOffsetSeconds) } }
+        let dated = items.compactMap { item in item.captureDate.map { ($0, item.metadata?.utcOffsetSeconds) } }
             .sorted { $0.0 < $1.0 }
         guard let first = dated.first, let last = dated.last else { return nil }
         let zone = first.1.flatMap { TimeZone(secondsFromGMT: $0) } ?? currentZone
@@ -1162,10 +1181,11 @@ struct MediaDurationBadge: View {
 /// already read. Never the file name, which the tooltip already shows, and never coordinates.
 enum MediaTileFacts {
     static func line(_ metadata: MediaMetadata?, placeName: String? = nil,
+                     cameraClocks: CameraClocks = CameraClocks(),
                      currentZone: TimeZone = .current) -> String? {
         guard let metadata else { return nil }
         var parts: [String] = []
-        if let date = metadata.captureDate {
+        if let date = cameraClocks.correctedCaptureDate(for: metadata) {
             let zone = metadata.utcOffsetSeconds.flatMap { TimeZone(secondsFromGMT: $0) } ?? currentZone
             parts.append(date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: zone)))
         }
@@ -1224,7 +1244,7 @@ struct MediaFactsTooltip: ViewModifier {
     func body(content: Content) -> some View {
         let metadata = catalog.metadata(for: url)
         let placeName = placeNames.savedName(for: metadata)
-        let facts = MediaTileFacts.line(metadata, placeName: placeName)
+        let facts = MediaTileFacts.line(metadata, placeName: placeName, cameraClocks: catalog.cameraClocks)
         let momentSummary = GradeEngine.isVideo(url)
             ? MediaTileFacts.momentLine(moments?.interest(for: url, committed: committedMoments),
                                         duration: metadata?.duration)

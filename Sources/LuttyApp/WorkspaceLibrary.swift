@@ -57,9 +57,13 @@ extension Workspace {
         }
 
         let previousGridOrder = libraryGlobal.profileGridOrder
+        let previousCameraClocks = libraryGlobal.cameraClocks
         libraryGlobal = global
         if previousGridOrder != global.profileGridOrder {
             profileGridOrderRevision += 1
+        }
+        if previousCameraClocks != global.cameraClocks {
+            cameraClocksDidChange()
         }
         placeNames.load(from: global.placeNames)
         recentFolders = Array(

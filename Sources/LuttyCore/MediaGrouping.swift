@@ -150,12 +150,14 @@ public enum MediaGrouping {
         public let burstRank: Int?
         /// The stars it shows: five for a pick, else what the camera gave.
         public let stars: Int
+        public let cameraClocks: CameraClocks
         fileprivate let name: String
         fileprivate let path: String
 
         public init(url: URL, modificationDate: Date? = nil, metadata: MediaMetadata? = nil,
                     interest: ClipInterest? = nil, cullScore: Double? = nil,
-                    burstGroupID: String? = nil, burstRank: Int? = nil, stars: Int = 0) {
+                    burstGroupID: String? = nil, burstRank: Int? = nil, stars: Int = 0,
+                    cameraClocks: CameraClocks = CameraClocks()) {
             self.url = url
             self.modificationDate = modificationDate
             self.metadata = metadata
@@ -164,11 +166,12 @@ public enum MediaGrouping {
             self.burstGroupID = burstGroupID
             self.burstRank = burstRank
             self.stars = stars
+            self.cameraClocks = cameraClocks
             name = url.lastPathComponent
             path = url.path
         }
 
-        fileprivate var captureDate: Date? { MediaGrouping.finiteDate(metadata?.captureDate) }
+        public var captureDate: Date? { cameraClocks.correctedCaptureDate(for: metadata) }
         fileprivate var duration: Double? {
             guard let duration = metadata?.duration, duration.isFinite, duration >= 0 else { return nil }
             return duration
