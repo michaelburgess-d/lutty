@@ -108,8 +108,10 @@ struct PictureAdjustmentControls: View {
                            palette: .blackPoint,
                            detail: "Deepens the darkest tones toward black, or lifts them for a faded look, leaving midtones and highlights alone.")
                 }
-                if colourTarget != nil {
+                if let colourTarget {
                     BrightnessCurveEditor(curve: $adjustments.curve, onEditingChanged: onEditingChanged)
+                    // It measures the finished picture, so it is not repeated for each local mask.
+                    if colourTarget.layerID == nil { ExposureCheckControls(workspace: colourTarget.workspace) }
                 }
             }
             .resetAction(title: "Reset Light",

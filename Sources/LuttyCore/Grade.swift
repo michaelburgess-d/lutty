@@ -450,7 +450,16 @@ public struct GradeEngine: Sendable {
                                      sourceIsHDR: sourceIsHDR,
                                      skipSpatialNoiseReduction: skipSpatialNoiseReduction,
                                      clipDuration: clipDuration)
-        let result = rendered.applyingGrain(at: time)
+        var result = rendered.applyingGrain(at: time)
+        if let lostDetail = maskOverlay?.lostDetail {
+            // What was black before the edit isn't marked.
+            let unedited = lostDetail.side == .dark
+                ? renderPicture(image, with: grade.uneditedForExposure, at: time, showFullCanvas: showFullCanvas,
+                                sourceScale: sourceScale, pictureOwner: pictureOwner, sourceTime: sourceTime,
+                                clipDuration: clipDuration).picture
+                : result
+            result = markLostDetail(result, lostDetail, unedited: unedited)
+        }
         guard includeText, !grade.textOverlays.isEmpty else { return result }
         if let frame = rendered.textFrame {
             guard !frame.isNull, !frame.isEmpty else { return result }

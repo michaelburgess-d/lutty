@@ -654,6 +654,7 @@ extension Workspace {
         if let highlight = viewerColourHighlight {
             return StyleMaskOverlay(layerID: highlight.change.id, colourHighlight: highlight)
         }
+        if let lostDetailOverlay { return lostDetailOverlay }
         guard page == .looks,
               exportPreviewPlan == nil,
               compareMode == nil,

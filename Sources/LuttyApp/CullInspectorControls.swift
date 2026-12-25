@@ -18,6 +18,7 @@ struct CullInspectorControls: View {
             LuttyRowNote("P, X and U mark the picture on screen, not the \(workspace.batchSelection.count) selected. "
                 + "To mark those, use Five Stars or Reject in the Media Tray.")
         }
+        suggestTen(summary)
         bestOfBursts
         rejectBad
         LuttyDisclosure("Options", id: "media.cull.options", level: .group) { options }
@@ -144,6 +145,31 @@ struct CullInspectorControls: View {
     }
 
     // MARK: Bursts and bad pictures
+
+    private func suggestTen(_ summary: CullSummary) -> some View {
+        let reason: String? = if !workspace.libraryMarksLoaded {
+            "Loading marks…"
+        } else if cull.progress.running {
+            "Still checking pictures."
+        } else if summary.pickedPhotos >= CullActions.defaultSuggestCount {
+            "You already have \(summary.pickedPhotos == CullActions.defaultSuggestCount ? "ten" : "\(summary.pickedPhotos)") five-star photos."
+        } else if !summary.hasSuggestiblePhotos {
+            summary.photoCount == 0
+                ? "No photos to choose from."
+                : (summary.pickedPhotos == 0 ? "No good photos to choose from." : "No other good photos to choose from.")
+        } else {
+            nil
+        }
+        return LuttyIconButton(
+            title: "Suggest Ten Photos",
+            systemImage: "sparkles",
+            detail: reason ?? "Gives up to ten varied, sharp photos five stars, keeping any you already starred. ⌘Z undoes it.",
+            showsTitle: true,
+            action: workspace.cullSuggestPhotos
+        )
+        .luttyDisabled(reason: reason)
+        .accessibilityIdentifier("lutty.cull.suggestTen")
+    }
 
     private var bestOfBursts: some View {
         let count = cull.summary.bestToMark

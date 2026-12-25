@@ -138,7 +138,7 @@ struct WorkspaceOperation {
 
     private mutating func execute() async throws -> (Any, WorkspaceState?) {
         switch id {
-        case "picture set", "picture reset",
+        case "picture check", "picture set", "picture reset",
              "picture colour add", "picture colour set", "picture colour remove",
              "picture curve":
             return try await PictureCommands.run(command, state: state)

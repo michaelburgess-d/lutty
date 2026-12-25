@@ -36,8 +36,10 @@ extension Workspace {
         reel.replay(result, label: "Apply \(workflow.name)")
         let message = "Applied “\(workflow.name)” to the reel: \(summary)."
         if !workflow.steps.isEmpty, !result.files.isEmpty {
-            // Reports per file in the Automation results and the background jobs tray.
-            runAutomation(workflow, on: result.files, purpose: .apply)
+            // Reports per unique file in the Automation results and the background jobs tray.
+            var seen: Set<String> = []
+            let uniqueFiles = result.files.filter { seen.insert($0.standardizedFileURL.path).inserted }
+            runAutomation(workflow, on: uniqueFiles, purpose: .apply)
         } else {
             automation.note(message)
         }

@@ -144,7 +144,8 @@ def plan_order_and_options(cli, root):
     manifest = root / "fixture/reordered.json"
     manifest.write_text(dumps(["clip.mp4", "dark.jpg", "clip.mp4", "bright.png"]))
     listed = cli.call("unify", "plan", "--files-from", manifest, without_workspace=True)
-    assert listed["inputs"] == [str(clip), str(dark), str(bright)]
+    assert listed["inputs"] == [str(clip), str(dark), str(clip), str(bright)]
+    assert [segment["item"] for segment in listed["plan"]["segments"]] == [0, 1, 2, 3]
     piped = cli.call("unify", "plan", "--files-from", "-", without_workspace=True, stdin=f"{dark}\0{bright}\0")
     assert piped["inputs"] == [str(dark), str(bright)]
 
@@ -207,6 +208,154 @@ def saved_grades(cli, root):
     cli.call("unify", "frame", plain, dark, "--options", keep, without_workspace=True)
     graded, original = rgb(warm, 480, 270), rgb(plain, 480, 270)
     assert graded != original and graded[0] - graded[2] > original[0] - original[2], (graded, original)
+
+    # Edit for Me via CLI: rejects stay out, deterministic, kept shots survive unchanged,
+    # total length matches plan accounting within one frame, too little material isn't repeated, and `run` renders it.
+    cli.call("media", "select", dark)
+    cli.call("media", "mark", "reject")
+    cli.call("media", "select", bright)
+    cli.call("media", "mark", "pick")
+    edit_opts = dumps({"targetSeconds": 6, "transition": "cut"})
+    edit_first = cli.call("unify", "plan", bright, clip, dark, "--edit-for-me", "--options", edit_opts)
+    edit_second = cli.call("unify", "plan", bright, clip, dark, "--edit-for-me", "--options", edit_opts)
+    assert edit_first["plan"] == edit_second["plan"] and edit_first["inputs"] == edit_second["inputs"]
+    assert edit_first["editForMe"] is True
+    assert str(dark) not in edit_first["inputs"], edit_first["inputs"]
+    assert str(bright) in edit_first["inputs"], edit_first["inputs"]
+    assert abs(edit_first["plan"]["duration"] - 6.0) <= 1.0 / edit_first["plan"]["fps"] + 1e-6, edit_first["plan"]
+    # Only what is known is given as a reason: the bright photo is a pick.
+    bright_reason = next(entry["reason"] for entry in edit_first["reasons"] if entry["file"] == str(bright))
+    assert "5 stars" in bright_reason, edit_first["reasons"]
+
+    # With more material than fits, the weaker clip is dropped.
+    tight = cli.call("unify", "plan", clip, bright, "--edit-for-me",
+                     "--options", dumps({"targetSeconds": 2.5, "transition": "cut"}))
+    assert tight["inputs"] == [str(bright)] and abs(tight["plan"]["duration"] - 2.5) < 0.05, tight["plan"]
+
+    kept_opts = dumps({
+        "targetSeconds": 6,
+        "transition": "cut",
+        "shots": {str(clip): {"kept": True, "sourceStart": 0.5, "duration": 1.5, "reason": "Kept clip"}},
+    })
+    kept_plan = cli.call("unify", "plan", bright, clip, dark, "--edit-for-me", "--options", kept_opts)
+    assert len(kept_plan["keptShots"]) == 1 and kept_plan["keptShots"][0]["file"] == str(clip), kept_plan
+    kept_seg = next(seg for seg in kept_plan["plan"]["segments"] if seg["source"] == str(clip))
+    assert kept_seg.get("kept") is True
+    assert abs(kept_seg["sourceStart"] - 0.5) < 1e-6 and abs(kept_seg["duration"] - 1.5) < 1e-6, kept_seg
+
+    # Two kept shots, one of them a reject, stay in the reel's order at their exact lengths beside dissolves.
+    two_kept = {
+        str(dark): {"kept": True, "duration": 1.5},
+        str(clip): {"kept": True, "sourceStart": 0.5, "duration": 1.2},
+    }
+    two_opts = dumps({"targetSeconds": 6, "transition": "dissolve", "shots": two_kept})
+    two_plan = cli.call("unify", "plan", dark, bright, clip, "--edit-for-me", "--options", two_opts)
+    assert [entry["file"] for entry in two_plan["keptShots"]] == [str(dark), str(clip)], two_plan["keptShots"]
+    assert [entry["duration"] for entry in two_plan["keptShots"]] == [1.5, 1.2], two_plan["keptShots"]
+    assert sorted(two_plan["inputs"]) == sorted([str(bright), str(clip), str(dark)]), two_plan["inputs"]
+
+    # A kept shot taken out of the reel stays out, and its settings go with it.
+    removed = cli.call("unify", "plan", bright, clip, "--edit-for-me", "--options", two_opts)
+    assert str(dark) not in removed["inputs"] and str(dark) not in removed["options"]["shots"], removed["options"]
+    assert [entry["file"] for entry in removed["keptShots"]] == [str(clip)], removed["keptShots"]
+
+    scarce_plan = cli.call("unify", "plan", bright, clip, "--edit-for-me",
+                           "--options", dumps({"targetSeconds": 60, "transition": "cut"}))
+    assert len(scarce_plan["inputs"]) == 2 and len(set(scarce_plan["inputs"])) == 2, scarce_plan
+    assert scarce_plan["plan"]["duration"] < 30 and scarce_plan.get("notice"), scarce_plan
+
+    edit_movie = root / "edit-for-me.mp4"
+    rendered = cli.call("unify", "run", edit_movie, bright, clip, dark, "--edit-for-me",
+                        "--options", dumps({"draft": True, "targetSeconds": 6, "transition": "cut"}))
+    assert str(dark) not in rendered["inputs"] and rendered["editForMe"] is True and rendered["reasons"], rendered
+    check_movie(rendered, rendered["plan"])
+
+    # A Moment saved on a clip that was cut afterwards plays where it now is, and no further than its end.
+    cli.call("media", "select", clip)
+    cli.call("media", "moments", "add", 2, "--start", 1.5, "--end", 2.5)
+    sections = cli.call("timeline", "split", 1)["segments"]
+    cli.call("timeline", "delete", sections[0]["id"])
+    moment_plan = cli.call("unify", "plan", bright, clip, "--edit-for-me", "--options", edit_opts)
+    moment_seg = next(seg for seg in moment_plan["plan"]["segments"] if seg["source"] == str(clip))
+    assert abs(moment_seg["sourceStart"] - 0.5) < 0.05 and abs(moment_seg["duration"] - 1) < 0.05, moment_seg
+    assert moment_seg["reason"].startswith("Saved Moment"), moment_seg
+
+    # An unreadable non-kept file is dropped without leaving itemIssues in the finished plan.
+    corrupt = root / "corrupt-non-kept.jpg"
+    corrupt.write_bytes(b"not-a-valid-jpeg")
+    resilient = cli.call("unify", "plan", bright, corrupt, "--edit-for-me",
+                         "--options", dumps({"targetSeconds": 4, "transition": "cut"}))
+    assert resilient["inputs"] == [str(bright)], resilient
+    assert not resilient.get("itemIssues") and not resilient["plan"].get("itemIssues"), resilient
+
+    # `unify plan --edit-for-me` lists each shot's alternatives (file, start?, duration, reason)
+    # so an agent can swap a shot through `--options` shots.
+    alt_plan = cli.call("unify", "plan", clip, bright, "--edit-for-me",
+                        "--options", dumps({"targetSeconds": 2.5, "transition": "cut"}))
+    assert alt_plan["inputs"] == [str(bright)] and alt_plan.get("alternatives"), alt_plan
+    first_alts = alt_plan["alternatives"][0]["alternatives"]
+    clip_alt = next(entry for entry in first_alts if entry["file"] == str(clip))
+    assert clip_alt["duration"] > 0 and "start" in clip_alt, clip_alt
+    swapped_opts = dumps({
+        "targetSeconds": 2.5,
+        "transition": "cut",
+        "shots": {clip_alt["file"]: {"kept": True, "sourceStart": clip_alt["start"], "duration": clip_alt["duration"]}},
+    })
+    swapped_plan = cli.call("unify", "plan", clip_alt["file"], "--options", swapped_opts)
+    swapped_seg = swapped_plan["plan"]["segments"][0]
+    assert swapped_seg["source"] == str(clip) and abs(swapped_seg["duration"] - clip_alt["duration"]) < 1e-4, swapped_seg
+
+    # A file given twice on the CLI becomes two shots, each keeping its own start/duration across plan and recipe.
+    twice_opts = dumps({
+        "transition": "cut",
+        "shotIDs": [str(clip), "shot:2"],
+        "shots": {
+            str(clip): {"sourceStart": 0.0, "duration": 0.8},
+            "shot:2": {"sourceStart": 1.0, "duration": 0.9},
+        },
+    })
+    twice_plan = cli.call("unify", "plan", clip, clip, "--options", twice_opts, without_workspace=True)
+    assert twice_plan["inputs"] == [str(clip), str(clip)], twice_plan
+    segs = twice_plan["plan"]["segments"]
+    assert len(segs) == 2
+    assert abs(segs[0]["sourceStart"] - 0.0) < 1e-4 and abs(segs[0]["duration"] - 0.8) < 1e-4, segs
+    assert abs(segs[1]["sourceStart"] - 1.0) < 1e-4 and abs(segs[1]["duration"] - 0.9) < 1e-4, segs
+    recipe_dir = root / "twice-recipe"
+    recipe_dir.mkdir()
+    cli.call("unify", "recipe", recipe_dir, clip, clip, "--options", twice_opts, without_workspace=True)
+    replayed = cli.call("unify", "plan", "--files-from", recipe_dir / "files.json",
+                        "--options-file", recipe_dir / "options.json", without_workspace=True)
+    assert replayed["inputs"] == [str(clip), str(clip)] and replayed["plan"] == twice_plan["plan"], replayed
+
+    # `project media add` and `project media remove --from-reel` preserve `shotIDs` and per-shot settings on a Reel
+    # that uses the same recording more than once.
+    reel_proj = root / "RepeatedShots.luttyproj"
+    cli.call("project", "init", reel_proj, "--kind", "reel", without_workspace=True)
+    cli.call("--project", reel_proj, "project", "media", "add", clip, bright, without_workspace=True)
+    unify_path = reel_proj / "unify.json"
+    state = loads(unify_path.read_text())
+    clip_path, bright_path = state["commit"]["files"]
+    state["commit"]["files"] = [clip_path, bright_path, clip_path]
+    state["commit"]["options"]["transition"] = "cut"
+    state["commit"]["options"]["shotIDs"] = ["shot:2", bright_path, clip_path]
+    state["commit"]["options"]["shots"] = {
+        "shot:2": {"kept": True, "sourceStart": 1.0, "duration": 0.9},
+        clip_path: {"sourceStart": 0.0, "duration": 0.8},
+    }
+    unify_path.write_text(dumps(state))
+    cli.call("--project", reel_proj, "project", "media", "add", dark, without_workspace=True)
+    after_add = loads(unify_path.read_text())["commit"]
+    dark_path = after_add["files"][3]
+    assert after_add["files"] == [clip_path, bright_path, clip_path, dark_path], after_add
+    assert after_add["options"]["shotIDs"] == ["shot:2", bright_path, clip_path, dark_path], after_add
+    assert after_add["options"]["shots"]["shot:2"]["sourceStart"] == 1.0, after_add
+    assert after_add["options"]["shots"][clip_path]["sourceStart"] == 0.0, after_add
+    cli.call("--project", reel_proj, "project", "media", "remove", bright, "--from-reel", without_workspace=True)
+    after_remove = loads(unify_path.read_text())["commit"]
+    assert after_remove["files"] == [clip_path, clip_path, dark_path], after_remove
+    assert after_remove["options"]["shotIDs"] == ["shot:2", clip_path, dark_path], after_remove
+    assert after_remove["options"]["shots"]["shot:2"]["sourceStart"] == 1.0, after_remove
+    assert after_remove["options"]["shots"][clip_path]["sourceStart"] == 0.0, after_remove
 
 
 @scenario(name="unify-frame", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("unify",), legacy_suite="extension")
@@ -361,7 +510,8 @@ def named_preparation_inputs(cli, root):
     for stream in (dumps([str(photo)]), str(photo) + "\n", str(photo) + "\0"):
         streamed = cli.call("unify", "plan", "--files-from", "-", "--options-file", options,
                             stdin=stream, without_workspace=True)
-        assert streamed["inputs"] == named["inputs"] == [str(photo)]
+        # A file named twice is two shots.
+        assert streamed["inputs"] == [str(photo)] and named["inputs"] == [str(photo)] * 2
         assert streamed["options"] == named["options"] and named["options"]["style"] == "noir"
 
     output = root / "fifo.mp4"

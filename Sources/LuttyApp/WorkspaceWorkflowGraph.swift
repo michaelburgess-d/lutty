@@ -194,7 +194,9 @@ extension Workspace {
         case .shown:
             return visibleMedia
         case .unifyReel:
-            return unifyLoaded ? unify.selection : []
+            guard unifyLoaded else { return [] }
+            var seen: Set<String> = []
+            return unify.selection.filter { seen.insert($0.standardizedFileURL.path).inserted }
         case .compositeProject:
             return []
         }

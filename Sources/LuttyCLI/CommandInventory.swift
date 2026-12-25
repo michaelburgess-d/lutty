@@ -54,6 +54,7 @@ enum CommandInventory {
         "E_MODEL_UNTRUSTED_HOST",
         "E_MOMENT",
         "E_NETWORK",
+        "E_NOT_FOUND",
         "E_NOT_IMPLEMENTED",
         "E_NOT_SET_UP",
         "E_NO_CAMERA",
@@ -138,6 +139,8 @@ enum CommandInventory {
         "auto bias remove",
         "recipe rename",
         "recipe remove",
+        "shared open",
+        "shared remove",
     ]
 
     /// Commands that leave the project alone, so they need no lock on it, but change something else Lutty keeps.

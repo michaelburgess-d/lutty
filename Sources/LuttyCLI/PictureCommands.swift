@@ -10,6 +10,7 @@ enum PictureCommands {
             let file = try state.item(command["file"])
             return (["file": file, "picture": try json(state.decision(file).picture ?? PictureAdjustments())], nil)
         }
+        if id == "picture check" { return (try await check(command, state: state), nil) }
         if id.hasPrefix("picture colour ") {
             return try await runColour(command, state: state)
         }
@@ -55,6 +56,22 @@ enum PictureCommands {
             rows.append(["file": file, "picture": try json(picture)])
         }
         return (["files": files, "edits": rows, "dryRun": dryRun], updated && !dryRun ? next : nil)
+    }
+
+    // MARK: - Check Exposure
+
+    /// What Check Exposure in Styles measures and says, for one file. A clip is checked at the playhead unless `--time` says otherwise.
+    private static func check(_ command: Invocation, state: WorkspaceState) async throws -> [String: Any] {
+        let file = try state.item(command.arguments.first), source = URL(fileURLWithPath: file)
+        let time = try command["time"].map { try command.number($0, in: 0...1_000_000, label: "time") }
+        let isVideo = GradeEngine.isVideo(source)
+        guard isVideo || time == nil else { throw CLIError.usage("A frame time requires a video.") }
+        let result = try await GradeEngine(context: SharedCIContexts.working).checkExposure(
+            source: source,
+            grade: state.decision(file).grade(library: state.styleURLs),
+            editedTime: time ?? (isVideo && file == state.current ? state.transport.time : nil)
+        )
+        return ["file": file, "check": try json(result), "summary": result.summary]
     }
 
     // MARK: - Selective Colour

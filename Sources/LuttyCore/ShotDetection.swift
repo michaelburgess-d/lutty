@@ -31,6 +31,31 @@ package enum ShotDetection {
         return "macOS-\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)-1"
     }()
 
+    private static func cacheKey(for fingerprint: SourceFingerprint) -> AnalysisCacheKey? {
+        try? AnalysisCacheKey(source: fingerprint, featureID: "shots.heuristic", modelID: "native",
+                              modelVersion: cacheVersion, parameters: [
+                                "cadence": "all-source-frames",
+                                "proxy": "\(SourceFrameReader.width)x\(SourceFrameReader.height)-neutral",
+                              ], schemaVersion: 1)
+    }
+
+    /// Read-only lookup for already-detected shot boundaries in `AnalysisCache`, with zero video decoding.
+    package static func cached(_ source: URL, sensitivity: Sensitivity = .balanced,
+                               minimumShotDuration: Double = 0.5, cache: AnalysisCache? = .shared) -> Result? {
+        guard minimumShotDuration.isFinite, minimumShotDuration >= 0,
+              !MediaFormats.isMatroska(source),
+              let cache,
+              let fingerprint = SourceFingerprint(source),
+              let key = cacheKey(for: fingerprint),
+              let snapshot = try? cache.get([key], touchLRU: false),
+              let data = snapshot.hits[key],
+              let scores = try? JSONDecoder().decode(Scores.self, from: data),
+              scores.isValid else {
+            return nil
+        }
+        return scores.project(sensitivity, minimum: minimumShotDuration)
+    }
+
     package static func detect(_ source: URL, sensitivity: Sensitivity = .balanced,
                                minimumShotDuration: Double = 0.5, cache: AnalysisCache? = .shared) async throws -> Result {
         try Task.checkCancellation()
@@ -43,13 +68,7 @@ package enum ShotDetection {
         // Time asleep doesn't count, or a scan would fail when the Mac wakes.
         let deadline = SuspendingClock.now + .seconds(120)
         let fingerprint = SourceFingerprint(source)
-        let key = fingerprint.flatMap {
-            try? AnalysisCacheKey(source: $0, featureID: "shots.heuristic", modelID: "native",
-                                  modelVersion: cacheVersion, parameters: [
-                                    "cadence": "all-source-frames",
-                                    "proxy": "\(SourceFrameReader.width)x\(SourceFrameReader.height)-neutral",
-                                  ], schemaVersion: 1)
-        }
+        let key = fingerprint.flatMap(cacheKey(for:))
         // Keep the generation from this pre-decode lookup even if a later clear invalidates it.
         let snapshot = key.flatMap { key in try? cache?.get([key]) }
         if let key, let data = snapshot?.hits[key],

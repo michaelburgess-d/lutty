@@ -79,7 +79,8 @@ public enum MomentDetector {
         let binCount = max(expectedBins, signals.audio?.binCount ?? 0, signals.visual?.binCount ?? 0)
         guard binCount > 0 else { return ([], []) }
 
-        let hasAudio = signals.audio != nil
+        let activeAudio = signals.audio.flatMap { $0.hasSoundSignal ? $0 : nil }
+        let hasAudio = activeAudio != nil
         let hasVisual = signals.visual != nil
         guard hasAudio || hasVisual else {
             return ([Float](repeating: 0, count: binCount), Array(repeating: [], count: binCount))
@@ -100,7 +101,7 @@ public enum MomentDetector {
             var visualScore: Float = 0
             var cameraInstability: Float = 0
 
-            if let audio = signals.audio {
+            if let audio = activeAudio {
                 let speech = sample(audio.speech, at: index)
                 let laughter = sample(audio.laughter, at: index)
                 let shout = sample(audio.shout, at: index)
@@ -343,7 +344,7 @@ public enum MomentDetector {
             }
 
             // 5. Snap start and end to nearest speech gap within ±speechSnapWindowSeconds.
-            let speechGaps = signals.audio?.speechGapTimes ?? []
+            let speechGaps = (signals.audio?.hasSoundSignal == true ? signals.audio?.speechGapTimes : nil) ?? []
             if !speechGaps.isEmpty, parameters.speechSnapWindowSeconds > 0 {
                 for index in merged.indices {
                     var candidate = merged[index]

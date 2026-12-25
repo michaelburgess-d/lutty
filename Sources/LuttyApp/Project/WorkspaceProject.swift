@@ -27,17 +27,19 @@ extension Workspace {
         }
     }
 
-    /// Refreshes Project Hub lists: drafts, recent projects, and recoverable scratch projects.
+    /// Refreshes Project Hub lists: drafts, recent projects, shared items and recoverable scratch projects.
     func refreshProjectHubState() async {
         projectSession.hubRefreshToken &+= 1
         let refreshToken = projectSession.hubRefreshToken
         let declinedBeforeScan = DeclinedProjects.ids
         async let recents = RecentProjectsStore.shared.resolvedEntries()
+        async let shared = SharedHistoryStore.shared.resolvedEntries()
         async let scratch = ScratchProjectManager.discoverRecoverableScratchProjects()
         async let drafts = Task.detached(priority: .userInitiated) { await ProjectDraftStore.list() }.value
-        let (loadedRecents, scratchProjects, loadedDrafts) = await (recents, scratch, drafts)
+        let (loadedRecents, scratchProjects, loadedDrafts, loadedShared) = await (recents, scratch, drafts, shared)
         guard projectSession.hubRefreshToken == refreshToken else { return }
         projectSession.recentProjects = loadedRecents
+        projectSession.sharedItems = loadedShared
         projectSession.recoverableScratchProjects = scratchProjects
         luttyWithAnimation(.easeInOut(duration: 0.16)) {
             projectSession.drafts = loadedDrafts
@@ -542,8 +544,10 @@ extension Workspace {
             if let batchState = opened.batchState {
                 restoreProjectBatchSelection(batchState, manifest: manifest, resolved: resolved)
             }
+            projectSession.finishInitialMediaLoad()
         }
         if let linkedFolder = opened.resolvedLinkedFolder {
+            projectSession.isLoadingInitialMedia = true
             openFolder(linkedFolder, opensProject: true) { [weak self] in
                 guard let self, projectSession.mountID == mountID else { return }
                 // One removed while the folder was being read stays out.

@@ -220,7 +220,7 @@ public enum UnifyNLEAdapter {
                     isLocked: isLocked,
                     canTrim: segment.kind != .clip,
                     hasWarning: hasWarning,
-                    hasPerShotOverride: false,
+                    hasPerShotOverride: segment.kept,
                     shotIndex: shotIndex
                 )
             )
@@ -299,6 +299,19 @@ public enum UnifyNLEAdapter {
 
     private static func segmentBadges(for segment: UnifyPlan.Segment, isCard: Bool) -> [NLEEffectBadge] {
         var badges: [NLEEffectBadge] = []
+        if !isCard && segment.kept {
+            badges.append(
+                NLEEffectBadge(
+                    id: "unify.kept.\(segment.index)",
+                    category: .retime,
+                    label: "Kept",
+                    shortCode: "PIN",
+                    detail: segment.reason.map { "Kept · \($0)" } ?? "Kept across Edit for Me",
+                    targetInspectorSection: "unify.reel",
+                    scope: .shot
+                )
+            )
+        }
         if !isCard {
             let trimmedLook = segment.lookTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedLook.isEmpty && trimmedLook != "No Look" {

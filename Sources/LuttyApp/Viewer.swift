@@ -209,7 +209,7 @@ final class CanvasView: MTKView {
             return
         }
         if event.clickCount == 2 {
-            if let overlay = workspace.viewerMaskOverlay, overlay.colourHighlight == nil {
+            if let overlay = workspace.viewerMaskOverlay, overlay.isLayerMask {
                 workspace.openInspectorSection("styles.mask")
                 return
             }
@@ -1120,7 +1120,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let maskOverlay: StyleMaskOverlay? = if !cleanExternalOutput && exportPlan == nil && workspace.compareMode == nil
             && sectionCompare != .localMasks && activeReferenceCompare == nil,
             let candidate = workspace.viewerMaskOverlay,
-            !(sectionCompare == .adjustments && candidate.colourHighlight != nil) {
+            !(sectionCompare == .adjustments && !candidate.isLayerMask) {
             candidate
         } else {
             nil
