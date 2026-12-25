@@ -36,8 +36,25 @@ def check_free_disk(path: Path) -> None:
         )
 
 
+def _has_older_ticket(directory: Path, ticket: Path) -> bool:
+    """True if a live build queued earlier. Removes tickets whose process has died."""
+    for other in sorted(directory.glob("ticket-*")):
+        if other.name >= ticket.name:
+            return False
+        try:
+            with open(other, "r+", encoding="utf-8") as handle:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                other.unlink(missing_ok=True)
+        except BlockingIOError:
+            return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
 def acquire_build_slot(slot_dir: Path | None = None, *, poll_interval: float = 1.0) -> IO[str]:
-    """Hold one of the Mac's build slots until the returned file is closed (or the process dies)."""
+    """Hold one of the Mac's build slots, first come first served, until the returned file is closed
+    (or the process dies)."""
     directory = slot_dir or Path(
         os.environ.get("LUTTY_SLOT_DIR", "~/Library/Caches/lutty-dev/slots")
     ).expanduser()
@@ -45,29 +62,39 @@ def acquire_build_slot(slot_dir: Path | None = None, *, poll_interval: float = 1
     directory.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()
     waited = False
-    while True:
-        for index in range(count):
-            handle = open(directory / f"slot-{index}.lock", "a+", encoding="utf-8")
-            try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                handle.close()
-                continue
-            if waited:
-                print(
-                    f"[lutty-dev] Got a build slot after {time.monotonic() - start:.0f}s.",
-                    file=sys.stderr,
-                    flush=True,
-                )
-            return handle
-        if not waited:
-            print(
-                f"[lutty-dev] All {count} build slots on this Mac are busy; waiting…",
-                file=sys.stderr,
-                flush=True,
-            )
-            waited = True
-        time.sleep(poll_interval)
+    ticket = directory / f"ticket-{time.time_ns():020d}-{os.getpid()}"
+    # Lock the ticket before it gets its queue name, so nobody mistakes it for a dead one.
+    pending = directory / f"new-{os.getpid()}-{threading.get_ident()}"
+    with open(pending, "w", encoding="utf-8") as ticket_handle:
+        fcntl.flock(ticket_handle.fileno(), fcntl.LOCK_EX)
+        pending.rename(ticket)
+        try:
+            while True:
+                if not _has_older_ticket(directory, ticket):
+                    for index in range(count):
+                        handle = open(directory / f"slot-{index}.lock", "a+", encoding="utf-8")
+                        try:
+                            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            handle.close()
+                            continue
+                        if waited:
+                            print(
+                                f"[lutty-dev] Got a build slot after {time.monotonic() - start:.0f}s.",
+                                file=sys.stderr,
+                                flush=True,
+                            )
+                        return handle
+                if not waited:
+                    print(
+                        f"[lutty-dev] All {count} build slots on this Mac are busy; waiting in line…",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    waited = True
+                time.sleep(poll_interval)
+        finally:
+            ticket.unlink(missing_ok=True)
 
 
 class BuildLock:

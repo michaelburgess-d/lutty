@@ -37,4 +37,4 @@ Seen working in a folder of RAW files: Cull's inspector, hold Z, a window of 112
 
 ## Later
 
-Matching by light and camera, linked looks, carousels and Reels from the picks, stars written into copied files, and a second destination in one go. These stay in 149 and 153.
+Stars written into copied files. Carousels, Reels, matching and more destinations are in [149](149-finish-shoot-NEXT.md), and linked looks in [153](153-linked-looks-NEXT.md).

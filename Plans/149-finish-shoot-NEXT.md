@@ -1,31 +1,32 @@
 # 149 · Finish Shoot
 
-**NEXT · L.** From a folder of stills and video, produce a reviewable set of photographs, a short Reel and destination-specific exports. Start from Media or a completed camera import. Keep the existing fastest route for sharing a single five-star picture or edited clip.
+**NEXT.** From a folder of photos and videos, or a camera, make a set of picks with a consistent look and send it as files, a carousel and a short Reel. [188](188-pick-look-send-NEXT.md) is the first version. Everything here extends its screen, **Style & Send**, and there is no second one.
 
-## First useful version
+Sharing one photo or one clip never takes an extra step.
 
-1. Freeze a selection of verified sources. Respect picks, rejects, camera stars and Shot Marks. Group RAW/JPEG pairs, bursts and related moments. Use existing culling evidence to suggest keepers. Show alternatives, eye and sharpness evidence, uncertain groups and omitted items. Never delete, hide or change marks just by analysing.
-2. Pick a reference picture or use a saved look. Group by camera and lighting before matching. Use `ShotMatcher` to balance exposure and white balance separately from the creative look. Preview representative stills and frames together. Flag clipping, unmatched faces, unusual corrections and deliberate lighting changes for review. Offer a second reference for an outlying group.
-3. Produce a contact sheet with original, proposal and exceptions. Let the user pin, replace or exclude items and adjust the group treatment. Show crop, destination, name, size and any warnings. Keep a clean master. Use [versions](123-edit-snapshots-and-virtual-copies-NEXT.md) for alternate treatments when available.
-4. Create an optional Reel from approved sources using current Unify styles, then accept [146](146-intelligent-reels-NEXT.md) proposals when available. Use a separate Reel project referencing originals and the reviewed edits. Keep the source project unchanged on failure. Stage the hand-off, expose its location and keep an independent history. Never require Plan 150.
-5. Review the exact delivery set. Offer Batch, carousel, landscape master and vertical variants. Check names, missing media, metadata privacy, crop and [output inspection](99-robustness-performance-and-code-quality-pass-NEXT.md). Export only approved rows. External sharing remains a separate explicit action.
+## 1. Files, a carousel and a Reel in one press
 
-## Reproducible review
+- Five-star videos are in the set beside the photos, shown by the frame in the middle of what plays.
+- Files, Carousel and Reel are switched on or off by themselves. The button says what it will make. A set of one is always a file.
+- The grid is the order of the slides and the shots. Tiles show their number, and the first is the cover.
+- Files and slides go through the ordinary export queue as one export. The Reel is planned beside the project's own and never changes it. **Open Reel in Compose** replaces the project's Reel as one step that can be undone.
+- A Reel keeps its style's pace, and is held to 30 seconds when it would run longer. Every shot keeps its own edits.
+- Stop, Retry and the result cover all of it. Retry makes only what is missing, and nothing is overwritten.
 
-Persist a draft manifest with source and edit revisions, choices, reasons, references, masks, selected frames, pinned ranges, outputs and approval state. Resume after cancellation. Invalidate only affected approvals when inputs change. Expose proposed `shoot plan`, `shoot proof`, `shoot apply` and `shoot export` operations via [142](142-automation-and-cli-NEXT.md). Commit each project's approved edits as one reversible operation. Make separate file creation and partial failures explicit. Retrying failed outputs must not overwrite successful deliveries.
+## 2. Order and framing
 
-## Measure the benefit
+- Move a photo in the grid by dragging or with ⌥ and an arrow, and make one the cover. The order is saved in the project and can be undone.
+- The large view shows the slide's or the Reel's real frame.
 
-Compare with manual cull → match → Reel → export on a real mixed shoot. Record time to first proof, hands-on time to accepted delivery, replacements, missed keepers and colour corrections. Test a model-free offline run, no video, conflicting stars, unavailable reference, two cameras with duplicate names, interrupted copy, moved source and changed edit after approval. Verify no rejected media leaks into the Reel, no source files change and reopening restores pins and exact deliverables.
+## 3. Match Light
 
-## What the photographer sees
+- Pick one photo as the reference and match the others to it with the existing batch Shot Match, as one step that can be undone. The look stays separate.
+- Group by camera and by light first, so that a sunset isn't matched to a room.
 
-**First pass.** From a folder or verified camera import choose Finish Shoot. Show a useful draft with existing picks, Auto and the current contact sheet while analysis continues. Keep the first action available offline. No prerequisite rating session or settings wizard. Review **Picks**, **Look** and **Share** in place. Show unresolved decisions first. Newly arriving files offer an explicit refresh and never replace the selected proof.
+## 4. More than one destination
 
-**Look.** Show the resolved [Personal Auto](92-personal-auto-NEXT.md) preference on a few representative images. Offer [one linked look](153-linked-looks-NEXT.md) and optional lighting groups. Keep selected exceptions when trying another treatment. Surface clipped colour, failed masks or uncertain crops with a direct route to repair.
+- Send the same set to two places in one press, such as Instagram and full size.
 
-**Share.** Start from the last suitable destination. Offer a clean master, carousel, Reel and cover as independent choices. Use subject-safe crops and existing safe-zone guides. Suggest a sharp, representative cover, allow exact frame replacement and show the likely file size. Changing a vertical crop leaves the master untouched. Name conflicts and privacy choices appear once for the set. Show ready outputs with Reveal or Share. Never transmit on review approval.
+## Left out
 
-**Single items.** Skip the workflow for a dropped clip or a quick camera pick. On the [phone](sony-a7c2/iphone-app.md) preserve the existing hotspot test before development. On both devices prefer an available five-star choice, otherwise show the newest verified image, the remembered look and the system share action.
-
-Benchmark a 300-photo, 25-clip shoot against doing the same work separately. Time the first usable selection and the first accepted proof independently of rendering. Test a photo-only folder and one unedited video to catch added friction.
+Draft manifests, approval states, stale approvals, before and after proofs, separate `shoot` commands and a 300-photo benchmark. The project already saves every choice, and the command line already has carousels, Reels, matching and export.
