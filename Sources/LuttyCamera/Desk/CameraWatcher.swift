@@ -23,6 +23,12 @@ struct FoundCamera: Hashable, Sendable {
 /// One way a camera can show up. It reports its complete list after every change, also when nothing is there.
 protocol PresenceSource: Sendable {
     func start(_ report: @escaping @Sendable ([FoundCamera]) -> Void)
+    /// True while a discovered cabled volume is still being read or retried.
+    var isCheckingVolumes: Bool { get }
+}
+
+extension PresenceSource {
+    var isCheckingVolumes: Bool { false }
 }
 
 /// Watches every way a camera or its card can appear. It opens no session and sends no command.
@@ -71,6 +77,8 @@ public final class CameraWatcher: CameraWatching, @unchecked Sendable {
     }
 
     deinit { state.withLockUnchecked { $0.readers }.values.forEach { $0.finish() } }
+
+    public var isCheckingVolumes: Bool { sources.contains(where: \.isCheckingVolumes) }
 
     public func presences() -> AsyncStream<[CameraPresence]> {
         let (stream, continuation) = AsyncStream<[CameraPresence]>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -148,7 +156,15 @@ public final class SimulatedWatcher: CameraWatching {
 public extension CameraWatching {
     /// What is connected, for a caller that wants one answer. Waits up to `timeout` for the first camera, and then
     /// a moment longer, because a camera and a card reader do not report at the same time.
-    func found(within timeout: Duration, grace: Duration = .milliseconds(600)) async -> [CameraPresence] {
+    ///
+    /// When `stopEarly` is true, returns immediately without waiting for `grace`. When `keepWaiting` is true, waits
+    /// past `grace` up to `timeout` (for example while a USB Sony camera or a cabled drone's second storage settles).
+    func found(
+        within timeout: Duration,
+        grace: Duration = .milliseconds(600),
+        stopEarly: @Sendable ([CameraPresence]) -> Bool = { _ in false },
+        keepWaiting: @Sendable ([CameraPresence]) -> Bool = { _ in false }
+    ) async -> [CameraPresence] {
         let latest = OSAllocatedUnfairLock<[CameraPresence]>(initialState: [])
         let stream = presences()
         let reader = Task {
@@ -156,10 +172,28 @@ public extension CameraWatching {
         }
         defer { reader.cancel() }
         let clock = ContinuousClock(), deadline = clock.now.advanced(by: timeout)
-        while latest.withLock({ $0.isEmpty }), clock.now < deadline {
-            guard (try? await Task.sleep(for: .milliseconds(20))) != nil else { return [] }
+        var graceUntil: ContinuousClock.Instant?
+        var wasWaiting = false
+        while !Task.isCancelled {
+            let current = latest.withLock { $0 }
+            if stopEarly(current) { return current }
+            let now = clock.now
+            if !current.isEmpty, graceUntil == nil {
+                graceUntil = now.advanced(by: grace)
+            }
+            if now >= deadline { return current }
+            if let graceUntil, now >= graceUntil {
+                if keepWaiting(current) {
+                    wasWaiting = true
+                } else if wasWaiting {
+                    // Let the stream reader deliver the final update that ended the wait.
+                    wasWaiting = false
+                } else {
+                    return current
+                }
+            }
+            guard (try? await Task.sleep(for: .milliseconds(20))) != nil else { return latest.withLock { $0 } }
         }
-        if !latest.withLock({ $0.isEmpty }) { try? await Task.sleep(for: grace) }
         return latest.withLock { $0 }
     }
 }

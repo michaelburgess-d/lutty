@@ -26,6 +26,8 @@ public struct CameraHardware: Sendable {
     /// Before macOS hands over a camera it asks once whether Lutty may use removable volumes. Until the person
     /// answers, and after a refusal, it lists no camera and gives no reason. The bus still shows it.
     public let cameraOnUSB: @Sendable () -> String?
+    /// The display name of a Sony camera on the USB bus, or nil if none is connected.
+    public let sonyOnUSB: @Sendable () -> String?
     /// Apple Photos and an iPhone on a cable.
     public let photos: PhotoSources
 
@@ -35,7 +37,8 @@ public struct CameraHardware: Sendable {
         guard let value = environment["LUTTY_CAMERA"], !value.isEmpty else {
             connector = ImageCaptureConnector.shared
             watcher = CameraWatcher(connector: .shared)
-            cameraOnUSB = Self.findOnUSB
+            cameraOnUSB = { Self.findOnUSB(onlySony: false) }
+            sonyOnUSB = { Self.findOnUSB(onlySony: true) }
             photos = .real
             return
         }
@@ -72,6 +75,7 @@ public struct CameraHardware: Sendable {
             watcher = SimulatedWatcher(link)
         }
         cameraOnUSB = { value == "simulated-blocked" ? "Sony A7C II" : nil }
+        sonyOnUSB = { value == "simulated-blocked" ? "Sony A7C II" : nil }
         let photosAccess: PhotosAccess = switch environment["LUTTY_PHOTOS"] {
         case "refused": .refused
         case "limited": .limited
@@ -86,7 +90,7 @@ public struct CameraHardware: Sendable {
         })
     }
 
-    private static func findOnUSB() -> String? {
+    private static func findOnUSB(onlySony: Bool = false) -> String? {
         var devices: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"), &devices) == KERN_SUCCESS else { return nil }
         defer { IOObjectRelease(devices) }
@@ -94,6 +98,7 @@ public struct CameraHardware: Sendable {
             defer { IOObjectRelease(device) }
             func property(_ name: String) -> Any? { IORegistryEntryCreateCFProperty(device, name as CFString, nil, 0)?.takeRetainedValue() }
             guard let vendor = property("idVendor") as? Int else { continue }
+            if onlySony, vendor != CardMaker.sonyVendor { continue }
             let productID = property("idProduct") as? Int
             let sonyProductName = vendor == CardMaker.sonyVendor ? property("USB Product Name") as? String : nil
             if let found = CardMaker.usbDevice(vendor: vendor, productID: productID, sonyProductName: sonyProductName) {

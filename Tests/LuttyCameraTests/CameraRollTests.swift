@@ -320,10 +320,24 @@ struct CameraRollTests {
         try sonyB.jpeg("DSC00001.JPG", "2026:12:22 10:00:00")
         try sonyB.jpeg("DSC00002.JPG", "2026:12:22 10:05:00")
         let singleSony = try await all(VolumeRoll(volume: sonyA.root))
-        let dualSony = try await all(VolumeRoll(volumes: [sonyA.root, sonyB.root]))
+        let dualSonyRoll = VolumeRoll(volumes: [sonyA.root, sonyB.root])
+        let dualSony = try await all(dualSonyRoll)
         let expected1 = try #require(singleSony.first).id
         let expected2 = RollItem.id(name: "DSC00002", taken: try #require(dualSony.first { $0.name == "DSC00002" }).taken)
         #expect(Set(dualSony.map(\.id)) == [expected1, "\(expected1)#2", expected2])
+        // cardEntries() assigns the same `#2` ID to the same file as items(), and volumeTag ignores trailing slashes.
+        let dualSonyEntries = try await VolumeRoll(volumes: [sonyA.root, sonyB.root]).cardEntries()
+        let item2 = try #require(dualSony.first { $0.id == "\(expected1)#2" })
+        let entry2 = try #require(dualSonyEntries.first { $0.item.id == "\(expected1)#2" })
+        #expect(try await dualSonyRoll.files(item2, .quick, progress: progress) == entry2.files.map(\.url))
+        #expect(VolumeRoll.volumeTag(for: sonyA.root) == VolumeRoll.volumeTag(for: URL(fileURLWithPath: sonyA.root.path)))
+        // Remote Shoot wins over a mounted card and returns without waiting for grace.
+        let mixedWatcher = SimulatedWatcher(found: [
+            FoundCamera(key: "card", name: "DJI drone", link: .storage([sonyA.root]), capabilities: .dji),
+            FoundCamera(key: "cam", name: "Sony A7C II", link: .remote, capabilities: .sony),
+        ])
+        let mixedFound = await mixedWatcher.found(within: .seconds(5), grace: .seconds(5), stopEarly: { $0.contains { $0.link == .remote } })
+        #expect(DeskArrivals.best(mixedFound)?.link == .remote)
         // Same-volume DJI collisions keep their volume tag on the suffixed ID.
         var djiIndex = RollIndex<Int>()
         let sampleClock = CameraClock(milliseconds: 1_798_207_200_000)

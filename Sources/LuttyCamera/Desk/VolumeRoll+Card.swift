@@ -29,22 +29,19 @@ public struct VolumeCardEntry: Sendable {
 }
 
 public extension VolumeRoll {
-    /// Every photo and clip across all mounted volumes, oldest first, using the same metadata and IDs as `items()`.
+    /// Every photo and clip across all mounted volumes, oldest first, using the same metadata, ordering and IDs as `items()`.
+    /// Keeps the index populated so follow-up calls such as `preview(_:_:)` do not rescan the card.
     func cardEntries() async throws -> [VolumeCardEntry] {
-        try await offThread {
-            let groups = try self.groups()
-            var index = RollIndex<[VolumeRoll.File]>()
-            index.add(try self.read(groups))
-            return index.items.compactMap { item -> VolumeCardEntry? in
-                guard let files = index[item.id] else { return nil }
-                return VolumeCardEntry(
-                    item: item,
-                    files: files.map { VolumeCardEntry.File(url: $0.url, kind: $0.kind, size: $0.size) }
-                )
-            }.sorted {
-                ($0.item.taken, $0.item.name, $0.files.first?.path ?? "")
-                    < ($1.item.taken, $1.item.name, $1.files.first?.path ?? "")
-            }
+        let found = try await loadIndex()
+        return found.items.compactMap { item -> VolumeCardEntry? in
+            guard let files = found[item.id] else { return nil }
+            return VolumeCardEntry(
+                item: item,
+                files: files.map { VolumeCardEntry.File(url: $0.url, kind: $0.kind, size: $0.size) }
+            )
+        }.sorted {
+            ($0.item.taken, $0.item.name, $0.files.first?.path ?? "")
+                < ($1.item.taken, $1.item.name, $1.files.first?.path ?? "")
         }
     }
 

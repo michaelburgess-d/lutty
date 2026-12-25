@@ -570,7 +570,7 @@ enum CameraCommands {
                 for (_, file) in jobs {
                     try Task.checkCancellation()
                     let pulled = try await roll.pull(file, into: folder)
-                    if pulled.outcome == .copied || pulled.outcome == .resumed {
+                    if pulled.outcome == .copied {
                         seconds += pulled.seconds
                         copied += pulled.bytes
                     }
@@ -602,7 +602,7 @@ enum CameraCommands {
             var rows: [[String: Any]] = [], seconds = 0.0, copied: UInt64 = 0
             for (content, file) in jobs {
                 let pulled = try await session.pull(file, of: content, into: folder)
-                if pulled.outcome == .copied || pulled.outcome == .resumed {
+                if pulled.outcome == .copied {
                     seconds += pulled.seconds
                     copied += pulled.bytes
                 }
@@ -710,22 +710,32 @@ enum CameraCommands {
         }
     }
 
-    /// Runs mounted-card work so Ctrl-C or SIGTERM cancels the task cleanly and removes unfinished copies.
-    private static func withCard(_ body: @escaping @Sendable () async throws -> Report) async throws -> [String: Any] {
-        let work = Task { try await body() }
-        let signals = [SIGINT, SIGTERM].map { number in
+    /// Installs SIGINT and SIGTERM handlers until cancelled, calling `onSignal` on each signal.
+    static func handleSignals(_ onSignal: @escaping @Sendable () -> Void) -> [any DispatchSourceSignal] {
+        [SIGINT, SIGTERM].map { number in
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
-            source.setEventHandler { work.cancel() }
+            source.setEventHandler { onSignal() }
             source.resume()
             return source
         }
+    }
+
+    /// Runs cancellable work under SIGINT/SIGTERM so Ctrl-C reports `E_CANCELLED` cleanly.
+    static func cancellable<T: Sendable>(_ body: @escaping @Sendable () async throws -> T) async throws -> T {
+        let work = Task { try await body() }
+        let signals = handleSignals { work.cancel() }
         let outcome = await work.result
         signals.forEach { $0.cancel() }
-        do { return try outcome.get().json } catch {
+        do { return try outcome.get() } catch {
             if error is CancellationError { throw CLIError.failed("E_CANCELLED", "Stopped.") }
             throw failure(error)
         }
+    }
+
+    /// Runs mounted-card work so Ctrl-C or SIGTERM cancels the task cleanly and removes unfinished copies.
+    private static func withCard(_ body: @escaping @Sendable () async throws -> Report) async throws -> [String: Any] {
+        try await cancellable(body).json
     }
 
     /// Opens the camera, runs `body`, and always puts settings back, including after Ctrl-C.
@@ -747,14 +757,8 @@ enum CameraCommands {
             try await session.open(timeout: .seconds(timeout))
             return try await body(session, stop)
         }
-        let signals = [SIGINT, SIGTERM].map { number in
-            signal(number, SIG_IGN)
-            let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
-            source.setEventHandler {
-                if stopsGently, !stop.isRequested { stop.request() } else { work.cancel() }
-            }
-            source.resume()
-            return source
+        let signals = handleSignals {
+            if stopsGently, !stop.isRequested { stop.request() } else { work.cancel() }
         }
         let outcome = await work.result
         let closing = await session.close()

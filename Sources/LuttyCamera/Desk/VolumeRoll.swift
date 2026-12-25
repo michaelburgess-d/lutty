@@ -63,28 +63,42 @@ public final class VolumeRoll: CameraRoll {
         AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let task = Task { [self] in
                 do {
-                    // File dates only decide what is read first. The order shown comes from the pictures themselves.
-                    var groups = try await offThread { try self.groups() }
-                        .sorted { ($0.modified, $0.stem, $0.files.first?.url.path ?? "") > ($1.modified, $1.stem, $1.files.first?.url.path ?? "") }[...]
-                    var found = RollIndex<[File]>(), size = Self.firstBatch
-                    while !groups.isEmpty {
-                        let batch = Array(groups.prefix(size))
-                        groups = groups.dropFirst(size)
-                        found.add(try await offThread { try self.read(batch) })
-                        try Task.checkCancellation()
-                        index.withLock { [found] in $0 = found }
-                        continuation.yield(found.items)
-                        size = min(size * 4, Self.largestBatch)
-                    }
-                    if found.items.isEmpty {
-                        index.withLock { $0 = RollIndex() }
-                        continuation.yield([])
-                    }
+                    _ = try await loadIndex { continuation.yield($0.items) }
                     continuation.finish()
                 } catch { continuation.finish(throwing: error) }
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    /// Canonical group scan order: newest file date first, then name and path, so `items()`, `cardEntries()` and
+    /// `find(_:)` assign identical `#2` IDs when two shots share a name and second.
+    func orderedGroups(named stem: String? = nil) throws -> [Group] {
+        try groups(named: stem).sorted {
+            ($0.modified, $0.stem, $0.files.first?.url.path ?? "") > ($1.modified, $1.stem, $1.files.first?.url.path ?? "")
+        }
+    }
+
+    /// Scans all groups in cancellable batches, keeping `index` updated and invoking `onBatch` after each batch.
+    func loadIndex(onBatch: (@Sendable (RollIndex<[File]>) -> Void)? = nil) async throws -> RollIndex<[File]> {
+        // File dates only decide what is read first. The order shown comes from the pictures themselves.
+        var pending = try await offThread { try self.orderedGroups() }[...]
+        var found = RollIndex<[File]>(), size = Self.firstBatch
+        while !pending.isEmpty {
+            try Task.checkCancellation()
+            let batch = Array(pending.prefix(size))
+            pending = pending.dropFirst(size)
+            found.add(try await offThread { try self.read(batch) })
+            try Task.checkCancellation()
+            index.withLock { [found] in $0 = found }
+            onBatch?(found)
+            size = min(size * 4, Self.largestBatch)
+        }
+        if found.items.isEmpty {
+            index.withLock { $0 = RollIndex() }
+            onBatch?(found)
+        }
+        return found
     }
 
     /// Short, stable tag for a volume so files with the same name on two volumes stay distinct even if one disappears.
@@ -95,7 +109,9 @@ public final class VolumeRoll: CameraRoll {
            uuid != "00000000-0000-0000-0000-000000000000" {
             key = uuid
         } else {
-            key = volume.standardizedFileURL.path(percentEncoded: false)
+            var path = volume.standardizedFileURL.path(percentEncoded: false)
+            while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+            key = path
         }
         return SHA256.hash(data: Data(key.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
     }
@@ -223,7 +239,7 @@ public final class VolumeRoll: CameraRoll {
         if let files = index.withLock({ $0[item.id] }) { return files }
         let found = try await offThread {
             var list = RollIndex<[File]>()
-            list.add(try self.read(try self.groups(named: item.name)))
+            list.add(try self.read(try self.orderedGroups(named: item.name)))
             return list
         }
         guard let files = found[item.id] else {

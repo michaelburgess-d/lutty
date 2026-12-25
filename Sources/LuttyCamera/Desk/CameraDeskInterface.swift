@@ -92,6 +92,12 @@ public struct CameraPresence: Hashable, Identifiable, Sendable {
 public protocol CameraWatching: Sendable {
     /// The current list at once, then every change. More than one reader is allowed.
     func presences() -> AsyncStream<[CameraPresence]>
+    /// True while a cabled device's volume is still being read or retried.
+    var isCheckingVolumes: Bool { get }
+}
+
+public extension CameraWatching {
+    var isCheckingVolumes: Bool { false }
 }
 
 /// One shot or clip, from either kind of source. RAW+JPEG is one item.

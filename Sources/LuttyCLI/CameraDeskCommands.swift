@@ -18,7 +18,13 @@ extension CameraCommands {
     // MARK: Detect
 
     static func detect(_ c: Invocation) async throws -> Any {
-        let found = await CameraHardware.current.watcher.found(within: .seconds(try timeout(c)))
+        let seconds = try timeout(c)
+        let found = try await cancellable {
+            let watcher = CameraHardware.current.watcher
+            let list = await watcher.found(within: .seconds(seconds), keepWaiting: { _ in watcher.isCheckingVolumes })
+            try Task.checkCancellation()
+            return list
+        }
         var result: [String: Any] = ["count": found.count, "connections": found.map(presenceJSON)]
         if found.isEmpty {
             if let name = CameraHardware.current.cameraOnUSB() {
@@ -153,9 +159,9 @@ extension CameraCommands {
         } else if let card = try await cardSource(c) {
             source = "card"
             notRestored = []
-            do {
-                found = try await choice.fetch(from: VolumeRoll(volumes: card.volumes), hasCameraStars: card.hasCameraStars)
-            } catch { throw failure(error) }
+            found = try await cancellable {
+                try await choice.fetch(from: VolumeRoll(volumes: card.volumes), hasCameraStars: card.hasCameraStars)
+            }
         } else {
             source = "camera"
             (found, notRestored) = try await withSession(c) { session, _ in try await choice.fetch(from: RemoteRoll(session: session)) }
@@ -215,7 +221,23 @@ extension CameraCommands {
                 hasShotMarks: !isDJI
             )
         }
-        let found = await CameraHardware.current.watcher.found(within: .seconds(try timeout(c)), grace: .milliseconds(200))
+        let seconds = try timeout(c)
+        let found = try await cancellable {
+            let watcher = CameraHardware.current.watcher
+            let sonyOnUSB = CameraHardware.current.sonyOnUSB()
+            let list = await watcher.found(
+                within: .seconds(seconds),
+                grace: .milliseconds(600),
+                stopEarly: { $0.contains { $0.link == .remote } },
+                keepWaiting: { list in
+                    if watcher.isCheckingVolumes { return true }
+                    if let sonyName = sonyOnUSB, !Self.containsSony(list, named: sonyName) { return true }
+                    return false
+                }
+            )
+            try Task.checkCancellation()
+            return list
+        }
         guard let best = DeskArrivals.best(found) else { throw failure(CameraError.notFound) }
         switch best.link {
         case .remote: return nil
@@ -239,6 +261,15 @@ extension CameraCommands {
                 hasShotMarks: !isDJI
             )
         case .streaming, .transferOnly: throw failure(CameraError.unsupported("The camera is in another USB mode. \(chooseRemote)"))
+        }
+    }
+
+    private static func containsSony(_ list: [CameraPresence], named sonyName: String) -> Bool {
+        list.contains { presence in
+            switch presence.link {
+            case .remote, .streaming, .transferOnly: true
+            case .storage: presence.name == sonyName
+            }
         }
     }
 

@@ -19,14 +19,18 @@ final class CardVolumeSource: PresenceSource, @unchecked Sendable {
         var maker: CardMaker?
         var locationID: Int?
         var isCard = false
+        var isChecking = false
     }
 
     /// Everything below is used on this queue only.
     private let queue = DispatchQueue(label: "lutty.camera.volumes", qos: .utility)
+    private let checking = OSAllocatedUnfairLock(initialState: false)
     private var session: DASession?
     private var report: (@Sendable ([FoundCamera]) -> Void)?
     private var volumes: [String: VolumeEntry] = [:]
     private var mounts = 0
+
+    var isCheckingVolumes: Bool { checking.withLock { $0 } }
 
     func start(_ report: @escaping @Sendable ([FoundCamera]) -> Void) {
         queue.async { [self] in
@@ -69,7 +73,9 @@ final class CardVolumeSource: PresenceSource, @unchecked Sendable {
         }
         volumes[key] = VolumeEntry(mount: mount, groupKey: groupKey, url: url,
                                    name: device.identity?.name ?? "Camera card",
-                                   maker: device.identity?.maker, locationID: device.locationID)
+                                   maker: device.identity?.maker, locationID: device.locationID,
+                                   isChecking: true)
+        syncChecking()
         DispatchQueue.global(qos: .utility).async { [self] in
             // Right after mounting, or while Finder reads the card too, a look can fail for a moment.
             var recognised: CardMaker?
@@ -80,20 +86,29 @@ final class CardVolumeSource: PresenceSource, @unchecked Sendable {
                     break
                 }
             }
-            guard let recognised else { return }
             queue.async { [self] in
                 guard volumes[key]?.mount == mount else { return }
-                volumes[key]?.isCard = true
-                volumes[key]?.maker = recognised
-                if device.identity == nil { volumes[key]?.name = recognised.readerName }
-                publish()
+                volumes[key]?.isChecking = false
+                if let recognised {
+                    volumes[key]?.isCard = true
+                    volumes[key]?.maker = recognised
+                    if device.identity == nil { volumes[key]?.name = recognised.readerName }
+                    publish()
+                }
+                syncChecking()
             }
         }
     }
 
     private func remove(_ disk: DADisk) {
-        guard let key = Self.key(disk), let old = volumes.removeValue(forKey: key), old.isCard else { return }
-        publish()
+        guard let key = Self.key(disk), let old = volumes.removeValue(forKey: key) else { return }
+        syncChecking()
+        if old.isCard { publish() }
+    }
+
+    private func syncChecking() {
+        let pending = volumes.values.contains { $0.isChecking && $0.maker == .dji }
+        checking.withLock { $0 = pending }
     }
 
     private func publish() {
