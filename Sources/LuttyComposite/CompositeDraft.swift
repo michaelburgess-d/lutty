@@ -13,8 +13,6 @@ public struct CompositeDraftChange: Codable, Equatable, Hashable, Identifiable, 
         case trimTrailingSilence = "trim-trailing-silence"
         case frameSharedContent = "frame-shared-content"
         case hideIgnoredRegions = "hide-ignored-regions"
-        case layout = "layout"
-        case openingTitleCard = "opening-title-card"
     }
 
     public let id: String
@@ -82,20 +80,374 @@ public struct CompositeDraftProposal: Equatable, Sendable {
     }
 }
 
+/// Exact record of the values `CompositeDraft.apply` itself wrote, kept in memory so Review Changes,
+/// Turn Off, Revert All, and Compare Original never touch or misclassify a person's later edits.
+public struct CompositeAppliedDraft: Equatable, Sendable {
+    public struct SpeechCleanup: Equatable, Sendable {
+        public var sourceID: String
+        public var sourceLabel: String
+        public var appliedEdits: AudioEdits
+        public var previousEdits: AudioEdits?
+        public var assignedPrimaryVoice: Bool
+
+        public init(
+            sourceID: String,
+            sourceLabel: String,
+            appliedEdits: AudioEdits,
+            previousEdits: AudioEdits?,
+            assignedPrimaryVoice: Bool
+        ) {
+            self.sourceID = sourceID
+            self.sourceLabel = sourceLabel
+            self.appliedEdits = appliedEdits
+            self.previousEdits = previousEdits
+            self.assignedPrimaryVoice = assignedPrimaryVoice
+        }
+    }
+
+    public struct LeadingTrim: Equatable, Sendable {
+        public struct SourceDelta: Equatable, Sendable {
+            public var sourceID: String
+            public var appliedTrimStart: Double?
+            public var appliedOffset: Double
+            public var previousTrimStart: Double?
+            public var previousOffset: Double
+
+            public init(
+                sourceID: String,
+                appliedTrimStart: Double?,
+                appliedOffset: Double,
+                previousTrimStart: Double?,
+                previousOffset: Double
+            ) {
+                self.sourceID = sourceID
+                self.appliedTrimStart = appliedTrimStart
+                self.appliedOffset = appliedOffset
+                self.previousTrimStart = previousTrimStart
+                self.previousOffset = previousOffset
+            }
+        }
+
+        public struct InitialSceneDuration: Equatable, Sendable {
+            public var sceneID: String
+            public var appliedDuration: Double
+            public var previousDuration: Double
+
+            public init(sceneID: String, appliedDuration: Double, previousDuration: Double) {
+                self.sceneID = sceneID
+                self.appliedDuration = appliedDuration
+                self.previousDuration = previousDuration
+            }
+        }
+
+        public var cutMasterSeconds: Double
+        public var sources: [SourceDelta]
+        public var initialSceneDuration: InitialSceneDuration?
+
+        public init(
+            cutMasterSeconds: Double,
+            sources: [SourceDelta],
+            initialSceneDuration: InitialSceneDuration? = nil
+        ) {
+            self.cutMasterSeconds = cutMasterSeconds
+            self.sources = sources
+            self.initialSceneDuration = initialSceneDuration
+        }
+    }
+
+    public struct TrailingTrim: Equatable, Sendable {
+        public struct SourceDelta: Equatable, Sendable {
+            public var sourceID: String
+            public var appliedTrimEnd: Double
+            public var previousTrimEnd: Double?
+
+            public init(sourceID: String, appliedTrimEnd: Double, previousTrimEnd: Double?) {
+                self.sourceID = sourceID
+                self.appliedTrimEnd = appliedTrimEnd
+                self.previousTrimEnd = previousTrimEnd
+            }
+        }
+
+        public var cutMasterSeconds: Double
+        public var removedSeconds: Double?
+        public var sources: [SourceDelta]
+
+        public init(cutMasterSeconds: Double, removedSeconds: Double?, sources: [SourceDelta]) {
+            self.cutMasterSeconds = cutMasterSeconds
+            self.removedSeconds = removedSeconds
+            self.sources = sources
+        }
+    }
+
+    public struct FramedScene: Equatable, Sendable {
+        public var sceneID: String
+        public var appliedFocusRegion: CompositeRect
+
+        public init(sceneID: String, appliedFocusRegion: CompositeRect) {
+            self.sceneID = sceneID
+            self.appliedFocusRegion = appliedFocusRegion
+        }
+    }
+
+    public var projectID: String
+    public var speechCleanup: SpeechCleanup?
+    public var leadingTrim: LeadingTrim?
+    public var trailingTrim: TrailingTrim?
+    public var framedScenes: [FramedScene]
+    public var hidIgnoredRegions: Bool
+
+    public init(
+        projectID: String,
+        speechCleanup: SpeechCleanup? = nil,
+        leadingTrim: LeadingTrim? = nil,
+        trailingTrim: TrailingTrim? = nil,
+        framedScenes: [FramedScene] = [],
+        hidIgnoredRegions: Bool = false
+    ) {
+        self.projectID = projectID
+        self.speechCleanup = speechCleanup
+        self.leadingTrim = leadingTrim
+        self.trailingTrim = trailingTrim
+        self.framedScenes = framedScenes
+        self.hidIgnoredRegions = hidIgnoredRegions
+    }
+
+    public var isEmpty: Bool {
+        speechCleanup == nil
+            && leadingTrim == nil
+            && trailingTrim == nil
+            && framedScenes.isEmpty
+            && !hidIgnoredRegions
+    }
+
+    /// Returns only the draft changes whose values in `project` still match what the draft itself wrote.
+    public func activeChanges(in project: CompositeProject) -> [CompositeDraftChange] {
+        guard project.id == projectID else { return [] }
+        var changes: [CompositeDraftChange] = []
+
+        if let sc = speechCleanup,
+           let src = project.source(forID: sc.sourceID),
+           src.audioEdits == sc.appliedEdits {
+            changes.append(CompositeDraftChange(
+                kind: .speechCleanup,
+                title: "Clean speech",
+                detail: "Isolate voice, reduce background noise and normalise loudness on \(sc.sourceLabel)."
+            ))
+        }
+
+        if let lt = leadingTrim, isLeadingTrimActive(lt, in: project) {
+            changes.append(CompositeDraftChange(
+                kind: .trimLeadingSilence,
+                title: "Trim leading silence",
+                detail: "Trimmed \(CompositeDraft.formattedSeconds(lt.cutMasterSeconds)) of silence at the start."
+            ))
+        }
+
+        if let tt = trailingTrim, isTrailingTrimActive(tt, in: project) {
+            let detail = tt.removedSeconds.map { "Trimmed \(CompositeDraft.formattedSeconds($0)) of silence at the end." }
+                ?? "Trimmed trailing silence after \(CompositeDraft.formattedSeconds(tt.cutMasterSeconds))."
+            changes.append(CompositeDraftChange(
+                kind: .trimTrailingSilence,
+                title: "Trim trailing silence",
+                detail: detail
+            ))
+        }
+
+        let activeFramedCount = activeFramedScenes(in: project).count
+        if activeFramedCount > 0 {
+            let detail = activeFramedCount == 1
+                ? "Framed the shared content in 1 scene."
+                : "Framed the shared content across \(activeFramedCount) scenes."
+            changes.append(CompositeDraftChange(
+                kind: .frameSharedContent,
+                title: "Frame shared content",
+                detail: detail
+            ))
+        }
+
+        if hidIgnoredRegions && project.hideIgnoredRegions && !project.ignoreRegions.isEmpty {
+            let count = project.ignoreRegions.count
+            changes.append(CompositeDraftChange(
+                kind: .hideIgnoredRegions,
+                title: "Hide ignored regions",
+                detail: "Hid \(count) ignored \(count == 1 ? "region" : "regions")."
+            ))
+        }
+
+        return changes
+    }
+
+    public func isActive(_ kind: CompositeDraftChange.Kind, in project: CompositeProject) -> Bool {
+        guard project.id == projectID else { return false }
+        switch kind {
+        case .speechCleanup:
+            guard let sc = speechCleanup, let src = project.source(forID: sc.sourceID) else { return false }
+            return src.audioEdits == sc.appliedEdits
+        case .trimLeadingSilence:
+            return leadingTrim.map { isLeadingTrimActive($0, in: project) } ?? false
+        case .trimTrailingSilence:
+            return trailingTrim.map { isTrailingTrimActive($0, in: project) } ?? false
+        case .frameSharedContent:
+            return !activeFramedScenes(in: project).isEmpty
+        case .hideIgnoredRegions:
+            return hidIgnoredRegions && project.hideIgnoredRegions && !project.ignoreRegions.isEmpty
+        }
+    }
+
+    /// Leading silence delta currently active in `project` (in seconds), or `0` when turned off or edited away.
+    public func activeLeadingTrimDeltaSeconds(in project: CompositeProject) -> Double {
+        guard project.id == projectID, let lt = leadingTrim, isLeadingTrimActive(lt, in: project) else { return 0 }
+        return lt.cutMasterSeconds
+    }
+
+    /// The shared-content focus region still applied by this draft on at least one scene in `project`, if any.
+    public func activeFocusRegion(in project: CompositeProject) -> CompositeRect? {
+        guard project.id == projectID else { return nil }
+        return activeFramedScenes(in: project).first?.appliedFocusRegion
+    }
+
+    /// Reverts only the values written by `kind` that still match what the draft applied, leaving all later edits intact.
+    public func reverting(_ kind: CompositeDraftChange.Kind, in project: CompositeProject) -> CompositeProject {
+        guard project.id == projectID else { return project }
+        var updated = project
+        let eps = 1e-6
+
+        switch kind {
+        case .speechCleanup:
+            guard let sc = speechCleanup,
+                  let idx = updated.sources.firstIndex(where: { $0.id == sc.sourceID }),
+                  updated.sources[idx].audioEdits == sc.appliedEdits else {
+                return project
+            }
+            updated.sources[idx].audioEdits = sc.previousEdits
+            if sc.assignedPrimaryVoice && updated.audio.primaryVoiceSourceID == sc.sourceID {
+                updated.audio.primaryVoiceSourceID = nil
+            }
+
+        case .trimLeadingSilence:
+            guard let lt = leadingTrim, isLeadingTrimActive(lt, in: updated) else { return project }
+            let cut = lt.cutMasterSeconds
+            let deltaByID = Dictionary(lt.sources.map { ($0.sourceID, $0) }, uniquingKeysWith: { first, _ in first })
+            for idx in updated.sources.indices {
+                let src = updated.sources[idx]
+                if let d = deltaByID[src.id] {
+                    if !Self.equalOpt(d.appliedTrimStart, d.previousTrimStart) {
+                        if Self.equalOpt(src.trimStartSeconds, d.appliedTrimStart) {
+                            updated.sources[idx].trimStartSeconds = d.previousTrimStart
+                            updated.sources[idx].offsetSeconds += (d.previousOffset - d.appliedOffset)
+                        } else {
+                            updated.sources[idx].offsetSeconds += cut
+                        }
+                    } else {
+                        updated.sources[idx].offsetSeconds += cut
+                    }
+                } else if !(src.isStillImage && abs(src.offsetSeconds) <= eps && src.durationSeconds == nil) {
+                    updated.sources[idx].offsetSeconds += cut
+                }
+            }
+            for idx in updated.scenes.indices {
+                if updated.scenes[idx].startSeconds > eps {
+                    updated.scenes[idx].startSeconds += cut
+                } else if let shortened = lt.initialSceneDuration,
+                          updated.scenes[idx].id == shortened.sceneID,
+                          Self.equalOpt(updated.scenes[idx].durationSeconds, shortened.appliedDuration) {
+                    updated.scenes[idx].durationSeconds = shortened.previousDuration
+                } else if let dur = updated.scenes[idx].durationSeconds {
+                    updated.scenes[idx].durationSeconds = dur + cut
+                }
+            }
+            for idx in updated.marks.indices {
+                updated.marks[idx].timeSeconds += cut
+            }
+            for idx in updated.redoMarkers.indices {
+                updated.redoMarkers[idx].timeSeconds += cut
+            }
+
+        case .trimTrailingSilence:
+            guard let tt = trailingTrim, isTrailingTrimActive(tt, in: updated) else { return project }
+            for d in tt.sources {
+                if let idx = updated.sources.firstIndex(where: { $0.id == d.sourceID }),
+                   Self.equalOpt(updated.sources[idx].trimEndSeconds, d.appliedTrimEnd) {
+                    updated.sources[idx].trimEndSeconds = d.previousTrimEnd
+                }
+            }
+
+        case .frameSharedContent:
+            for framed in framedScenes {
+                if let idx = updated.scenes.firstIndex(where: { $0.id == framed.sceneID }),
+                   updated.scenes[idx].focusRegion == framed.appliedFocusRegion {
+                    updated.scenes[idx].focusRegion = nil
+                }
+            }
+
+        case .hideIgnoredRegions:
+            if hidIgnoredRegions && updated.hideIgnoredRegions {
+                updated.hideIgnoredRegions = false
+            }
+        }
+
+        return updated
+    }
+
+    /// Reverts every remaining untouched value written by this draft, leaving all later user edits intact.
+    public func revertingAll(in project: CompositeProject) -> CompositeProject {
+        var updated = project
+        for kind in CompositeDraftChange.Kind.allCases {
+            updated = reverting(kind, in: updated)
+        }
+        return updated
+    }
+
+    private func activeFramedScenes(in project: CompositeProject) -> [FramedScene] {
+        framedScenes.filter { framed in
+            project.scenes.first(where: { $0.id == framed.sceneID })?.focusRegion == framed.appliedFocusRegion
+        }
+    }
+
+    private func isLeadingTrimActive(_ lt: LeadingTrim, in project: CompositeProject) -> Bool {
+        lt.sources.contains { d in
+            guard !Self.equalOpt(d.appliedTrimStart, d.previousTrimStart),
+                  let src = project.source(forID: d.sourceID) else {
+                return false
+            }
+            return Self.equalOpt(src.trimStartSeconds, d.appliedTrimStart)
+                && abs(src.offsetSeconds - d.appliedOffset) <= 1e-6
+        }
+    }
+
+    private func isTrailingTrimActive(_ tt: TrailingTrim, in project: CompositeProject) -> Bool {
+        tt.sources.contains { d in
+            guard let src = project.source(forID: d.sourceID) else { return false }
+            return Self.equalOpt(src.trimEndSeconds, d.appliedTrimEnd)
+        }
+    }
+
+    private static func equalOpt(_ lhs: Double?, _ rhs: Double?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): return true
+        case let (a?, b?): return abs(a - b) <= 1e-6
+        default: return false
+        }
+    }
+}
+
 /// Outcome of conflict-safe draft application against a live project.
 public struct CompositeDraftApplyResult: Equatable, Sendable {
     public let project: CompositeProject
     public let appliedChanges: [CompositeDraftChange]
     public let skippedChanges: [CompositeDraftChange]
+    public let appliedDraft: CompositeAppliedDraft
 
     public init(
         project: CompositeProject,
         appliedChanges: [CompositeDraftChange],
-        skippedChanges: [CompositeDraftChange]
+        skippedChanges: [CompositeDraftChange],
+        appliedDraft: CompositeAppliedDraft
     ) {
         self.project = project
         self.appliedChanges = appliedChanges
         self.skippedChanges = skippedChanges
+        self.appliedDraft = appliedDraft
     }
 
     public var didChange: Bool { !appliedChanges.isEmpty }
@@ -103,10 +455,11 @@ public struct CompositeDraftApplyResult: Equatable, Sendable {
 
 /// Deterministic, non-destructive draft improvements for recorded takes and Composite projects.
 ///
-/// Reuses Tidy's speech cleanup (`AudioEdits`), `CompositeAnalysis.findSilenceBounds` (leading and trailing
-/// silence only — spoken words and middle pauses are never removed), and `CompositeAnalysis.detectRegions`
-/// for framing shared screen content via `CompositeScene.focusRegion`. Recorded layouts, cues, and marks
-/// are preserved, and original files on disk are never modified.
+/// Reuses Tidy's speech cleanup (`AudioEdits`), `CompositeAnalysis.findActiveAudioSpan` across all
+/// audible voice sources (leading and trailing silence only — never removing words, pauses, cues,
+/// marks, attachments, or trims on projects with title cards or music), and
+/// `CompositeAnalysis.detectRegions` for framing shared screen content via `CompositeScene.focusRegion`.
+/// Recorded layouts, cues, and marks are preserved, and original files on disk are never modified.
 public enum CompositeDraft {
     /// Speech cleanup settings matching `CompositeRegions.applyCleanupPreset(.tidy)`.
     public static var defaultSpeechCleanup: AudioEdits {
@@ -117,52 +470,85 @@ public enum CompositeDraft {
         return edits
     }
 
+    /// Resolves the primary voice source ID in `project` for speech cleanup.
+    public static func primaryVoiceSourceID(in project: CompositeProject) -> String? {
+        if let resolved = CompositePlanner.resolvePrimaryVoiceID(in: project) {
+            return resolved
+        }
+        return project.sources.first(where: {
+            ($0.hasAudio || $0.role == .voice) && $0.audioDuplicateOfSourceID == nil && !$0.isStillImage
+        })?.id
+    }
+
     /// Analyses `project` off the main actor to propose reversible draft improvements.
     /// Respects cooperative cancellation via `Task.checkCancellation()`.
     public static func analyze(
         for project: CompositeProject,
         baseDirectory: URL? = nil,
+        sourceEdits: [String: CompositeSourceEditOverrides] = [:],
         screenSampleCount: Int = 4
     ) async throws -> CompositeDraftProposal {
         try Task.checkCancellation()
         let effectiveBase = resolvedBaseDirectory(for: project, explicit: baseDirectory)
         var proposal = CompositeDraftProposal()
 
-        // 1. Speech cleanup on the primary voice carrier (if not already edited).
-        let primaryVoiceID = resolvePrimaryVoiceSourceID(in: project)
+        // 1. Speech cleanup on the primary voice carrier (if neither project nor per-file edits already set it).
+        let primaryVoiceID = primaryVoiceSourceID(in: project)
         if let primaryVoiceID,
            let voiceSource = project.source(forID: primaryVoiceID),
            !voiceSource.isStillImage {
-            if voiceSource.audioEdits == nil || voiceSource.audioEdits?.isNeutral == true {
+            let existingEdits = sourceEdits[primaryVoiceID]?.audioEdits ?? voiceSource.audioEdits
+            if existingEdits == nil || existingEdits?.isNeutral == true {
                 proposal.speechCleanupSourceID = primaryVoiceID
                 proposal.speechCleanupEdits = defaultSpeechCleanup
             }
+        }
 
-            // 2. Leading and trailing silence trim only (never removes middle words or pauses).
-            let alreadyTrimmed = project.sources.contains { $0.trimStartSeconds != nil || $0.trimEndSeconds != nil }
-            if !alreadyTrimmed {
-                let voiceURL = voiceSource.resolvedURL(relativeTo: effectiveBase)
-                if FileManager.default.fileExists(atPath: voiceURL.path) {
-                    let bounds = try await CompositeAnalysis.findSilenceBounds(at: voiceURL)
+        // 2. Leading and trailing silence trim across every audible voice source (never music, muted, or duplicates).
+        let alreadyTrimmed = project.sources.contains { $0.trimStartSeconds != nil || $0.trimEndSeconds != nil }
+        if !alreadyTrimmed && !hasTitleCardOrMusic(in: project) {
+            let voiceSources = audibleVoiceSources(in: project, sourceEdits: sourceEdits)
+            if !voiceSources.isEmpty {
+                var earliestMasterStart: Double?
+                var latestMasterEnd: Double?
+                var allMeasured = true
+                var scannedKeys: Set<String> = []
+
+                for src in voiceSources {
                     try Task.checkCancellation()
-
-                    let voiceOffset = voiceSource.offsetSeconds.isFinite ? voiceSource.offsetSeconds : 0
-                    let leadingMaster: Double? = bounds.start.flatMap { nativeStart in
-                        let master = max(0, voiceOffset + nativeStart)
-                        return master >= 0.25 ? master : nil
+                    let url = src.resolvedURL(relativeTo: effectiveBase)
+                    guard FileManager.default.fileExists(atPath: url.path) else {
+                        allMeasured = false
+                        break
                     }
-                    let trailingMaster: Double? = bounds.end.flatMap { nativeEnd in
-                        let master = voiceOffset + nativeEnd
-                        let minEnd = (leadingMaster ?? 0) + 0.25
-                        guard master > minEnd else { return nil }
+                    let offset = src.offsetSeconds.isFinite ? src.offsetSeconds : 0
+                    let dedupKey = "\(url.standardizedFileURL.path)#\(Int64((offset * 1000).rounded()))"
+                    guard scannedKeys.insert(dedupKey).inserted else { continue }
+
+                    if let span = try await CompositeAnalysis.findActiveAudioSpan(at: url) {
+                        let masterStart = max(0, offset + span.start)
+                        let masterEnd = max(masterStart, offset + span.end)
+                        earliestMasterStart = earliestMasterStart.map { min($0, masterStart) } ?? masterStart
+                        latestMasterEnd = latestMasterEnd.map { max($0, masterEnd) } ?? masterEnd
+                    }
+                }
+
+                if allMeasured, let start = earliestMasterStart, let end = latestMasterEnd {
+                    let leadingCandidate: Double? = (start >= 0.25 && canSafelyTrimLeading(start, in: project))
+                        ? start
+                        : nil
+                    let trailingCandidate: Double? = {
+                        let minEnd = (leadingCandidate ?? 0) + 0.25
+                        guard end > minEnd else { return nil }
                         if let naturalEnd = estimatedNaturalDuration(of: project),
-                           naturalEnd - master < 0.25 {
+                           naturalEnd - end < 0.25 {
                             return nil
                         }
-                        return master
-                    }
-                    proposal.leadingSilenceMasterSeconds = leadingMaster
-                    proposal.trailingSilenceMasterSeconds = trailingMaster
+                        guard canSafelyTrimTrailing(end, in: project) else { return nil }
+                        return end
+                    }()
+                    proposal.leadingSilenceMasterSeconds = leadingCandidate
+                    proposal.trailingSilenceMasterSeconds = trailingCandidate
                 }
             }
         }
@@ -247,6 +633,7 @@ public enum CompositeDraft {
         var updated = current
         var applied: [CompositeDraftChange] = []
         var skipped: [CompositeDraftChange] = []
+        var appliedDraft = CompositeAppliedDraft(projectID: current.id)
 
         // 1. Speech cleanup
         if !disabling.contains(.speechCleanup),
@@ -277,10 +664,19 @@ public enum CompositeDraft {
                         isApplied: false
                     ))
                 } else {
+                    let previousEdits = curSource.audioEdits
+                    let assignedPrimary = updated.audio.primaryVoiceSourceID == nil
                     updated.sources[curIdx].audioEdits = cleanupEdits
-                    if updated.audio.primaryVoiceSourceID == nil {
+                    if assignedPrimary {
                         updated.audio.primaryVoiceSourceID = sourceID
                     }
+                    appliedDraft.speechCleanup = CompositeAppliedDraft.SpeechCleanup(
+                        sourceID: sourceID,
+                        sourceLabel: label,
+                        appliedEdits: cleanupEdits,
+                        previousEdits: previousEdits,
+                        assignedPrimaryVoice: assignedPrimary
+                    )
                     applied.append(change)
                 }
             } else {
@@ -293,14 +689,10 @@ public enum CompositeDraft {
             }
         }
 
-        // Capture original offsets and pre-trim state so trailing trim conflict checks see user edits, not our own leading trim.
+        // Capture pre-trim state so trailing trim conflict checks see user edits, not our own leading trim.
         let preTrimCurrent = updated
-        let baselineOffsetsByID = Dictionary(
-            baseline.sources.map { ($0.id, $0.offsetSeconds) },
-            uniquingKeysWith: { first, _ in first }
-        )
 
-        // 2. Leading silence trim (only leading silence; keeps all streams, scenes, marks and retakes in sync)
+        // 2. Leading silence trim (only when nothing but silence lies in [0, cutStartMaster))
         var appliedLeadingMaster: Double = 0
         if !disabling.contains(.trimLeadingSilence),
            let cutStartMaster = proposal.leadingSilenceMasterSeconds,
@@ -318,13 +710,15 @@ public enum CompositeDraft {
                     detail: change.detail,
                     isApplied: false
                 ))
-            } else if applyLeadingSilenceTrim(cutStartMaster, to: &updated) {
+            } else if canSafelyTrimLeading(cutStartMaster, in: updated),
+                      let leadingRecord = applyLeadingSilenceTrim(cutStartMaster, to: &updated) {
                 appliedLeadingMaster = cutStartMaster
+                appliedDraft.leadingTrim = leadingRecord
                 applied.append(change)
             }
         }
 
-        // 3. Trailing silence trim (only trailing silence)
+        // 3. Trailing silence trim (only when nothing but silence lies after cutEndMaster)
         if !disabling.contains(.trimTrailingSilence),
            let cutEndMaster = proposal.trailingSilenceMasterSeconds,
            cutEndMaster.isFinite, cutEndMaster > appliedLeadingMaster + 0.25 {
@@ -339,6 +733,7 @@ public enum CompositeDraft {
                 title: "Trim trailing silence",
                 detail: detail
             )
+            let effectiveEndMaster = cutEndMaster - appliedLeadingMaster
             if hasTrailingTrimConflict(baseline: baseline, current: preTrimCurrent) {
                 skipped.append(CompositeDraftChange(
                     kind: change.kind,
@@ -346,24 +741,30 @@ public enum CompositeDraft {
                     detail: change.detail,
                     isApplied: false
                 ))
-            } else if applyTrailingSilenceTrim(cutEndMaster, baselineOffsetsByID: baselineOffsetsByID, to: &updated) {
+            } else if canSafelyTrimTrailing(effectiveEndMaster, in: updated),
+                      let trailingRecord = applyTrailingSilenceTrim(
+                          effectiveEndMaster: effectiveEndMaster,
+                          originalCutMaster: cutEndMaster,
+                          removedSeconds: removedTrailing,
+                          to: &updated
+                      ) {
+                appliedDraft.trailingTrim = trailingRecord
                 applied.append(change)
             }
         }
 
-        // 4. Frame shared content (`CompositeScene.focusRegion`)
+        // 4. Frame shared content (`CompositeScene.focusRegion`) only on scenes with a built-in focus slot showing screenID
         if !disabling.contains(.frameSharedContent),
            let screenID = proposal.sharedContentSourceID,
            let focusRect = proposal.sharedContentFocusRegion,
            CompositeProject.isValidNormalizedRect(focusRect) {
-            var framedCount = 0
+            var framed: [CompositeAppliedDraft.FramedScene] = []
             var conflictedCount = 0
             for idx in updated.scenes.indices {
                 let scene = updated.scenes[idx]
-                guard scene.layoutID != "title-card", scene.titleCard == nil else { continue }
-                let resolvedFocus = scene.focusSourceID ?? updated.defaultFocusSourceID(at: scene.startSeconds)
-                guard resolvedFocus == screenID else { continue }
-
+                guard isSceneEligibleForFocusFraming(scene, screenSourceID: screenID, in: updated) else {
+                    continue
+                }
                 let baseScene = baseline.scenes.first(where: { $0.id == scene.id })
                 let focusRegionChanged = scene.focusRegion != baseScene?.focusRegion
                 let focusSourceChanged = scene.focusSourceID != baseScene?.focusSourceID
@@ -372,13 +773,17 @@ public enum CompositeDraft {
                     continue
                 }
                 updated.scenes[idx].focusRegion = focusRect
-                framedCount += 1
+                framed.append(CompositeAppliedDraft.FramedScene(
+                    sceneID: scene.id,
+                    appliedFocusRegion: focusRect
+                ))
             }
 
-            if framedCount > 0 {
-                let detail = framedCount == 1
+            if !framed.isEmpty {
+                appliedDraft.framedScenes = framed
+                let detail = framed.count == 1
                     ? "Framed the shared content in 1 scene."
-                    : "Framed the shared content across \(framedCount) scenes."
+                    : "Framed the shared content across \(framed.count) scenes."
                 applied.append(CompositeDraftChange(
                     kind: .frameSharedContent,
                     title: "Frame shared content",
@@ -413,6 +818,7 @@ public enum CompositeDraft {
                 ))
             } else {
                 updated.hideIgnoredRegions = true
+                appliedDraft.hidIgnoredRegions = true
                 applied.append(change)
             }
         }
@@ -420,294 +826,22 @@ public enum CompositeDraft {
         return CompositeDraftApplyResult(
             project: updated,
             appliedChanges: applied,
-            skippedChanges: skipped
+            skippedChanges: skipped,
+            appliedDraft: appliedDraft
         )
     }
 
-    /// Summarises the active differences between `baseline` (original) and `current` (draft)
-    /// into a short, plain list where each item can be turned off independently.
-    public static func summarizeChanges(
-        from baseline: CompositeProject,
-        to current: CompositeProject
-    ) -> [CompositeDraftChange] {
-        var changes: [CompositeDraftChange] = []
-
-        // 1. Speech cleanup
-        let baseSourcesByID = Dictionary(baseline.sources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        if let cleanedSource = current.sources.first(where: { src in
-            guard let edits = src.audioEdits, !edits.isNeutral else { return false }
-            return baseSourcesByID[src.id]?.audioEdits != edits
-        }) {
-            let label = sourceDisplayLabel(cleanedSource)
-            changes.append(CompositeDraftChange(
-                kind: .speechCleanup,
-                title: "Clean speech",
-                detail: "Isolate voice, reduce background noise and normalise loudness on \(label)."
-            ))
-        }
-
-        // 2. Leading silence trim
-        if let leadDelta = leadingTrimDeltaSeconds(from: baseline, to: current), leadDelta >= 0.05 {
-            changes.append(CompositeDraftChange(
-                kind: .trimLeadingSilence,
-                title: "Trim leading silence",
-                detail: "Trimmed \(formattedSeconds(leadDelta)) of silence at the start."
-            ))
-        }
-
-        // 3. Trailing silence trim
-        if let trailRemoved = trailingTrimRemovedSeconds(from: baseline, to: current) {
-            let detail = trailRemoved >= 0.05
-                ? "Trimmed \(formattedSeconds(trailRemoved)) of silence at the end."
-                : "Trimmed trailing silence."
-            changes.append(CompositeDraftChange(
-                kind: .trimTrailingSilence,
-                title: "Trim trailing silence",
-                detail: detail
-            ))
-        }
-
-        // 4. Shared content framing
-        let baseScenesByID = Dictionary(baseline.scenes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let newlyFramedScenes = current.scenes.filter { scene in
-            scene.focusRegion != nil && baseScenesByID[scene.id]?.focusRegion != scene.focusRegion
-        }
-        if !newlyFramedScenes.isEmpty {
-            let detail = newlyFramedScenes.count == 1
-                ? "Framed the shared content in 1 scene."
-                : "Framed the shared content across \(newlyFramedScenes.count) scenes."
-            changes.append(CompositeDraftChange(
-                kind: .frameSharedContent,
-                title: "Frame shared content",
-                detail: detail
-            ))
-        }
-
-        // 5. Hide ignored regions
-        if current.hideIgnoredRegions && !baseline.hideIgnoredRegions && !current.ignoreRegions.isEmpty {
-            let count = current.ignoreRegions.count
-            changes.append(CompositeDraftChange(
-                kind: .hideIgnoredRegions,
-                title: "Hide ignored regions",
-                detail: "Hid \(count) ignored \(count == 1 ? "region" : "regions")."
-            ))
-        }
-
-        // 6. Opening title card (e.g. from Presenter preset on an imported meeting recording)
-        let baselineStartsWithCard = baseline.scenes.first.map {
-            $0.startSeconds <= 1e-6 && ($0.layoutID == "title-card" || $0.titleCard != nil)
-        } ?? false
-        let currentStartsWithCard = current.scenes.first.map {
-            $0.startSeconds <= 1e-6 && ($0.layoutID == "title-card" || $0.titleCard != nil)
-        } ?? false
-        if currentStartsWithCard && !baselineStartsWithCard {
-            changes.append(CompositeDraftChange(
-                kind: .openingTitleCard,
-                title: "Opening title card",
-                detail: "Added a title card at the start."
-            ))
-        }
-
-        // 7. Layout changes (e.g. from Clean-up Presets on an imported meeting recording)
-        let changedLayoutScenes = current.scenes.filter { scene in
-            guard scene.layoutID != "title-card", scene.titleCard == nil else { return false }
-            guard let baseScene = baseScenesByID[scene.id] else { return false }
-            return scene.layoutID != baseScene.layoutID || scene.customLayout != baseScene.customLayout
-        }
-        if !changedLayoutScenes.isEmpty {
-            let layoutNames = Set(changedLayoutScenes.map { scene in
-                current.layout(forID: scene.layoutID)?.name ?? scene.layoutID
-            }).sorted()
-            let detail = layoutNames.count == 1
-                ? "Switched layout to \(layoutNames[0])."
-                : "Updated scene layouts (\(layoutNames.joined(separator: ", ")))."
-            changes.append(CompositeDraftChange(
-                kind: .layout,
-                title: "Scene layout",
-                detail: detail
-            ))
-        }
-
-        return changes
-    }
-
-    /// Reverts a single change kind in `current` back to `baseline`, leaving every other change untouched.
-    public static func reverting(
-        _ kind: CompositeDraftChange.Kind,
-        in current: CompositeProject,
-        baseline: CompositeProject
-    ) -> CompositeProject {
-        var updated = current
-        let baseSourcesByID = Dictionary(baseline.sources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let baseScenesByID = Dictionary(baseline.scenes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-
-        switch kind {
-        case .speechCleanup:
-            for idx in updated.sources.indices {
-                let id = updated.sources[idx].id
-                if let baseSource = baseSourcesByID[id] {
-                    updated.sources[idx].audioEdits = baseSource.audioEdits
-                } else {
-                    updated.sources[idx].audioEdits = nil
-                }
-            }
-
-        case .trimLeadingSilence:
-            let leadDelta = leadingTrimDeltaSeconds(from: baseline, to: current) ?? 0
-            let hasOpeningCardDelta: Double = {
-                let baseStartsCard = baseline.scenes.first.map {
-                    $0.startSeconds <= 1e-6 && ($0.layoutID == "title-card" || $0.titleCard != nil)
-                } ?? false
-                let curStartsCard = current.scenes.first.map {
-                    $0.startSeconds <= 1e-6 && ($0.layoutID == "title-card" || $0.titleCard != nil)
-                } ?? false
-                if curStartsCard && !baseStartsCard {
-                    return current.scenes.first?.durationSeconds ?? 3.0
-                }
-                return 0
-            }()
-            for idx in updated.sources.indices {
-                let id = updated.sources[idx].id
-                if let baseSource = baseSourcesByID[id] {
-                    updated.sources[idx].trimStartSeconds = baseSource.trimStartSeconds
-                    updated.sources[idx].offsetSeconds = baseSource.offsetSeconds + hasOpeningCardDelta
-                } else {
-                    updated.sources[idx].trimStartSeconds = nil
-                }
-            }
-            if leadDelta > 1e-6 {
-                for idx in updated.scenes.indices {
-                    let isCard = updated.scenes[idx].layoutID == "title-card" || updated.scenes[idx].titleCard != nil
-                    guard !isCard else { continue }
-                    if let baseScene = baseScenesByID[updated.scenes[idx].id] {
-                        updated.scenes[idx].startSeconds = baseScene.startSeconds + hasOpeningCardDelta
-                        updated.scenes[idx].durationSeconds = baseScene.durationSeconds
-                    } else {
-                        updated.scenes[idx].startSeconds += leadDelta
-                    }
-                }
-                let presentSceneIDs = Set(updated.scenes.map(\.id))
-                var restoredLeading: [CompositeScene] = []
-                for baseScene in baseline.scenes where !presentSceneIDs.contains(baseScene.id) {
-                    let isCard = baseScene.layoutID == "title-card" || baseScene.titleCard != nil
-                    if !isCard && baseScene.startSeconds < leadDelta + 1e-6 {
-                        var copy = baseScene
-                        copy.startSeconds += hasOpeningCardDelta
-                        restoredLeading.append(copy)
-                    }
-                }
-                if !restoredLeading.isEmpty {
-                    updated.scenes.append(contentsOf: restoredLeading)
-                    updated.scenes.sort { $0.startSeconds < $1.startSeconds }
-                }
-                for idx in updated.marks.indices {
-                    if let baseMark = baseline.marks.first(where: { $0.id == updated.marks[idx].id }) {
-                        updated.marks[idx].timeSeconds = baseMark.timeSeconds + hasOpeningCardDelta
-                    } else {
-                        updated.marks[idx].timeSeconds += leadDelta
-                    }
-                }
-                for idx in updated.redoMarkers.indices {
-                    if let baseRedo = baseline.redoMarkers.first(where: { $0.id == updated.redoMarkers[idx].id }) {
-                        updated.redoMarkers[idx].timeSeconds = baseRedo.timeSeconds + hasOpeningCardDelta
-                    } else {
-                        updated.redoMarkers[idx].timeSeconds += leadDelta
-                    }
-                }
-            }
-
-        case .trimTrailingSilence:
-            for idx in updated.sources.indices {
-                let id = updated.sources[idx].id
-                updated.sources[idx].trimEndSeconds = baseSourcesByID[id]?.trimEndSeconds
-            }
-
-        case .frameSharedContent:
-            for idx in updated.scenes.indices {
-                let id = updated.scenes[idx].id
-                if let baseScene = baseScenesByID[id] {
-                    updated.scenes[idx].focusRegion = baseScene.focusRegion
-                } else {
-                    updated.scenes[idx].focusRegion = nil
-                }
-            }
-
-        case .hideIgnoredRegions:
-            updated.hideIgnoredRegions = baseline.hideIgnoredRegions
-
-        case .layout:
-            for idx in updated.scenes.indices {
-                guard let baseScene = baseScenesByID[updated.scenes[idx].id] else { continue }
-                updated.scenes[idx].layoutID = baseScene.layoutID
-                updated.scenes[idx].customLayout = baseScene.customLayout
-                updated.scenes[idx].focusSourceID = baseScene.focusSourceID
-                updated.scenes[idx].secondarySourceID = baseScene.secondarySourceID
-                updated.scenes[idx].cameraSourceID = baseScene.cameraSourceID
-            }
-
-        case .openingTitleCard:
-            if let first = updated.scenes.first,
-               first.startSeconds <= 1e-6,
-               (first.layoutID == "title-card" || first.titleCard != nil),
-               updated.scenes.count > 1 {
-                let shift = first.durationSeconds ?? 3.0
-                updated.scenes.removeFirst()
-                for idx in updated.scenes.indices {
-                    updated.scenes[idx].startSeconds = max(0, updated.scenes[idx].startSeconds - shift)
-                }
-                for idx in updated.sources.indices {
-                    updated.sources[idx].offsetSeconds = max(0, updated.sources[idx].offsetSeconds - shift)
-                }
-                for idx in updated.marks.indices {
-                    updated.marks[idx].timeSeconds = max(0, updated.marks[idx].timeSeconds - shift)
-                }
-                for idx in updated.redoMarkers.indices {
-                    updated.redoMarkers[idx].timeSeconds = max(0, updated.redoMarkers[idx].timeSeconds - shift)
-                }
-            }
-        }
-
-        return updated
-    }
-
-    /// Master-time offset between `baseline` and `current` introduced by leading silence trimming
-    /// (positive when `current` starts later in source time than `baseline`).
-    public static func leadingTrimDeltaSeconds(
-        from baseline: CompositeProject,
-        to current: CompositeProject
-    ) -> Double? {
-        let baseByID = Dictionary(baseline.sources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let candidates: [CompositeSource] = {
-            if let primaryID = resolvePrimaryVoiceSourceID(in: baseline),
-               let cur = current.source(forID: primaryID), !cur.isStillImage {
-                return [cur]
-            }
-            return current.sources.filter { !$0.isStillImage }
-        }()
-
-        var maxDelta: Double = 0
-        for cur in candidates {
-            guard let base = baseByID[cur.id] else { continue }
-            let baseTrim = base.trimStartSeconds ?? 0
-            let curTrim = cur.trimStartSeconds ?? 0
-            let trimDiff = curTrim - baseTrim
-            let offsetShift = base.offsetSeconds - cur.offsetSeconds
-            // When leading silence is cut by `delta`:
-            // - Sources starting before `delta` have `curTrim = baseTrim + (delta - base.offset)` and `cur.offset = 0`,
-            //   so `trimDiff + offsetShift == delta`.
-            // - Wait: for single-recording sources with `base.offset == 0` and `cur.offset == 0`, `trimDiff == delta`.
-            //   If an opening title card shifted `cur.offset` forward, `offsetShift` is negative; ignore title-card shift.
-            if trimDiff > 1e-6 {
-                let effectiveDelta = offsetShift > 0 ? (trimDiff + offsetShift) : trimDiff
-                if effectiveDelta > maxDelta {
-                    maxDelta = effectiveDelta
-                }
-            }
-        }
-        return maxDelta > 1e-6 ? maxDelta : nil
-    }
-
     // MARK: - Private Helpers
+
+    fileprivate static func formattedSeconds(_ seconds: Double) -> String {
+        let clamped = max(0, seconds)
+        if clamped >= 60 {
+            let mins = Int(clamped) / 60
+            let rem = clamped - Double(mins * 60)
+            return String(format: "%d min %.1f s", mins, rem)
+        }
+        return String(format: "%.1f s", clamped)
+    }
 
     private static func resolvedBaseDirectory(for project: CompositeProject, explicit: URL?) -> URL? {
         if let explicit { return explicit.standardizedFileURL }
@@ -718,22 +852,51 @@ public enum CompositeDraft {
         return nil
     }
 
-    private static func resolvePrimaryVoiceSourceID(in project: CompositeProject) -> String? {
-        if let resolved = CompositePlanner.resolvePrimaryVoiceID(in: project) {
-            return resolved
+    private static func audibleVoiceSources(
+        in project: CompositeProject,
+        sourceEdits: [String: CompositeSourceEditOverrides]
+    ) -> [CompositeSource] {
+        project.sources.filter { source in
+            guard !source.isStillImage, source.role != .music else { return false }
+            guard source.hasAudio || source.role == .voice else { return false }
+            if let duplicateOf = source.audioDuplicateOfSourceID,
+               project.source(forID: duplicateOf) != nil {
+                return false
+            }
+            let isMuted = project.audio.sourceMuted[source.id] ?? source.audioMuted
+            guard !isMuted else { return false }
+            let gain = project.audio.sourceLevels[source.id] ?? source.audioGain
+            guard gain.isFinite, gain > 0 else { return false }
+            let edits = sourceEdits[source.id]?.audioEdits ?? source.audioEdits
+            guard edits?.silencesTrack != true else { return false }
+            return true
         }
-        return project.sources.first(where: {
-            ($0.hasAudio || $0.role == .voice) && $0.audioDuplicateOfSourceID == nil && !$0.isStillImage
-        })?.id
+    }
+
+    private static func hasTitleCardOrMusic(in project: CompositeProject) -> Bool {
+        project.scenes.contains { $0.layoutID == "title-card" || $0.titleCard != nil }
+            || project.sources.contains { $0.role == .music }
+    }
+
+    private static func isSceneEligibleForFocusFraming(
+        _ scene: CompositeScene,
+        screenSourceID: String,
+        in project: CompositeProject
+    ) -> Bool {
+        guard scene.layoutID != "title-card", scene.titleCard == nil else { return false }
+        guard scene.customLayout == nil,
+              !project.customLayouts.contains(where: { $0.id == scene.layoutID }),
+              let layout = CompositeLayout.builtIn(id: scene.layoutID),
+              layout.slots.contains(where: { $0.role == .focus }) else {
+            return false
+        }
+        let resolvedFocus = scene.focusSourceID ?? project.defaultFocusSourceID(at: scene.startSeconds)
+        return resolvedFocus == screenSourceID
     }
 
     private static func hasEligibleSceneForFocusFraming(sourceID: String, in project: CompositeProject) -> Bool {
         project.scenes.contains { scene in
-            guard scene.layoutID != "title-card", scene.titleCard == nil, scene.focusRegion == nil else {
-                return false
-            }
-            let focus = scene.focusSourceID ?? project.defaultFocusSourceID(at: scene.startSeconds)
-            return focus == sourceID
+            scene.focusRegion == nil && isSceneEligibleForFocusFraming(scene, screenSourceID: sourceID, in: project)
         }
     }
 
@@ -766,16 +929,6 @@ public enum CompositeDraft {
         }
     }
 
-    private static func formattedSeconds(_ seconds: Double) -> String {
-        let clamped = max(0, seconds)
-        if clamped >= 60 {
-            let mins = Int(clamped) / 60
-            let rem = clamped - Double(mins * 60)
-            return String(format: "%d min %.1f s", mins, rem)
-        }
-        return String(format: "%.1f s", clamped)
-    }
-
     private static func hasLeadingTrimConflict(
         baseline: CompositeProject,
         current: CompositeProject
@@ -785,6 +938,27 @@ public enum CompositeDraft {
             if abs(baseSrc.offsetSeconds - curSrc.offsetSeconds) > 1e-6 { return true }
             if baseSrc.trimStartSeconds != curSrc.trimStartSeconds { return true }
         }
+        if hasTimelineStructureConflict(baseline: baseline, current: current) { return true }
+        return false
+    }
+
+    private static func hasTrailingTrimConflict(
+        baseline: CompositeProject,
+        current: CompositeProject
+    ) -> Bool {
+        if baseline.sources.map(\.id) != current.sources.map(\.id) { return true }
+        for (baseSrc, curSrc) in zip(baseline.sources, current.sources) {
+            if abs(baseSrc.offsetSeconds - curSrc.offsetSeconds) > 1e-6 { return true }
+            if baseSrc.trimEndSeconds != curSrc.trimEndSeconds { return true }
+        }
+        if hasTimelineStructureConflict(baseline: baseline, current: current) { return true }
+        return false
+    }
+
+    private static func hasTimelineStructureConflict(
+        baseline: CompositeProject,
+        current: CompositeProject
+    ) -> Bool {
         if baseline.scenes.count != current.scenes.count { return true }
         for (baseScene, curScene) in zip(baseline.scenes, current.scenes) {
             if baseScene.id != curScene.id { return true }
@@ -799,142 +973,213 @@ public enum CompositeDraft {
         return false
     }
 
-    private static func hasTrailingTrimConflict(
-        baseline: CompositeProject,
-        current: CompositeProject
-    ) -> Bool {
-        if baseline.sources.map(\.id) != current.sources.map(\.id) { return true }
-        for (baseSrc, curSrc) in zip(baseline.sources, current.sources) {
-            if abs(baseSrc.offsetSeconds - curSrc.offsetSeconds) > 1e-6 { return true }
-            if baseSrc.trimEndSeconds != curSrc.trimEndSeconds { return true }
-        }
-        return false
-    }
+    /// Leading trim is allowed only when nothing but silence occupies `[0, cutStartMaster)`.
+    private static func canSafelyTrimLeading(_ cutStartMaster: Double, in project: CompositeProject) -> Bool {
+        let eps = 1e-6
+        guard cutStartMaster.isFinite, cutStartMaster >= 0.25 else { return false }
+        guard !hasTitleCardOrMusic(in: project) else { return false }
 
-    /// Trims `[0, cutStartMaster)` from the start of the master timeline while keeping every stream,
-    /// scene, mark, and redo marker in exact sync.
-    private static func applyLeadingSilenceTrim(
-        _ cutStartMaster: Double,
-        to project: inout CompositeProject
-    ) -> Bool {
-        var trimmedAny = false
-        for idx in project.sources.indices {
-            if project.sources[idx].isStillImage {
-                if project.sources[idx].offsetSeconds > 0 {
-                    project.sources[idx].offsetSeconds = max(0, project.sources[idx].offsetSeconds - cutStartMaster)
-                }
+        for scene in project.scenes {
+            if scene.startSeconds > eps && scene.startSeconds <= cutStartMaster + eps {
+                return false
+            }
+            if scene.startSeconds <= eps, let dur = scene.durationSeconds, dur <= cutStartMaster + 0.1 {
+                return false
+            }
+        }
+        if project.marks.contains(where: { $0.timeSeconds <= cutStartMaster + eps }) { return false }
+        if project.redoMarkers.contains(where: { $0.timeSeconds <= cutStartMaster + eps }) { return false }
+
+        let isSession = project.sourceSessionDirectory
+            .map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+        let sessionStreamIDs: Set<String> = ["camera", "screen", "voice"]
+
+        for source in project.sources {
+            if source.isStillImage {
+                if source.offsetSeconds > eps && source.offsetSeconds <= cutStartMaster + eps { return false }
+                if source.durationSeconds != nil && source.offsetSeconds <= cutStartMaster + eps { return false }
                 continue
             }
-            let existingOffset = project.sources[idx].offsetSeconds
-            if cutStartMaster > existingOffset + 1e-6 {
-                let desiredStart = (project.sources[idx].trimStartSeconds ?? 0) + (cutStartMaster - existingOffset)
-                if let dur = project.sources[idx].durationSeconds, desiredStart >= dur - 0.1 {
-                    continue
+            if let region = source.region {
+                if let rStart = region.startSeconds {
+                    let mStart = CompositeProject.masterTime(for: source, atNativeSeconds: rStart)
+                    if mStart > eps && mStart <= cutStartMaster + eps { return false }
                 }
-                if let end = project.sources[idx].trimEndSeconds, desiredStart >= end - 0.1 {
-                    continue
-                }
-                project.sources[idx].trimStartSeconds = desiredStart
-                project.sources[idx].offsetSeconds = 0
-                trimmedAny = true
-            } else {
-                project.sources[idx].offsetSeconds = existingOffset - cutStartMaster
-            }
-        }
-        guard trimmedAny else { return false }
-
-        let eps = 1e-6
-        for idx in project.scenes.indices {
-            let isCard = project.scenes[idx].layoutID == "title-card" || project.scenes[idx].titleCard != nil
-            guard !isCard else { continue }
-            if project.scenes[idx].startSeconds > eps {
-                project.scenes[idx].startSeconds = max(0, project.scenes[idx].startSeconds - cutStartMaster)
-            } else if let oldDur = project.scenes[idx].durationSeconds {
-                project.scenes[idx].durationSeconds = oldDur - cutStartMaster
-            }
-        }
-
-        // Drop any non-title-card leading scene collapsed to <= 0 duration by the trim.
-        let nonCardIndices = project.scenes.indices.filter { idx in
-            project.scenes[idx].layoutID != "title-card" && project.scenes[idx].titleCard == nil
-        }
-        if nonCardIndices.count > 1 {
-            var dropIndices: Set<Int> = []
-            for pos in 0..<(nonCardIndices.count - 1) {
-                let idx = nonCardIndices[pos]
-                let nextIdx = nonCardIndices[pos + 1]
-                let scene = project.scenes[idx]
-                let nextStart = project.scenes[nextIdx].startSeconds
-                let collapsedByNext = nextStart <= scene.startSeconds + eps
-                let collapsedByDuration = scene.durationSeconds.map { $0 <= eps } ?? false
-                if collapsedByNext || collapsedByDuration {
-                    dropIndices.insert(idx)
+                if let rEnd = region.endSeconds {
+                    let mEnd = CompositeProject.masterTime(for: source, atNativeSeconds: rEnd)
+                    if mEnd <= cutStartMaster + 0.1 { return false }
                 }
             }
-            if !dropIndices.isEmpty {
-                project.scenes = project.scenes.enumerated()
-                    .filter { !dropIndices.contains($0.offset) }
-                    .map(\.element)
+            let allowsSmallSessionStartOffset = isSession && sessionStreamIDs.contains(source.id)
+            if !allowsSmallSessionStartOffset,
+               source.offsetSeconds > eps && source.offsetSeconds <= cutStartMaster + eps {
+                return false
+            }
+            let baseStart = source.trimStartSeconds ?? 0
+            let effectiveEnd: Double? = {
+                if let trimEnd = source.trimEndSeconds, let dur = source.durationSeconds { return min(trimEnd, dur) }
+                return source.trimEndSeconds ?? source.durationSeconds
+            }()
+            if let end = effectiveEnd {
+                let masterEnd = source.offsetSeconds + max(0, end - baseStart)
+                if masterEnd <= cutStartMaster + 0.1 { return false }
             }
         }
-        for idx in project.scenes.indices {
-            if let dur = project.scenes[idx].durationSeconds, dur <= eps {
-                project.scenes[idx].durationSeconds = nil
-            }
-        }
-
-        for idx in project.marks.indices {
-            project.marks[idx].timeSeconds = max(0, project.marks[idx].timeSeconds - cutStartMaster)
-        }
-        for idx in project.redoMarkers.indices {
-            project.redoMarkers[idx].timeSeconds = max(0, project.redoMarkers[idx].timeSeconds - cutStartMaster)
-        }
-
         return true
     }
 
-    private static func applyTrailingSilenceTrim(
-        _ cutEndMaster: Double,
-        baselineOffsetsByID: [String: Double],
-        to project: inout CompositeProject
-    ) -> Bool {
-        var trimmedAny = false
-        for idx in project.sources.indices where !project.sources[idx].isStillImage {
-            let origOffset = baselineOffsetsByID[project.sources[idx].id] ?? project.sources[idx].offsetSeconds
-            let desiredEnd = cutEndMaster - origOffset
-            let effectiveStart = project.sources[idx].trimStartSeconds ?? 0
-            guard desiredEnd > effectiveStart + 0.1 else { continue }
-            if let dur = project.sources[idx].durationSeconds {
-                let clamped = min(dur, desiredEnd)
-                if clamped < dur - 1e-3 && clamped > effectiveStart + 0.1 {
-                    project.sources[idx].trimEndSeconds = clamped
-                    trimmedAny = true
-                }
-            } else {
-                project.sources[idx].trimEndSeconds = desiredEnd
-                trimmedAny = true
+    /// Trailing trim is allowed only when nothing but silence occupies `[effectiveEndMaster, end)`.
+    private static func canSafelyTrimTrailing(_ effectiveEndMaster: Double, in project: CompositeProject) -> Bool {
+        let eps = 1e-6
+        guard effectiveEndMaster.isFinite, effectiveEndMaster >= 0.25 else { return false }
+        guard !hasTitleCardOrMusic(in: project) else { return false }
+
+        for scene in project.scenes {
+            if scene.startSeconds >= effectiveEndMaster - eps { return false }
+            if let dur = scene.durationSeconds, scene.startSeconds + dur > effectiveEndMaster + eps {
+                return false
             }
         }
-        return trimmedAny
+        if project.marks.contains(where: { $0.timeSeconds >= effectiveEndMaster - eps }) { return false }
+        if project.redoMarkers.contains(where: { $0.timeSeconds >= effectiveEndMaster - eps }) { return false }
+
+        let naturalEnd = estimatedNaturalDuration(of: project)
+        for source in project.sources {
+            if source.offsetSeconds >= effectiveEndMaster - 0.1 { return false }
+            if source.isStillImage {
+                if let dur = source.durationSeconds, source.offsetSeconds + dur > effectiveEndMaster + eps {
+                    return false
+                }
+                continue
+            }
+            if let region = source.region {
+                if let rStart = region.startSeconds {
+                    let mStart = CompositeProject.masterTime(for: source, atNativeSeconds: rStart)
+                    if mStart >= effectiveEndMaster - eps { return false }
+                }
+                if let rEnd = region.endSeconds {
+                    let mEnd = CompositeProject.masterTime(for: source, atNativeSeconds: rEnd)
+                    if mEnd > effectiveEndMaster + eps,
+                       naturalEnd.map({ mEnd < $0 - 0.1 }) ?? false {
+                        return false
+                    }
+                }
+            }
+        }
+        return true
     }
 
-    private static func trailingTrimRemovedSeconds(
-        from baseline: CompositeProject,
-        to current: CompositeProject
-    ) -> Double? {
-        let baseByID = Dictionary(baseline.sources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var anyTrimmed = false
-        var maxRemoved: Double = 0
-        for cur in current.sources where !cur.isStillImage {
-            guard let curEnd = cur.trimEndSeconds else { continue }
-            let baseEnd = baseByID[cur.id]?.trimEndSeconds
-            guard baseEnd != curEnd else { continue }
-            anyTrimmed = true
-            let refEnd = baseEnd ?? cur.durationSeconds ?? baseByID[cur.id]?.durationSeconds
-            if let refEnd, refEnd > curEnd {
-                maxRemoved = max(maxRemoved, refEnd - curEnd)
+    /// Trims `[0, cutStartMaster)` from the start of the master timeline, shifting everything after by `-cutStartMaster`.
+    private static func applyLeadingSilenceTrim(
+        _ cutStartMaster: Double,
+        to project: inout CompositeProject
+    ) -> CompositeAppliedDraft.LeadingTrim? {
+        let eps = 1e-6
+        var deltas: [CompositeAppliedDraft.LeadingTrim.SourceDelta] = []
+        var trimmedAny = false
+
+        for idx in project.sources.indices {
+            let src = project.sources[idx]
+            if src.isStillImage {
+                if src.offsetSeconds > cutStartMaster + eps {
+                    let newOffset = src.offsetSeconds - cutStartMaster
+                    project.sources[idx].offsetSeconds = newOffset
+                    deltas.append(.init(
+                        sourceID: src.id,
+                        appliedTrimStart: src.trimStartSeconds,
+                        appliedOffset: newOffset,
+                        previousTrimStart: src.trimStartSeconds,
+                        previousOffset: src.offsetSeconds
+                    ))
+                }
+                continue
+            }
+
+            let existingOffset = src.offsetSeconds
+            if cutStartMaster > existingOffset + eps {
+                let desiredStart = (src.trimStartSeconds ?? 0) + (cutStartMaster - existingOffset)
+                project.sources[idx].trimStartSeconds = desiredStart
+                project.sources[idx].offsetSeconds = 0
+                deltas.append(.init(
+                    sourceID: src.id,
+                    appliedTrimStart: desiredStart,
+                    appliedOffset: 0,
+                    previousTrimStart: src.trimStartSeconds,
+                    previousOffset: existingOffset
+                ))
+                trimmedAny = true
+            } else {
+                let newOffset = existingOffset - cutStartMaster
+                project.sources[idx].offsetSeconds = newOffset
+                deltas.append(.init(
+                    sourceID: src.id,
+                    appliedTrimStart: src.trimStartSeconds,
+                    appliedOffset: newOffset,
+                    previousTrimStart: src.trimStartSeconds,
+                    previousOffset: existingOffset
+                ))
             }
         }
-        return anyTrimmed ? maxRemoved : nil
+        guard trimmedAny else { return nil }
+
+        var initialDurationDelta: CompositeAppliedDraft.LeadingTrim.InitialSceneDuration?
+        for idx in project.scenes.indices {
+            if project.scenes[idx].startSeconds > eps {
+                project.scenes[idx].startSeconds -= cutStartMaster
+            } else if let oldDur = project.scenes[idx].durationSeconds {
+                let newDur = oldDur - cutStartMaster
+                project.scenes[idx].durationSeconds = newDur
+                initialDurationDelta = .init(
+                    sceneID: project.scenes[idx].id,
+                    appliedDuration: newDur,
+                    previousDuration: oldDur
+                )
+            }
+        }
+        for idx in project.marks.indices {
+            project.marks[idx].timeSeconds -= cutStartMaster
+        }
+        for idx in project.redoMarkers.indices {
+            project.redoMarkers[idx].timeSeconds -= cutStartMaster
+        }
+
+        return CompositeAppliedDraft.LeadingTrim(
+            cutMasterSeconds: cutStartMaster,
+            sources: deltas,
+            initialSceneDuration: initialDurationDelta
+        )
+    }
+
+    private static func applyTrailingSilenceTrim(
+        effectiveEndMaster: Double,
+        originalCutMaster: Double,
+        removedSeconds: Double?,
+        to project: inout CompositeProject
+    ) -> CompositeAppliedDraft.TrailingTrim? {
+        var deltas: [CompositeAppliedDraft.TrailingTrim.SourceDelta] = []
+        for idx in project.sources.indices where !project.sources[idx].isStillImage {
+            let src = project.sources[idx]
+            let desiredEnd = CompositeProject.nativeTime(for: src, atMasterSeconds: effectiveEndMaster)
+            let effectiveStart = src.trimStartSeconds ?? 0
+            guard desiredEnd > effectiveStart + 0.1 else { continue }
+            if let dur = src.durationSeconds {
+                let clamped = min(dur, desiredEnd)
+                if clamped < dur - 1e-3 && clamped > effectiveStart + 0.1 {
+                    let prevEnd = src.trimEndSeconds
+                    project.sources[idx].trimEndSeconds = clamped
+                    deltas.append(.init(sourceID: src.id, appliedTrimEnd: clamped, previousTrimEnd: prevEnd))
+                }
+            } else {
+                let prevEnd = src.trimEndSeconds
+                project.sources[idx].trimEndSeconds = desiredEnd
+                deltas.append(.init(sourceID: src.id, appliedTrimEnd: desiredEnd, previousTrimEnd: prevEnd))
+            }
+        }
+        guard !deltas.isEmpty else { return nil }
+        return CompositeAppliedDraft.TrailingTrim(
+            cutMasterSeconds: originalCutMaster,
+            removedSeconds: removedSeconds,
+            sources: deltas
+        )
     }
 }

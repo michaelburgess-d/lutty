@@ -35,8 +35,9 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     /// Version 19 adds cut-boundary transitions, Clip Motion keyframes, creative Video FX spans, time-ranged
     /// style layers, and styled/animated text overlays.
     /// Version 20 adds per-shot timeline volume changes, and Composite scene and title card edits.
+    /// Version 21 adds Composite draft improvement steps (`improveDraft`).
     public static let graphVersion = 18
-    public static let currentVersion = 20
+    public static let currentVersion = 21
 
     public enum MomentsAction: Codable, Equatable, Sendable {
         case findMoments(force: Bool = false)
@@ -88,6 +89,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public let id: UUID
     /// The oldest format that holds this workflow.
     public var version: Int {
+        if composite.contains(where: \.improvesDraft) { return 21 }
         if allSteps.contains(where: \.usesShotVolumes) || composite.contains(where: \.changesScenes) { return 20 }
         if allSteps.contains(where: \.usesVideoFXOrTransitions) { return 19 }
         if graph != nil { return Self.graphVersion }
@@ -135,6 +137,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     private let mislabelledVideoFXOrTransitions: Bool
     private let mislabelledShotVolumes: Bool
     private let mislabelledSceneSteps: Bool
+    private let mislabelledDraftSteps: Bool
     public var name: String
     /// Edits and analysis requests replayed on each file.
     public var steps: [AutomationStep]
@@ -175,6 +178,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         self.mislabelledVideoFXOrTransitions = false
         self.mislabelledShotVolumes = false
         self.mislabelledSceneSteps = false
+        self.mislabelledDraftSteps = false
         self.name = name
         self.steps = steps
         self.unify = unify
@@ -222,6 +226,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             mislabelledVideoFXOrTransitions = false
             mislabelledShotVolumes = false
             mislabelledSceneSteps = false
+            mislabelledDraftSteps = false
             return
         }
         if declaredVersion >= 6 {
@@ -274,6 +279,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         mislabelledVideoFXOrTransitions = declaredVersion < 19 && decodedAllSteps.contains(where: \.usesVideoFXOrTransitions)
         mislabelledShotVolumes = declaredVersion < 20 && decodedAllSteps.contains(where: \.usesShotVolumes)
         mislabelledSceneSteps = declaredVersion < 20 && composite.contains(where: \.changesScenes)
+        mislabelledDraftSteps = declaredVersion < 21 && composite.contains(where: \.improvesDraft)
     }
 
     /// Version 1 workflows encode exactly as before: `id`, `version`, `name` and `steps`.
@@ -487,6 +493,9 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         }
         guard !mislabelledSceneSteps else {
             throw LuttyError.message("Composite scene and title card edits need a version 20 workflow.")
+        }
+        guard !mislabelledDraftSteps else {
+            throw LuttyError.message("Composite draft improvement steps need a version 21 workflow.")
         }
         guard !mislabelledGraph else {
             throw LuttyError.message("Workflow graphs need a version \(Self.graphVersion) workflow.")

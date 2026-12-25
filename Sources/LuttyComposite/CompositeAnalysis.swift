@@ -279,14 +279,15 @@ public enum CompositeAnalysis {
         return result
     }
 
-    /// Scans the first audio track of `recordingURL` with a lightweight downmixed 16 kHz mono
-    /// `AVAssetReader` RMS sweep to propose leading/trailing silence trim bounds for the `Tidy` preset.
+    /// Scans the first audio track of `recordingURL` with a lightweight 16 kHz per-channel
+    /// `AVAssetReader` RMS sweep to propose leading/trailing silence trim bounds.
     /// Returns `(nil, nil)` safely for recordings with no audio track, silent clips, or short clips.
     public static func findSilenceBounds(
         at recordingURL: URL,
-        thresholdDB: Double = -42.0,
+        thresholdDB: Double = -52.0,
         windowSeconds: Double = 0.05,
-        minimumTrimSeconds: Double = 0.25
+        minimumTrimSeconds: Double = 0.25,
+        paddingSeconds: Double = 0.15
     ) async throws -> (start: Double?, end: Double?) {
         try Task.checkCancellation()
         let url = recordingURL.standardizedFileURL
@@ -310,45 +311,108 @@ public enum CompositeAnalysis {
             for: asset,
             thresholdDB: thresholdDB,
             windowSeconds: windowSeconds,
-            minimumTrimSeconds: minimumTrimSeconds
+            minimumTrimSeconds: minimumTrimSeconds,
+            paddingSeconds: paddingSeconds
         )
+    }
+
+    /// Measures the padded active audio span `[start, end]` in native seconds of `recordingURL`
+    /// using per-channel max RMS and a peak-relative threshold (`max(thresholdDB, peak - 35 dB)`).
+    /// Returns `nil` when the file has no audio track or no sound above the noise floor.
+    public static func findActiveAudioSpan(
+        at recordingURL: URL,
+        thresholdDB: Double = -52.0,
+        windowSeconds: Double = 0.05,
+        paddingSeconds: Double = 0.15
+    ) async throws -> (start: Double, end: Double)? {
+        try Task.checkCancellation()
+        let url = recordingURL.standardizedFileURL
+        guard FileManager.default.fileExists(atPath: url.path), !MediaFormats.isStill(url) else {
+            return nil
+        }
+
+        let prepared: MediaFormats.PreparedVideo?
+        let asset: AVURLAsset
+        if MediaFormats.isVideo(url) {
+            let prep = try await MediaFormats.prepareVideoWithWarnings(url)
+            prepared = prep
+            asset = prep.makeAsset(preciseTiming: true)
+        } else {
+            prepared = nil
+            asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        }
+        defer { _ = prepared }
+
+        return try await findActiveAudioSpan(
+            for: asset,
+            thresholdDB: thresholdDB,
+            windowSeconds: windowSeconds,
+            paddingSeconds: paddingSeconds
+        )?.span
     }
 
     private static func findSilenceBounds(
         for asset: AVURLAsset,
-        thresholdDB: Double = -42.0,
+        thresholdDB: Double = -52.0,
         windowSeconds: Double = 0.05,
-        minimumTrimSeconds: Double = 0.25
+        minimumTrimSeconds: Double = 0.25,
+        paddingSeconds: Double = 0.15
     ) async throws -> (start: Double?, end: Double?) {
+        guard let measured = try await findActiveAudioSpan(
+            for: asset,
+            thresholdDB: thresholdDB,
+            windowSeconds: windowSeconds,
+            paddingSeconds: paddingSeconds
+        ) else {
+            return (nil, nil)
+        }
+        guard measured.totalDuration > minimumTrimSeconds * 1.5 else {
+            return (nil, nil)
+        }
+
+        let trimStart: Double? = measured.span.start >= minimumTrimSeconds ? measured.span.start : nil
+        let trimEnd: Double? = (measured.totalDuration - measured.span.end) >= minimumTrimSeconds ? measured.span.end : nil
+
+        if let s = trimStart, let e = trimEnd, s >= e - 0.1 {
+            return (nil, nil)
+        }
+        return (trimStart, trimEnd)
+    }
+
+    private static func findActiveAudioSpan(
+        for asset: AVURLAsset,
+        thresholdDB: Double = -52.0,
+        windowSeconds: Double = 0.05,
+        paddingSeconds: Double = 0.15
+    ) async throws -> (span: (start: Double, end: Double), totalDuration: Double)? {
         try Task.checkCancellation()
         let audioTracks = try await asset.loadTracks(withMediaType: .audio)
         guard let audioTrack = audioTracks.first else {
-            return (nil, nil)
+            return nil
         }
 
         let duration = try await asset.load(.duration)
         let totalDuration = (duration.isNumeric && duration.seconds.isFinite && duration.seconds > 0)
             ? duration.seconds
             : 0
-        guard totalDuration > minimumTrimSeconds * 1.5 else {
-            return (nil, nil)
+        guard totalDuration > 0 else {
+            return nil
         }
 
         let sampleRate = 16_000.0
-        let windowSamples = max(64, Int((windowSeconds * sampleRate).rounded()))
-        let rmsThreshold = pow(10.0, thresholdDB / 20.0)
+        let windowFrames = max(64, Int((windowSeconds * sampleRate).rounded()))
 
         let reader: AVAssetReader
         do {
             reader = try AVAssetReader(asset: asset)
         } catch {
-            return (nil, nil)
+            return nil
         }
 
+        // Preserve native channel count so single-channel stereo USB interfaces are not attenuated by mono downmix.
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: sampleRate,
-            AVNumberOfChannelsKey: 1,
             AVLinearPCMBitDepthKey: 32,
             AVLinearPCMIsFloatKey: true,
             AVLinearPCMIsBigEndianKey: false,
@@ -356,42 +420,54 @@ public enum CompositeAnalysis {
         ]
         let output = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: settings)
         output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else { return (nil, nil) }
+        guard reader.canAdd(output) else { return nil }
         reader.add(output)
-        guard reader.startReading() else { return (nil, nil) }
+        guard reader.startReading() else { return nil }
         defer { reader.cancelReading() }
 
-        var windowIndex = 0
-        var sumSquares = 0.0
-        var sampleCountInWindow = 0
-        var firstActiveWindow: Int?
-        var lastActiveWindow: Int?
+        var channelSumSquares: [Double] = [0.0]
+        var framesInWindow = 0
+        var windowRMS: [Double] = []
         var scratchFloats: [Float] = []
 
         func finalizeWindow() {
-            guard sampleCountInWindow > 0 else { return }
-            let rms = sqrt(sumSquares / Double(sampleCountInWindow))
-            if rms >= rmsThreshold {
-                if firstActiveWindow == nil { firstActiveWindow = windowIndex }
-                lastActiveWindow = windowIndex
+            guard framesInWindow > 0 else { return }
+            var maxRMS = 0.0
+            let denom = Double(framesInWindow)
+            for idx in channelSumSquares.indices {
+                let rms = sqrt(channelSumSquares[idx] / denom)
+                if rms > maxRMS { maxRMS = rms }
+                channelSumSquares[idx] = 0
             }
-            windowIndex += 1
-            sumSquares = 0
-            sampleCountInWindow = 0
+            windowRMS.append(maxRMS)
+            framesInWindow = 0
         }
 
         while let sampleBuffer = output.copyNextSampleBuffer() {
             if Task.isCancelled {
                 throw CancellationError()
             }
+            let channelCount: Int = {
+                if let desc = CMSampleBufferGetFormatDescription(sampleBuffer),
+                   let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee {
+                    return max(1, Int(asbd.mChannelsPerFrame))
+                }
+                return max(1, channelSumSquares.count)
+            }()
+            if channelSumSquares.count != channelCount {
+                finalizeWindow()
+                channelSumSquares = [Double](repeating: 0, count: channelCount)
+            }
+
             guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { continue }
             let totalBytes = CMBlockBufferGetDataLength(blockBuffer)
             let floatCount = totalBytes / MemoryLayout<Float>.size
-            guard floatCount > 0 else { continue }
+            let frameCount = floatCount / channelCount
+            guard frameCount > 0 else { continue }
             if scratchFloats.count < floatCount {
                 scratchFloats = [Float](repeating: 0, count: floatCount)
             }
-            let copyBytes = floatCount * MemoryLayout<Float>.size
+            let copyBytes = frameCount * channelCount * MemoryLayout<Float>.size
             let status: OSStatus = scratchFloats.withUnsafeMutableBytes { rawBuffer in
                 guard let baseAddress = rawBuffer.baseAddress else {
                     return kCMBlockBufferBadPointerParameterErr
@@ -404,34 +480,42 @@ public enum CompositeAnalysis {
                 )
             }
             guard status == kCMBlockBufferNoErr else { continue }
-            for i in 0..<floatCount {
-                let s = Double(scratchFloats[i])
-                if s.isFinite {
-                    sumSquares += s * s
+            for frame in 0..<frameCount {
+                let base = frame * channelCount
+                for ch in 0..<channelCount {
+                    let s = Double(scratchFloats[base + ch])
+                    if s.isFinite {
+                        channelSumSquares[ch] += s * s
+                    }
                 }
-                sampleCountInWindow += 1
-                if sampleCountInWindow >= windowSamples {
+                framesInWindow += 1
+                if framesInWindow >= windowFrames {
                     finalizeWindow()
                 }
             }
         }
         finalizeWindow()
 
-        guard let firstActive = firstActiveWindow, let lastActive = lastActiveWindow else {
-            return (nil, nil)
+        let minFloorRMS = pow(10.0, thresholdDB / 20.0)
+        let peakRMS = windowRMS.max() ?? 0
+        guard peakRMS >= minFloorRMS else {
+            return nil
+        }
+        // Track quiet speakers without triggering on room hum by combining an absolute noise floor with peak - 35 dB.
+        let effectiveThreshold = max(minFloorRMS, peakRMS * pow(10.0, -35.0 / 20.0))
+        guard let firstActive = windowRMS.firstIndex(where: { $0 >= effectiveThreshold }),
+              let lastActive = windowRMS.lastIndex(where: { $0 >= effectiveThreshold }) else {
+            return nil
         }
 
-        let actualWindowDuration = Double(windowSamples) / sampleRate
-        let activeStart = max(0, Double(firstActive) * actualWindowDuration - actualWindowDuration)
-        let activeEnd = min(totalDuration, Double(lastActive + 1) * actualWindowDuration + actualWindowDuration)
-
-        let trimStart: Double? = activeStart >= minimumTrimSeconds ? activeStart : nil
-        let trimEnd: Double? = (totalDuration - activeEnd) >= minimumTrimSeconds ? activeEnd : nil
-
-        if let s = trimStart, let e = trimEnd, s >= e - 0.1 {
-            return (nil, nil)
+        let actualWindowDuration = Double(windowFrames) / sampleRate
+        let pad = max(0, paddingSeconds)
+        let activeStart = max(0, Double(firstActive) * actualWindowDuration - pad)
+        let activeEnd = min(totalDuration, Double(lastActive + 1) * actualWindowDuration + pad)
+        guard activeEnd > activeStart else {
+            return nil
         }
-        return (trimStart, trimEnd)
+        return ((activeStart, activeEnd), totalDuration)
     }
 
     // MARK: - Per-Frame Pixel & Vision Analysis

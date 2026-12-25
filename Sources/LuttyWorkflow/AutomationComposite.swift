@@ -20,6 +20,12 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
         }
     }
 
+    /// Whether this step needs a version 21 workflow.
+    var improvesDraft: Bool {
+        if case .improveDraft = change { return true }
+        return false
+    }
+
     public enum Change: Codable, Equatable, Sendable {
         case layout(layoutID: String, atSeconds: Double?)
         case output(CompositeOutputSettings)
@@ -43,6 +49,16 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
         case scenes([CompositeScene], layouts: [CompositeLayout])
         /// How long the title card that starts at `atSeconds` shows. What follows it moves too.
         case titleCardLength(seconds: Double, atSeconds: Double)
+        /// Reversible draft improvements replayed through `CompositeDraft.apply`.
+        /// Exact silence trim timestamps apply only when `sourceSessionDirectory` matches the target project.
+        case improveDraft(
+            speechCleanup: Bool = false,
+            focusRegion: CompositeRect? = nil,
+            hideIgnoredRegions: Bool? = nil,
+            trimLeadingMasterSeconds: Double? = nil,
+            trimTrailingMasterSeconds: Double? = nil,
+            sourceSessionDirectory: String? = nil
+        )
 
         private enum CodingKeys: String, CodingKey {
             case kind
@@ -67,6 +83,11 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case hideIgnoredRegionsOverride
             case scenes
             case layouts
+            case speechCleanup
+            case focusRegion
+            case trimLeadingMasterSeconds
+            case trimTrailingMasterSeconds
+            case sourceSessionDirectory
         }
 
         private enum Kind: String, Codable {
@@ -80,6 +101,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case cleanupPreset
             case scenes
             case titleCardLength
+            case improveDraft
         }
 
         public init(from decoder: Decoder) throws {
@@ -148,6 +170,15 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                     seconds: try container.decode(Double.self, forKey: .durationSeconds),
                     atSeconds: try container.decode(Double.self, forKey: .atSeconds)
                 )
+            case .improveDraft:
+                self = .improveDraft(
+                    speechCleanup: try container.decodeIfPresent(Bool.self, forKey: .speechCleanup) ?? false,
+                    focusRegion: try container.decodeIfPresent(CompositeRect.self, forKey: .focusRegion),
+                    hideIgnoredRegions: try container.decodeIfPresent(Bool.self, forKey: .hideIgnoredRegions),
+                    trimLeadingMasterSeconds: try container.decodeIfPresent(Double.self, forKey: .trimLeadingMasterSeconds),
+                    trimTrailingMasterSeconds: try container.decodeIfPresent(Double.self, forKey: .trimTrailingMasterSeconds),
+                    sourceSessionDirectory: try container.decodeIfPresent(String.self, forKey: .sourceSessionDirectory)
+                )
             }
         }
 
@@ -199,6 +230,21 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 try container.encode(Kind.titleCardLength, forKey: .kind)
                 try container.encode(seconds, forKey: .durationSeconds)
                 try container.encode(atSeconds, forKey: .atSeconds)
+            case let .improveDraft(
+                speechCleanup,
+                focusRegion,
+                hideIgnoredRegions,
+                trimLeadingMasterSeconds,
+                trimTrailingMasterSeconds,
+                sourceSessionDirectory
+            ):
+                try container.encode(Kind.improveDraft, forKey: .kind)
+                if speechCleanup { try container.encode(true, forKey: .speechCleanup) }
+                try container.encodeIfPresent(focusRegion, forKey: .focusRegion)
+                try container.encodeIfPresent(hideIgnoredRegions, forKey: .hideIgnoredRegions)
+                try container.encodeIfPresent(trimLeadingMasterSeconds, forKey: .trimLeadingMasterSeconds)
+                try container.encodeIfPresent(trimTrailingMasterSeconds, forKey: .trimTrailingMasterSeconds)
+                try container.encodeIfPresent(sourceSessionDirectory, forKey: .sourceSessionDirectory)
             }
         }
     }
@@ -343,6 +389,37 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
         case let .titleCardLength(seconds, atSeconds):
             guard seconds.isFinite, seconds > 0, atSeconds.isFinite, atSeconds >= 0 else {
                 throw LuttyError.message("A Composite title card length step needs a positive length and a valid start time.")
+            }
+        case let .improveDraft(
+            _,
+            focusRegion,
+            _,
+            trimLeadingMasterSeconds,
+            trimTrailingMasterSeconds,
+            sourceSessionDirectory
+        ):
+            if let focusRegion {
+                guard CompositeProject.isValidNormalizedRect(focusRegion) else {
+                    throw LuttyError.message("Composite draft focusRegion must be a non-empty normalised rectangle within 0...1.")
+                }
+            }
+            if let s = trimLeadingMasterSeconds {
+                guard s.isFinite, s >= 0 else {
+                    throw LuttyError.message("Composite draft trimLeadingMasterSeconds must be finite and non-negative.")
+                }
+            }
+            if let e = trimTrailingMasterSeconds {
+                guard e.isFinite, e > 0 else {
+                    throw LuttyError.message("Composite draft trimTrailingMasterSeconds must be finite and positive.")
+                }
+            }
+            if let s = trimLeadingMasterSeconds, let e = trimTrailingMasterSeconds {
+                guard s < e else {
+                    throw LuttyError.message("Composite draft trimLeadingMasterSeconds (\(s)) must be less than trimTrailingMasterSeconds (\(e)).")
+                }
+            }
+            if let dir = sourceSessionDirectory, dir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw LuttyError.message("Composite draft sourceSessionDirectory must not be empty when specified.")
             }
         }
     }
@@ -538,6 +615,49 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             guard let scene = project.scenes.first(where: { $0.titleCard != nil && abs($0.startSeconds - atSeconds) <= 0.01 })
             else { return project }
             return project.settingTitleCardSeconds(seconds, sceneID: scene.id)
+
+        case let .improveDraft(
+            speechCleanup,
+            focusRegion,
+            hideIgnoredRegions,
+            trimLeadingMasterSeconds,
+            trimTrailingMasterSeconds,
+            sourceSessionDirectory
+        ):
+            let sameSession: Bool = {
+                guard let expected = sourceSessionDirectory?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !expected.isEmpty,
+                      let actual = project.sourceSessionDirectory?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !actual.isEmpty else {
+                    return false
+                }
+                return URL(fileURLWithPath: expected, isDirectory: true).standardizedFileURL.path
+                    == URL(fileURLWithPath: actual, isDirectory: true).standardizedFileURL.path
+            }()
+
+            var proposal = CompositeDraftProposal()
+            if speechCleanup, let voiceID = CompositeDraft.primaryVoiceSourceID(in: project) {
+                proposal.speechCleanupSourceID = voiceID
+                proposal.speechCleanupEdits = CompositeDraft.defaultSpeechCleanup
+            }
+            if sameSession {
+                proposal.leadingSilenceMasterSeconds = trimLeadingMasterSeconds
+                proposal.trailingSilenceMasterSeconds = trimTrailingMasterSeconds
+            }
+            if let focusRegion,
+               let screenSource = project.sources.first(where: { $0.role == .screen && $0.region == nil && !$0.isStillImage }) {
+                proposal.sharedContentSourceID = screenSource.id
+                proposal.sharedContentFocusRegion = focusRegion
+            }
+            if hideIgnoredRegions == true {
+                proposal.hideIgnoredRegions = true
+            }
+
+            var updated = CompositeDraft.apply(proposal, baseline: project, to: project).project
+            if hideIgnoredRegions == false, !updated.ignoreRegions.isEmpty {
+                updated.hideIgnoredRegions = false
+            }
+            return updated
         }
     }
 }
