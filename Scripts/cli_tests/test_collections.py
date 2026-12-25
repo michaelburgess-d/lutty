@@ -72,11 +72,10 @@ def collections(cli, root):
     call("source", "Autumn", film, "--title", "Autumn Film")
     credited_proof = root / "proof-credited.pdf"
     credited = call("proof", "Autumn", credited_proof, "--page", "a5", "--captions", "--credits")
-    # Only the credited film's pages change. The PDF keeps each picture's JPEG as it is.
+    # Only the credited film's picture changes. The PDF keeps each JPEG as it is, once for the film's two equal pages.
     drawn, plain = (re.findall(rb"\xff\xd8\xff.*?\xff\xd9(?=\s*endstream)", d, re.S) for d in (credited_proof.read_bytes(), data))
-    assert credited["count"] == len(drawn) == len(plain) == 4
-    assert [a != b for a, b in zip(plain, drawn)] == [
-        p["file"] == cli_path(film) for p in call("show", "Autumn")["pictures"]]
+    assert credited["count"] == 4 and len(drawn) == len(plain) == 3
+    assert [a != b for a, b in zip(plain, drawn)] == [True, False, False]
     call("undo")
 
     # One film's look reaches its own pictures only, in the files as well as the model.

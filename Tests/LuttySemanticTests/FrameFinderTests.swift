@@ -299,7 +299,7 @@ struct FrameFinderTests {
 private func expectProofMatchesPreview(_ original: MediaCollection, renderer: CollectionRenderer, in dir: URL) async throws {
     var collection = original
     let film = try #require(collection.sources.first)
-    try collection.updateSource(film.id) { $0.credit = FrameCredit(title: "Film", scale: 3) }
+    try collection.updateSource(film.id) { $0.credit = FrameCredit(title: "Film", scale: 1.5) }
     var options = CollectionProofOptions()
     options.page = .a5
     options.captioned = true
