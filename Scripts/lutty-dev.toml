@@ -11,7 +11,8 @@ strip = true
 debug_info = "none"
 sign_identity = "-"
 verify_sign_in_fast = false
-load_limit = 12.0
+# Off: the Mac-wide build slots (lock.py) already limit parallel builds. Above 0, a busy Mac adds up to 60 s to every build.
+load_limit = 0
 
 [toolchain]
 clt_path = "/Library/Developer/CommandLineTools"

@@ -38,7 +38,7 @@ All build, static check, test, model, and release workflows go through `Scripts/
 - **Build slots and disk.** `Scripts/dev` runs at most two builds or test runs at once across all worktrees on a Mac (`LUTTY_BUILD_SLOTS`), and refuses to start with less than 25 GB free (`LUTTY_MIN_FREE_GB`).
 - **Run the whole suite serially.** Parallel runs can hang on AVFoundation reads; serial runs of the same tests finish in seconds. Unfiltered `Scripts/test.sh fast` automatically splits pure-CPU suites (parallel, phase 1) from AVFoundation/media/serial suites (serial, phase 2), and `LUTTY_SERIAL_TESTS=1` forces a single serial pass. Only the coordinator runs the whole suite or `Scripts/test_cli.py`.
 - **Stop anything that runs too long.** Give up on a filtered test run after 5 minutes. A test using a full core for minutes is hung or doing too much: kill it, find the test, and bound it or move it to a script.
-- **Check load before building.** `uptime` should show a load average below about 12. If it doesn't, wait.
+- **Don't wait for a low load average.** The build slots above already limit how much runs at once. Just start the build.
 - **Rebuild only what changed.** Workspace code is split across Workspace.swift and its extensions in LuttyApp. Group related changes before rebuilding the app.
 
 On the 12-core Mac mini, the coordinator can start with two independent four-job build slots in separate worktrees, with the default `.build` in each. Keep tests serial inside each suite and use measured load and completion times to adjust the slots. Build releases on any Mac whose Command Line Tools match an entry in `release_toolchains` in `Scripts/lutty-dev.toml`. `Scripts/dev doctor` reports whether this one does. [Development handoff](Plans/development-resume.md)
