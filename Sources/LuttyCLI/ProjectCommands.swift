@@ -1149,6 +1149,7 @@ enum ProjectCommands {
         var outputs: [[String: Any]] = []
         let libraryURLs = state.styleURLs
 
+        let requestedAt = Date().timeIntervalSinceReferenceDate
         for (index, spec) in specs.enumerated() {
             let sourceURL = URL(fileURLWithPath: spec.sourcePath)
             guard FileManager.default.isReadableFile(atPath: sourceURL.mediaFile.path) else {
@@ -1210,7 +1211,8 @@ enum ProjectCommands {
                 )
                 // Sets and carousels pick their own presets, so only a plain export says what the person used last.
                 if settings.mode == .presets {
-                    LastExportPresets.record(spec.presetID, kind: GradeEngine.isVideo(sourceURL) ? .video : .photo)
+                    LastExportPresets.record(spec.presetID, kind: GradeEngine.isVideo(sourceURL) ? .video : .photo,
+                                             requestedAt: requestedAt)
                 }
                 specOutputs.append(targetURL)
                 outputs.append([

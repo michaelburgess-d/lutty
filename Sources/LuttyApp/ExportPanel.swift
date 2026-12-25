@@ -165,6 +165,8 @@ enum ExportAspect: String, CaseIterable {
 struct AppExportJob: Identifiable {
     enum Status: String { case waiting, rendering, done, failed, cancelled }
     let id = UUID()
+    /// When it was asked for, or last retried.
+    var requestedAt = Date().timeIntervalSinceReferenceDate
     let source: URL
     var destination: URL
     /// What to render. A finished export keeps only its receipt, so a done row releases its grade; failed and
