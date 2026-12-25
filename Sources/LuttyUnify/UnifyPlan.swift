@@ -103,9 +103,140 @@ public struct UnifyPlan: Codable, Equatable, Sendable {
         public var comparison: Comparison?
         /// Whole beats this segment's slot spans when Beat Sync is applied.
         public var beats: Int?
+        /// Short plain-English reason shown in shot details when Edit for Me chose this shot.
+        public var reason: String?
+        /// Whether this shot is pinned (Kept) across future Edit for Me runs.
+        public var kept: Bool
 
         /// Overlap with the previous segment.
         public var overlapIn: Double { index > 0 && transition.overlaps ? transitionSeconds : 0 }
+
+        public init(
+            index: Int,
+            kind: Kind,
+            item: Int? = nil,
+            source: String? = nil,
+            start: Double,
+            duration: Double,
+            transition: UnifyTransition,
+            transitionSeconds: Double,
+            fadeIn: Double,
+            fadeOut: Double,
+            sourceStart: Double? = nil,
+            sourceDuration: Double? = nil,
+            motion: Motion? = nil,
+            grading: Grading? = nil,
+            look: UnifyLook? = nil,
+            lookTitle: String,
+            brightness: UnifyBrightness? = nil,
+            caption: String? = nil,
+            card: UnifyCard? = nil,
+            backdropItem: Int? = nil,
+            playsAudio: Bool,
+            audio: AudioEdits? = nil,
+            comparison: Comparison? = nil,
+            beats: Int? = nil,
+            reason: String? = nil,
+            kept: Bool = false
+        ) {
+            self.index = index
+            self.kind = kind
+            self.item = item
+            self.source = source
+            self.start = start
+            self.duration = duration
+            self.transition = transition
+            self.transitionSeconds = transitionSeconds
+            self.fadeIn = fadeIn
+            self.fadeOut = fadeOut
+            self.sourceStart = sourceStart
+            self.sourceDuration = sourceDuration
+            self.motion = motion
+            self.grading = grading
+            self.look = look
+            self.lookTitle = lookTitle
+            self.brightness = brightness
+            self.caption = caption
+            self.card = card
+            self.backdropItem = backdropItem
+            self.playsAudio = playsAudio
+            self.audio = audio
+            self.comparison = comparison
+            self.beats = beats
+            self.reason = reason
+            self.kept = kept
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case index, kind, item, source, start, duration, transition, transitionSeconds
+            case fadeIn, fadeOut, sourceStart, sourceDuration, motion, grading, look, lookTitle
+            case brightness, caption, card, backdropItem, playsAudio, audio, comparison, beats
+            case reason, kept
+        }
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            self.init(
+                index: try values.decode(Int.self, forKey: .index),
+                kind: try values.decode(Kind.self, forKey: .kind),
+                item: try values.decodeIfPresent(Int.self, forKey: .item),
+                source: try values.decodeIfPresent(String.self, forKey: .source),
+                start: try values.decode(Double.self, forKey: .start),
+                duration: try values.decode(Double.self, forKey: .duration),
+                transition: try values.decode(UnifyTransition.self, forKey: .transition),
+                transitionSeconds: try values.decode(Double.self, forKey: .transitionSeconds),
+                fadeIn: try values.decode(Double.self, forKey: .fadeIn),
+                fadeOut: try values.decode(Double.self, forKey: .fadeOut),
+                sourceStart: try values.decodeIfPresent(Double.self, forKey: .sourceStart),
+                sourceDuration: try values.decodeIfPresent(Double.self, forKey: .sourceDuration),
+                motion: try values.decodeIfPresent(Motion.self, forKey: .motion),
+                grading: try values.decodeIfPresent(Grading.self, forKey: .grading),
+                look: try values.decodeIfPresent(UnifyLook.self, forKey: .look),
+                lookTitle: try values.decode(String.self, forKey: .lookTitle),
+                brightness: try values.decodeIfPresent(UnifyBrightness.self, forKey: .brightness),
+                caption: try values.decodeIfPresent(String.self, forKey: .caption),
+                card: try values.decodeIfPresent(UnifyCard.self, forKey: .card),
+                backdropItem: try values.decodeIfPresent(Int.self, forKey: .backdropItem),
+                playsAudio: try values.decode(Bool.self, forKey: .playsAudio),
+                audio: try values.decodeIfPresent(AudioEdits.self, forKey: .audio),
+                comparison: try values.decodeIfPresent(Comparison.self, forKey: .comparison),
+                beats: try values.decodeIfPresent(Int.self, forKey: .beats),
+                reason: try values.decodeIfPresent(String.self, forKey: .reason),
+                kept: try values.decodeIfPresent(Bool.self, forKey: .kept) ?? false
+            )
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(index, forKey: .index)
+            try container.encode(kind, forKey: .kind)
+            try container.encodeIfPresent(item, forKey: .item)
+            try container.encodeIfPresent(source, forKey: .source)
+            try container.encode(start, forKey: .start)
+            try container.encode(duration, forKey: .duration)
+            try container.encode(transition, forKey: .transition)
+            try container.encode(transitionSeconds, forKey: .transitionSeconds)
+            try container.encode(fadeIn, forKey: .fadeIn)
+            try container.encode(fadeOut, forKey: .fadeOut)
+            try container.encodeIfPresent(sourceStart, forKey: .sourceStart)
+            try container.encodeIfPresent(sourceDuration, forKey: .sourceDuration)
+            try container.encodeIfPresent(motion, forKey: .motion)
+            try container.encodeIfPresent(grading, forKey: .grading)
+            try container.encodeIfPresent(look, forKey: .look)
+            try container.encode(lookTitle, forKey: .lookTitle)
+            try container.encodeIfPresent(brightness, forKey: .brightness)
+            try container.encodeIfPresent(caption, forKey: .caption)
+            try container.encodeIfPresent(card, forKey: .card)
+            try container.encodeIfPresent(backdropItem, forKey: .backdropItem)
+            try container.encode(playsAudio, forKey: .playsAudio)
+            try container.encodeIfPresent(audio, forKey: .audio)
+            try container.encodeIfPresent(comparison, forKey: .comparison)
+            try container.encodeIfPresent(beats, forKey: .beats)
+            try container.encodeIfPresent(reason, forKey: .reason)
+            if kept {
+                try container.encode(kept, forKey: .kept)
+            }
+        }
     }
 
     /// An isolated read error for one input file, reported alongside global warnings (UX-292).

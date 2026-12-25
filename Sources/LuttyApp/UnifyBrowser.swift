@@ -126,6 +126,24 @@ struct UnifyBrowser: View {
                 .luttyBannerTooltip("In This Reel", detail: selectionSummary)
             otherFolders
         } trailing: {
+            if !unify.selection.isEmpty || !visible.isEmpty {
+                PreviewTopStripButton(
+                    compactButtons ? nil : (unify.isEditingForMe ? "Editing…" : "Edit for Me"),
+                    systemImage: "sparkles",
+                    accessibilityLabel: "Edit for Me"
+                ) {
+                    workspace.runUnifyEditForMe()
+                }
+                .fixedSize()
+                .disabled(unify.isEditingForMe || workspace.unifyEditForMePool.isEmpty)
+                .accessibilityIdentifier("lutty.unify.editForMe")
+                .optionTooltip(
+                    "Edit for Me",
+                    detail: unify.keptShotCount > 0
+                        ? "Rebuild the rest of the reel from your files while keeping pinned shots unchanged."
+                        : "Make a first cut from the files in the reel, or the selected ones, leaving out rejects, blur, shake and near duplicates."
+                )
+            }
             if !unify.selection.isEmpty {
                 PreviewTopStripButton(
                     compactButtons ? nil : "Add All Shown (\(visible.count))",
@@ -322,6 +340,16 @@ struct UnifyBrowser: View {
                     ) {
                         unify.add(visible)
                     }
+                    LuttyIconButton(
+                        title: unify.isEditingForMe ? "Editing for Me…" : "Edit for Me",
+                        systemImage: "sparkles",
+                        detail: "Make a first cut from these files, leaving out rejects, blur, shake and near duplicates.",
+                        showsTitle: true
+                    ) {
+                        workspace.runUnifyEditForMe()
+                    }
+                    .disabled(unify.isEditingForMe || workspace.unifyEditForMePool.isEmpty)
+                    .accessibilityIdentifier("lutty.unify.empty.editForMe")
                     LuttyIconButton(
                         title: "Choose a Template First",
                         systemImage: "sparkles.rectangle.stack",
@@ -808,11 +836,18 @@ private struct UnifyStatusStrip: View {
         return unify.stillError
     }
 
+    private var remainingPlanWarnings: [String] {
+        guard let warnings = unify.plan?.warnings else { return [] }
+        guard let notice = unify.editForMeNotice else { return warnings }
+        return warnings.filter { $0 != notice }
+    }
+
     private var hasAnyContent: Bool {
         planningError != nil || previewError != nil || frameError != nil
+            || unify.editForMeNotice != nil
             || unify.activeOrientationMismatch != nil
             || !failedURLs.isEmpty
-            || !(unify.plan?.warnings.isEmpty ?? true)
+            || !remainingPlanWarnings.isEmpty
     }
 
     var body: some View {
@@ -856,6 +891,15 @@ private struct UnifyStatusStrip: View {
                     )
                 }
 
+                if let notice = unify.editForMeNotice {
+                    LuttyBanner(
+                        severity: .info,
+                        message: notice,
+                        dismissal: .dismiss { unify.dismissEditForMeNotice() }
+                    )
+                    .accessibilityIdentifier("lutty.unify.statusStrip.editForMeNotice")
+                }
+
                 if let mismatch = unify.activeOrientationMismatch {
                     orientationMismatchPill(mismatch)
                 }
@@ -864,7 +908,8 @@ private struct UnifyStatusStrip: View {
                     failedFilesRow(failedURLs)
                 }
 
-                if let warnings = unify.plan?.warnings, let first = warnings.first {
+                if let first = remainingPlanWarnings.first {
+                    let warnings = remainingPlanWarnings
                     let summary = warnings.count > 1 ? "\(first) (and \(warnings.count - 1) more)" : first
                     Label(summary, systemImage: "exclamationmark.triangle.fill")
                         .font(LuttyTheme.captionFont)

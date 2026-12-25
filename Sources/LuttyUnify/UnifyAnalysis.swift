@@ -13,6 +13,12 @@ public struct UnifyProject: Sendable {
     public var items: [UnifyItem]
     public var soundtrack: UnifySoundtrack?
     public var plan: UnifyPlan
+
+    public init(items: [UnifyItem], soundtrack: UnifySoundtrack?, plan: UnifyPlan) {
+        self.items = items
+        self.soundtrack = soundtrack
+        self.plan = plan
+    }
 }
 
 public extension Unify {

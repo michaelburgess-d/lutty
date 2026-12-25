@@ -208,6 +208,44 @@ def saved_grades(cli, root):
     graded, original = rgb(warm, 480, 270), rgb(plain, 480, 270)
     assert graded != original and graded[0] - graded[2] > original[0] - original[2], (graded, original)
 
+    # Edit for Me via CLI: rejects stay out, deterministic, kept shots survive unchanged,
+    # total length matches plan accounting within one frame, too little material isn't repeated, and `run` renders it.
+    cli.call("media", "select", dark)
+    cli.call("media", "mark", "reject")
+    cli.call("media", "select", bright)
+    cli.call("media", "mark", "pick")
+    edit_opts = dumps({"targetSeconds": 6, "transition": "cut"})
+    edit_first = cli.call("unify", "plan", bright, clip, dark, "--edit-for-me", "--options", edit_opts)
+    edit_second = cli.call("unify", "plan", bright, clip, dark, "--edit-for-me", "--options", edit_opts)
+    assert edit_first["plan"] == edit_second["plan"] and edit_first["inputs"] == edit_second["inputs"]
+    assert edit_first["editForMe"] is True
+    assert str(dark) not in edit_first["inputs"], edit_first["inputs"]
+    assert str(bright) in edit_first["inputs"], edit_first["inputs"]
+    assert abs(edit_first["plan"]["duration"] - 6.0) <= 1.0 / edit_first["plan"]["fps"] + 1e-6, edit_first["plan"]
+    assert edit_first["reasons"] and all(seg.get("reason") for seg in edit_first["plan"]["segments"]), edit_first
+
+    kept_opts = dumps({
+        "targetSeconds": 6,
+        "transition": "cut",
+        "shots": {str(clip): {"kept": True, "sourceStart": 0.5, "duration": 1.5, "reason": "Kept clip"}},
+    })
+    kept_plan = cli.call("unify", "plan", bright, clip, dark, "--edit-for-me", "--options", kept_opts)
+    assert len(kept_plan["keptShots"]) == 1 and kept_plan["keptShots"][0]["file"] == str(clip), kept_plan
+    kept_seg = next(seg for seg in kept_plan["plan"]["segments"] if seg["source"] == str(clip))
+    assert kept_seg.get("kept") is True
+    assert abs(kept_seg["sourceStart"] - 0.5) < 1e-6 and abs(kept_seg["duration"] - 1.5) < 1e-6, kept_seg
+
+    scarce_plan = cli.call("unify", "plan", bright, clip, "--edit-for-me",
+                           "--options", dumps({"targetSeconds": 60, "transition": "cut"}))
+    assert len(scarce_plan["inputs"]) == 2 and len(set(scarce_plan["inputs"])) == 2, scarce_plan
+    assert scarce_plan["plan"]["duration"] < 30 and scarce_plan.get("notice"), scarce_plan
+
+    edit_movie = root / "edit-for-me.mp4"
+    rendered = cli.call("unify", "run", edit_movie, bright, clip, dark, "--edit-for-me",
+                        "--options", dumps({"draft": True, "targetSeconds": 6, "transition": "cut"}))
+    assert str(dark) not in rendered["inputs"] and rendered["editForMe"] is True and rendered["reasons"], rendered
+    check_movie(rendered, rendered["plan"])
+
 
 @scenario(name="unify-frame", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("unify",), legacy_suite="extension")
 def frame(cli, root):
