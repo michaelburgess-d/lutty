@@ -294,7 +294,7 @@ extension Workspace {
             } else if entry.media.count > 1 {
                 return "Clips (\(entry.media.count) files) · \(entry.label)"
             } else {
-                return "Clip · \(entry.label)"
+                return entry.label
             }
         case .mediaEdit, .stream, nil:
             return EditHistoryLabelFormatter.actionTitle(for: entry)
@@ -566,6 +566,7 @@ extension Workspace {
         if !notes.isEmpty { applyHistoryNotes(notes) }
         applyHistorySnapshots(application.snapshots)
         if let order = application.order { saveFinishOrder(order) }
+        if let clocks = application.clocks { saveCameraClocks(clocks) }
         let lost = applyHistoryMembership(application.membership)
         let affected = Set(application.grades.keys)
             .union(application.moments.keys)

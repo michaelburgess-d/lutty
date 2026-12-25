@@ -758,7 +758,7 @@ extension Workspace {
         case .current: [selection]
         case .selected: pictures.filter { batchSelection.contains($0) }
         case .filtered: visibleMedia
-        case .picked: pickedMedia
+        case .picked: finishPicks
         }
         if !scoped.isEmpty, exportMediaIncompatibleCount(for: effectiveID, in: scoped) == scoped.count {
             if let activeUserPreset {
@@ -823,7 +823,7 @@ extension Workspace {
         case .current: sources = [selection]
         case .selected: sources = pictures.filter { batchSelection.contains($0) }
         case .filtered: sources = visibleMedia
-        case .picked: sources = pickedMedia
+        case .picked: sources = finishPicks
         }
         let preflightReport = modelPreflightReport(for: sources)
         if preflightReport.isFullyBlocked {

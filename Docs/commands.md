@@ -281,6 +281,9 @@ Generated from `Command.all` in the `lutty-cli` contract. Run `Scripts/dev docs`
 ## media
 
 - `media add PATH...`
+- `media clock list`
+- `media clock match REFERENCE OTHER`
+- `media clock reset`
 - `media copy create [--name NAME] [--file PATH]`
 - `media copy delete --name NAME [--file PATH]`
 - `media copy list [--file PATH]`

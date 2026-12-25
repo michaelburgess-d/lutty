@@ -875,10 +875,17 @@ enum ProjectCommands {
         case "picked":
             let snapshot = try await opened.libraryStore.loadSnapshot()
             let marks = snapshot.marks ?? [:]
-            return allResolved.compactMap { entry in
+            let picks = allResolved.compactMap { entry -> URL? in
                 let key = LibraryPathKey.normalizedFilePath(entry.url.path)
                 return marks[key] == .pick ? entry.url : nil
             }
+            guard picks.count > 1 else { return picks }
+            let savedOrder = snapshot.profileGridOrder?[CameraClocks.finishOrderKey] ?? []
+            let unordered = CameraClocks.unorderedPicks(picks, savedOrder: savedOrder)
+            let metadata: [URL: MediaMetadata] = unordered.count > 1
+                ? await CameraClocks.readDates(for: unordered)
+                : [:]
+            return CameraClocks(snapshot.cameraClocks).orderedPicks(picks, savedOrder: savedOrder) { metadata[$0] }
         default:
             throw CLIError.usage("Scope must be selected, picked, or all.")
         }
@@ -1242,7 +1249,7 @@ enum ProjectCommands {
 
         let unifyProject: UnifyProject
         do {
-            unifyProject = try await Unify.prepare(sources, options: commit.options)
+            unifyProject = try await Unify.prepare(sources, options: commit.options, cameraClocks: state.resolvedCameraClocks)
         } catch {
             throw CLIError.failed("E_UNIFY", error.localizedDescription)
         }
@@ -1533,7 +1540,8 @@ enum ProjectCommands {
 
             if !missingAny {
                 let sources = commit.files.map { UnifySource(url: $0) }
-                if let prepared = try? await Unify.prepareCollectingIssues(sources, options: commit.options) {
+                let clocks = CameraClocks((try? await opened.libraryStore.loadGlobalState())?.cameraClocks)
+                if let prepared = try? await Unify.prepareCollectingIssues(sources, options: commit.options, cameraClocks: clocks) {
                     shotCount = prepared.plan.segments.count
                     durationSeconds = prepared.plan.duration
                     hasFailedItems = !prepared.plan.itemIssues.isEmpty
