@@ -275,7 +275,7 @@ package actor ModelStore {
             return URL(fileURLWithPath: override, isDirectory: true).standardizedFileURL
         }
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support", directoryHint: .isDirectory)
+            ?? URL.homeDirectory.appending(path: "Library/Application Support", directoryHint: .isDirectory)
         return appSupport.appending(path: "Lutty/Models", directoryHint: .isDirectory).standardizedFileURL
     }
 

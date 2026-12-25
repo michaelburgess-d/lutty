@@ -267,6 +267,18 @@ public struct CompositeOverlayTextSpec: Codable, Hashable, Sendable {
     }
 }
 
+extension CompositeLayout {
+    /// Pictures placed on the layout whose files are gone.
+    public func missingImagePaths() -> [String] {
+        (customParts ?? []).compactMap { part in
+            guard case let .image(path, _) = part.content, !part.isHidden,
+                  !FileManager.default.fileExists(atPath: RecordLayoutAssetStore.resolveAssetURL(path).path)
+            else { return nil }
+            return path
+        }
+    }
+}
+
 /// User-added standalone image or text overlay layer rendered alongside `CompositeSlot`s in unified Z-order.
 public struct CompositeOverlayPart: Codable, Hashable, Identifiable, Sendable {
     public enum Content: Codable, Hashable, Sendable {
