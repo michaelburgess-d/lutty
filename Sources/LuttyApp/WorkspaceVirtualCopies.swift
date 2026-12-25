@@ -295,25 +295,6 @@ extension Workspace {
         return nil
     }
 
-    /// Whether the current selection is a virtual copy whose original file's edit can be compared against.
-    var canCompareWithOriginalEdit: Bool {
-        guard activeProject?.kind == .mediaEdit,
-              let selection, VirtualCopyKey.isCopy(selection.path) else { return false }
-        return true
-    }
-
-    /// The original file's current edit when comparing a virtual copy with its original, or nil otherwise.
-    func originalEditCompareGrade() -> Grade? {
-        guard canCompareWithOriginalEdit, let selection else { return nil }
-        let originalFile = selection.mediaFile
-        var original = resolvedGrade(for: originalFile)
-        if original.autoMode.resolved(for: originalFile, input: original.input) != .off,
-           original.autoAdjustment == nil {
-            original.autoAdjustment = cachedAutoAdjustment(for: originalFile, grade: original)
-        }
-        return original
-    }
-
     /// Deletes the saved edits of copies that left while their files stayed. They stay in memory for Undo.
     func forgetVirtualCopies(_ removed: Set<URL>) {
         let gone = removed.filter { VirtualCopyKey.isCopy($0.path) && !removed.contains($0.mediaFile) }

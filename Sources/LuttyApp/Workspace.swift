@@ -1641,7 +1641,6 @@ final class Workspace: ObservableObject {
             }
             if isVideo,
                (oldValue == "normalized") != (compareMode == "normalized")
-                || (oldValue == "originalEdit") != (compareMode == "originalEdit")
                 || (compareMode != nil && previousSection?.isAudioScope == true) {
                 refreshAudioMix()
             }
@@ -1651,7 +1650,7 @@ final class Workspace: ObservableObject {
 
     func toggleSectionCompare(_ scope: SectionCompareScope) {
         let previous = activeSectionCompare
-        let wasGlobalAudioCompare = compareMode == "normalized" || compareMode == "originalEdit"
+        let wasGlobalNormalized = compareMode == "normalized"
         if compareMode != nil {
             compareMode = nil
         }
@@ -1659,7 +1658,7 @@ final class Workspace: ObservableObject {
         if isVideo,
            previous?.isAudioScope == true
             || activeSectionCompare?.isAudioScope == true
-            || wasGlobalAudioCompare {
+            || wasGlobalNormalized {
             refreshAudioMix()
         }
         requestViewerRedraw()
@@ -1861,19 +1860,6 @@ final class Workspace: ObservableObject {
     var currentAutoAdjustment: AutoAdjustment? {
         if hasCurrentAuto, let adjustment = grade.autoAdjustment { return adjustment }
         return autoResults[autoKey]
-    }
-    func cachedAutoAdjustment(for file: URL, grade: Grade) -> AutoAdjustment? {
-        let video = GradeEngine.isVideo(file)
-        let rawStill = !video && file.pathExtension.lowercased() == "arw"
-        let key = AutoAnalysisKey(
-            source: file, modified: mediaDates[file],
-            input: grade.input.supported(for: file), mode: grade.autoMode,
-            technical: video ? grade.technicalLook?.id : nil,
-            rawLensCorrection: !rawStill || grade.geometry.rawLensCorrection,
-            retouch: grade.retouch,
-            retouchOperations: grade.retouchOperations
-        )
-        return autoResults[key]
     }
     private var needsAutoAnalysis: Bool {
         guard let selection else { return false }

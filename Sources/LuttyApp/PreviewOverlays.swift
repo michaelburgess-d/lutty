@@ -208,11 +208,7 @@ struct PreviewOverlays: ViewModifier {
             return activeModeBar
         }
         if let compare = workspace.compareMode {
-            let label = switch compare {
-            case "creative": "Before Styles"
-            case "originalEdit": "Original’s Edit"
-            default: "Original"
-            }
+            let label = compare == "creative" ? "Before Styles" : "Original"
             return .passive(label, systemImage: "rectangle.lefthalf.filled")
         }
         if workspace.previewFullscreen {
@@ -590,18 +586,6 @@ struct PreviewControls: View {
                     }
                 }
                 .disabled(compareDisabled)
-                if workspace.canCompareWithOriginalEdit {
-                    Button {
-                        workspace.compareMode = workspace.compareMode == "originalEdit" ? nil : "originalEdit"
-                    } label: {
-                        if workspace.compareMode == "originalEdit" {
-                            Label("Original’s Edit", systemImage: "checkmark")
-                        } else {
-                            Text("Original’s Edit")
-                        }
-                    }
-                    .disabled(compareDisabled)
-                }
                 if workspace.compareMode != nil {
                     Divider()
                     Button("Return to Edited") {
@@ -904,15 +888,11 @@ private struct CompareControl: View {
         }
         let active = workspace.compareMode != nil
         let highlighted = active || holdState.pulsing
-        let accessibilityValue = switch workspace.compareMode {
-        case "creative": "Showing before styles"
-        case "originalEdit": "Showing original’s edit"
-        case .some: "Showing original"
-        case nil: "Showing edited"
-        }
-        let tooltipDetail = disabledReason ?? (workspace.canCompareWithOriginalEdit
-            ? "Hold to see the original, hold ⇧ for before styles, or right-click to compare with the original’s edit."
-            : "Hold to see the original, or hold ⇧ and press to see it before styles only.")
+        let accessibilityValue = workspace.compareMode == "creative"
+            ? "Showing before styles"
+            : (active ? "Showing original" : "Showing edited")
+        let tooltipDetail = disabledReason
+            ?? "Hold to see the original, or hold ⇧ and press to see it before styles only."
 
         CompareControlLabel(active: active, highlighted: highlighted)
             .opacity(disabledReason != nil ? LuttyTheme.disabledOpacity : 1)
@@ -987,31 +967,18 @@ private struct CompareControl: View {
         LuttyNativeMenu.addItem(
             to: menu,
             title: CompareKeys.title("Compare to Original", .compareNormalized, in: settings.shortcuts),
-            checked: workspace.compareMode == "normalized",
             enabled: !isDisabled,
             toolTip: disabledReason
         ) {
-            toggleLatch(mode: "normalized", switching: true)
+            toggleLatch(mode: "normalized")
         }
         LuttyNativeMenu.addItem(
             to: menu,
             title: CompareKeys.title("Compare Before Styles", .compareCreative, in: settings.shortcuts),
-            checked: workspace.compareMode == "creative",
             enabled: !isDisabled,
             toolTip: disabledReason
         ) {
-            toggleLatch(mode: "creative", switching: true)
-        }
-        if workspace.canCompareWithOriginalEdit {
-            LuttyNativeMenu.addItem(
-                to: menu,
-                title: "Compare to Original’s Edit",
-                checked: workspace.compareMode == "originalEdit",
-                enabled: !isDisabled,
-                toolTip: disabledReason ?? "Show the original file’s current edit instead of this copy’s."
-            ) {
-                toggleLatch(mode: "originalEdit", switching: true)
-            }
+            toggleLatch(mode: "creative")
         }
         if workspace.compareMode != nil {
             LuttyNativeMenu.addSeparator(to: menu)
@@ -1023,20 +990,15 @@ private struct CompareControl: View {
         return menu
     }
 
-    private func toggleLatch(mode: String, switching: Bool = false) {
-        if switching ? workspace.compareMode == mode : workspace.compareMode != nil {
+    private func toggleLatch(mode: String) {
+        if workspace.compareMode != nil {
             holdState.latched = false
             workspace.compareMode = nil
             announce("Showing edited")
         } else {
             holdState.latched = true
             workspace.compareMode = mode
-            let message = switch mode {
-            case "creative": "Showing before styles"
-            case "originalEdit": "Showing original’s edit"
-            default: "Showing original"
-            }
-            announce(message)
+            announce(mode == "creative" ? "Showing before styles" : "Showing original")
         }
     }
 
