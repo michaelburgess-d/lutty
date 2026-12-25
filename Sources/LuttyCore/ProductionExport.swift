@@ -1282,8 +1282,8 @@ public enum ProductionExport {
                     grade: exportGrade, engine: engine, loudness: loudness, includeLocation: effectiveVideoLocation,
                     includeMetadata: includeVideoMetadata,
                     audioCalibration: &audioCalibration, stallTimeout: stallTimeout ?? .seconds(45),
-                    usesExternalFinalizingWatchdog: stallTimeout != nil,
                     precomputedAudio: clipReference?.audio.isEmpty == false ? clipReference?.audio : nil,
+                    usesExternalFinalizingWatchdog: stallTimeout != nil,
                     progress: progress, onActivity: onActivity)
                 warnings = smartMaskWarnings + write.warnings
                 expected = .plan(plan, isVideo: true, audioTracks: write.audioTracks, segments: video.ownerSegments,
