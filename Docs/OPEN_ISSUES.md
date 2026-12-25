@@ -43,8 +43,6 @@ None of this has been seen in the open app.
 - **Clip Sequences** exports aren't added to the Shared list, so their film gets no kept copy.
 - **No kept copy** is made when the card is already gone as the share is recorded, or for an original that was relinked without one. A file changed before its first copy loses the earlier version.
 - **Undo after reopening a relinked item** leaves the list on the new place. A Relink choice isn't remembered if the project's drive is away.
-- **`shared remove`** deletes the last original without a warning. The app does warn.
-- **`shared list` straight after `export wait`** can miss the newest entry.
 - **`shared.json`** is limited to 8 MB.
 - **Kept copies haven't been tested** with real cards, exFAT, FAT file times after a time-zone change, or a damaged list replaced during clean-up.
 
@@ -124,8 +122,8 @@ None of this has been seen in the open app.
 ## Replacing a passage and Drafts (Plan 167) · 25 December 2026
 
 - **Replace Screen:** a replacement video moved in Finder isn't followed; use Relink. A replaced range left over a gap has no special handling.
-- **Replace Voice:** Audio Match and Level Dialogue still measure the old words. Captions over a replaced passage are refused: export the video, then transcribe that file. Reel and Composite exports refuse these clips: export the clip first.
-- **Replace Voice recording:** if the microphone is unplugged or the disk fills during a take, Lutty says so but deletes the unfinished take. Pressing Stop can drop the last moment of a take. Both are next on Protect's list.
+- **Replace Voice:** Captions over a replaced passage are refused: export the video, then transcribe that file. Reel and Composite exports refuse these clips: export the clip first.
+- **Replace Voice recording** was tested with a generated source, not a real microphone.
 - **Replace Screen, Replace Voice and Drafts** haven't been tried in the running app, including recording.
 
 ## Clip Sequences, DJI drones and guides · 25 December 2026

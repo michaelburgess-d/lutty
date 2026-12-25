@@ -222,16 +222,11 @@ final class ReplaceVoiceController: ObservableObject {
                             self.recordedSeconds = elapsed
                         }
                     },
-                    onInterrupt: { [weak self, weak workspace] detail in
+                    onInterrupt: { [weak self, weak workspace] _ in
                         Task { @MainActor [weak self, weak workspace] in
-                            guard let self else { return }
-                            await self.recorder.cancel()
-                            self.clearRecordingState(workspace: workspace)
-                            self.errorMessage = FailureText(
-                                doing: "record a voice take",
-                                unaffected: "Your clip’s sound wasn’t changed.",
-                                reason: FailureText.plain(detail)
-                            ).text
+                            // Keeps what was recorded. The take says why it ended.
+                            guard let self, let workspace else { return }
+                            self.stopRecording(workspace: workspace)
                         }
                     }
                 )
@@ -276,12 +271,19 @@ final class ReplaceVoiceController: ObservableObject {
                 self.candidateDuration = take.durationSeconds
                 self.candidateIsRecorded = true
                 self.sourceStart = 0
-                self.errorMessage = nil
+                self.errorMessage = take.interruption.map {
+                    FailureText(
+                        doing: "finish recording",
+                        unaffected: "You still have everything recorded until then. Listen to it, then keep it or try again.",
+                        reason: FailureText.plain($0)
+                    ).text
+                }
                 self.syncPreview(workspace: workspace)
             } catch is CancellationError {
                 await self.recorder.cancel()
                 self.clearRecordingState(workspace: workspace)
             } catch {
+                await self.recorder.cancel()
                 self.clearRecordingState(workspace: workspace)
                 self.errorMessage = FailureText(
                     doing: "finish recording",

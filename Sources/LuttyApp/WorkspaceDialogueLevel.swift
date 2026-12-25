@@ -110,6 +110,7 @@ extension Workspace {
         }
 
         let capturedTimeline = grade.timeline
+        let capturedTakes = grade.audio.measuredVoiceReplacements
         let name = source.itemName
         let runtime = DialogueLevelRegistry.runtime(for: self)
         runtime.clear(cancelJob: true)
@@ -140,6 +141,7 @@ extension Workspace {
                 let measured = try await DialogueLevelling.analyze(
                     url: source,
                     timeline: capturedTimeline,
+                    voiceReplacements: capturedTakes,
                     onProgress: { [weak self] completed, total in
                         Task { @MainActor [weak self] in
                             guard let self else { return }
@@ -166,7 +168,8 @@ extension Workspace {
                 outcome,
                 source: source,
                 fingerprint: fingerprint,
-                capturedTimeline: capturedTimeline
+                capturedTimeline: capturedTimeline,
+                capturedTakes: capturedTakes
             )
         }
         runtime.task = task
@@ -216,7 +219,8 @@ extension Workspace {
         _ outcome: Result<DialogueLevelling.Result, Error>,
         source: URL,
         fingerprint: SourceFingerprint,
-        capturedTimeline: TimelineEdits
+        capturedTimeline: TimelineEdits,
+        capturedTakes: [VoiceReplacement]
     ) {
         let runtime = DialogueLevelRegistry.existing(for: self)
         let job = runtime?.delayedJob
@@ -256,7 +260,8 @@ extension Workspace {
         }
 
         guard selection == source,
-              grade.timeline == capturedTimeline else {
+              grade.timeline == capturedTimeline,
+              grade.audio.measuredVoiceReplacements == capturedTakes else {
             job?.cancel(detail: "Stopped because the clip or timeline changed.")
             reportDialogueLevelOvertaken(source: source)
             return
@@ -291,7 +296,7 @@ extension Workspace {
     /// Playing, scrubbing and picking a shot are fine while measuring; only an edit to the timeline stops it.
     private func reportDialogueLevelOvertaken(source: URL) {
         guard selection == source else { return }
-        reportDialogueLevel("Dialogue wasn’t levelled because the timeline changed meanwhile. Try again.")
+        reportDialogueLevel("Dialogue wasn’t levelled because the clip changed meanwhile. Try again.")
     }
 
     private func reportDialogueLevel(_ message: String) {

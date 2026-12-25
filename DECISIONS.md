@@ -20,6 +20,14 @@ Standing decisions for Lutty. Read this before planning, coordinating or releasi
 ## 2. Releases
 
 - **Releases go to the network share, and to GitHub when the owner asks (2026-12-22).** Use `Scripts/dev release shared --version vX.Y.Z`, which publishes to `~/Shared/lutty` (the SMB share named `Shared`). Never publish to `/Users/Shared/Lutty` or `~mjburgess/Public`. GitHub uses `Scripts/dev release github`. A release runs every command-line scenario.
+- **v2.3.0 comes first, with a feature freeze (2026-12-25).** The owner wants a polished Mac release before anything new, iPhone work included. Streams only finish and fix. It needs:
+  1. The open merges and agreed fault fixes on `main`.
+  2. Hiding learners proven, including on a one-hour class. If it fails, v2.3.0 refuses exports that use Hide Others.
+  3. The new screens checked by the coordinator in the running app.
+  4. The full test suite passing on the exact release commit.
+  5. The owner's own checks: pasting into WhatsApp, importing from the iPhone, the drone, and a Replace Voice take with a real microphone.
+
+  Waiting for v2.4: clip exports in the Shared list (`clip-exports-shared-history`), drafts when photos arrive (`drafts-on-arrival`), and named chapters.
 - **Toolchain (2026-12-22).** Command Line Tools must match `release_toolchains` in `Scripts/lutty-dev.toml`, now 27.0 or 27.2. `Scripts/dev doctor` checks. Don't upgrade the dev Mac for this: use another linked Mac, such as mac01-mjb.
 
 ## 3. Macs
@@ -68,7 +76,7 @@ Standing decisions for Lutty. Read this before planning, coordinating or releasi
 - **Never make the owner join the camera's own Wi-Fi,** on the phone or the Mac. The camera joins a network the owner already uses: home Wi-Fi, or the iPhone's hotspot when out.
 - **The newest photo comes first (2026-12-25),** ahead of five-star ones, which are one step away.
 - **Lutty reacts when the camera is connected.** A card opens a fast pick, look and send page. Remote control opens a shooting page. Features come before transfer speed.
-- **Lutty Snap, the iPhone app (2026-12-25),** handles iPhone photos and clips first, then the Sony's: [Plan 190](Plans/190-lutty-snap-iphone-NEXT.md). The owner's phone can be plugged in for testing. The paid Apple developer account is bought when the two-week trial starts, not before.
+- **Lutty Snap, the iPhone app (2026-12-25),** handles iPhone photos and clips first, then the Sony's: [Plan 190](Plans/190-lutty-snap-iphone-NEXT.md). The owner's phone can be plugged in for testing. The paid Apple developer account is bought when the two-week trial starts, not before. **Deferred until v2.3.0 is released.**
 - **Sony checks on the real camera** are listed in [`camera-checks.md`](Plans/sony-a7c2/camera-checks.md). Development doesn't wait for them.
 - **DJI Avata 2 (2026-12-25).** Lutty only reads the drone, never writes to it or controls it, and never shows its serial number. Build [Plan 184](Plans/184-drone-footage-NEXT.md). Plans 185 and 186 wait, because the owner's clips need neither.
 

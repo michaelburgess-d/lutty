@@ -121,6 +121,9 @@ public extension Array where Element == VoiceReplacement {
 public extension AudioEdits {
     var hasVoiceReplacements: Bool { !voiceReplacements.isEmpty }
 
+    /// The replaced voices to measure: none once the clip's sound is removed, when their files no longer matter.
+    var measuredVoiceReplacements: [VoiceReplacement] { removed ? [] : voiceReplacements }
+
     /// Inserts or updates `replacement`, clearing any existing replacement with the same ID or overlapping range.
     mutating func setVoiceReplacement(_ replacement: VoiceReplacement) {
         voiceReplacements.removeAll { existing in
