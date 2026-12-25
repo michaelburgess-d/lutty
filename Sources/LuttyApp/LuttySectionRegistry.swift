@@ -199,6 +199,7 @@ enum LuttySectionRegistry {
         .group("styles.layer.maskRefine", .page(.looks)),
         .group("styles.controls.light", .page(.looks)),
         .group("styles.controls.color", .page(.looks)),
+        .group("styles.controls.colour.more", .page(.looks)),
         .group("styles.controls.rgb", .page(.looks)),
         .group("styles.controls.detail", .page(.looks)),
         .group("styles.autoNotes", .page(.looks)),

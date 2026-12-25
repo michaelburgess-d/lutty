@@ -657,6 +657,20 @@ struct BatchPanel: View {
                 .accessibilityValue(localState.showEnhanceSteps ? "Expanded" : "Collapsed")
 
                 Spacer(minLength: 4)
+
+                LuttyIconButton(
+                    title: "Update Remembered Tweaks",
+                    systemImage: "arrow.triangle.2.circlepath",
+                    detail: "Copies your latest remembered tweaks onto target files that use Normalise Source. One Undo restores them all.",
+                    showsTitle: true
+                ) {
+                    workspace.updatePersonalAuto(for: targets, scope: .batch)
+                }
+                .disabled(targets.isEmpty || workspace.isAnyBatchApplyRunning || workspace.personalAutoBatchUpdating)
+            }
+
+            if let batchSummary = workspace.personalAutoBatchSummary {
+                LuttyRowNote(batchSummary)
             }
 
             if localState.showEnhanceSteps {

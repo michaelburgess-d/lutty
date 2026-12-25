@@ -10,7 +10,7 @@
 
 Photos, Video, Reel, Record, Lessons and Collections are activities. Use contextual entry points and focused views. **Opening one video, trimming and sharing it must take no extra steps.** The same applies to a quick camera pick, recording a take and saving one frame.
 
-**Core scenarios:** [ten jobs from the owner's own work](scenarios/README.md) that Lutty must do extremely well, each with its own tutorial and help. They refine the core and exclude nothing. Films and books (Make Collection) are no longer a priority.
+**Core scenarios:** [ten jobs from the owner's own work](scenarios/README.md) that Lutty must do extremely well, each with its own tutorial and help. They refine the core and exclude nothing. All ten were investigated on 25 December 2026, and [the fixes are in order here](scenarios/investigation.md). Films and books (Make Collection) are no longer a priority.
 
 **In progress:** four [parallel streams](parallel-streams.md), started 25 December 2026.
 
@@ -48,7 +48,7 @@ NEXT is the active backlog across these stages. Release scope is decided separat
 | [148 · Photographic quality](148-raw-development-NEXT.md) | Improve detail, highlights, lens correction and automatic perspective where results justify it. |
 | [145 · Stabilisation](145-stabilisation-NEXT.md) | Reduce shake while retaining deliberate motion. |
 | [146 · Intelligent Reels](146-intelligent-reels-NEXT.md) | Suggest an editable cut, keep pinned choices and deliver it with the other approved formats in Finish Shoot. |
-| [184 · Drone footage](184-drone-footage-NEXT.md), [185 · D-Log M colour](185-dlog-m-colour-NEXT.md) and [186 · Flight stabilisation](186-flight-stabilisation-NEXT.md) | Import from the Avata 2, open flat clips with natural colour and smooth them from recorded motion. Start with the [drone checks](dji-avata-2/camera-checks.md). |
+| [184 · Drone footage](184-drone-footage-NEXT.md) | Plug in the Avata 2, pick a flight and send a clip. [Measured on the real drone](dji-avata-2/hardware-log.md). Colour for flat clips ([185](185-dlog-m-colour-NEXT.md)) and stabilising from flight data ([186](186-flight-stabilisation-NEXT.md)) are deferred, because the owner's clips need neither. |
 
 ## Recording and teaching
 

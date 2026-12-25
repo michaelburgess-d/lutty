@@ -453,19 +453,29 @@ public struct StyleMaskOverlay: Equatable, @unchecked Sendable {
     public var previewMatte: CGImage?
     /// Revision stamp identifying `previewMatte` for `Equatable` render keys.
     public var previewMatteID: UInt64?
+    /// Optional preview-only selective-colour mask highlight; ignored by export.
+    public var colourHighlight: ColourHighlightOverlay?
 
-    public init(layerID: UUID, mode: MaskOverlayMode, previewMatte: CGImage? = nil, previewMatteID: UInt64? = nil) {
+    public init(
+        layerID: UUID = UUID(),
+        mode: MaskOverlayMode = .off,
+        previewMatte: CGImage? = nil,
+        previewMatteID: UInt64? = nil,
+        colourHighlight: ColourHighlightOverlay? = nil
+    ) {
         self.layerID = layerID
         self.mode = mode
         self.previewMatte = previewMatte
         self.previewMatteID = previewMatteID
+        self.colourHighlight = colourHighlight
     }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.layerID == rhs.layerID &&
             lhs.mode == rhs.mode &&
             lhs.previewMatteID == rhs.previewMatteID &&
-            lhs.previewMatte === rhs.previewMatte
+            lhs.previewMatte === rhs.previewMatte &&
+            lhs.colourHighlight == rhs.colourHighlight
     }
 }
 

@@ -21,6 +21,7 @@ extension Workspace {
             || brushEditing
             || depthSession.isPickingFocus
             || depthSession.depthMaskPickLayerID != nil
+            || colourPickOverlayActive
             || depthSession.cinematicFocus.isPickingSubject
             || (page == .text && selectedTextOverlay != nil)
     }

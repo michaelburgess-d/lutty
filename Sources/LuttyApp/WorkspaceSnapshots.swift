@@ -45,6 +45,7 @@ extension Workspace {
         var next = savedGrade(snapshot.edit, for: file)
         next.layerStyles = importedLayerStyles
         next.timeline.rippleDelete = before.timeline.rippleDelete
+        next.lookLink = LinkedLooks.linkAfterRestoring(next, over: before)
         let sourceTime = before.timeline.sourceTime(at: playhead, sourceDuration: sourceDuration)
         let last = editHistory.availability(.undo).entry?.id
         applyGradeChanges([EditHistoryChange(media: file, before: before, after: next)], grades: [file: next],

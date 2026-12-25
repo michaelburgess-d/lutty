@@ -3592,17 +3592,43 @@
     },
     {
       "kind": "workspaceMethod",
+      "id": "Workspace.linkLooks",
+      "where": "Sources/LuttyApp/WorkspaceEditing.swift:762",
+      "cli": [
+        "look link"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.unlinkLooks",
+      "where": "Sources/LuttyApp/WorkspaceEditing.swift:804",
+      "cli": [
+        "look unlink"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
       "id": "Workspace.savePersonalAuto",
       "where": "Sources/LuttyApp/WorkspacePersonalAuto.swift:438",
       "cli": [
         "auto bias save-from",
         "auto bias set"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "auto bias save-from is lock-free/read-only and does not offer an --apply-here option to carry the nudge out of Picture sliders into item autoBias as one undoable edit.",
-      "decision": "extend",
-      "reason": "Proposal: add optional --apply-here (with WorkspaceHistory recording) to auto bias save-from if parity with app 'Make This My Auto' is wanted."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "workspaceMethod",
@@ -4602,6 +4628,38 @@
       "where": "Sources/LuttyCore/AutomationWorkflow.swift:765",
       "cli": [
         "edit reel-cover",
+        "automation apply",
+        "automation run"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "selectiveColours",
+      "where": "Sources/LuttyWorkflow/AutomationWorkflow.swift:1026",
+      "cli": [
+        "picture colour add",
+        "picture colour set",
+        "picture colour remove",
+        "automation apply",
+        "automation run"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "brightnessCurve",
+      "where": "Sources/LuttyWorkflow/AutomationWorkflow.swift:1027",
+      "cli": [
+        "picture curve",
         "automation apply",
         "automation run"
       ],
@@ -8038,6 +8096,16 @@
       "inCLIdoc": true
     },
     {
+      "id": "look link",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "look links",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "look list",
       "inCapabilities": true,
       "inCLIdoc": true
@@ -8054,6 +8122,11 @@
     },
     {
       "id": "look select",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "look unlink",
       "inCapabilities": true,
       "inCLIdoc": true
     },
@@ -8734,6 +8807,31 @@
     },
     {
       "id": "picture reset",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture colour list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture colour add",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture colour set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture colour remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture curve",
       "inCapabilities": true,
       "inCLIdoc": true
     },

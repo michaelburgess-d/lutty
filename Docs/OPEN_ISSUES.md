@@ -2,15 +2,35 @@
 
 This file lists what is still open. Delivered work is in [CHANGELOG.md](CHANGELOG.md).
 
+## Serious faults found by the scenario investigation · 25 December 2026
+
+All are described in [what to fix first](../Plans/scenarios/investigation.md), with the evidence. Each line goes when its fix reaches `main`.
+
+- **Don't share a tidied class recording.** With Hide Others on, learners' faces and names can still appear full size. Being fixed on `stream/recording`.
+- **Cutting a break out of a class** can leave minutes of black picture, reported as a success. Being fixed on `stream/recording`.
+- **Cutting one file of a take** puts camera and screen out of step, without a warning. Being fixed on `stream/recording`.
+- **An unsaved Live Stream project can close without asking,** and lose its slides, content and layout. Save the project before a class. Being fixed on `stream/recording`.
+- **The shared screen can freeze on air** while Lutty says all is well. Being fixed on `stream/recording`.
+- **The Zoom advice is wrong.** Leave "Optimize for video clip" off when sharing code.
+- **A failed export can report success** to the command line, and one export never ended. Being fixed on `stream/protect`.
+- **The command line can't undo** looks, Auto or light and colour changes it made in a project. Being fixed on `stream/protect`.
+- **Drone clips:** Lutty offers to stabilise clips the drone already steadied, which makes them worse. Silent clips are marked down when finding Moments. Originals dragged out of Media still hold the location and serial number.
+- **WhatsApp exports of 60 fps clips look soft,** because every frame is kept in a small file. Being fixed on `stream/shoot`.
+- **Style & Send orders two cameras by file name,** not by the time taken. Being fixed on `stream/shoot`.
+
 ## Style & Send: files, carousel and Reel (Plan 149) · 25 December 2026
 
 - **The export notice comes too early:** when files and a Reel are exported together, it appears once the files are done, before the Reel is.
 - **Key names:** a few in Style & Send still say Photo when the set has videos.
-- **Match Light can turn a neutral picture green,** because it copies the subject's colour as well as the light. Being fixed on `stream/shoot`.
 - **Slow to show on reopening:** tiles stayed empty for over six seconds after reopening a project, on a very busy Mac. Time it once on a quiet one.
 - **Needs a person:** dragging a tile, its right-click menu, a single video, and a set of 300 files.
 - **Holding ⌥←** refreshes the whole set once for every key repeat.
 - **Not tested:** sending, Stop, Retry, quitting while a Reel is being prepared and switching project have no automated test. Speed with a large set or 4K clips is unknown.
+
+## Linked looks, colour changes and Remembered Tweaks (Plans 153, 151 and 92) · 25 December 2026
+
+- **Not seen in the app yet:** the link menus, picking a colour, Show Area, the curve, and the tweak chips, suggestion and settings.
+- **Remembered Tweaks:** its last rework was tested but not reviewed. Turning Normalise Source off after Auto stops the tweaks applying. A failed save when dismissing a suggestion isn't reported.
 
 ## Collections (Plan 179) · 25 December 2026
 

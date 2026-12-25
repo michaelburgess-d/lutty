@@ -218,6 +218,7 @@ extension Workspace {
         }
         var changes: [EditHistoryChange] = []
         var grades: [URL: Grade] = [:]
+        var enhanceBaselines: [(url: URL, result: EnhanceResult, outcomes: [EnhanceOutcome], grade: Grade)] = []
         var receipts: [EnhanceReceipt] = []
         var applied: [EnhanceStep: Int] = [:]
         var unchanged = 0, keptNewer = 0
@@ -260,6 +261,7 @@ extension Workspace {
             }
             changes.append(change)
             grades[url] = next
+            enhanceBaselines.append((url: url, result: result, outcomes: outcomes, grade: next))
             if automation.recordingAsset == url {
                 let steps = outcomes.filter {
                     ($0.state == .applied || $0.state == .ok) && ($0.step != .level || !keepFraming)
@@ -317,6 +319,15 @@ extension Workspace {
             if reopenCrop { cancelCrop() }
             applyGradeChanges(changes, grades: grades, label: "Enhance Selection", scope: .batch, enhance: recording)
             if reopenCrop, page == .picture { beginCrop() }
+            for entry in enhanceBaselines {
+                recordEnhancePersonalAutoBaseline(
+                    result: entry.result,
+                    acceptedOutcomes: entry.outcomes,
+                    nextGrade: entry.grade,
+                    asset: entry.url,
+                    countsForSuggestions: false
+                )
+            }
             for receipt in receipts { enhanceReceipts[receipt.asset] = receipt }
             // Receipts are a session convenience; keep the store bounded, as the Enhance control does.
             while enhanceReceipts.count > 64,
@@ -332,7 +343,8 @@ extension Workspace {
             parts.append("Enhance changed nothing in the \(total) selected \(total == 1 ? "file" : "files").")
         } else {
             let steps = EnhanceStep.allCases.compactMap { step in applied[step].map { "\(step.barTitle) \($0)" } }
-            parts.append("Enhanced \(changes.count) of \(total) selected files (\(steps.joined(separator: ", "))). "
+            let made = steps.isEmpty ? "remembered tweaks" : steps.joined(separator: ", ")
+            parts.append("Enhanced \(changes.count) of \(total) selected files (\(made)). "
                 + "Undo restores them all.")
         }
         if unchanged > 0 { parts.append("\(unchanged) already looked fine or had those steps off.") }

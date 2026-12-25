@@ -113,6 +113,7 @@ extension Workspace {
         if !returned.isEmpty {
             removedMedia.removeAll(where: returned.contains)
             media = files
+            unlinkStaleReturningLooks(for: files.filter(returned.contains), excludingFromExisting: returned)
             if selection == nil { select(files.first(where: returned.contains)) }
         }
         scheduleProjectSidecarSave()

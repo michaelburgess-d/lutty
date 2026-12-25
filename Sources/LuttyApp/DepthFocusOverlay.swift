@@ -194,7 +194,7 @@ struct DepthFocusOverlay: View {
 
     /// Converts a SwiftUI top-left viewport point into normalized `[0, 1]^2` top-left oriented source coordinates
     /// matching `DepthMap.sampleDepth(atNormalizedSourcePoint:)` and `SmartMaskOverlay`.
-    private static func viewportToSourcePoint(
+    static func viewportToSourcePoint(
         _ viewPoint: CGPoint,
         mapping: Workspace.SmartMaskViewportMapping
     ) -> CGPoint? {

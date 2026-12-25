@@ -532,3 +532,21 @@ def edit_snapshots(cli, root):
     cli.call("edit", "snapshot", "delete", "--name", "First")
     cli.call("history", "undo")
     assert [s["name"] for s in cli.call("edit", "snapshot", "list")["snapshots"]] == ["First"]
+
+    # A snapshot with another look takes the file out of its link, and leaves the others alone.
+    other = folder / "linked.png"
+    shutil.copyfile(photo, other)
+    cli.call("media", "add", other)
+    strengths = lambda: [cli.call("grade", "show", "--file", file)["strength"] for file in (photo, other)]
+    cli.call("media", "select", photo)
+    cli.call("look", "select", "warm", "--strength", 0.5)
+    cli.call("edit", "snapshot", "create", "--name", "Half", "--file", photo)
+    cli.call("look", "link", photo, other)
+    # The same look again, so the link stays.
+    cli.call("picture", "set", '{"contrast":0.3}', "--file", photo)
+    cli.call("edit", "snapshot", "restore", "--name", "Half", "--file", photo)
+    assert len(cli.call("look", "links")) == 1
+    cli.call("look", "select", "warm", "--strength", 0.25)
+    assert strengths() == [0.25, 0.25]
+    cli.call("edit", "snapshot", "restore", "--name", "Half", "--file", photo)
+    assert strengths() == [0.5, 0.25] and cli.call("look", "links") == []
