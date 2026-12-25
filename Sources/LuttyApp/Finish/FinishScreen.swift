@@ -318,7 +318,7 @@ final class FinishScreen: ObservableObject {
 
     // MARK: - The set
 
-    var isReading: Bool { !workspace.libraryMarksLoaded || isReadingDates }
+    var isReading: Bool { !workspace.libraryMarksLoaded || (isReadingDates && photos.isEmpty) }
     func metadata(for url: URL) -> MediaMetadata? { metadataCache[url] }
     /// The grid: every photo, or the ones worth a second look.
     var shown: [URL] { checking.map { list in photos.filter(Set(list).contains) } ?? photos }
@@ -357,17 +357,26 @@ final class FinishScreen: ObservableObject {
     func refresh() {
         guard isOpen || !pending.isEmpty else { return }
         let wasSingle = isSingle
+        var missingDates: [URL] = []
         if isOpen, workspace.libraryMarksLoaded {
-            let missingDates = picksNeedingDates(in: workspace.pickedMedia)
+            missingDates = picksNeedingDates(in: workspace.pickedMedia)
             if !missingDates.isEmpty {
                 startReadingDates(missingDates)
-                // Wait for capture dates before showing or shifting the order under the pointer.
-                return
+                // Before any tiles are shown, wait for capture dates so the initial order is chronological.
+                // Once tiles are already showing, keep them visible and editable until the new ones' dates arrive.
+                if photos.isEmpty { return }
             } else if isReadingDates {
                 isReadingDates = false
             }
         }
-        let now = workspace.libraryMarksLoaded ? workspace.finishPicks : []
+        let waiting = Set(missingDates).subtracting(photos)
+        let now: [URL] = if !workspace.libraryMarksLoaded {
+            []
+        } else if waiting.isEmpty {
+            workspace.finishPicks
+        } else {
+            workspace.finishPicks.filter { !waiting.contains($0) }
+        }
         if isOpen, now != photos {
             let before = shown
             photos = now
@@ -403,7 +412,7 @@ final class FinishScreen: ObservableObject {
         let unordered = CameraClocks.unorderedPicks(picks, savedOrder: workspace.finishOrder)
         guard unordered.count > 1 else { return [] }
         return unordered.filter { url in
-            workspace.mediaCatalog.metadata(for: url) == nil
+            workspace.mediaCatalog.confirmedMetadata(for: url) == nil
                 && metadataCache[url] == nil
                 && !workspace.mediaCatalog.unreadable.contains(url)
                 && !metadataUnreadable.contains(url)
@@ -418,32 +427,18 @@ final class FinishScreen: ObservableObject {
         isReadingDates = true
         let files = missing
         metadataTask = Task { [weak self] in
-            let reading = Task.detached(priority: .userInitiated) { () -> ([URL: MediaMetadata], [URL]) in
-                var found: [URL: MediaMetadata] = [:]
-                var failed: [URL] = []
-                for start in stride(from: 0, to: files.count, by: 50) {
-                    guard !Task.isCancelled else { break }
-                    let chunk = Array(files[start..<min(files.count, start + 50)])
-                    do {
-                        let batch = try await MediaMetadataReader.readCatalog(chunk)
-                        found.merge(batch) { $1 }
-                        for url in chunk where found[url] == nil {
-                            failed.append(url)
-                        }
-                    } catch {
-                        for url in chunk {
-                            guard !Task.isCancelled else { break }
-                            do { found[url] = try await MediaMetadataReader.read(url) }
-                            catch { failed.append(url) }
-                        }
-                    }
-                }
-                return (found, failed)
+            let reading = Task.detached(priority: .userInitiated) {
+                await CameraClocks.readDates(for: files)
             }
-            let result = await withTaskCancellationHandler { await reading.value } onCancel: { reading.cancel() }
+            let found = await withTaskCancellationHandler { await reading.value } onCancel: { reading.cancel() }
             guard !Task.isCancelled, let self else { return }
-            for (url, meta) in result.0 { metadataCache[url] = meta }
-            for url in result.1 { metadataUnreadable.insert(url) }
+            for url in files {
+                if let meta = found[url], meta != MediaMetadata() {
+                    metadataCache[url] = meta
+                } else {
+                    metadataUnreadable.insert(url)
+                }
+            }
             metadataTask = nil
             metadataReading = []
             isReadingDates = false
@@ -680,20 +675,19 @@ final class FinishScreen: ObservableObject {
         }
     }
 
-    func matchCameraClocks(clicked photo: URL) {
+    func clockMatchReference(clicked photo: URL) -> URL {
         let targets = linkTargets(for: photo)
-        let reference = selection.current.flatMap { targets.contains($0) ? $0 : nil } ?? photo
-        workspace.matchCameraClocks(targets: targets, preferredReference: reference) { [weak self] message in
-            self?.say(message)
-            self?.refresh()
-        }
+        return selection.current.flatMap { targets.contains($0) ? $0 : nil }
+            ?? selection.lead.flatMap { targets.contains($0) ? $0 : nil }
+            ?? photo
+    }
+
+    func matchCameraClocks(clicked photo: URL) {
+        workspace.matchCameraClocks(targets: linkTargets(for: photo), preferredReference: clockMatchReference(clicked: photo))
     }
 
     func resetCameraClocks() {
-        workspace.resetCameraClocks { [weak self] message in
-            self?.say(message)
-            self?.refresh()
-        }
+        workspace.resetCameraClocks()
     }
 
     // MARK: - Selecting

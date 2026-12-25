@@ -278,6 +278,12 @@ final class MediaCatalog: ObservableObject {
 
     func metadata(for url: URL) -> MediaMetadata? { entries[url] }
 
+    /// Confirmed native metadata for `url`, excluding provisional Spotlight entries whose dates have no time zone.
+    func confirmedMetadata(for url: URL) -> MediaMetadata? {
+        guard !provisionalURLs.contains(url) else { return nil }
+        return entries[url]
+    }
+
     func setCameraClocks(_ clocks: CameraClocks) {
         guard cameraClocks != clocks else { return }
         cameraClocks = clocks

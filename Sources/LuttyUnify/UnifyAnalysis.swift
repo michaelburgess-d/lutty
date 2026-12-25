@@ -166,14 +166,8 @@ public extension Unify {
             let crop = grade.cropBounds(in: CGRect(origin: .zero, size: size))
             let luma = engine.unifyMeanLuma(engine.render(proxy, with: grade, includeText: false)) ?? 0.45
             let fallbackDate = stillDate(url, properties: properties)
-            let date: Date?
-            if !cameraClocks.isEmpty,
-               let metadata = try? await MediaMetadataReader.read(url),
-               let corrected = cameraClocks.correctedCaptureDate(for: metadata) {
-                date = corrected
-            } else {
-                date = fallbackDate
-            }
+            let metadata = try? await MediaMetadataReader.read(url)
+            let date = cameraClocks.correctedCaptureDate(for: metadata) ?? fallbackDate
             return UnifyItem(url: url, kind: .photo, width: Int(crop.width), height: Int(crop.height),
                              meanLuma: luma, captureDate: date, hasEdits: hasEdits)
         }
@@ -210,11 +204,10 @@ public extension Unify {
         } else {
             speechRanges = nil
         }
+        let metadata = try? await MediaMetadataReader.read(url)
         let date: Date?
-        if !cameraClocks.isEmpty,
-           let metadata = try? await MediaMetadataReader.read(url),
-           let corrected = cameraClocks.correctedCaptureDate(for: metadata) {
-            date = corrected
+        if let captureDate = cameraClocks.correctedCaptureDate(for: metadata) {
+            date = captureDate
         } else {
             date = await videoDate(clip.original, url: url)
         }

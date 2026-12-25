@@ -282,7 +282,7 @@ extension Workspace {
             } else if entry.media.count > 1 {
                 return "Clips (\(entry.media.count) files) · \(entry.label)"
             } else {
-                return "Clip · \(entry.label)"
+                return entry.label
             }
         case .mediaEdit, .stream, nil:
             return EditHistoryLabelFormatter.actionTitle(for: entry)

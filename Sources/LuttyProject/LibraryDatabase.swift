@@ -132,6 +132,7 @@ internal final class LibraryDatabase {
         file rawFile: URL,
         supportedCapabilities: Set<String> = LibraryCapability.supported,
         busyTimeoutMilliseconds: Int32 = 5_000,
+        isReadOnly: Bool = false,
         isInUse: Bool = false
     ) throws {
         guard rawFile.isFileURL else {
@@ -169,6 +170,9 @@ internal final class LibraryDatabase {
         }
 
         if !fileExists {
+            guard !isReadOnly, !isInUse else {
+                throw LibraryStoreError.unavailable("library file does not exist")
+            }
             try Self.createFreshDatabase(
                 at: canonicalFile,
                 in: canonicalDirectory,
@@ -187,9 +191,9 @@ internal final class LibraryDatabase {
             }
         }
 
-        if isInUse {
-            // Lutty has this database open, so it is sound and in its final form. SQLite keeps a reader apart from the
-            // writer, and a connection that can't write never checkpoints or removes the writer's log.
+        if isReadOnly || isInUse {
+            // Read-only and in-use databases open without write access so opening never alters permissions,
+            // schema, or WAL state, and never checkpoints or removes another writer's log.
             var reader: OpaquePointer?
             let result = canonicalFile.withUnsafeFileSystemRepresentation {
                 sqlite3_open_v2($0, &reader, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW, nil)
@@ -1222,7 +1226,8 @@ internal final class LibraryDatabase {
 
     func importSlice(
         _ slice: LibraryFolderSlice,
-        folderDefaults: [String: LibrarySnapshot.FolderSettings] = [:]
+        folderDefaults: [String: LibrarySnapshot.FolderSettings] = [:],
+        cameraClocks: [String: Double]? = nil
     ) throws {
         var batch = LibraryMutationBatch()
 
@@ -1277,6 +1282,10 @@ internal final class LibraryDatabase {
             if let settings = normalizedDefaults[folder] {
                 batch.setFolderDefaults(settings, forFolderPath: folder)
             }
+        }
+
+        if let cameraClocks, !cameraClocks.isEmpty {
+            batch.cameraClocks = .some(cameraClocks)
         }
 
         guard !batch.isEmpty else { return }

@@ -401,12 +401,10 @@ public struct EditHistoryOrderChange: Equatable, Sendable {
 
 /// Per-camera clock offsets before and after matching or resetting them.
 public struct EditHistoryClockChange: Equatable, Sendable {
-    public let media: [URL]
     public let before: CameraClocks
     public let after: CameraClocks
 
-    public init(media: [URL] = [], before: CameraClocks, after: CameraClocks) {
-        self.media = media
+    public init(before: CameraClocks, after: CameraClocks) {
         self.before = before
         self.after = after
     }
@@ -606,7 +604,7 @@ public struct EditHistory: Sendable {
         _ change: EditHistoryClockChange, label: String, at time: ContinuousClock.Instant = .now
     ) -> Bool {
         guard change.before != change.after else { return false }
-        return recordPatches(change.media.map { MediaPatch(media: $0, deltas: [], moments: nil) }, label: label, scope: .media,
+        return recordPatches([], label: label, scope: .media,
                              coalescingKey: nil, gesture: nil, updateLabelOnCoalesce: false, clocks: change, at: time)
     }
 

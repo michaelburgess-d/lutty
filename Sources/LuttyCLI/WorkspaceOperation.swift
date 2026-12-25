@@ -190,9 +190,9 @@ struct WorkspaceOperation {
                 let clocks = state.resolvedCameraClocks
                 let clockOffset = clocks.offset(make: metadata.make, model: metadata.model)
                 info["captured"] = clocks.correctedCaptureDate(for: metadata).map(dateFormat.format)
-                if abs(clockOffset) >= 1e-6 {
+                if let originalDate = metadata.captureDate, abs(clockOffset) >= 1e-6 {
                     info["cameraClockOffsetSeconds"] = clockOffset
-                    info["originalCaptured"] = metadata.captureDate.map(dateFormat.format)
+                    info["originalCaptured"] = dateFormat.format(originalDate)
                 }
                 info["utcOffset"] = metadata.utcOffsetSeconds
                 info["captureTimeAssumesLocalZone"] = metadata.captureTimeAssumesLocalZone

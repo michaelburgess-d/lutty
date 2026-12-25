@@ -1086,8 +1086,9 @@ def camera_stars(cli, root):
                            "--scope", "picked", without_workspace=True)
         assert spawned["mediaCount"] == count, spawned
 
-    # Two cameras with inverted names vs capture times, plus one undated file: picked order follows
-    # corrected capture time, clock match shifts the wrong camera, and undo restores the prior order.
+    # Two cameras with inverted names vs capture times in a non-UTC time zone, plus an undated file
+    # from the corrected camera: picked order follows corrected capture time, clock match shifts the wrong
+    # camera, `unify plan` date order follows the correction, saved order wins for placed files, and undo works.
     day_out = root / "two-cameras"
     day_out.mkdir()
     a_undated = day_out / "a_undated.jpg"
@@ -1095,25 +1096,37 @@ def camera_stars(cli, root):
     c_sony_later = day_out / "c_sony_later.jpg"
     d_iphone_moment = day_out / "d_iphone_moment.jpg"
     e_sony_moment = day_out / "e_sony_moment.jpg"
-    write_jpeg_with_exif(a_undated, width=32, height=24)
-    write_jpeg_with_exif(b_iphone_mid, width=32, height=24, date_original="2026:05:02 11:30:00",
-                         offset_original="+00:00", make="Apple", model="iPhone 16 Pro")
-    write_jpeg_with_exif(c_sony_later, width=32, height=24, date_original="2026:05:02 11:00:00",
-                         offset_original="+00:00", make="SONY", model="ILCE-7CM2")
-    write_jpeg_with_exif(d_iphone_moment, width=32, height=24, date_original="2026:05:02 11:00:00",
-                         offset_original="+00:00", make="Apple", model="iPhone 16 Pro")
-    write_jpeg_with_exif(e_sony_moment, width=32, height=24, date_original="2026:05:02 10:00:00",
-                         offset_original="+00:00", make="SONY", model="ILCE-7CM2")
+    f_late_pick = day_out / "f_late_pick.jpg"
+    write_jpeg_with_exif(a_undated, width=32, height=24, make="SONY", model="ILCE-7CM2")
+    write_jpeg_with_exif(b_iphone_mid, width=32, height=24, date_original="2026:05:02 13:30:00",
+                         offset_original="+02:00", make="Apple", model="iPhone 16 Pro")
+    write_jpeg_with_exif(c_sony_later, width=32, height=24, date_original="2026:05:02 13:00:00",
+                         offset_original="+02:00", make="SONY", model="ILCE-7CM2")
+    write_jpeg_with_exif(d_iphone_moment, width=32, height=24, date_original="2026:05:02 13:00:00",
+                         offset_original="+02:00", make="Apple", model="iPhone 16 Pro")
+    write_jpeg_with_exif(e_sony_moment, width=32, height=24, date_original="2026:05:02 12:00:00",
+                         offset_original="+02:00", make="SONY", model="ILCE-7CM2")
+    write_jpeg_with_exif(f_late_pick, width=32, height=24, date_original="2026:05:02 12:15:00",
+                         offset_original="+02:00", make="SONY", model="ILCE-7CM2")
 
     before_order = ["e_sony_moment.jpg", "c_sony_later.jpg", "d_iphone_moment.jpg", "b_iphone_mid.jpg", "a_undated.jpg"]
     after_order = ["d_iphone_moment.jpg", "e_sony_moment.jpg", "b_iphone_mid.jpg", "c_sony_later.jpg", "a_undated.jpg"]
+    unify_before = ["e_sony_moment.jpg", "c_sony_later.jpg", "d_iphone_moment.jpg", "b_iphone_mid.jpg"]
+    unify_after = ["d_iphone_moment.jpg", "e_sony_moment.jpg", "b_iphone_mid.jpg", "c_sony_later.jpg"]
 
     cli.call("media", "open", day_out)
-    cli.call("media", "mark", "pick", "--scope", "all")
+    # Leave `f_late_pick` unmarked until after a saved Style & Send order exists.
+    cli.call("media", "select", a_undated, b_iphone_mid, c_sony_later, d_iphone_moment, e_sony_moment)
+    cli.call("media", "mark", "pick", "--scope", "selection")
     assert cli.call("media", "clock", "list")["count"] == 0
 
     dry_before = cli.call("export", "batch", root / "picked-before", "--scope", "picked", "--dry-run")
     assert [Path(job["file"]).name for job in dry_before["jobs"]] == before_order, dry_before
+    plan_before = cli.call("unify", "plan", b_iphone_mid, c_sony_later, d_iphone_moment, e_sony_moment,
+                           "--options", json.dumps({"order": "date"}))
+    assert [Path(seg["source"]).name for seg in plan_before["plan"]["segments"]] == unify_before, plan_before
+    iphone_before = next(item for item in plan_before["items"] if item["url"].endswith("/d_iphone_moment.jpg"))
+    assert iphone_before["captureDate"] == "2026-05-02T11:00:00Z", iphone_before
 
     matched = cli.call("media", "clock", "match", d_iphone_moment, e_sony_moment)
     assert matched["offsetSeconds"] == 3600 and matched["cameraName"] == "ILCE-7CM2", matched
@@ -1126,16 +1139,29 @@ def camera_stars(cli, root):
 
     dry_after = cli.call("export", "batch", root / "picked-after", "--scope", "picked", "--dry-run")
     assert [Path(job["file"]).name for job in dry_after["jobs"]] == after_order, dry_after
+    plan_after = cli.call("unify", "plan", b_iphone_mid, c_sony_later, d_iphone_moment, e_sony_moment,
+                          "--options", json.dumps({"order": "date"}))
+    assert [Path(seg["source"]).name for seg in plan_after["plan"]["segments"]] == unify_after, plan_after
+    iphone_after = next(item for item in plan_after["items"] if item["url"].endswith("/d_iphone_moment.jpg"))
+    assert iphone_after["captureDate"] == "2026-05-02T11:00:00Z", iphone_after
+
     captured_sort = cli.call("media", "list", "--sort", "captured")
-    assert [Path(item["path"]).name for item in captured_sort["items"]] == after_order, captured_sort
+    assert [Path(item["path"]).name for item in captured_sort["items"]] == [
+        "d_iphone_moment.jpg", "e_sony_moment.jpg", "f_late_pick.jpg",
+        "b_iphone_mid.jpg", "c_sony_later.jpg", "a_undated.jpg",
+    ], captured_sort
     sony_info = cli.call("media", "info", e_sony_moment)
-    assert sony_info["cameraClockOffsetSeconds"] == 3600 and sony_info["captured"].startswith("2026-05-02T11:00:00"), sony_info
+    assert sony_info["cameraClockOffsetSeconds"] == 3600 and sony_info["utcOffset"] == 7200, sony_info
+    assert sony_info["captured"].startswith("2026-05-02T11:00:00"), sony_info
+    # An undated file from a corrected camera does not report a clock offset.
+    undated_info = cli.call("media", "info", a_undated)
+    assert undated_info.get("captured") is None and "cameraClockOffsetSeconds" not in undated_info, undated_info
 
     # Same camera and missing date are rejected clearly.
     cli.call("media", "clock", "match", d_iphone_moment, b_iphone_mid, expected=("E_MEDIA", 1))
     cli.call("media", "clock", "match", d_iphone_moment, a_undated, expected=("E_MEDIA", 1))
 
-    # Undo restores the original order; redo and reset each take one step.
+    # Undo restores the original order; redo restores the offset.
     cli.call("history", "undo")
     assert cli.call("media", "clock", "list")["count"] == 0
     dry_undone = cli.call("export", "batch", root / "picked-undone", "--scope", "picked", "--dry-run")
@@ -1143,12 +1169,27 @@ def camera_stars(cli, root):
 
     cli.call("history", "redo")
     assert cli.call("media", "clock", "list")["offsets"] == {"sony|ilce-7cm2": 3600}
+
+    # A file picked after a Style & Send order was saved is appended after the saved order in corrected time order.
+    ws_data = json.loads(cli.workspace.read_text())
+    ws_data["state"]["profileGridOrder"] = {
+        "style-and-send": [cli_path(c_sony_later), cli_path(b_iphone_mid)],
+    }
+    cli.workspace.write_text(json.dumps(ws_data))
+    cli.call("media", "select", f_late_pick)
+    cli.call("media", "mark", "pick")
+    dry_saved = cli.call("export", "batch", root / "picked-saved", "--scope", "picked", "--dry-run")
+    assert [Path(job["file"]).name for job in dry_saved["jobs"]] == [
+        "c_sony_later.jpg", "b_iphone_mid.jpg",
+        "d_iphone_moment.jpg", "e_sony_moment.jpg", "f_late_pick.jpg", "a_undated.jpg",
+    ], dry_saved
+
     reset = cli.call("media", "clock", "reset")
     assert reset["cleared"] == 1 and cli.call("media", "clock", "list")["count"] == 0
     cli.call("history", "undo")
     assert cli.call("media", "clock", "list")["offsets"] == {"sony|ilce-7cm2": 3600}
 
-    # Project package persists camera clocks and applies them to `project spawn --scope picked`.
+    # Project package persists camera clocks and carries them into `project spawn --scope picked`.
     day_proj = root / "DayOut.luttyproj"
     cli.call("project", "init", day_proj, "--kind", "edit", "--folder", day_out, without_workspace=True)
     cli.call("--project", day_proj, "media", "mark", "pick", "--scope", "all", without_workspace=True)
@@ -1160,7 +1201,13 @@ def camera_stars(cli, root):
     cli.call("--project", day_proj, "project", "spawn", spawned_reel, "--kind", "reel", "--scope", "picked",
              without_workspace=True)
     spawned_status = cli.call("--project", spawned_reel, "project", "media", "status", without_workspace=True)
-    assert [Path(item["absolutePath"]).name for item in spawned_status["items"]] == after_order, spawned_status
+    assert [Path(item["absolutePath"]).name for item in spawned_status["items"]] == [
+        "d_iphone_moment.jpg", "e_sony_moment.jpg", "f_late_pick.jpg",
+        "b_iphone_mid.jpg", "c_sony_later.jpg", "a_undated.jpg",
+    ], spawned_status
+    assert cli.call("--project", spawned_reel, "media", "clock", "list", without_workspace=True)["offsets"] == {
+        "sony|ilce-7cm2": 3600
+    }
 
 
 @scenario(name="media_preview_layout", tier="full", needs_samples=True, needs_extra_samples=True, needs_ffmpeg=False, tags=("layout",))

@@ -312,7 +312,7 @@ private struct FinishTileView: View {
                 finish.unlinkLooks(linkTargets)
             }
         }
-        if finish.workspace.canOfferMatchCameraClocks(targets: linkTargets, preferredReference: finish.selection.current ?? photo) {
+        if finish.workspace.canOfferMatchCameraClocks(targets: linkTargets, preferredReference: finish.clockMatchReference(clicked: photo)) {
             LuttyNativeMenu.addItem(
                 to: menu,
                 title: "Match Camera Clocks",

@@ -14,28 +14,31 @@ extension Workspace {
         !cameraClocks.isEmpty
     }
 
-    /// Metadata already held in memory for `url`, without reading disk on the main actor.
+    /// Confirmed native metadata already held in memory for `url`, excluding provisional Spotlight entries.
     func cachedMetadata(for url: URL) -> MediaMetadata? {
-        mediaCatalog.metadata(for: url) ?? FinishScreen.loaded?.metadata(for: url)
+        mediaCatalog.confirmedMetadata(for: url) ?? FinishScreen.loaded?.metadata(for: url)
     }
 
-    /// Returns `(reference, other)` when exactly two files are selected. The current file is the reference.
+    /// Returns `(reference, other)` when exactly two files are selected.
+    /// The reference is the current file if it is selected, otherwise the lead (in Style & Send) or first path.
     func clockMatchPair(targets: Set<URL>? = nil, preferredReference: URL? = nil) -> (reference: URL, other: URL)? {
         let chosen: Set<URL>
-        let current: URL?
+        let candidate: URL?
         if let targets {
             chosen = targets
-            current = preferredReference ?? selection
+            candidate = preferredReference.flatMap { chosen.contains($0) ? $0 : nil }
+                ?? selection.flatMap { chosen.contains($0) ? $0 : nil }
         } else if FinishScreen.coversWindow, let screen = FinishScreen.loaded {
             chosen = screen.selection.selected
-            current = screen.selection.current ?? screen.selection.lead
+            candidate = screen.selection.current.flatMap { chosen.contains($0) ? $0 : nil }
+                ?? screen.selection.lead
         } else {
             chosen = editPasteTargets
-            current = selection
+            candidate = selection
         }
         guard chosen.count == 2 else { return nil }
         let ordered = chosen.sorted { $0.path < $1.path }
-        let reference = current.flatMap { chosen.contains($0) ? $0 : nil } ?? ordered[0]
+        let reference = candidate.flatMap { chosen.contains($0) ? $0 : nil } ?? ordered[0]
         guard let other = ordered.first(where: { $0 != reference }) else { return nil }
         return (reference, other)
     }
@@ -74,23 +77,15 @@ extension Workspace {
         return nil
     }
 
-    /// Matches the other camera's clock to the reference (current) file's camera, reading any missing
+    /// Matches the other camera's clock to the reference file's camera, reading any missing
     /// metadata off the main actor. Records one undo step and persists to the project library.
-    func matchCameraClocks(
-        targets: Set<URL>? = nil,
-        preferredReference: URL? = nil,
-        onResult: (@MainActor (String) -> Void)? = nil
-    ) {
+    func matchCameraClocks(targets: Set<URL>? = nil, preferredReference: URL? = nil) {
         guard hasActiveProject else {
-            let message = "Open or start a project first."
-            reportWorkflowStatus(message)
-            onResult?(message)
+            reportClockResult("Open or start a project first.")
             return
         }
         guard let pair = clockMatchPair(targets: targets, preferredReference: preferredReference) else {
-            let message = "Select two files from different cameras to match their clocks."
-            reportWorkflowStatus(message)
-            onResult?(message)
+            reportClockResult("Select two files from different cameras to match their clocks.")
             return
         }
         let mountID = projectSession.mountID
@@ -118,9 +113,7 @@ extension Workspace {
                 }
             } catch {
                 guard self.projectSession.mountID == mountID else { return }
-                let message = "Couldn’t read camera details. \(FailureText.plainReason(for: error))"
-                self.reportWorkflowStatus(message)
-                onResult?(message)
+                self.reportClockResult("Couldn’t read camera details. \(FailureText.plainReason(for: error))")
                 return
             }
 
@@ -136,33 +129,17 @@ extension Workspace {
                     self.saveCameraClocks(result.clocks)
                     self.scheduleLibraryWrite()
                 }
-                self.reportWorkflowStatus(result.message)
-                if let onResult {
-                    onResult(result.message)
-                } else if FinishScreen.coversWindow {
-                    FinishScreen.loaded?.say(result.message)
-                }
+                self.reportClockResult(result.message)
             } catch let error as CameraClocks.MatchError {
-                self.reportWorkflowStatus(error.reason)
-                if let onResult {
-                    onResult(error.reason)
-                } else if FinishScreen.coversWindow {
-                    FinishScreen.loaded?.say(error.reason)
-                }
+                self.reportClockResult(error.reason)
             } catch {
-                let message = FailureText.plainReason(for: error)
-                self.reportWorkflowStatus(message)
-                if let onResult {
-                    onResult(message)
-                } else if FinishScreen.coversWindow {
-                    FinishScreen.loaded?.say(message)
-                }
+                self.reportClockResult(FailureText.plainReason(for: error))
             }
         }
     }
 
     /// Clears all camera clock corrections in the active project as one undo step.
-    func resetCameraClocks(onResult: (@MainActor (String) -> Void)? = nil) {
+    func resetCameraClocks() {
         let before = cameraClocks
         guard !before.isEmpty else { return }
         let after = CameraClocks()
@@ -172,11 +149,12 @@ extension Workspace {
         ) else { return }
         saveCameraClocks(after)
         scheduleLibraryWrite()
-        let message = "Camera clock corrections cleared."
+        reportClockResult("Camera clock corrections cleared.")
+    }
+
+    private func reportClockResult(_ message: String) {
         reportWorkflowStatus(message)
-        if let onResult {
-            onResult(message)
-        } else if FinishScreen.coversWindow {
+        if FinishScreen.coversWindow {
             FinishScreen.loaded?.say(message)
         }
     }
@@ -190,14 +168,12 @@ extension Workspace {
     }
 
     /// Invalidates sort/section caches, tooltips, Media Info, Style & Send, and Reel plans after offsets change.
-    func cameraClocksDidChange() {
+    func cameraClocksDidChange(notifyReel: Bool = true) {
         cameraClocksRevision += 1
         mediaCatalog.setCameraClocks(cameraClocks)
         invalidateMediaLists()
-        objectWillChange.send()
-        if unifyLoaded {
+        if notifyReel, unifyLoaded {
             unify.cameraClocksChanged()
         }
-        FinishScreen.loaded?.reelIfLoaded?.cameraClocksChanged()
     }
 }

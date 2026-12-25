@@ -904,6 +904,8 @@ final class UnifyWorkspace: ObservableObject {
     /// redo of an editor edit. Unchanged grades leave the storyboard as it is.
     func gradesChanged() { scheduleRefresh() }
 
+    private var currentCameraClocks: CameraClocks { cameraClocks?() ?? CameraClocks() }
+
     /// Re-plan with updated camera clock corrections so Date order reflects the new offsets.
     func cameraClocksChanged() {
         items.removeAll()
@@ -990,13 +992,16 @@ final class UnifyWorkspace: ObservableObject {
     private func prepare(_ snapshot: Snapshot, reporting: Bool) async throws -> Prepared {
         try snapshot.options.validate()
         let measuresSpeech = snapshot.options.audio.soundtrack != nil && snapshot.options.audio.duck
+        let cameraClocks = snapshot.cameraClocks
         var analyzed: [Source: UnifyItem] = [:]
-        for key in snapshot.keys {
-            if let item = items[key] {
-                let needsSpeech = measuresSpeech && item.hasAudio && item.speechRanges == nil
-                    && !speechMeasuredKeys.contains(key)
-                if !needsSpeech {
-                    analyzed[key] = item
+        if currentCameraClocks == cameraClocks {
+            for key in snapshot.keys {
+                if let item = items[key] {
+                    let needsSpeech = measuresSpeech && item.hasAudio && item.speechRanges == nil
+                        && !speechMeasuredKeys.contains(key)
+                    if !needsSpeech {
+                        analyzed[key] = item
+                    }
                 }
             }
         }
@@ -1007,14 +1012,13 @@ final class UnifyWorkspace: ObservableObject {
         let engine = engine
         let sources = snapshot.sources
         let keys = snapshot.keys
-        let cameraClocks = snapshot.cameraClocks
         let upcoming = OSAllocatedUnfairLock(initialState: missing[...])
         var done = 0
         try await withOrderedAnalysis(limit: Unify.analysisWidth(for: missing.map { sources[$0] }), read: {
             upcoming.withLock { $0.popFirst() }
         }, analyse: { index -> (Int, Result<UnifyItem?, any Error>) in
             // Another plan may have measured it since.
-            if let cached = await self.items[keys[index]] {
+            if await self.currentCameraClocks == cameraClocks, let cached = await self.items[keys[index]] {
                 let alreadyTried = await self.speechMeasuredKeys.contains(keys[index])
                 if !measuresSpeech || !cached.hasAudio || cached.speechRanges != nil || alreadyTried {
                     return (index, .success(cached))
@@ -1041,9 +1045,11 @@ final class UnifyWorkspace: ObservableObject {
                 guard let item = try result.get() else {
                     throw LuttyError.message("\(key.url.lastPathComponent) could not be read.")
                 }
-                items[key] = item
-                if measuresSpeech && item.hasAudio {
-                    speechMeasuredKeys.insert(key)
+                if currentCameraClocks == cameraClocks {
+                    items[key] = item
+                    if measuresSpeech && item.hasAudio {
+                        speechMeasuredKeys.insert(key)
+                    }
                 }
                 analyzed[key] = item
                 if reporting { issues[key.url] = nil }
@@ -1077,7 +1083,9 @@ final class UnifyWorkspace: ObservableObject {
         if reporting, !failed.isEmpty {
             issues.merge(failed) { $1 }
         }
-        touch(healthyKeys)
+        if currentCameraClocks == cameraClocks {
+            touch(healthyKeys)
+        }
         if reporting { status = .planning }
         var soundtrack: UnifySoundtrack?
         if let url = snapshot.options.audio.soundtrack, let stamp = snapshot.soundtrackStamp {

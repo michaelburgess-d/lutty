@@ -138,10 +138,6 @@ public struct CameraClocks: Equatable, Hashable, Codable, Sendable {
         return value
     }
 
-    public func hasOffset(make: String?, model: String?) -> Bool {
-        abs(offset(make: make, model: model)) >= 1e-6
-    }
-
     public func corrected(_ date: Date, make: String?, model: String?) -> Date {
         guard date.timeIntervalSinceReferenceDate.isFinite else { return date }
         let delta = offset(make: make, model: model)
@@ -216,6 +212,23 @@ public struct CameraClocks: Equatable, Hashable, Codable, Sendable {
         guard !savedOrder.isEmpty else { return picks }
         let placed = Set(savedOrder.map(CanonicalPath.standardized))
         return picks.filter { !placed.contains(CanonicalPath.standardized($0.path)) }
+    }
+
+    /// Reads capture metadata in groups of 50 with a 2-second per-file timeout and non-throwing reader
+    /// so one slow or unreadable file never blocks or drops capture dates for the rest.
+    package static func readDates(for files: [URL]) async -> [URL: MediaMetadata] {
+        var found: [URL: MediaMetadata] = [:]
+        found.reserveCapacity(files.count)
+        for start in stride(from: 0, to: files.count, by: 50) {
+            guard !Task.isCancelled else { break }
+            let chunk = Array(files[start..<min(files.count, start + 50)])
+            if let batch = try? await MediaMetadataReader.readCatalog(chunk, reader: { url in
+                (try? await MediaMetadataReader.read(url, timeout: .seconds(2))) ?? MediaMetadata()
+            }) {
+                found.merge(batch) { $1 }
+            }
+        }
+        return found
     }
 
     /// Orders five-star picks for Style & Send and the CLI `picked` scope.

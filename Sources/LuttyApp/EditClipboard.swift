@@ -443,28 +443,43 @@ struct EditClipboardMenuItems: View {
                 workspace.unlinkLooks(pasteTargets)
             }
         }
-        if workspace.canOfferMatchCameraClocks(targets: pasteTargets, preferredReference: copySource) {
-            Button("Match Camera Clocks", systemImage: "clock") {
-                workspace.matchCameraClocks(targets: pasteTargets, preferredReference: copySource)
-            }
-        }
-        if workspace.hasCameraClockCorrections {
-            Button("Reset Camera Clocks", systemImage: "clock.arrow.circlepath") {
-                workspace.resetCameraClocks()
-            }
-        }
     }
 }
 
 /// The Edit menu's copy and paste commands. They paste onto the selection, or onto the file on screen when nothing is
 /// selected.
+@MainActor
 struct EditClipboardCommands: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var finish: FinishScreen
+
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        finish = workspace.finish
+    }
 
     var body: some View {
-        if workspace.loadedExamples, workspace.page.hasEditTargets, !workspace.collectionsActive {
+        let showsClipboard = workspace.loadedExamples && workspace.page.hasEditTargets && !workspace.collectionsActive
+        if showsClipboard {
             Divider()
             EditClipboardMenuItems(workspace: workspace)
+        }
+        if showsClipboard || finish.isOpen {
+            let canMatchClocks = workspace.canOfferMatchCameraClocks()
+            let hasClockCorrections = workspace.hasCameraClockCorrections
+            if !showsClipboard && (canMatchClocks || hasClockCorrections) {
+                Divider()
+            }
+            if canMatchClocks {
+                Button("Match Camera Clocks", systemImage: "clock") {
+                    workspace.matchCameraClocks()
+                }
+            }
+            if hasClockCorrections {
+                Button("Reset Camera Clocks", systemImage: "clock.arrow.circlepath") {
+                    workspace.resetCameraClocks()
+                }
+            }
         }
     }
 }

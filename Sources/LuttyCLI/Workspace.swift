@@ -694,11 +694,9 @@ struct WorkspaceState: Codable {
         let urls = raw.map { URL(fileURLWithPath: $0) }
         let savedOrder = profileGridOrder?[CameraClocks.finishOrderKey] ?? []
         let unordered = CameraClocks.unorderedPicks(urls, savedOrder: savedOrder)
-        let metadata: [URL: MediaMetadata] = if unordered.count > 1 {
-            (try? await MediaMetadataReader.readCatalog(unordered)) ?? [:]
-        } else {
-            [:]
-        }
+        let metadata: [URL: MediaMetadata] = unordered.count > 1
+            ? await CameraClocks.readDates(for: unordered)
+            : [:]
         return resolvedCameraClocks.orderedPicks(urls, savedOrder: savedOrder) { metadata[$0] }.map(\.path)
     }
 }

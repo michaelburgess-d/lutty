@@ -34,9 +34,9 @@ extension FinishScreen {
         guard !others.isEmpty else { return }
         let match = LightMatch(reference: reference)
         lightMatch = match
+        let clocks = workspace.cameraClocks
         lightTask = Task { [weak self] in
             let files = [reference] + others
-            let clocks = workspace.cameraClocks
             let reading = Task.detached(priority: .userInitiated) { await FinishScene.read(files, cameraClocks: clocks) }
             let scenes = await withTaskCancellationHandler { await reading.value } onCancel: { reading.cancel() }
             guard !Task.isCancelled, let self, lightMatch?.id == match.id else { return }

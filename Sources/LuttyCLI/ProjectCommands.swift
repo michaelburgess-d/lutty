@@ -849,11 +849,9 @@ enum ProjectCommands {
             guard picks.count > 1 else { return picks }
             let savedOrder = snapshot.profileGridOrder?[CameraClocks.finishOrderKey] ?? []
             let unordered = CameraClocks.unorderedPicks(picks, savedOrder: savedOrder)
-            let metadata: [URL: MediaMetadata] = if unordered.count > 1 {
-                (try? await MediaMetadataReader.readCatalog(unordered)) ?? [:]
-            } else {
-                [:]
-            }
+            let metadata: [URL: MediaMetadata] = unordered.count > 1
+                ? await CameraClocks.readDates(for: unordered)
+                : [:]
             return CameraClocks(snapshot.cameraClocks).orderedPicks(picks, savedOrder: savedOrder) { metadata[$0] }
         default:
             throw CLIError.usage("Scope must be selected, picked, or all.")
