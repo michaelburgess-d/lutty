@@ -1,5 +1,6 @@
 import CoreImage
 import Foundation
+import LuttyFoundation
 import ImageIO
 
 /// What a crop must keep in one picture. It is found once, and then the crop of any shape costs nothing.
@@ -134,7 +135,7 @@ public extension GradeEngine {
     /// too small or shows only a part.
     func decodedSmallPicture(of photo: URL, longEdge: Int) -> (image: CIImage, fullSize: CGSize)? {
         let isRaw = photo.pathExtension.lowercased() == "arw"
-        if let source = CGImageSourceCreateWithURL(photo as CFURL, nil) {
+        if let source = CGImageSourceCreateWithURL(photo.mediaFile as CFURL, nil) {
             let index = CGImageSourceGetPrimaryImageIndex(source)
             // Only a RAW's built-in picture is large enough. Others may hold a 160 pixel one with black bars.
             let picture = CGImageSourceCreateThumbnailAtIndex(source, index, [

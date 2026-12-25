@@ -4,6 +4,7 @@ import CoreImage
 import LuttyAppServices
 import LuttyCore
 import LuttyDesignSystem
+import LuttyFoundation
 import LuttyProject
 import LuttyUnify
 import SwiftUI
@@ -117,6 +118,12 @@ final class FinishScreen: ObservableObject {
     private var noteTask: Task<Void, Never>?
     private var isRefreshing = false
     private var observers: Set<AnyCancellable> = []
+    /// Capture metadata read off the main actor so Style & Send starts in corrected chronological order.
+    private var metadataCache: [URL: MediaMetadata] = [:]
+    private var metadataUnreadable: Set<URL> = []
+    private var metadataTask: Task<Void, Never>?
+    private var metadataReading: Set<URL> = []
+    @Published private(set) var isReadingDates = false
 
     /// What is known about one photo, and what was drawn from it.
     private struct State {
@@ -247,6 +254,12 @@ final class FinishScreen: ObservableObject {
         workspace.$libraryMarksLoaded.dropFirst().sink { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshSoon() }
         }.store(in: &observers)
+        workspace.$cameraClocksRevision.dropFirst().sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshSoon() }
+        }.store(in: &observers)
+        workspace.$profileGridOrderRevision.dropFirst().sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshSoon() }
+        }.store(in: &observers)
         // Going somewhere else from a menu leaves the screen, so nothing changes unseen underneath it.
         workspace.$page.dropFirst().removeDuplicates().sink { [weak self] _ in
             MainActor.assumeIsolated { if self?.isOpen == true { self?.leave() } }
@@ -263,6 +276,10 @@ final class FinishScreen: ObservableObject {
         near = []
         largeTask?.cancel()
         sampleTask?.cancel()
+        metadataTask?.cancel()
+        metadataTask = nil
+        metadataReading = []
+        isReadingDates = false
         restReel()
         // Shot Match goes on by itself, and shows in Activity.
         endLightMatch()
@@ -284,6 +301,8 @@ final class FinishScreen: ObservableObject {
         sampled = nil
         pictures = nil
         placing = 0
+        metadataCache = [:]
+        metadataUnreadable = []
     }
 
     /// Pick goes back to where the photos were chosen.
@@ -300,7 +319,8 @@ final class FinishScreen: ObservableObject {
 
     // MARK: - The set
 
-    var isReading: Bool { !workspace.libraryMarksLoaded }
+    var isReading: Bool { !workspace.libraryMarksLoaded || (isReadingDates && photos.isEmpty) }
+    func metadata(for url: URL) -> MediaMetadata? { metadataCache[url] }
     /// The grid: every photo, or the ones worth a second look.
     var shown: [URL] { checking.map { list in photos.filter(Set(list).contains) } ?? photos }
     var targets: [URL] { selection.targets(in: shown) }
@@ -338,7 +358,26 @@ final class FinishScreen: ObservableObject {
     func refresh() {
         guard isOpen || !pending.isEmpty else { return }
         let wasSingle = isSingle
-        let now = workspace.libraryMarksLoaded ? workspace.finishPicks : []
+        var missingDates: [URL] = []
+        if isOpen, workspace.libraryMarksLoaded {
+            missingDates = picksNeedingDates(in: workspace.pickedMedia)
+            if !missingDates.isEmpty {
+                startReadingDates(missingDates)
+                // Before any tiles are shown, wait for capture dates so the initial order is chronological.
+                // Once tiles are already showing, keep them visible and editable until the new ones' dates arrive.
+                if photos.isEmpty { return }
+            } else if isReadingDates {
+                isReadingDates = false
+            }
+        }
+        let waiting = Set(missingDates).subtracting(photos)
+        let now: [URL] = if !workspace.libraryMarksLoaded {
+            []
+        } else if waiting.isEmpty {
+            workspace.finishPicks
+        } else {
+            workspace.finishPicks.filter { !waiting.contains($0) }
+        }
         if isOpen, now != photos {
             let before = shown
             photos = now
@@ -367,6 +406,45 @@ final class FinishScreen: ObservableObject {
         updateChoices()
         drawLarge()
         pump()
+    }
+
+    /// Picks whose capture dates are still needed to order them chronologically.
+    private func picksNeedingDates(in picks: [URL]) -> [URL] {
+        let unordered = CameraClocks.unorderedPicks(picks, savedOrder: workspace.finishOrder)
+        guard unordered.count > 1 else { return [] }
+        return unordered.filter { url in
+            workspace.mediaCatalog.confirmedMetadata(for: url) == nil
+                && metadataCache[url] == nil
+                && !workspace.mediaCatalog.unreadable.contains(url)
+                && !metadataUnreadable.contains(url)
+        }
+    }
+
+    private func startReadingDates(_ missing: [URL]) {
+        let wanted = Set(missing)
+        if metadataTask != nil, wanted.isSubset(of: metadataReading) { return }
+        metadataTask?.cancel()
+        metadataReading = wanted
+        isReadingDates = true
+        let files = missing
+        metadataTask = Task { [weak self] in
+            let reading = Task.detached(priority: .userInitiated) {
+                await CameraClocks.readDates(for: files)
+            }
+            let found = await withTaskCancellationHandler { await reading.value } onCancel: { reading.cancel() }
+            guard !Task.isCancelled, let self else { return }
+            for url in files {
+                if let meta = found[url], meta != MediaMetadata() {
+                    metadataCache[url] = meta
+                } else {
+                    metadataUnreadable.insert(url)
+                }
+            }
+            metadataTask = nil
+            metadataReading = []
+            isReadingDates = false
+            if isOpen { refresh() }
+        }
     }
 
     /// True once the project's saved edits for this file are here. Before that a change would replace them.
@@ -598,6 +676,21 @@ final class FinishScreen: ObservableObject {
         }
     }
 
+    func clockMatchReference(clicked photo: URL) -> URL {
+        let targets = linkTargets(for: photo)
+        return selection.current.flatMap { targets.contains($0) ? $0 : nil }
+            ?? selection.lead.flatMap { targets.contains($0) ? $0 : nil }
+            ?? photo
+    }
+
+    func matchCameraClocks(clicked photo: URL) {
+        workspace.matchCameraClocks(targets: linkTargets(for: photo), preferredReference: clockMatchReference(clicked: photo))
+    }
+
+    func resetCameraClocks() {
+        workspace.resetCameraClocks()
+    }
+
     // MARK: - Selecting
 
     func click(_ photo: URL, modifiers: NSEvent.ModifierFlags = []) {
@@ -728,7 +821,7 @@ final class FinishScreen: ObservableObject {
     }
 
     /// The shot shown large can't be in the Reel.
-    var isLargeUnreadable: Bool { isReelUnreadable || large.flatMap { reelIfLoaded?.issues[$0.photo] } != nil }
+    var isLargeUnreadable: Bool { isReelUnreadable || large.flatMap { reelIfLoaded?.issues[$0.photo.mediaFile] } != nil }
 
     private func drawLarge() {
         largeTask?.cancel()
@@ -748,7 +841,7 @@ final class FinishScreen: ObservableObject {
         largeTask = Task { [weak self] in
             let image: CGImage?
             if framing == .reel {
-                image = await reel?.picture(of: photo)
+                image = await reel?.picture(of: photo.mediaFile)
             } else {
                 let drawing = Task.detached(priority: .userInitiated) { [grade = state.grade] in
                     framing == .carousel ? try? await pictures.drawSlide(photo, with: grade, frame: slideFrame)
@@ -906,7 +999,7 @@ final class FinishScreen: ObservableObject {
             }
         } catch {
             if error is CancellationError || Task.isCancelled { return .stopped }
-            return .failed(FileManager.default.fileExists(atPath: photo.path) ? .unreadable : .missing)
+            return .failed(FileManager.default.fileExists(atPath: photo.mediaFile.path) ? .unreadable : .missing)
         }
     }
 

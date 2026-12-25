@@ -150,8 +150,12 @@ struct WorkspaceState: Codable {
     var postNotes: [String: PostNotes]?
     /// Named copies of each file's earlier edits, newest first.
     var editSnapshots: [String: [EditSnapshot]]?
+    /// The second versions of files, by the path that stands for each. Only a project has any.
+    var virtualCopies: [String: VirtualCopy]?
     /// Custom Profile Grid drag order keyed by folder path (plan 86).
     var profileGridOrder: [String: [String]]?
+    /// Per-camera clock offsets in seconds, keyed by normalised camera identity.
+    var cameraClocks: [String: Double]?
     var filter = Filter()
     var view = ViewState()
     var transport = Transport()
@@ -170,7 +174,7 @@ struct WorkspaceState: Codable {
     enum CodingKeys: String, CodingKey {
         case folder, files, dropped, removed, selected, current, looks, decisions, history, momentsByFile, filter, view, transport, jobs
         case recentFolders, folderDefaults, inheritedDefaults, pausedExportVolumes, marks, cameraLogTags, enhanceByFile, placeNames
-        case postNotes, editSnapshots, profileGridOrder, cameraFacts, stream, compositeProject, recordAttachments
+        case postNotes, editSnapshots, virtualCopies, profileGridOrder, cameraClocks, cameraFacts, stream, compositeProject, recordAttachments
         case storedLastExport = "lastExport"
     }
 
@@ -349,6 +353,9 @@ struct WorkspaceState: Codable {
         var deliveries: [DeliveryRecord]?
         var groupID: String? = nil
         var groupName: String? = nil
+        /// Saved to `state.lastExport` when this job finishes, so failed or queued runs never overwrite it early.
+        var pendingLastExport: QuickExportConfiguration? = nil
+        /// The project the export came from, for the Shared list.
         var projectID: UUID? = nil
         var projectPath: String? = nil
     }
@@ -358,17 +365,18 @@ struct WorkspaceState: Codable {
     /// `path` for finding a saved media item. Foundation drops the /private prefix of the system folders only
     /// while the file exists, so an item that has gone missing would no longer match its own path.
     static func mediaPath(_ value: String) -> String {
-        let path = path(value)
-        let isAlias = ["/private/var/", "/private/tmp/", "/private/etc/"].contains { path.hasPrefix($0) }
-        return isAlias ? String(path.dropFirst("/private".count)) : path
+        CanonicalPath.normalizedMediaPath(value)
     }
 
     func item(_ path: String? = nil) throws -> String {
-        let file = path.map(Self.mediaPath) ?? current
-        guard let file, files.contains(file) else {
-            throw CLIError.failed("E_MEDIA", "Select a media item in the workspace.")
+        guard let path else {
+            guard let current, files.contains(current) else {
+                throw CLIError.failed("E_MEDIA", "Select a media item in the workspace.")
+            }
+            return current
         }
-        return file
+        if let matched = CanonicalPath.match(path, in: files) { return matched }
+        throw CLIError.failed("E_MEDIA", "Select a media item in the workspace.")
     }
 
     /// `item(_:)` for many paths.
@@ -552,10 +560,10 @@ struct WorkspaceState: Codable {
         // Read each name and date once. The comparator runs about twelve times per file in a full library.
         let candidates = pictures.compactMap { file -> (path: String, name: String, modified: Date?)? in
             let url = URL(filePath: file, directoryHint: .notDirectory)
-            let name = url.lastPathComponent
+            let name = url.itemName
             guard library.matches(name: name, isVideo: GradeEngine.isVideo(url), mark: mark(for: file)) else { return nil }
             guard byDate else { return (file, name, nil) }
-            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey])
+            let values = try? url.mediaFile.resourceValues(forKeys: [.contentModificationDateKey])
             return (file, name, values?.contentModificationDate ?? .distantPast)
         }
         return candidates.sorted { left, right in
@@ -671,6 +679,10 @@ struct WorkspaceState: Codable {
         return (layout, files)
     }
 
+    var resolvedCameraClocks: CameraClocks {
+        CameraClocks(cameraClocks)
+    }
+
     func scope(_ name: String) throws -> [String] {
         switch name {
         case "current": [try item()]
@@ -680,6 +692,20 @@ struct WorkspaceState: Codable {
         case "all": pictures
         default: throw CLIError.usage("Scope must be current, selection, filtered, picked, or all.")
         }
+    }
+
+    /// Resolves `name`, ordering `picked` by Style & Send's saved order and then corrected capture time.
+    /// Callers where order does not matter should use `scope(_:)` to avoid needless metadata reads.
+    func orderedScope(_ name: String) async throws -> [String] {
+        let raw = try scope(name)
+        guard name == "picked", raw.count > 1 else { return raw }
+        let urls = raw.map { URL(fileURLWithPath: $0) }
+        let savedOrder = profileGridOrder?[CameraClocks.finishOrderKey] ?? []
+        let unordered = CameraClocks.unorderedPicks(urls, savedOrder: savedOrder)
+        let metadata: [URL: MediaMetadata] = unordered.count > 1
+            ? await CameraClocks.readDates(for: unordered)
+            : [:]
+        return resolvedCameraClocks.orderedPicks(urls, savedOrder: savedOrder) { metadata[$0] }.map(\.path)
     }
 }
 

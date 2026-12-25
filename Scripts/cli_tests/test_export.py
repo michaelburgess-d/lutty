@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -52,9 +53,17 @@ def exports(cli, root):
     corrupted.write_bytes(b"broken")
     cli.call("media", "add", corrupted)
     cli.call("media", "select", corrupted, PHOTO)
-    partial = cli.call("export", "run", directory, "--scope", "selection")
+    partial_env = cli.call(
+        "export", "run", directory, "--scope", "selection",
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )
+    partial = partial_env["result"]
+    assert "1 of 2 exports failed" in partial_env["error"]["message"], partial_env
+    assert partial["failures"] == 1, partial
     assert [job["status"] for job in partial["jobs"]] == ["failed", "done"]
     assert not Path(partial["jobs"][0]["output"]).exists()
+    assert partial["outputs"] == [partial["jobs"][1]["output"]], partial
+    assert Path(partial["outputs"][0]).is_file()
     direct = root / "direct.jpg"
     cli.call("frame", PHOTO, direct, "--lut", WARM, without_workspace=True)
     assert probe(direct)["width"] == 7008
@@ -242,6 +251,121 @@ def export_quick(cli, root):
     cli.call("media", "select", first)
     resaved_state = json.loads(cli.workspace.read_text())["state"]
     assert "lastExport" not in resaved_state, resaved_state
+
+    # Exporting into a folder without write permission exits 1, reports no written outputs,
+    # writes no caption sidecar, and leaves lastExport unset.
+    cli.call("notes", "set", "--file", first, "--caption", "Good photo caption")
+    locked_dir = root / "no-write-dir"
+    locked_dir.mkdir()
+    os.chmod(locked_dir, 0o500)
+    try:
+        locked_env = cli.call(
+            "export", "run", locked_dir, "--preset", "whatsapp", "--write-caption",
+            expected=("E_EXPORT", 1), return_envelope=True,
+        )
+    finally:
+        os.chmod(locked_dir, 0o755)
+    locked_res = locked_env["result"]
+    assert "1 export failed" in locked_env["error"]["message"], locked_env
+    assert locked_res["failures"] == 1 and locked_res["outputs"] == [], locked_res
+    assert locked_res["jobs"][0]["status"] == "failed", locked_res
+    assert not Path(locked_res["jobs"][0]["output"]).exists()
+    assert "captionSidecar" not in locked_res and "captionSidecars" not in locked_res, locked_res
+    assert not list(locked_dir.iterdir()), list(locked_dir.iterdir())
+    assert "lastExport" not in json.loads(cli.workspace.read_text())["state"]
+
+    # A broken clip beside a good photo exits 1, lists only the good photo in outputs,
+    # writes a caption sidecar only for the good photo, and records lastExport for the written file.
+    broken = root / "broken.mp4"
+    broken.write_bytes(b"broken")
+    cli.call("media", "add", broken)
+    cli.call("notes", "set", "--file", broken, "--caption", "Broken clip caption")
+    cli.call("media", "select", broken, first)
+    mixed_dir = root / "mixed-partial"
+    mixed_env = cli.call(
+        "export", "run", mixed_dir, "--scope", "selection", "--preset", "whatsapp", "--write-caption",
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )
+    mixed_res = mixed_env["result"]
+    assert "1 of 2 exports failed" in mixed_env["error"]["message"], mixed_env
+    assert mixed_res["failures"] == 1, mixed_res
+    jobs_by_name = {Path(job["file"]).name: job for job in mixed_res["jobs"]}
+    assert jobs_by_name["broken.mp4"]["status"] == "failed", mixed_res
+    assert jobs_by_name["first.png"]["status"] == "done", mixed_res
+    good_out = jobs_by_name["first.png"]["output"]
+    broken_out = jobs_by_name["broken.mp4"]["output"]
+    assert mixed_res["outputs"] == [good_out], mixed_res
+    assert broken_out not in mixed_res["outputs"] and not Path(broken_out).exists()
+    assert Path(good_out).is_file()
+    assert mixed_res.get("captionSidecars") == [mixed_res.get("captionSidecar")], mixed_res
+    good_sidecar = Path(mixed_res["captionSidecar"])
+    assert good_sidecar.is_file() and good_sidecar.stem == Path(good_out).stem, mixed_res
+    assert len(list(mixed_dir.glob("*.txt"))) == 1, list(mixed_dir.glob("*.txt"))
+    assert json.loads(cli.workspace.read_text())["state"]["lastExport"]["preset"] == "whatsapp"
+
+    # --enqueue stays a success with empty outputs; once waited, export quick uses the new preset.
+    cli.call("media", "select", first)
+    enqueued_dir = root / "enqueued-out"
+    enqueued = cli.call("export", "run", enqueued_dir, "--preset", "instagram-feed", "--enqueue")
+    assert enqueued["outputs"] == [] and len(enqueued["jobs"]) == 1, enqueued
+    assert cli.call("export", "wait", enqueued["jobs"][0]["id"], "--seconds", 20)["status"] == "done"
+    assert json.loads(cli.workspace.read_text())["state"]["lastExport"]["preset"] == "instagram-feed"
+    cli.call("media", "select", second)
+    quick_after_enq = cli.call("export", "quick")
+    assert quick_after_enq["failures"] == 0 and len(quick_after_enq["outputs"]) == 1, quick_after_enq
+    assert quick_after_enq["jobs"][0]["recipe"]["preset"] == "instagram-feed", quick_after_enq
+    assert Path(quick_after_enq["outputs"][0]).is_file()
+
+    # A carousel with --write-caption where one slide fails exits 1, lists only the written slides,
+    # and writes caption.txt for the written slides only.
+    cli.call("notes", "set", "--file", first, "--caption", "Good photo caption", "--alt-text", "First slide alt")
+    cli.call("notes", "set", "--file", broken, "--caption", "Broken clip caption", "--alt-text", "Broken clip alt")
+    cli.call("notes", "set", "--file", second, "--alt-text", "Second slide alt")
+    cli.call("media", "select", first, broken, second)
+    partial_carousel_dir = root / "partial-carousel"
+    carousel_env = cli.call(
+        "export", "carousel", partial_carousel_dir, "--scope", "selection", "--write-caption",
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )
+    carousel_res = carousel_env["result"]
+    assert "1 of 3 exports failed" in carousel_env["error"]["message"], carousel_env
+    assert carousel_res["failures"] == 1, carousel_res
+    assert [job["status"] for job in carousel_res["jobs"]] == ["done", "failed", "done"], carousel_res
+    expected_slides = [carousel_res["jobs"][0]["output"], carousel_res["jobs"][2]["output"]]
+    assert carousel_res["outputs"] == expected_slides, carousel_res
+    assert not Path(carousel_res["jobs"][1]["output"]).exists()
+    assert all(Path(path).is_file() for path in expected_slides)
+    carousel_caption = Path(carousel_res["captionSidecar"])
+    assert carousel_caption.is_file() and carousel_caption.name == "caption.txt", carousel_res
+    carousel_text = carousel_caption.read_text(encoding="utf-8")
+    assert "Good photo caption" in carousel_text, carousel_text
+    assert "Slide 1: First slide alt" in carousel_text and "Slide 3: Second slide alt" in carousel_text, carousel_text
+    assert "Broken clip alt" not in carousel_text and "Broken clip caption" not in carousel_text, carousel_text
+
+    # A synchronous export to a paused volume fails with exit 1 instead of reporting success.
+    cli.call("media", "select", first)
+    wait_for_export_worker()
+    mount = root.resolve()
+    while not mount.is_mount() and mount.parent != mount:
+        mount = mount.parent
+    paused_state = json.loads(cli.workspace.read_text())
+    paused_state["state"]["pausedExportVolumes"] = [str(mount)]
+    cli.workspace.write_text(json.dumps(paused_state))
+    paused_env = cli.call(
+        "export", "run", root / "paused-out", "--preset", "whatsapp",
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )
+    paused_res = paused_env["result"]
+    assert "paused" in paused_env["error"]["message"].lower() and "full" in paused_env["error"]["message"].lower(), paused_env
+    assert paused_res["outputs"] == [] and paused_res["jobs"][0]["status"] == "waiting", paused_res
+    assert json.loads(cli.workspace.read_text())["state"]["lastExport"]["preset"] == "instagram-feed"
+    wait_for_export_worker()
+
+    # The disk has space again.
+    resumed_state = json.loads(cli.workspace.read_text())
+    del resumed_state["state"]["pausedExportVolumes"]
+    cli.workspace.write_text(json.dumps(resumed_state))
+    cli.call("media", "select", first)
 
     # Instagram photo presets default to Fill Frame (`set`) without mutating edits; explicit `--aspect keep` keeps bars.
     ig_plan = cli.call("export", "plan", root / "ig-default-plan", "--preset", "instagram-feed")
@@ -958,21 +1082,33 @@ def export_sets(cli, root):
         ],
     }))
     partial_out = root / "out-partial"
-    partial = cli.call("export", "run", partial_out, "--set", "Partial Failure Set")
+    partial_env = cli.call(
+        "export", "run", partial_out, "--set", "Partial Failure Set",
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )
+    partial = partial_env["result"]
     assert partial["failures"] == 1, partial
     assert partial["group"]["total"] == 2 and partial["group"]["completed"] == 1 and partial["group"]["failed"] == 1, partial
     statuses = {job["recipe"]["preset"]: job["status"] for job in partial["jobs"]}
     assert statuses == {"youtube-1080p": "failed", "poster-frame": "done"}, statuses
-    poster_ok = Path([job["output"] for job in partial["jobs"] if job["recipe"]["preset"] == "poster-frame"][0])
+    poster_job = [job for job in partial["jobs"] if job["recipe"]["preset"] == "poster-frame"][0]
+    assert partial["outputs"] == [poster_job["output"]], partial
+    poster_ok = Path(poster_job["output"])
     assert poster_ok.is_file()
 
     isolated_out = root / "out-isolated"
-    isolated = cli.call("export", "run", isolated_out, "--set", "Bad Member Settings Set")
+    isolated_env = cli.call(
+        "export", "run", isolated_out, "--set", "Bad Member Settings Set",
+        expected=("E_EXPORT", 1), return_envelope=True,
+    )
+    isolated = isolated_env["result"]
     assert isolated["failures"] == 1, isolated
     assert isolated["group"]["total"] == 2 and isolated["group"]["completed"] == 1 and isolated["group"]["failed"] == 1, isolated
     iso_statuses = {job["recipe"]["preset"]: job["status"] for job in isolated["jobs"]}
     assert iso_statuses == {"poster-frame": "failed", "youtube-1080p": "done"}, iso_statuses
-    yt_ok = Path([job["output"] for job in isolated["jobs"] if job["recipe"]["preset"] == "youtube-1080p"][0])
+    yt_job = [job for job in isolated["jobs"] if job["recipe"]["preset"] == "youtube-1080p"][0]
+    assert isolated["outputs"] == [yt_job["output"]], isolated
+    yt_ok = Path(yt_job["output"])
     assert yt_ok.is_file()
 
     # 9. Corrupt sets.json returns E_EXPORT across set commands without clobbering disk
@@ -2368,3 +2504,16 @@ def export_inspect(cli, root):
     assert longer["deliveries"][0]["report"]["outcome"] == "passed", longer
     # A format that Lutty reads but doesn't write is played through as well.
     assert "decode" not in checks(cli.call("export", "inspect", outro, "--full", without_workspace=True), "failure")
+
+    # GIF and WebP files are also checked for opening, size and frame count.
+    sample_gif = root / "sample.gif"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=s=32x32:r=5:d=0.4", sample_gif)
+    gif_report = cli.call("export", "inspect", sample_gif, without_workspace=True)
+    assert gif_report["outcome"] == "passed", gif_report
+    bad_gif = root / "bad.gif"
+    bad_gif.write_bytes(b"GIF89a\x00")
+    assert cli.call("export", "inspect", bad_gif, without_workspace=True)["outcome"] == "failed"
+    sample_webp = root / "sample.webp"
+    sample_webp.write_bytes(base64.b64decode("UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA="))
+    webp_report = cli.call("export", "inspect", sample_webp, without_workspace=True)
+    assert webp_report["outcome"] == "passed", webp_report

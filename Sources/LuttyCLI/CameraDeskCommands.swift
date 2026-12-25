@@ -2,14 +2,14 @@ import Foundation
 import LuttyCamera
 import LuttyCore
 
-/// The camera commands that go from a connected camera or card to a finished file: detect, latest and looks bake.
+/// The camera commands that go from a connected camera or card, or from Photos or an iPhone, to a finished file: detect, latest and looks bake.
 extension CameraCommands {
     private static let lookOptions = "[--look LOOK] [--strength NUMBER] [--recipe-file PATH | --saved NAME_OR_ID]"
     private static let lookValues = ["look", "strength", "recipe-file", "saved"]
 
     static let latestCommand = Command(
-        "camera latest DIR [--card VOLUME] \(lookOptions) [--auto default|auto|color|tone|off] [--target whatsapp|whatsapp-hd|instagram-feed|instagram-story|full-size] [--count N] [--new] [--newest] [--raw]",
-        1...1, values: common + lookValues + ["card", "auto", "target", "count"], flags: ["new", "newest", "raw"])
+        "camera latest DIR [--card VOLUME | --from photos|iphone] \(lookOptions) [--auto default|auto|color|tone|off] [--target whatsapp|whatsapp-hd|instagram-feed|instagram-story|full-size] [--count N] [--new] [--starred] [--raw]",
+        1...1, values: common + lookValues + ["card", "from", "auto", "target", "count"], flags: ["new", "starred", "newest", "raw"])
 
     static let bakeCommand = Command(
         "camera looks bake DIR \(lookOptions) [--name NAME] [--points 17|33] [--input cine|sgamut3] [--send [--slot 1-16] [--replace]] [--dry-run]",
@@ -68,56 +68,80 @@ extension CameraCommands {
     private struct Choice: Sendable {
         var count: Int
         var onlyNew: Bool
-        var ignoresStars: Bool
+        var onlyStarred: Bool
         var which: RollFile
 
         /// Stops listing as soon as the answer cannot change: lists arrive newest first.
-        func fetch(from roll: some CameraRoll) async throws -> (photos: [Fetched], reason: String, listing: Double) {
+        func fetch(from roll: some CameraRoll, called words: (subject: String, place: String) = ("The card", "on the card"),
+                   hasCameraStars: Bool = true)
+            async throws -> (photos: [Fetched], reason: String, listing: Double) {
             let start = ContinuousClock.now
-            var photos: [RollItem] = [], starred: [RollItem] = []
+            var photos: [RollItem] = []
             // Stars given and pictures rejected in Lutty count as they do on the Camera page.
             let marks = await RollMarkStore.standard.all()
             func mark(_ item: RollItem) -> MediaMark { MediaMark(chosen: marks[item.id], cameraStars: item.rating) }
             for try await items in roll.items() {
-                photos = items.filter { $0.kind == .photo && mark($0) != .reject }
+                // Photos and iPhones carry no stars of their own.
+                if onlyStarred, !hasCameraStars, !marks.values.contains(.pick) { break }
+                photos = items.filter { $0.kind == .photo && (onlyStarred ? mark($0) == .pick : mark($0) != .reject) }
                 if onlyNew {
                     let new = await RollHistoryStore.standard.isNew(photos)
                     photos.removeAll { !new.contains($0.id) }
                 }
-                starred = ignoresStars ? [] : photos.filter { mark($0) == .pick }
-                if starred.count >= count || (ignoresStars && photos.count >= count) { break }
+                if photos.count >= count { break }
             }
-            let chosen = (starred.isEmpty ? photos : starred).prefix(count)
+            let chosen = photos.prefix(count)
             guard !chosen.isEmpty else {
-                throw CLIError.failed("E_NO_PHOTO", onlyNew ? "Every photo on the card was already delivered or rejected."
-                    : "The card has no photos, or all of them were rejected.")
+                if onlyStarred {
+                    throw CLIError.failed("E_NO_PHOTO", "No \(onlyNew ? "new " : "")photo \(words.place) has five stars. Leave out --starred to take the newest.")
+                }
+                throw CLIError.failed("E_NO_PHOTO", onlyNew ? "Every photo \(words.place) was already delivered or rejected."
+                    : "\(words.subject) has no photos, or all of them were rejected.")
             }
             let listing = CameraCommands.seconds(.now - start)
             var fetched: [Fetched] = []
             for item in chosen {
+                guard item.canOpen else {
+                    throw CLIError.failed("E_OPERATION", "\(item.name) is in a RAW format Lutty cannot open. Use photos fetch to copy the file instead.")
+                }
                 let start = ContinuousClock.now
-                guard let file = try await roll.files(item, which, progress: { _ in }).first else {
+                var file = try await roll.files(item, which, progress: { _ in }).first
+                if let candidate = file, which == .best, !GradeEngine.isStill(candidate) {
+                    file = try await roll.files(item, .quick, progress: { _ in }).first
+                }
+                guard let file else {
                     throw CameraError.card("\(item.name) has no file Lutty can use.")
                 }
                 fetched.append(Fetched(item: item, mark: mark(item), file: file, seconds: CameraCommands.seconds(.now - start)))
             }
-            return (fetched, starred.isEmpty ? "newest" : "five-stars", listing)
+            return (fetched, onlyStarred ? "five-stars" : "newest", listing)
         }
     }
 
     static func latest(_ c: Invocation, workspace: String?) async throws -> Any {
+        // --newest is what it does by itself now, and stays for older scripts.
+        guard c["starred"] == nil || c["newest"] == nil else { throw CLIError.usage("Use --starred or --newest, not both.") }
         let names = QuickDelivery.Target.allCases.map(\.rawValue)
         let target = QuickDelivery.Target(rawValue: try c.choice(c["target"] ?? "whatsapp", from: names, label: "target")) ?? .whatsApp
         let auto = try c["auto"].map { try c.choice($0, from: AutoMode.allCases.map(\.rawValue), label: "auto") }
         let choice = Choice(count: try c.integer(c["count"] ?? "1", in: 1...100, label: "count"), onlyNew: c["new"] != nil,
-                            ignoresStars: c["newest"] != nil, which: c["raw"] != nil ? .best : .quick)
+                            onlyStarred: c["starred"] != nil, which: c["raw"] != nil ? .best : .quick)
         // A mistake in the look must show before the camera is opened.
         let look = try LookChoice(c, workspace: workspace)
         let folder = url(c.arguments[0])
 
         let source: String, notRestored: [String]
         let found: (photos: [Fetched], reason: String, listing: Double)
-        if let volume = try await cardVolume(c) {
+        if let name = c["from"] {
+            guard c["card"] == nil else { throw CLIError.usage("Use --card or --from, not both.") }
+            let from = try PhotosCommands.source(name, c)
+            source = from.rawValue
+            notRestored = []
+            do {
+                found = try await choice.fetch(from: try await PhotosCommands.roll(from, kind: .photo),
+                                               called: from.words, hasCameraStars: false)
+            } catch { throw failure(error) }
+        } else if let volume = try await cardVolume(c) {
             source = "card"
             notRestored = []
             do { found = try await choice.fetch(from: VolumeRoll(volume: volume)) } catch { throw failure(error) }

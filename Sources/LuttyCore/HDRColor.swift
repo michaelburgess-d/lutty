@@ -3,6 +3,7 @@ import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
+import LuttyFoundation
 import simd
 
 // HDR input and output transforms, the Apple Log input adapter and the viewing transform.
@@ -121,7 +122,7 @@ public extension GradeEngine {
     static func detectedLogProfile(for url: URL) async -> InputProfile? {
         // Matroska is remuxed before decoding and carries no Apple Log tag, so it is not inspected.
         guard isVideo(url), !MediaFormats.isMatroska(url),
-              let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first else { return nil }
+              let track = try? await AVURLAsset(url: url.mediaFile).loadTracks(withMediaType: .video).first else { return nil }
         return try? await detectedLogProfile(track)
     }
 }

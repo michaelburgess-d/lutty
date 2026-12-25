@@ -62,6 +62,9 @@ struct WorkspaceOperation {
         if id == "media places" {
             return try await MediaPlacesCommands.run(command, state: state)
         }
+        if id.hasPrefix("media clock ") {
+            return try await MediaClockCommands.run(command, state: state)
+        }
         if id == "edit enhance" {
             state.seedCameraLogTags()
             return try await enhance()
@@ -82,12 +85,19 @@ struct WorkspaceOperation {
             var operation = self
             return try operation.editSnapshots()
         }
+        if id == "media copy list" {
+            var operation = self
+            return try operation.virtualCopies()
+        }
         if id == "notes get" {
             var operation = self
             return try operation.editNotes()
         }
         if id == "timeline inspect" {
             return try await inspectTimeline()
+        }
+        if id == "transcript analyze" || id == "transcript show" || id == "transcript review" {
+            return try await TranscriptCommands.run(command, state: state)
         }
         if id == "timeline level-dialogue", command["dry-run"] != nil {
             var operation = self
@@ -129,6 +139,8 @@ struct WorkspaceOperation {
             return try await ShotGradingCommands.run(command, state: state)
         case "text add", "text set", "text remove":
             return try await TextCommands.run(command, state: state)
+        case "transcript apply":
+            return try await TranscriptCommands.run(command, state: state)
         case "style layers add", "style layers add-adjustment", "style layers move-adjustments",
              "style layers set", "style layers move", "style layers remove",
              "style custom save", "style custom apply", "style custom rename", "style custom delete":
@@ -184,7 +196,13 @@ struct WorkspaceOperation {
                 info["width"] = probe.width
                 info["height"] = probe.height
                 let dateFormat = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-                info["captured"] = metadata.captureDate.map(dateFormat.format)
+                let clocks = state.resolvedCameraClocks
+                let clockOffset = clocks.offset(make: metadata.make, model: metadata.model)
+                info["captured"] = clocks.correctedCaptureDate(for: metadata).map(dateFormat.format)
+                if let originalDate = metadata.captureDate, abs(clockOffset) >= 1e-6 {
+                    info["cameraClockOffsetSeconds"] = clockOffset
+                    info["originalCaptured"] = dateFormat.format(originalDate)
+                }
                 info["utcOffset"] = metadata.utcOffsetSeconds
                 info["captureTimeAssumesLocalZone"] = metadata.captureTimeAssumesLocalZone
                 info["fileCreated"] = metadata.fileCreationDate.map(dateFormat.format)
@@ -311,6 +329,8 @@ struct WorkspaceOperation {
             return try await editReelCover()
         case "edit snapshot create", "edit snapshot restore", "edit snapshot delete":
             return try editSnapshots()
+        case "media copy create", "media copy delete":
+            return try virtualCopies()
         case "notes get", "notes set", "notes clear":
             return try editNotes()
         case "recipe save":

@@ -132,6 +132,7 @@ internal final class LibraryDatabase {
         file rawFile: URL,
         supportedCapabilities: Set<String> = LibraryCapability.supported,
         busyTimeoutMilliseconds: Int32 = 5_000,
+        isReadOnly: Bool = false,
         isInUse: Bool = false
     ) throws {
         guard rawFile.isFileURL else {
@@ -169,6 +170,9 @@ internal final class LibraryDatabase {
         }
 
         if !fileExists {
+            guard !isReadOnly, !isInUse else {
+                throw LibraryStoreError.unavailable("library file does not exist")
+            }
             try Self.createFreshDatabase(
                 at: canonicalFile,
                 in: canonicalDirectory,
@@ -187,9 +191,9 @@ internal final class LibraryDatabase {
             }
         }
 
-        if isInUse {
-            // Lutty has this database open, so it is sound and in its final form. SQLite keeps a reader apart from the
-            // writer, and a connection that can't write never checkpoints or removes the writer's log.
+        if isReadOnly || isInUse {
+            // Read-only and in-use databases open without write access so opening never alters permissions,
+            // schema, or WAL state, and never checkpoints or removes another writer's log.
             var reader: OpaquePointer?
             let result = canonicalFile.withUnsafeFileSystemRepresentation {
                 sqlite3_open_v2($0, &reader, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW, nil)
@@ -387,10 +391,11 @@ internal final class LibraryDatabase {
     }
 
     func loadFiles(_ filePaths: [String]) throws -> LibraryFolderSlice {
-        let normalized = Array(Set(filePaths.map(LibraryPathKey.normalizedFilePath))).sorted()
-        guard !normalized.isEmpty else { return LibraryFolderSlice() }
+        let wanted = Set(filePaths.map(LibraryPathKey.normalizedFilePath))
+        guard !wanted.isEmpty else { return LibraryFolderSlice() }
 
         return try readTransaction {
+            let normalized = try wanted.union(virtualCopyPaths(of: { wanted.contains($0) })).sorted()
             var slice = LibraryFolderSlice()
             var start = 0
             while start < normalized.count {
@@ -514,6 +519,21 @@ internal final class LibraryDatabase {
         }
     }
 
+    /// The virtual copies of the files that `isWanted`. Every copy has an edit of its own.
+    private func virtualCopyPaths(of isWanted: (String) -> Bool) throws -> [String] {
+        try withStatement("SELECT file_path FROM media_edits WHERE capabilities_json != '[]'") { stmt in
+            var paths: [String] = []
+            while true {
+                let status = sqlite3_step(stmt)
+                if status == SQLITE_DONE { return paths }
+                try check(status, expecting: SQLITE_ROW, operation: "virtualCopyPaths")
+                if let path = text(stmt, at: 0), let copy = VirtualCopyKey.parts(of: path), isWanted(copy.source) {
+                    paths.append(path)
+                }
+            }
+        }
+    }
+
     func hasRecords(for filePath: String) throws -> LibraryFileRecordPresence {
         let key = LibraryPathKey.normalizedFilePath(filePath)
         return try readTransaction {
@@ -522,6 +542,7 @@ internal final class LibraryDatabase {
             let hasMark = try exists(table: "media_marks", filePath: key)
             let hasEnhance = try exists(table: "media_enhance_prefs", filePath: key)
             let hasPostNotes = try exists(table: "media_post_notes", filePath: key)
+            let hasVirtualCopies = try !virtualCopyPaths(of: { $0 == key }).isEmpty
             let inherited: LibrarySnapshot.FolderSettings? = try withStatement(
                 "SELECT settings_json FROM media_inherited_defaults WHERE file_path = ?1"
             ) { stmt in
@@ -538,7 +559,8 @@ internal final class LibraryDatabase {
                 hasMark: hasMark,
                 hasEnhance: hasEnhance,
                 inheritedDefaults: inherited,
-                hasPostNotes: hasPostNotes
+                hasPostNotes: hasPostNotes,
+                hasVirtualCopies: hasVirtualCopies
             )
         }
     }
@@ -590,6 +612,7 @@ internal final class LibraryDatabase {
                 placeNames: global.placeNames,
                 marks: slice.marks.isEmpty ? nil : slice.marks,
                 profileGridOrder: global.profileGridOrder,
+                cameraClocks: global.cameraClocks,
                 postNotes: slice.postNotes.isEmpty ? nil : slice.postNotes,
                 cameraFacts: slice.cameraFacts.isEmpty ? nil : slice.cameraFacts
             )
@@ -740,6 +763,10 @@ internal final class LibraryDatabase {
         let profileGridOrderJSON: String?? = try normalizedBatch.profileGridOrder.map { maybe in
             guard let orders = maybe, !orders.isEmpty else { return nil }
             return try encodeJSON(orders)
+        }
+        let cameraClocksJSON: String?? = try normalizedBatch.cameraClocks.map { maybe in
+            guard let clocks = maybe, !clocks.isEmpty else { return nil }
+            return try encodeJSON(clocks)
         }
 
         let shouldRecomputeCapabilities =
@@ -1052,6 +1079,9 @@ internal final class LibraryDatabase {
             if let maybeJSON = profileGridOrderJSON {
                 try setOptionalMeta(key: "profileGridOrder", json: maybeJSON, timestamp: now)
             }
+            if let maybeJSON = cameraClocksJSON {
+                try setOptionalMeta(key: "cameraClocks", json: maybeJSON, timestamp: now)
+            }
 
             if shouldRecomputeCapabilities {
                 try recomputeRequiredCapabilitiesInTransaction(
@@ -1076,6 +1106,10 @@ internal final class LibraryDatabase {
             pairs[oldPath] = newPath
         }
         guard !pairs.isEmpty else { return 0 }
+        let moves = ProjectPathRemap(files: pairs)
+        for copy in try readTransaction({ try virtualCopyPaths(of: { pairs[$0] != nil }) }) where pairs[copy] == nil {
+            pairs[copy] = moves.newPath(for: copy)
+        }
 
         var ordered: [(oldPath: String, newPath: String)] = []
         ordered.reserveCapacity(pairs.count)
@@ -1214,7 +1248,8 @@ internal final class LibraryDatabase {
 
     func importSlice(
         _ slice: LibraryFolderSlice,
-        folderDefaults: [String: LibrarySnapshot.FolderSettings] = [:]
+        folderDefaults: [String: LibrarySnapshot.FolderSettings] = [:],
+        cameraClocks: [String: Double]? = nil
     ) throws {
         var batch = LibraryMutationBatch()
 
@@ -1269,6 +1304,10 @@ internal final class LibraryDatabase {
             if let settings = normalizedDefaults[folder] {
                 batch.setFolderDefaults(settings, forFolderPath: folder)
             }
+        }
+
+        if let cameraClocks, !cameraClocks.isEmpty {
+            batch.cameraClocks = .some(cameraClocks)
         }
 
         guard !batch.isEmpty else { return }
@@ -1359,6 +1398,9 @@ internal final class LibraryDatabase {
                 case "profileGridOrder":
                     let decoded = try decodeJSON([String: [String]].self, from: json, context: "library_meta.profileGridOrder")
                     state.profileGridOrder = decoded.isEmpty ? nil : decoded
+                case "cameraClocks":
+                    let decoded = try decodeJSON([String: Double].self, from: json, context: "library_meta.cameraClocks")
+                    state.cameraClocks = decoded.isEmpty ? nil : decoded
                 case "requiredCapabilities":
                     let decoded = try decodeJSON([String].self, from: json, context: "library_meta.requiredCapabilities")
                     state.requiredCapabilities = Set(decoded)
@@ -1601,6 +1643,33 @@ internal final class LibraryDatabase {
             }
         }
 
+        // A file whose only work is in its copies is looked for too. The copies have no file of their own to miss.
+        for (path, copy) in byPath {
+            guard let parts = VirtualCopyKey.parts(of: path) else { continue }
+            byPath[path] = nil
+            if var existing = byPath[parts.source] {
+                if existing.edit == nil {
+                    existing.edit = copy.edit
+                } else if let copyEdit = copy.edit {
+                    if existing.edit?.virtualCopy == nil { existing.edit?.virtualCopy = copyEdit.virtualCopy }
+                    if existing.edit?.bookmark == nil { existing.edit?.bookmark = copyEdit.bookmark }
+                }
+                existing.moments = existing.moments ?? copy.moments
+                existing.mark = existing.mark ?? copy.mark
+                existing.enhance = existing.enhance ?? copy.enhance
+                existing.postNotes = existing.postNotes ?? copy.postNotes
+                byPath[parts.source] = existing
+            } else {
+                byPath[parts.source] = LibraryTrackedFile(
+                    filePath: parts.source,
+                    edit: copy.edit,
+                    moments: copy.moments,
+                    mark: copy.mark,
+                    enhance: copy.enhance,
+                    postNotes: copy.postNotes
+                )
+            }
+        }
         return byPath.values.sorted { $0.filePath < $1.filePath }
     }
 

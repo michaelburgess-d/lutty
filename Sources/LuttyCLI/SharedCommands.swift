@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import LuttyCore
+import LuttyFoundation
 import LuttyProject
 
 /// Implements the `shared` CLI commands (`shared list`, `shared show`, `shared open`, `shared remove`)
@@ -197,7 +198,7 @@ enum SharedCommands {
     /// `export batch`, `export split`, `export carousel`) into `SharedHistoryStore`. Never throws.
     static func recordCompletedJob(_ job: WorkspaceState.Job, outputs: [URL]) async {
         guard let recipe = job.recipe, !outputs.isEmpty else { return }
-        let sourceURL = URL(fileURLWithPath: job.file).standardizedFileURL
+        let sourceURL = URL(fileURLWithPath: job.file).mediaFile.standardizedFileURL
         let presetID = recipe.preset
         let presetTitle = (try? Preset.named(presetID))?.title ?? presetID
         let edit = ProjectWorkspaceBridge.libraryEdit(from: recipe.decision, preserving: nil)
@@ -224,11 +225,12 @@ enum SharedCommands {
         projectPath: String
     ) async {
         guard !outputs.isEmpty else { return }
+        let realSource = source.mediaFile.standardizedFileURL
         let presetTitle = (try? Preset.named(presetID))?.title ?? presetID
         let edit = ProjectWorkspaceBridge.libraryEdit(from: decision, preserving: nil)
         let saved = await SharedHistoryStore.recordShareOffMain(
             store: .shared,
-            source: source,
+            source: realSource,
             outputs: outputs,
             edit: edit,
             destinationID: presetID,
@@ -246,10 +248,11 @@ enum SharedCommands {
         decision: Decision,
         target: QuickDelivery.Target
     ) async {
+        let realSource = source.mediaFile.standardizedFileURL
         let edit = ProjectWorkspaceBridge.libraryEdit(from: decision, preserving: nil)
         let saved = await SharedHistoryStore.recordShareOffMain(
             store: .shared,
-            source: source,
+            source: realSource,
             outputs: [output],
             edit: edit,
             destinationID: target.rawValue,

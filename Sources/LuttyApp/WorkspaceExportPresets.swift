@@ -805,7 +805,7 @@ extension Workspace {
 
                 let formats = try ProductionExport.outputExtensions(source: source, preset: presetID, settings: settings)
                 guard !formats.isEmpty else {
-                    skipped.append("\(source.lastPathComponent) is incompatible with \(exportPresetTitle(for: presetID)).")
+                    skipped.append("\(source.itemName) is incompatible with \(exportPresetTitle(for: presetID)).")
                     continue
                 }
                 if !preparedFolders.contains(directory) {
@@ -819,7 +819,7 @@ extension Workspace {
                 }
                 let slug = ProductionExport.presetFilenameSlug(presetID)
                 for ext in formats {
-                    let stem = source.deletingPathExtension().lastPathComponent + "__" + slug
+                    let stem = source.itemStem + "__" + slug
                     let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
                     let batchConform = isVideo ? batchConformHighFPS.frameRate : nil
                     pending.append(AppExportJob(
@@ -836,7 +836,7 @@ extension Workspace {
                     ))
                 }
             } catch {
-                skipped.append("\(source.lastPathComponent) · \(FailureText.plainReason(for: error))")
+                skipped.append("\(source.itemName) · \(FailureText.plainReason(for: error))")
             }
         }
 

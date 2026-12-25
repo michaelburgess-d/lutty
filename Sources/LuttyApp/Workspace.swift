@@ -168,6 +168,7 @@ final class Workspace: ObservableObject {
         unifyLoaded = true
         let model = UnifyWorkspace(jobs: jobs)
         model.grades = { [weak self] files in self?.unifyGrades(for: files) ?? [] }
+        model.cameraClocks = { [weak self] in self?.cameraClocks ?? CameraClocks() }
         model.onCommit = { [weak self] before, after, label, coalesces in
             if self?.lastCommandNotice != nil { self?.lastCommandNotice = nil }
             self?.automation.captureUnify(before: before, after: after, title: label, mergeKey: coalesces ? label : nil)
@@ -936,6 +937,8 @@ final class Workspace: ObservableObject {
         momentsLoaded = true
         return MomentsController(workspace: self)
     }()
+    /// On-device transcript editing and filler/pause review (Plan 20).
+    private(set) lazy var transcript = TranscriptController(workspace: self)
     /// Visual similarity search (plan 50 Stage 1): Find Similar via Apple Vision.
     private(set) var semanticLoaded = false
     private(set) lazy var semantic: SemanticSearchController = {
@@ -1148,7 +1151,7 @@ final class Workspace: ObservableObject {
     /// Existing filename / saved-place search predicate shared by standard and hybrid text filtering.
     func filenameOrPlaceMatches(_ url: URL, search: String) -> Bool {
         guard !search.isEmpty else { return true }
-        if url.lastPathComponent.localizedCaseInsensitiveContains(search) { return true }
+        if url.itemName.localizedCaseInsensitiveContains(search) { return true }
         // Only saved place names match, never coordinates.
         guard !placeNames.savedNames.isEmpty,
               let place = placeNames.savedName(for: mediaCatalog.metadata(for: url)) else {
@@ -1201,7 +1204,7 @@ final class Workspace: ObservableObject {
                 let url = match.url
                 guard available.contains(url),
                       seen.insert(url).inserted,
-                      kindFilter.matches(name: url.lastPathComponent, isVideo: GradeEngine.isVideo(url), mark: .unmarked) else {
+                      kindFilter.matches(name: url.itemName, isVideo: GradeEngine.isVideo(url), mark: .unmarked) else {
                     continue
                 }
                 ordered.append(url)
@@ -1230,7 +1233,7 @@ final class Workspace: ObservableObject {
             for match in merged {
                 guard let url = urlByStandardized[match.url.standardizedFileURL],
                       seen.insert(url).inserted,
-                      kindFilter.matches(name: url.lastPathComponent, isVideo: GradeEngine.isVideo(url), mark: .unmarked) else {
+                      kindFilter.matches(name: url.itemName, isVideo: GradeEngine.isVideo(url), mark: .unmarked) else {
                     continue
                 }
                 ordered.append(url)
@@ -1241,7 +1244,7 @@ final class Workspace: ObservableObject {
         let filter = LibraryFilter(search: "", kind: mediaKind.filterKind)
         let search = mediaSearch
         func matches(_ url: URL) -> Bool {
-            guard filter.matches(name: url.lastPathComponent, isVideo: GradeEngine.isVideo(url), mark: .unmarked) else {
+            guard filter.matches(name: url.itemName, isVideo: GradeEngine.isVideo(url), mark: .unmarked) else {
                 return false
             }
             return filenameOrPlaceMatches(url, search: search)
@@ -1265,7 +1268,7 @@ final class Workspace: ObservableObject {
     }
 
     func mediaTitle(_ url: URL) -> String {
-        let name = url.deletingPathExtension().lastPathComponent
+        let name = url.itemStem
         guard exampleFiles.contains(url) else { return name }
         return switch name {
         case "Lavender-Rec709": "Lavender · Rec.709"
@@ -2114,6 +2117,7 @@ final class Workspace: ObservableObject {
     @Published var exportReelCover = false
     @Published var exportWriteCaptionSidecar = false
     @Published var profileGridOrderRevision = 0
+    @Published var cameraClocksRevision = 0
     @Published var postNotesRevision = 0
     @Published var snapshotsRevision = 0
     @Published var lastCompletedExportOutputs: [URL] = [] {

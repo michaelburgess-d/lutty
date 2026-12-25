@@ -697,7 +697,9 @@ extension GradeEngine {
                 }
             }
         }
-        return SmartMaskOverlayRenderer.apply(highlight.mode, mask: mask, to: result)
+        // Ruby covers what a mask leaves out. Here the red has to mark what the colour changes.
+        let shown = highlight.mode == .ruby ? mask.applyingFilter("CIColorInvert") : mask
+        return SmartMaskOverlayRenderer.apply(highlight.mode, mask: shown, to: result)
     }
 
     // MARK: - Sampling

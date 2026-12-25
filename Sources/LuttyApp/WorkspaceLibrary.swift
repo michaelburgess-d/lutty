@@ -4,6 +4,7 @@ import Combine
 import Darwin
 import ImageIO
 import LuttyCore
+import LuttyFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 import LuttyComposite
@@ -57,9 +58,13 @@ extension Workspace {
         }
 
         let previousGridOrder = libraryGlobal.profileGridOrder
+        let previousCameraClocks = libraryGlobal.cameraClocks
         libraryGlobal = global
         if previousGridOrder != global.profileGridOrder {
             profileGridOrderRevision += 1
+        }
+        if previousCameraClocks != global.cameraClocks {
+            cameraClocksDidChange()
         }
         placeNames.load(from: global.placeNames)
         recentFolders = Array(
@@ -157,16 +162,20 @@ extension Workspace {
         }
         let effective = effectivePendingLibraryMutations
         let overlaid = prepared.rawSlice.applying(effective) { path in
-            if extraPaths.contains(path) { return true }
+            if extraPaths.contains(VirtualCopyKey.sourcePath(of: path)) || extraPaths.contains(path) { return true }
             if recursive {
                 return LibraryPathKey.isDescendant(filePath: path, ofFolderPath: folderPath)
             }
             return LibraryPathKey.parentDirectoryPath(forFilePath: path) == folderPath
         }
         let previousPostNotes = librarySlice.postNotes
+        let previousSnapshots = librarySlice.edits.compactMapValues(\.snapshots)
         librarySlice = overlaid
         if previousPostNotes != overlaid.postNotes {
             postNotesRevision += 1
+        }
+        if previousSnapshots != overlaid.edits.compactMapValues(\.snapshots) {
+            snapshotsRevision += 1
         }
         var loaded = prepared.extraPaths
         loaded.formUnion(prepared.foundMediaPaths)
@@ -214,7 +223,7 @@ extension Workspace {
         do {
             let loaded = try await activeLibraryStore.loadFiles(pathsToLoad)
             mergeSliceWithPendingOverlay(loaded, keys: requestedSet)
-            loadedLibraryFiles.formUnion(requestedSet)
+            loadedLibraryFiles.formUnion(requestedSet.union(loaded.edits.keys))
             workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
             unlinkStaleReturningLooks(for: urlsToLoad)
         } catch {
@@ -260,9 +269,16 @@ extension Workspace {
         return compositeSourceURLs(from: [active])
     }
 
-    func mergeSliceWithPendingOverlay(_ loaded: LibraryFolderSlice, keys: Set<String>) {
+    /// `keys` names the files. Their virtual copies come with them.
+    func mergeSliceWithPendingOverlay(_ loaded: LibraryFolderSlice, keys files: Set<String>) {
         let previousPostNotes = librarySlice.postNotes
         let effective = effectivePendingLibraryMutations
+        let copies = Set(loaded.edits.keys).union(effective.upsertEdits.keys).union(effective.deleteEdits)
+            .filter { VirtualCopyKey.parts(of: $0).map { files.contains($0.source) } == true }
+        let keys = files.union(copies)
+        let previousSnapshots = keys.reduce(into: [String: [EditSnapshot]]()) { result, key in
+            if let list = librarySlice.edits[key]?.snapshots { result[key] = list }
+        }
         let overlaid = loaded.applying(effective) { keys.contains($0) }
         librarySlice.merge(overlaid)
         for path in effective.deleteEdits where keys.contains(path) {
@@ -288,6 +304,12 @@ extension Workspace {
         }
         if librarySlice.postNotes != previousPostNotes {
             postNotesRevision += 1
+        }
+        let nextSnapshots = keys.reduce(into: [String: [EditSnapshot]]()) { result, key in
+            if let list = librarySlice.edits[key]?.snapshots { result[key] = list }
+        }
+        if nextSnapshots != previousSnapshots {
+            snapshotsRevision += 1
         }
         picturesChanged()
     }
@@ -385,6 +407,8 @@ extension Workspace {
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.checkingMissingFiles = false }
+            // The project's list, the tray and the edits have to move together, so this comes before the check of edits.
+            let (followed, gone) = await self.followMovedFiles(self.media.filter { !VirtualCopyKey.isCopy($0.path) })
             _ = await self.flushLibrary()
             let candidates: [LibraryTrackedFile]
             let plan: MissingReconciliationPlan
@@ -406,15 +430,20 @@ extension Workspace {
                 MissingMediaResolver.sampleSubpath(from: $0.path) != nil
             }
             self.addReturnedProjectFiles()
-            self.missingFiles = self.missingIncludingUnresolved(outcome.unresolved)
+            self.missingFiles = self.missingIncludingUnresolved(outcome.unresolved + gone.filter(self.media.contains))
             if outcome.changed {
                 self.scheduleLibraryWrite()
             }
             if !self.missingFiles.isEmpty {
                 LuttySectionRegistry.open("media.missing")
             }
-            if let collision = outcome.collision {
-                self.status = collision
+            if let problem = followed.refusals.first ?? outcome.collision {
+                self.status = problem
+            } else if self.missingFiles.isEmpty, !followed.relinked.isEmpty {
+                let count = followed.relinked.count
+                self.status = count == 1
+                    ? "Found \(followed.relinked[0].lastPathComponent) in its new place, with its edits."
+                    : "Found \(count) files in their new places, with their edits."
             } else {
                 self.status = Self.missingCheckStatusMessage(
                     missingCount: self.missingFiles.count,
@@ -646,6 +675,8 @@ extension Workspace {
         var changed = false
         var collision: String?
         var unresolved: [URL] = []
+        let shown = selection
+        var moves: [ProjectRelink.Move] = []
 
         for path in activePaths {
             let missing = URL(fileURLWithPath: path).standardizedFileURL
@@ -653,7 +684,15 @@ extension Workspace {
             case .relink(let replacement):
                 let canonicalReplacement = replacement.standardizedFileURL
                 let targetKey = LibraryPathKey.normalizedFilePath(canonicalReplacement.path)
-                if let problem = relinkProblemLocal(
+                let isListed = activeProject == nil || media.contains(canonicalReplacement)
+                    || projectSession.unresolvedMedia.keeps(missing.path)
+                    || MissingMediaResolver.sampleSubpath(from: path) != nil
+                let isTrashed = canonicalReplacement.pathComponents.contains { $0 == ".Trash" || $0 == ".Trashes" }
+                if media.contains(missing) || !isListed || isTrashed {
+                    // Moving only the edits would leave them with a file the project doesn't show, and the file it does
+                    // show without any.
+                    unresolved.append(missing)
+                } else if let problem = relinkProblemLocal(
                     missing,
                     to: canonicalReplacement,
                     targetPresence: plan.targetPresence[targetKey]
@@ -667,6 +706,7 @@ extension Workspace {
                     }
                 } else {
                     applyRelink(missing, to: canonicalReplacement, bookmark: plan.targetBookmarks[targetKey])
+                    moves.append(.init(missing: missing, replacement: canonicalReplacement))
                     forgetUnresolved(missing, relinkedTo: canonicalReplacement)
                     changed = true
                 }
@@ -679,6 +719,7 @@ extension Workspace {
         }
 
         workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
+        showAgain(shown, after: moves)
         return (Self.mergeMissingFileURLs(unresolved, []), changed, collision)
     }
 
@@ -723,7 +764,7 @@ extension Workspace {
             clipMotion: edit.clipMotion,
             videoFX: edit.videoFX,
             reelCover: edit.reelCover,
-            hasUnknownFields: !edit.unknownFields.isEmpty || edit.snapshots?.isEmpty == false
+            hasUnknownFields: !edit.unknownFields.isEmpty || edit.snapshots?.isEmpty == false || edit.virtualCopy != nil
         )
     }
 
@@ -845,9 +886,12 @@ extension Workspace {
         guard saveEnabled else { return }
         let key = LibraryPathKey.normalizedFilePath(file.path)
         let previous = librarySlice.edits[key]
+        // A copy that was deleted a moment ago isn't saved again.
+        guard previous?.virtualCopy != nil || !VirtualCopyKey.isCopy(key) else { return }
         let bookmark = previous?.bookmark ?? librarySlice.momentsByFile[key]?.bookmark
         var edit = libraryEdit(decision, bookmark: bookmark, unknownFields: previous?.unknownFields ?? [:])
         edit.snapshots = previous?.snapshots
+        edit.virtualCopy = previous?.virtualCopy
         librarySlice.edits[key] = edit
         pendingLibraryMutations.setEdit(edit, forFilePath: key)
         if bookmark == nil {
@@ -884,8 +928,8 @@ extension Workspace {
 
     private func scheduleBookmarkCapture(for file: URL, updateEdit: Bool, updateMoments: Bool) {
         guard saveEnabled, updateEdit || updateMoments else { return }
-        let standardized = file.standardizedFileURL
-        let key = LibraryPathKey.normalizedFilePath(standardized.path)
+        let standardized = file.mediaFile.standardizedFileURL
+        let key = LibraryPathKey.normalizedFilePath(file.path)
         if var existing = libraryBookmarkTasks[key] {
             existing.updateEdit = existing.updateEdit || updateEdit
             existing.updateMoments = existing.updateMoments || updateMoments
@@ -1263,6 +1307,13 @@ extension Workspace {
     func hasSavedEdits(on url: URL, includingMark: Bool = true) -> Bool {
         let key = LibraryPathKey.normalizedFilePath(url.path)
         let effective = effectivePendingLibraryMutations
+        if !VirtualCopyKey.isCopy(key) {
+            let hasCopy = effective.upsertEdits.keys.contains { VirtualCopyKey.parts(of: $0)?.source == key }
+                || librarySlice.edits.keys.contains {
+                    VirtualCopyKey.parts(of: $0)?.source == key && !effective.deleteEdits.contains($0)
+                }
+            if hasCopy { return true }
+        }
         let edit = effective.upsertEdits[key] ?? (effective.deleteEdits.contains(key) ? nil : librarySlice.edits[key])
         let moments = effective.upsertMoments[key]?.moments ?? (effective.deleteMoments.contains(key) ? nil : librarySlice.momentsByFile[key]?.moments)
         let mark = effective.upsertMarks[key] ?? (effective.deleteMarks.contains(key) ? nil : (librarySlice.marks[key] ?? workflow.mark(for: url)))
@@ -1284,8 +1335,12 @@ extension Workspace {
         guard missingFiles.contains(where: { $0 == missing || $0.standardizedFileURL == target }) else { return }
         missingFiles.removeAll { $0 == missing || $0.standardizedFileURL == target }
         sampleMissingFiles.removeAll { $0 == missing || $0.standardizedFileURL == target }
-        forgetUnresolved(missing)
-        removeLibraryRecords(for: missing)
+        guard !FileManager.default.fileExists(atPath: target.path) else {
+            addReturnedProjectFiles()
+            status = "\(missing.lastPathComponent) is back, so its edits were kept."
+            return
+        }
+        removeMissing(missing)
         status = "Removed \(missing.lastPathComponent) from missing media."
         scheduleLibraryWrite()
     }
@@ -1293,35 +1348,73 @@ extension Workspace {
     /// Removes every missing file entry and its orphaned library records (plan 58).
     func clearMissingFiles() {
         guard !missingFiles.isEmpty else { return }
-        let removed = missingFiles
+        let removed = missingFiles.filter { !FileManager.default.fileExists(atPath: $0.path) }
         missingFiles.removeAll()
         sampleMissingFiles.removeAll()
-        for url in removed {
-            forgetUnresolved(url)
-            removeLibraryRecords(for: url)
+        addReturnedProjectFiles()
+        guard !removed.isEmpty else {
+            status = "The missing files are back, so their edits were kept."
+            return
         }
+        for url in removed { removeMissing(url) }
         status = removed.count == 1
             ? "Removed \(removed[0].lastPathComponent) from missing media."
             : "Cleared \(removed.count) missing media items."
         scheduleLibraryWrite()
     }
 
+    /// Removes a missing file and its edits, from the tray too when it went missing while the project was open.
+    private func removeMissing(_ missing: URL) {
+        let file = missing.standardizedFileURL
+        forgetUnresolved(missing)
+        if media.contains(file) {
+            if selection?.mediaFile == file { select(nil) }
+            takeOut(file)
+            scheduleProjectSidecarSave()
+        }
+        removeLibraryRecords(for: missing)
+    }
+
     private func removeLibraryRecords(for missing: URL) {
         let standardized = missing.standardizedFileURL
         let key = LibraryPathKey.normalizedFilePath(standardized.path)
-        libraryBookmarkTasks.removeValue(forKey: key)?.task.cancel()
-        librarySlice.edits.removeValue(forKey: key)
-        librarySlice.momentsByFile.removeValue(forKey: key)
-        librarySlice.inheritedDefaults.removeValue(forKey: key)
-        if librarySlice.enhanceByFile.removeValue(forKey: key) != nil {
-            enhancePreferenceRevision += 1
+        let effective = effectivePendingLibraryMutations
+        var keys: Set<String> = [key]
+        for candidate in [
+            Array(librarySlice.edits.keys), Array(librarySlice.momentsByFile.keys),
+            Array(librarySlice.marks.keys), Array(librarySlice.enhanceByFile.keys),
+            Array(librarySlice.inheritedDefaults.keys), Array(librarySlice.postNotes.keys),
+            Array(librarySlice.cameraFacts.keys), Array(effective.upsertEdits.keys),
+            Array(effective.upsertMoments.keys), Array(effective.upsertMarks.keys),
+            Array(effective.upsertEnhance.keys), Array(effective.upsertInheritedDefaults.keys),
+            Array(effective.upsertPostNotes.keys), Array(effective.upsertCameraFacts.keys),
+        ].joined() where VirtualCopyKey.parts(of: candidate)?.source == key {
+            keys.insert(candidate)
         }
-        if librarySlice.postNotes.removeValue(forKey: key) != nil {
-            postNotesRevision += 1
+        for copy in projectSession.deletedVirtualCopies.keys where copy.mediaFile == standardized {
+            projectSession.deletedVirtualCopies.removeValue(forKey: copy)
         }
-        librarySlice.marks.removeValue(forKey: key)
-        librarySlice.cameraFacts.removeValue(forKey: key)
-        pendingLibraryMutations.removeAllRecords(forFilePath: key)
+        for targetKey in keys {
+            let targetURL = URL(fileURLWithPath: targetKey)
+            libraryBookmarkTasks.removeValue(forKey: targetKey)?.task.cancel()
+            if !(librarySlice.edits.removeValue(forKey: targetKey)?.snapshots ?? []).isEmpty {
+                snapshotsRevision += 1
+            }
+            librarySlice.momentsByFile.removeValue(forKey: targetKey)
+            librarySlice.inheritedDefaults.removeValue(forKey: targetKey)
+            if librarySlice.enhanceByFile.removeValue(forKey: targetKey) != nil {
+                enhancePreferenceRevision += 1
+            }
+            if librarySlice.postNotes.removeValue(forKey: targetKey) != nil {
+                postNotesRevision += 1
+            }
+            librarySlice.marks.removeValue(forKey: targetKey)
+            librarySlice.cameraFacts.removeValue(forKey: targetKey)
+            pendingLibraryMutations.removeAllRecords(forFilePath: targetKey)
+            decisions[targetURL] = nil
+            enhanceReceipts[targetURL] = nil
+            resetTextTokenMetadata(for: targetURL)
+        }
         workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
         decisions[missing] = nil
         decisions[standardized] = nil

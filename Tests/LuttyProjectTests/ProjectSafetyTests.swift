@@ -333,6 +333,21 @@ struct ProjectSafetyTests {
             #expect(await sharedStore.load().isEmpty)
             #expect(!FileManager.default.fileExists(atPath: sharedStore.thumbnailURL(for: recorded.id).path))
 
+            // A shared virtual copy keeps its edit with the real file, because nothing is at the copy's own path.
+            let copiedPhoto = dir.appending(path: "copied-photo.jpg")
+            try Data("photo".utf8).write(to: copiedPhoto, options: .atomic)
+            let virtualCopy = URL(fileURLWithPath: VirtualCopyKey.path(copying: copiedPhoto.path, id: UUID()))
+            let sharedCopy = try #require(await SharedHistoryStore.recordShareOffMain(
+                store: sharedStore, source: virtualCopy, outputs: [], edit: richEdit,
+                destinationID: "whatsapp", destinationName: "WhatsApp"))
+            #expect(sharedCopy.originalPath == LibraryPathKey.normalizedFilePath(copiedPhoto.path))
+            #expect(sharedCopy.originalBookmark != nil)
+            #expect(sharedCopy.originalFileSize == 5)
+            #expect(sharedCopy.edit == richEdit.withoutBookmark())
+            let reopenedCopy = await sharedStore.resolveForOpen(sharedCopy)
+            #expect(reopenedCopy.resolvedOriginalURL?.standardizedFileURL == copiedPhoto.standardizedFileURL)
+            _ = try await sharedStore.remove(id: sharedCopy.id)
+
             // Calling record from a cancelled task must never treat the healthy list as damaged.
             let keptBeforeCancel = try await sharedStore.record(SharedItem(
                 date: baseTime,

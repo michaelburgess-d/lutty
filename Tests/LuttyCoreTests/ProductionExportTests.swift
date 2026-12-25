@@ -21,7 +21,9 @@ import Testing
                                               preset: "instagram-feed", aspect: "set")
     #expect(keep.width == 1080 && keep.height == 1350)
     #expect(keep.crop == CGRect(x: 0, y: 0, width: 200, height: 100))
-    #expect(set.crop == CGRect(x: 60, y: 0, width: 80, height: 100))
+    // Nobody is in it, so the crop goes where the eye does. On a plain picture that is the middle, give or take a pixel.
+    #expect(set.crop.size == CGSize(width: 80, height: 100) && abs(set.crop.minX - 60) <= 2 && set.crop.minY == 0)
+    #expect(!set.croppedAroundPeople)
     try await ProductionExport.run(source: source, grade: grade, destination: jpeg, preset: "instagram-feed",
                                    aspect: "keep", includeLocation: false, settings: [:])
     let jpegProperties = try imageProperties(of: jpeg)

@@ -4,6 +4,7 @@ import Foundation
 import LuttyCamera
 import LuttyCore
 import LuttyDesignSystem
+import LuttyFoundation
 import LuttyProject
 import LuttyUnify
 import SwiftUI
@@ -122,7 +123,14 @@ extension FinishScreen {
         guard makes.toggle(make, count: sendable.count) else { return say("Keep at least one.") }
         defaults?.set(makes.saved, forKey: Self.makesKey)
         luttyAnnounce("\(make.title) \(makes.chosen.contains(make) ? "on" : "off")")
-        if made.contains(.reel) { followReel() } else { restReel() }
+        if made.contains(.reel) {
+            if make == .reel, hasVirtualCopies(in: sendable) {
+                say("The Reel uses the original files, not a copy’s own edit.")
+            }
+            followReel()
+        } else {
+            restReel()
+        }
     }
 
     func choose(_ frame: CarouselFrame) {
@@ -175,6 +183,7 @@ extension FinishScreen {
             if isReelWaiting, let grades = sent?.grades { return files.map { grades[$0.standardizedFileURL.path] ?? (Grade(), Data()) } }
             return workspace.unifyGrades(for: files)
         }
+        reel.cameraClocks = { [weak self] in self?.workspace.cameraClocks ?? CameraClocks() }
         reel.showsExportResult = { [weak self] in self?.isOpen == true }
         reel.onFailure = { [weak workspace] in workspace?.report($0, isRecorded: true) }
         reel.onSuccess = { [weak workspace] in workspace?.succeeded(doing: $0) }
@@ -188,10 +197,14 @@ extension FinishScreen {
 
     private var reelOptions: UnifyOptions { .shortReel(reelStyle, canvas: reelShape) }
 
+    /// A Reel uses each real file once, without virtual copy edits.
+    private func reelFiles(from list: [URL]) -> [URL] { VirtualCopyKey.mediaFiles(of: list) }
+    private func hasVirtualCopies(in list: [URL]) -> Bool { list.contains { VirtualCopyKey.isCopy($0.path) } }
+
     /// Gives the Reel the set as it is now. One that waits to be exported keeps the files and edits it was asked for.
     func followReel() {
         guard waitingReel != nil || isOpen && showsMakes && made.contains(.reel) else { return }
-        let files = waitingReel ?? sendable
+        let files = reelFiles(from: waitingReel ?? sendable)
         let key = ReelKey(items: items(files), options: reelOptions, isWaiting: isReelWaiting)
         guard key != reelKey else { return }
         reelKey = key
@@ -228,11 +241,12 @@ extension FinishScreen {
             workspace.succeeded(doing: "export the Reel")
         }
         guard let reel = reelIfLoaded, let files = waitingReel else { return }
+        let reelList = reelFiles(from: files)
         if case .failed(let reason) = reel.status, !reel.pendingRefresh { return failReel(reason) }
-        guard let prepared = preparedReel(for: files) else { return }
+        guard let prepared = preparedReel(for: reelList) else { return }
         let left = prepared.failedIssues.count
         if left > 0 { say("\(left) left out of the Reel, because \(left == 1 ? "it" : "they") can’t be read.") }
-        startReel(files, with: reel)
+        startReel(reelList, with: reel)
     }
 
     private func failReel(_ reason: String) {
@@ -243,7 +257,7 @@ extension FinishScreen {
 
     private func startReel(_ files: [URL], with reel: UnifyWorkspace) {
         guard let first = files.first else { return }
-        let name = workspace.activeProject.map(\.displayName) ?? first.deletingPathExtension().lastPathComponent
+        let name = workspace.activeProject.map(\.displayName) ?? first.itemStem
         let folder = workspace.finishFolder(for: first)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -260,7 +274,8 @@ extension FinishScreen {
     /// The project's own Reel becomes this one, as one step that can be undone there.
     func openReelInCompose() {
         guard canRun(.openReel) else { return }
-        let files = sendable
+        let files = reelFiles(from: sendable)
+        let hadCopies = hasVirtualCopies(in: sendable)
         guard let options = preparedReel(for: files)?.options else {
             return say(isReelUnreadable ? "The shots can’t be read." : "Still measuring the shots. Try again in a moment.")
         }
@@ -270,7 +285,12 @@ extension FinishScreen {
         workspace.unify.settledCanvas = options.canvas
         workspace.unify.replay(UnifyCommit(files: files, options: options), label: "Reel from Style & Send")
         workspace.openUnifyTab()
-        if had { workspace.reportWorkflowStatus("Replaced the Reel that was here. Press ⌘Z to bring it back.") }
+        let copyNote = hadCopies ? " Virtual copies use their original file’s edit." : ""
+        if had {
+            workspace.reportWorkflowStatus("Replaced the Reel that was here. Press ⌘Z to bring it back." + copyNote)
+        } else if hadCopies {
+            workspace.reportWorkflowStatus("The Reel uses the original files, not a copy’s own edit.")
+        }
     }
 
     // MARK: Sending
@@ -292,8 +312,9 @@ extension FinishScreen {
         if next.slides.isEmpty { next.makes.removeAll { $0 == .carousel } }
         guard !next.makes.isEmpty else { return }
         if makes.contains(.reel) {
+            let reelList = reelFiles(from: list)
             next.reel = .waiting
-            next.grades = Dictionary(zip(list.map(\.standardizedFileURL.path), workspace.unifyGrades(for: list))) { first, _ in first }
+            next.grades = Dictionary(zip(reelList.map(\.standardizedFileURL.path), workspace.unifyGrades(for: reelList))) { first, _ in first }
         }
         sent = next
         followReel()

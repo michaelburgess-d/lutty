@@ -73,7 +73,8 @@ struct MediaInfoSection: View {
                         MediaInfoRows(metadata: metadata, file: key.file, placeName: savedPlace,
                                       versionInfo: versionSummary,
                                       editedDuration: editedDuration(for: metadata),
-                                      editedDimensions: editedDimensions(for: metadata))
+                                      editedDimensions: editedDimensions(for: metadata),
+                                      cameraClocks: workspace.cameraClocks)
                         // A saved name shows whether lookups are on or off, so the opt-in is only for unnamed places.
                         if coordinate != nil, savedPlace == nil {
                             if !settings.lookUpPlaceNames {
@@ -183,10 +184,12 @@ private struct MediaInfoRows: View {
     var versionInfo: String?
     var editedDuration: Double?
     var editedDimensions: String?
+    var cameraClocks = CameraClocks()
 
     var body: some View {
         let split = MediaInfoFormatting.splitRows(metadata, file: file, placeName: placeName, versionInfo: versionInfo,
-                                                  editedDuration: editedDuration, editedDimensions: editedDimensions)
+                                                  editedDuration: editedDuration, editedDimensions: editedDimensions,
+                                                  cameraClocks: cameraClocks)
         if split.core.isEmpty && split.technical.isEmpty {
             Text("No details available for this file.").foregroundStyle(LuttyTheme.secondary)
         } else {
@@ -246,20 +249,25 @@ enum MediaInfoFormatting {
     /// rows (`File Created`, `Frame Rate`, `Transfer`, `Audio`, `File Size`). Coordinates move off Level 1 into a tooltip.
     static func splitRows(_ metadata: MediaMetadata, file: URL? = nil, placeName: String? = nil,
                           versionInfo: String? = nil, editedDuration: Double? = nil,
-                          editedDimensions: String? = nil, currentZone: TimeZone = .current) -> SplitRows {
+                          editedDimensions: String? = nil, cameraClocks: CameraClocks = CameraClocks(),
+                          currentZone: TimeZone = .current) -> SplitRows {
         var core: [Row] = []
         let cleanPlace = placeName?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
         if let date = metadata.captureDate {
-            var capturedRow = captured(date, offset: metadata.utcOffsetSeconds,
+            let clockOffset = cameraClocks.offset(make: metadata.make, model: metadata.model)
+            let shownDate = cameraClocks.corrected(date, make: metadata.make, model: metadata.model)
+            var capturedRow = captured(shownDate, offset: metadata.utcOffsetSeconds,
                                        assumedLocalZone: metadata.captureTimeAssumesLocalZone == true,
                                        currentZone: currentZone)
-            if let cleanPlace {
-                capturedRow.note = [capturedRow.note, cleanPlace].compactMap { $0 }.joined(separator: " · ")
+            let clockNote = abs(clockOffset) >= 1e-6 ? "Clock corrected (\(CameraClocks.shortOffsetText(clockOffset)))" : nil
+            let extras = [clockNote, cleanPlace].compactMap { $0 }
+            if !extras.isEmpty {
+                capturedRow.note = ([capturedRow.note] + extras).compactMap { $0 }.joined(separator: " · ")
             }
             core.append(capturedRow)
         }
         if let file {
-            core.append(Row(title: "Filename", value: file.lastPathComponent))
+            core.append(Row(title: "Filename", value: file.itemName))
             let folderName = file.deletingLastPathComponent().lastPathComponent
             if !folderName.isEmpty {
                 core.append(Row(title: "Folder", value: folderName))
@@ -323,10 +331,11 @@ enum MediaInfoFormatting {
     /// Filename, Folder, Camera, Dimensions and Source → Edited Duration, demoting File Created and codec rows below.
     static func rows(_ metadata: MediaMetadata, file: URL? = nil, placeName: String? = nil,
                      versionInfo: String? = nil, editedDuration: Double? = nil,
-                     editedDimensions: String? = nil, currentZone: TimeZone = .current) -> [Row] {
+                     editedDimensions: String? = nil, cameraClocks: CameraClocks = CameraClocks(),
+                     currentZone: TimeZone = .current) -> [Row] {
         let split = splitRows(metadata, file: file, placeName: placeName, versionInfo: versionInfo,
                               editedDuration: editedDuration, editedDimensions: editedDimensions,
-                              currentZone: currentZone)
+                              cameraClocks: cameraClocks, currentZone: currentZone)
         var result = split.core + split.technical
         if let coords = split.coordinatesTooltip {
             result.append(Row(title: "Coordinates", value: coords))

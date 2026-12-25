@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import LuttyFoundation
 
 /// Random access to one file with a hard limit on the bytes a reader may take from it. Offsets and lengths in Sony
 /// files are untrusted: a range outside the file, or beyond the limit, reads as nil. Only a real I/O error throws.
@@ -25,7 +26,7 @@ final class SonyByteSource {
     /// Nil when `file` is missing or not a regular file.
     static func open(_ file: URL, limit: Int) throws -> SonyByteSource? {
         guard file.isFileURL else { return nil }
-        let descriptor = Darwin.open(file.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        let descriptor = Darwin.open(file.mediaFile.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard descriptor >= 0 else {
             if errno == ENOENT || errno == ENOTDIR { return nil }
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)

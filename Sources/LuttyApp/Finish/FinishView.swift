@@ -1,6 +1,7 @@
 import AppKit
 import LuttyCore
 import LuttyDesignSystem
+import LuttyFoundation
 import LuttyUnify
 import SwiftUI
 
@@ -37,7 +38,10 @@ struct FinishView: View {
 
     @ViewBuilder private var empty: some View {
         if finish.isReading {
-            DeskPanel(symbol: "star", title: "Reading your stars…", isWaiting: true, lines: ["Your five-star photos and videos appear here."])
+            DeskPanel(symbol: "star",
+                      title: workspace.libraryMarksLoaded ? "Reading capture times…" : "Reading your stars…",
+                      isWaiting: true,
+                      lines: ["Your five-star photos and videos appear here."])
         } else {
             DeskPanel(symbol: "star", title: "No five-star photos or videos yet",
                       lines: ["Press P on the ones you like in Cull, or give them five stars on the camera."],
@@ -279,7 +283,7 @@ private struct FinishTileView: View {
     }
 
     private var menu: NSMenu {
-        let menu = LuttyNativeMenu.menu(title: photo.lastPathComponent)
+        let menu = LuttyNativeMenu.menu(title: photo.itemName)
         LuttyNativeMenu.addItem(to: menu, title: "Show Large", symbol: "arrow.up.left.and.arrow.down.right") { finish.toggleLarge(photo) }
         LuttyNativeMenu.addItem(to: menu, title: "Open in Editor", symbol: "slider.horizontal.3") { finish.openInEditor(photo) }
         if finish.sendable.count > 1, finish.lightMatch == nil, tile.problem?.preventsExport != true {
@@ -309,6 +313,26 @@ private struct FinishTileView: View {
                 finish.unlinkLooks(linkTargets)
             }
         }
+        if finish.workspace.canOfferMatchCameraClocks(targets: linkTargets, preferredReference: finish.clockMatchReference(clicked: photo)) {
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Match Camera Clocks",
+                symbol: "clock",
+                toolTip: "Shifts the other camera’s capture times so these two pictures share the same moment. ⌘Z undoes it."
+            ) {
+                finish.matchCameraClocks(clicked: photo)
+            }
+        }
+        if finish.workspace.hasCameraClockCorrections {
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Reset Camera Clocks",
+                symbol: "clock.arrow.circlepath",
+                toolTip: "Clears all camera clock corrections in this project. ⌘Z undoes it."
+            ) {
+                finish.resetCameraClocks()
+            }
+        }
         if finish.canReorder {
             LuttyNativeMenu.addSeparator(to: menu)
             LuttyNativeMenu.addItem(to: menu, title: "Move Earlier", symbol: "arrow.left") { finish.reorder(.earlier, photo) }
@@ -321,13 +345,13 @@ private struct FinishTileView: View {
             finish.remove(photo)
         }
         LuttyNativeMenu.addItem(to: menu, title: "Show in Finder", symbol: "folder") {
-            NSWorkspace.shared.activateFileViewerSelecting([photo])
+            NSWorkspace.shared.activateFileViewerSelecting([photo.mediaFile])
         }
         return menu
     }
 
     private var spokenName: String {
-        [photo.lastPathComponent, tile.duration.map { "video, \(finishLength($0))" }, place?.spoken, isLead ? "reference for Match Light" : nil,
+        [photo.itemName, tile.duration.map { "video, \(finishLength($0))" }, place?.spoken, isLead ? "reference for Match Light" : nil,
          tile.problem?.title]
             .compactMap { $0 }.joined(separator: ", ")
     }
@@ -364,7 +388,7 @@ private struct FinishLarge: View {
         .onTapGesture(count: 2) { finish.toggleLarge() }
         .overlay(alignment: .bottomLeading) {
             HStack(spacing: 8) {
-                Text(large.photo.lastPathComponent).fontWeight(.semibold)
+                Text(large.photo.itemName).fontWeight(.semibold)
                 if let place { Text(place).monospacedDigit() }
                 if let duration = tile.duration { Label(finishLength(duration), systemImage: "video.fill").monospacedDigit() }
                 if let problem { Label(problem.title, systemImage: "exclamationmark.triangle.fill") }
@@ -402,7 +426,7 @@ private struct FinishLarge: View {
     }
 
     private var spoken: String {
-        [large.photo.lastPathComponent, tile.duration.map { "video, \(finishLength($0))" }, place, finish.isOrdered ? "shown as \(large.framing.framingTitle)" : nil, problem?.title].compactMap { $0 }.joined(separator: ", ")
+        [large.photo.itemName, tile.duration.map { "video, \(finishLength($0))" }, place, finish.isOrdered ? "shown as \(large.framing.framingTitle)" : nil, problem?.title].compactMap { $0 }.joined(separator: ", ")
     }
 }
 
@@ -717,10 +741,12 @@ private struct FinishBar: View {
                 }
             }
             if made.contains(.reel) {
+                let copyNote = finish.sendable.contains { VirtualCopyKey.isCopy($0.path) }
+                    ? " Virtual copies use their original file’s edit." : ""
                 options("\(finish.reelStyle.title) \(finish.reelShape.ratioTitle)",
                         finish.reelSeconds.map { "about \(Int($0.rounded())) s" }
                             ?? (finish.isReelUnreadable ? "Shots can’t be read" : "Measuring…"),
-                        name: "Reel options", detail: "How the Reel moves, and its shape.", id: "lutty.finish.reel.options") {
+                        name: "Reel options", detail: "How the Reel moves, and its shape." + copyNote, id: "lutty.finish.reel.options") {
                     ForEach(UnifyStyle.starterTemplates) { reelStyle($0) }
                     Menu("More Styles") {
                         ForEach(UnifyStyle.gridTemplates.filter { !UnifyStyle.starterTemplates.contains($0) }) { reelStyle($0) }

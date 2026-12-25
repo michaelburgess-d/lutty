@@ -55,6 +55,11 @@ extension CameraDeskServices {
                 await camera.unplug()
             }
         }
+        var photos = CameraHardware.current.photos
+        if folder != nil, photos.access().canRead {
+            photos.photos = { _ in roll }
+            photos.iPhone = { roll }
+        }
         return CameraDeskServices(
             watcher: SimulatedWatcher(link), history: DeskDemoHistory(), marks: DeskDemoMarks(),
             makeSession: {
@@ -66,7 +71,7 @@ extension CameraDeskServices {
             remoteRoll: { _ in roll }, cardRoll: { _ in roll },
             write: { try await QuickDelivery.write($0, grade: $1, target: $2, into: $3, engine: $4) },
             receiving: .pretend(environment, networks: environment["LUTTY_CAMERA_NETWORKS"]?.components(separatedBy: ",") ?? ["Wi-Fi"]),
-            demo: DeskDemo(scene: scene, roll: roll))
+            photos: photos, demo: DeskDemo(scene: scene, roll: roll))
     }
 }
 

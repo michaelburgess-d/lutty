@@ -55,6 +55,17 @@ struct ActiveProject: Equatable {
     }
 }
 
+/// What Undo needs to bring a deleted virtual copy back whole, across every per-file table.
+struct DeletedVirtualCopy {
+    var edit: LibrarySnapshot.Edit
+    var mark: MediaMark?
+    var moments: LibrarySnapshot.MomentRecord?
+    var postNotes: PostNotes?
+    var enhance: EnhanceRecord?
+    var inheritedDefaults: LibrarySnapshot.FolderSettings?
+    var cameraFacts: CameraFacts?
+}
+
 /// Per-window project session state (Plan 101.2): the active project, its project-scoped library store and
 /// lock, Project Hub lists, and transient project banners.
 ///
@@ -106,6 +117,8 @@ final class ProjectSessionStore {
     @ObservationIgnored var relinks = ProjectPathRemap()
     /// What Undo and Redo need to put a relinked file back, by the path of the missing one.
     @ObservationIgnored var relinkedFiles: [String: RelinkedFile] = [:]
+    /// What Undo needs to put back a virtual copy that was deleted.
+    @ObservationIgnored var deletedVirtualCopies: [URL: DeletedVirtualCopy] = [:]
     /// What failed while this project was open, in the words given to `FailureText`. It is over once the project closes.
     @ObservationIgnored var failedActions: Set<String> = []
     /// Files the project lists that aren't in the Media Tray, so saving doesn't drop them.
@@ -216,7 +229,7 @@ final class ProjectSessionStore {
             var known = Set(saved.map { LibraryPathKey.normalizedFilePath($0.absolutePath) })
             known.formUnion(prepared.keys)
             var added: [(key: String, url: URL)] = []
-            for url in media {
+            for url in media where !VirtualCopyKey.isCopy(url.path) {
                 let standardized = url.standardizedFileURL
                 let key = LibraryPathKey.normalizedFilePath(standardized.path)
                 if known.insert(key).inserted { added.append((key, standardized)) }
@@ -248,6 +261,7 @@ final class ProjectSessionStore {
         mountID = UUID()
         relinks = ProjectPathRemap()
         relinkedFiles = [:]
+        deletedVirtualCopies = [:]
         activeProject = nil
         preparedMediaRefs = nil
         finishInitialMediaLoad()

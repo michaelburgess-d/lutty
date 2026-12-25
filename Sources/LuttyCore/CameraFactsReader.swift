@@ -1,4 +1,5 @@
 import Foundation
+import LuttyFoundation
 import ImageIO
 
 /// Reads a photo's stars and capture time from its header, without decoding the picture or reading the rest of the
@@ -50,7 +51,7 @@ public enum CameraFactsReader {
 
     /// HEIF, PNG and anything else.
     private static func imageIO(_ url: URL) -> CameraFacts? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+        guard let source = CGImageSourceCreateWithURL(url.mediaFile as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
               let tags = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return nil }
         let exif = tags[kCGImagePropertyExifDictionary] as? [CFString: Any]
         let rating = CGImageSourceCopyMetadataAtIndex(source, 0, nil)
@@ -92,7 +93,7 @@ private final class HeaderFile {
     private let head: Data
 
     init?(_ url: URL) {
-        descriptor = open(url.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
+        descriptor = open(url.mediaFile.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
         guard descriptor >= 0 else { return nil }
         var info = stat()
         guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,

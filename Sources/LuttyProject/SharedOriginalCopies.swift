@@ -56,7 +56,7 @@ public enum SharedOriginalCopies: Sendable {
         source: URL,
         scratchRoot: URL = ScratchProjectManager.defaultScratchRoot
     ) -> Bool {
-        let resolvedSource = source.resolvingSymlinksInPath().standardizedFileURL
+        let resolvedSource = source.mediaFile.resolvingSymlinksInPath().standardizedFileURL
         let normalizedScratch = LibraryPathKey.normalizedFolderPath(
             scratchRoot.resolvingSymlinksInPath().standardizedFileURL.path
         )
@@ -85,7 +85,7 @@ public enum SharedOriginalCopies: Sendable {
         _ source: URL,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        let resolvedPath = LibraryPathKey.normalizedFilePath(source.resolvingSymlinksInPath().standardizedFileURL.path)
+        let resolvedPath = LibraryPathKey.normalizedFilePath(source.mediaFile.resolvingSymlinksInPath().standardizedFileURL.path)
         let cachesPath = LibraryPathKey.normalizedFolderPath(URL.cachesDirectory.resolvingSymlinksInPath().standardizedFileURL.path)
         let tempPath = LibraryPathKey.normalizedFolderPath(URL.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL.path)
         if resolvedPath.hasPrefix(cachesPath + "/") || resolvedPath.hasPrefix(tempPath + "/") {
@@ -160,7 +160,7 @@ public enum SharedOriginalCopies: Sendable {
             // Prioritise ephemeral Camera Desk sources in Caches/temp before slower card copies.
             let nextEntry = pending.first(where: { item in
                 guard let path = item.originalPath, !path.isEmpty else { return false }
-                return isEphemeralSource(URL(fileURLWithPath: path))
+                return isEphemeralSource(URL(fileURLWithPath: path).mediaFile)
             }) ?? pending[0]
             attemptedInPass.insert(nextEntry.id)
 
@@ -200,7 +200,7 @@ public enum SharedOriginalCopies: Sendable {
             try? await store.clearPendingCopy(entryID: entry.id)
             return false
         }
-        let sourceURL = URL(fileURLWithPath: rawPath).standardizedFileURL
+        let sourceURL = URL(fileURLWithPath: rawPath).mediaFile.standardizedFileURL
         if isManagedBySavedProject(source: sourceURL, scratchRoot: scratchRoot)
             || store.isInsideOriginalsDirectory(sourceURL) {
             try? await store.clearPendingCopy(entryID: entry.id)
@@ -581,7 +581,7 @@ public enum SharedOriginalCopies: Sendable {
 
     private static func restoredFileName(for item: SharedItem, copyURL: URL) -> String {
         if let rawPath = item.originalPath, !rawPath.isEmpty {
-            let name = URL(fileURLWithPath: rawPath).lastPathComponent
+            let name = URL(fileURLWithPath: rawPath).mediaFile.lastPathComponent
             if !name.isEmpty, name != ".", name != "..", !name.contains("/") {
                 return name
             }

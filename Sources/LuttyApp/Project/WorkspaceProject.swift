@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import ImageIO
 import LuttyCore
+import LuttyFoundation
 import UniformTypeIdentifiers
 import LuttyUnify
 import LuttyComposite
@@ -366,7 +367,7 @@ extension Workspace {
                 }
                 let opened: OpenedProjectPackage
                 do {
-                    opened = try await ProjectPackageStore.open(at: standardized, readOnly: readOnly)
+                    opened = try await ProjectPackageStore.open(at: standardized, readOnly: readOnly, isInUse: readOnly)
                 } catch {
                     lock?.release()
                     throw error
@@ -434,6 +435,17 @@ extension Workspace {
     ) async {
         // On the Project Hub, changes to styles and recent folders may still be waiting for the shared library.
         if projectSession.activeProject == nil { _ = await flushLibrary() }
+        // Load the project's global state before mutating session, writes, or workspace state so the switch itself
+        // never suspends. Skip when there is no edits.sqlite yet so opening never creates a database.
+        var projectGlobal = LibraryGlobalState()
+        var globalLoadError: Error?
+        if FileManager.default.fileExists(atPath: opened.libraryStore.file.path) {
+            do {
+                projectGlobal = try await opened.libraryStore.loadGlobalState()
+            } catch {
+                globalLoadError = error
+            }
+        }
         projectSidecarSaveTask?.cancel()
         projectSidecarSaveTask = nil
         ProjectSidecarWriter.shared.waitForPendingWrites()
@@ -466,14 +478,36 @@ extension Workspace {
 
         librarySlice = LibraryFolderSlice()
         libraryWrites.reset(pending: edits)
+        if case .some(let order) = edits.profileGridOrder {
+            libraryGlobal.profileGridOrder = order
+        } else {
+            libraryGlobal.profileGridOrder = projectGlobal.profileGridOrder
+        }
+        if case .some(let clocks) = edits.cameraClocks {
+            libraryGlobal.cameraClocks = clocks
+        } else {
+            libraryGlobal.cameraClocks = projectGlobal.cameraClocks
+        }
+        profileGridOrderRevision += 1
+        cameraClocksRevision += 1
+        mediaCatalog.setCameraClocks(cameraClocks)
         loadedLibraryFiles = []
         flushingLibrary = false
         libraryRevision = edits.isEmpty ? 0 : 1
         savedLibraryRevision = 0
         succeeded(doing: Self.savingChanges)
         succeeded(doing: Self.savingProjectChanges)
-        libraryRecoveryMessage = nil
-        saveEnabled = !opened.isReadOnly && !isCaptureSession
+        if let globalLoadError {
+            saveEnabled = false
+            libraryRecoveryMessage = FailureText(
+                doing: "read the project library",
+                unaffected: "Library changes last only for this session.",
+                error: globalLoadError
+            ).text
+        } else {
+            libraryRecoveryMessage = nil
+            saveEnabled = !opened.isReadOnly && !isCaptureSession
+        }
         libraryMarksLoaded = true
         workflow.replaceMarks(nil)
 
@@ -502,6 +536,9 @@ extension Workspace {
             projectSession.unresolvedMedia.finishLoading(present: media)
             missingFiles = missingIncludingUnresolved(missingFiles)
             restoreProjectSelection(viewState: viewState, manifest: manifest, resolved: resolved)
+            if let batchState = opened.batchState {
+                restoreProjectBatchSelection(batchState, manifest: manifest, resolved: resolved)
+            }
             projectSession.finishInitialMediaLoad()
         }
         if let linkedFolder = opened.resolvedLinkedFolder {
@@ -549,6 +586,9 @@ extension Workspace {
         if let unifyState = opened.unifyState {
             unify.loadFromProject((try? relinks.updated(unifyState)) ?? unifyState)
         }
+        if unifyLoaded {
+            unify.cameraClocksChanged()
+        }
         let needsRecord = manifest.kind == .composite || manifest.kind == .stream
             || opened.compositeProject != nil || opened.recordState != nil
         let activeDisplayName = projectSession.activeProject?.displayName ?? manifest.name
@@ -566,7 +606,7 @@ extension Workspace {
                 recordWorkspace.composite.loadSavedProject(synced)
             }
             if let recordState = opened.recordState {
-                recordWorkspace.applyProjectRecordState(recordState)
+                recordWorkspace.applyProjectRecordState((try? relinks.updated(recordState)) ?? recordState)
             }
         } else if let recordWorkspace = loadedRecord,
                   recordWorkspace.composite.project.name != activeDisplayName {
@@ -617,6 +657,7 @@ extension Workspace {
         let url = resolved.first(where: { $0.ref.id == selectedID })?.resolvedURL
             ?? manifest.mediaItems.first(where: { $0.id == selectedID })
                 .map { URL(fileURLWithPath: $0.absolutePath).standardizedFileURL }
+            ?? media.first { VirtualCopyKey.parts(of: $0.path)?.id == selectedID }
         guard let url, media.contains(url) else { return }
         select(url)
     }
@@ -665,7 +706,7 @@ extension Workspace {
         }
     }
 
-    private func applyProjectBatchState(
+    private func restoreProjectBatchSelection(
         _ state: ProjectBatchState,
         manifest: ProjectManifest,
         resolved: [ResolvedMediaRef]
@@ -678,7 +719,18 @@ extension Workspace {
         for ref in manifest.mediaItems where urlByID[ref.id] == nil {
             urlByID[ref.id] = URL(fileURLWithPath: ref.absolutePath).standardizedFileURL
         }
+        for copy in media {
+            if let id = VirtualCopyKey.parts(of: copy.path)?.id { urlByID[id] = copy }
+        }
         batchSelection = Set(state.selectedMediaIDs.compactMap { urlByID[$0] })
+    }
+
+    private func applyProjectBatchState(
+        _ state: ProjectBatchState,
+        manifest: ProjectManifest,
+        resolved: [ResolvedMediaRef]
+    ) {
+        restoreProjectBatchSelection(state, manifest: manifest, resolved: resolved)
         batchApplyKind = batchApplyKind(fromProjectValue: state.applyKind)
         workflow.selectedBatchRecipeID = state.selectedRecipeID
         automation.batchWorkflowID = state.selectedWorkflowID
@@ -1297,6 +1349,11 @@ extension Workspace {
             updated.manifest = sidecars.manifest
             projectSession.activeProject = updated
             projectSession.markUserMutation()
+            if newKind == .mediaEdit {
+                showHiddenVirtualCopies()
+            } else {
+                hideVirtualCopies()
+            }
             if newKind != .stream {
                 loadedRecord?.stream.goOffAirSynchronously()
             }
@@ -1446,7 +1503,7 @@ extension Workspace {
         guard !projectSession.isTransitioning, let project = projectSession.activeProject else { return }
         let selectedURLs: [URL]
         if let urls {
-            selectedURLs = urls
+            selectedURLs = VirtualCopyKey.mediaFiles(of: urls)
         } else if !batchSelection.isEmpty {
             selectedURLs = filesForNewProject(batchSelection, kind: kind)
         } else if let selection {
@@ -1509,8 +1566,9 @@ extension Workspace {
 
     /// An Edit project takes both files of a picture, and the others one file for each picture.
     private func filesForNewProject(_ chosen: Set<URL>, kind: ProjectKind) -> [URL] {
-        let files = kind == .mediaEdit ? picturePairs.covering(chosen) : chosen
-        return media.filter(files.contains)
+        let real = Set(chosen.map(\.mediaFile))
+        let files = kind == .mediaEdit ? picturePairs.covering(real) : real
+        return media.filter { !VirtualCopyKey.isCopy($0.path) && files.contains($0) }
     }
 
     /// Creates a new project of `kind` from the current Batch selection (or current file), copying
@@ -2008,6 +2066,10 @@ extension Workspace {
         missingFiles = sampleMissingFiles
         librarySlice = LibraryFolderSlice()
         libraryWrites.reset()
+        libraryGlobal.profileGridOrder = nil
+        libraryGlobal.cameraClocks = nil
+        profileGridOrderRevision += 1
+        cameraClocksDidChange(notifyReel: false)
         loadedLibraryFiles = []
         libraryRevision = 0
         savedLibraryRevision = 0
@@ -2183,6 +2245,9 @@ extension Workspace {
             if sidecars.composite == nil, let composite = loadedRecord?.composite.project, !composite.sources.isEmpty {
                 sidecars.composite = composite
             }
+            if sidecars.record == nil, let recordWorkspace = loadedRecord, recordWorkspace.recordStateForRelinkCheck != nil {
+                sidecars.record = recordWorkspace.snapshotProjectRecordState()
+            }
         }
         return sidecars
     }
@@ -2194,7 +2259,7 @@ extension Workspace {
             idByPath[LibraryPathKey.normalizedFilePath(ref.absolutePath)] = ref.id
         }
         let selectedIDs = batchSelection.compactMap {
-            idByPath[LibraryPathKey.normalizedFilePath($0.standardizedFileURL.path)]
+            VirtualCopyKey.parts(of: $0.path)?.id ?? idByPath[LibraryPathKey.normalizedFilePath($0.standardizedFileURL.path)]
         }
         return ProjectBatchState(
             selectedMediaIDs: selectedIDs,
@@ -2224,7 +2289,7 @@ extension Workspace {
         let individual = Set(individuallyAddedFiles.map { LibraryPathKey.normalizedFilePath($0.path) })
         let items = UnresolvedProjectMedia.list(
             existing: manifest.mediaItems,
-            present: media,
+            present: media.filter { !VirtualCopyKey.isCopy($0.path) },
             isKept: { unresolved.keeps($0) || missing.contains($0) },
             makeRef: {
                 preparedRefs[LibraryPathKey.normalizedFilePath($0.path)]
@@ -2249,6 +2314,7 @@ extension Workspace {
         // The saved selection is restored once the files are in.
         if !unresolved.isLoading {
             viewState.selectedMediaID = selection.flatMap { selected in
+                if let id = VirtualCopyKey.parts(of: selected.path)?.id { return id }
                 let key = LibraryPathKey.normalizedFilePath(selected.standardizedFileURL.path)
                 return items.first(where: { LibraryPathKey.normalizedFilePath($0.absolutePath) == key })?.id
             }

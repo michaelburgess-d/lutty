@@ -307,7 +307,7 @@ public actor SharedHistoryStore {
 
     private static func isURL(_ url: URL, insideDirectory directory: URL) -> Bool {
         let resolvedFile = LibraryPathKey.normalizedFilePath(
-            url.resolvingSymlinksInPath().standardizedFileURL.path
+            url.mediaFile.resolvingSymlinksInPath().standardizedFileURL.path
         )
         let resolvedDir = LibraryPathKey.normalizedFolderPath(
             directory.resolvingSymlinksInPath().standardizedFileURL.path
@@ -567,7 +567,7 @@ public actor SharedHistoryStore {
     /// resolution, restore from kept copy, or Relink). Preserves an existing `captureDate` when the new one is nil.
     @discardableResult
     public func updateOriginal(id: UUID, url: URL) async throws -> SharedItem? {
-        let standardized = url.standardizedFileURL
+        let standardized = url.mediaFile.standardizedFileURL
         let canonicalPath = LibraryPathKey.normalizedFilePath(standardized.path)
         let bookmark = Self.createBookmark(for: standardized)
         let statInfo = Self.regularFileStat(at: standardized)
@@ -802,7 +802,7 @@ public actor SharedHistoryStore {
     // MARK: - Off-Main Capture & Recording
 
     /// Builds a `SharedItem` off the main actor (bookmark, file size, capture date, 320 px thumbnail)
-    /// and saves it to `store`. Never throws or fails the caller's export.
+    /// and saves it to `store`. Never throws or fails the caller's export. `source` can be a virtual copy.
     @discardableResult
     public static func recordShareOffMain(
         store: SharedHistoryStore = .shared,
@@ -815,7 +815,8 @@ public actor SharedHistoryStore {
         projectPath: String? = nil,
         date: Date = Date()
     ) async -> SharedItem? {
-        let standardizedSource = source.standardizedFileURL
+        // A virtual copy has no file of its own: the entry keeps the real file, with the copy's edit.
+        let standardizedSource = source.mediaFile.standardizedFileURL
         let standardizedOutputs = outputs.map(\.standardizedFileURL)
         let isVideo = GradeEngine.isVideo(standardizedSource)
         let canonicalSource = LibraryPathKey.normalizedFilePath(standardizedSource.path)
@@ -981,7 +982,7 @@ public actor SharedHistoryStore {
         var isUnmounted = false
 
         if let rawPath = item.originalPath, !rawPath.isEmpty {
-            let pathURL = URL(fileURLWithPath: rawPath).standardizedFileURL
+            let pathURL = URL(fileURLWithPath: rawPath).mediaFile.standardizedFileURL
             if isUsableOriginal(pathURL) {
                 resolvedOriginal = pathURL
             } else if VolumeSpace.isUnmountedVolumePath(pathURL) {
@@ -1040,7 +1041,7 @@ public actor SharedHistoryStore {
         var isUnmounted = false
 
         if let rawPath = item.originalPath, !rawPath.isEmpty {
-            let pathURL = URL(fileURLWithPath: rawPath).standardizedFileURL
+            let pathURL = URL(fileURLWithPath: rawPath).mediaFile.standardizedFileURL
             if await matchesOriginalIdentity(pathURL) {
                 resolvedOriginal = pathURL
             } else if VolumeSpace.isUnmountedVolumePath(pathURL) {
@@ -1086,7 +1087,7 @@ public actor SharedHistoryStore {
     }
 
     package static func regularFileStat(at url: URL) -> FileStatIdentity? {
-        let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+        let resolved = url.mediaFile.resolvingSymlinksInPath().standardizedFileURL
         var info = Darwin.stat()
         let rc = resolved.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { return -1 }
@@ -1153,7 +1154,7 @@ public actor SharedHistoryStore {
     }
 
     public static func createBookmark(for url: URL) -> Data? {
-        let standardized = url.standardizedFileURL
+        let standardized = url.mediaFile.standardizedFileURL
         guard !VolumeSpace.isUnmountedVolumePath(standardized),
               FileManager.default.fileExists(atPath: standardized.path) else {
             return nil

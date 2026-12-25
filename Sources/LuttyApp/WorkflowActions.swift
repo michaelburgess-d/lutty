@@ -61,7 +61,7 @@ extension Workspace {
                    next: chooseExportFolderRemedy)
             return
         }
-        let stem = source.deletingPathExtension().lastPathComponent + "__frame"
+        let stem = source.itemStem + "__frame"
         var names = ExportNames(reserving: reservedExportDestinations)
         let target = names.allocate(directory.appending(path: "\(stem).png"))
         captureAndSaveCurrentFrame(source: source, destination: target)
@@ -71,7 +71,7 @@ extension Workspace {
         guard let source = selection, isVideo else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png, .jpeg]
-        panel.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + "-frame.png"
+        panel.nameFieldStringValue = source.itemStem + "-frame.png"
         panel.directoryURL = mainExportDestination ?? source.deletingLastPathComponent()
         guard panel.runModal() == .OK, let path = panel.url else { return }
         var names = ExportNames(reserving: reservedExportDestinations)
@@ -526,6 +526,16 @@ enum CanonicalMediaThumbnailMenu {
         ) {
             workspace.pasteEditsSpecial(to: pasteTargets)
         }
+        let copyProblem = workspace.virtualCopyProblem(url)
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: Workspace.createVirtualCopyLabel,
+            symbol: "plus.square.on.square",
+            enabled: copyProblem == nil,
+            toolTip: copyProblem ?? Workspace.createVirtualCopyDetail
+        ) {
+            workspace.askForVirtualCopy(of: url)
+        }
         let previous = workspace.previousEditedMedia(excluding: url)
         let canApplyPrevious = previous != nil && !EditClipboard.shared.applying
             && pasteTargets.contains(where: { $0 != previous })
@@ -558,6 +568,26 @@ enum CanonicalMediaThumbnailMenu {
                 toolTip: "Takes \(pasteTargets.count == 1 ? "this file" : "these files") out of their linked look. They keep how they look now."
             ) {
                 workspace.unlinkLooks(pasteTargets)
+            }
+        }
+        if workspace.canOfferMatchCameraClocks(targets: pasteTargets, preferredReference: workspace.selection ?? url) {
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Match Camera Clocks",
+                symbol: "clock",
+                toolTip: "Shifts the other camera’s capture times so these two pictures share the same moment. ⌘Z undoes it."
+            ) {
+                workspace.matchCameraClocks(targets: pasteTargets, preferredReference: workspace.selection ?? url)
+            }
+        }
+        if workspace.hasCameraClockCorrections {
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Reset Camera Clocks",
+                symbol: "clock.arrow.circlepath",
+                toolTip: "Clears all camera clock corrections in this project. ⌘Z undoes it."
+            ) {
+                workspace.resetCameraClocks()
             }
         }
 
@@ -683,18 +713,17 @@ enum CanonicalMediaThumbnailMenu {
             toolTip: menuTargets.count > 1
                 ? "Show the \(menuTargets.count) original files in Finder." : "Show the original file in Finder."
         ) {
-            NSWorkspace.shared.activateFileViewerSelecting(Array(menuTargets))
+            NSWorkspace.shared.activateFileViewerSelecting(Array(Set(menuTargets.map(\.mediaFile))))
         }
         LuttyNativeMenu.addSeparator(to: menu)
         let removeProblem = workspace.removeFromProjectProblem(menuTargets)
         LuttyNativeMenu.addItem(
             to: menu,
             title: menuTargets.count > 1
-                ? "Remove \(menuTargets.count) Files from Project" : Workspace.removeFromProjectLabel,
+                ? "Remove \(menuTargets.count) Files from Project" : Workspace.removeFromProjectLabel(url),
             symbol: "minus.circle",
             enabled: removeProblem == nil,
-            toolTip: removeProblem ?? "Take \(menuTargets.count > 1 ? "them" : "it") out of this project. "
-                + "Originals and edits are kept, so adding a file again brings its edits back."
+            toolTip: removeProblem ?? Workspace.removeFromProjectDetail(menuTargets)
         ) {
             workspace.removeFromProject(menuTargets)
         }

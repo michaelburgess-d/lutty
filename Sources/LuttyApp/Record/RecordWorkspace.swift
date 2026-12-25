@@ -1550,6 +1550,75 @@ final class RecordWorkspace: ObservableObject {
         return resolved == sourcePath
     }
 
+    /// Points Record's background, content and overlay attachments, and its layout undo history, at relinked files.
+    func relink(_ moves: ProjectPathRemap) {
+        guard !moves.isEmpty else { return }
+        func movedURL(_ url: URL?) -> URL? { url.map { moves.newURL(for: $0) } }
+        func movedLayout(_ layout: CompositeLayout) -> CompositeLayout {
+            (try? moves.updated(layout)) ?? layout
+        }
+        func movedSnapshot(_ snapshot: LayoutUndoSnapshot) -> LayoutUndoSnapshot {
+            LayoutUndoSnapshot(
+                label: snapshot.label,
+                layout: movedLayout(snapshot.layout),
+                layoutID: snapshot.layoutID,
+                selectedPartID: snapshot.selectedPartID,
+                background: movedURL(snapshot.background),
+                content1: movedURL(snapshot.content1),
+                content2: movedURL(snapshot.content2)
+            )
+        }
+        layoutUndoStack = layoutUndoStack.map(movedSnapshot)
+        layoutRedoStack = layoutRedoStack.map(movedSnapshot)
+        dragBaselineLayout = dragBaselineLayout.map(movedLayout)
+        for (imported, source) in overlaySourcePathsByImportedPath {
+            if let moved = moves.newPath(for: source) {
+                overlaySourcePathsByImportedPath[imported] = moved
+            }
+        }
+        let nextBackground = movedURL(background)
+        let nextContent1 = movedURL(content1)
+        let nextContent2 = movedURL(content2)
+        let nextLayout = movedLayout(activeLayout)
+        let layoutChanged = nextLayout != activeLayout
+        let slotsChanged = nextBackground != background || nextContent1 != content1 || nextContent2 != content2
+        guard slotsChanged || layoutChanged else { return }
+        let previousLoading = loadingSetup
+        loadingSetup = true
+        background = nextBackground
+        content1 = nextContent1
+        content2 = nextContent2
+        activeLayout = nextLayout
+        loadingSetup = previousLoading
+        if layoutChanged {
+            composite.syncStudioLayoutFromCapture(activeLayout)
+            persistCaptureActiveLayout()
+        }
+        setupChanged(true)
+    }
+
+    /// Lightweight attachment and custom-layout snapshot for relink conflict checks (no bookmark creation or disk scans).
+    var recordStateForRelinkCheck: ProjectRecordState? {
+        var attachments: [String: ProjectMediaRef] = [:]
+        if let background { attachments["background"] = ProjectMediaRef(absolutePath: background.standardizedFileURL.path) }
+        if let content1 { attachments["content1"] = ProjectMediaRef(absolutePath: content1.standardizedFileURL.path) }
+        if let content2 { attachments["content2"] = ProjectMediaRef(absolutePath: content2.standardizedFileURL.path) }
+        let overlays = (activeLayout.customParts ?? []).compactMap { part -> String? in
+            guard case let .image(path, _) = part.content else { return nil }
+            return overlaySourcePathsByImportedPath[path]
+        }
+        for (index, path) in overlays.enumerated() {
+            attachments["overlay-\(index)"] = ProjectMediaRef(absolutePath: path)
+        }
+        let customLayoutJSON: String? = if hasCustomizedActiveLayout {
+            (try? JSONEncoder().encode(activeLayout)).flatMap { String(data: $0, encoding: .utf8) }
+        } else {
+            nil
+        }
+        guard !attachments.isEmpty || customLayoutJSON != nil else { return nil }
+        return ProjectRecordState(layoutID: layoutID, customLayoutJSON: customLayoutJSON, attachments: attachments)
+    }
+
     func flashSlotHighlight(_ role: CompositeSlotRole) {
         slotHighlightGeneration &+= 1
         let generation = slotHighlightGeneration
@@ -5609,8 +5678,7 @@ extension RecordWorkspace {
                let url = ProjectPathResolver.resolve(mediaRef: ref, packageURL: packageURL).resolvedURL {
                 return url
             }
-            let absolute = URL(fileURLWithPath: ref.absolutePath).standardizedFileURL
-            return FileManager.default.fileExists(atPath: absolute.path) ? absolute : nil
+            return URL(fileURLWithPath: ref.absolutePath).standardizedFileURL
         }
         let wasLoading = loadingSetup
         loadingSetup = true

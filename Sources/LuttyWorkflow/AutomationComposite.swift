@@ -40,7 +40,9 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             hideIgnoredRegionsOverride: Bool? = nil
         )
         /// Every scene as an edit left it, with the project's own layouts they use.
-        case scenes([CompositeScene], layouts: [CompositeLayout])
+        /// When the recorded project began with an opening title card ahead of its recordings, `openingShiftSeconds`
+        /// records how far those recordings sat after 0 so replay moves the target's recordings instead of covering them.
+        case scenes([CompositeScene], layouts: [CompositeLayout], openingShiftSeconds: Double? = nil)
         /// How long the title card that starts at `atSeconds` shows. What follows it moves too.
         case titleCardLength(seconds: Double, atSeconds: Double)
 
@@ -67,6 +69,7 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case hideIgnoredRegionsOverride
             case scenes
             case layouts
+            case openingShiftSeconds
         }
 
         private enum Kind: String, Codable {
@@ -141,7 +144,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case .scenes:
                 self = .scenes(
                     try container.decode([CompositeScene].self, forKey: .scenes),
-                    layouts: try container.decodeIfPresent([CompositeLayout].self, forKey: .layouts) ?? []
+                    layouts: try container.decodeIfPresent([CompositeLayout].self, forKey: .layouts) ?? [],
+                    openingShiftSeconds: try container.decodeIfPresent(Double.self, forKey: .openingShiftSeconds)
                 )
             case .titleCardLength:
                 self = .titleCardLength(
@@ -191,10 +195,11 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 try container.encodeIfPresent(silenceTrimStart, forKey: .silenceTrimStart)
                 try container.encodeIfPresent(silenceTrimEnd, forKey: .silenceTrimEnd)
                 try container.encodeIfPresent(hideIgnoredRegionsOverride, forKey: .hideIgnoredRegionsOverride)
-            case let .scenes(scenes, layouts):
+            case let .scenes(scenes, layouts, openingShiftSeconds):
                 try container.encode(Kind.scenes, forKey: .kind)
                 try container.encode(scenes, forKey: .scenes)
                 if !layouts.isEmpty { try container.encode(layouts, forKey: .layouts) }
+                try container.encodeIfPresent(openingShiftSeconds, forKey: .openingShiftSeconds)
             case let .titleCardLength(seconds, atSeconds):
                 try container.encode(Kind.titleCardLength, forKey: .kind)
                 try container.encode(seconds, forKey: .durationSeconds)
@@ -334,10 +339,15 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                     throw LuttyError.message("Composite cleanupPreset silenceTrimStart (\(s)) must be less than silenceTrimEnd (\(e)).")
                 }
             }
-        case let .scenes(scenes, layouts):
+        case let .scenes(scenes, layouts, openingShiftSeconds):
             guard !scenes.isEmpty, Set(scenes.map(\.id)).count == scenes.count,
                   scenes.allSatisfy({ $0.startSeconds.isFinite && $0.startSeconds >= 0 }) else {
                 throw LuttyError.message("A Composite scenes step needs scenes with different ids and valid start times.")
+            }
+            if let openingShiftSeconds {
+                guard openingShiftSeconds.isFinite, openingShiftSeconds >= 0 else {
+                    throw LuttyError.message("A Composite scenes step opening shift must be finite and non-negative.")
+                }
             }
             for layout in layouts { try layout.validate() }
         case let .titleCardLength(seconds, atSeconds):
@@ -508,13 +518,29 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             }
             return updated
 
-        case let .scenes(scenes, layouts):
+        case let .scenes(scenes, layouts, openingShiftSeconds):
             var updated = project
             for layout in layouts {
                 if let index = updated.customLayouts.firstIndex(where: { $0.id == layout.id }) {
                     updated.customLayouts[index] = layout
                 } else {
                     updated.customLayouts.append(layout)
+                }
+            }
+            if let targetShift = openingShiftSeconds, targetShift > 0 {
+                let existingShift = Self.openingTitleCardOffset(in: updated)
+                let delta = targetShift - existingShift
+                if abs(delta) > 1e-6 {
+                    let epsilon = 1e-6
+                    for idx in updated.sources.indices {
+                        updated.sources[idx].offsetSeconds += delta
+                    }
+                    for idx in updated.marks.indices where updated.marks[idx].timeSeconds >= existingShift - epsilon {
+                        updated.marks[idx].timeSeconds = max(0, updated.marks[idx].timeSeconds + delta)
+                    }
+                    for idx in updated.redoMarkers.indices where updated.redoMarkers[idx].timeSeconds >= existingShift - epsilon {
+                        updated.redoMarkers[idx].timeSeconds = max(0, updated.redoMarkers[idx].timeSeconds + delta)
+                    }
                 }
             }
             // Another project may not have these sources. Its own defaults take their place.
@@ -539,6 +565,29 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             else { return project }
             return project.settingTitleCardSeconds(seconds, sceneID: scene.id)
         }
+    }
+
+    /// How far leading opening title card(s) starting at 0 push the recordings in `project`, or 0 when there is
+    /// no opening title card ahead of the recordings.
+    public static func openingTitleCardOffset(in project: CompositeProject) -> Double {
+        let ordered = project.scenes.sorted { $0.startSeconds < $1.startSeconds }
+        guard let first = ordered.first, first.titleCard != nil, first.startSeconds <= 1e-6 else { return 0 }
+        var end = 0.0
+        for (index, scene) in ordered.enumerated() {
+            guard scene.titleCard != nil, abs(scene.startSeconds - end) <= 0.01 else { break }
+            if let own = scene.durationSeconds {
+                end = scene.startSeconds + own
+            } else if ordered.indices.contains(index + 1) {
+                end = ordered[index + 1].startSeconds
+            } else {
+                end = scene.startSeconds + 3.0
+            }
+        }
+        guard end > 0 else { return 0 }
+        // Same rule as `settingTitleCardSeconds`: sound sync can nudge a source slightly earlier than the card's end.
+        let middle = end / 2
+        guard !project.sources.contains(where: { $0.offsetSeconds < middle }) else { return 0 }
+        return end
     }
 }
 

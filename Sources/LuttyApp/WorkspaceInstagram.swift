@@ -23,13 +23,13 @@ extension Workspace {
         )
     }
 
-    /// Files targeted by `scope` in library/view order.
+    /// Files targeted by `scope` in library/view order (with `picked` matching Style & Send's order).
     func exportScopedURLs(for scope: AppExportScope) -> [URL] {
         switch scope {
         case .current: selection.map { [$0] } ?? []
         case .selected: pictures.filter { batchSelection.contains($0) }
         case .filtered: visibleMedia
-        case .picked: pickedMedia
+        case .picked: finishPicks
         }
     }
 

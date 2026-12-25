@@ -211,7 +211,7 @@ extension Workspace {
             return false
         }
 
-        let stem = source.deletingPathExtension().lastPathComponent
+        let stem = source.itemStem
         let folder: URL
         if let directory {
             var names = ExportNames(reserving: reservedExportDestinations)
@@ -286,7 +286,7 @@ extension Workspace {
         }
 
         let baseName = (currentFolder?.lastPathComponent).flatMap { $0.isEmpty ? nil : $0 }
-            ?? firstSource.deletingPathExtension().lastPathComponent
+            ?? firstSource.itemStem
         let folder = resolvedCarouselOutputFolder(for: firstSource, preferredSubfolderName: "\(baseName)-carousel")
 
         var options = batchCarouselOptions

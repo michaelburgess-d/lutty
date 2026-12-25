@@ -14,6 +14,8 @@ struct DeskDelivery: Sendable {
         var name: String
         var recipe: DeskRecipe
         var taken: CameraClock?
+        /// False when the item's only file is a RAW format Lutty cannot open (such as DNG).
+        var canOpen: Bool = true
         /// The file that gives a good picture soonest.
         var quick: Fetch
         /// Copies every file of the shot into a folder.
@@ -68,17 +70,24 @@ struct DeskDelivery: Sendable {
                         let result = try await finish(job, into: outbox, engine: engine, report: report)
                         outcome.files.append(result.output)
                         outcome.delivered.append(result)
+                        if let id = job.id { outcome.ids.append(id) }
                     } else {
+                        if destination == .openInLutty, !job.canOpen {
+                            outcome.failure = "\(job.name) is in a RAW format Lutty cannot open. Use Import to copy the file instead."
+                            continue
+                        }
                         let copied = try await job.copy(Self.importFolder(for: job.taken), report)
                         outcome.files += copied
                         if let best = Self.best(copied) {
                             let recipe = destination == .openInLutty ? try? await job.recipe.placed(on: best, engine: engine) : nil
                             outcome.imports.append(Import(file: best, recipe: recipe ?? job.recipe))
+                            if let id = job.id { outcome.ids.append(id) }
                         } else if destination == .openInLutty {
                             outcome.failure = "\(job.name) was copied, but Lutty cannot open this kind of file."
+                        } else if let id = job.id {
+                            outcome.ids.append(id)
                         }
                     }
-                    if let id = job.id { outcome.ids.append(id) }
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
@@ -95,6 +104,9 @@ struct DeskDelivery: Sendable {
     }
 
     private func finish(_ job: Job, into folder: URL, engine: GradeEngine, report: @escaping @Sendable (Double) -> Void) async throws -> Delivered {
+        guard job.canOpen else {
+            throw LuttyError.message("\(job.name) is in a RAW format Lutty cannot open. Use Import to copy the file instead.")
+        }
         guard let source = try await job.quick(report).first else { throw LuttyError.message("\(job.name) has no file Lutty can use.") }
         let placed = try await job.recipe.placed(on: source, engine: engine)
         let grade = placed.grade(input: await DeskPictures.input(for: source))

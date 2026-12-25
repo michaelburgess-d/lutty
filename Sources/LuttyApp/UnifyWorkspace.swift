@@ -2,6 +2,7 @@ import AppKit
 @preconcurrency import AVFoundation
 import CoreImage
 import LuttyCore
+import LuttyFoundation
 import Observation
 import SwiftUI
 import LuttyUnify
@@ -87,6 +88,7 @@ final class UnifyWorkspace: ObservableObject {
         let options: UnifyOptions
         /// The soundtrack file's identity, size and modification time; nil without a soundtrack.
         let soundtrack: Data?
+        let cameraClocks: CameraClocks
     }
 
     /// Everything a plan was made from. Item indices in the plan refer to `sources` (healthy files only).
@@ -111,8 +113,9 @@ final class UnifyWorkspace: ObservableObject {
         let keys: [Source]
         let options: UnifyOptions
         let soundtrackStamp: Data?
+        let cameraClocks: CameraClocks
 
-        var signature: Signature { Signature(keys: keys, options: options, soundtrack: soundtrackStamp) }
+        var signature: Signature { Signature(keys: keys, options: options, soundtrack: soundtrackStamp, cameraClocks: cameraClocks) }
     }
 
     /// A soundtrack's analysis and the file it was made from.
@@ -252,6 +255,8 @@ final class UnifyWorkspace: ObservableObject {
 
     /// Supplies each file's current grade and a fingerprint that changes with its saved edits.
     var grades: (([URL]) -> [(grade: Grade, fingerprint: Data)])?
+    /// Supplies the active project's camera clock corrections for Date ordering.
+    var cameraClocks: (() -> CameraClocks)?
     /// Told about each committed change to the selection, order or options, for Automation recording: the state
     /// before and after, its label, and whether it may join the previous change (a slider drag). Undo and redo are
     /// not reported, as editor undo is not recorded either.
@@ -423,12 +428,14 @@ final class UnifyWorkspace: ObservableObject {
     func position(of url: URL) -> Int? { selection.firstIndex(of: url).map { $0 + 1 } }
 
     func toggle(_ url: URL) {
+        guard !VirtualCopyKey.isCopy(url.path) else { return }
         if let index = selection.firstIndex(of: url) { selection.remove(at: index) } else { selection.append(url) }
         scheduleRefresh()
     }
 
     func add(_ urls: [URL]) {
-        let new = urls.filter { !selection.contains($0) }
+        // A Reel plays files with their own edits, not virtual copies.
+        let new = urls.filter { !selection.contains($0) && !VirtualCopyKey.isCopy($0.path) }
         guard !new.isEmpty else { return }
         selection += new
         scheduleRefresh()
@@ -763,6 +770,7 @@ final class UnifyWorkspace: ObservableObject {
     /// Replace the selection and options with `recorded`, such as a reel recipe read with `UnifyCommit.read(from:)`
     /// or the result of a workflow's Unify steps. It is one undoable step named `label`, and is recorded as one.
     func replay(_ recorded: UnifyCommit, label: String = "Open Reel Settings") {
+        let recorded = UnifyCommit(files: VirtualCopyKey.mediaFiles(of: recorded.files), options: recorded.options)
         let previous = commit
         guard history.record(from: previous, to: recorded, label: label) else { return }
         restore(recorded)
@@ -884,7 +892,8 @@ final class UnifyWorkspace: ObservableObject {
                         keys: zip(selection, resolved).map { url, resolved in
                             Source(url: url, fingerprint: resolved.fingerprint + Self.fileStamp(url))
                         },
-                        options: options, soundtrackStamp: options.audio.soundtrack.map(Self.fileStamp))
+                        options: options, soundtrackStamp: options.audio.soundtrack.map(Self.fileStamp),
+                        cameraClocks: cameraClocks?() ?? CameraClocks())
     }
 
     /// The identity, size and modification time of the file at `url`, following symbolic links, or a fixed marker
@@ -898,6 +907,16 @@ final class UnifyWorkspace: ObservableObject {
     /// Plan again when the saved grades may have changed while the Unify tab is on screen, for example after undo or
     /// redo of an editor edit. Unchanged grades leave the storyboard as it is.
     func gradesChanged() { scheduleRefresh() }
+
+    private var currentCameraClocks: CameraClocks { cameraClocks?() ?? CameraClocks() }
+
+    /// Re-plan with updated camera clock corrections so Date order reflects the new offsets.
+    func cameraClocksChanged() {
+        items.removeAll()
+        speechMeasuredKeys.removeAll()
+        itemUse.removeAll()
+        scheduleRefresh()
+    }
 
     private func rebuild(force: Bool = false) async {
         let snapshot = snapshot()
@@ -977,13 +996,16 @@ final class UnifyWorkspace: ObservableObject {
     private func prepare(_ snapshot: Snapshot, reporting: Bool) async throws -> Prepared {
         try snapshot.options.validate()
         let measuresSpeech = snapshot.options.audio.soundtrack != nil && snapshot.options.audio.duck
+        let cameraClocks = snapshot.cameraClocks
         var analyzed: [Source: UnifyItem] = [:]
-        for key in snapshot.keys {
-            if let item = items[key] {
-                let needsSpeech = measuresSpeech && item.hasAudio && item.speechRanges == nil
-                    && !speechMeasuredKeys.contains(key)
-                if !needsSpeech {
-                    analyzed[key] = item
+        if currentCameraClocks == cameraClocks {
+            for key in snapshot.keys {
+                if let item = items[key] {
+                    let needsSpeech = measuresSpeech && item.hasAudio && item.speechRanges == nil
+                        && !speechMeasuredKeys.contains(key)
+                    if !needsSpeech {
+                        analyzed[key] = item
+                    }
                 }
             }
         }
@@ -1000,7 +1022,7 @@ final class UnifyWorkspace: ObservableObject {
             upcoming.withLock { $0.popFirst() }
         }, analyse: { index -> (Int, Result<UnifyItem?, any Error>) in
             // Another plan may have measured it since.
-            if let cached = await self.items[keys[index]] {
+            if await self.currentCameraClocks == cameraClocks, let cached = await self.items[keys[index]] {
                 let alreadyTried = await self.speechMeasuredKeys.contains(keys[index])
                 if !measuresSpeech || !cached.hasAudio || cached.speechRanges != nil || alreadyTried {
                     return (index, .success(cached))
@@ -1015,7 +1037,8 @@ final class UnifyWorkspace: ObservableObject {
             }
             do {
                 return (index, .success(try await Unify.analyze([sources[index]], engine: engine,
-                                                                measuresSpeech: measuresSpeech).first))
+                                                                measuresSpeech: measuresSpeech,
+                                                                cameraClocks: cameraClocks).first))
             } catch {
                 return (index, .failure(error))
             }
@@ -1026,9 +1049,11 @@ final class UnifyWorkspace: ObservableObject {
                 guard let item = try result.get() else {
                     throw LuttyError.message("\(key.url.lastPathComponent) could not be read.")
                 }
-                items[key] = item
-                if measuresSpeech && item.hasAudio {
-                    speechMeasuredKeys.insert(key)
+                if currentCameraClocks == cameraClocks {
+                    items[key] = item
+                    if measuresSpeech && item.hasAudio {
+                        speechMeasuredKeys.insert(key)
+                    }
                 }
                 analyzed[key] = item
                 if reporting { issues[key.url] = nil }
@@ -1062,7 +1087,9 @@ final class UnifyWorkspace: ObservableObject {
         if reporting, !failed.isEmpty {
             issues.merge(failed) { $1 }
         }
-        touch(healthyKeys)
+        if currentCameraClocks == cameraClocks {
+            touch(healthyKeys)
+        }
         if reporting { status = .planning }
         var soundtrack: UnifySoundtrack?
         if let url = snapshot.options.audio.soundtrack, let stamp = snapshot.soundtrackStamp {

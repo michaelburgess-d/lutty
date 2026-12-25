@@ -80,7 +80,7 @@ struct DeskPolicyTests {
         }
         var roll = DeskRoll(), pile = DeskPile(), selection = DeskSelection(), history = DeskMarkHistory()
         roll.replace(items.reversed(), new: Set(names).subtracting(["old"]))
-        #expect(roll.firstPile == .picks && roll.fiveStars.map(\.id) == ["star"])
+        #expect(roll.rows(.all).first?.id == "star" && roll.fiveStars.map(\.id) == ["star"])
         #expect(roll.rows(.review).map(\.id) == ["three", "b1", "b2", "b3", "blurred"])
         roll.score(["b1": .init(value: 0.2), "b2": .init(value: 0.9), "b3": .init(value: 0.4), "blurred": .init(value: 0.1, isWeak: true)],
                    bursts: ["b1": "b", "b2": "b", "b3": "b"])
@@ -114,7 +114,7 @@ struct DeskPolicyTests {
         #expect(roll.rows(.review).map(\.id) == ["three", "blurred"] && roll.fiveStars.map(\.id) == ["star", "b3"])
         #expect(history.record(.pick, on: ["old"], in: roll, current: "old", pile: .all) == nil)
         roll.markSeen(["star", "b3"])
-        #expect(roll.fiveStars.map(\.id) == ["star", "b3", "old"] && roll.firstPile == .review)
+        #expect(roll.fiveStars.map(\.id) == ["star", "b3", "old"])
         roll.choose(["star": .unmarked])
         #expect(roll.mark("star") == .unmarked && roll.fiveStars.map(\.id) == ["b3", "old"])
         // Handled before, so it is not asked about again.

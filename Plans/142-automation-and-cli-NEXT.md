@@ -2,7 +2,7 @@
 
 **NEXT · L.** A script should be able to inspect an open shoot, propose changes, show proofs and apply the reviewed set without guessing what the app saved. Start with the existing command registry, Automation steps and project writer.
 
-**Close the gaps, first version built on 25 December 2026.** `lutty-cli` reads a project that is open in Lutty as it was last saved and says so in a `note`, instead of refusing. Workflows record Composite scene and title card edits. Four parity notes that were out of date are corrected. Still refused while the project is open: anything that writes, and exports. Not built: the machine-readable capability inventory, and the read, propose, approve and apply steps.
+**Close the gaps, first version built on 25 December 2026.** `lutty-cli` reads a project that is open in Lutty as it was last saved and says so in a `note`, instead of refusing. Workflows record Composite scene and title card edits. Four parity notes that were out of date are corrected. Still refused while the project is open: anything that writes, and exports. `help COMMAND` and `help --all` give each command’s arguments, options, project kinds and whether it changes anything saved, and `help --all` also lists every error code. Not built: argument units, ranges and result formats in that list, and the read, propose, approve and apply steps.
 
 ## Close the gaps
 

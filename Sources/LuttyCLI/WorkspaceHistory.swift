@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import LuttyFoundation
 import LuttyComposite
 import LuttyProject
 
@@ -321,8 +322,10 @@ struct WorkspaceHistory: Codable {
                 decision.autoBias == (direction == .undo ? after : before)
             case .styles(let before, let after):
                 StylesState(decision).normalizedEquals(direction == .undo ? after : before)
-            // A file that comes back with an old look loses its link outside history, which must not block undo.
-            case .lookLink: true
+            // A file that comes back with an old look loses its link outside history, which must not block undo. One that
+            // has since joined another group must.
+            case .lookLink(let before, let after):
+                decision.lookLink == nil || decision.lookLink == (direction == .undo ? after : before)
             case .picture(let before, let after):
                 (decision.picture ?? PictureAdjustments()) == ((direction == .undo ? after : before) ?? PictureAdjustments())
             case .shotGrades(let before, let after):
@@ -588,7 +591,7 @@ struct WorkspaceHistory: Codable {
             case "timeline split", "timeline speed", "timeline volume", "timeline level-dialogue", "timeline ramp", "timeline conform", "timeline freeze",
                  "timeline trim", "timeline remove-cut", "timeline close-gap", "timeline delete", "timeline reset",
                  "timeline transition set", "timeline transition clear", "timeline audio-split set",
-                 "shots split", "media moments keep-only":
+                 "shots split", "media moments keep-only", "transcript apply":
                 self = .timeline
             case "shots grade set", "shots grade reset": self = .shotGrades
             case "grade match apply", "grade match set", "grade match remove": self = .shotMatch
@@ -735,6 +738,10 @@ struct WorkspaceHistory: Codable {
                 return
             case .snapshots(let snapshots):
                 state.setSnapshots(snapshots, for: file)
+                if snapshots.isEmpty, removeIfDefault, state.virtualCopies?[file] == nil,
+                   WorkspaceHistory.decisionsEqual(decision, AdditionalCommands.defaultDecision(file, state: state)) {
+                    state.decisions[file] = nil
+                }
                 return
             }
             if removeIfDefault,
@@ -868,6 +875,11 @@ struct WorkspaceHistory: Codable {
         let after: WorkspaceState.RecordAttachmentsState
     }
 
+    struct CameraClocksPatch: Codable, Equatable {
+        let before: [String: Double]?
+        let after: [String: Double]?
+    }
+
     /// A missing file and the one that took its place, by the names they had then.
     struct RelinkPatch: Codable, Equatable {
         let from: String
@@ -880,6 +892,7 @@ struct WorkspaceHistory: Codable {
                       isFullReset: Bool = false, removedLooks: [RemovedLook] = [])
         case compositeProject(scope: EditScope, label: String, patch: CompositeProjectPatch)
         case recordAttachments(scope: EditScope, label: String, patch: RecordAttachmentsPatch)
+        case cameraClocks(scope: EditScope, label: String, patch: CameraClocksPatch)
         case relink([RelinkPatch])
     }
 
@@ -890,7 +903,7 @@ struct WorkspaceHistory: Codable {
 
         private enum CodingKeys: String, CodingKey {
             case sequence, command, field, patches, scope, label, compoundPatches, isFullReset, removedLooks
-            case compositeProjectPatch, recordAttachmentsPatch, relinkPatches
+            case compositeProjectPatch, recordAttachmentsPatch, cameraClocksPatch, relinkPatches
         }
 
         init(sequence: Int, command: String, relinkPatches: [RelinkPatch]) {
@@ -925,6 +938,12 @@ struct WorkspaceHistory: Codable {
             kind = .recordAttachments(scope: scope, label: label, patch: recordAttachmentsPatch)
         }
 
+        init(sequence: Int, command: String, scope: EditScope, label: String, cameraClocksPatch: CameraClocksPatch) {
+            self.sequence = sequence
+            self.command = command
+            kind = .cameraClocks(scope: scope, label: label, patch: cameraClocksPatch)
+        }
+
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             sequence = try container.decode(Int.self, forKey: .sequence)
@@ -941,6 +960,11 @@ struct WorkspaceHistory: Codable {
                 let scope = rawScope.flatMap(EditScope.init(rawValue:)) ?? .media
                 let label = try container.decodeIfPresent(String.self, forKey: .label) ?? command
                 kind = .recordAttachments(scope: scope, label: label, patch: attachmentsPatch)
+            } else if let clocksPatch = try container.decodeIfPresent(CameraClocksPatch.self, forKey: .cameraClocksPatch) {
+                let rawScope = try container.decodeIfPresent(String.self, forKey: .scope)
+                let scope = rawScope.flatMap(EditScope.init(rawValue:)) ?? .media
+                let label = try container.decodeIfPresent(String.self, forKey: .label) ?? command
+                kind = .cameraClocks(scope: scope, label: label, patch: clocksPatch)
             } else if let compoundPatches = try container.decodeIfPresent([CompoundPatch].self, forKey: .compoundPatches) {
                 let rawScope = try container.decodeIfPresent(String.self, forKey: .scope)
                 let scope = rawScope.flatMap(EditScope.init(rawValue:)) ?? .media
@@ -980,6 +1004,10 @@ struct WorkspaceHistory: Codable {
                 try container.encode(scope.rawValue, forKey: .scope)
                 try container.encode(label, forKey: .label)
                 try container.encode(patch, forKey: .recordAttachmentsPatch)
+            case .cameraClocks(let scope, let label, let patch):
+                try container.encode(scope.rawValue, forKey: .scope)
+                try container.encode(label, forKey: .label)
+                try container.encode(patch, forKey: .cameraClocksPatch)
             case .relink(let patches):
                 try container.encode(patches, forKey: .relinkPatches)
             }
@@ -991,6 +1019,7 @@ struct WorkspaceHistory: Codable {
             case .compound(let scope, _, _, _, _): scope
             case .compositeProject(let scope, _, _): scope
             case .recordAttachments(let scope, _, _): scope
+            case .cameraClocks(let scope, _, _): scope
             case .relink: .media
             }
         }
@@ -999,7 +1028,7 @@ struct WorkspaceHistory: Codable {
             switch kind {
             case .field(_, let patches, _): patches.map(\.file)
             case .compound(_, _, let patches, _, _): patches.map(\.file)
-            case .compositeProject, .recordAttachments, .relink: []
+            case .compositeProject, .recordAttachments, .cameraClocks, .relink: []
             }
         }
 
@@ -1026,7 +1055,7 @@ struct WorkspaceHistory: Codable {
                 guard let patch = patches.first(where: { $0.file == file }),
                       case .styles(let layers) = patch.before else { return [] }
                 return Set((layers ?? []).compactMap(\.styleKey))
-            case .field, .compositeProject, .recordAttachments, .relink:
+            case .field, .compositeProject, .recordAttachments, .cameraClocks, .relink:
                 return []
             case .compound(_, _, let patches, _, _):
                 guard let patch = patches.first(where: { $0.file == file }) else { return [] }
@@ -1058,6 +1087,9 @@ struct WorkspaceHistory: Codable {
             case .recordAttachments(let scope, let label, _):
                 return ["sequence": sequence, "command": command, "label": label, "scope": scope.rawValue,
                         "files": [] as [String]]
+            case .cameraClocks(let scope, let label, _):
+                return ["sequence": sequence, "command": command, "label": label, "scope": scope.rawValue,
+                        "files": [] as [String]]
             case .relink(let patches):
                 return ["sequence": sequence, "command": command, "label": relinkLabel(patches.count),
                         "scope": EditScope.media.rawValue, "files": patches.map(\.to),
@@ -1070,17 +1102,21 @@ struct WorkspaceHistory: Codable {
         mutating func relink(from old: String, to new: String) {
             switch kind {
             case .field(let field, var patches, let label):
-                for index in patches.indices where patches[index].file == old {
-                    patches[index].file = new
+                for index in patches.indices {
+                    if let moved = VirtualCopyKey.relinkedPath(for: patches[index].file, from: old, to: new) {
+                        patches[index].file = moved
+                    }
                 }
                 kind = .field(field, patches, label: label)
             case .compound(let scope, let label, var patches, let isFullReset, let removedLooks):
-                for index in patches.indices where patches[index].file == old {
-                    patches[index].file = new
+                for index in patches.indices {
+                    if let moved = VirtualCopyKey.relinkedPath(for: patches[index].file, from: old, to: new) {
+                        patches[index].file = moved
+                    }
                 }
                 kind = .compound(scope: scope, label: label, patches: patches,
                                  isFullReset: isFullReset, removedLooks: removedLooks)
-            case .compositeProject, .recordAttachments, .relink:
+            case .compositeProject, .recordAttachments, .cameraClocks, .relink:
                 break
             }
         }
@@ -1098,7 +1134,7 @@ struct WorkspaceHistory: Codable {
                 kind = .compound(scope: scope, label: label, patches: patches,
                                  isFullReset: isFullReset, removedLooks: removedLooks)
                 return true
-            case .compositeProject, .recordAttachments:
+            case .compositeProject, .recordAttachments, .cameraClocks:
                 return true
             case .relink(var patches):
                 patches.removeAll { $0.from == file || $0.to == file }
@@ -1113,7 +1149,7 @@ struct WorkspaceHistory: Codable {
                 field == .timeline && patches.contains { $0.file == file }
             case .compound(_, _, let patches, _, _):
                 patches.contains { $0.file == file && $0.deltas.contains { $0.domain == .timeline } }
-            case .compositeProject, .recordAttachments, .relink:
+            case .compositeProject, .recordAttachments, .cameraClocks, .relink:
                 false
             }
         }
@@ -1154,7 +1190,7 @@ struct WorkspaceHistory: Codable {
                                      touchesMarks: false, touchesNotes: false,
                                      changesTimedItems: changesTimedItems,
                                      isFullReset: isFullReset)
-            case .compositeProject, .recordAttachments, .relink:
+            case .compositeProject, .recordAttachments, .cameraClocks, .relink:
                 return nil
             }
         }
@@ -1180,7 +1216,17 @@ struct WorkspaceHistory: Codable {
     var isEmpty: Bool { applied.isEmpty && undone.isEmpty }
 
     func references(_ file: String) -> Bool {
-        applied.contains { $0.files.contains(file) } || undone.contains { $0.files.contains(file) }
+        let isCopy = VirtualCopyKey.isCopy(file)
+        let matches: (String) -> Bool = { $0 == file || (!isCopy && VirtualCopyKey.sourcePath(of: $0) == file) }
+        return applied.contains { $0.files.contains(where: matches) }
+            || undone.contains { $0.files.contains(where: matches) }
+    }
+
+    var referencedPaths: [String] {
+        var paths: [String] = []
+        for entry in applied { paths.append(contentsOf: entry.files) }
+        for entry in undone { paths.append(contentsOf: entry.files) }
+        return paths
     }
 
     mutating func relink(from old: String, to new: String) {
@@ -1197,6 +1243,51 @@ struct WorkspaceHistory: Codable {
             var updated = entry
             return updated.removeReferences(to: file) ? updated : nil
         }
+    }
+
+    /// Whether an entry can undo and redo cleanly inside a project package's `edits.sqlite` and sidecars.
+    /// Relinks, Record attachment changes, and Composite steps that write an external file or have no prior
+    /// `composite.json` are left out of saved project history.
+    private static func isSupportedInProject(_ entry: Entry) -> Bool {
+        switch entry.kind {
+        case .field(_, let patches, _):
+            !patches.isEmpty
+        case .compound(_, _, let patches, _, let removedLooks):
+            !patches.isEmpty || !removedLooks.isEmpty
+        case .compositeProject(_, _, let patch):
+            patch.projectFilePath == nil && patch.effectiveWorkspaceBefore != nil
+        case .recordAttachments, .relink:
+            false
+        }
+    }
+
+    func isValidForProject(listedFiles: Set<String>) -> Bool {
+        guard !isEmpty else { return false }
+        let allEntries = applied + undone
+        guard allEntries.allSatisfy(Self.isSupportedInProject) else { return false }
+        return allEntries.allSatisfy { entry in
+            entry.files.allSatisfy { listedFiles.contains($0) }
+        }
+    }
+
+    func preparedForProject(listedFiles: Set<String>) -> WorkspaceHistory? {
+        var copy = self
+        copy.applied = copy.applied.filter(Self.isSupportedInProject)
+        copy.undone = copy.undone.filter(Self.isSupportedInProject)
+        guard copy.isValidForProject(listedFiles: listedFiles) else { return nil }
+        return copy
+    }
+
+    mutating func dropOldest() -> Bool {
+        if !applied.isEmpty {
+            applied.removeFirst()
+            return true
+        }
+        if !undone.isEmpty {
+            undone.removeFirst()
+            return true
+        }
+        return false
     }
 
     private static let compoundCommands: Set<String> = [
@@ -1227,6 +1318,8 @@ struct WorkspaceHistory: Codable {
             "Undo “\(label)” first because it changes the same Composite project."
         case .recordAttachments(_, let label, _):
             "Undo “\(label)” first because it changes the same Record attachments."
+        case .cameraClocks(_, let label, _):
+            "Undo “\(label)” first because it changes the same camera clocks."
         case .relink:
             "Undo the relink first because it changes the same files."
         }
@@ -1473,6 +1566,20 @@ struct WorkspaceHistory: Codable {
             after.history = history
             return
         }
+        if id == "media clock match" || id == "media clock reset" {
+            let beforeClocks = CameraClocks(before.cameraClocks).stored
+            let afterClocks = CameraClocks(after.cameraClocks).stored
+            guard beforeClocks != afterClocks else { return }
+            var history = before.history ?? WorkspaceHistory()
+            let (nextSequence, overflow) = history.sequence.addingReportingOverflow(1)
+            guard !overflow else { throw CLIError.failed("E_HISTORY", "Workspace edit history is out of sequence numbers.") }
+            history.sequence = nextSequence
+            let label = id == "media clock match" ? "Match Camera Clocks" : "Reset Camera Clocks"
+            let patch = CameraClocksPatch(before: beforeClocks, after: afterClocks)
+            history.append(Entry(sequence: history.sequence, command: id, scope: .media, label: label, cameraClocksPatch: patch))
+            after.history = history
+            return
+        }
         before.seedCameraLogTags()
 
         let resolvedField: Field? = if id == "media versions" {
@@ -1530,6 +1637,8 @@ struct WorkspaceHistory: Codable {
                     case "timeline delete": "Delete Shot"
                     case "timeline reset": "Reset All Cuts"
                     case "media moments keep-only": "Keep Only Moments"
+                    case "transcript apply":
+                        (output as? [String: Any])?["historyLabel"] as? String ?? "Clean Up Transcript"
                     default: id
                     }
                     history.append(Entry(sequence: history.sequence, command: id, scope: .timeline, label: label,
@@ -1583,6 +1692,8 @@ struct WorkspaceHistory: Codable {
                 let fieldLabel: String? = switch id {
                 case "timeline volume": Self.timelineVolumeLabel(for: command)
                 case "timeline level-dialogue": "Level Dialogue"
+                case "transcript apply":
+                    (output as? [String: Any])?["historyLabel"] as? String ?? "Clean Up Transcript"
                 default: nil
                 }
                 history.append(Entry(sequence: history.sequence, command: id, field: field, patches: patches, label: fieldLabel))
@@ -1634,7 +1745,8 @@ struct WorkspaceHistory: Codable {
            decisionsDiffer(before, after) || before.momentsByFile != after.momentsByFile ||
                before.marks != after.marks || before.postNotes != after.postNotes ||
                before.editSnapshots != after.editSnapshots || before.looks != after.looks ||
-               before.compositeProject != after.compositeProject || before.recordAttachments != after.recordAttachments {
+               before.compositeProject != after.compositeProject || before.recordAttachments != after.recordAttachments ||
+               before.cameraClocks != after.cameraClocks {
             after.history?.undone.removeAll()
         }
     }
@@ -1683,10 +1795,7 @@ struct WorkspaceHistory: Codable {
             case .relink(let patches):
                 for patch in patches {
                     let (old, new) = direction == .undo ? (patch.to, patch.from) : (patch.from, patch.to)
-                    guard next.files.contains(old), !next.files.contains(new), !history.references(new),
-                          next.decisions[new] == nil, next.marks?[new] == nil, next.momentsByFile?[new] == nil,
-                          next.inheritedDefaults?[new] == nil, next.enhanceByFile?[new] == nil,
-                          next.postNotes?[new] == nil, next.editSnapshots?[new] == nil else {
+                    guard next.files.contains(old), !next.hasReference(to: new), !history.references(new) else {
                         throw CLIError.failed("E_HISTORY", "The files changed after they were relinked.")
                     }
                     if direction == .redo, !FileManager.default.isReadableFile(atPath: new) {
@@ -1844,6 +1953,22 @@ struct WorkspaceHistory: Codable {
                 }
                 let target = direction == .undo ? patch.before : patch.after
                 next.recordAttachments = (target == WorkspaceState.RecordAttachmentsState()) ? nil : target
+            case .cameraClocks(_, _, let patch):
+                if direction == .undo,
+                   let later = history.applied.first(where: { candidate in
+                       guard candidate.sequence > entry.sequence && !sequences.contains(candidate.sequence) else { return false }
+                       if case .cameraClocks = candidate.kind { return true }
+                       return false
+                   }) {
+                    throw CLIError.failed("E_HISTORY", conflictMessage(for: later))
+                }
+                let expected = CameraClocks(direction == .undo ? patch.after : patch.before)
+                let current = next.resolvedCameraClocks
+                guard current == expected else {
+                    throw CLIError.failed("E_HISTORY", "The saved camera clocks changed after this edit.")
+                }
+                let target = CameraClocks(direction == .undo ? patch.before : patch.after)
+                next.cameraClocks = target.stored
             }
         }
         if let current = next.current, entries.contains(where: { $0.changesTimeline(for: current) }) {

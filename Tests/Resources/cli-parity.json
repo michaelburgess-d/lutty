@@ -7970,6 +7970,21 @@
       "inCLIdoc": true
     },
     {
+      "id": "media clock match",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media clock list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media clock reset",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "media versions",
       "inCapabilities": true,
       "inCLIdoc": true
@@ -8031,6 +8046,21 @@
     },
     {
       "id": "media cull reject-flagged",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media copy list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media copy create",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media copy delete",
       "inCapabilities": true,
       "inCLIdoc": true
     },
@@ -8726,6 +8756,26 @@
     },
     {
       "id": "timeline reset",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "transcript analyze",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "transcript show",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "transcript review",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "transcript apply",
       "inCapabilities": true,
       "inCLIdoc": true
     },
@@ -9696,6 +9746,16 @@
     },
     {
       "id": "camera receive status",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "photos list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "photos fetch",
       "inCapabilities": true,
       "inCLIdoc": true
     },

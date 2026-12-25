@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import LuttyFoundation
 
 /// Identifies one file on disk independently of its path, so a replacement authorized for that file
 /// never lands on a different file that later took its name. Editing a file in place keeps its identity;
@@ -20,7 +21,7 @@ public struct UnifyFileIdentity: Equatable, Sendable {
     /// The identity of what `url` resolves to, following symbolic links.
     public static func resolved(_ url: URL) -> UnifyFileIdentity? {
         var info = stat()
-        guard stat(url.path, &info) == 0 else { return nil }
+        guard stat(url.mediaFile.path, &info) == 0 else { return nil }
         return UnifyFileIdentity(info)
     }
 
