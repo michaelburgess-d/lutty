@@ -9,11 +9,17 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 - **Match Light** — Press M in Style & Send to give the other files the light of one, and each keeps its own look.
 - **Send to several places** — One export can go to more than one place, each in its own folder, with short names such as `photo-1__web.jpg`.
 - **Volume for each shot** — Drag the line on the audio lane, or use the Shot Volume slider in Audio and Video › Edit. It sounds the same in the preview, the export, Reel and Composite.
+- **Collections** — Keep an ordered set of photos and exact film frames in Media, give each film its own look, and export them as numbered stills with a contact sheet.
+- **Collections from the command line** — `lutty-cli` can also make a PDF proof of a collection and search inside it.
+- **Picture search sees more of each video** — It now looks every 2 seconds, up to 600 times, so saved search indexes are rebuilt once.
 - **Exports are checked** — Every photo and video is checked before it is delivered, and a faulty file never replaces a good one. Activity shows what was checked, and Inspect plays through the whole file.
 - **Undo a relink** — Relinking a file or folder can be undone, and one that was interrupted finishes when the project next opens.
 - **Find a missing file in a Composite** — Find File… relinks a source that has moved.
 - **Cancel Save As** — Saving a copy can be cancelled, and it includes files that only a Reel or Composite uses.
-- **Masks say where they stop** — Warnings say when in a clip the subject isn't found, and Next Mask Problem goes to each place.
+- **Masks say where they stop** — Warnings say when in a clip the subject isn't found, and Next Mask Problem goes to each place. Exports, the timeline and the command line agree on where that is.
+- **Snapshots** — Keep a named copy of a photo or video's edit in History, and go back to it whenever you like.
+- **Read an open project** — `lutty-cli` can now read a project while it is open in Lutty, as it was last saved.
+- **Workflows record Composite** — Scene and title card edits are now recorded, and Undo takes a recorded step back.
 
 ## v2.2.0 — 2026-12-23
 

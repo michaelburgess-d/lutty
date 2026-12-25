@@ -676,7 +676,8 @@ struct SmartMaskTimelineCoverageBar: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(displayLayerName) smart mask tracking coverage")
         .accessibilityValue(coverage.accessibilitySummary)
-        .accessibilityHint("Click an untracked span to seek and track, or click an amber cut tick to jump to the cut.")
+        .accessibilityHint(coverage.lostSpans.isEmpty
+            ? "" : "The layer isn’t applied in the gaps. Use the Next Mask Problem action to go to each one.")
     }
 }
 
