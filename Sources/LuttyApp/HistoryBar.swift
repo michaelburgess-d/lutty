@@ -177,6 +177,10 @@ struct HistoryStatusItem: View {
                     CompositeDomainHistoryView(composite: workspace.record.composite, workspace: workspace)
                 }
             } else {
+                if let currentMedia {
+                    SnapshotsSection(workspace: workspace, file: currentMedia)
+                    LuttyDivider()
+                }
                 clipEditHistoryContent
             }
         }

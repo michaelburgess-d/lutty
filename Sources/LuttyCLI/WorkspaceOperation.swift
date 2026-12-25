@@ -73,6 +73,10 @@ struct WorkspaceOperation {
         if id == "grade match show" || (id.hasPrefix("grade match ") && command["dry-run"] != nil) {
             return try await shotMatch()
         }
+        if id == "edit snapshot list" {
+            var operation = self
+            return try operation.editSnapshots()
+        }
         if id == "notes get" {
             var operation = self
             return try operation.editNotes()
@@ -287,6 +291,8 @@ struct WorkspaceOperation {
             return (try json(decisionChanged ? reset : original), decisionChanged || transportChanged ? state : nil)
         case "edit reel-cover":
             return try await editReelCover()
+        case "edit snapshot create", "edit snapshot restore", "edit snapshot delete":
+            return try editSnapshots()
         case "notes get", "notes set", "notes clear":
             return try editNotes()
         case "recipe save":

@@ -197,6 +197,12 @@ struct WorkspaceLibraryTests {
             .init(missing: url("/old/C.mp4"), candidates: [url("/new/C.mp4")]),
         ])
         #expect(plan.notFound == [url("/old/D.jpg")])
+
+        // Cameras reuse names, so the same name in another folder isn't a match.
+        let day1 = url("/old/Day 1/IMG_1.jpg"), day2 = url("/new/Day 2/IMG_1.jpg")
+        let reused = MissingMediaResolver.folderRelinkPlan(missing: [day1], candidates: [day2])
+        #expect(reused.matches.isEmpty)
+        #expect(reused.unclear == [.init(missing: day1, candidates: [day2])])
     }
 
     @Test func folderRelinkNeverGivesOneFileToTwo() {
@@ -218,15 +224,6 @@ struct WorkspaceLibraryTests {
         #expect(selection.isTicked(choices[1]))
         selection.set(choices[1], ticked: false)
         #expect(!selection.isTicked(choices[1]))
-    }
-
-    /// Cameras reuse names, so `Day 2/IMG_1.jpg` must not stand in for `Day 1/IMG_1.jpg`.
-    @Test func folderRelinkLeavesTheSameNameInAnotherFolderUnclear() {
-        func url(_ path: String) -> URL { URL(fileURLWithPath: path) }
-        let missing = url("/old/Day 1/IMG_1.jpg"), other = url("/new/Day 2/IMG_1.jpg")
-        let plan = MissingMediaResolver.folderRelinkPlan(missing: [missing], candidates: [other])
-        #expect(plan.matches.isEmpty)
-        #expect(plan.unclear == [.init(missing: missing, candidates: [other])])
     }
 
     /// The recorded size and dates find a file its folder doesn't, and rule out one its folder would accept.

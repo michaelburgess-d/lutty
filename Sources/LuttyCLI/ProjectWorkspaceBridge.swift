@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import LuttyCore
 import LuttyComposite
+import LuttyFoundation
 import LuttyProject
 
 /// What a new export does about location when the command doesn't say: the person's setting, except in a project
@@ -139,24 +140,33 @@ enum ProjectWorkspaceBridge {
     /// Acquires `.project.lock` (shared for read-only, exclusive for mutating), opens the package,
     /// executes `body`, and deterministically closes (or checkpoints and closes) `edits.sqlite`
     /// before releasing the lock.
+    ///
+    /// With `lastSavedIfOpen`, a project that Lutty has open is read without the lock, as it was last saved.
     static func withLockedProject<T>(
         at path: String,
         exclusive: Bool,
         timeout: Duration? = .seconds(2),
+        lastSavedIfOpen: Bool = false,
         _ body: (inout OpenedProjectPackage) async throws -> T
     ) async throws -> T {
         let url = packageURL(for: path)
-        let lock: ProjectPackageLockHandle
+        let lock: ProjectPackageLockHandle?
         do {
             lock = try ProjectPackageStore.acquireLock(for: url, exclusive: exclusive, timeout: timeout)
+        } catch ProjectError.projectLocked(_) where lastSavedIfOpen && !exclusive {
+            lock = nil
         } catch {
             throw mapProjectError(error)
         }
-        defer { lock.release() }
+        defer { lock?.release() }
 
         var opened: OpenedProjectPackage
         do {
-            opened = try await ProjectPackageStore.open(at: url, readOnly: !exclusive)
+            if lock == nil {
+                opened = try await openLastSaved(at: url)
+            } else {
+                opened = try await ProjectPackageStore.open(at: url, readOnly: !exclusive)
+            }
         } catch {
             throw mapProjectError(error)
         }
@@ -177,6 +187,36 @@ enum ProjectWorkspaceBridge {
             }
             throw mapProjectError(error)
         }
+    }
+
+    /// Set once a command has read a project that is open in Lutty, whose latest edits may not be saved yet.
+    @MainActor static var readLastSaved = false
+
+    /// Opens a project that something else has the lock of. All of it is read again if any of it was saved meanwhile, so
+    /// that the edits and the other files belong together.
+    private static func openLastSaved(at url: URL) async throws -> OpenedProjectPackage {
+        for _ in 0..<5 {
+            let before = try savedFiles(in: url)
+            let opened = try await ProjectPackageStore.open(at: url, readOnly: true, isInUse: true)
+            if before[ProjectPackageLayout.editsDatabaseFileName] != nil { _ = try await opened.libraryStore.loadSnapshot() }
+            if try savedFiles(in: url) == before {
+                await MainActor.run { readLastSaved = true }
+                return opened
+            }
+            await opened.libraryStore.close()
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        throw ProjectError.projectLocked(url.lastPathComponent)
+    }
+
+    /// Which files hold the project, and their state when last written.
+    private static func savedFiles(in url: URL) throws -> [String: FileStatIdentity] {
+        let edits = ProjectPackageLayout.editsDatabaseFileName
+        let files = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" || [edits, edits + "-wal"].contains($0.lastPathComponent) }
+        return Dictionary(uniqueKeysWithValues: files.compactMap { file in
+            FileStatIdentity.stat(at: file).flatMap { $0.size == 0 ? nil : (file.lastPathComponent, $0) }
+        })
     }
 
     // MARK: - Hydration (OpenedProjectPackage -> WorkspaceState)
@@ -288,6 +328,9 @@ enum ProjectWorkspaceBridge {
             }
         }
 
+        for (rawPath, edit) in snapshot.edits {
+            if let saved = edit.snapshots { state.setSnapshots(saved, for: LibraryPathKey.normalizedFilePath(rawPath)) }
+        }
         if let postNotes = snapshot.postNotes, !postNotes.isEmpty {
             var hydratedNotes: [String: PostNotes] = [:]
             for (rawPath, notes) in postNotes where !(notes.caption.isEmpty && notes.altText.isEmpty) {
@@ -395,10 +438,19 @@ enum ProjectWorkspaceBridge {
             normalizedPreviousEdits[LibraryPathKey.normalizedFilePath(rawPath)] = edit
         }
         let previousEdits = normalizedPreviousEdits
+        // Snapshots are saved with the file's edit, so a file that has some keeps one even with its edits reset.
+        var snapshots: [String: [EditSnapshot]] = [:]
+        var decisions = updated.decisions
+        for (file, saved) in updated.editSnapshots ?? [:] {
+            snapshots[LibraryPathKey.normalizedFilePath(file)] = saved
+            if decisions[file] == nil { decisions[file] = updated.decision(file) }
+        }
+        let savedSnapshots = snapshots
         // Compare converted edits rather than decisions, so that a row in an older form is still rewritten.
-        let converted = concurrentMap(Array(updated.decisions), width: 4, minimumCount: 256) { entry in
+        let converted = concurrentMap(Array(decisions), width: 4, minimumCount: 256) { entry in
             let key = LibraryPathKey.normalizedFilePath(entry.key)
-            let edit = libraryEdit(from: entry.value, preserving: previousEdits[key])
+            var edit = libraryEdit(from: entry.value, preserving: previousEdits[key])
+            edit.snapshots = savedSnapshots[key]
             return (key: key, edit: edit, isChanged: previousEdits[key] != edit)
         }
         var nextEdits: [String: (edit: LibrarySnapshot.Edit, isChanged: Bool)] = [:]
@@ -733,7 +785,9 @@ enum ProjectWorkspaceBridge {
             if id == "composite layouts" || id == "composite layout style list" {
                 return try await CompositeCommands.run(command, workspace: nil)
             }
-            return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: false) { tempPath in
+            let onlyReads = ["composite plan", "composite frame", "composite run", "composite layout inspect",
+                             "composite regions detect", "composite regions list"].contains(id)
+            return try await runWithTempWorkspace(projectPath: projectPath, commandID: id, mutating: !onlyReads) { tempPath in
                 try await CompositeCommands.run(command, workspace: tempPath)
             }
         }
@@ -763,13 +817,13 @@ enum ProjectWorkspaceBridge {
             }
         }
         if id == "palette search" {
-            return try await withLockedProject(at: projectPath, exclusive: false) { opened in
+            return try await withLockedProject(at: projectPath, exclusive: false, lastSavedIfOpen: true) { opened in
                 let (state, _) = try await hydrateWorkspaceState(from: opened)
                 return try AdditionalCommands.paletteSearch(command, state: state)
             }
         }
         if id == "ui action" {
-            return try await withLockedProject(at: projectPath, exclusive: false) { opened in
+            return try await withLockedProject(at: projectPath, exclusive: false, lastSavedIfOpen: true) { opened in
                 let (state, _) = try await hydrateWorkspaceState(from: opened)
                 return try await AdditionalCommands.uiAction(command, state: state)
             }
@@ -806,7 +860,7 @@ enum ProjectWorkspaceBridge {
 
         let isReadOnly = isReadOnlyForProject(command)
         if isReadOnly {
-            return try await withLockedProject(at: projectPath, exclusive: false) { opened in
+            return try await withLockedProject(at: projectPath, exclusive: false, lastSavedIfOpen: true) { opened in
                 try validateCommandKind(id, for: opened.manifest)
                 let (state, _) = try await hydrateWorkspaceState(from: opened)
                 return try await WorkspaceOperation(
@@ -867,6 +921,9 @@ enum ProjectWorkspaceBridge {
                     before = try await hydrateWorkspaceState(from: opened)
                     update.compositeProject = before.state.compositeProject
                     update.recordAttachments = before.state.recordAttachments
+                    // An edit can name other files, such as the one its colours were matched to.
+                    update.decisions = before.state.decisions
+                    update.editSnapshots = before.state.editSnapshots
                 }
                 try await persistWorkspaceState(
                     update, previous: before.state, previousSnapshot: before.snapshot, into: &opened)
@@ -957,7 +1014,9 @@ enum ProjectWorkspaceBridge {
         let tempWorkspace = tempDir.appending(path: "workspace.json")
 
         if !mutating {
-            let state: WorkspaceState = try await withLockedProject(at: projectPath, exclusive: false) { opened in
+            let state: WorkspaceState = try await withLockedProject(
+                at: projectPath, exclusive: false, lastSavedIfOpen: true
+            ) { opened in
                 try validateCommandKind(commandID, for: opened.manifest)
                 return try await hydrateWorkspaceState(from: opened).state
             }
