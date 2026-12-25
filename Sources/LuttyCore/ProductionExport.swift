@@ -741,6 +741,11 @@ public enum ProductionExport {
         let ext = try configuration.checkDestination(destination)
         try checkAspect(aspect)
         guard grade.audio.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
+        if configuration.isVideoSource, configuration.outputsVideo, !grade.audio.removed, !grade.audio.voiceReplacements.isEmpty {
+            try await VoiceReplacementMixer.validate(
+                grade.audio.voiceReplacements, forClip: source, timeline: grade.timeline, audioRemoved: grade.audio.removed
+            )
+        }
         let sourceGrade = grade
         let incomingSolution = grade.stabilisationSolution
         var grade = resolvingLoudness(PlanInputs(grade).grade, preset: preset)
@@ -991,6 +996,11 @@ public enum ProductionExport {
         let ext = try configuration.checkDestination(destination)
         try checkAspect(aspect)
         guard grade.audio.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
+        if configuration.isVideoSource, configuration.outputsVideo, !grade.audio.removed, !grade.audio.voiceReplacements.isEmpty {
+            try await VoiceReplacementMixer.validate(
+                grade.audio.voiceReplacements, forClip: source, timeline: grade.timeline, audioRemoved: grade.audio.removed
+            )
+        }
         try configuration.checkRetimedDelivery(grade.timeline, ext: ext)
         switch UnifyPathState.at(destination) {
         case .missing: break

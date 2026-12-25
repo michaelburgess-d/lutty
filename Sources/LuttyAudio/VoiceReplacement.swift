@@ -107,6 +107,17 @@ public struct VoiceReplacement: Codable, Equatable, Hashable, Identifiable, Send
     }
 }
 
+public extension Array where Element == VoiceReplacement {
+    func movingReferences(_ newPath: (String) -> String?) -> [VoiceReplacement] {
+        map {
+            guard let moved = newPath($0.sourcePath) else { return $0 }
+            var copy = $0
+            copy.sourcePath = moved
+            return copy
+        }
+    }
+}
+
 public extension AudioEdits {
     var hasVoiceReplacements: Bool { !voiceReplacements.isEmpty }
 

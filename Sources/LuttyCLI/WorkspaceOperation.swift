@@ -9,6 +9,8 @@ struct WorkspaceOperation {
     var shotMatchWarm: ShotMatchCacheWarmResult? = nil
     /// What the project recorded about its files, by path. A workspace file records nothing.
     var mediaFingerprints: [String: UnifyFileFingerprint] = [:]
+    /// The project package URL when invoked through `--project`; nil for plain `--workspace`.
+    var projectPackageURL: URL? = nil
 
     var id: String { command.command.id }
     var args: [String] { command.arguments }
@@ -76,7 +78,7 @@ struct WorkspaceOperation {
             return try await AudioMatchCommands.run(command, state: state)
         }
         if id == "audio replace list" || (["audio replace set", "audio replace remove"].contains(id) && command["dry-run"] != nil) {
-            return try await VoiceReplacementCommands.run(command, state: state)
+            return try await VoiceReplacementCommands.run(command, state: state, projectPackageURL: projectPackageURL)
         }
         if id == "picture replace list" || (["picture replace set", "picture replace remove"].contains(id) && command["dry-run"] != nil) {
             return try await PictureReplacementCommands.run(command, state: state)
@@ -382,7 +384,7 @@ struct WorkspaceOperation {
         case "audio profile", "audio match":
             return try await AudioMatchCommands.run(command, state: state)
         case "audio replace list", "audio replace set", "audio replace remove":
-            return try await VoiceReplacementCommands.run(command, state: state)
+            return try await VoiceReplacementCommands.run(command, state: state, projectPackageURL: projectPackageURL)
         case "picture replace list", "picture replace set", "picture replace remove":
             return try await PictureReplacementCommands.run(command, state: state)
         case "picture auto-frame":

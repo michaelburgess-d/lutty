@@ -1229,6 +1229,14 @@ def audio_replace_voice(cli, root):
     cli.call("workspace", "init")
     cli.call("media", "add", str(clip))
 
+    # 0. Baseline export with no voice replacement so we can verify sound outside the range is identical.
+    baseline_dir = root / "replace-baseline-out"
+    baseline_dir.mkdir(parents=True, exist_ok=True)
+    baseline_exp = cli.call("export", "run", baseline_dir, "--preset", "custom")
+    assert baseline_exp["failures"] == 0 and len(baseline_exp["jobs"]) == 1, baseline_exp
+    baseline_file = Path(baseline_exp["jobs"][0]["output"])
+    assert baseline_file.is_file()
+
     # 1. Read-only list starts empty and writes no history.
     initial = cli.call("audio", "replace", "list", "--file", str(clip))
     assert initial["replacements"] == [] and initial["missing"] == [], initial
@@ -1257,6 +1265,7 @@ def audio_replace_voice(cli, root):
     assert len(listed["replacements"]) == 1 and listed["missing"] == [], listed
 
     out_dir = root / "replace-out"
+    out_dir.mkdir(parents=True, exist_ok=True)
     exported = cli.call("export", "run", out_dir, "--preset", "custom")
     assert exported["failures"] == 0 and len(exported["jobs"]) == 1, exported
     exported_file = Path(exported["jobs"][0]["output"])
@@ -1299,6 +1308,64 @@ def audio_replace_voice(cli, root):
     p1000_after = tone_power(exported_file, 2.20, 0.60, 1000.0)
     assert p440_after > 0.1 and p440_after > p1000_after * 10.0, (p440_after, p1000_after)
 
+    # Sound outside the replaced range matches the unedited baseline export (limiter was not switched on).
+    def pcm_slice(path: Path, start: float, duration: float) -> tuple[float, ...]:
+        raw = subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error",
+                "-ss", f"{start:.2f}", "-t", f"{duration:.2f}",
+                "-i", str(path), "-ac", "1", "-ar", "48000", "-f", "f32le", "-",
+            ],
+            capture_output=True, check=True, timeout=30,
+        ).stdout
+        return struct.unpack(f"<{len(raw) // 4}f", raw)
+
+    for label, start_s in [("before range", 0.20), ("after range", 2.20)]:
+        a = pcm_slice(baseline_file, start_s, 0.60)
+        b = pcm_slice(exported_file, start_s, 0.60)
+        n = min(len(a), len(b))
+        assert n > 1000, (label, n)
+        max_diff = max(abs(a[i] - b[i]) for i in range(n))
+        assert max_diff < 0.002, (label, max_diff)
+
+    # Reel export using a clip with a replaced voice is refused cleanly.
+    blocked_reel = root / "voice-reel.mp4"
+    reel_err = cli.call("unify", "run", str(blocked_reel), "--scope", "current", expected=("E_UNIFY", 1))
+    assert clip.name in reel_err or "voice" in reel_err.lower(), reel_err
+    assert not blocked_reel.exists()
+
+    # Captions overlapping a replaced voice are refused cleanly.
+    fixture = root / "voice-transcript-fixture.json"
+    fixture.write_text(json.dumps({
+        "language": "en-GB",
+        "tokens": [
+            {"id": "w1", "text": "Hello", "startSeconds": 0.20, "endSeconds": 0.60, "confidence": 0.96},
+            {"id": "w2", "text": "replaced", "startSeconds": 1.20, "endSeconds": 1.70, "confidence": 0.96},
+            {"id": "w3", "text": "world.", "startSeconds": 2.30, "endSeconds": 2.70, "confidence": 0.96},
+        ],
+    }))
+    voice_env = {"LUTTY_TRANSCRIPT_FIXTURE": str(fixture)}
+    cli.call("transcript", "analyze", env_overrides=voice_env)
+    blocked_vtt = root / "voice-captions.vtt"
+    cap_err = cli.call(
+        "transcript", "export", "--format", "vtt", "--output", str(blocked_vtt),
+        env_overrides=voice_env,
+        expected=("E_OPERATION", 1),
+    )
+    assert "export" in cap_err.lower() and "voice" in cap_err.lower(), cap_err
+    assert not blocked_vtt.exists()
+
+    # Damaged replacement audio is refused by name when setting.
+    damaged = root / "voice-damaged.wav"
+    damaged.write_bytes(b"not a valid audio file" * 64)
+    damaged_err = cli.call(
+        "audio", "replace", "set",
+        "--file", str(clip), "--start", "1.0", "--end", "2.0",
+        "--source", str(damaged),
+        expected=("E_AUDIO", 1),
+    )
+    assert damaged.name in damaged_err, damaged_err
+
     # 4. Missing replacement source is reported by list and blocks export cleanly.
     moved = root / "voice-take-moved.wav"
     replacement.rename(moved)
@@ -1306,19 +1373,40 @@ def audio_replace_voice(cli, root):
     assert missing_list["missing"] == [str(replacement)], missing_list
 
     blocked_out = root / "replace-missing-out"
+    blocked_out.mkdir(parents=True, exist_ok=True)
     blocked = cli.call("export", "run", blocked_out, "--preset", "custom")
     assert blocked["failures"] == 1, blocked
     assert blocked["jobs"][0]["status"] == "failed", blocked
-    assert "missing" in blocked["jobs"][0].get("error", "").lower(), blocked
+    assert replacement.name in blocked["jobs"][0].get("error", ""), blocked
     assert not Path(blocked["jobs"][0]["output"]).exists()
 
-    # 5. Remove with --dry-run leaves replacement; remove without --dry-run clears it.
+    # 5. Undo restores original sound, redo restores take; trimming before the range keeps the take on its words.
     moved.rename(replacement)
-    dry_rm = cli.call("audio", "replace", "remove", "--file", str(clip), "--start", "1.0", "--end", "2.0", "--dry-run")
+    cli.call("history", "undo")
+    assert cli.call("audio", "replace", "list", "--file", str(clip))["replacements"] == []
+    cli.call("history", "redo")
+    assert len(cli.call("audio", "replace", "list", "--file", str(clip))["replacements"]) == 1
+
+    trimmed_tl = cli.call("timeline", "trim", "0", "--edge", "leading", "--delta", "0.51")
+    assert trimmed_tl["trimKind"] == "headTrim", trimmed_tl
+    after_trim = cli.call("audio", "replace", "list", "--file", str(clip))
+    assert len(after_trim["replacements"]) == 1, after_trim
+    shifted = after_trim["replacements"][0]
+    assert abs(shifted["start"] - 0.5) < 0.05 and abs(shifted["end"] - 1.5) < 0.05, shifted
+    trim_out = root / "replace-trim-out"
+    trim_out.mkdir(parents=True, exist_ok=True)
+    trim_exp = cli.call("export", "run", trim_out, "--preset", "custom")
+    assert trim_exp["failures"] == 0 and len(trim_exp["jobs"]) == 1, trim_exp
+    trim_file = Path(trim_exp["jobs"][0]["output"])
+    assert tone_power(trim_file, 0.70, 0.60, 1000.0) > tone_power(trim_file, 0.70, 0.60, 440.0) * 10.0
+    assert tone_power(trim_file, 1.70, 0.50, 440.0) > tone_power(trim_file, 1.70, 0.50, 1000.0) * 10.0
+
+    # 6. Remove with --dry-run leaves replacement; remove without --dry-run clears it.
+    dry_rm = cli.call("audio", "replace", "remove", "--file", str(clip), "--start", "0.4", "--end", "1.6", "--dry-run")
     assert dry_rm["dryRun"] is True and dry_rm["removed"] == 1, dry_rm
     assert len(cli.call("audio", "replace", "list", "--file", str(clip))["replacements"]) == 1
 
-    removed = cli.call("audio", "replace", "remove", "--file", str(clip), "--start", "1.0", "--end", "2.0")
+    removed = cli.call("audio", "replace", "remove", "--file", str(clip), "--start", "0.4", "--end", "1.6")
     assert removed["dryRun"] is False and removed["removed"] == 1 and removed["replacements"] == [], removed
     assert cli.call("audio", "replace", "list", "--file", str(clip))["replacements"] == []
 

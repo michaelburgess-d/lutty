@@ -199,6 +199,12 @@ public extension GradeEngine {
         onActivity?("preparing")
         try grade.timeline.requireUnretimedPlayback()
         var exportGrade = grade
+        if !exportGrade.audio.removed, !exportGrade.audio.voiceReplacements.isEmpty {
+            try await VoiceReplacementMixer.validate(
+                exportGrade.audio.voiceReplacements, forClip: source,
+                timeline: exportGrade.timeline, audioRemoved: exportGrade.audio.removed
+            )
+        }
         let replacementSession = try await PictureReplacementRenderer.openForExport(of: exportGrade, clipURL: source)
         defer { replacementSession?.close() }
         exportGrade.pictureReplacementSession = replacementSession

@@ -63,6 +63,11 @@ extension Unify {
         guard !FileManager.default.fileExists(atPath: destination.path) else {
             throw UnifyPublicationFailure("Output already exists at \(destination.path)", url: destination, code: EEXIST)
         }
+        for source in sources {
+            try VoiceReplacementMixer.refuseUnsupportedExport(
+                clipName: source.url.lastPathComponent, audio: source.grade.audio, exportKind: "Reel"
+            )
+        }
         let engine = GradeEngine(context: GradeEngine.overlappedContext())
         let replacementSessions = try await UnifyCompositor.openPictureReplacementSessions(for: sources)
         defer { replacementSessions.values.forEach { $0.close() } }

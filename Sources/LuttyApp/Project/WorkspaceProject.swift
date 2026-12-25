@@ -797,7 +797,7 @@ extension Workspace {
         let record = loadedRecord
         return ProjectRunningWork(
             isFinishingRecording: record?.phase == .finalising,
-            isRecording: record?.blocksQuit == true || record?.isRecording == true,
+            isRecording: record?.blocksQuit == true || record?.isRecording == true || isRecordingVoiceTake,
             isOnAir: record?.stream.isOnAir == true,
             isExporting: hasPendingExports,
             isLoadingMedia: isAddingFiles || projectSession.startingMedia == projectSession.mountID,
@@ -1678,6 +1678,10 @@ extension Workspace {
     }
 
     private func confirmStoppingLiveWork(quitting: Bool) -> Bool {
+        if isRecordingVoiceTake {
+            let question = LiveWorkQuestion(action: quitting ? .quit : .closeProject, recording: .running, isOnAir: false)
+            if !question.confirm() { return false }
+        }
         let live = loadedRecord ?? RecordWorkspace.loaded
         guard let question = live?.liveWorkQuestion(before: quitting ? .quit : .closeProject) else { return true }
         return question.confirm()
@@ -1755,6 +1759,9 @@ extension Workspace {
     }
 
     private func stopLiveWork(goesOffAir: Bool) async {
+        if isRecordingVoiceTake {
+            await stopVoiceTakeForClose?()
+        }
         guard let live = loadedRecord ?? RecordWorkspace.loaded else { return }
         if goesOffAir, live.stream.isOnAir { live.stream.goOffAir() }
         if live.blocksQuit { await live.finishForQuit() }

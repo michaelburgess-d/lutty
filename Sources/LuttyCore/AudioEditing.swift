@@ -164,13 +164,17 @@ public enum AudioEditing {
         private let primaryTrackID: CMPersistentTrackID?
         private let transitions: [ResolvedTransitionSpan]
         private let liveLevels: LiveShotLevels
+        /// First failure encountered while loading voice replacements for preview, if any.
+        public let voiceReplacementFailure: VoiceReplacementError?
         /// The loudness settings the taps' normalisation gain belongs to. Nil without one.
         private let normalized: OSAllocatedUnfairLock<AudioEdits?>
 
         fileprivate init(asset: AVAsset, taps: [CMPersistentTrackID: AudioPlayerTap],
                          primaryTrackID: CMPersistentTrackID?, retimedID: UUID? = nil,
-                         transitions: [ResolvedTransitionSpan] = [], liveLevels: LiveShotLevels, edits: AudioEdits) {
+                         transitions: [ResolvedTransitionSpan] = [], liveLevels: LiveShotLevels, edits: AudioEdits,
+                         voiceReplacementFailure: VoiceReplacementError? = nil) {
             self.liveLevels = liveLevels
+            self.voiceReplacementFailure = voiceReplacementFailure
             normalized = OSAllocatedUnfairLock(
                 initialState: edits.normalizeLoudness && !edits.silencesTrack ? edits.loudnessSource : nil)
             self.asset = AnalyzedAsset(asset, retimedID: retimedID)
@@ -202,7 +206,7 @@ public enum AudioEditing {
 
         /// A problem that stops the preview applying the audio adjustments, such as an unsupported format.
         public var issue: String? {
-            taps.values.lazy.compactMap(\.issue).first
+            voiceReplacementFailure?.errorDescription ?? taps.values.lazy.compactMap(\.issue).first
         }
 
         /// Applies `edits` and the shots' volumes in place. Returns false when the edits need a new DSP stage or
@@ -327,9 +331,11 @@ public enum AudioEditing {
         guard edits.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
         let tracks = try await asset.loadTracks(withMediaType: .audio)
         guard !tracks.isEmpty else { return nil }
-        let replacementSources = (!edits.voiceReplacements.isEmpty && !edits.silencesTrack)
-            ? try await VoiceReplacementMixer.load(edits.voiceReplacements)
-            : []
+        let previewReplacements: (sources: [VoiceReplacementMixer.LoadedSource], failures: [VoiceReplacementError]) =
+            (!edits.voiceReplacements.isEmpty && !edits.silencesTrack)
+            ? await VoiceReplacementMixer.loadForPreview(edits.voiceReplacements)
+            : ([], [])
+        let replacementSources = previewReplacements.sources
         let primary = try await primaryTrack(in: asset)
         let duration = try await asset.load(.duration)
         let matching = analysis.flatMap {
@@ -360,7 +366,8 @@ public enum AudioEditing {
         let mix = AVMutableAudioMix()
         mix.inputParameters = parameters
         let session = PlaybackSession(asset: asset, taps: taps, primaryTrackID: primary?.trackID, transitions: transitions,
-                                      liveLevels: liveLevels, edits: edits)
+                                      liveLevels: liveLevels, edits: edits,
+                                      voiceReplacementFailure: previewReplacements.failures.first)
         return (mix, session)
     }
 
@@ -373,9 +380,11 @@ public enum AudioEditing {
         guard checked.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
         let tracks = try await carrier.loadTracks(withMediaType: .audio)
         guard !tracks.isEmpty else { return nil }
-        let replacementSources = (!edits.voiceReplacements.isEmpty && !edits.silencesTrack)
-            ? try await VoiceReplacementMixer.load(edits.voiceReplacements)
-            : []
+        let previewReplacements: (sources: [VoiceReplacementMixer.LoadedSource], failures: [VoiceReplacementError]) =
+            (!edits.voiceReplacements.isEmpty && !edits.silencesTrack)
+            ? await VoiceReplacementMixer.loadForPreview(edits.voiceReplacements)
+            : ([], [])
+        let replacementSources = previewReplacements.sources
         let primary = try await primaryTrack(in: carrier)
         let matching = analysis.flatMap { $0.matchesPlayback(carrier, edits: edits, retimedID: retimed.id, transitions: [], levels: levels) ? $0 : nil }
         let liveLevels = LiveShotLevels(levels)
@@ -419,7 +428,8 @@ public enum AudioEditing {
         let mix = AVMutableAudioMix()
         mix.inputParameters = parameters
         let session = PlaybackSession(asset: carrier, taps: taps, primaryTrackID: primary?.trackID, retimedID: retimed.id,
-                                      liveLevels: liveLevels, edits: edits)
+                                      liveLevels: liveLevels, edits: edits,
+                                      voiceReplacementFailure: previewReplacements.failures.first)
         return (mix, session)
     }
 
@@ -1409,7 +1419,8 @@ public enum AudioEditing {
             }
             if !voiceReplacements.isEmpty {
                 let mixer = try VoiceReplacementMixer.prepare(voiceReplacements, rate: delivery.sampleRate,
-                                                              channels: delivery.sourceChannels)
+                                                              channels: delivery.sourceChannels,
+                                                              clipEndFrame: endFrame(rate: delivery.sampleRate))
                 return (try VoiceReplacementSampleSource(inner: base, mixer: mixer, delivery: delivery), monitor)
             }
             return (base, monitor)
@@ -1704,7 +1715,8 @@ struct AudioPreviewSource: @unchecked Sendable {
             }
             let feed = try input.makePlaybackFeed(delivery: delivery, liveLevels: liveLevels)
             guard !voiceReplacements.isEmpty else { return feed }
-            let mixer = try VoiceReplacementMixer.prepare(voiceReplacements, rate: rate, channels: channels)
+            let mixer = try VoiceReplacementMixer.prepare(voiceReplacements, rate: rate, channels: channels,
+                                                          clipEndFrame: input.plan.totalFrames)
             return VoiceReplacementPreviewFeed(feed, mixer: mixer, channels: channels)
         }
     }
@@ -1734,7 +1746,8 @@ struct AudioPreviewSource: @unchecked Sendable {
                 ? assetFeed
                 : ShotLevelFeed(assetFeed, live: live, rate: rate, channels: channels)
             guard !voiceReplacements.isEmpty else { return feed }
-            let mixer = try VoiceReplacementMixer.prepare(voiceReplacements, rate: rate, channels: channels)
+            let mixer = try VoiceReplacementMixer.prepare(voiceReplacements, rate: rate, channels: channels,
+                                                          clipEndFrame: AudioExportRenderer.frameIndex(of: duration, rate: rate))
             return VoiceReplacementPreviewFeed(feed, mixer: mixer, channels: channels)
         }
     }
@@ -2017,7 +2030,7 @@ final class AudioPlayerTap: @unchecked Sendable {
             // Crossfades and shot volumes can raise peaks with neutral edits, so they keep the limiter engaged.
             let crossfades = !boundaries.crossfades.isEmpty
             let limitsAlways = crossfades || snapshot.hasLevels
-            let limits = meterOutput || !snapshot.edits.isNeutral || topology != .basic || limitsAlways
+            let limits = meterOutput || snapshot.edits.hasProcessorEdits || topology != .basic || limitsAlways
             if let previewSource {
                 do {
                     let feed = try previewSource.makeFeed(format.rate, channels)

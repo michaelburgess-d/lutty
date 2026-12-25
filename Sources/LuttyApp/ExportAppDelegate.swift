@@ -113,7 +113,7 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
             RecordWorkspace.loaded?.stream.goOffAirSynchronously()
             return .terminateNow
         }
-        let isLive = RecordWorkspace.loaded?.liveWorkQuestion(before: .quit) != nil
+        let isLive = RecordWorkspace.loaded?.liveWorkQuestion(before: .quit) != nil || workspace.isRecordingVoiceTake
         let isExporting = workspace.hasPendingExports || RecordWorkspace.loaded?.composite.isExporting == true
         let isDownloading = workspace.modelsLoaded && workspace.models.hasActiveDownloads
         let holdsCamera = CameraDesk.loaded?.holdsCamera == true || CameraDesk.loaded?.isCopyingOriginals == true

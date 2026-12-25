@@ -518,7 +518,21 @@ package final class AudioExportRenderer {
     }
 
     private func package(_ samples: UnsafeBufferPointer<Float>, at start: Int64) throws -> CMSampleBuffer {
-        let count = samples.count / outputChannels
+        try Self.packagePCM(
+            samples,
+            formatDescription: formatDescription,
+            channels: outputChannels,
+            presentationTimeStamp: AudioEditing.time(ofFrame: start, rate: sampleRate)
+        )
+    }
+
+    package static func packagePCM(
+        _ samples: UnsafeBufferPointer<Float>,
+        formatDescription: CMAudioFormatDescription,
+        channels: Int,
+        presentationTimeStamp: CMTime
+    ) throws -> CMSampleBuffer {
+        let count = samples.count / max(1, channels)
         let byteCount = samples.count * MemoryLayout<Float>.size
         var block: CMBlockBuffer?
         guard CMBlockBufferCreateWithMemoryBlock(
@@ -528,14 +542,15 @@ package final class AudioExportRenderer {
         ) == kCMBlockBufferNoErr, let block else {
             throw LuttyError.message("Could not allocate processed audio.")
         }
-        guard CMBlockBufferReplaceDataBytes(with: samples.baseAddress!, blockBuffer: block, offsetIntoDestination: 0,
+        guard let base = samples.baseAddress,
+              CMBlockBufferReplaceDataBytes(with: base, blockBuffer: block, offsetIntoDestination: 0,
                                             dataLength: byteCount) == kCMBlockBufferNoErr else {
             throw LuttyError.message("Could not access processed audio.")
         }
         var sample: CMSampleBuffer?
         guard CMAudioSampleBufferCreateReadyWithPacketDescriptions(
             allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: formatDescription,
-            sampleCount: count, presentationTimeStamp: AudioEditing.time(ofFrame: start, rate: sampleRate),
+            sampleCount: count, presentationTimeStamp: presentationTimeStamp,
             packetDescriptions: nil, sampleBufferOut: &sample
         ) == noErr, let sample else {
             throw LuttyError.message("Could not package processed audio.")

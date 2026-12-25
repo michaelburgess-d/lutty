@@ -300,6 +300,8 @@ struct WorkspaceHistory: Codable {
             case .retouch(let before, let after):
                 WorkspaceHistory.timedItemsChanged(before.spots, after.spots) { $0.isTimed }
                     || WorkspaceHistory.timedItemsChanged(before.operations, after.operations) { $0.isTimed }
+            case .audio(let before, let after):
+                (before?.voiceReplacements ?? []) != (after?.voiceReplacements ?? [])
             case .pictureReplacements(let before, let after):
                 (before ?? []) != (after ?? [])
             default: false
@@ -1198,6 +1200,8 @@ struct WorkspaceHistory: Codable {
                 case let (.retouch(before), .retouch(after)):
                     WorkspaceHistory.timedItemsChanged(before?.spots, after?.spots) { $0.isTimed }
                         || WorkspaceHistory.timedItemsChanged(before?.operations, after?.operations) { $0.isTimed }
+                case let (.audio(before), .audio(after)):
+                    (before?.voiceReplacements ?? []) != (after?.voiceReplacements ?? [])
                 case let (.pictureReplacements(before), .pictureReplacements(after)):
                     (before ?? []) != (after ?? [])
                 default: false

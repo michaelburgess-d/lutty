@@ -7,7 +7,7 @@ import LuttyRecord
 import UniformTypeIdentifiers
 
 /// Drives the Audio › Replace Voice… sheet: selects a passage range, records a new microphone take into the
-/// active project's folder or picks an existing audio file, auditions it in place without mutating the clip's
+/// active project's package or picks an existing audio file, auditions it in place without mutating the clip's
 /// saved edit, and commits Keep as one Undo step.
 @MainActor
 final class ReplaceVoiceController: ObservableObject {
@@ -54,15 +54,19 @@ final class ReplaceVoiceController: ObservableObject {
     @Published var sourceStart: Double = 0
     @Published var gainDB: Double = 0
     @Published var isAuditioning = false
+    @Published var isValidating = false
     @Published var errorMessage: String?
 
     private var editingID: UUID?
+    private var openedClip: URL?
     private var unkeptRecordedFiles: [URL] = []
     private let recorder = VoiceTakeRecorder()
     private let discovery = SystemRecordCaptureDeviceDiscovery()
     private let authorizer = SystemRecordCapturePermissionAuthorizer()
     private let previewPlayer = PassagePreviewPlayer()
     private var probeTask: Task<Void, Never>?
+    private var recordingTask: Task<Void, Never>?
+    private var isStoppingRecording = false
 
     var rangeDuration: Double { max(0, rangeEnd - rangeStart) }
 
@@ -87,20 +91,24 @@ final class ReplaceVoiceController: ObservableObject {
     }
 
     var canKeep: Bool {
-        !isRecording && candidateURL != nil && candidateDuration != nil && hasValidRange
+        !isRecording && !isValidating && candidateURL != nil && candidateDuration != nil && hasValidRange
     }
 
     func open(workspace: Workspace, editing existing: VoiceReplacement? = nil) {
         if workspace.playing { workspace.stopTransport() }
         previewPlayer.stop(workspace: workspace, isActive: isAuditioning)
         probeTask?.cancel()
+        recordingTask?.cancel()
         isAuditioning = false
         isRecording = false
+        isStoppingRecording = false
+        isValidating = false
         recordedSeconds = 0
         livePeakDBFS = RecordAudioLevelMeter.silenceFloorDBFS
         errorMessage = nil
         unkeptRecordedFiles = []
 
+        openedClip = workspace.selection
         clipDuration = max(0, workspace.duration)
         refreshDevices()
 
@@ -114,16 +122,18 @@ final class ReplaceVoiceController: ObservableObject {
             candidateIsRecorded = false
             sourceStart = max(0, existing.sourceStart)
             gainDB = min(VoiceReplacement.gainRange.upperBound, max(VoiceReplacement.gainRange.lowerBound, existing.gainDB))
-            probeCandidate(url: existing.sourceURL, workspace: workspace)
+            validateCandidate(url: existing.sourceURL, workspace: workspace, commit: false)
         } else {
             editingID = nil
-            sourceMode = .record
+            sourceMode = workspace.activeProject != nil ? .record : .file
             candidateURL = nil
             candidateDuration = nil
             candidateIsRecorded = false
             sourceStart = 0
             gainDB = 0
-            applyDefaultRange(workspace: workspace)
+            (rangeStart, rangeEnd) = PassageRangeState.defaultRange(
+                workspace: workspace, clipDuration: clipDuration, minDuration: VoiceReplacement.minimumDurationSeconds
+            )
         }
 
         isPresented = true
@@ -158,8 +168,12 @@ final class ReplaceVoiceController: ObservableObject {
         stopAudition(workspace: workspace)
         guard let chosen = PassageRangeState.chooseFile(title: "Choose Replacement Sound File", types: [.audio]) else { return }
         discardUnkeptTakes()
-        candidateURL = chosen; candidateDuration = nil; candidateIsRecorded = false; sourceStart = 0; errorMessage = nil
-        probeCandidate(url: chosen, workspace: workspace)
+        candidateURL = chosen
+        candidateDuration = nil
+        candidateIsRecorded = false
+        sourceStart = 0
+        errorMessage = nil
+        validateCandidate(url: chosen, workspace: workspace, commit: false)
     }
 
     func toggleRecording(workspace: Workspace) {
@@ -171,19 +185,32 @@ final class ReplaceVoiceController: ObservableObject {
     }
 
     private func startRecording(workspace: Workspace) {
-        guard !isRecording else { return }
+        guard !isRecording, !isStoppingRecording else { return }
+        guard let destinationURL = makeTakeDestinationURL(workspace: workspace) else {
+            errorMessage = FailureText(
+                doing: "start recording",
+                unaffected: "Your clip’s sound wasn’t changed.",
+                reason: "Open or save a project first so recorded takes can be saved inside it."
+            ).text
+            return
+        }
         stopAudition(workspace: workspace)
         workspace.voiceReplacementPreview = nil
         errorMessage = nil
         recordedSeconds = 0
         livePeakDBFS = RecordAudioLevelMeter.silenceFloorDBFS
 
-        let destinationURL = makeTakeDestinationURL(workspace: workspace)
         let deviceID = selectedMicrophoneID
         isRecording = true
+        workspace.isRecordingVoiceTake = true
+        workspace.stopVoiceTakeForClose = { [weak self, weak workspace] in
+            guard let self, let workspace else { return }
+            await self.stopForProjectClose(workspace: workspace)
+        }
 
-        Task { [weak self] in
-            guard let self else { return }
+        recordingTask?.cancel()
+        recordingTask = Task { [weak self, weak workspace] in
+            guard let self, let workspace else { return }
             do {
                 try await recorder.start(
                     deviceID: deviceID,
@@ -195,12 +222,11 @@ final class ReplaceVoiceController: ObservableObject {
                             self.recordedSeconds = elapsed
                         }
                     },
-                    onInterrupt: { [weak self] detail in
-                        Task { @MainActor [weak self] in
+                    onInterrupt: { [weak self, weak workspace] detail in
+                        Task { @MainActor [weak self, weak workspace] in
                             guard let self else { return }
                             await self.recorder.cancel()
-                            self.isRecording = false
-                            self.livePeakDBFS = RecordAudioLevelMeter.silenceFloorDBFS
+                            self.clearRecordingState(workspace: workspace)
                             self.errorMessage = FailureText(
                                 doing: "record a voice take",
                                 unaffected: "Your clip’s sound wasn’t changed.",
@@ -209,9 +235,18 @@ final class ReplaceVoiceController: ObservableObject {
                         }
                     }
                 )
+                guard !Task.isCancelled, self.isPresented, self.isRecording else {
+                    await self.recorder.cancel()
+                    self.clearRecordingState(workspace: workspace)
+                    return
+                }
                 self.micPermission = self.authorizer.authorizationStatus(for: .microphone)
+            } catch is CancellationError {
+                await self.recorder.cancel()
+                self.clearRecordingState(workspace: workspace)
             } catch {
-                self.isRecording = false
+                await self.recorder.cancel()
+                self.clearRecordingState(workspace: workspace)
                 self.micPermission = self.authorizer.authorizationStatus(for: .microphone)
                 self.errorMessage = FailureText(
                     doing: "start recording",
@@ -223,13 +258,19 @@ final class ReplaceVoiceController: ObservableObject {
     }
 
     private func stopRecording(workspace: Workspace) {
-        guard isRecording else { return }
-        Task { [weak self] in
-            guard let self else { return }
+        guard isRecording, !isStoppingRecording else { return }
+        isStoppingRecording = true
+        recordingTask?.cancel()
+        recordingTask = Task { [weak self, weak workspace] in
+            guard let self, let workspace else { return }
+            defer { self.isStoppingRecording = false }
             do {
                 let take = try await recorder.finish()
-                self.isRecording = false
-                self.livePeakDBFS = RecordAudioLevelMeter.silenceFloorDBFS
+                self.clearRecordingState(workspace: workspace)
+                guard !Task.isCancelled, self.isPresented else {
+                    try? FileManager.default.removeItem(at: take.url)
+                    return
+                }
                 self.unkeptRecordedFiles.append(take.url)
                 self.candidateURL = take.url
                 self.candidateDuration = take.durationSeconds
@@ -237,9 +278,11 @@ final class ReplaceVoiceController: ObservableObject {
                 self.sourceStart = 0
                 self.errorMessage = nil
                 self.syncPreview(workspace: workspace)
+            } catch is CancellationError {
+                await self.recorder.cancel()
+                self.clearRecordingState(workspace: workspace)
             } catch {
-                self.isRecording = false
-                self.livePeakDBFS = RecordAudioLevelMeter.silenceFloorDBFS
+                self.clearRecordingState(workspace: workspace)
                 self.errorMessage = FailureText(
                     doing: "finish recording",
                     unaffected: "Your clip’s sound wasn’t changed.",
@@ -247,6 +290,23 @@ final class ReplaceVoiceController: ObservableObject {
                 ).text
             }
         }
+    }
+
+    private func stopForProjectClose(workspace: Workspace) async {
+        recordingTask?.cancel()
+        await recorder.cancel()
+        clearRecordingState(workspace: workspace)
+        discardUnkeptTakes()
+        workspace.voiceReplacementPreview = nil
+        isPresented = false
+    }
+
+    private func clearRecordingState(workspace: Workspace?) {
+        isRecording = false
+        isStoppingRecording = false
+        livePeakDBFS = RecordAudioLevelMeter.silenceFloorDBFS
+        workspace?.isRecordingVoiceTake = false
+        workspace?.stopVoiceTakeForClose = nil
     }
 
     func toggleAudition(workspace: Workspace) {
@@ -279,37 +339,16 @@ final class ReplaceVoiceController: ObservableObject {
     func keep(workspace: Workspace) {
         guard canKeep, let url = candidateURL else { return }
         stopAudition(workspace: workspace)
-        let normalizedPath = LibraryPathKey.normalizedFilePath(url.path)
-        let replacement = VoiceReplacement(
-            id: editingID ?? UUID(),
-            start: rangeStart,
-            end: rangeEnd,
-            sourcePath: normalizedPath,
-            sourceStart: sourceStart,
-            gainDB: gainDB
-        )
-        guard replacement.isValid else {
-            errorMessage = FailureText(
-                doing: "keep this voice replacement",
-                unaffected: "Your clip’s sound wasn’t changed.",
-                reason: "Choose a valid range and sound file."
-            ).text
-            return
-        }
-        unkeptRecordedFiles.removeAll { $0.standardizedFileURL == url.standardizedFileURL }
-        discardUnkeptTakes()
-        workspace.voiceReplacementPreview = nil
-        var next = workspace.grade
-        next.audio.setVoiceReplacement(replacement)
-        workspace.edit("Replace Voice", scope: .audio, grade: next)
-        isPresented = false
+        validateCandidate(url: url, workspace: workspace, commit: true)
     }
 
     func cancel(workspace: Workspace) {
         stopAudition(workspace: workspace)
         probeTask?.cancel()
-        if isRecording {
-            isRecording = false
+        recordingTask?.cancel()
+        let needsRecorderStop = isRecording || isStoppingRecording || recorder.isRecording
+        clearRecordingState(workspace: workspace)
+        if needsRecorderStop {
             Task { await recorder.cancel() }
         }
         workspace.voiceReplacementPreview = nil
@@ -321,30 +360,73 @@ final class ReplaceVoiceController: ObservableObject {
         errorMessage = nil
     }
 
-    private func applyDefaultRange(workspace: Workspace) {
-        (rangeStart, rangeEnd) = PassageRangeState.defaultRange(
-            workspace: workspace, clipDuration: clipDuration, minDuration: VoiceReplacement.minimumDurationSeconds
-        )
-    }
-
-    private func probeCandidate(url: URL, workspace: Workspace) {
+    private func validateCandidate(url: URL, workspace: Workspace, commit: Bool) {
+        guard let clipURL = openedClip else { return }
+        let timeline = workspace.grade.timeline
+        let reqStart = rangeStart
+        let reqEnd = rangeEnd
+        let reqOffset = sourceStart
+        let reqGain = gainDB
+        let id = editingID ?? UUID()
+        let packageURL = workspace.activeProject?.packageURL
+        isValidating = true
         probeTask?.cancel()
         probeTask = Task { [weak self] in
             guard let self else { return }
+            defer { self.isValidating = false }
             do {
-                let duration = try await VoiceReplacementMixer.probeAudioDuration(of: url)
-                guard !Task.isCancelled else { return }
-                self.candidateDuration = duration
-                self.sourceStart = min(self.sourceStart, self.maxSourceStart)
-                self.errorMessage = nil
-                self.syncPreview(workspace: workspace)
+                let candidate = VoiceReplacement(
+                    id: id,
+                    start: reqStart,
+                    end: reqEnd,
+                    sourcePath: LibraryPathKey.normalizedFilePath(url.path),
+                    sourceStart: reqOffset,
+                    gainDB: reqGain
+                )
+                let durations = try await VoiceReplacementMixer.validate(
+                    [candidate], forClip: clipURL, timeline: timeline, audioRemoved: false
+                )
+                guard !Task.isCancelled, workspace.selection == clipURL else { return }
+                let duration = durations[candidate.id]
+                if commit {
+                    let storedURL: URL
+                    if let packageURL {
+                        storedURL = try VoiceReplacementMixer.copyIntoProject(url, packageURL: packageURL)
+                    } else {
+                        storedURL = url
+                    }
+                    let finalReplacement = VoiceReplacement(
+                        id: id,
+                        start: reqStart,
+                        end: reqEnd,
+                        sourcePath: LibraryPathKey.normalizedFilePath(storedURL.path),
+                        sourceStart: reqOffset,
+                        gainDB: reqGain
+                    )
+                    self.unkeptRecordedFiles.removeAll { $0.standardizedFileURL == storedURL.standardizedFileURL }
+                    self.discardUnkeptTakes()
+                    workspace.voiceReplacementPreview = nil
+                    var next = workspace.grade
+                    next.audio.setVoiceReplacement(finalReplacement)
+                    workspace.edit("Replace Voice", scope: .audio, grade: next)
+                    self.isPresented = false
+                } else {
+                    self.candidateDuration = duration
+                    self.sourceStart = min(self.sourceStart, self.maxSourceStart)
+                    self.errorMessage = nil
+                    self.syncPreview(workspace: workspace)
+                }
+            } catch is CancellationError {
+                return
             } catch {
                 guard !Task.isCancelled else { return }
-                self.candidateURL = nil
-                self.candidateDuration = nil
-                workspace.voiceReplacementPreview = nil
+                if !commit {
+                    self.candidateURL = nil
+                    self.candidateDuration = nil
+                    workspace.voiceReplacementPreview = nil
+                }
                 self.errorMessage = FailureText(
-                    doing: "read that sound file",
+                    doing: commit ? "keep this voice replacement" : "use that sound file",
                     unaffected: "Your clip’s sound wasn’t changed.",
                     error: error
                 ).text
@@ -368,9 +450,9 @@ final class ReplaceVoiceController: ObservableObject {
         workspace.voiceReplacementPreview = candidate.isValid ? candidate : nil
     }
 
-    private func makeTakeDestinationURL(workspace: Workspace) -> URL {
-        let baseDirectory = workspace.activeProject?.packageURL ?? FileManager.default.temporaryDirectory
-        let takesDirectory = baseDirectory
+    private func makeTakeDestinationURL(workspace: Workspace) -> URL? {
+        guard let packageURL = workspace.activeProject?.packageURL else { return nil }
+        let takesDirectory = packageURL
             .appending(path: ProjectPackageLayout.takesDirectoryName, directoryHint: .isDirectory)
             .appending(path: "voice", directoryHint: .isDirectory)
         let stamp = Self.timestampSlug()
@@ -401,20 +483,57 @@ extension Workspace {
         VoiceReplacementMixer.missingFiles(in: grade.audio.voiceReplacements)
     }
 
-    /// Prompts for a replacement audio file to relink a missing voice replacement on the open clip.
+    /// Prompts for a replacement audio file to relink a missing voice replacement on the open clip,
+    /// updating undo history, virtual copies, and any other clips referencing the same missing take.
     func relinkVoiceReplacement(id: UUID) {
-        guard let existing = grade.audio.voiceReplacements.first(where: { $0.id == id }),
+        guard let selectedClip = selection,
+              let existing = grade.audio.voiceReplacements.first(where: { $0.id == id }),
               let chosen = PassageRangeState.chooseFile(title: "Relink \(existing.sourceFileName)", types: [.audio]) else { return }
+        let timeline = grade.timeline
+        let oldKey = LibraryPathKey.normalizedFilePath(existing.sourcePath)
+        let packageURL = activeProject?.packageURL
         Task { [weak self] in
             guard let self else { return }
             do {
-                _ = try await VoiceReplacementMixer.probeAudioDuration(of: chosen)
-                guard let currentIndex = self.grade.audio.voiceReplacements.firstIndex(where: { $0.id == id }) else { return }
+                var candidate = existing
+                candidate.sourcePath = LibraryPathKey.normalizedFilePath(chosen.path)
+                _ = try await VoiceReplacementMixer.validate(
+                    [candidate], forClip: selectedClip, timeline: timeline, audioRemoved: false
+                )
+                guard self.selection == selectedClip,
+                      let currentIndex = self.grade.audio.voiceReplacements.firstIndex(where: { $0.id == id }) else { return }
+                let storedURL = try packageURL.map { try VoiceReplacementMixer.copyIntoProject(chosen, packageURL: $0) } ?? chosen
+                let newPath = LibraryPathKey.normalizedFilePath(storedURL.path)
+                let remap: (String) -> String? = { LibraryPathKey.normalizedFilePath($0) == oldKey ? newPath : nil }
+
                 var next = self.grade
-                next.audio.voiceReplacements[currentIndex].sourcePath = LibraryPathKey.normalizedFilePath(chosen.path)
+                next.audio.voiceReplacements[currentIndex].sourcePath = newPath
+                next.audio.voiceReplacements = next.audio.voiceReplacements.movingReferences(remap)
                 self.edit("Relink Replacement Voice", scope: .audio, grade: next)
+
+                // Follow the relinked take across undo steps, virtual copies, and other clips in the project.
+                self.editHistory.moveReferences(from: URL(fileURLWithPath: oldKey), to: URL(fileURLWithPath: newPath))
+                let pathRemap = ProjectPathRemap(files: [oldKey: newPath])
+                for (url, decision) in self.decisions where url != selectedClip {
+                    let moved = decision.movingReferences(remap)
+                    if moved != decision { self.decisions[url] = moved }
+                }
+                var updatedLibrary = false
+                for (path, savedEdit) in self.librarySlice.edits {
+                    guard let moved = try? pathRemap.updated(savedEdit) else { continue }
+                    self.librarySlice.edits[path] = moved
+                    self.pendingLibraryMutations.setEdit(moved, forFilePath: path)
+                    updatedLibrary = true
+                }
+                for (copy, saved) in self.projectSession.deletedVirtualCopies {
+                    guard let moved = try? pathRemap.updated(saved.edit) else { continue }
+                    self.projectSession.deletedVirtualCopies[copy]?.edit = moved
+                }
+                if updatedLibrary { self.scheduleLibraryWrite() }
+
                 self.succeeded(doing: "relink the replacement voice file")
             } catch {
+                guard self.selection == selectedClip else { return }
                 self.report(error, doing: "relink the replacement voice file", unaffected: "Your clip’s edits weren’t changed.")
             }
         }

@@ -247,7 +247,10 @@ extension Workspace {
                     audioPlaybackTransitions = resolvedTransitions
                     guard let built else { return }
                     session = built.session
-                    if !edits.voiceReplacements.isEmpty {
+                    if let voiceFailure = session.voiceReplacementFailure {
+                        report(voiceFailure, doing: "play this clip’s replacement voice",
+                               unaffected: "That passage plays silently until you relink or remove the file in Audio.")
+                    } else if !edits.voiceReplacements.isEmpty {
                         succeeded(doing: "play this clip’s replacement voice")
                     }
                     reportAudioPreviewIssue(of: session, item: item)

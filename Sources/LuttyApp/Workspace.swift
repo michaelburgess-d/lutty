@@ -2287,6 +2287,10 @@ final class Workspace: ObservableObject {
             }
         }
     }
+    /// True while Replace Voice is starting or recording from the microphone.
+    @Published var isRecordingVoiceTake = false
+    /// Stops an in-progress Replace Voice take before closing the project or quitting.
+    var stopVoiceTakeForClose: (@MainActor () async -> Void)?
     /// In-progress screen replacement previewed in the Replace Screen sheet before Keep.
     @Published var pictureReplacementPreview: PictureReplacement? = nil {
         didSet {

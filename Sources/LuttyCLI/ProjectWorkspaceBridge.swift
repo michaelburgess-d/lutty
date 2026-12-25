@@ -1096,7 +1096,8 @@ enum ProjectWorkspaceBridge {
                 state: state,
                 manifestFiles: manifest,
                 shotMatchWarm: shotMatchWarm,
-                mediaFingerprints: mediaFingerprints(in: opened)
+                mediaFingerprints: mediaFingerprints(in: opened),
+                projectPackageURL: opened.packageURL
             )
             let (output, update) = try await operation.run()
             if var update {

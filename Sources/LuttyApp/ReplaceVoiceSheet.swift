@@ -27,7 +27,7 @@ struct ReplaceVoiceSheet: View {
             workspace: workspace, meta: Self.meta, isPresented: controller.isPresented,
             errorMessage: controller.errorMessage, dismissError: { controller.errorMessage = nil },
             start: controller.rangeStart, end: controller.rangeEnd, clipDuration: controller.clipDuration,
-            rangeDisabled: controller.isRecording, keepEnabled: controller.canKeep,
+            rangeDisabled: controller.isRecording || controller.isValidating, keepEnabled: controller.canKeep,
             onRange: { controller.setRange($0, workspace: workspace) },
             onCancel: { controller.cancel(workspace: workspace) }, onKeep: { controller.keep(workspace: workspace) }
         ) {
@@ -68,11 +68,17 @@ struct ReplaceVoiceSheet: View {
     }
 
     private var recordControls: some View {
-        let micChoices = controller.microphones.map { LuttyChoice<String?>($0.id, $0.name) }
+        let micChoices = controller.microphones.map { LuttyChoice($0.id, $0.name) }
+        let hasProject = workspace.activeProject != nil
         return VStack(alignment: .leading, spacing: 10) {
+            if !hasProject {
+                LuttyBanner(severity: .info,
+                            message: "Open or save a project to record a voice take. You can still choose an existing sound file.",
+                            dismissal: .whileTrue("Clears once a project is open."))
+            }
             LuttyPicker("Microphone", selection: $controller.selectedMicrophoneID, choices: micChoices,
                         placeholder: controller.microphones.isEmpty ? "No microphone found" : "Choose Microphone…")
-                .disabled(controller.isRecording || controller.microphones.isEmpty).accessibilityLabel("Microphone")
+                .disabled(controller.isRecording || controller.microphones.isEmpty || !hasProject).accessibilityLabel("Microphone")
 
             if controller.micPermission == .denied || controller.micPermission == .restricted {
                 LuttyBanner(severity: .warning,
@@ -86,7 +92,7 @@ struct ReplaceVoiceSheet: View {
                           systemImage: controller.isRecording ? "stop.fill" : "record.circle")
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: controller.isRecording, tint: controller.isRecording ? LuttyTheme.live : nil))
-                .disabled(controller.microphones.isEmpty)
+                .disabled(controller.microphones.isEmpty || !hasProject)
                 .accessibilityLabel(controller.isRecording ? "Stop recording take" : "Record voice take")
                 .optionTooltip(controller.isRecording ? "Stop Recording" : "Record Take",
                                detail: "Records a voice take into this project’s takes folder without playing the microphone through the speakers.")

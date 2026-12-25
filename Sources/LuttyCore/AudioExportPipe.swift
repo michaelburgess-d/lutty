@@ -234,7 +234,8 @@ final class AudioPipe {
 
     static func setup(track: AVAssetTrack, plan: AudioTrackPlan, boundaries: AudioEditing.BoundaryPlan,
                       reader: AVAssetReader, writer: AVAssetWriter,
-                      voiceReplacements: [VoiceReplacementMixer.LoadedSource] = []) throws -> Setup {
+                      voiceReplacements: [VoiceReplacementMixer.LoadedSource] = [],
+                      clipDuration: CMTime? = nil) throws -> Setup {
         if plan.passthrough {
             let passOutput = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
             passOutput.alwaysCopiesSampleData = false
@@ -274,8 +275,11 @@ final class AudioPipe {
         let readsAll = range.start == .zero && range.duration == .positiveInfinity
         var source: AudioSampleSource = AssetReaderAudioSource(reader: reader, output: output)
         if plan.processes, !voiceReplacements.isEmpty {
+            let endTime = clipDuration ?? (range.duration.isNumeric && range.duration != .positiveInfinity ? range.end : nil)
+            let endFrame = endTime.flatMap { AudioExportRenderer.frameIndex(of: $0, rate: delivery.sampleRate) }
             let mixer = try VoiceReplacementMixer.prepare(voiceReplacements, rate: delivery.sampleRate,
-                                                          channels: delivery.sourceChannels)
+                                                          channels: delivery.sourceChannels,
+                                                          clipEndFrame: endFrame)
             source = try VoiceReplacementSampleSource(inner: source, mixer: mixer, delivery: delivery)
         }
         return Setup(input: input, plan: plan, source: source,
@@ -294,7 +298,8 @@ final class AudioPipe {
         var source: AudioSampleSource = try retimed.makeSource(delivery: delivery)
         if !voiceReplacements.isEmpty {
             let mixer = try VoiceReplacementMixer.prepare(voiceReplacements, rate: delivery.sampleRate,
-                                                          channels: delivery.sourceChannels)
+                                                          channels: delivery.sourceChannels,
+                                                          clipEndFrame: retimed.plan.totalFrames)
             source = try VoiceReplacementSampleSource(inner: source, mixer: mixer, delivery: delivery)
         }
         let input = try encodingInput(for: plan, writer: writer)
@@ -320,9 +325,11 @@ final class AudioPipe {
         var plan = setup.plan
         plan.delivery.limiterCeilingDB = limiterCeilingDB
         self.plan = plan
+        let limits = plan.delivery.aac != nil || edits.hasProcessorEdits || gain != 1 || plan.hasBoundaryFades
         let renderer: AudioExportRenderer? = if let delivery = plan.processedDelivery {
             try AudioEditing.passRenderer(
                 edits: edits, gain: gain, delivery: delivery, channelLabels: AudioEditing.channelLabels(for: plan.format),
+                limits: limits,
                 key: setup.content.map { AudioStageTape.Key(track: $0.track, edit: $0.edit, edits: edits, delivery: delivery) },
                 tapes: tapes, records: recordsTape)
         } else { nil }
@@ -675,6 +682,16 @@ enum AudioCodecCeiling {
                                          tapes: AudioStageTapes,
                                          onProgress: (@Sendable () -> Void)? = nil) async throws -> (truePeakDB: Double, integratedLUFS: Double?) {
         let scratch = try AudioCalibrationScratch(in: staging)
+        let trackClipDuration: CMTime?
+        if case let .track(asset, _, timeRange, _, _) = source {
+            trackClipDuration = if let timeRange, timeRange.duration.isNumeric && timeRange.duration != .positiveInfinity {
+                timeRange.end
+            } else {
+                try? await asset.load(.duration)
+            }
+        } else {
+            trackClipDuration = nil
+        }
         // AVFoundation objects and the immutable plan cross to this worker as a unit.
         let setup = UncheckedBox {
             let writer = try AVAssetWriter(outputURL: scratch.file, fileType: .m4a)
@@ -686,7 +703,8 @@ enum AudioCodecCeiling {
                 let reader = try AVAssetReader(asset: asset)
                 if let timeRange { reader.timeRange = timeRange }
                 route = try AudioPipe.setup(track: track, plan: plan, boundaries: boundaries, reader: reader,
-                                            writer: writer, voiceReplacements: voiceReplacements)
+                                            writer: writer, voiceReplacements: voiceReplacements,
+                                            clipDuration: trackClipDuration)
                 editedEnd = nil
             case let .retimed(input, voiceReplacements):
                 route = try AudioPipe.setup(retimed: input, plan: plan, writer: writer,

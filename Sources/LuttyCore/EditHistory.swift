@@ -7,6 +7,7 @@ public extension Grade {
         var next = self
         next.shotMatch = shotMatch?.movingReference(newPath)
         next.shotGrades = shotGrades.movingReferences(newPath)
+        next.audio.voiceReplacements = audio.voiceReplacements.movingReferences(newPath)
         next.pictureReplacements = pictureReplacements.movingReferences(newPath)
         return next
     }
@@ -918,7 +919,7 @@ public struct EditHistory: Sendable {
 
     /// The edits of any file can name the one that moved, as the reference of a Shot Match. A step only applies to an
     /// edit that is exactly as it left it, so the steps have to follow as the saved edits do.
-    private mutating func moveReferences(from old: URL, to replacement: URL) {
+    public mutating func moveReferences(from old: URL, to replacement: URL) {
         func newPath(_ path: String) -> String? {
             VirtualCopyKey.relinkedPath(for: path, from: old.path, to: replacement.path)
         }
@@ -1285,6 +1286,8 @@ private struct FieldDelta: Sendable {
         case let (.retouch(oldSpots, oldOperations), .retouch(newSpots, newOperations)):
             oldSpots.filter(\.isTimed) != newSpots.filter(\.isTimed)
                 || oldOperations.filter(\.isTimed) != newOperations.filter(\.isTimed)
+        case let (.audio(old), .audio(new)):
+            old.voiceReplacements != new.voiceReplacements
         case let (.pictureReplacements(old), .pictureReplacements(new)):
             old != new
         default: false
@@ -1390,6 +1393,9 @@ private enum Value: Sendable, Equatable {
         switch self {
         case .match(let layer): .match(layer?.movingReference(newPath))
         case .shotGrades(let grades): .shotGrades(grades.movingReferences(newPath))
+        case .audio(var audio):
+            audio.voiceReplacements = audio.voiceReplacements.movingReferences(newPath)
+            return .audio(audio)
         case .pictureReplacements(let items): .pictureReplacements(items.movingReferences(newPath))
         default: self
         }

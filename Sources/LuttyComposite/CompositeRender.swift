@@ -295,7 +295,15 @@ public enum CompositeRender {
         let effectiveBase = effectiveBaseDirectory(for: plan.project, override: baseDirectory)
         let engine = GradeEngine(context: GradeEngine.overlappedContext())
 
-        // 1. Validate screen replacements and open one shared reader pool for all visual video sources.
+        // 1. Refuse clips with replaced voice, validate screen replacements, and open shared readers.
+        for source in plan.project.sources {
+            if let audio = sourceEdits[source.id]?.audioEdits {
+                let url = source.resolvedURL(relativeTo: effectiveBase)
+                try VoiceReplacementMixer.refuseUnsupportedExport(
+                    clipName: url.lastPathComponent, audio: audio, exportKind: "Composite"
+                )
+            }
+        }
         let visualSources = plan.project.sources.filter(\.role.isVisual)
         let replacementSessions = try await openPictureReplacementSessions(for: visualSources, baseDirectory: effectiveBase, sourceEdits: sourceEdits)
         defer { replacementSessions.values.forEach { $0.close() } }

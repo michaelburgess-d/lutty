@@ -29,6 +29,7 @@ struct ExportVideoSource {
 
     private let retimedSegments: [TimelineSegment]?
     let ownerSegments: [TimelineSegment]
+    let timeline: TimelineEdits
     let originalDuration: CMTime
     private let originalVideoRange: CMTimeRange
     private let originalVideoGaps: [CMTimeRange]
@@ -94,6 +95,7 @@ struct ExportVideoSource {
         self.prepared = prepared
         self.retimedSegments = retimedSegments
         self.ownerSegments = snappedSegments
+        self.timeline = timeline
         self.originalDuration = originalDuration
         self.originalVideoRange = originalTimes
         self.originalVideoGaps = if useNativeRetiming {
@@ -130,7 +132,9 @@ struct ExportVideoSource {
                     truncated: Bool = false) async throws -> [CMPersistentTrackID: AudioTrackPlan] {
         guard plan.audioMode != .none else { return [:] }
         if !edits.removed, !edits.voiceReplacements.isEmpty {
-            try VoiceReplacementMixer.validate(edits.voiceReplacements)
+            try await VoiceReplacementMixer.validate(
+                edits.voiceReplacements, forClip: original.url, timeline: timeline, audioRemoved: edits.removed
+            )
         }
         guard retimedSegments == nil || !truncated else {
             throw LuttyError.message("Truncation is unavailable for retimed audio export.")
@@ -212,7 +216,9 @@ struct ExportVideoSource {
         let truncated = end < duration
         if configuration.id != "prototype", plan.audioMode != .none,
            !grade.audio.removed, !grade.audio.voiceReplacements.isEmpty {
-            try VoiceReplacementMixer.validate(grade.audio.voiceReplacements)
+            try await VoiceReplacementMixer.validate(
+                grade.audio.voiceReplacements, forClip: original.url, timeline: grade.timeline, audioRemoved: grade.audio.removed
+            )
         }
         let retimedScale = try retimedOutputTimeScale(configuration: configuration, plan: plan)
         let isProRes = plan.codec.hasPrefix("prores")
@@ -334,7 +340,8 @@ struct ExportVideoSource {
                     if let range { audioReader.timeRange = range }
                     route = try AudioPipe.setup(track: audioTrack, plan: trackPlan, boundaries: boundaries,
                                                 reader: audioReader, writer: writer,
-                                                voiceReplacements: voiceReplacementSources)
+                                                voiceReplacements: voiceReplacementSources,
+                                                clipDuration: end)
                     if let delivery = route.plan.processedDelivery {
                         onActivity?("loudness measurement")
                         gain = try await AudioEditing.gain(for: audioTrack, asset: asset, edits: grade.audio,

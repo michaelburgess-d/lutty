@@ -7,7 +7,11 @@ import LuttyProject
 /// Implements `audio replace list`, `audio replace set`, and `audio replace remove`.
 /// Never accesses a microphone: CLI replacements always reference an existing audio file.
 enum VoiceReplacementCommands {
-    static func run(_ command: Invocation, state: WorkspaceState) async throws -> (Any, WorkspaceState?) {
+    static func run(
+        _ command: Invocation,
+        state: WorkspaceState,
+        projectPackageURL: URL? = nil
+    ) async throws -> (Any, WorkspaceState?) {
         let file = try state.item(command["file"]), clipURL = URL(fileURLWithPath: file)
         guard GradeEngine.isVideo(clipURL) else { throw CLIError.usage("Voice replacement requires a video.") }
         var decision = state.decision(file)
@@ -21,26 +25,49 @@ enum VoiceReplacementCommands {
         case "audio replace set":
             let parsed = try PassageReplacementCLI.parseSetArgs(command, minDuration: VoiceReplacement.minimumDurationSeconds, sourceNoun: "audio file")
             let gainDB = try command["gain"].map { try command.number($0, in: VoiceReplacement.gainRange, label: "gain") } ?? 0
+            let timeline = decision.timeline ?? TimelineEdits()
             let clipAsset = AVURLAsset(url: clipURL.mediaFile, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-            guard !(try await clipAsset.loadTracks(withMediaType: .audio)).isEmpty else {
-                throw CLIError.failed("E_AUDIO", "This clip has no audio track to replace.")
-            }
-            let rawClipDuration = try await clipAsset.load(.duration)
-            let clipDuration = decision.timeline.flatMap { $0.segments(sourceDuration: rawClipDuration).last?.end } ?? rawClipDuration.seconds
+            let rawClipDuration: CMTime
+            do { rawClipDuration = try await clipAsset.load(.duration) }
+            catch { throw CLIError.failed("E_AUDIO", "Could not read this clip’s duration.") }
+            let clipDuration = timeline.segments(sourceDuration: rawClipDuration).last?.end ?? rawClipDuration.seconds
             guard clipDuration.isFinite, clipDuration > 0 else {
                 throw CLIError.failed("E_AUDIO", "Could not read this clip’s duration.")
             }
             try PassageReplacementCLI.validateRange(start: parsed.start, end: parsed.end, clipDuration: clipDuration,
                                                     minDuration: VoiceReplacement.minimumDurationSeconds, format: VoiceReplacement.Fit.formatSeconds)
+            let candidate = VoiceReplacement(
+                start: parsed.start, end: min(parsed.end, clipDuration),
+                sourcePath: LibraryPathKey.normalizedFilePath(parsed.sourceURL.path),
+                sourceStart: parsed.sourceStart, gainDB: gainDB
+            )
             let sourceDuration: Double
-            do { sourceDuration = try await VoiceReplacementMixer.probeAudioDuration(of: parsed.sourceURL) }
-            catch { throw CLIError.failed("E_AUDIO", error.localizedDescription) }
-            guard parsed.sourceStart < sourceDuration else {
-                throw CLIError.usage("source-start must be shorter than the replacement audio file (\(VoiceReplacement.Fit.formatSeconds(sourceDuration))).")
+            do {
+                let durations = try await VoiceReplacementMixer.validate(
+                    [candidate], forClip: clipURL, timeline: timeline, audioRemoved: false
+                )
+                guard let found = durations[candidate.id] else {
+                    throw VoiceReplacementError.unreadableSource(
+                        path: candidate.sourcePath, fileName: candidate.sourceFileName,
+                        detail: "Audio duration was unavailable."
+                    )
+                }
+                sourceDuration = found
+            } catch {
+                throw CLIError.failed("E_AUDIO", error.localizedDescription)
             }
-            let rep = VoiceReplacement(start: parsed.start, end: min(parsed.end, clipDuration),
-                                       sourcePath: LibraryPathKey.normalizedFilePath(parsed.sourceURL.path),
-                                       sourceStart: parsed.sourceStart, gainDB: gainDB)
+            let storedURL: URL
+            if !dryRun, let packageURL = projectPackageURL {
+                do { storedURL = try VoiceReplacementMixer.copyIntoProject(parsed.sourceURL, packageURL: packageURL) }
+                catch { throw CLIError.failed("E_IO", error.localizedDescription) }
+            } else {
+                storedURL = parsed.sourceURL
+            }
+            let rep = VoiceReplacement(
+                id: candidate.id, start: candidate.start, end: candidate.end,
+                sourcePath: LibraryPathKey.normalizedFilePath(storedURL.path),
+                sourceStart: candidate.sourceStart, gainDB: gainDB
+            )
             let fit = rep.fit(takeDuration: sourceDuration)
             var audio = decision.audio ?? AudioEdits(); audio.setVoiceReplacement(rep)
             var result: [String: Any] = [
