@@ -10,9 +10,22 @@ struct TranscriptInspectorSection: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var transcript: TranscriptController
     @StateObject private var localeCache = LocaleCache()
+    @FocusState private var wordsFocused: Bool
 
     @MainActor private final class LocaleCache: ObservableObject {
-        lazy var locales: [Locale] = TranscriptAnalyzer.supportedLocales()
+        @Published private(set) var locales: [Locale] = []
+        private var started = false
+
+        func loadIfNeeded() {
+            guard !started else { return }
+            started = true
+            Task { [weak self] in
+                let supported = await Task.detached(priority: .utility) {
+                    TranscriptAnalyzer.supportedLocales()
+                }.value
+                self?.locales = supported
+            }
+        }
     }
 
     private var currentVideo: URL? {
@@ -51,25 +64,12 @@ struct TranscriptInspectorSection: View {
                         )
                     }
                 }
+                .onAppear {
+                    localeCache.loadIfNeeded()
+                }
             }
         }
         .accessibilityHint("Transcribe speech on-device, select words to cut, or review filler words and pauses.")
-        .onKeyPress(.escape) {
-            if transcript.review != nil {
-                transcript.dismissReview()
-                return .handled
-            }
-            if !transcript.selectedTokenIDs.isEmpty {
-                transcript.clearSelection()
-                return .handled
-            }
-            return .ignored
-        }
-        .onKeyPress(.delete) {
-            guard !transcript.selectedTokenIDs.isEmpty, transcript.review == nil else { return .ignored }
-            transcript.deleteSelectedWords()
-            return .handled
-        }
     }
 
     // MARK: - Header & Progress
@@ -147,7 +147,6 @@ struct TranscriptInspectorSection: View {
             LuttyRowNote("This video has no audio track.")
         } else {
             let visible = transcript.visibleTokens
-            let activeID = transcript.activeTokenID(at: workspace.playhead, in: visible)
 
             HStack(spacing: 6) {
                 Text("Selected: \(localeDisplayName(Locale(identifier: document.language)))")
@@ -176,7 +175,35 @@ struct TranscriptInspectorSection: View {
                         : "All transcribed words have been cut from this timeline."
                 )
             } else {
-                transcriptWordList(visible: visible, activeID: activeID)
+                TranscriptWordListView(
+                    workspace: workspace,
+                    visibleTokens: visible,
+                    selectedTokenIDs: transcript.selectedTokenIDs,
+                    followPlayhead: transcript.followPlayhead,
+                    onSelectToken: { id, extending in
+                        wordsFocused = true
+                        transcript.selectToken(id, extending: extending)
+                    }
+                )
+                .focusable()
+                .focused($wordsFocused)
+                .luttyOwnsKeys(.delete, focused: wordsFocused)
+                .onKeyPress(.escape) {
+                    if transcript.review != nil {
+                        transcript.dismissReview()
+                        return .handled
+                    }
+                    if !transcript.selectedTokenIDs.isEmpty {
+                        transcript.clearSelection()
+                        return .handled
+                    }
+                    return .ignored
+                }
+                .onKeyPress(.delete) {
+                    guard !transcript.selectedTokenIDs.isEmpty, transcript.review == nil else { return .ignored }
+                    transcript.deleteSelectedWords()
+                    return .handled
+                }
             }
 
             if !transcript.selectedTokenIDs.isEmpty {
@@ -218,62 +245,6 @@ struct TranscriptInspectorSection: View {
                 reviewPanel(review)
             }
         }
-    }
-
-    private func transcriptWordList(visible: [ProjectedTranscriptToken], activeID: String?) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LuttyFlowLayout(spacing: 4, rowSpacing: 4) {
-                    ForEach(visible) { item in
-                        wordChip(item, isActive: activeID == item.id, isSelected: transcript.selectedTokenIDs.contains(item.id))
-                            .id(item.id)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(LuttyTheme.rowSpacing)
-            }
-            .frame(minHeight: 88, maxHeight: 190)
-            .background {
-                RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                    .fill(LuttyTheme.surface)
-            }
-            .onChange(of: activeID) { _, current in
-                guard transcript.followPlayhead, let current else { return }
-                withAnimation(.easeOut(duration: 0.15)) {
-                    proxy.scrollTo(current, anchor: .center)
-                }
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("lutty.text.transcript.words")
-    }
-
-    private func wordChip(_ item: ProjectedTranscriptToken, isActive: Bool, isSelected: Bool) -> some View {
-        let timeText = item.editedRange.map { Self.formatTimestamp($0.start.seconds) } ?? "00:00"
-        let estimated = item.token.precision != .word
-            || (item.token.confidence.map { $0 < TranscriptAnalyzer.directCutConfidenceThreshold } ?? false)
-        return Button {
-            let extending = NSEvent.modifierFlags.contains(.shift)
-            transcript.selectToken(item.id, extending: extending)
-        } label: {
-            Text(item.token.text)
-                .font(LuttyTheme.secondaryFont.weight(isActive ? .semibold : .regular))
-                .foregroundStyle(isSelected ? LuttyTheme.accentInk : (isActive ? LuttyTheme.accent : LuttyTheme.primary))
-                .padding(.horizontal, 5)
-                .padding(.vertical, 2)
-                .background {
-                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                        .fill(isSelected ? LuttyTheme.accent : (isActive ? LuttyTheme.elevated : Color.clear))
-                }
-        }
-        .buttonStyle(.plain)
-        .optionTooltip(
-            item.token.text,
-            detail: "\(timeText) — Click to seek, Shift-click to extend selection."
-                + (estimated ? " Timing is estimated." : "")
-        )
-        .accessibilityLabel("\(item.token.text), \(timeText)" + (estimated ? ", estimated timing" : ""))
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var selectionBar: some View {
@@ -394,7 +365,7 @@ struct TranscriptInspectorSection: View {
     private func proposalRow(_ proposal: TranscriptCutProposal) -> some View {
         let isChecked = transcript.checkedProposalIDs.contains(proposal.id)
         let isAuditioning = transcript.auditioningProposalID == proposal.id
-        let timeText = Self.formatTimestamp(proposal.editedRange.start.seconds, showHundredths: true)
+        let timeText = TranscriptWordListView.formatTimestamp(proposal.editedRange.start.seconds, showHundredths: true)
         let framesText = proposal.frames == 1 ? "1 frame" : "\(proposal.frames) frames"
         let durationText = String(format: "%.2f s", proposal.durationSeconds)
 
@@ -474,8 +445,76 @@ struct TranscriptInspectorSection: View {
     private func localeDisplayName(_ locale: Locale) -> String {
         Locale.current.localizedString(forIdentifier: locale.identifier) ?? locale.identifier
     }
+}
 
-    private static func formatTimestamp(_ seconds: Double, showHundredths: Bool = false) -> String {
+/// Isolates `@Observable` `workspace.playhead` reads so playback frames only binary-search the active word
+/// instead of re-evaluating the surrounding inspector controls or review state.
+@MainActor
+private struct TranscriptWordListView: View {
+    let workspace: Workspace
+    let visibleTokens: [ProjectedTranscriptToken]
+    let selectedTokenIDs: Set<String>
+    let followPlayhead: Bool
+    let onSelectToken: (String, Bool) -> Void
+
+    var body: some View {
+        let activeID = TranscriptEditor.activeTokenID(at: workspace.playhead, in: visibleTokens)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LuttyFlowLayout(spacing: 4, rowSpacing: 4) {
+                    ForEach(visibleTokens) { item in
+                        wordChip(item, isActive: activeID == item.id, isSelected: selectedTokenIDs.contains(item.id))
+                            .id(item.id)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(LuttyTheme.rowSpacing)
+            }
+            .frame(minHeight: 88, maxHeight: 190)
+            .background {
+                RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                    .fill(LuttyTheme.surface)
+            }
+            .onChange(of: activeID) { _, current in
+                guard followPlayhead, let current else { return }
+                luttyWithAnimation(.easeOut(duration: 0.15)) {
+                    proxy.scrollTo(current, anchor: .center)
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.text.transcript.words")
+    }
+
+    private func wordChip(_ item: ProjectedTranscriptToken, isActive: Bool, isSelected: Bool) -> some View {
+        let timeText = item.editedRange.map { Self.formatTimestamp($0.start.seconds) } ?? "00:00"
+        let estimated = item.token.precision != .word
+            || (item.token.confidence ?? 0.0) < TranscriptAnalyzer.directCutConfidenceThreshold
+        return Button {
+            let extending = NSEvent.modifierFlags.contains(.shift)
+            onSelectToken(item.id, extending)
+        } label: {
+            Text(item.token.text)
+                .font(LuttyTheme.secondaryFont.weight(isActive ? .semibold : .regular))
+                .foregroundStyle(isSelected ? LuttyTheme.accentInk : (isActive ? LuttyTheme.accent : LuttyTheme.primary))
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background {
+                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                        .fill(isSelected ? LuttyTheme.accent : (isActive ? LuttyTheme.elevated : Color.clear))
+                }
+        }
+        .buttonStyle(.plain)
+        .optionTooltip(
+            item.token.text,
+            detail: "\(timeText) — Click to seek, Shift-click to extend selection."
+                + (estimated ? " Timing is estimated." : "")
+        )
+        .accessibilityLabel("\(item.token.text), \(timeText)" + (estimated ? ", estimated timing" : ""))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    static func formatTimestamp(_ seconds: Double, showHundredths: Bool = false) -> String {
         let clamped = seconds.isFinite ? max(0, seconds) : 0
         let mins = Int(clamped) / 60
         let rem = clamped - Double(mins * 60)

@@ -435,6 +435,118 @@ struct TimelineEditsTests {
         )
         #expect(blockedFillers.proposals.first?.enabled == false)
         #expect(blockedFillers.proposals.first?.blockedReason == "Touches a transition.")
+
+        // Exact frame snapping, retimed pause detection, split-straddling cuts, nil confidence,
+        // audio-only J-cut blocking, and exact multi-range removal shapes (all mutating calls bound before #expect).
+        var exactRemove = TimelineEdits()
+        let exactMidOpt = exactRemove.split(at: seconds(4), sourceDuration: duration)
+        let exactMid = try #require(exactMidOpt)
+        let exactTailOpt = exactRemove.split(at: seconds(6), sourceDuration: duration)
+        let exactTail = try #require(exactTailOpt)
+        exactRemove.rippleDelete = false
+        let exactGapped = exactRemove.delete(segmentID: exactMid, sourceDuration: duration.seconds)
+        #expect(exactGapped)
+        let exactFirstID = try #require(exactRemove.segments(sourceDuration: duration).first?.id)
+        let exactVolSet = exactRemove.setShotVolume(segmentID: exactFirstID, gainDB: 2.5, sourceDuration: duration)
+        let exactSpeedSet = exactRemove.setSpeed(segmentID: exactTail, rate: double, sourceDuration: duration)
+        let exactDidRemove = exactRemove.remove(sourceRanges: [seconds(1)..<seconds(2), seconds(8)..<seconds(9)], sourceDuration: duration)
+        #expect(exactVolSet && exactSpeedSet && exactDidRemove && !exactRemove.rippleDelete)
+        #expect(shapes(exactRemove, duration: duration) == [
+            SegmentShape(kind: .clip, sourceStart: 0, sourceEnd: 1),
+            SegmentShape(kind: .clip, sourceStart: 2, sourceEnd: 4),
+            SegmentShape(kind: .gap, sourceStart: 4, sourceEnd: 6),
+            SegmentShape(kind: .clip, sourceStart: 6, sourceEnd: 8),
+            SegmentShape(kind: .clip, sourceStart: 9, sourceEnd: 20),
+        ])
+        let exactSegs = exactRemove.segments(sourceDuration: duration)
+        let exactVolClips = exactSegs.filter { $0.kind == .clip && $0.sourceEnd <= 4 }
+        let exactFastClips = exactSegs.filter { $0.kind == .clip && $0.sourceStart >= 6 }
+        #expect(exactVolClips.count == 2 && exactVolClips.allSatisfy { $0.gainDB == 2.5 })
+        #expect(exactFastClips.count == 2 && exactFastClips.allSatisfy { $0.rationalRate == double })
+        #expect(abs((exactSegs.last?.end ?? 0) - 11.5) < 1e-6)
+
+        // Exact 24 fps snapping: [0.70, 1.05) -> [16/24, 26/24) (10 frames), pause [2.05, 3.95) -> [50/24, 94/24) (44 frames).
+        #expect(abs(fillerProposal.sourceRange.start.seconds - 16.0 / 24.0) < 1e-6)
+        #expect(abs(fillerProposal.sourceRange.end.seconds - 26.0 / 24.0) < 1e-6)
+        #expect(fillerProposal.frames == 10)
+        #expect(abs(applied.editedDuration - (8.0 - 10.0 / 24.0)) < 1e-6)
+        #expect(abs(shiftedLeft.start.seconds - (1.25 - 10.0 / 24.0)) < 1e-6)
+        #expect(abs(pauseProposal.sourceRange.start.seconds - 50.0 / 24.0) < 1e-6)
+        #expect(abs(pauseProposal.sourceRange.end.seconds - 94.0 / 24.0) < 1e-6)
+        #expect(pauseProposal.frames == 44)
+
+        // Pause detection on a 2x speed clip evaluates minPause and 0.15 s edge padding in edited time.
+        var fastForPause = TimelineEdits()
+        let fastWholeID = try #require(fastForPause.segments(sourceDuration: clipDuration).first?.id)
+        let fastWasSped = fastForPause.setSpeed(segmentID: fastWholeID, rate: double, sourceDuration: clipDuration)
+        #expect(fastWasSped)
+        let fastPauseSkipped = try TranscriptEditor.buildReview(
+            kind: .pauses, document: doc, timeline: fastForPause, sourceDuration: clipDuration, snapper: snapper, minPause: 1.5
+        )
+        #expect(fastPauseSkipped.proposals.isEmpty)
+        let fastPauseHit = try TranscriptEditor.buildReview(
+            kind: .pauses, document: doc, timeline: fastForPause, sourceDuration: clipDuration, snapper: snapper, minPause: 1.0
+        )
+        let fastPauseProp = try #require(fastPauseHit.proposals.first)
+        #expect(fastPauseHit.proposals.count == 1 && fastPauseProp.frames == 38)
+        #expect(abs(fastPauseProp.sourceRange.start.seconds - 53.0 / 24.0) < 1e-6)
+        #expect(abs(fastPauseProp.sourceRange.end.seconds - 91.0 / 24.0) < 1e-6)
+
+        // Missing confidence (nil) is treated as uncertain and requires explicit acknowledgement.
+        let nilConfDoc = TranscriptDocument(
+            sourceFingerprintDigest: "abc", audioTrackID: 1, sourceDuration: RationalTimestamp(clipDuration),
+            language: "en-GB", languageProvenance: "selected", engine: "apple", modelVersion: "test",
+            hasAudio: true,
+            tokens: [TranscriptToken(
+                id: "t0001", text: "Maybe",
+                sourceRange: TranscriptTimeRange(start: RationalTimestamp(seconds(1.0)), end: RationalTimestamp(seconds(1.5))),
+                confidence: nil, precision: .word
+            )],
+            audioActivity: activity
+        )
+        let nilConfReview = try TranscriptEditor.buildReview(
+            kind: .selection, document: nilConfDoc, timeline: TimelineEdits(), sourceDuration: clipDuration, snapper: snapper,
+            fromTokenID: "t0001", throughTokenID: "t0001"
+        )
+        let nilConfProp = try #require(nilConfReview.proposals.first)
+        #expect(nilConfProp.requiresEstimatedAcknowledgement)
+        #expect(throws: LuttyError.self) {
+            _ = try TranscriptEditor.apply(
+                review: nilConfReview, proposalIDs: [nilConfProp.id], acceptEstimated: false,
+                document: nilConfDoc, timeline: TimelineEdits(), sourceDuration: clipDuration
+            )
+        }
+
+        // A word straddling an existing split generates cuts on both sides and deletes the whole word.
+        var splitThroughWord = TimelineEdits()
+        let splitInWordOpt = splitThroughWord.split(at: seconds(0.875), sourceDuration: clipDuration)
+        _ = try #require(splitInWordOpt)
+        let splitSelection = try TranscriptEditor.buildReview(
+            kind: .selection, document: doc, timeline: splitThroughWord, sourceDuration: clipDuration, snapper: snapper,
+            fromTokenID: "t0002", throughTokenID: "t0002"
+        )
+        #expect(splitSelection.proposals.count == 2)
+        let appliedBothSides = try TranscriptEditor.apply(
+            review: splitSelection, proposalIDs: splitSelection.proposals.map(\.id), acceptEstimated: false,
+            document: doc, timeline: splitThroughWord, sourceDuration: clipDuration
+        )
+        let afterBothSides = TranscriptEditor.projectTokens(
+            document: doc, segments: appliedBothSides.timeline.segments(sourceDuration: clipDuration)
+        )
+        #expect(afterBothSides.first(where: { $0.id == "t0002" })?.isVisible == false)
+
+        // Audio-only J-cut transition blocks cuts intersecting its sound span with a specific reason.
+        var withJCut = TimelineEdits()
+        let jJoinOpt = withJCut.split(at: seconds(1.2), sourceDuration: clipDuration)
+        let jJoinID = try #require(jJoinOpt)
+        withJCut.transitions = [TimelineTransition(
+            incomingSectionID: jJoinID, kind: .dissolve, duration: 0, audioCrossfadeDuration: 0.2, audioSplitOffset: -0.4
+        )]
+        let blockedByAudioSplit = try TranscriptEditor.buildReview(
+            kind: .fillers, document: doc, timeline: withJCut, sourceDuration: clipDuration, snapper: snapper
+        )
+        #expect(blockedByAudioSplit.proposals.first?.enabled == false)
+        #expect(blockedByAudioSplit.proposals.first?.blockedReason == "Touches a transition’s sound.")
     }
 
     @Test func deleteActsOnWhateverIsSelected() {

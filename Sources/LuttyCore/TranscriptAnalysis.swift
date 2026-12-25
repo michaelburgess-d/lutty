@@ -13,9 +13,8 @@ public struct RationalTimestamp: Codable, Equatable, Hashable, Comparable, Senda
     public let timescale: Int32
 
     public init(value: Int64, timescale: Int32) {
-        let safeScale = timescale > 0 ? timescale : TimelineEdits.timeScale
         self.value = value
-        self.timescale = safeScale
+        self.timescale = timescale > 0 ? timescale : TimelineEdits.timeScale
     }
 
     public init(_ time: CMTime) {
@@ -58,8 +57,7 @@ public struct TranscriptTimeRange: Codable, Equatable, Hashable, Sendable {
 
     public var cmTimeRange: Range<CMTime> {
         let s = start.cmTime
-        let e = max(s, end.cmTime)
-        return s..<e
+        return s..<max(s, end.cmTime)
     }
 
     public var durationSeconds: Double {
@@ -134,7 +132,7 @@ public struct TranscriptAudioActivity: Codable, Equatable, Sendable {
         maxBurstMilliseconds: Int = 50
     ) -> Bool {
         let range = binIndices(from: startSeconds, to: endSeconds)
-        guard !range.isEmpty else { return true }
+        guard !range.isEmpty else { return false }
         let thresholdDeci = Int16(max(-1200, min(0, Int((thresholdDBFS * 10.0).rounded()))))
         let maxBurstBins = max(1, Int(ceil(Double(maxBurstMilliseconds) / Double(binDurationMilliseconds))))
         var quietCount = 0
@@ -233,7 +231,10 @@ public struct TranscriptDocument: Codable, Equatable, Sendable {
     }
 
     public var estimatedTokenCount: Int {
-        tokens.count(where: { $0.precision == .unresolved || ($0.confidence ?? 1.0) < TranscriptAnalyzer.directCutConfidenceThreshold })
+        tokens.count(where: {
+            $0.precision == .unresolved
+                || ($0.confidence ?? 0.0) < TranscriptAnalyzer.directCutConfidenceThreshold
+        })
     }
 
     public var groupTokenCount: Int {
@@ -246,11 +247,19 @@ public struct TranscriptAnalysisResult: Sendable {
     public let document: TranscriptDocument
     public let cacheKeyDigest: String
     public let cacheHit: Bool
+    /// Non-nil when transcription succeeded but saving to `AnalysisCache` failed.
+    public let cacheSaveError: String?
 
-    public init(document: TranscriptDocument, cacheKeyDigest: String, cacheHit: Bool) {
+    public init(
+        document: TranscriptDocument,
+        cacheKeyDigest: String,
+        cacheHit: Bool,
+        cacheSaveError: String? = nil
+    ) {
         self.document = document
         self.cacheKeyDigest = cacheKeyDigest
         self.cacheHit = cacheHit
+        self.cacheSaveError = cacheSaveError
     }
 }
 
@@ -272,13 +281,14 @@ public enum TranscriptAnalyzer {
         let engine: String
         let language: String
         let osVersion: String
-        let fixtureTag: String
     }
 
     private struct LatestCacheParameters: Encodable {
         let slot: String
+        let osVersion: String
     }
 
+    #if DEBUG
     private struct FixtureDocumentInput: Decodable {
         struct TokenInput: Decodable {
             let id: String?
@@ -297,13 +307,13 @@ public enum TranscriptAnalyzer {
         let tokens: [TokenInput]
         let audioActivity: TranscriptAudioActivity?
     }
+    #endif
 
-    /// Supported on-device Apple Speech locales sorted by English display name.
+    /// Supported on-device Apple Speech locales sorted by display name.
     public static func supportedLocales() -> [Locale] {
         SFSpeechRecognizer.supportedLocales()
             .filter { locale in
-                guard let recognizer = SFSpeechRecognizer(locale: locale) else { return false }
-                return recognizer.supportsOnDeviceRecognition
+                SFSpeechRecognizer(locale: locale)?.supportsOnDeviceRecognition == true
             }
             .sorted { lhs, rhs in
                 let leftName = Locale.current.localizedString(forIdentifier: lhs.identifier) ?? lhs.identifier
@@ -325,6 +335,12 @@ public enum TranscriptAnalyzer {
         return (Locale(identifier: "en-GB"), "system")
     }
 
+    /// Current source fingerprint digest for `url.mediaFile`, used to detect on-disk file changes.
+    package static func fingerprintDigest(for url: URL) -> String? {
+        guard let fingerprint = SourceFingerprint(url.mediaFile) else { return nil }
+        return try? sourceDigest(for: fingerprint)
+    }
+
     /// Fast read-only cache lookup for the latest transcript stored for `url`.
     package static func cachedDocument(
         for url: URL,
@@ -332,22 +348,35 @@ public enum TranscriptAnalyzer {
         engine: TranscriptEngine = .auto,
         cache: AnalysisCache? = .shared
     ) -> TranscriptDocument? {
-        guard let cache else { return nil }
         let mediaURL = url.mediaFile
         guard let fingerprint = SourceFingerprint(mediaURL) else { return nil }
+
+        #if DEBUG
+        if let fixturePath = activeDebugFixturePath() {
+            guard let digest = try? sourceDigest(for: fingerprint) else { return nil }
+            let cacheURL = debugFixtureCacheURL(sourceDigest: digest, fixturePath: fixturePath)
+            guard let data = try? Data(contentsOf: cacheURL),
+                  let doc = try? JSONDecoder().decode(TranscriptDocument.self, from: data),
+                  doc.sourceFingerprintDigest == digest else { return nil }
+            return doc
+        }
+        #endif
+
+        guard let cache else { return nil }
         if let language, !language.isEmpty, language.lowercased() != "auto" {
             let resolved = resolveLocale(requested: language)
             if let key = try? makeSpecificCacheKey(
                 source: fingerprint,
                 engine: resolvedEngineName(engine),
-                language: resolved.locale.identifier,
-                fixtureTag: fixtureTag()
-            ), let doc = loadDocument(for: key, from: cache) {
+                language: resolved.locale.identifier
+            ), let doc = loadDocument(for: key, from: cache), doc.languageProvenance != "fixture" {
                 return doc
             }
         }
-        guard let latestKey = try? makeLatestCacheKey(source: fingerprint) else { return nil }
-        return loadDocument(for: latestKey, from: cache)
+        guard let latestKey = try? makeLatestCacheKey(source: fingerprint),
+              let doc = loadDocument(for: latestKey, from: cache),
+              doc.languageProvenance != "fixture" else { return nil }
+        return doc
     }
 
     /// Public convenience overload using the shared `AnalysisCache`.
@@ -392,24 +421,43 @@ public enum TranscriptAnalyzer {
         guard let fingerprint = SourceFingerprint(mediaURL) else {
             throw LuttyError.message("The video file could not be read.")
         }
+        let fingerprintDigest = try sourceDigest(for: fingerprint)
 
-        let fixturePath = ProcessInfo.processInfo.environment["LUTTY_TRANSCRIPT_FIXTURE"]?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let activeFixturePath = (fixturePath?.isEmpty == false) ? fixturePath : nil
+        #if DEBUG
+        if let fixturePath = activeDebugFixturePath() {
+            return try await analyzeDebugFixture(
+                fixturePath: fixturePath,
+                mediaURL: mediaURL,
+                fingerprintDigest: fingerprintDigest,
+                requestedLanguage: language,
+                force: force,
+                onProgress: onProgress
+            )
+        }
+        #endif
+
         let resolvedLocale = resolveLocale(requested: language)
         let engineName = resolvedEngineName(engine)
-        let tag = activeFixturePath.map(Self.fixtureDigest(path:)) ?? "none"
         let specificKey = try makeSpecificCacheKey(
             source: fingerprint,
             engine: engineName,
-            language: resolvedLocale.locale.identifier,
-            fixtureTag: tag
+            language: resolvedLocale.locale.identifier
         )
         let latestKey = try makeLatestCacheKey(source: fingerprint)
 
         if !force, let cache, let cached = loadDocument(for: specificKey, from: cache) {
-            storeDocument(cached, for: latestKey, into: cache)
-            return TranscriptAnalysisResult(document: cached, cacheKeyDigest: specificKey.digest, cacheHit: true)
+            var saveError: String?
+            do {
+                try storeDocument(cached, for: latestKey, into: cache)
+            } catch {
+                saveError = "The transcript could not be saved to the cache."
+            }
+            return TranscriptAnalysisResult(
+                document: cached,
+                cacheKeyDigest: specificKey.digest,
+                cacheHit: true,
+                cacheSaveError: saveError
+            )
         }
 
         onProgress?(0.05, "Preparing audio")
@@ -419,28 +467,8 @@ public enum TranscriptAnalyzer {
             throw LuttyError.message("Video duration is unavailable.")
         }
         let durationStamp = RationalTimestamp(duration)
-        let fingerprintDigest = try sourceDigest(for: fingerprint)
-
         let audioTrack = try await selectPrimaryAudioTrack(in: asset)
         let audioTrackID = audioTrack.map { Int32($0.trackID) }
-
-        if let activeFixturePath {
-            let document = try await buildFixtureDocument(
-                fixturePath: activeFixturePath,
-                asset: asset,
-                audioTrack: audioTrack,
-                audioTrackID: audioTrackID,
-                sourceDuration: durationStamp,
-                fingerprintDigest: fingerprintDigest,
-                requestedLanguage: language
-            )
-            if let cache {
-                storeDocument(document, for: specificKey, into: cache)
-                storeDocument(document, for: latestKey, into: cache)
-            }
-            onProgress?(1.0, "Finished")
-            return TranscriptAnalysisResult(document: document, cacheKeyDigest: specificKey.digest, cacheHit: false)
-        }
 
         guard let audioTrack else {
             let emptyDoc = TranscriptDocument(
@@ -455,12 +483,14 @@ public enum TranscriptAnalyzer {
                 tokens: [],
                 audioActivity: nil
             )
-            if let cache {
-                storeDocument(emptyDoc, for: specificKey, into: cache)
-                storeDocument(emptyDoc, for: latestKey, into: cache)
-            }
+            let saveError = saveToCache(emptyDoc, specificKey: specificKey, latestKey: latestKey, cache: cache)
             onProgress?(1.0, "Finished")
-            return TranscriptAnalysisResult(document: emptyDoc, cacheKeyDigest: specificKey.digest, cacheHit: false)
+            return TranscriptAnalysisResult(
+                document: emptyDoc,
+                cacheKeyDigest: specificKey.digest,
+                cacheHit: false,
+                cacheSaveError: saveError
+            )
         }
 
         try await ensureSpeechAuthorization(allowPrompt: allowAuthorizationPrompt)
@@ -488,28 +518,29 @@ public enum TranscriptAnalyzer {
             tokens: tokens,
             audioActivity: activity
         )
-        if let cache {
-            storeDocument(document, for: specificKey, into: cache)
-            storeDocument(document, for: latestKey, into: cache)
-        }
+        let saveError = saveToCache(document, specificKey: specificKey, latestKey: latestKey, cache: cache)
         onProgress?(1.0, "Finished")
-        return TranscriptAnalysisResult(document: document, cacheKeyDigest: specificKey.digest, cacheHit: false)
+        return TranscriptAnalysisResult(
+            document: document,
+            cacheKeyDigest: specificKey.digest,
+            cacheHit: false,
+            cacheSaveError: saveError
+        )
     }
 
     // MARK: - Authorization & Recognizer Setup
 
     private static func ensureSpeechAuthorization(allowPrompt: Bool) async throws {
-        let status = SFSpeechRecognizer.authorizationStatus()
-        switch status {
+        switch SFSpeechRecognizer.authorizationStatus() {
         case .authorized:
             return
         case .denied:
-            throw LuttyError.message("Speech recognition is denied. Enable Speech Recognition for Lutty in System Settings › Privacy & Security.")
+            throw LuttyError.message("Speech recognition is denied. Enable Speech Recognition in System Settings › Privacy & Security.")
         case .restricted:
             throw LuttyError.message("Speech recognition is restricted on this Mac.")
         case .notDetermined:
             guard allowPrompt else {
-                throw LuttyError.message("Speech recognition has not been authorised. Open Lutty and transcribe a clip once, or grant Speech Recognition permission in System Settings.")
+                throw LuttyError.message("Speech recognition has not been authorised for this terminal. Transcribe the clip in Lutty to share its cache, or grant Speech Recognition permission to your terminal app in System Settings › Privacy & Security.")
             }
             let granted: SFSpeechRecognizerAuthorizationStatus = await withCheckedContinuation { continuation in
                 SFSpeechRecognizer.requestAuthorization { newStatus in
@@ -541,7 +572,7 @@ public enum TranscriptAnalyzer {
         return recognizer
     }
 
-    // MARK: - Bounded Audio Decode & Windowed On-Device Recognition
+    // MARK: - Unified PTS-Aware Audio Decode & Windowed On-Device Recognition
 
     private struct RawSegment: Sendable {
         let text: String
@@ -549,22 +580,59 @@ public enum TranscriptAnalyzer {
         let endSeconds: Double
         let confidence: Double?
         let isGroup: Bool
+        let hasEstimatedDuration: Bool
     }
 
-    private static func decodeAndTranscribe(
+    private struct WindowRecognition: Sendable {
+        let windowStart: Double
+        let windowEnd: Double
+        let segments: [RawSegment]
+    }
+
+    private final class UncheckedBox<Value>: @unchecked Sendable {
+        let value: Value
+        init(_ value: Value) { self.value = value }
+    }
+
+    private final class RecognitionTaskHandle: @unchecked Sendable {
+        private struct State {
+            var task: SFSpeechRecognitionTask?
+            var cancelled = false
+        }
+
+        private let lock = OSAllocatedUnfairLock<State>(initialState: State())
+
+        func set(_ task: SFSpeechRecognitionTask) {
+            let shouldCancel = lock.withLockUnchecked { state -> Bool in
+                if state.cancelled { return true }
+                state.task = task
+                return false
+            }
+            if shouldCancel {
+                task.cancel()
+            }
+        }
+
+        func cancel() {
+            let task = lock.withLockUnchecked { state -> SFSpeechRecognitionTask? in
+                state.cancelled = true
+                let existing = state.task
+                state.task = nil
+                return existing
+            }
+            task?.cancel()
+        }
+    }
+
+    /// Streams mono 16 kHz PCM samples aligned to exact asset presentation timestamps (`0.0 s` origin),
+    /// trimming pre-zero AAC priming samples and inserting zero silence for late starts or edit-list gaps.
+    private static func streamAlignedMonoPCM(
         asset: AVAsset,
         track: AVAssetTrack,
         sourceDuration: CMTime,
-        recognizerBox: UncheckedBox<SFSpeechRecognizer>,
-        onProgress: (@Sendable (Double, String) -> Void)?
-    ) async throws -> ([TranscriptToken], TranscriptAudioActivity) {
+        onChunk: ([Float]) async throws -> Void
+    ) async throws -> TranscriptAudioActivity {
         try Task.checkCancellation()
-        let trackRange = (try? await track.load(.timeRange))
-            ?? CMTimeRange(start: .zero, duration: sourceDuration)
-        let startOffset = trackRange.start.isNumeric && trackRange.start.seconds.isFinite
-            ? max(0, trackRange.start.seconds) : 0
-        let totalSeconds = max(0.001, sourceDuration.seconds)
-
         let reader = try AVAssetReader(asset: asset)
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
@@ -588,124 +656,77 @@ public enum TranscriptAnalyzer {
             if reader.status == .reading { reader.cancelReading() }
         }
 
+        let maxSamples = max(Int64(1), Int64((sourceDuration.seconds * sampleRate).rounded()))
         let samplesPerBin = max(1, Int((sampleRate * Double(activityBinMilliseconds) / 1000.0).rounded()))
-        let windowSampleCount = Int((windowSeconds * sampleRate).rounded())
-        let overlapSampleCount = Int((overlapSeconds * sampleRate).rounded())
-        let strideSampleCount = max(1, windowSampleCount - overlapSampleCount)
-
         var rmsDeciDBFS: [Int16] = []
-        rmsDeciDBFS.reserveCapacity(Int(ceil(totalSeconds * 1000.0 / Double(activityBinMilliseconds))) + 4)
+        rmsDeciDBFS.reserveCapacity(Int(ceil(sourceDuration.seconds * 1000.0 / Double(activityBinMilliseconds))) + 4)
         var binSumSq = 0.0
         var binCount = 0
+        var expectedSampleIndex: Int64 = 0
+        let silenceChunk = [Float](repeating: 0, count: 16_384)
 
-        var windowBuffer: [Float] = []
-        windowBuffer.reserveCapacity(windowSampleCount + 8192)
-        var windowStartSample: Int64 = 0
-        var windowIndex = 0
-        var collectedSegments: [RawSegment] = []
-
-        func appendSamplesForActivity(_ samples: UnsafeBufferPointer<Float>) {
-            for sample in samples {
+        func feed(_ samples: ArraySlice<Float>) async throws {
+            guard !samples.isEmpty else { return }
+            let remaining = Int(max(0, maxSamples - expectedSampleIndex))
+            guard remaining > 0 else { return }
+            let clipped = samples.prefix(remaining)
+            for sample in clipped {
                 let value = sample.isFinite ? Double(sample) : 0.0
                 binSumSq += value * value
                 binCount += 1
                 if binCount == samplesPerBin {
                     let rms = sqrt(max(0, binSumSq / Double(binCount)))
                     let db = 20.0 * log10(max(rms, 1e-6))
-                    let deci = Int16(max(-1200, min(0, Int((db * 10.0).rounded()))))
-                    rmsDeciDBFS.append(deci)
+                    rmsDeciDBFS.append(Int16(max(-1200, min(0, Int((db * 10.0).rounded())))))
                     binSumSq = 0
                     binCount = 0
                 }
             }
+            expectedSampleIndex += Int64(clipped.count)
+            try await onChunk(Array(clipped))
         }
 
-        func flushWindow(samples: [Float], startSample: Int64, isFirst: Bool, isLast: Bool) async throws {
-            guard !samples.isEmpty else { return }
-            let winStart = startOffset + Double(startSample) / sampleRate
-            let winDuration = Double(samples.count) / sampleRate
-            let winEnd = min(totalSeconds, winStart + winDuration)
-            let ownedStart = isFirst ? winStart : winStart + overlapSeconds * 0.5
-            let ownedEnd = isLast ? winEnd : max(ownedStart, winEnd - overlapSeconds * 0.5)
-
-            let progress = min(0.95, 0.1 + 0.85 * (winEnd / totalSeconds))
-            onProgress?(progress, "Transcribing speech")
-
-            let recognized = try await recognizeWindow(
-                samples: samples,
-                windowStartSeconds: winStart,
-                sourceDurationSeconds: totalSeconds,
-                recognizerBox: recognizerBox
-            )
-            for seg in recognized {
-                let mid = (seg.startSeconds + seg.endSeconds) * 0.5
-                let inOwned = mid >= ownedStart && (isLast ? mid <= ownedEnd + 1e-6 : mid < ownedEnd)
-                if inOwned {
-                    collectedSegments.append(seg)
-                }
+        func padSilence(count: Int64) async throws {
+            var remaining = min(count, max(0, maxSamples - expectedSampleIndex))
+            while remaining > 0 {
+                let step = Int(min(Int64(silenceChunk.count), remaining))
+                try await feed(silenceChunk.prefix(step))
+                remaining -= Int64(step)
             }
         }
 
-        while reader.status == .reading {
+        while reader.status == .reading, expectedSampleIndex < maxSamples {
             try Task.checkCancellation()
             guard let sampleBuffer = output.copyNextSampleBuffer() else { break }
             defer { CMSampleBufferInvalidate(sampleBuffer) }
 
             guard let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { continue }
-            var lengthAtOffset = 0
-            var totalLength = 0
-            var dataPointer: UnsafeMutablePointer<Int8>?
-            let status = CMBlockBufferGetDataPointer(
-                block,
-                atOffset: 0,
-                lengthAtOffsetOut: &lengthAtOffset,
-                totalLengthOut: &totalLength,
-                dataPointerOut: &dataPointer
-            )
-            guard status == kCMBlockBufferNoErr, totalLength > 0 else { continue }
+            let totalLength = CMBlockBufferGetDataLength(block)
             let floatCount = totalLength / MemoryLayout<Float>.size
             guard floatCount > 0 else { continue }
 
-            if lengthAtOffset == totalLength, let dataPointer {
-                let rawPtr = UnsafeRawPointer(dataPointer)
-                if Int(bitPattern: rawPtr) % MemoryLayout<Float>.alignment == 0 {
-                    let typed = rawPtr.bindMemory(to: Float.self, capacity: floatCount)
-                    let buf = UnsafeBufferPointer(start: typed, count: floatCount)
-                    appendSamplesForActivity(buf)
-                    windowBuffer.append(contentsOf: buf)
-                } else {
-                    var aligned = [Float](repeating: 0, count: floatCount)
-                    let copyStatus = aligned.withUnsafeMutableBytes { dst -> OSStatus in
-                        guard let base = dst.baseAddress else { return -1 }
-                        return CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: floatCount * MemoryLayout<Float>.size, destination: base)
-                    }
-                    guard copyStatus == kCMBlockBufferNoErr else { continue }
-                    aligned.withUnsafeBufferPointer { appendSamplesForActivity($0) }
-                    windowBuffer.append(contentsOf: aligned)
-                }
+            let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+            let bufferStartSample: Int64 = if pts.isNumeric, pts.seconds.isFinite {
+                Int64((pts.seconds * sampleRate).rounded())
             } else {
-                var aligned = [Float](repeating: 0, count: floatCount)
-                let copyStatus = aligned.withUnsafeMutableBytes { dst -> OSStatus in
-                    guard let base = dst.baseAddress else { return -1 }
-                    return CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: floatCount * MemoryLayout<Float>.size, destination: base)
-                }
-                guard copyStatus == kCMBlockBufferNoErr else { continue }
-                aligned.withUnsafeBufferPointer { appendSamplesForActivity($0) }
-                windowBuffer.append(contentsOf: aligned)
+                expectedSampleIndex
             }
 
-            while windowBuffer.count >= windowSampleCount {
-                let chunk = Array(windowBuffer.prefix(windowSampleCount))
-                try await flushWindow(
-                    samples: chunk,
-                    startSample: windowStartSample,
-                    isFirst: windowIndex == 0,
-                    isLast: false
-                )
-                windowBuffer.removeFirst(strideSampleCount)
-                windowStartSample += Int64(strideSampleCount)
-                windowIndex += 1
+            if bufferStartSample > expectedSampleIndex {
+                try await padSilence(count: bufferStartSample - expectedSampleIndex)
+                if expectedSampleIndex >= maxSamples { break }
             }
+
+            let skipLeading = Int(max(0, expectedSampleIndex - bufferStartSample))
+            guard skipLeading < floatCount else { continue }
+
+            var samples = [Float](repeating: 0, count: floatCount)
+            let copyStatus = samples.withUnsafeMutableBytes { dst -> OSStatus in
+                guard let base = dst.baseAddress else { return -1 }
+                return CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: floatCount * MemoryLayout<Float>.size, destination: base)
+            }
+            guard copyStatus == kCMBlockBufferNoErr else { continue }
+            try await feed(samples[skipLeading..<floatCount])
         }
 
         if reader.status == .failed {
@@ -715,40 +736,154 @@ public enum TranscriptAnalyzer {
         if binCount > 0 {
             let rms = sqrt(max(0, binSumSq / Double(binCount)))
             let db = 20.0 * log10(max(rms, 1e-6))
-            let deci = Int16(max(-1200, min(0, Int((db * 10.0).rounded()))))
-            rmsDeciDBFS.append(deci)
+            rmsDeciDBFS.append(Int16(max(-1200, min(0, Int((db * 10.0).rounded())))))
         }
 
-        if !windowBuffer.isEmpty {
-            try await flushWindow(
-                samples: windowBuffer,
-                startSample: windowStartSample,
-                isFirst: windowIndex == 0,
-                isLast: true
-            )
-        }
-
-        let activity = TranscriptAudioActivity(
+        return TranscriptAudioActivity(
             binDurationMilliseconds: activityBinMilliseconds,
-            startOffsetSeconds: startOffset,
+            startOffsetSeconds: 0,
             rmsDeciDBFS: rmsDeciDBFS
         )
-        let tokens = normalizeTokens(collectedSegments, sourceDuration: sourceDuration, activity: activity)
+    }
+
+    private static func decodeAndTranscribe(
+        asset: AVAsset,
+        track: AVAssetTrack,
+        sourceDuration: CMTime,
+        recognizerBox: UncheckedBox<SFSpeechRecognizer>,
+        onProgress: (@Sendable (Double, String) -> Void)?
+    ) async throws -> ([TranscriptToken], TranscriptAudioActivity) {
+        let totalSeconds = max(0.001, sourceDuration.seconds)
+        let windowSampleCount = Int((windowSeconds * sampleRate).rounded())
+        let overlapSampleCount = Int((overlapSeconds * sampleRate).rounded())
+        let strideSampleCount = max(1, windowSampleCount - overlapSampleCount)
+
+        var windowBuffer: [Float] = []
+        windowBuffer.reserveCapacity(windowSampleCount + 8192)
+        var windowStartSample: Int64 = 0
+        var recognizedWindows: [WindowRecognition] = []
+        var finishedAtEnd = false
+
+        func flushWindow(samples: [Float], startSample: Int64) async throws {
+            guard !samples.isEmpty else { return }
+            let winStart = Double(startSample) / sampleRate
+            let rawWinEnd = winStart + Double(samples.count) / sampleRate
+            let progress = min(0.95, 0.1 + 0.85 * min(1.0, rawWinEnd / totalSeconds))
+            onProgress?(progress, "Transcribing speech")
+
+            let recognized = try await recognizeWindow(
+                samples: samples,
+                windowStartSeconds: winStart,
+                sourceDurationSeconds: totalSeconds,
+                recognizerBox: recognizerBox
+            )
+            recognizedWindows.append(WindowRecognition(
+                windowStart: winStart,
+                windowEnd: rawWinEnd,
+                segments: recognized
+            ))
+            if rawWinEnd >= totalSeconds - 1e-4 {
+                finishedAtEnd = true
+            }
+        }
+
+        let activity = try await streamAlignedMonoPCM(asset: asset, track: track, sourceDuration: sourceDuration) { chunk in
+            guard !finishedAtEnd else { return }
+            windowBuffer.append(contentsOf: chunk)
+            while windowBuffer.count >= windowSampleCount && !finishedAtEnd {
+                let slice = Array(windowBuffer.prefix(windowSampleCount))
+                try await flushWindow(samples: slice, startSample: windowStartSample)
+                windowBuffer.removeFirst(strideSampleCount)
+                windowStartSample += Int64(strideSampleCount)
+            }
+        }
+
+        if !finishedAtEnd, !windowBuffer.isEmpty {
+            try await flushWindow(samples: windowBuffer, startSample: windowStartSample)
+        }
+
+        let reconciled = reconcileWindowSeams(recognizedWindows)
+        let tokens = normalizeTokens(reconciled, sourceDuration: sourceDuration, activity: activity)
         return (tokens, activity)
     }
 
-    private final class UncheckedBox<Value>: @unchecked Sendable {
-        let value: Value
-        init(_ value: Value) { self.value = value }
-    }
+    /// Reconciles consecutive 45 s recognition windows across their 2 s overlap so seam words are neither dropped nor doubled.
+    private static func reconcileWindowSeams(_ windows: [WindowRecognition]) -> [RawSegment] {
+        guard !windows.isEmpty else { return [] }
+        guard windows.count > 1 else { return windows[0].segments }
 
-    private final class RecognitionTaskHandle: @unchecked Sendable {
-        private let lock = OSAllocatedUnfairLock<SFSpeechRecognitionTask?>(initialState: nil)
-        func set(_ task: SFSpeechRecognitionTask) { lock.withLock { $0 = task } }
-        func cancel() {
-            let task = lock.withLock { $0 }
-            task?.cancel()
+        var kept = windows[0].segments
+        for index in 1..<windows.count {
+            let prevWindow = windows[index - 1]
+            let nextWindow = windows[index]
+            let overlapStart = nextWindow.windowStart
+            let overlapEnd = prevWindow.windowEnd
+            let seam = (overlapStart + overlapEnd) * 0.5
+
+            let beforeOverlap = kept.filter { $0.endSeconds <= overlapStart }
+            let prevOverlap = kept.filter { $0.endSeconds > overlapStart }
+            let nextOverlap = nextWindow.segments.filter { $0.startSeconds < overlapEnd }
+            let afterOverlap = nextWindow.segments.filter { $0.startSeconds >= overlapEnd }
+
+            var mergedOverlap: [RawSegment] = []
+            var matchedNext: Set<Int> = []
+
+            for prevSeg in prevOverlap {
+                let prevMid = (prevSeg.startSeconds + prevSeg.endSeconds) * 0.5
+                let prevNorm = TranscriptFillerDetector.normalizedWord(prevSeg.text)
+                var bestMatchIndex: Int?
+                for (nextIdx, nextSeg) in nextOverlap.enumerated() where !matchedNext.contains(nextIdx) {
+                    let timeOverlap = min(prevSeg.endSeconds, nextSeg.endSeconds) - max(prevSeg.startSeconds, nextSeg.startSeconds)
+                    let nextNorm = TranscriptFillerDetector.normalizedWord(nextSeg.text)
+                    let closeMatch = !prevNorm.isEmpty && prevNorm == nextNorm && abs(prevSeg.startSeconds - nextSeg.startSeconds) <= 0.25
+                    if timeOverlap > 0 || closeMatch {
+                        bestMatchIndex = nextIdx
+                        break
+                    }
+                }
+                if let matchIdx = bestMatchIndex {
+                    matchedNext.insert(matchIdx)
+                    let nextSeg = nextOverlap[matchIdx]
+                    let nextMid = (nextSeg.startSeconds + nextSeg.endSeconds) * 0.5
+                    let prevOwned = prevMid < seam
+                    let nextOwned = nextMid >= seam
+                    if prevOwned && !nextOwned {
+                        mergedOverlap.append(prevSeg)
+                    } else if nextOwned && !prevOwned {
+                        mergedOverlap.append(nextSeg)
+                    } else {
+                        let prevConf = prevSeg.confidence ?? -1
+                        let nextConf = nextSeg.confidence ?? -1
+                        mergedOverlap.append(nextConf > prevConf ? nextSeg : prevSeg)
+                    }
+                } else {
+                    // Unmatched segment in the previous window: keep if in its owned half,
+                    // or if nothing in the next window covers its time interval.
+                    let coveredByNext = nextOverlap.contains {
+                        min(prevSeg.endSeconds, $0.endSeconds) > max(prevSeg.startSeconds, $0.startSeconds)
+                    }
+                    if prevMid < seam || !coveredByNext {
+                        mergedOverlap.append(prevSeg)
+                    }
+                }
+            }
+
+            for (nextIdx, nextSeg) in nextOverlap.enumerated() where !matchedNext.contains(nextIdx) {
+                let nextMid = (nextSeg.startSeconds + nextSeg.endSeconds) * 0.5
+                let coveredByMerged = mergedOverlap.contains {
+                    min(nextSeg.endSeconds, $0.endSeconds) > max(nextSeg.startSeconds, $0.startSeconds)
+                }
+                if nextMid >= seam || !coveredByMerged {
+                    mergedOverlap.append(nextSeg)
+                }
+            }
+
+            mergedOverlap.sort { lhs, rhs in
+                lhs.startSeconds == rhs.startSeconds ? lhs.endSeconds < rhs.endSeconds : lhs.startSeconds < rhs.startSeconds
+            }
+            kept = beforeOverlap + mergedOverlap + afterOverlap
         }
+        return kept
     }
 
     private static func recognizeWindow(
@@ -796,28 +931,26 @@ public enum TranscriptAnalyzer {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let recognitionTask = recognizerBox.value.recognitionTask(with: requestBox.value) { result, error in
-                    if let error {
-                        let nsError = error as NSError
-                        // Error 1110 (kAFAssistantErrorDomain) indicates no speech was detected in this window.
-                        if nsError.domain == "kAFAssistantErrorDomain" && nsError.code == 1110 {
-                            let shouldResume = resumed.withLock { done -> Bool in
-                                guard !done else { return false }
-                                done = true
-                                return true
-                            }
-                            if shouldResume { continuation.resume(returning: []) }
-                            return
-                        }
+                    func resumeOnce(_ action: () -> Void) {
                         let shouldResume = resumed.withLock { done -> Bool in
                             guard !done else { return false }
                             done = true
                             return true
                         }
-                        if shouldResume {
-                            if nsError.code == 301 {
+                        if shouldResume { action() }
+                    }
+
+                    if let error {
+                        let nsError = error as NSError
+                        if nsError.domain == "kAFAssistantErrorDomain" && nsError.code == 1110 {
+                            resumeOnce { continuation.resume(returning: []) }
+                            return
+                        }
+                        resumeOnce {
+                            if Task.isCancelled || nsError.code == 301 || (nsError.domain == "kAFAssistantErrorDomain" && nsError.code == 216) {
                                 continuation.resume(throwing: CancellationError())
                             } else {
-                                continuation.resume(throwing: LuttyError.message("On-device speech transcription failed for this clip."))
+                                continuation.resume(throwing: LuttyError.message(Self.speechFailureMessage(for: nsError)))
                             }
                         }
                         return
@@ -827,19 +960,22 @@ public enum TranscriptAnalyzer {
                         let text = seg.substring.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !text.isEmpty, seg.timestamp.isFinite, seg.duration.isFinite else { return nil }
                         let start = max(0, min(sourceDurationSeconds, windowStartSeconds + seg.timestamp))
-                        let rawDuration = seg.duration > 0 ? seg.duration : 0.05
+                        let hasEstimatedDuration = seg.duration <= 0
+                        let rawDuration = hasEstimatedDuration ? 0.05 : seg.duration
                         let end = max(start, min(sourceDurationSeconds, start + rawDuration))
                         guard end > start else { return nil }
                         let confidence: Double? = seg.confidence > 0 ? Double(seg.confidence) : nil
                         let isGroup = text.rangeOfCharacter(from: .whitespacesAndNewlines) != nil
-                        return RawSegment(text: text, startSeconds: start, endSeconds: end, confidence: confidence, isGroup: isGroup)
+                        return RawSegment(
+                            text: text,
+                            startSeconds: start,
+                            endSeconds: end,
+                            confidence: confidence,
+                            isGroup: isGroup,
+                            hasEstimatedDuration: hasEstimatedDuration
+                        )
                     }
-                    let shouldResume = resumed.withLock { done -> Bool in
-                        guard !done else { return false }
-                        done = true
-                        return true
-                    }
-                    if shouldResume { continuation.resume(returning: mapped) }
+                    resumeOnce { continuation.resume(returning: mapped) }
                 }
                 taskHandle.set(recognitionTask)
             }
@@ -848,7 +984,20 @@ public enum TranscriptAnalyzer {
         }
     }
 
-    // MARK: - Normalization & Seam Deduplication
+    private static func speechFailureMessage(for error: NSError) -> String {
+        switch (error.domain, error.code) {
+        case ("kLSRErrorDomain", 102):
+            "On-device speech assets are not installed for this language. Enable Dictation for it in System Settings › Keyboard."
+        case ("kLSRErrorDomain", 201):
+            "On-device speech transcription requires Dictation to be enabled in System Settings › Keyboard."
+        case ("kAFAssistantErrorDomain", 1700):
+            "Speech recognition is not authorised. Enable Speech Recognition in System Settings › Privacy & Security."
+        default:
+            "On-device speech transcription failed for this clip."
+        }
+    }
+
+    // MARK: - Normalization
 
     private static func normalizeTokens(
         _ rawSegments: [RawSegment],
@@ -860,54 +1009,34 @@ public enum TranscriptAnalyzer {
             return lhs.endSeconds < rhs.endSeconds
         }
 
-        // Deduplicate overlapping seam tokens with identical normalized text, keeping higher confidence.
-        var deduped: [RawSegment] = []
+        let maxTicks = max(Int64(1), Int64((sourceDuration.seconds * sampleRate).rounded()))
+        var tokens: [TranscriptToken] = []
+        tokens.reserveCapacity(sorted.count)
+
         for seg in sorted {
             if let activity, activity.isCompleteSilence(from: seg.startSeconds, to: seg.endSeconds) {
                 continue
             }
-            if let last = deduped.last {
-                let overlap = min(last.endSeconds, seg.endSeconds) - max(last.startSeconds, seg.startSeconds)
-                if overlap > 0,
-                   TranscriptFillerDetector.normalizedWord(last.text) == TranscriptFillerDetector.normalizedWord(seg.text),
-                   !TranscriptFillerDetector.normalizedWord(last.text).isEmpty {
-                    let lastConf = last.confidence ?? 0
-                    let segConf = seg.confidence ?? 0
-                    if segConf > lastConf {
-                        deduped[deduped.count - 1] = seg
-                    }
-                    continue
-                }
-            }
-            deduped.append(seg)
-        }
-
-        let maxTicks = max(Int64(1), Int64((sourceDuration.seconds * sampleRate).rounded()))
-        var tokens: [TranscriptToken] = []
-        tokens.reserveCapacity(deduped.count)
-
-        for (index, seg) in deduped.enumerated() {
             let startTick = max(Int64(0), min(maxTicks - 1, Int64((seg.startSeconds * sampleRate).rounded())))
             let endTick = max(startTick + 1, min(maxTicks, Int64((seg.endSeconds * sampleRate).rounded())))
             let startStamp = RationalTimestamp(value: startTick, timescale: Int32(sampleRate))
             let endStamp = RationalTimestamp(value: endTick, timescale: Int32(sampleRate))
 
-            var hasHeavyOverlap = false
-            if let prev = tokens.last {
-                let overlapSeconds = (prev.sourceRange.end.cmTime - startStamp.cmTime).seconds
-                if overlapSeconds > maxOverlapMergeSeconds {
-                    hasHeavyOverlap = true
-                }
-            }
+            let hasHeavyOverlap = tokens.last.map {
+                ($0.sourceRange.end.cmTime - startStamp.cmTime).seconds > maxOverlapMergeSeconds
+            } ?? false
             let precision: TranscriptTokenPrecision
             if seg.isGroup {
                 precision = .group
-            } else if hasHeavyOverlap || (seg.confidence != nil && (seg.confidence ?? 1.0) < directCutConfidenceThreshold) {
+            } else if hasHeavyOverlap
+                        || seg.hasEstimatedDuration
+                        || seg.confidence == nil
+                        || (seg.confidence ?? 0) < directCutConfidenceThreshold {
                 precision = .unresolved
             } else {
                 precision = .word
             }
-            let id = String(format: "t%04d", index + 1)
+            let id = String(format: "t%04d", tokens.count + 1)
             tokens.append(TranscriptToken(
                 id: id,
                 text: seg.text,
@@ -919,112 +1048,70 @@ public enum TranscriptAnalyzer {
         return tokens
     }
 
-    // MARK: - Audio Activity Only & Fixture Loading
+    // MARK: - Debug-Only Fixture Support (Never Touches Shared AnalysisCache)
 
-    private static func extractAudioActivity(
-        asset: AVAsset,
-        track: AVAssetTrack,
-        sourceDuration: CMTime
-    ) async throws -> TranscriptAudioActivity {
-        try Task.checkCancellation()
-        let trackRange = (try? await track.load(.timeRange))
-            ?? CMTimeRange(start: .zero, duration: sourceDuration)
-        let startOffset = trackRange.start.isNumeric && trackRange.start.seconds.isFinite
-            ? max(0, trackRange.start.seconds) : 0
-
-        let reader = try AVAssetReader(asset: asset)
-        let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: sampleRate,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 32,
-            AVLinearPCMIsFloatKey: true,
-            AVLinearPCMIsBigEndianKey: false,
-            AVLinearPCMIsNonInterleaved: false,
-        ]
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else {
-            throw reader.error ?? LuttyError.message("Could not read this video’s audio track.")
+    #if DEBUG
+    private static func activeDebugFixturePath() -> String? {
+        guard let raw = ProcessInfo.processInfo.environment["LUTTY_TRANSCRIPT_FIXTURE"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
         }
-        reader.add(output)
-        guard reader.startReading() else {
-            throw reader.error ?? LuttyError.message("Could not start reading this video’s audio track.")
-        }
-        defer {
-            if reader.status == .reading { reader.cancelReading() }
-        }
-
-        let samplesPerBin = max(1, Int((sampleRate * Double(activityBinMilliseconds) / 1000.0).rounded()))
-        var rmsDeciDBFS: [Int16] = []
-        var binSumSq = 0.0
-        var binCount = 0
-
-        while reader.status == .reading {
-            try Task.checkCancellation()
-            guard let sampleBuffer = output.copyNextSampleBuffer() else { break }
-            defer { CMSampleBufferInvalidate(sampleBuffer) }
-            guard let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { continue }
-            let totalLength = CMBlockBufferGetDataLength(block)
-            let floatCount = totalLength / MemoryLayout<Float>.size
-            guard floatCount > 0 else { continue }
-            var samples = [Float](repeating: 0, count: floatCount)
-            let copyStatus = samples.withUnsafeMutableBytes { dst -> OSStatus in
-                guard let base = dst.baseAddress else { return -1 }
-                return CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: floatCount * MemoryLayout<Float>.size, destination: base)
-            }
-            guard copyStatus == kCMBlockBufferNoErr else { continue }
-            for sample in samples {
-                let value = sample.isFinite ? Double(sample) : 0.0
-                binSumSq += value * value
-                binCount += 1
-                if binCount == samplesPerBin {
-                    let rms = sqrt(max(0, binSumSq / Double(binCount)))
-                    let db = 20.0 * log10(max(rms, 1e-6))
-                    rmsDeciDBFS.append(Int16(max(-1200, min(0, Int((db * 10.0).rounded())))))
-                    binSumSq = 0
-                    binCount = 0
-                }
-            }
-        }
-        if binCount > 0 {
-            let rms = sqrt(max(0, binSumSq / Double(binCount)))
-            let db = 20.0 * log10(max(rms, 1e-6))
-            rmsDeciDBFS.append(Int16(max(-1200, min(0, Int((db * 10.0).rounded())))))
-        }
-        return TranscriptAudioActivity(
-            binDurationMilliseconds: activityBinMilliseconds,
-            startOffsetSeconds: startOffset,
-            rmsDeciDBFS: rmsDeciDBFS
-        )
+        return raw
     }
 
-    private static func buildFixtureDocument(
+    private static func debugFixtureCacheURL(sourceDigest: String, fixturePath: String) -> URL {
+        let fixtureHash = (try? Data(contentsOf: URL(fileURLWithPath: fixturePath))).map {
+            sha256Hex(SHA256.hash(data: $0))
+        } ?? sha256Hex(SHA256.hash(data: Data(fixturePath.utf8)))
+        let key = sha256Hex(SHA256.hash(data: Data("\(sourceDigest)|\(fixtureHash)".utf8)))
+        return FileManager.default.temporaryDirectory
+            .appending(path: "lutty-transcript-fixture-cache", directoryHint: .isDirectory)
+            .appending(path: "\(key).json")
+    }
+
+    private static func analyzeDebugFixture(
         fixturePath: String,
-        asset: AVAsset,
-        audioTrack: AVAssetTrack?,
-        audioTrackID: Int32?,
-        sourceDuration: RationalTimestamp,
+        mediaURL: URL,
         fingerprintDigest: String,
-        requestedLanguage: String?
-    ) async throws -> TranscriptDocument {
+        requestedLanguage: String?,
+        force: Bool,
+        onProgress: (@Sendable (Double, String) -> Void)?
+    ) async throws -> TranscriptAnalysisResult {
+        let cacheURL = debugFixtureCacheURL(sourceDigest: fingerprintDigest, fixturePath: fixturePath)
+        let keyDigest = cacheURL.deletingPathExtension().lastPathComponent
+        if !force, let data = try? Data(contentsOf: cacheURL),
+           let cached = try? JSONDecoder().decode(TranscriptDocument.self, from: data),
+           cached.sourceFingerprintDigest == fingerprintDigest {
+            return TranscriptAnalysisResult(document: cached, cacheKeyDigest: keyDigest, cacheHit: true)
+        }
+
+        onProgress?(0.1, "Preparing audio")
+        let asset = try await MediaFormats.prepareVideoAsset(mediaURL, preciseTiming: true)
+        let duration = try await asset.load(.duration)
+        guard TimelineTimeMath.isTimelineTime(duration), duration > .zero else {
+            throw LuttyError.message("Video duration is unavailable.")
+        }
+        let durationStamp = RationalTimestamp(duration)
+        let audioTrack = try await selectPrimaryAudioTrack(in: asset)
+        let audioTrackID = audioTrack.map { Int32($0.trackID) }
+
         let url = URL(fileURLWithPath: fixturePath)
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
         guard size > 0, size <= maxFixtureBytes else {
             throw LuttyError.message("Transcript fixture file is missing or too large.")
         }
-        let data = try Data(contentsOf: url)
-        let input = try JSONDecoder().decode(FixtureDocumentInput.self, from: data)
+        let input = try JSONDecoder().decode(FixtureDocumentInput.self, from: try Data(contentsOf: url))
         let resolvedActivity: TranscriptAudioActivity?
         if let provided = input.audioActivity {
             resolvedActivity = provided
         } else if let audioTrack {
-            resolvedActivity = try await extractAudioActivity(asset: asset, track: audioTrack, sourceDuration: sourceDuration.cmTime)
+            resolvedActivity = try await streamAlignedMonoPCM(asset: asset, track: audioTrack, sourceDuration: duration) { _ in }
         } else {
             resolvedActivity = nil
         }
 
+        let maxTicks = max(Int64(1), Int64((durationStamp.seconds * sampleRate).rounded()))
         let tokens: [TranscriptToken] = input.tokens.enumerated().compactMap { index, raw in
             let text = raw.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return nil }
@@ -1034,7 +1121,6 @@ public enum TranscriptAnalyzer {
                 startStamp = s
                 endStamp = e
             } else if let s = raw.startSeconds, let e = raw.endSeconds, s.isFinite, e.isFinite, e > s {
-                let maxTicks = max(Int64(1), Int64((sourceDuration.seconds * sampleRate).rounded()))
                 let startTick = max(Int64(0), min(maxTicks - 1, Int64((s * sampleRate).rounded())))
                 let endTick = max(startTick + 1, min(maxTicks, Int64((e * sampleRate).rounded())))
                 startStamp = RationalTimestamp(value: startTick, timescale: Int32(sampleRate))
@@ -1042,9 +1128,8 @@ public enum TranscriptAnalyzer {
             } else {
                 return nil
             }
-            let id = raw.id ?? String(format: "t%04d", index + 1)
             return TranscriptToken(
-                id: id,
+                id: raw.id ?? String(format: "t%04d", index + 1),
                 text: text,
                 sourceRange: TranscriptTimeRange(start: startStamp, end: endStamp),
                 confidence: raw.confidence,
@@ -1052,10 +1137,10 @@ public enum TranscriptAnalyzer {
             )
         }
         let language = requestedLanguage.flatMap { $0.lowercased() == "auto" ? nil : $0 } ?? input.language ?? "en-GB"
-        return TranscriptDocument(
+        let document = TranscriptDocument(
             sourceFingerprintDigest: fingerprintDigest,
             audioTrackID: audioTrackID,
-            sourceDuration: sourceDuration,
+            sourceDuration: durationStamp,
             language: language,
             languageProvenance: "fixture",
             engine: input.engine ?? "apple",
@@ -1064,29 +1149,33 @@ public enum TranscriptAnalyzer {
             tokens: tokens,
             audioActivity: resolvedActivity
         )
+        let dir = cacheURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        try encoder.encode(document).write(to: cacheURL, options: .atomic)
+        onProgress?(1.0, "Finished")
+        return TranscriptAnalysisResult(document: document, cacheKeyDigest: keyDigest, cacheHit: false)
     }
+    #endif
 
-    // MARK: - Track Selection & Cache Keys
+    // MARK: - Track Selection & Artifact Cache
 
     private static func selectPrimaryAudioTrack(in asset: AVAsset) async throws -> AVAssetTrack? {
         let inspected = try await AudioTrackSelection.inspect(asset: asset)
-        let decision = AudioTrackSelection.select(from: inspected.map(\.info))
-        switch decision {
+        switch AudioTrackSelection.select(from: inspected.map(\.info)) {
         case .noAudio, .invalidPreferredTrack:
             return nil
         case .selected(let info):
             return inspected.first(where: { $0.info.trackID == info.trackID })?.track
         case .ambiguous(let candidates, _):
             let candidateIDs = Set(candidates.map(\.trackID))
-            if let enabledMonoStereo = inspected.first(where: {
+            if let enabled = inspected.first(where: {
                 candidateIDs.contains($0.info.trackID) && $0.info.isEnabled && $0.info.isNonSpatialMonoOrStereo
             }) {
-                return enabledMonoStereo.track
+                return enabled.track
             }
-            if let firstCandidate = inspected.first(where: { candidateIDs.contains($0.info.trackID) }) {
-                return firstCandidate.track
-            }
-            return inspected.first?.track
+            return inspected.first(where: { candidateIDs.contains($0.info.trackID) })?.track ?? inspected.first?.track
         }
     }
 
@@ -1097,39 +1186,23 @@ public enum TranscriptAnalyzer {
     }
 
     private static func osModelVersion(locale: String) -> String {
-        let os = ProcessInfo.processInfo.operatingSystemVersionString
-        return "apple-speech-\(locale)-\(os)"
-    }
-
-    private static func fixtureTag() -> String {
-        guard let raw = ProcessInfo.processInfo.environment["LUTTY_TRANSCRIPT_FIXTURE"]?
-            .trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            return "none"
-        }
-        return fixtureDigest(path: raw)
+        "apple-speech-\(locale)-\(ProcessInfo.processInfo.operatingSystemVersionString)"
     }
 
     internal static func sha256Hex(_ digest: SHA256.Digest) -> String {
         digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func fixtureDigest(path: String) -> String {
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return path }
-        return sha256Hex(SHA256.hash(data: data))
-    }
-
     private static func sourceDigest(for fingerprint: SourceFingerprint) throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        let data = try encoder.encode(fingerprint)
-        return sha256Hex(SHA256.hash(data: data))
+        return sha256Hex(SHA256.hash(data: try encoder.encode(fingerprint)))
     }
 
     private static func makeSpecificCacheKey(
         source: SourceFingerprint,
         engine: String,
-        language: String,
-        fixtureTag: String
+        language: String
     ) throws -> AnalysisCacheKey {
         try AnalysisCacheKey(
             source: source,
@@ -1139,8 +1212,7 @@ public enum TranscriptAnalyzer {
             parameters: SpecificCacheParameters(
                 engine: engine,
                 language: language,
-                osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-                fixtureTag: fixtureTag
+                osVersion: ProcessInfo.processInfo.operatingSystemVersionString
             ),
             schemaVersion: schemaVersion
         )
@@ -1152,20 +1224,46 @@ public enum TranscriptAnalyzer {
             featureID: featureID,
             modelID: "latest",
             modelVersion: "1",
-            parameters: LatestCacheParameters(slot: "latest"),
+            parameters: LatestCacheParameters(
+                slot: "latest",
+                osVersion: ProcessInfo.processInfo.operatingSystemVersionString
+            ),
             schemaVersion: schemaVersion
         )
     }
 
     private static func loadDocument(for key: AnalysisCacheKey, from cache: AnalysisCache) -> TranscriptDocument? {
-        guard let snapshot = try? cache.get([key]), let data = snapshot.hits[key] else { return nil }
+        guard let lease = try? cache.openArtifact(for: key, touchLRU: false) else { return nil }
+        defer { lease.release() }
+        guard let data = try? lease.mappedData() else { return nil }
         return try? JSONDecoder().decode(TranscriptDocument.self, from: data)
     }
 
-    private static func storeDocument(_ document: TranscriptDocument, for key: AnalysisCacheKey, into cache: AnalysisCache) {
+    private static func storeDocument(_ document: TranscriptDocument, for key: AnalysisCacheKey, into cache: AnalysisCache) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        guard let data = try? encoder.encode(document) else { return }
-        try? cache.put(data, for: key)
+        let data = try encoder.encode(document)
+        let tempURL = FileManager.default.temporaryDirectory
+            .appending(path: "lutty-transcript-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        try data.write(to: tempURL, options: .atomic)
+        let lease = try cache.putArtifact(fromFile: tempURL, for: key)
+        lease.release()
+    }
+
+    private static func saveToCache(
+        _ document: TranscriptDocument,
+        specificKey: AnalysisCacheKey,
+        latestKey: AnalysisCacheKey,
+        cache: AnalysisCache?
+    ) -> String? {
+        guard let cache else { return nil }
+        do {
+            try storeDocument(document, for: specificKey, into: cache)
+            try storeDocument(document, for: latestKey, into: cache)
+            return nil
+        } catch {
+            return "Could not save the transcript to the analysis cache."
+        }
     }
 }

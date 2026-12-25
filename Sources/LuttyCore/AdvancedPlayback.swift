@@ -100,38 +100,62 @@ public actor VideoFrameTimeline {
 
     /// Returns an actual video presentation sample boundary at or adjacent to `time`,
     /// including `durationTime` as an exclusive track-end endpoint when rounding up.
+    /// Throws when exact presentation sample boundaries cannot be read for this clip.
     package func frameBoundary(at time: CMTime, roundingUp: Bool) throws -> CMTime {
         guard TimelineTimeMath.isTimelineTime(time) else {
             throw LuttyError.message("Video time must be finite.")
         }
+        guard !edits.isEmpty else {
+            throw LuttyError.message("Could not read exact video frame boundaries for this clip.")
+        }
         if time <= range.start { return range.start }
         if time >= durationTime { return durationTime }
-        if !edits.isEmpty, let earlier = sampleInEdits(at: time, by: 0) {
-            if !roundingUp {
-                if earlier > time { return range.start }
-                return min(max(range.start, earlier), durationTime)
-            }
-            if earlier >= time {
-                return min(earlier, durationTime)
-            }
-            let probe = min(earlier + CMTime(value: 1, timescale: 1_000_000_000), durationTime)
-            if let later = sampleInEdits(at: probe, by: 1, exactStep: true), later > earlier {
-                return min(later, durationTime)
-            }
-            return durationTime
+        guard let earlier = sampleInEdits(at: time, by: 0) else {
+            throw LuttyError.message("Could not read exact video frame boundaries for this clip.")
         }
-        let frameSeconds = max(sourceFrameDuration.seconds, 1.0 / max(fps, 1.0))
-        let offset = max(0, (time - range.start).seconds)
-        let index = roundingUp ? ceil(offset / frameSeconds - 1e-9) : floor(offset / frameSeconds + 1e-9)
-        let candidate = range.start + TimelineEdits.roundedTime(index * frameSeconds)
-        return min(max(range.start, candidate), durationTime)
+        if !roundingUp {
+            if earlier > time { return range.start }
+            return min(max(range.start, earlier), durationTime)
+        }
+        if earlier >= time {
+            return min(earlier, durationTime)
+        }
+        let probe = min(earlier + CMTime(value: 1, timescale: 1_000_000_000), durationTime)
+        if let later = sampleInEdits(at: probe, by: 1, exactStep: true), later > earlier {
+            return min(later, durationTime)
+        }
+        return durationTime
     }
 
-    /// Approximate whole video frame count spanning a source range `[lowerBound, upperBound)`.
+    /// Exact video presentation frame count spanning a source range `[lowerBound, upperBound)`.
     package func frameCount(in span: Range<CMTime>) -> Int {
         guard TimelineTimeMath.isTimelineTime(span.lowerBound),
               TimelineTimeMath.isTimelineTime(span.upperBound),
               span.lowerBound < span.upperBound else { return 0 }
+        if !edits.isEmpty, var cursor = sampleInEdits(at: span.lowerBound, by: 0) {
+            if cursor < span.lowerBound {
+                let probe = min(cursor + CMTime(value: 1, timescale: 1_000_000_000), durationTime)
+                guard let next = sampleInEdits(at: probe, by: 1, exactStep: true), next > cursor else { return 0 }
+                cursor = next
+            }
+            if cursor < span.upperBound {
+                var count = 0
+                let maxExactSteps = 10_000
+                while cursor < span.upperBound && count < maxExactSteps {
+                    count += 1
+                    let probe = min(cursor + CMTime(value: 1, timescale: 1_000_000_000), durationTime)
+                    guard let next = sampleInEdits(at: probe, by: 1, exactStep: true), next > cursor else { break }
+                    cursor = next
+                }
+                if cursor >= span.upperBound || count < maxExactSteps {
+                    return count
+                }
+                let remainingSeconds = max(0, (span.upperBound - cursor).seconds)
+                let frameStep = max(sourceFrameDuration.seconds, 1.0 / max(fps, 1.0))
+                return count + (frameStep > 0 ? Int((remainingSeconds / frameStep).rounded()) : 0)
+            }
+            return 0
+        }
         let seconds = (span.upperBound - span.lowerBound).seconds
         let frameStep = max(sourceFrameDuration.seconds, 1.0 / max(fps, 1.0))
         guard seconds.isFinite, seconds > 0, frameStep.isFinite, frameStep > 0 else { return 0 }
