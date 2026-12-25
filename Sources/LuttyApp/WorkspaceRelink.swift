@@ -134,6 +134,52 @@ extension Workspace {
         return result
     }
 
+    /// Relinks tray files that were moved or renamed while the project was open, when the project can still find them.
+    /// `gone` is what is still missing afterwards. A file on a disk that isn't connected is left alone.
+    func followMovedFiles(_ files: [URL]) async -> (result: RelinkResult, gone: [URL]) {
+        guard let project = activeProject else { return (RelinkResult(), []) }
+        let manifest = project.manifest
+        let packageURL = project.packageURL
+        let (gone, moves) = await Task.detached(priority: .userInitiated) {
+            let gone = files.filter {
+                !VolumeSpace.isUnmountedVolumePath($0) && !FileManager.default.fileExists(atPath: $0.path)
+            }
+            return (gone, ProjectRelink.movedFiles(gone, in: manifest, packageURL: packageURL))
+        }.value
+        guard !moves.isEmpty else { return (RelinkResult(), gone) }
+        let shown = selection?.mediaFile.standardizedFileURL
+        let result = await relinkFiles(moves)
+        let followed = moves.filter { result.relinked.contains($0.replacement) }
+        if selection == nil, let move = followed.first(where: { $0.missing == shown }) { select(move.replacement) }
+        return (result, gone.filter { file in !followed.contains { $0.missing == file.standardizedFileURL } })
+    }
+
+    /// Opening `url` failed. When its file was moved, this follows it, or offers to find it. `false` for any other failure.
+    func openFailedForMovedFile(_ url: URL, job: UUID? = nil) -> Bool {
+        let file = url.mediaFile
+        guard media.contains(file), !FileManager.default.fileExists(atPath: file.path) else { return false }
+        Task { [weak self] in
+            guard let self else { return }
+            let result = await followMovedFiles([file]).result
+            if let found = result.relinked.first {
+                if let job { jobs.finish(job, state: .cancelled) }
+                succeeded(doing: "open this file")
+                status = "\(file.lastPathComponent) was moved. Its edits are now with \(found.path)."
+                luttyAnnounce(status)
+                return
+            }
+            let reason = result.refusals.first ?? (VolumeSpace.isUnmountedVolumePath(file)
+                ? "Its disk isn’t connected."
+                : "\(file.lastPathComponent) was moved, renamed or deleted.")
+            let find = LuttyRemedy("Find File…", detail: "Choose where this file is now.") { [weak self] in
+                self?.relink(file)
+            }
+            report(FailureText(doing: "open this file", unaffected: "Its edits are kept.", reason: reason),
+                   next: find, job: job, blocksViewing: selection?.mediaFile == file)
+        }
+        return true
+    }
+
     /// Asks where a Composite source's file is now. A file the project lists is relinked everywhere it is used; one that
     /// only Composite knows changes there.
     func findFile(of source: CompositeSource, in composite: CompositeWorkspace) {
@@ -156,7 +202,7 @@ extension Workspace {
     }
 
     /// The file is in neither the tray nor the missing list any more.
-    private func takeOut(_ file: URL) {
+    func takeOut(_ file: URL) {
         batchSelection = batchSelection.filter { $0.mediaFile != file }
         media.removeAll { $0.mediaFile == file }
         projectSession.unresolvedMedia.forget(file)
