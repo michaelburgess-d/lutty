@@ -130,15 +130,25 @@ private struct ConnectPanel: View {
                 "Put the camera and this Mac on the same Wi-Fi or hotspot, then start.",
                 "Each photo you take appears here by itself.",
                 "Or connect the camera with a USB cable.",
-            ], actionTitle: "Start Receiving", action: desk.startReceiving, others: otherSources)
+            ], actionTitle: "Start Receiving", action: desk.startReceiving, others: otherSources + guides)
         } else {
             DeskPanel(symbol: "cable.connector", title: "Connect your camera", isWaiting: true, lines: [
                 "Switch the camera on and plug it in with a USB cable that carries data.",
                 "On the camera, choose Remote Shoot to shoot and pick, or Mass Storage to pick only.",
                 "You can also put its card in a reader.",
                 "To get photos over Wi-Fi without a cable, connect once in Remote Shoot and choose Receive over Wi-Fi.",
-            ], footnote: "Lutty is looking. This screen changes by itself.", others: otherSources)
+            ], footnote: "Lutty is looking. This screen changes by itself.", others: otherSources + guides)
         }
+    }
+
+    /// Practise on a sample until there is a drone to read.
+    private var guides: [DeskChoice] {
+        guard desk.workspace.tutorials.run == nil else { return [] }
+        return [.init("Guide: \(TutorialGuide.flyPickShare.title)", {
+            let workspace = desk.workspace
+            desk.leave()
+            Task { await workspace.beginIsolatedTutorial(.flyPickShare) }
+        })]
     }
 
     /// Without a camera, the newest pictures may be in Photos or on a phone.
