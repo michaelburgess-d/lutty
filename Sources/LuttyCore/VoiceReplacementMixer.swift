@@ -674,7 +674,8 @@ public struct VoiceReplacementMixer: Sendable {
     }
 
     /// Mixes matching replacements in place into `frames` interleaved Float32 frames starting at `startFrame`.
-    public func apply(to samples: UnsafeMutablePointer<Float>, frames: Int, startFrame: Int64) {
+    /// `levels` are the shot volumes, which `samples` already carry and the replacements don't.
+    func apply(to samples: UnsafeMutablePointer<Float>, frames: Int, startFrame: Int64, levels: ShotLevelGain) {
         guard !segments.isEmpty, frames > 0 else { return }
         let sliceEnd = startFrame + Int64(frames)
         for segment in segments {
@@ -685,12 +686,15 @@ public struct VoiceReplacementMixer: Sendable {
             guard first < last else { continue }
             let fade = segment.joinFadeFrames
             let rangeFrames = segment.rangeFrames
-            segment.samples.withUnsafeBufferPointer { take in
+            let firstLocal = Int(startFrame + Int64(first) - segment.startFrame)
+            var take = Array(segment.samples[(firstLocal * channels)..<((firstLocal + last - first) * channels)])
+            take.withUnsafeMutableBufferPointer { take in
                 guard let takeBase = take.baseAddress else { return }
+                levels.apply(to: takeBase, channels: channels, frames: last - first, start: startFrame + Int64(first))
                 for frame in first..<last {
-                    let local = Int((startFrame + Int64(frame)) - segment.startFrame)
+                    let local = firstLocal + frame - first
                     let dstBase = frame * channels
-                    let srcBase = local * channels
+                    let srcBase = (frame - first) * channels
                     if fade > 0 && local < fade {
                         let progress = (Double(local) + 0.5) / Double(fade)
                         let origGain: Float = segment.suppressLeadingOrig ? 0 : Float(cos(progress * .pi / 2))
@@ -723,33 +727,38 @@ public struct VoiceReplacementMixer: Sendable {
 package final class VoiceReplacementPreviewFeed: AudioPreviewFeed {
     private let inner: AudioPreviewFeed
     private let mixer: VoiceReplacementMixer
+    private let levels: ShotLevelGain
     private let channels: Int
 
-    package init(_ inner: AudioPreviewFeed, mixer: VoiceReplacementMixer, channels: Int) {
+    package init(_ inner: AudioPreviewFeed, mixer: VoiceReplacementMixer, levels: ShotLevelGain, channels: Int) {
         self.inner = inner
         self.mixer = mixer
+        self.levels = levels
         self.channels = channels
     }
 
     package func start(at frame: Int64) throws -> AudioPreviewFeedReader {
-        Reader(inner: try inner.start(at: frame), mixer: mixer, channels: channels)
+        Reader(inner: try inner.start(at: frame), mixer: mixer, levels: levels, channels: channels)
     }
 
     private final class Reader: AudioPreviewFeedReader {
         private let inner: AudioPreviewFeedReader
         private let mixer: VoiceReplacementMixer
+        private var levels: ShotLevelGain
         private let channels: Int
         private var scratch: [Float] = []
 
-        init(inner: AudioPreviewFeedReader, mixer: VoiceReplacementMixer, channels: Int) {
+        init(inner: AudioPreviewFeedReader, mixer: VoiceReplacementMixer, levels: ShotLevelGain, channels: Int) {
             self.inner = inner
             self.mixer = mixer
+            self.levels = levels
             self.channels = channels
         }
 
         func next(_ body: (UnsafeBufferPointer<Float>, Int64) throws -> Void) throws -> Bool {
             try inner.next { samples, start in
                 let frames = samples.count / channels
+                levels.refresh(at: start)
                 guard mixer.overlaps(startFrame: start, frames: frames) else {
                     try body(samples, start)
                     return
@@ -757,7 +766,7 @@ package final class VoiceReplacementPreviewFeed: AudioPreviewFeed {
                 if scratch.count < samples.count { scratch = [Float](repeating: 0, count: samples.count) }
                 scratch.withUnsafeMutableBufferPointer { dst in
                     dst.baseAddress!.update(from: samples.baseAddress!, count: samples.count)
-                    mixer.apply(to: dst.baseAddress!, frames: frames, startFrame: start)
+                    mixer.apply(to: dst.baseAddress!, frames: frames, startFrame: start, levels: levels)
                 }
                 try scratch.withUnsafeBufferPointer { buffer in
                     try body(UnsafeBufferPointer(rebasing: buffer[0..<samples.count]), start)
@@ -774,6 +783,7 @@ package final class VoiceReplacementPreviewFeed: AudioPreviewFeed {
 package final class VoiceReplacementSampleSource: AudioSampleSource {
     private let inner: AudioSampleSource
     private let mixer: VoiceReplacementMixer
+    private let levels: ShotLevelGain
     private let rate: Double
     private let channels: Int
     private let fallbackFormatDescription: CMAudioFormatDescription
@@ -781,9 +791,11 @@ package final class VoiceReplacementSampleSource: AudioSampleSource {
     private var nextFrame: Int64?
     private var mixError: Error?
 
-    package init(inner: AudioSampleSource, mixer: VoiceReplacementMixer, delivery: AudioDeliveryFormat) throws {
+    package init(inner: AudioSampleSource, mixer: VoiceReplacementMixer, levels: ShotLevels,
+                 delivery: AudioDeliveryFormat) throws {
         self.inner = inner
         self.mixer = mixer
+        self.levels = ShotLevelGain(levels, rate: delivery.sampleRate)
         self.rate = delivery.sampleRate
         self.channels = delivery.sourceChannels
         var stream = AudioStreamBasicDescription(
@@ -870,7 +882,7 @@ package final class VoiceReplacementSampleSource: AudioSampleSource {
             }
         }
         scratch.withUnsafeMutableBufferPointer { dst in
-            mixer.apply(to: dst.baseAddress!, frames: frames, startFrame: start)
+            mixer.apply(to: dst.baseAddress!, frames: frames, startFrame: start, levels: levels)
         }
         let formatDescription = (isInterleaved ? sample.formatDescription : nil) ?? fallbackFormatDescription
         return try scratch.withUnsafeBufferPointer { buffer in

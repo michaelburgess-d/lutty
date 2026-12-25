@@ -119,11 +119,12 @@ enum AudioMatchCommands {
         items.reserveCapacity(targets.count)
         for target in targets {
             try Task.checkCancellation()
-            let timeline = state.decision(target.workspaceFile).timeline ?? TimelineEdits()
+            let decision = state.decision(target.workspaceFile)
             let preferredTrackID = try trackSpec.trackID(for: target.url)
             let result = try await profileClip(
                 url: target.url,
-                timeline: timeline,
+                timeline: decision.timeline ?? TimelineEdits(),
+                voiceReplacements: decision.audio?.measuredVoiceReplacements ?? [],
                 preferredTrackID: preferredTrackID,
                 useCache: useCache
             )
@@ -232,6 +233,7 @@ enum AudioMatchCommands {
             let result = try await profileClip(
                 url: url,
                 timeline: timeline,
+                voiceReplacements: audio.measuredVoiceReplacements,
                 preferredTrackID: preferredTrackID,
                 useCache: useCache
             )
@@ -341,6 +343,7 @@ enum AudioMatchCommands {
     private static func profileClip(
         url: URL,
         timeline: TimelineEdits,
+        voiceReplacements: [VoiceReplacement],
         preferredTrackID: CMPersistentTrackID?,
         useCache: Bool
     ) async throws -> AudioMatchProfiler.Result {
@@ -348,6 +351,7 @@ enum AudioMatchCommands {
             return try await AudioMatchProfiler.profile(
                 url: url,
                 timeline: timeline,
+                voiceReplacements: voiceReplacements,
                 preferredTrackID: preferredTrackID,
                 useCache: useCache
             )

@@ -73,7 +73,7 @@ private func linear(_ volume: Double) -> Float { Float(pow(10, volume / 20)) }
 }
 
 /// What a shot with a volume is joined to.
-enum ShotVolumeJoin: String, CaseIterable, Sendable { case split, cut, dissolve, early, speed, silent }
+enum ShotVolumeJoin: String, CaseIterable, Sendable { case split, cut, dissolve, early, speed, silent, replacedVoice }
 
 @Suite(.serialized, .tags(.media), .mediaTest, .timeLimit(.minutes(1)))
 struct ShotVolumeMediaTests {
@@ -90,7 +90,7 @@ struct ShotVolumeMediaTests {
         var timeline = TimelineEdits()
         let second = timeline.split(at: 0.8, sourceDuration: 2)
         var incoming = try #require(second)
-        if join != .split {
+        if join != .split, join != .replacedVoice {
             let last = timeline.split(at: 1.2, sourceDuration: 2)
             try check(timeline.delete(segmentID: incoming, sourceDuration: 2))
             incoming = try #require(last)
@@ -99,8 +99,15 @@ struct ShotVolumeMediaTests {
         let outgoing = try #require(timeline.segments(sourceDuration: 2).first).sectionID
         try check(timeline.setShotVolume(segmentID: outgoing, gainDB: -6, sourceDuration: duration))
         try check(timeline.setShotVolume(segmentID: incoming, gainDB: 6, sourceDuration: duration))
+        var edits = AudioEdits()
         switch join {
         case .split, .cut: break
+        case .replacedVoice:
+            // Twice as loud as the clip, and heard on both sides of the split.
+            let take = try await makeAudioClip(in: directory, name: "take", seconds: 1) { frame, _ in
+                Float(0.2 * sin(2 * .pi * 1_000 * Double(frame) / 48_000))
+            }
+            edits.setVoiceReplacement(VoiceReplacement(start: 0.6, end: 0.94, sourcePath: take.path))
         case .dissolve:
             timeline.transitions = [TimelineTransition(incomingSectionID: incoming, kind: .dissolve, duration: 0.2,
                                                        audioCrossfadeDuration: 0.2)]
@@ -115,8 +122,8 @@ struct ShotVolumeMediaTests {
             try check(timeline.setSpeed(segmentID: incoming, rate: unit, audioMode: .mute, sourceDuration: duration))
         }
 
-        var exported = try await export(source, timeline: timeline, in: directory)
-        var heard = try await preview(source, timeline: timeline, edits: AudioEdits())
+        var exported = try await export(source, timeline: timeline, edits: edits, in: directory)
+        var heard = try await preview(source, timeline: timeline, edits: edits)
         if join == .silent {
             // The sound may stop where the last shot that has any ends.
             try #require(min(exported.count, heard.count) >= 38_400)
@@ -132,6 +139,10 @@ struct ShotVolumeMediaTests {
         #expect(abs(peak(exported[9_600..<26_400]) - quiet) < 0.002)
         #expect(abs(peak(exported[45_600..<55_200]) - loud) < 0.01, "\(join): \(peak(exported[45_600..<55_200]))")
         switch join {
+        case .replacedVoice:
+            // Each shot's volume applies to the new words in it.
+            #expect(abs(peak(exported[30_000..<36_000]) - 2 * quiet) < 0.004)
+            #expect(abs(peak(exported[40_800..<44_000]) - 2 * loud) < 0.02)
         case .dissolve:
             // Equal-power halves of each shot at its own volume, not one volume over both.
             let middle = Float(0.5.squareRoot()) * (quiet + loud)

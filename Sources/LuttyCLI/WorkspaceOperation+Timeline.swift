@@ -234,7 +234,8 @@ extension WorkspaceOperation {
             dialogueLevelDryRun = dryRun
             let levelling: DialogueLevelling.Result
             do {
-                levelling = try await DialogueLevelling.analyze(url: video, timeline: timeline)
+                levelling = try await DialogueLevelling.analyze(
+                    url: video, timeline: timeline, voiceReplacements: decision.audio?.measuredVoiceReplacements ?? [])
             } catch is CancellationError {
                 throw CancellationError()
             } catch let error as AudioTrackSelection.SelectionError {

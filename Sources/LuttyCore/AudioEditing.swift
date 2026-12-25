@@ -1402,8 +1402,10 @@ public enum AudioEditing {
                         voiceReplacements: [VoiceReplacementMixer.LoadedSource]) throws -> (AudioSampleSource, BoundaryTapMonitor?) {
             let base: AudioSampleSource
             let monitor: BoundaryTapMonitor?
+            let levels: ShotLevels
             switch self {
             case let .track(asset, track, _, boundaries):
+                levels = boundaries.levels
                 let reader = try AVAssetReader(asset: asset)
                 let output = AVAssetReaderAudioMixOutput(audioTracks: [track], audioSettings: delivery.decodeSettings)
                 let boundaryMix = try AudioEditing.boundaryMix(for: track, plan: boundaries)
@@ -1414,6 +1416,7 @@ public enum AudioEditing {
                 base = AssetReaderAudioSource(reader: reader, output: output)
                 monitor = boundaryMix?.monitor
             case let .retimed(input):
+                levels = input.plan.levels
                 base = try input.makeSource(delivery: delivery)
                 monitor = nil
             }
@@ -1421,7 +1424,7 @@ public enum AudioEditing {
                 let mixer = try VoiceReplacementMixer.prepare(voiceReplacements, rate: delivery.sampleRate,
                                                               channels: delivery.sourceChannels,
                                                               clipEndFrame: endFrame(rate: delivery.sampleRate))
-                return (try VoiceReplacementSampleSource(inner: base, mixer: mixer, delivery: delivery), monitor)
+                return (try VoiceReplacementSampleSource(inner: base, mixer: mixer, levels: levels, delivery: delivery), monitor)
             }
             return (base, monitor)
         }
@@ -1717,7 +1720,8 @@ struct AudioPreviewSource: @unchecked Sendable {
             guard !voiceReplacements.isEmpty else { return feed }
             let mixer = try VoiceReplacementMixer.prepare(voiceReplacements, rate: rate, channels: channels,
                                                           clipEndFrame: input.plan.totalFrames)
-            return VoiceReplacementPreviewFeed(feed, mixer: mixer, channels: channels)
+            return VoiceReplacementPreviewFeed(feed, mixer: mixer, levels: ShotLevelGain(.none, live: liveLevels, rate: rate),
+                                               channels: channels)
         }
     }
 
@@ -1748,7 +1752,8 @@ struct AudioPreviewSource: @unchecked Sendable {
             guard !voiceReplacements.isEmpty else { return feed }
             let mixer = try VoiceReplacementMixer.prepare(voiceReplacements, rate: rate, channels: channels,
                                                           clipEndFrame: AudioExportRenderer.frameIndex(of: duration, rate: rate))
-            return VoiceReplacementPreviewFeed(feed, mixer: mixer, channels: channels)
+            return VoiceReplacementPreviewFeed(feed, mixer: mixer, levels: ShotLevelGain(.none, live: live, rate: rate),
+                                               channels: channels)
         }
     }
 }
