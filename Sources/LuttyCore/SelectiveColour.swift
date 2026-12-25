@@ -269,10 +269,90 @@ public struct BrightnessCurve: Codable, Equatable, Hashable, Sendable {
             && points.allSatisfy { abs($0.y - $0.x) <= 1e-6 }
     }
 
-    /// Returns `nil` when this curve is identity; preserves invalid curves so validation can reject them.
+    /// True only for the plain two-point straight line `[(0, 0), (1, 1)]`.
+    public var isDefault: Bool {
+        points.count == Self.minPoints && isIdentity
+    }
+
+    /// Returns `nil` only for the plain two-point straight line; preserves curves with extra points (even on the diagonal)
+    /// and preserves invalid curves so validation can reject them.
     public func normalized() -> BrightnessCurve? {
         guard isValid else { return self }
-        return isIdentity ? nil : self
+        return isDefault ? nil : self
+    }
+
+    /// Moves the control point at `index` to `(x, y)`, keeping endpoints at their original `x` and interior points
+    /// at least `minimumSpacing` from both neighbours. Keeps `x` unchanged when neighbours leave no room.
+    public func movingPoint(at index: Int, toX x: Double, y: Double) -> BrightnessCurve {
+        guard points.indices.contains(index) else { return self }
+        var next = points
+        if index > 0, index < next.count - 1 {
+            let lower = next[index - 1].x + Self.minimumSpacing
+            let upper = next[index + 1].x - Self.minimumSpacing
+            if lower <= upper, x.isFinite {
+                next[index].x = min(upper, max(lower, x))
+            }
+        }
+        if y.isFinite {
+            next[index].y = min(1, max(0, y))
+        }
+        return BrightnessCurve(points: next)
+    }
+
+    /// Blends each control point toward the straight line `y = x` by `strength` in `0...1`.
+    public func blended(by strength: Double) -> BrightnessCurve {
+        let s = PictureAdjustments.clamp(strength, to: 0...1)
+        guard isValid else { return self }
+        if s >= 1 { return self }
+        let blendedPoints = points.map { point in
+            Point(x: point.x, y: PictureAdjustments.clamp(point.x + (point.y - point.x) * s, to: 0...1))
+        }
+        return BrightnessCurve(points: blendedPoints)
+    }
+
+    /// Composes `self` followed by `other` at `strength`: `x -> (1 - s) * self(x) + s * other(self(x))`,
+    /// keeping at most `maxPoints` knots by pruning the least-significant interior knot when the knot union exceeds the limit.
+    public func composed(with other: BrightnessCurve, strength: Double) -> BrightnessCurve {
+        let s = PictureAdjustments.clamp(strength, to: 0...1)
+        guard isValid, other.isValid, s > 0, !other.isIdentity else { return self }
+        if isIdentity { return other.blended(by: s) }
+
+        func evalComposed(_ x: Double) -> Double {
+            let y1 = evaluate(x)
+            let y2 = other.evaluate(y1)
+            return PictureAdjustments.clamp(y1 + (y2 - y1) * s, to: 0...1)
+        }
+
+        // Gather endpoints and unique knot x values from both curves, separated by at least `minimumSpacing`.
+        let firstX = min(points.first?.x ?? 0, other.points.first?.x ?? 0)
+        let lastX = max(points.last?.x ?? 1, other.points.last?.x ?? 1)
+        let rawInterior = (points.dropFirst().dropLast().map(\.x) + other.points.dropFirst().dropLast().map(\.x))
+            .filter { $0 > firstX + Self.minimumSpacing * 0.5 && $0 < lastX - Self.minimumSpacing * 0.5 }
+            .sorted()
+        var xs = [firstX]
+        for x in rawInterior {
+            if x - xs[xs.count - 1] >= Self.minimumSpacing && lastX - x >= Self.minimumSpacing {
+                xs.append(x)
+            }
+        }
+        xs.append(lastX)
+
+        var composedPoints = xs.map { Point(x: $0, y: evalComposed($0)) }
+        while composedPoints.count > Self.maxPoints {
+            var bestIndex = 1
+            var bestError = Double.infinity
+            for candidate in 1..<(composedPoints.count - 1) {
+                var reduced = composedPoints
+                let removed = reduced.remove(at: candidate)
+                let error = abs(removed.y - BrightnessCurve(points: reduced).evaluate(removed.x))
+                if error < bestError {
+                    bestError = error
+                    bestIndex = candidate
+                }
+            }
+            composedPoints.remove(at: bestIndex)
+        }
+        return BrightnessCurve(points: composedPoints)
     }
 
     /// Computes Fritsch–Carlson monotone cubic tangents at each knot so the spline never rings or overshoots.
@@ -393,6 +473,12 @@ public enum ColourSampleError: Error, Equatable, Sendable {
     }
 }
 
+/// Where in the uncropped source (normalized `0...1`, top-left origin) to sample a colour.
+public enum ColourSampleArea: Equatable, Sendable {
+    case point(CGPoint)
+    case patch(CGRect)
+}
+
 /// Preview-only selective-colour highlight carried inside `StyleMaskOverlay`.
 public struct ColourHighlightOverlay: Equatable, Hashable, Sendable {
     public var change: ColourChange
@@ -504,8 +590,28 @@ extension GradeEngine {
         entry.textOverlays = []
         entry.videoFX = []
         if let layerID, let targetIndex = entry.styleLayers.firstIndex(where: { $0.id == layerID }) {
+            let originalTarget = entry.styleLayers[targetIndex]
             var kept = Array(entry.styleLayers.prefix(targetIndex))
-            var target = entry.styleLayers[targetIndex]
+            func isActiveLayer(_ layer: StyleLayerDecision) -> Bool {
+                layer.enabled
+                    && PictureAdjustments.clamp(layer.strength, to: 0...1) > 0
+                    && (layer.styleKey != nil || layer.hasEffectiveAdjustments || layer.texture?.isActive == true)
+            }
+            // In `applyStyleLayers`, complementary smart-mask pairs run in parallel on the same input;
+            // leave out the preceding partner so sampling for the second half does not see the first half's grade.
+            if let partnerIndex = kept.lastIndex(where: isActiveLayer),
+               Self.areComplementarySmartPair(kept[partnerIndex], originalTarget) {
+                var pairStart = partnerIndex
+                while let earlier = kept[..<pairStart].lastIndex(where: isActiveLayer),
+                      Self.areComplementarySmartPair(kept[earlier], kept[pairStart]) {
+                    pairStart = earlier
+                }
+                let activeInRun = kept[pairStart...partnerIndex].filter(isActiveLayer).count
+                if activeInRun % 2 == 1 {
+                    kept.remove(at: partnerIndex)
+                }
+            }
+            var target = originalTarget
             if var local = target.adjustments {
                 local.colours = []
                 local.curve = nil
@@ -516,6 +622,17 @@ extension GradeEngine {
             }
             target.styleKey = nil
             target.texture = nil
+            target.mask = .whole
+            target.strokes = []
+            target.smartMask = nil
+            target.brushTrack = nil
+            target.enabled = true
+            target.strength = 1
+            target.startTime = nil
+            target.endTime = nil
+            target.fadeIn = 0
+            target.fadeOut = 0
+            target.blendMode = .normal
             kept.append(target)
             entry.styleLayers = kept
             entry.picture.vignette = 0
@@ -532,14 +649,16 @@ extension GradeEngine {
     }
 
     /// The same grade on the whole source, without crop, geometry, stabilisation or movement.
-    private static func unframed(_ grade: Grade) -> Grade {
+    static func unframed(_ grade: Grade) -> Grade {
         var whole = grade
         whole.crop = .original
         whole.cropRectangle = nil
         whole.customCropRatio = nil
         whole.geometry = PictureGeometry()
-        // This one is part of opening a RAW photo, so it decides where things are in the source.
+        // These affect RAW development or colour in source coordinates without moving any pixel.
         whole.geometry.rawLensCorrection = grade.geometry.rawLensCorrection
+        whole.geometry.removeVignetting = grade.geometry.removeVignetting
+        whole.geometry.removeFringing = grade.geometry.removeFringing
         whole.stabilisation.enabled = false
         whole.stabilisationSolution = nil
         whole.clipMotion = ClipMotion()
@@ -547,37 +666,18 @@ extension GradeEngine {
     }
 
     /// Preview-only helper called from `GradeEngine.renderPicture` when `StyleMaskOverlay.colourHighlight` is set.
+    /// `entry` is the image that entered `applySelectiveColours` during the ordinary render.
     func applyColourHighlightOverlay(
         _ highlight: ColourHighlightOverlay,
         to result: CIImage,
-        sourceImage: CIImage,
+        entry: CIImage,
         grade: Grade,
         at time: Double?,
         sourceTime: CMTime?,
-        sourceScale: CGFloat,
-        pictureOwner: UUID?,
-        sourceIsHDR: Bool,
         coverageMemo: StyleCoverageMemo,
         guideSource: CIImage
     ) -> CIImage {
         guard highlight.mode != .off, highlight.change.isValid else { return result }
-        // Evaluate in uncropped source coordinates so it aligns with `result` before `renderPicture` warps/crops.
-        let uncropped = Self.unframed(Self.gradeEnteringSelectiveColour(from: grade, forLayer: highlight.layerID))
-        let entry = render(
-            sourceImage,
-            with: uncropped,
-            at: time,
-            includeText: false,
-            showFullCanvas: true,
-            sourceScale: sourceScale,
-            pictureOwner: pictureOwner,
-            maskOverlay: nil,
-            sourceTime: sourceTime,
-            depthOverlay: nil,
-            interactiveDepth: false,
-            sourceIsHDR: sourceIsHDR,
-            skipSpatialNoiseReduction: true
-        )
         var mask = selectiveColourWeightMask(entry, for: highlight.change).cropped(to: result.extent)
         if let layerID = highlight.layerID,
            let targetLayer = grade.styleLayers.first(where: { $0.id == layerID }) {
@@ -602,14 +702,50 @@ extension GradeEngine {
 
     // MARK: - Sampling
 
-    /// The colour in `area` as it is before it is changed. `area` is a part of the uncropped source from 0 to 1 with
-    /// its origin at the top left, and an empty one is a click.
+    /// The colour in `area` as it is before it is changed. Coordinates are normalized `0...1` on the uncropped
+    /// source with origin at the top left.
     public func sampleColour(source: URL, grade: Grade, forLayer layerID: UUID? = nil, editedTime: Double? = nil,
-                             in area: CGRect) async throws -> Result<ColourSample, ColourSampleError> {
+                             area: ColourSampleArea) async throws -> Result<ColourSample, ColourSampleError> {
         let entry = Self.unframed(Self.gradeEnteringSelectiveColour(from: grade, forLayer: layerID))
-        let image = try await gradedImage(source: source, grade: entry, editedTime: editedTime, stills: HeldStills())
+        let image: CIImage
+        if Self.isVideo(source) {
+            let time: Double
+            if let editedTime, editedTime.isFinite {
+                time = max(0, editedTime)
+            } else {
+                let sourceDuration = try await Self.videoInfo(source).duration
+                time = entry.timeline.duration(sourceDuration: sourceDuration) * 0.5
+            }
+            let frame = try await editedVideoFrameWithHDR(from: source, at: time, with: entry)
+            try Task.checkCancellation()
+            guard !frame.isGap else {
+                return .failure(.outsidePicture)
+            }
+            let prepared = try await preparedGrade(for: source, with: entry)
+            try Task.checkCancellation()
+            let sourceIsHDR = ViewerSurface.isHighDynamicRange(
+                sourceIsTaggedHDR: frame.hasHDRTransfer,
+                input: prepared.input
+            )
+            image = render(
+                frame.image,
+                with: prepared,
+                at: frame.time,
+                includeText: false,
+                pictureOwner: frame.pictureOwner,
+                sourceTime: frame.sourceTime,
+                sourceIsHDR: sourceIsHDR
+            )
+        } else {
+            image = try await gradedImage(source: source, grade: entry, editedTime: editedTime, stills: HeldStills())
+        }
         try Task.checkCancellation()
-        return area.isEmpty ? sampleColour(in: image, at: area.origin) : sampleColour(in: image, in: area)
+        switch area {
+        case .point(let point):
+            return sampleColour(in: image, at: point)
+        case .patch(let rect):
+            return sampleColour(in: image, in: rect)
+        }
     }
 
     /// Samples a small neighbourhood (about 1% of the long edge) around `normalizedPoint` (top-left origin `0...1`)
@@ -631,59 +767,86 @@ extension GradeEngine {
     }
 
     /// Samples a dragged rectangle `normalizedRect` (top-left origin `0...1`) from `image`.
+    /// Zero-width or zero-height drags still sample the strip along their non-zero axis.
     public func sampleColour(in image: CIImage, in normalizedRect: CGRect) -> Result<ColourSample, ColourSampleError> {
         let extent = image.extent
-        let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
         guard !extent.isEmpty, !extent.isInfinite,
               normalizedRect.minX.isFinite, normalizedRect.minY.isFinite,
               normalizedRect.width.isFinite, normalizedRect.height.isFinite else {
             return .failure(.outsidePicture)
         }
-        let clipped = normalizedRect.standardized.intersection(unit)
-        guard !clipped.isNull, !clipped.isEmpty else {
+        let std = normalizedRect.standardized
+        let minX = max(0.0, std.minX)
+        let maxX = min(1.0, std.maxX)
+        let minY = max(0.0, std.minY)
+        let maxY = min(1.0, std.maxY)
+        guard minX <= maxX, minY <= maxY else {
             return .failure(.outsidePicture)
         }
         let pixelRect = CGRect(
-            x: extent.minX + clipped.minX * extent.width,
-            y: extent.minY + (1.0 - clipped.maxY) * extent.height,
-            width: clipped.width * extent.width,
-            height: clipped.height * extent.height
+            x: extent.minX + minX * extent.width,
+            y: extent.minY + (1.0 - maxY) * extent.height,
+            width: (maxX - minX) * extent.width,
+            height: (maxY - minY) * extent.height
         )
         return sampleColour(in: image, pixelRect: pixelRect)
     }
 
     private func sampleColour(in image: CIImage, pixelRect: CGRect) -> Result<ColourSample, ColourSampleError> {
         let extent = image.extent
-        var clipped = pixelRect.intersection(extent).integral
-        if clipped.width < 1 || clipped.height < 1 {
-            let px = min(extent.maxX - 1, max(extent.minX, floor(pixelRect.midX)))
-            let py = min(extent.maxY - 1, max(extent.minY, floor(pixelRect.midY)))
-            clipped = CGRect(x: px, y: py, width: 1, height: 1).intersection(extent)
+        let std = pixelRect.standardized
+        let minPxX = max(extent.minX, std.minX)
+        let maxPxX = min(extent.maxX, std.maxX)
+        let minPxY = max(extent.minY, std.minY)
+        let maxPxY = min(extent.maxY, std.maxY)
+        guard minPxX <= maxPxX, minPxY <= maxPxY else {
+            return .failure(.outsidePicture)
         }
+        // Expand each axis independently to at least one pixel so thin drags keep their full span.
+        var x0 = floor(minPxX)
+        var x1 = ceil(maxPxX)
+        if x1 - x0 < 1 {
+            x0 = min(extent.maxX - 1, max(extent.minX, floor(0.5 * (minPxX + maxPxX))))
+            x1 = x0 + 1
+        }
+        x0 = max(extent.minX, x0)
+        x1 = min(extent.maxX, x1)
+
+        var y0 = floor(minPxY)
+        var y1 = ceil(maxPxY)
+        if y1 - y0 < 1 {
+            y0 = min(extent.maxY - 1, max(extent.minY, floor(0.5 * (minPxY + maxPxY))))
+            y1 = y0 + 1
+        }
+        y0 = max(extent.minY, y0)
+        y1 = min(extent.maxY, y1)
+
+        let clipped = CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
         guard clipped.width >= 1, clipped.height >= 1 else {
             return .failure(.outsidePicture)
         }
 
-        // Cap sample raster size to 32x32 so dragging across a 4K frame stays instant while preserving circular hue.
+        // Cap sample raster size to 32x32 per axis so dragging across a 4K frame stays instant
+        // without scaling a thin 1-pixel strip below 1 pixel.
         let maxSide: CGFloat = 32
-        let scale = min(1, maxSide / max(clipped.width, clipped.height))
+        let width = max(1, min(Int(maxSide), Int(clipped.width.rounded())))
+        let height = max(1, min(Int(maxSide), Int(clipped.height.rounded())))
         let renderImage: CIImage
         let renderBounds: CGRect
-        if scale < 1 {
-            let cropped = image.cropped(to: clipped)
+        if CGFloat(width) < clipped.width || CGFloat(height) < clipped.height {
+            let scaleX = CGFloat(width) / clipped.width
+            let scaleY = CGFloat(height) / clipped.height
+            renderBounds = CGRect(x: 0, y: 0, width: width, height: height)
+            renderImage = image.cropped(to: clipped)
                 .transformed(by: CGAffineTransform(translationX: -clipped.minX, y: -clipped.minY))
-                .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-            let w = max(1, Int((clipped.width * scale).rounded()))
-            let h = max(1, Int((clipped.height * scale).rounded()))
-            renderBounds = CGRect(x: 0, y: 0, width: w, height: h)
-            renderImage = cropped.cropped(to: renderBounds)
+                .clampedToExtent()
+                .transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+                .cropped(to: renderBounds)
         } else {
             renderBounds = clipped
             renderImage = image.cropped(to: clipped)
         }
 
-        let width = Int(renderBounds.width)
-        let height = Int(renderBounds.height)
         guard width > 0, height > 0 else { return .failure(.outsidePicture) }
 
         var pixels = [Float](repeating: 0, count: width * height * 4)
@@ -803,7 +966,7 @@ extension GradeEngine {
                 rgb = scRotateHue(rgb, amounts.x * w * 3.14159265);
             }
             if (amounts.y != 0.0) {
-                rgb = scaleChroma(rgb, max(0.0, 1.0 + amounts.y * w));
+                rgb = mix(rgb, scaleChroma(rgb, max(0.0, 1.0 + amounts.y)), w);
             }
             if (amounts.z != 0.0) {
                 float gain = exp2(amounts.z * w * 1.5);

@@ -525,6 +525,7 @@ public struct GradeEngine: Sendable {
         let framing: PictureFraming
         let resolvedDepthCI: CIImage?
         let maskGuide: CIImage
+        let selectiveColourEntry: CIImage?
     }
 
     /// Produces a consistent tone-mapped / neutral `[0, 1]` Rec.709 RGB guide image shared by
@@ -555,7 +556,8 @@ public struct GradeEngine: Sendable {
         interactiveDepth: Bool,
         resolveLayerStyle: ((String) -> Cube?)?,
         coverageMemo: StyleCoverageMemo? = nil,
-        skipSpatialNoiseReduction: Bool = false
+        skipSpatialNoiseReduction: Bool = false,
+        captureSelectiveColourEntry: Bool = false
     ) -> PreStyleStageResult {
         let image = retouched(sourceImage, spots: sourceGrade.retouch,
                               operations: sourceGrade.retouchOperations, at: time)
@@ -702,13 +704,17 @@ public struct GradeEngine: Sendable {
             result = applyShotMatch(result, layer: activeShotMatch, postSceneOnly: grade.rendersScene,
                                     sourceIsHDR: sourceIsHDR)
         }
+        var selectiveColourEntry: CIImage?
         result = adjustPicture(result, with: picture, includeVignette: false,
-                               skipSpatialNoiseReduction: skipSpatialNoiseReduction)
+                               skipSpatialNoiseReduction: skipSpatialNoiseReduction,
+                               captureSelectiveColourEntry: captureSelectiveColourEntry,
+                               selectiveColourEntry: &selectiveColourEntry)
         if let look = grade.look, grade.lookStrength > 0 {
             result = look.apply(to: result, strength: grade.lookStrength, sceneExposureApplied: grade.sceneLookGain != nil)
         }
         return PreStyleStageResult(
-            image: result, grade: grade, framing: framing, resolvedDepthCI: resolvedDepthCI, maskGuide: maskGuide
+            image: result, grade: grade, framing: framing, resolvedDepthCI: resolvedDepthCI,
+            maskGuide: maskGuide, selectiveColourEntry: selectiveColourEntry
         )
     }
 
@@ -743,6 +749,9 @@ public struct GradeEngine: Sendable {
                        clipDuration: Double? = nil) -> RenderedPicture {
         let resolve: (String) -> Cube? = { key in sourceGrade.layerStyles[key] ?? StockLook.namedLayerStyles[key] }
         let coverageMemo = StyleCoverageMemo()
+        let activeColourHighlight = maskOverlay?.colourHighlight.flatMap {
+            $0.mode != .off && $0.change.isValid ? $0 : nil
+        }
         let stage = renderPreStyleStage(
             sourceImage,
             with: sourceGrade,
@@ -755,7 +764,8 @@ public struct GradeEngine: Sendable {
             interactiveDepth: interactiveDepth,
             resolveLayerStyle: resolve,
             coverageMemo: coverageMemo,
-            skipSpatialNoiseReduction: skipSpatialNoiseReduction
+            skipSpatialNoiseReduction: skipSpatialNoiseReduction,
+            captureSelectiveColourEntry: activeColourHighlight != nil && activeColourHighlight?.layerID == nil
         )
         let grade = stage.grade
         let framing = stage.framing
@@ -767,7 +777,9 @@ public struct GradeEngine: Sendable {
             result, layers: grade.styleLayers, at: time, sourceTime: sourceTime, cropBounds: crop,
             bloomsFromSceneLight: grade.rendersScene, mattes: grade.smartMattes,
             depthMap: grade.depthMap, timeline: grade.timeline,
-            guideSource: stage.maskGuide, coverageMemo: coverageMemo, resolve: resolve
+            guideSource: stage.maskGuide, coverageMemo: coverageMemo,
+            highlightLayerID: activeColourHighlight?.layerID,
+            resolve: resolve
         )
         result = layered.image
         var grain = layered.grain
@@ -796,11 +808,11 @@ public struct GradeEngine: Sendable {
                let placedPreview = StyleMaskCache.place(previewMatte, in: result.extent) {
                 result = SmartMaskOverlayRenderer.apply(.outline, mask: placedPreview, to: result)
             }
-            if let colourHighlight = maskOverlay.colourHighlight {
+            if let colourHighlight = activeColourHighlight,
+               let entry = colourHighlight.layerID == nil ? stage.selectiveColourEntry : layered.selectiveColourEntry {
                 result = applyColourHighlightOverlay(
-                    colourHighlight, to: result, sourceImage: sourceImage, grade: grade,
-                    at: time, sourceTime: sourceTime, sourceScale: sourceScale,
-                    pictureOwner: pictureOwner, sourceIsHDR: sourceIsHDR,
+                    colourHighlight, to: result, entry: entry, grade: grade,
+                    at: time, sourceTime: sourceTime,
                     coverageMemo: coverageMemo, guideSource: stage.maskGuide
                 )
             }

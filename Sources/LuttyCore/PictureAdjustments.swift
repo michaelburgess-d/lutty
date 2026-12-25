@@ -62,7 +62,7 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
 
     public var isIdentity: Bool {
         var copy = self.withoutDepth
-        if !copy.hasBrightnessCurve { copy.curve = nil }
+        copy.curve = copy.curve?.normalized()
         return copy == PictureAdjustments() && !hasDepthEffects
     }
 
@@ -171,13 +171,13 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
         var copy = self
         copy.vignette = 0
         copy.depth = nil
-        if !copy.hasBrightnessCurve { copy.curve = nil }
+        copy.curve = copy.curve?.normalized()
         return copy
     }
 
     public var hasLightAdjustments: Bool {
         exposure != 0 || brilliance != 0 || contrast != 0 || highlights != 0 || shadows != 0 || blackPoint != 0
-            || hasBrightnessCurve
+            || curve?.normalized() != nil
     }
 
     public mutating func resetLight() {
@@ -254,7 +254,26 @@ extension GradeEngine {
     public func adjustPicture(_ source: CIImage, with adjustments: PictureAdjustments,
                               includeVignette: Bool = true,
                               skipSpatialNoiseReduction: Bool = false) -> CIImage {
-        guard !adjustments.withoutDepth.isIdentity else { return source }
+        var unusedEntry: CIImage?
+        return adjustPicture(
+            source,
+            with: adjustments,
+            includeVignette: includeVignette,
+            skipSpatialNoiseReduction: skipSpatialNoiseReduction,
+            captureSelectiveColourEntry: false,
+            selectiveColourEntry: &unusedEntry
+        )
+    }
+
+    func adjustPicture(_ source: CIImage, with adjustments: PictureAdjustments,
+                       includeVignette: Bool = true,
+                       skipSpatialNoiseReduction: Bool = false,
+                       captureSelectiveColourEntry: Bool,
+                       selectiveColourEntry: inout CIImage?) -> CIImage {
+        if adjustments.withoutDepth.isIdentity {
+            if captureSelectiveColourEntry { selectiveColourEntry = source }
+            return source
+        }
         let extent = source.extent
         var image = source
         if !skipSpatialNoiseReduction {
@@ -282,6 +301,9 @@ extension GradeEngine {
         }
         if !adjustments.rgb.isIdentity {
             image = applyTonalRGB(image, with: adjustments.rgb)
+        }
+        if captureSelectiveColourEntry {
+            selectiveColourEntry = image
         }
         if adjustments.hasEffectiveSelectiveColours {
             image = applySelectiveColours(image, with: adjustments.colours)

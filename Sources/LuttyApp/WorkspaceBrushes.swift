@@ -672,13 +672,19 @@ extension Workspace {
         let layer = grade.styleLayers[index]
         var next = grade
         let strength = PictureAdjustments.clamp(layer.strength, to: 0...1)
-        next.picture = Self.mergingBaseAdjustments(layerAdj, strength: strength, into: next.picture)
+        let merged = Self.mergingBaseAdjustments(layerAdj, strength: strength, into: next.picture)
+        next.picture = merged.picture
         if layer.styleKey == nil && layer.texture?.isActive != true {
             next.styleLayers.remove(at: index)
         } else {
             next.styleLayers[index].adjustments = nil
         }
         edit("Move \(layer.name) Adjustments to Whole Picture", scope: .styles, grade: next)
+        if merged.droppedColours > 0 {
+            let count = merged.droppedColours
+            let noun = count == 1 ? "colour was" : "colours were"
+            status = "Moved \(layer.name) adjustments. \(count) selective \(noun) left out because Whole Picture already has \(ColourChange.maxCount). ⌘Z restores the layer."
+        }
         LuttySectionRegistry.open("styles.controls")
     }
 
@@ -686,7 +692,7 @@ extension Workspace {
         _ source: PictureAdjustments,
         strength: Double,
         into base: PictureAdjustments
-    ) -> PictureAdjustments {
+    ) -> (picture: PictureAdjustments, droppedColours: Int) {
         var result = base
         let s = PictureAdjustments.clamp(strength, to: 0...1)
         result.exposure = PictureAdjustments.clamp(result.exposure + source.exposure * s, to: -4...4)
@@ -708,7 +714,32 @@ extension Workspace {
                 result.rgb[range, channel] = PictureAdjustments.clamp(combined, to: -1...1)
             }
         }
-        return result
+        var droppedColours = 0
+        if !source.colours.isEmpty {
+            var usedIDs = Set(result.colours.map(\.id))
+            let scaled: [ColourChange] = source.colours.map { change in
+                var copy = change
+                if usedIDs.contains(copy.id) { copy.id = UUID() }
+                usedIDs.insert(copy.id)
+                copy.hue = PictureAdjustments.clamp(copy.hue * s, to: ColourChange.amountBounds)
+                copy.saturation = PictureAdjustments.clamp(copy.saturation * s, to: ColourChange.amountBounds)
+                copy.brightness = PictureAdjustments.clamp(copy.brightness * s, to: ColourChange.amountBounds)
+                return copy.normalized()
+            }
+            let room = max(0, ColourChange.maxCount - result.colours.count)
+            result.colours.append(contentsOf: scaled.prefix(room))
+            droppedColours = max(0, scaled.count - room)
+        }
+        if let sourceCurve = source.curve?.normalized(), sourceCurve.isValid {
+            if let existing = result.curve?.normalized(), existing.isValid {
+                if !sourceCurve.isIdentity, s > 0 {
+                    result.curve = existing.composed(with: sourceCurve, strength: s).normalized()
+                }
+            } else {
+                result.curve = sourceCurve.blended(by: s).normalized()
+            }
+        }
+        return (result, droppedColours)
     }
 
     /// Saves Whole Picture (base LUT stack + texture + adjustments) when `layerID` is nil, or a Local Mask's
@@ -1065,8 +1096,12 @@ extension Workspace {
         from old: PictureAdjustments?,
         to next: PictureAdjustments?
     ) -> String? {
-        guard let old, let next else { return nil }
-        return pictureContinuousEditKey(from: old, to: next, prefix: "layerAdj.\(id.uuidString)")
+        guard old != nil || next != nil else { return nil }
+        return pictureContinuousEditKey(
+            from: old ?? PictureAdjustments(),
+            to: next ?? PictureAdjustments(),
+            prefix: "layerAdj.\(id.uuidString)"
+        )
     }
 
     private func nextAdjustmentBrushName(base: String = "Adjustment Brush", in layers: [StyleLayerDecision]) -> String {

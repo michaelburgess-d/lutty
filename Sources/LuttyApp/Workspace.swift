@@ -480,7 +480,11 @@ final class Workspace: ObservableObject {
     }
     /// Local masked style layer currently drilled into on `Styles › Look` (Plan 106 / Plan 107).
     /// Cleared automatically when `selection` changes, when `page` leaves `.looks`, or when the layer is removed.
-    @Published var stylesDrilledMaskID: UUID? = nil
+    @Published var stylesDrilledMaskID: UUID? = nil {
+        didSet {
+            if oldValue != stylesDrilledMaskID { endPickingColour() }
+        }
+    }
     /// Picking a colour in the picture (`ColourPicking.swift`).
     @Published var colourPick: ColourPick?
     /// The colour whose controls are shown.
@@ -779,6 +783,7 @@ final class Workspace: ObservableObject {
                 shotMatchSelectionChanged()
                 quickLookOriginalSelectionChanged()
                 clearBrushTileGuardNotice()
+                endPickingColour()
                 if stylesDrilledMaskID != nil { stylesDrilledMaskID = nil }
                 carouselSplitFocusSlide = nil
                 exportSelectionChanged()
@@ -1427,7 +1432,11 @@ final class Workspace: ObservableObject {
             }
         }
     }
-    @Published var styleBrush = StyleBrushSettings(defaults: LuttySettings.shared.brushDefaults)
+    @Published var styleBrush = StyleBrushSettings(defaults: LuttySettings.shared.brushDefaults) {
+        didSet {
+            if styleBrush.enabled { endPickingColour() }
+        }
+    }
     /// Transient notice shown when the user clicks a Style Library tile while actively brush painting.
     @Published var brushTileGuardNotice: String?
     var brushTileGuardTask: Task<Void, Never>? {
@@ -2438,6 +2447,7 @@ final class Workspace: ObservableObject {
             if oldValue == .looks {
                 endBrushing()
                 setClickMaskEditing(false)
+                endPickingColour()
                 if stylesDrilledMaskID != nil { stylesDrilledMaskID = nil }
                 StyleTileHoverController.shared.cancel(in: self)
             } else if oldValue == .media {
@@ -2658,6 +2668,7 @@ final class Workspace: ObservableObject {
         didSet {
             if cropEditing, depthSession.isPickingFocus { endPickingDepthFocus() }
             if cropEditing, depthSession.depthMaskPickLayerID != nil { endPickingDepthMask() }
+            if cropEditing { endPickingColour() }
             if cropEditing, smartMaskSession.clickMaskEditing { setClickMaskEditing(false) }
             if cropEditing != oldValue { syncViewerZoomIfNeeded() }
         }
@@ -2668,6 +2679,7 @@ final class Workspace: ObservableObject {
         didSet {
             if retouchEditing, depthSession.isPickingFocus { endPickingDepthFocus() }
             if retouchEditing, depthSession.depthMaskPickLayerID != nil { endPickingDepthMask() }
+            if retouchEditing { endPickingColour() }
             if retouchEditing, smartMaskSession.clickMaskEditing { setClickMaskEditing(false) }
         }
     }
