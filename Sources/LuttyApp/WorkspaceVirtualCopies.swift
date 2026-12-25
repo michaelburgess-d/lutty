@@ -129,7 +129,9 @@ extension Workspace {
         let sourceKey = LibraryPathKey.normalizedFilePath(source.path)
         let key = VirtualCopyKey.path(copying: sourceKey, id: UUID())
         let url = URL(fileURLWithPath: key)
-        var edit = libraryEdit(resolvedGrade(for: file), bookmark: librarySlice.edits[sourceKey]?.bookmark)
+        // A copy starts unlinked, or changing its look would change the original's too.
+        var edit = libraryEdit(resolvedGrade(for: file), bookmark: librarySlice.edits[sourceKey]?.bookmark,
+                               includeLookLink: false)
         edit.virtualCopy = copy
         librarySlice.edits[key] = edit
         pendingLibraryMutations.setEdit(edit, forFilePath: key)

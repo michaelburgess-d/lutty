@@ -672,7 +672,7 @@ extension Workspace {
             } else if isEditingShotPicture {
                 resetActiveShotPicture()
             } else {
-                grade.picture = PictureAdjustments()
+                resetWholeImageAdjustments()
             }
         case .toggleStyle:
             if let id = selectedStyleLayer, let layer = displayedStyleLayer(withID: id) {

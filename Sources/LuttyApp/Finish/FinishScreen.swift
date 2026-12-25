@@ -417,7 +417,14 @@ final class FinishScreen: ObservableObject {
                 states[photo] = State(grade: grade)
                 continue
             }
-            guard EditHistoryChange(media: photo, before: old, after: grade).inferredScope != nil else { continue }
+            var oldVisual = old, newVisual = grade
+            oldVisual.lookLink = nil
+            newVisual.lookLink = nil
+            guard EditHistoryChange(media: photo, before: oldVisual, after: newVisual).inferredScope != nil else {
+                // Link membership alone neither changes the pixels nor marks a finished export out of date.
+                states[photo]?.grade.lookLink = grade.lookLink
+                continue
+            }
             states[photo]?.grade = grade
             states[photo]?.revision += 1
             // Another length, and another picture in the middle of it.
@@ -460,7 +467,7 @@ final class FinishScreen: ObservableObject {
     private func apply(_ edit: FinishEdit, what: String, scope: EditScope) {
         let photos = targets.filter { isLoaded($0) && problems[$0]?.preventsExport != true }
         guard !photos.isEmpty else { return }
-        change(photos, edit, label: FinishWords.label(what, photos.count, noun: Self.noun(of: photos)), scope: scope)
+        change(photos, edit, label: FinishWords.label(what, photos.count, noun: Self.noun(of: photos)), scope: scope, what: what)
         updateGrades()
         settlePending()
         updateChoices()
@@ -469,7 +476,7 @@ final class FinishScreen: ObservableObject {
     }
 
     /// Changes `photos` in one step: now, or when the people in all of them are found.
-    private func change(_ photos: [URL], _ edit: FinishEdit, label: String, scope: EditScope) {
+    private func change(_ photos: [URL], _ edit: FinishEdit, label: String, scope: EditScope, what: String? = nil) {
         for photo in photos { ensureState(photo) }
         let mustWait = edit.needsSubjects && photos.contains { states[$0]?.subjects == nil && states[$0]?.failure == nil }
         if mustWait {
@@ -477,7 +484,7 @@ final class FinishScreen: ObservableObject {
             for photo in photos { pending[photo] = (pending[photo] ?? FinishEdit()).merging(edit) }
             return
         }
-        commit(Dictionary(uniqueKeysWithValues: photos.map { ($0, edit) }), label: label, scope: scope)
+        commit(Dictionary(uniqueKeysWithValues: photos.map { ($0, edit) }), label: label, scope: scope, what: what)
         // What was chosen now wins over what still waits.
         for photo in photos {
             guard var waiting = pending[photo] else { continue }
@@ -492,7 +499,7 @@ final class FinishScreen: ObservableObject {
         if states[photo] == nil { states[photo] = State(grade: workspace.resolvedGrade(for: photo)) }
     }
 
-    private func commit(_ edits: [URL: FinishEdit], label: String, scope: EditScope) {
+    private func commit(_ edits: [URL: FinishEdit], label: String, scope: EditScope, what: String? = nil) {
         var changes: [EditHistoryChange] = [], grades: [URL: Grade] = [:]
         let here = Set(workspace.media)
         for photo in edits.keys.sorted(by: { $0.path < $1.path }) where here.contains(photo) && isLoaded(photo) {
@@ -504,7 +511,30 @@ final class FinishScreen: ObservableObject {
             changes.append(entry)
             grades[photo] = after
         }
-        if !changes.isEmpty { workspace.applyGradeChanges(changes, grades: grades, label: label, scope: scope) }
+        guard !changes.isEmpty else { return }
+        let requested = Set(edits.keys)
+        let added = LinkedLooks.propagating(&changes) { id in
+            workspace.linkedLookMembers(for: id)
+        }
+        for change in changes {
+            grades[change.media] = change.after
+        }
+        let extraLinked = added.filter { !requested.contains($0.media) }
+        let effectiveLabel: String = if !extraLinked.isEmpty, let what {
+            FinishWords.label(what, changes.count, noun: Self.noun(of: changes.map(\.media)))
+        } else {
+            label
+        }
+        workspace.applyGradeChanges(
+            changes,
+            grades: grades,
+            label: effectiveLabel,
+            scope: scope,
+            propagateLinkedLooks: false
+        )
+        if !extraLinked.isEmpty {
+            say("Changed on \(changes.count), because their looks are linked.")
+        }
     }
 
     /// Saves the crops once every photo that waits has its people found, as one step.
@@ -545,6 +575,28 @@ final class FinishScreen: ObservableObject {
         guard !gone.isEmpty, workspace.markMedia(.unmarked, urls: gone) else { return }
         say(gone.count == 1 ? "Left out. ⌘Z brings it back." : "Left out \(gone.count). ⌘Z brings them back.")
         refresh()
+    }
+
+    /// What a tile's Link Look / Unlink Look menu items act on: the selection when `photo` is in it, else `photo`.
+    func linkTargets(for photo: URL) -> Set<URL> {
+        selection.selected.contains(photo) ? selection.selected : [photo]
+    }
+
+    func linkLooks(_ targets: Set<URL>, clicked photo: URL) {
+        let lead = selection.lead.flatMap { targets.contains($0) ? $0 : nil } ?? photo
+        workspace.linkLooks(targets, lead: lead) { [weak self] count in
+            guard let self, count > 0 else { return }
+            self.refresh()
+            self.say("Linked look on \(count). ⌘Z undoes it.")
+        }
+    }
+
+    func unlinkLooks(_ targets: Set<URL>) {
+        workspace.unlinkLooks(targets) { [weak self] count in
+            guard let self, count > 0 else { return }
+            self.refresh()
+            self.say(count == 1 ? "Unlinked look. ⌘Z undoes it." : "Unlinked look on \(count). ⌘Z undoes it.")
+        }
     }
 
     // MARK: - Selecting

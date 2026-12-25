@@ -935,7 +935,10 @@ extension Workspace {
         }
         media = (replaceMedia ? [] : media) + withVirtualCopies(imported)
         if individually { individuallyAddedFiles.formUnion(imported) }
-        if !replaceMedia { recordReturnOfRemovedFiles(imported) }
+        if !replaceMedia {
+            unlinkStaleReturningLooks(for: imported)
+            recordReturnOfRemovedFiles(imported)
+        }
         forgetMissing(imported)
         inspectCameraTags(imported, refresh: true)
         batchSelection.formIntersection(media)

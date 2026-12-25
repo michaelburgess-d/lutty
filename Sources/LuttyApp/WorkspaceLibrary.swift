@@ -204,10 +204,13 @@ extension Workspace {
         guard libraryRecoveryMessage == nil, !urls.isEmpty else { return }
         var seen: Set<String> = []
         var pathsToLoad: [String] = []
+        var urlsToLoad: [URL] = []
         for url in urls {
-            let key = LibraryPathKey.normalizedFilePath(url.path)
+            let standardized = url.standardizedFileURL
+            let key = LibraryPathKey.normalizedFilePath(standardized.path)
             if !loadedLibraryFiles.contains(key), seen.insert(key).inserted {
                 pathsToLoad.append(key)
+                urlsToLoad.append(standardized)
             }
         }
         guard !pathsToLoad.isEmpty else { return }
@@ -218,6 +221,7 @@ extension Workspace {
             mergeSliceWithPendingOverlay(loaded, keys: requestedSet)
             loadedLibraryFiles.formUnion(requestedSet.union(loaded.edits.keys))
             workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
+            unlinkStaleReturningLooks(for: urlsToLoad)
         } catch {
             // Leave current in-memory slice untouched on read failure.
         }
@@ -732,6 +736,7 @@ extension Workspace {
         MissingMediaResolver.SavedEditState(
             input: edit.input,
             look: edit.look,
+            lookLink: edit.lookLink,
             technical: edit.technical,
             strength: edit.strength,
             crop: edit.crop,
@@ -769,26 +774,41 @@ extension Workspace {
 
     func resolvedGrade(for file: URL, includingSelection: Bool = true) -> Grade {
         if includingSelection && file == selection { return grade }
+        return resolvedGrade(
+            for: file,
+            includingSelection: false,
+            styles: currentStyles,
+            layerStyles: importedLayerStyles
+        )
+    }
+
+    func resolvedGrade(
+        for file: URL,
+        includingSelection: Bool = true,
+        styles: [UUID: Cube],
+        layerStyles: [String: Cube]
+    ) -> Grade {
+        if includingSelection && file == selection { return grade }
         if let decision = decisions[file] {
-            var existing = decision.refreshingStyles(currentStyles)
-            existing.layerStyles = importedLayerStyles
+            var existing = decision.refreshingStyles(styles)
+            existing.layerStyles = layerStyles
             return existing
         }
         if var existing = savedGrade(for: file) {
-            existing.layerStyles = importedLayerStyles
+            existing.layerStyles = layerStyles
             return existing
         }
-        return folderDefaultGrade(for: file)
+        return folderDefaultGrade(for: file, layerStyles: layerStyles)
     }
 
     /// The grade a file starts with before any edit: its folder's input and Auto defaults. Enhance on Open compares
     /// against this to tell an untouched file from one that was edited during the session.
-    func folderDefaultGrade(for file: URL) -> Grade {
+    func folderDefaultGrade(for file: URL, layerStyles: [String: Cube]? = nil) -> Grade {
         let fileKey = LibraryPathKey.normalizedFilePath(file.path)
         let defaults = librarySlice.inheritedDefaults[fileKey]
             ?? currentFolder.flatMap { libraryGlobal.defaults[LibraryPathKey.normalizedFolderPath($0.path)] }
         var result = Grade()
-        result.layerStyles = importedLayerStyles
+        result.layerStyles = layerStyles ?? importedLayerStyles
         result.input = PreviewMedia.defaultInput(
             for: file,
             inherited: defaults?.input.flatMap(InputProfile.init(rawValue:))
@@ -813,6 +833,7 @@ extension Workspace {
         restored.rendering = edit.rendering.flatMap(LogRendering.init(rawValue:)) ?? .standard
         restored.look = libraryStyle(edit.look)
         if restored.look == nil { restored.unresolvedCreativeStyle = edit.look }
+        restored.lookLink = edit.lookLink
         restored.strength = edit.strength
         restored.crop = FrameCrop(rawValue: edit.crop) ?? .original
         restored.cropRectangle = edit.rectangle
@@ -1009,7 +1030,7 @@ extension Workspace {
         }
         return files.map { file in
             let grade = resolvedGrade(for: file)
-            var fingerprint = (try? encoder.encode(libraryEdit(grade, bookmark: nil))) ?? Data()
+            var fingerprint = (try? encoder.encode(libraryEdit(grade, bookmark: nil, includeLookLink: false))) ?? Data()
             fingerprint += Data(grade.styleLayers.compactMap(\.styleKey).compactMap { layerStyles[$0]?.id.uuidString }
                 .joined(separator: "|").utf8)
             var linked: [Cube?] = [grade.look, grade.technicalLook]
@@ -1025,7 +1046,7 @@ extension Workspace {
         stripped.reelCover = nil
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        var data = (try? encoder.encode(libraryEdit(stripped, bookmark: nil))) ?? Data()
+        var data = (try? encoder.encode(libraryEdit(stripped, bookmark: nil, includeLookLink: false))) ?? Data()
         if let auto = grade.autoAdjustment, let autoData = try? encoder.encode(auto) {
             data += autoData
         }
@@ -1038,12 +1059,14 @@ extension Workspace {
     func libraryEdit(
         _ decision: Grade,
         bookmark: Data?,
-        unknownFields: [String: LibraryJSONValue] = [:]
+        unknownFields: [String: LibraryJSONValue] = [:],
+        includeLookLink: Bool = true
     ) -> LibrarySnapshot.Edit {
         .init(
             bookmark: bookmark,
             input: decision.input.rawValue,
             look: styleToken(decision.look) ?? decision.unresolvedCreativeStyle,
+            lookLink: includeLookLink ? decision.lookLink : nil,
             technical: styleToken(decision.technicalLook) ?? decision.unresolvedTechnicalStyle,
             strength: decision.strength,
             crop: decision.crop.rawValue,

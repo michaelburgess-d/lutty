@@ -2,6 +2,19 @@
 
 This file lists what is still open. Delivered work is in [CHANGELOG.md](CHANGELOG.md).
 
+## Serious faults found by the scenario investigation · 25 December 2026
+
+All are described in [what to fix first](../Plans/scenarios/investigation.md), with the evidence. Each line goes when its fix reaches `main`.
+
+- **Don't share a tidied class recording.** With Hide Others on, learners' faces and names can still appear full size. Being fixed on `stream/recording`.
+- **Cutting a break out of a class** can leave minutes of black picture, reported as a success. Being fixed on `stream/recording`.
+- **Cutting one file of a take** puts camera and screen out of step, without a warning. Being fixed on `stream/recording`.
+- **The shared screen can freeze on air** while Lutty says all is well. Being fixed on `stream/recording`.
+- **The Zoom advice is wrong.** Leave "Optimize for video clip" off when sharing code.
+- **A failed export can report success** to the command line, and one export never ended. Being fixed on `stream/protect`.
+- **The command line can't undo** looks, Auto or light and colour changes it made in a project. Being fixed on `stream/protect`.
+- **Style & Send orders two cameras by file name,** not by the time taken. Being fixed on `stream/shoot`.
+
 ## Style & Send: files, carousel and Reel (Plan 149) · 25 December 2026
 
 - **The export notice comes too early:** when files and a Reel are exported together, it appears once the files are done, before the Reel is.

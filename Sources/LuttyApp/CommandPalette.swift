@@ -193,6 +193,10 @@ enum PaletteCommand: Sendable {
     /// Selects every file marked Pick across the library (`UX-104`).
     case selectPicks
     case createVirtualCopy
+    /// Links the whole-frame look across the selected files (Plan 153).
+    case linkLook
+    /// Unlinks the look on the selected files (Plan 153).
+    case unlinkLook
     /// Opens the Find Frames temporary inspector for the current video clip.
     case findFrames
     /// Opens the transport Go to Time… popover for the current video clip.
@@ -660,7 +664,7 @@ extension Workspace {
             return [.openCollections, .newCollection, .renameCollection, .addToCollection].contains(command)
         case .tab, .exportPreset, .userExportPreset, .textPreset, .unifyStyle, .media:
             return cropDraftNeedsConfirmation
-        case .style, .recipe, .shellLayout, .externalViewerDisplay, .recordSteps, .selectPicks,
+        case .style, .recipe, .shellLayout, .externalViewerDisplay, .recordSteps, .selectPicks, .linkLook, .unlinkLook,
              .applyShotVolumeToAll, .resetAllShotVolumes, .levelDialogue:
             return false
         }
@@ -846,6 +850,10 @@ extension Workspace {
             selectPicks()
         case .createVirtualCopy:
             if let selection { askForVirtualCopy(of: selection) }
+        case .linkLook:
+            linkLooks(editPasteTargets)
+        case .unlinkLook:
+            unlinkLooks(editPasteTargets)
         case .findFrames:
             openFrameFinder()
         case .goToTime:
@@ -1237,6 +1245,12 @@ extension Workspace {
             return fileScopeCounts.picked == 0 ? "Give files five stars in Media › Cull first" : nil
         case .createVirtualCopy:
             return virtualCopyProblem(selection)
+        case .linkLook:
+            if let reason = projectNavigationUnavailableReason(for: .looks) { return reason }
+            return editPasteTargets.count >= 2 ? nil : "Select two or more files first"
+        case .unlinkLook:
+            if let reason = projectNavigationUnavailableReason(for: .looks) { return reason }
+            return editPasteTargets.contains(where: { isLookLinked($0) }) ? nil : "Select a file with a linked look first"
         case .findFrames, .goToTime:
             if !hasActiveProject { return "Open or start a project first" }
             guard selection != nil, isVideo, duration > 0 else { return "Needs a selected video clip" }
@@ -1499,6 +1513,26 @@ extension Workspace {
             disabledReason: paletteUnavailableReason(.createVirtualCopy)
         )
         entries.append((createVirtualCopyEntry, .createVirtualCopy))
+
+        let linkLookEntry = PaletteEntry(
+            id: "action.linkLook",
+            kind: .action,
+            title: "Link Look",
+            keywords: ["link look", "linked look", "sync look", "style", "group", "selection"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.linkLook)
+        )
+        entries.append((linkLookEntry, .linkLook))
+
+        let unlinkLookEntry = PaletteEntry(
+            id: "action.unlinkLook",
+            kind: .action,
+            title: "Unlink Look",
+            keywords: ["unlink look", "detach look", "linked look", "style", "selection"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.unlinkLook)
+        )
+        entries.append((unlinkLookEntry, .unlinkLook))
 
         let findFramesEntry = PaletteEntry(
             id: "action.findFrames",

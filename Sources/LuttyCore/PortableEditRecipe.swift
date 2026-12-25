@@ -599,7 +599,10 @@ public struct PortableEditRecipe: Codable, Equatable, Identifiable, Sendable {
                             aspectOnly: copiedEdits == true)
         }
         if groups.contains(.picture), let picture {
-            guard picture.isValid && (picture.depth?.hasValidBounds ?? true) else {
+            guard picture.isValid
+                    && picture.colours.allSatisfy(\.hasValidBounds)
+                    && (picture.curve?.hasValidBounds ?? true)
+                    && (picture.depth?.hasValidBounds ?? true) else {
                 throw LuttyError.message("The recipe's picture adjustments are out of range.")
             }
         }

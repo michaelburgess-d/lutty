@@ -85,7 +85,16 @@ extension FinishScreen {
         }
         lightMatch = nil
         // Shot Match has said the first part aloud.
-        let others = match.others > 0 ? "\(noun.counted(match.others)) in other light left as before." : ""
+        let others: String
+        if match.others > 0 {
+            if state.batchSkippedCount > 0 {
+                others = "\(match.others) more \(match.others == 1 ? "was" : "were") in other light."
+            } else {
+                others = "\(noun.counted(match.others)) in other light left as before."
+            }
+        } else {
+            others = ""
+        }
         say([state.batchLastSummary ?? "", others].filter { !$0.isEmpty }.joined(separator: " "), aloud: false)
         if !others.isEmpty { luttyAnnounce(others) }
         // An export has to know the new edits.
