@@ -42,7 +42,8 @@ extension UnifyPlan {
         func isSameShot(_ segment: Segment) -> Bool { segment.kind == shown.kind && segment.source == shown.source }
         let earlierCopies = earlier.segments.prefix { $0.index != shown.index }.count(where: isSameShot)
         let copies = segments.filter(isSameShot)
-        guard let match = copies.dropFirst(earlierCopies).first ?? copies.last else { return clamped(seconds) }
+        let moved = copies.first { $0.shotID != nil && $0.shotID == shown.shotID }
+        guard let match = moved ?? copies.dropFirst(earlierCopies).first ?? copies.last else { return clamped(seconds) }
         var local = seconds - shown.start
         if match.kind == .clip, let then = shown.sourceStart, let now = match.sourceStart { local += then - now }
         return clamped(match.start + min(max(0, local), max(0, match.duration - frame)))

@@ -12,21 +12,29 @@ enum ExportClipboard {
         let message: String
     }
 
-    static func copy(_ files: [URL], to pasteboard: NSPasteboard) -> Outcome {
+    /// Reads the files off the main thread, then copies them. Returns nil, and copies nothing, when something else was
+    /// copied meanwhile: the newer copy is the one wanted.
+    @MainActor
+    static func copy(_ files: [URL], to pasteboard: NSPasteboard) async -> Outcome? {
         guard !files.isEmpty else {
             return Outcome(succeeded: false, message: "Nothing to copy.")
         }
-        let missing = files.filter { url in
-            var isDirectory: ObjCBool = false
-            return !FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) || isDirectory.boolValue
-        }
+        let startedChangeCount = pasteboard.changeCount
+        let (missing, contents) = await Task.detached(priority: .userInitiated) {
+            let missing = files.filter { url in
+                var isDirectory: ObjCBool = false
+                return !FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) || isDirectory.boolValue
+            }
+            return (missing, missing.isEmpty ? DeskClipboard.read(files) : nil)
+        }.value
+        guard pasteboard.changeCount == startedChangeCount else { return nil }
         guard missing.isEmpty else {
             let message = missing.count == 1
                 ? "\(missing[0].lastPathComponent) was moved or deleted."
                 : "Some exported files were moved or deleted."
             return Outcome(succeeded: false, message: message)
         }
-        guard DeskClipboard.copy(files, to: pasteboard) else {
+        guard let contents, DeskClipboard.write(contents, to: pasteboard) else {
             return Outcome(succeeded: false, message: "Could not copy to the clipboard. Try again.")
         }
         let message = files.count == 1
@@ -208,16 +216,17 @@ final class ExportSuccessCenter: ObservableObject {
         current = nil
     }
 
+    /// Copies `outputs` and says so on the notice showing now. Returns nil when something else was copied meanwhile.
     @discardableResult
-    func copyOutputs(_ outputs: [URL], to board: NSPasteboard? = nil) -> Bool {
-        guard !outputs.isEmpty else { return false }
-        let outcome = ExportClipboard.copy(outputs, to: board ?? pasteboard)
-        setCopyFeedback(outcome.message, succeeded: outcome.succeeded)
-        return outcome.succeeded
+    func copyOutputs(_ outputs: [URL], to board: NSPasteboard? = nil) async -> ExportClipboard.Outcome? {
+        let noticeID = current?.id
+        guard let outcome = await ExportClipboard.copy(outputs, to: board ?? pasteboard) else { return nil }
+        setCopyFeedback(outcome.message, succeeded: outcome.succeeded, on: noticeID)
+        return outcome
     }
 
-    private func setCopyFeedback(_ text: String, succeeded: Bool) {
-        if let id = current?.id {
+    private func setCopyFeedback(_ text: String, succeeded: Bool, on noticeID: UUID?) {
+        if let id = noticeID, current?.id == id {
             copyFeedback = CopyFeedback(noticeID: id, text: text, succeeded: succeeded)
             if expiry != nil { expire(id) }
         }
@@ -364,7 +373,7 @@ struct ExportSuccessBanner: View {
             if !notice.outputs.isEmpty {
                 let copied = center.copyFeedback?.noticeID == notice.id && center.copyFeedback?.succeeded == true
                 Button {
-                    center.copyOutputs(notice.outputs)
+                    Task { await center.copyOutputs(notice.outputs) }
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: copied ? "checkmark" : "doc.on.doc")

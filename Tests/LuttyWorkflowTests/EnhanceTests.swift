@@ -188,14 +188,31 @@ struct EnhanceTests {
         #expect(abs(shifted.exposure - 0.55) < 1e-9 && abs(shifted.warmth - 0.16) < 1e-9)
         #expect(off.after.autoBias == nil && off.unbiasedPicture?.warmth == plain.warmth)
 
-        // Normalise Source on: the tweaks are in the file's offset and the sliders hold plain Auto.
+        // Normalise Source on: the tweaks are in the file's offset and on the sliders, so they stay when it is turned
+        // off, and still count once while it is on.
         var normalised = Grade()
         normalised.autoMode = .auto
         let on = try await run(normalised, bias: saved)
-        #expect(on.after.picture == plain && on.after.autoBias == saved)
+        #expect(on.after.picture == shifted && on.after.autoBias == saved)
+        let rendered = saved.applying(to: on.after.picture)
+        #expect(abs(rendered.exposure - 0.55) < 1e-9 && abs(rendered.warmth - 0.16) < 1e-9)
         normalised.autoBias = try AutoBias(offsets: [.warmth: 0.1])
         let kept = try await run(normalised, bias: saved)
-        #expect(kept.after.picture == plain && kept.after.autoBias?.offsets == [.warmth: 0.1, .exposure: 0.2])
+        #expect(kept.after.autoBias?.offsets == [.warmth: 0.1, .exposure: 0.2])
+        #expect(abs(kept.after.picture.warmth - (plain.warmth + 0.1)) < 1e-9)
+
+        // Update Remembered Tweaks replaces the tweak on the sliders too, and keeps a change made by hand.
+        var nudged = shifted
+        nudged.warmth += 0.05
+        let replaced = nudged.replacingAutoTweaks(with: try AutoBias(offsets: [.warmth: 0.1]))
+        #expect(abs(replaced.warmth - (plain.warmth + 0.15)) < 1e-9 && abs(replaced.exposure - plain.exposure) < 1e-9)
+        #expect(nudged.replacingAutoTweaks(with: nil).autoTweaks.isEmpty)
+
+        // Tweaks turned off while Enhance ran stay off.
+        var turnedOff = on.before
+        turnedOff.autoBias = try AutoBias(offsets: [.warmth: 0.1])
+        let late = on.applying(to: turnedOff)
+        #expect(late.outcomes.isEmpty && late.grade.picture == turnedOff.picture && late.grade.autoBias == turnedOff.autoBias)
         #expect(GradeEngine.styleControlMeasurementGrade(normalised).autoBias == nil)
 
         // Whatever brings the two together (Normalise Source, paste, Undo, an update), each tweak counts once.

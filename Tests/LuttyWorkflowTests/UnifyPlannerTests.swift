@@ -396,6 +396,39 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(near(highlightsBeatPlan.segments[0].sourceStart ?? -1, 3, 1e-6))
     #expect(near(highlightsBeatPlan.segments[0].duration, 7.3, 1e-6))
 
+    // On a slow beat, a clip that is too short to reach the next one ends early instead of freezing on its last frame,
+    // and one with more footage starts earlier. With dissolves, longer neighbours must not ask a clip for more either.
+    let slowTrack = UnifySoundtrack(duration: 9, tempo: 40, beats: [0, 1.5, 3, 4.5, 6, 7.5])
+    for transition in [UnifyTransition.cut, .dissolve] {
+        for lengths in [[1.3, 1.3, 1.3], [1.3, 9, 1.3, 9], [9, 1.6, 9], [2.0, 1.0, 1.7, 3.1, 0.9]] {
+            var slowOpts = UnifyOptions(style: .slideshow)
+            slowOpts.transition = transition
+            slowOpts.beatSync = true
+            slowOpts.maxClipSeconds = 1.3
+            let clips = lengths.enumerated().map { clip("slow-\($0.offset)", duration: $0.element) }
+            let slowPlan = try Unify.plan(items: clips, options: slowOpts, soundtrack: slowTrack)
+            #expect(slowPlan.beatSynced)
+            for (segment, length) in zip(slowPlan.segments, lengths) {
+                #expect(near(segment.sourceDuration ?? 0, segment.duration), "\(transition) \(lengths) \(segment.index)")
+                #expect((segment.sourceStart ?? -1) >= -1e-9)
+                #expect((segment.sourceStart ?? 0) + segment.duration <= length + 1e-6)
+            }
+        }
+    }
+
+    // Two shots of one recording change places: the playhead stays with the shot that was showing.
+    let recording = clip("two-shots", duration: 20)
+    var placeOpts = UnifyOptions(style: .slideshow)
+    placeOpts.transition = .cut
+    placeOpts.shotIDs = ["early", "late"]
+    placeOpts.setShotSettings(UnifyShotSettings(kept: true, sourceStart: 1, duration: 2), forID: "early")
+    placeOpts.setShotSettings(UnifyShotSettings(kept: true, sourceStart: 10, duration: 3), forID: "late")
+    let beforeMove = try Unify.plan(items: [recording, recording], options: placeOpts)
+    placeOpts.shotIDs = ["late", "early"]
+    let afterMove = try Unify.plan(items: [recording, recording], options: placeOpts)
+    #expect(near(afterMove.time(following: 0.5, in: beforeMove), 3.5))
+    #expect(near(afterMove.time(following: 3, in: beforeMove), 1))
+
     var swapBeatOpts = UnifyOptions(style: .slideshow)
     swapBeatOpts.transition = .cut
     swapBeatOpts.beatSync = true

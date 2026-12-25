@@ -58,20 +58,20 @@ struct AdjustmentsPersonalAutoBar: View {
                 VStack(alignment: .leading, spacing: 4) {
                     LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                         if let bias = workspace.personalAutoActiveItemBias {
-                            let target = workspace.personalAutoPreference?.key.map { PersonalAutoText.key($0) }
+                            let source = workspace.personalAutoIsOn && workspace.grade.picture.autoTweaks.isEmpty
+                                ? "Normalise Source" : "Auto Adjust"
                             let detail = [
-                                target.map { "Applies to \($0)." },
                                 PersonalAutoText.summary(bias),
                                 "Click to turn off remembered tweaks on this file. ⌘Z brings them back.",
-                            ].compactMap { $0 }.joined(separator: "\n")
+                            ].joined(separator: "\n")
                             LuttyChip(
-                                "Auto Adjust + my tweaks",
+                                "\(source) + my tweaks",
                                 icon: "person.crop.circle.badge.checkmark",
                                 detail: detail,
                                 isSelected: true,
                                 action: workspace.clearItemPersonalAuto
                             )
-                            .accessibilityLabel("Auto Adjust plus remembered tweaks")
+                            .accessibilityLabel("\(source) plus remembered tweaks")
                             .accessibilityValue(PersonalAutoText.summary(bias))
                         } else if let bias = workspace.personalAutoSavedPreviewBias {
                             let target = workspace.personalAutoPreference?.key.map { PersonalAutoText.key($0) }
@@ -204,12 +204,12 @@ struct PersonalAutoReviewSheet: View {
                 }
             }
             .font(LuttyTheme.bodyFont)
-            Text(!workspace.personalAutoIsOn
+            Text(!workspace.personalAutoIsOn || review.baseline.applied != nil
                  ? "Measured from the last Auto Adjust result on this file. Future Auto Adjust and Enhance runs will include these tweaks."
                  : review.baseline.fromEnabling
                     ? "Measured from the Adjustments values when you turned on Normalise Source."
-                    : "Normalise Source was already on, so this is measured from the Adjustments values when this file was shown in "
-                        + "Styles. Earlier settings from before Normalise Source are not known.")
+                    : "Measured from the Adjustments values when this file was shown in Styles, or when you chose Measure Changes "
+                        + "From Here.")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Toggle(review.camera != nil
@@ -291,7 +291,10 @@ struct PersonalAutoSettings: View {
                 switch result {
                 case .success(let entries):
                     self.entries = entries
-                    self.strengths = Dictionary(uniqueKeysWithValues: entries.map { ($0.key, $0.strength) })
+                    // A slider still waiting to be saved keeps its place.
+                    self.strengths = Dictionary(uniqueKeysWithValues: entries.map {
+                        ($0.key, self.strengthSaves[$0.key] == nil ? $0.strength : self.strengths[$0.key] ?? $0.strength)
+                    })
                     self.message = nil
                 case .failure(let error):
                     self.message = FailureText(doing: "read your remembered tweaks", error: error).text
@@ -303,16 +306,18 @@ struct PersonalAutoSettings: View {
         func setStrength(_ value: Double, for entry: AutoBiasStore.Entry) {
             strengths[entry.key] = value
             strengthSaves[entry.key]?.cancel()
-            strengthSaves[entry.key] = Task { [weak self] in
+            // Holds the model, so closing Settings straight after a drag still saves it.
+            strengthSaves[entry.key] = Task { [self] in
                 try? await Task.sleep(for: .milliseconds(400))
                 guard !Task.isCancelled else { return }
-                await self?.write { try $0.changeStrength(value, for: entry) }
+                strengthSaves[entry.key] = nil
+                await write { try $0.changeStrength(value, for: entry) }
             }
         }
 
         func remove(_ key: AutoBiasKey) {
             pendingRemoval = nil
-            strengthSaves[key]?.cancel()
+            strengthSaves.removeValue(forKey: key)?.cancel()
             Task { [weak self] in await self?.write { try $0.remove(key) } }
         }
 
@@ -321,6 +326,7 @@ struct PersonalAutoSettings: View {
             panel.allowedContentTypes = [.json]
             guard panel.runModal() == .OK, let file = panel.url else { return }
             for task in strengthSaves.values { task.cancel() }
+            strengthSaves = [:]
             Task { [weak self] in await self?.write { try $0.importPreferences(from: file) } }
         }
 
@@ -374,7 +380,7 @@ struct PersonalAutoSettings: View {
                                 detail: "Save your remembered tweaks to a JSON file.",
                                 action: model.exportPreferences)
             }
-            Text("Offsets Auto Adjust and Enhance add for each camera, Input Profile and kind. Edited files keep their saved offsets until you update them in Styles.")
+            Text("Offsets Auto Adjust and Enhance add for each camera, Input Profile and kind. Edited files keep their offsets until you choose Update Remembered Tweaks, or run Auto Adjust or Enhance again.")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let message = model.message {

@@ -605,6 +605,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let usesLanczos: Bool
         let autoMode: AutoMode
         let auto: AutoAdjustment?
+        let autoBias: AutoBias?
         let technical: UUID?
         let look: UUID?
         let strength: Double
@@ -1142,7 +1143,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let key = RenderKey(frame: workspace.frameRevision, size: bounds.size, zoom: zoom, pan: pan,
                             profile: grade.input, rendering: grade.rendering, usesLanczos: usesLanczos,
                             autoMode: grade.autoMode,
-                            auto: grade.autoAdjustment, technical: grade.technicalLook?.id,
+                            auto: grade.autoAdjustment, autoBias: grade.autoBias, technical: grade.technicalLook?.id,
                             look: grade.look?.id, strength: grade.strength, crop: grade.crop,
                             area: grade.cropRectangle, customCropRatio: grade.customCropRatio,
                             showFullCanvas: showFullCanvas,

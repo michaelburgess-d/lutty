@@ -148,7 +148,7 @@ public struct AutoBiasStore: Sendable {
         case newerVersion
     }
 
-    private static let maximumSize = 64 * 1024
+    private static let maximumSize = 1024 * 1024
     public let directory: URL
     private var settings: URL { directory.appending(path: "offsets.json") }
     private var suggestionsFile: URL { directory.appending(path: "suggestions.json") }

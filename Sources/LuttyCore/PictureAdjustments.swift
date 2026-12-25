@@ -55,6 +55,20 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
         return copy
     }
 
+    /// The sliders with the tweaks Auto put on them replaced by `bias`, keeping changes made by hand since. Sliders
+    /// Auto put no tweak on stay as they are.
+    public func replacingAutoTweaks(with bias: AutoBias?) -> PictureAdjustments {
+        var copy = withoutAutoTweaks
+        for control in autoTweaks.entries.keys {
+            let plain = copy[keyPath: control.keyPath]
+            let shifted = Self.clamp(plain + (bias?.offsets[control] ?? 0), to: control.range)
+            guard shifted != plain else { continue }
+            copy[keyPath: control.keyPath] = shifted
+            copy.autoTweaks.entries[control] = .init(withoutBias: plain, withBias: shifted)
+        }
+        return copy
+    }
+
     public var effectiveDepth: DepthAdjustments {
         depth ?? DepthAdjustments()
     }
