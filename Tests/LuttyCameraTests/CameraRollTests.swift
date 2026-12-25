@@ -279,6 +279,42 @@ struct CameraRollTests {
         // If both disappear, listing fails instead of claiming an empty card.
         try FileManager.default.removeItem(at: sdVol)
         await #expect(throws: CameraError.card(CardAccess.removed)) { _ = try await all(dualRoll) }
+
+        // Per-process temp folders: accept only exact prefixes + plain positive PIDs, skip living processes and symlinks.
+        #expect(ProcessTempFolder.parsePID(of: "lutty-simulated-camera-123") == 123)
+        #expect(ProcessTempFolder.parsePID(of: "LuttyPretendCamera-456") == 456)
+        for bad in ["lutty-simulated-camera-0", "lutty-simulated-camera--5", "lutty-simulated-camera-+5",
+                    "lutty-simulated-camera-0123", "lutty-simulated-camera-12a", "lutty-simulated-camera-",
+                    "lutty-simulated-iphone-123", "other-123"] {
+            #expect(ProcessTempFolder.parsePID(of: bad) == nil)
+        }
+        #expect(!ProcessTempFolder.isProcessGone(getpid()) && !ProcessTempFolder.isProcessGone(0) && !ProcessTempFolder.isProcessGone(-1))
+
+        let tempBase = FileManager.default.temporaryDirectory.appending(path: "lutty-temp-sweep-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempBase) }
+        try FileManager.default.createDirectory(at: tempBase, withIntermediateDirectories: true)
+        let staleA = tempBase.appending(path: "lutty-simulated-camera-90001", directoryHint: .isDirectory)
+        let staleB = tempBase.appending(path: "LuttyPretendCamera-90002", directoryHint: .isDirectory)
+        let aliveOther = tempBase.appending(path: "lutty-simulated-camera-90003", directoryHint: .isDirectory)
+        let unrelated = tempBase.appending(path: "other-90001", directoryHint: .isDirectory)
+        let realTarget = tempBase.appending(path: "keep-target", directoryHint: .isDirectory)
+        for dir in [staleA, staleB, aliveOther, unrelated, realTarget] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let symlinkEntry = tempBase.appending(path: "lutty-simulated-camera-90004")
+        try FileManager.default.createSymbolicLink(at: symlinkEntry, withDestinationURL: realTarget)
+
+        ProcessTempFolder.cleanStale(in: tempBase) { pid in pid != 90003 }
+        #expect(!FileManager.default.fileExists(atPath: staleA.path))
+        #expect(!FileManager.default.fileExists(atPath: staleB.path))
+        #expect(FileManager.default.fileExists(atPath: aliveOther.path))
+        #expect(FileManager.default.fileExists(atPath: unrelated.path))
+        #expect(FileManager.default.fileExists(atPath: realTarget.path))
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: symlinkEntry.path)) != nil)
+
+        let own1 = ProcessTempFolder.folder(prefix: ProcessTempFolder.simulatedCameraPrefix, in: tempBase)
+        let own2 = ProcessTempFolder.folder(prefix: ProcessTempFolder.simulatedCameraPrefix, in: tempBase)
+        #expect(own1 == own2 && FileManager.default.fileExists(atPath: own1.path))
     }
 
     @Test("Files of a card are used in place, copies are checked and never overwrite, and the card stays as it was")

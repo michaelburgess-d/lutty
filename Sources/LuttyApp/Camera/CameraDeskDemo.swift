@@ -182,7 +182,8 @@ actor DeskDemoRoll: CameraRoll {
         guard let shot = shots[item.id] else { throw CameraError.card("\(item.name) is no longer on the card.") }
         guard item.hasJPEG, shot.isBlurred || shot.frame > 0 else { return [shot.file] }
         // The file has to be the picture the preview showed.
-        let folder = URL.temporaryDirectory.appending(path: "Lutty Pretend Camera/Demo", directoryHint: .isDirectory)
+        let folder = (CameraDeskServices.pretendFolder ?? ProcessTempFolder.folder(prefix: ProcessTempFolder.pretendCameraPrefix))
+            .appending(path: "Demo", directoryHint: .isDirectory)
         let file = folder.appending(path: "\(item.id).jpg")
         if !FileManager.default.fileExists(atPath: file.path) {
             let data = try await picture(item, longEdge: 3000)

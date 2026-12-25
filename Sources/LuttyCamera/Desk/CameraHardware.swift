@@ -117,8 +117,7 @@ extension SimulatedCamera {
 
     /// Two photos and a clip. The JPEGs are real pictures. The RAW and the clip have the right size only.
     static func demoStock() -> [Stock] {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "lutty-simulated-camera-\(getpid())", directoryHint: .isDirectory)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = ProcessTempFolder.folder(prefix: ProcessTempFolder.simulatedCameraPrefix)
         let start: UInt64 = 1_797_900_000_000
         func entry(_ name: String, _ second: UInt64, _ kinds: [CardFile.Kind], _ change: (inout RollItem) -> Void = { _ in }) -> Stock {
             let taken = CameraClock(milliseconds: start + second * 1000)
@@ -140,7 +139,7 @@ extension SimulatedCamera {
 
     /// Three photos and a clip, as an iPhone names them. The clip has the right size only.
     static func phoneStock() -> [Stock] {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "lutty-simulated-iphone-\(getpid())", directoryHint: .isDirectory)
+        let folder = ProcessTempFolder.folder(prefix: ProcessTempFolder.simulatedCameraPrefix).appending(path: "iphone", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return (1...4).map { number in
             let name = "IMG_200\(number)", isClip = number == 3

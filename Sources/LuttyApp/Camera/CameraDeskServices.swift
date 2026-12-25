@@ -20,7 +20,7 @@ struct CameraDeskServices: Sendable {
     var demo: DeskDemo?
     /// With a pretend camera, the folder for everything the desk would otherwise keep on this Mac.
     static let pretendFolder: URL? = ProcessInfo.processInfo.environment["LUTTY_CAMERA"].map { _ in
-        URL.temporaryDirectory.appending(path: "LuttyPretendCamera-\(ProcessInfo.processInfo.processIdentifier)", directoryHint: .isDirectory)
+        ProcessTempFolder.folder(prefix: ProcessTempFolder.pretendCameraPrefix)
     }
     /// Where the last look and destination are kept. A pretend camera must not change what the real one starts with.
     var defaults: UserDefaults? { Self.pretendFolder == nil ? .standard : nil }
