@@ -1,5 +1,6 @@
 import CoreImage
 import Foundation
+import LuttyFoundation
 import ImageIO
 import os
 import simd
@@ -45,7 +46,7 @@ struct CameraPicture {
     private static func jpeg(_ url: URL) -> CameraPicture? {
         guard let source = try? SonyByteSource.open(url, limit: maximumBytes), let range = previewRange(inJPEG: source),
               let preview = decode(range, of: source),
-              let main = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let main = CGImageSourceCreateWithURL(url.mediaFile as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(main, 0, nil) as? [CFString: Any] else { return nil }
         var image = preview.picture
         // The preview may not repeat that the photo is Adobe RGB. Making the image decodes nothing.
@@ -58,7 +59,7 @@ struct CameraPicture {
     }
 
     private static func heif(_ url: URL) -> CameraPicture? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        guard let source = CGImageSourceCreateWithURL(url.mediaFile as CFURL, nil) else { return nil }
         let index = CGImageSourceGetPrimaryImageIndex(source)
         let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
         let edges = (properties?[kCGImagePropertyThumbnailImages] as? [[CFString: Any]] ?? []).map {

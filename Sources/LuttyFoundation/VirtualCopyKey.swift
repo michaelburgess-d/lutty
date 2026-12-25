@@ -27,7 +27,12 @@ public enum VirtualCopyKey {
     /// The file on disk that `path` stands for, which is `path` itself unless it is a copy's.
     public static func sourcePath(of path: String) -> String { parts(of: path)?.source ?? path }
 
-    public static func sourceURL(of url: URL) -> URL {
-        parts(of: url.path).map { URL(fileURLWithPath: $0.source) } ?? url
+}
+
+public extension URL {
+    /// The file on disk to open for this item, which is the item itself unless it is a virtual copy.
+    var mediaFile: URL {
+        guard isFileURL, let copy = VirtualCopyKey.parts(of: path) else { return self }
+        return URL(fileURLWithPath: copy.source)
     }
 }

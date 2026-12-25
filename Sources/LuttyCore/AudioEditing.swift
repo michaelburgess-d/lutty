@@ -1,6 +1,7 @@
 import Accelerate
 @preconcurrency import AVFoundation
 import Foundation
+import LuttyFoundation
 import MediaToolbox
 import os
 import QuartzCore
@@ -888,7 +889,7 @@ public enum AudioEditing {
         var sources: [HandleSource] = []
         func source(_ url: URL, _ id: CMPersistentTrackID) async throws -> Int? {
             if let index = sources.firstIndex(where: { $0.url == url && $0.trackID == id }) { return index }
-            let asset = AVURLAsset(url: url)
+            let asset = AVURLAsset(url: url.mediaFile)
             guard let track = try await asset.loadTrack(withTrackID: id) else { return nil }
             let (range, formats) = try await track.load(.timeRange, .formatDescriptions)
             guard let stream = formats.first.flatMap({ CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee }),

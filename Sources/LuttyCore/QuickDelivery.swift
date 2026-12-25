@@ -1,5 +1,6 @@
 import CoreImage
 import Foundation
+import LuttyFoundation
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -188,7 +189,7 @@ public enum QuickDelivery {
     /// Only the tags named here reach the file. A new kind of private tag therefore stays out by itself.
     private static func tags(of source: URL) -> [CFString: Any] {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let input = CGImageSourceCreateWithURL(source as CFURL, options),
+        guard let input = CGImageSourceCreateWithURL(source.mediaFile as CFURL, options),
               let all = CGImageSourceCopyPropertiesAtIndex(input, CGImageSourceGetPrimaryImageIndex(input), options) as? [CFString: Any]
         else { return [:] }
         func keep(_ dictionary: CFString, _ keys: [CFString]) -> [CFString: Any] {

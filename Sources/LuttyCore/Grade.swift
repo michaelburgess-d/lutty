@@ -2,6 +2,7 @@ import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
+import LuttyFoundation
 import ImageIO
 
 public enum InputProfile: String, CaseIterable, Codable, Identifiable, Sendable {
@@ -380,7 +381,7 @@ public struct GradeEngine: Sendable {
     func openStill(_ url: URL, developingLongEdge: CGFloat?, lensCorrection: Bool = true,
                    input: InputProfile = .display) throws -> CIImage {
         if url.pathExtension.lowercased() == "arw" {
-            guard let filter = CIRAWFilter(imageURL: url) else {
+            guard let filter = CIRAWFilter(imageURL: url.mediaFile) else {
                 throw LuttyError.message("macOS could not open this Sony RAW file.")
             }
             if filter.isLensCorrectionSupported, filter.isLensCorrectionEnabled != lensCorrection {
@@ -403,7 +404,7 @@ public struct GradeEngine: Sendable {
             }
             return image
         }
-        guard let image = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) else {
+        guard let image = CIImage(contentsOf: url.mediaFile, options: [.applyOrientationProperty: true]) else {
             throw LuttyError.message("Could not decode \(url.lastPathComponent).")
         }
         return image
@@ -423,7 +424,7 @@ public struct GradeEngine: Sendable {
         // older system might not have. An unknown option is ignored.
         let cacheImmediately = CIImageOption(rawValue: "kCIImageCacheImmediately")
         guard megabytes <= (hasLittleMemory ? 128 : 256) else { return image }
-        return CIImage(contentsOf: url, options: [.applyOrientationProperty: true, cacheImmediately: true]) ?? image
+        return CIImage(contentsOf: url.mediaFile, options: [.applyOrientationProperty: true, cacheImmediately: true]) ?? image
     }
 
     /// `sourceScale` is the size of `image` relative to the full-resolution source when a caller grades a reduced

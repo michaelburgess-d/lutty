@@ -1303,7 +1303,7 @@ extension Workspace {
                            GradeEngine.isVideo(job.source),
                            !exportGrade.timeline.hasRetimeEdits {
                             let prepared = try? await MediaFormats.prepareVideoWithWarnings(job.source)
-                            let asset = prepared?.makeAsset(preciseTiming: true) ?? AVURLAsset(url: job.source)
+                            let asset = prepared?.makeAsset(preciseTiming: true) ?? AVURLAsset(url: job.source.mediaFile)
                             if let track = try? await asset.loadTracks(withMediaType: .video).first {
                                 let fps = Double((try? await track.load(.nominalFrameRate)) ?? 0)
                                 let minFrame = try? await track.load(.minFrameDuration)

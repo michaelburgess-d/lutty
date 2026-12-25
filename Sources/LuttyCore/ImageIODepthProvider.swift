@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreImage
 import CoreVideo
 import Foundation
+import LuttyFoundation
 import ImageIO
 
 /// Reads camera-captured auxiliary depth or disparity maps embedded inside iPhone / ImageIO photos (Plan 94).
@@ -43,7 +44,7 @@ package struct ImageIODepthProvider: Sendable {
     /// or `nil` for videos and files without embedded depth data.
     package func availableDepthKind(for source: URL) -> AuxiliaryKind? {
         guard !GradeEngine.isVideo(source),
-              let imageSource = CGImageSourceCreateWithURL(source as CFURL, nil) else {
+              let imageSource = CGImageSourceCreateWithURL(source.mediaFile as CFURL, nil) else {
             return nil
         }
         let primaryIndex = CGImageSourceGetPrimaryImageIndex(imageSource)
@@ -66,7 +67,7 @@ package struct ImageIODepthProvider: Sendable {
     /// `UInt16` `[0, 65535]` where `0 = near` and `65535 = far`.
     package func depth(source: URL, targetSize: CGSize? = nil) -> DepthInferenceResult? {
         guard !GradeEngine.isVideo(source),
-              let imageSource = CGImageSourceCreateWithURL(source as CFURL, nil) else {
+              let imageSource = CGImageSourceCreateWithURL(source.mediaFile as CFURL, nil) else {
             return nil
         }
         let primaryIndex = CGImageSourceGetPrimaryImageIndex(imageSource)
@@ -85,7 +86,7 @@ package struct ImageIODepthProvider: Sendable {
             if let direct = Self.decodeAuxiliaryDictionary(auxDict, kind: kind, exifOrientation: exifOrientation) {
                 // Direct decode preserves exact Float16/Float32 disparity/depth values without tone clamping.
                 oriented = direct
-            } else if let ciAux = CIImage(contentsOf: source, options: [
+            } else if let ciAux = CIImage(contentsOf: source.mediaFile, options: [
                 kind.ciImageOption: true,
                 .applyOrientationProperty: true,
             ]), !ciAux.extent.isEmpty, !ciAux.extent.isInfinite {

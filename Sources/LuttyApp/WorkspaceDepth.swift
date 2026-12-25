@@ -359,7 +359,7 @@ extension Workspace {
         let detected: (isCinematic: Bool, fNumber: Double)? = await Task.detached(priority: .utility) {
             #if canImport(Cinematic)
             if #available(macOS 14.0, *) {
-                let avAsset = AVURLAsset(url: asset)
+                let avAsset = AVURLAsset(url: asset.mediaFile)
                 guard let info = try? await CNAssetInfo(asset: avAsset) else { return nil }
                 _ = info
                 return (true, 4.5)
