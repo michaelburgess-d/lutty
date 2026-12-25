@@ -13,6 +13,14 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 - **Drone clips:** Lutty offers to stabilise clips the drone already steadied, which makes them worse. Silent clips are marked down when finding Moments. Originals dragged out of Media still hold the location and serial number.
 - **Style & Send orders two cameras by file name,** not by the time taken. Being fixed on `stream/shoot`.
 
+## Lutty Snap for iPhone (Plan 190) · 25 December 2026
+
+- **Not tried on a phone:** speed, heat, colour, Photos access, gestures, large text, VoiceOver, the Action button and WhatsApp. `Scripts/snap/phone.py` is untested too.
+- **Making a clip may be slow:** on a busy Mac, 15 seconds of 4K HDR took 20 seconds. The target is 5 on the phone. Snap starts early to hide some of it.
+- **The trim screen** shows single frames and can't play the clip.
+- **Looks from the Mac by AirDrop** aren't built.
+- **A photo chosen with All Photos** when Photos access is refused isn't kept in Sent.
+
 ## Photos, iPhone and Copy for WhatsApp (Plan 191) · 25 December 2026
 
 - **Photos and iPhone sources:** check on a real iPhone and Photos library. The list is in [Plan 191](../Plans/191-iphone-to-mac-NEXT.md).

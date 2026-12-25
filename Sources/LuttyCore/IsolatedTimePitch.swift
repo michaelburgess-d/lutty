@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 import Foundation
 
 /// Pull-based time stretching for one source range at a time. Keep construction, rendering and
