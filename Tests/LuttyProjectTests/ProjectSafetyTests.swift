@@ -1089,6 +1089,27 @@ struct ProjectSafetyTests {
         }
     }
 
+    @Test func aCopyThatStopsHalfWayNeverCountsAsKept() async throws {
+        try await TempDirectory.withTemporaryDirectory(prefix: "lutty-shared-half") { dir in
+            let store = SharedHistoryStore(file: dir.appending(path: "state/shared.json"))
+            let photo = dir.appending(path: "photo.jpg")
+            try Self.write(Data(repeating: 7, count: 4096), to: photo)
+            let entry = try await Self.share(photo, in: store)
+            // The space is checked once the original is open and its size is known. Then half of it goes away.
+            await SharedOriginalCopies.drainPending(in: store, allowClone: false, minimumFreeBytes: 0, freeSpaceProvider: { _ in
+                _ = Darwin.truncate(photo.path, 2048)
+                return .max
+            })
+            #expect(try Data(contentsOf: photo).count == 2048)
+
+            let after = try #require(await store.item(id: entry.id))
+            #expect(after.keptCopyFileName == nil && after.keptCopySize == nil)
+            #expect(await store.resolveForOpen(after).hasKeptCopy == false)
+            #expect(await store.totalCopiesBytes() == 0)
+            #expect(try Self.files(in: store.originalsDirectory).isEmpty)
+        }
+    }
+
     @Test func aLockedOriginalGetsACopyThatCanBeRemoved() async throws {
         try await TempDirectory.withTemporaryDirectory(prefix: "lutty-shared-locked") { dir in
             let store = SharedHistoryStore(file: dir.appending(path: "state/shared.json"))
