@@ -236,9 +236,9 @@ struct ReplaceVoiceSheet: View {
         let normalised = Double(max(0, min(1, (controller.livePeakDBFS + 60) / 60)))
         return GeometryReader { proxy in
             ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 2)
+                Capsule()
                     .fill(LuttyTheme.elevated)
-                RoundedRectangle(cornerRadius: 2)
+                Capsule()
                     .fill(controller.livePeakDBFS >= -2 ? LuttyTheme.live : LuttyTheme.accent)
                     .frame(width: max(2, proxy.size.width * normalised))
             }
