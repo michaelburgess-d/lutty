@@ -198,7 +198,16 @@ public enum Enhance {
                     let tracks = try await asset.loadTracks(withMediaType: .audio)
                     try Task.checkCancellation()
                     guard !tracks.isEmpty else { return .noAudio }
-                    let analysis = try await AudioEditing.measureLoudness(for: asset, edits: edits)
+                    let analysis: AudioEditing.LoudnessAnalysis?
+                    if timeline.hasTransitions || timeline.changesShotLevels {
+                        // The cuts and shot volumes shape what the export delivers.
+                        let video = try await ExportVideoSource(source, timeline: timeline)
+                        analysis = try await AudioEditing.measureLoudness(
+                            for: asset, edits: edits, transitions: video.resolvedTransitions(for: timeline),
+                            levels: video.shotLevels)
+                    } else {
+                        analysis = try await AudioEditing.measureLoudness(for: asset, edits: edits)
+                    }
                     guard let integrated = analysis?.integratedLUFS, integrated.isFinite else { return .silent }
                     return .measured(integrated)
                 },

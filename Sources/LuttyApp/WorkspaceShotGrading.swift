@@ -137,7 +137,8 @@ extension Workspace {
     // MARK: - Single snapped-segment cache
 
     static func snappedSegmentsTimelineKey(_ timeline: TimelineEdits) -> TimelineEdits {
-        var key = timeline
+        // A volume moves no shot, so changing one keeps the snapped shots.
+        var key = timeline.withoutShotVolumes
         key.rippleDelete = true
         return key
     }

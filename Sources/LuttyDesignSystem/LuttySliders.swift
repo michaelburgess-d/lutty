@@ -15,10 +15,12 @@ package struct LuttySlider: View {
     package let readout: String
     package var resetTo: Double?
     package var accessibilityTitle: String?
+    package var accessibilityValue: String? = nil
     package var isOverridden = false
     package var defaultLabel: String? = nil
     package var onEditingChanged: (Bool) -> Void = { _ in }
     private var keyStep: Double?
+    private var optionKeyStep: Double? = nil
     private var unit: SliderValueUnit?
     private var curve = ValueTrack.Curve.linear
     private var marker: Double?
@@ -31,21 +33,25 @@ package struct LuttySlider: View {
 
     /// - Parameters:
     ///   - keyStep: One arrow press or scroll step. Defaults to `step`, or about a hundredth of the range.
+    ///   - optionKeyStep: Opt-in ⌥-arrow step. Nil leaves ⌥-arrows to the app.
     ///   - unit: Needed only when `readout` can be a word, such as "Off". Otherwise it comes from `readout`.
     ///   - curve: How travel maps to the value. Use `.logarithmic` for a rate.
     ///   - marker: A value to mark on the track, such as the one recorded with the clip.
+    ///   - accessibilityValue: Optional spoken value for VoiceOver, used in place of `readout`.
     package init(
         title: String,
         value: Binding<Double>,
         range: ClosedRange<Double>,
         step: Double? = nil,
         keyStep: Double? = nil,
+        optionKeyStep: Double? = nil,
         unit: SliderValueUnit? = nil,
         curve: ValueTrack.Curve = .linear,
         marker: Double? = nil,
         readout: String,
         resetTo: Double? = nil,
         accessibilityTitle: String? = nil,
+        accessibilityValue: String? = nil,
         isOverridden: Bool = false,
         defaultLabel: String? = nil,
         onEditingChanged: @escaping (Bool) -> Void = { _ in }
@@ -55,12 +61,14 @@ package struct LuttySlider: View {
         self.range = range
         self.step = step
         self.keyStep = keyStep
+        self.optionKeyStep = optionKeyStep
         self.unit = unit
         self.curve = curve
         self.marker = marker
         self.readout = readout
         self.resetTo = resetTo
         self.accessibilityTitle = accessibilityTitle
+        self.accessibilityValue = accessibilityValue
         self.isOverridden = isOverridden
         self.defaultLabel = defaultLabel
         self.onEditingChanged = onEditingChanged
@@ -108,6 +116,7 @@ package struct LuttySlider: View {
             track: ValueTrack(range: range, neutral: resetTo, curve: curve),
             step: step,
             keyStep: resolvedStep,
+            optionKeyStep: optionKeyStep,
             readout: readout,
             unit: unit,
             resetTo: resetTo,
@@ -140,8 +149,13 @@ package struct LuttySlider: View {
             LuttyValueEntryMessage(interaction: interaction)
         }
         .contentShape(Rectangle())
-        .luttyValueInput(interaction, focused: $isFocused, ringOutset: 4)
-        .luttyValueAccessibility(interaction, name: spec.name, readout: shown, canReset: spec.canReset)
+        .luttyValueInput(
+            interaction,
+            focused: $isFocused,
+            keys: optionKeyStep == nil ? [.arrows, .returnKey, .digits] : [.arrows, .modifiedArrows, .returnKey, .digits],
+            ringOutset: 4
+        )
+        .luttyValueAccessibility(interaction, name: spec.name, readout: accessibilityValue ?? shown, canReset: spec.canReset)
     }
 }
 

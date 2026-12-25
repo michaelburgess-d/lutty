@@ -118,11 +118,14 @@ package struct RetimedPlaybackCarrier: @unchecked Sendable {
         return (item, audio?.session)
     }
 
-    package func replacingAudio(edits: AudioEdits, analysis: AudioEditing.LoudnessAnalysis? = nil,
+    /// `levels` are the shots' volumes when they changed since the carrier was built.
+    package func replacingAudio(edits: AudioEdits, levels: ShotLevels? = nil, analysis: AudioEditing.LoudnessAnalysis? = nil,
                         waitsForRenderer: Bool = false, startingAt: CMTime = .zero)
         async throws -> (mix: AVAudioMix, session: AudioEditing.PlaybackSession)? {
         try Task.checkCancellation()
-        let audio = try await AudioEditing.playbackSession(for: playbackSource, edits: edits, analysis: analysis,
+        let audio = try await AudioEditing.playbackSession(for: playbackSource, edits: edits,
+                                                           levels: levels ?? ShotLevels(segments: snappedSegments),
+                                                           analysis: analysis,
                                                            waitsForRenderer: waitsForRenderer, startingAt: startingAt)
         try Task.checkCancellation()
         let parameters = audio?.mix.inputParameters ?? []

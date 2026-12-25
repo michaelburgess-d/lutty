@@ -460,11 +460,17 @@ struct VideoEditPanel: View {
             }
             if segment.isGap { return "Gap" }
             let name = SingleClipShotNaming.shotTitle(for: segment, in: segments)
-            if segment.ramp != nil { return "\(name) · Ramp" }
-            if let rate = segment.rationalRate, !rate.isUnit {
-                return "\(name) · \(Workspace.speedTitle(rate.value))"
+            var parts = [name]
+            if segment.ramp != nil {
+                parts.append("Ramp")
+            } else if let rate = segment.rationalRate, !rate.isUnit {
+                parts.append(Workspace.speedTitle(rate.value))
             }
-            return name
+            let volume = workspace.shotVolume(for: segment.id)
+            if volume != 0 {
+                parts.append(SingleClipShotNaming.formatVolume(volume))
+            }
+            return parts.joined(separator: " · ")
         }
 
         return LuttyDisclosure(
@@ -507,7 +513,7 @@ struct VideoEditPanel: View {
                         SelectedShotControls(workspace: workspace, segment: segment)
                     }
                 } else {
-                    LuttyRowNote("Select a shot or freeze frame on the timeline to adjust its speed, speed ramp, or freeze length.")
+                    LuttyRowNote("Select a shot or freeze frame on the timeline to adjust its speed, volume, speed ramp, or freeze length.")
                 }
             }
         }
@@ -629,6 +635,8 @@ private struct SelectedShotControls: View {
             }
             ShotSpeedEditor(workspace: workspace, segment: segment)
                 .id(segment.id)
+            LuttyDivider()
+            ShotVolumeControl(workspace: workspace, segment: segment)
             if workspace.canDeleteTimelineSegment {
                 Button("Delete Shot", role: .destructive) {
                     workspace.deleteTimelineShotWithConfirmation(segment.id)

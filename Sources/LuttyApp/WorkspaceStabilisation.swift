@@ -480,7 +480,7 @@ extension Workspace {
             || oldValue.cropRectangle != grade.cropRectangle
             || oldValue.customCropRatio != grade.customCropRatio
             || oldValue.geometry != grade.geometry
-        let timelineChanged = oldValue.timeline != grade.timeline
+        let timelineChanged = oldValue.timeline.withoutShotVolumes != grade.timeline.withoutShotVolumes
         guard stabChanged || framingChanged || timelineChanged else { return }
 
         if checkStabilisationSourceStaleness() { return }

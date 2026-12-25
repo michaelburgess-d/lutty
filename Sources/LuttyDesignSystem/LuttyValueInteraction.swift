@@ -90,6 +90,8 @@ struct LuttyValueSpec {
     var step: Double?
     /// One arrow press or one scroll step.
     let keyStep: Double
+    /// One ⌥-arrow press. Nil leaves ⌥-arrows to the app.
+    var optionKeyStep: Double? = nil
     var quantize: ((Double) -> Double)?
     var fineFactor = ValueDrag.fineFactor
     /// The value as the control shows it.
@@ -168,11 +170,13 @@ final class LuttyValueInteraction: ObservableObject {
     }
 
     /// Moves by whole steps, for keys, scrolling and VoiceOver.
-    func step(by steps: Int, from source: ValueGestureGroup.Source) {
+    func step(by steps: Int, stepSize: Double? = nil, from source: ValueGestureGroup.Source) {
         guard let spec, isEnabled, !isEntering, steps != 0 else { return }
         session.begin(source, reportingTo: spec.onEditingChanged)
-        set(SliderBehavior.nudge(spec.value.wrappedValue, by: steps, step: spec.keyStep, in: spec.track.range,
-                                 anchor: spec.track.neutral, quantize: spec.quantize))
+        let delta = stepSize ?? spec.keyStep
+        set(SliderBehavior.nudge(spec.value.wrappedValue, by: steps, step: delta, in: spec.track.range,
+                                 anchor: spec.track.neutral, quantize: spec.quantize),
+            exact: stepSize != nil && spec.quantize == nil)
     }
 
     /// What dragging and clicking do here, for the status bar.
@@ -283,9 +287,20 @@ final class LuttyValueInteraction: ObservableObject {
     // MARK: Keys
 
     func handle(_ press: KeyPress) -> KeyPress.Result {
-        guard let spec, !isEntering, press.modifiers.isDisjoint(with: [.command, .control, .option]),
-              let key = Self.valueKey(press),
-              let command = ValueKeyCommand.command(for: key, shift: press.modifiers.contains(.shift),
+        guard let spec, !isEntering, press.modifiers.isDisjoint(with: [.command, .control]),
+              let key = Self.valueKey(press) else { return .ignored }
+        if press.modifiers.contains(.option) {
+            guard let optionStep = spec.optionKeyStep, !press.modifiers.contains(.shift) else { return .ignored }
+            let direction: Int
+            switch key {
+            case .right, .up: direction = 1
+            case .left, .down: direction = -1
+            default: return .ignored
+            }
+            step(by: direction, stepSize: optionStep, from: .keyboard)
+            return .handled
+        }
+        guard let command = ValueKeyCommand.command(for: key, shift: press.modifiers.contains(.shift),
                                                     range: spec.track.range) else { return .ignored }
         switch command {
         case .step(let steps):
@@ -437,10 +452,11 @@ extension View {
 
     /// The same, for a control with one value.
     func luttyValueInput(_ interaction: LuttyValueInteraction, focused: FocusState<Bool>.Binding,
+                         keys: LuttyOwnedKeys = [.arrows, .returnKey, .digits],
                          ringOutset: CGFloat = 0,
                          cornerRadius: CGFloat = LuttyTheme.controlCornerRadius) -> some View {
         luttyValueInput(
-            focused: focused, ringOutset: ringOutset, cornerRadius: cornerRadius,
+            focused: focused, keys: keys, ringOutset: ringOutset, cornerRadius: cornerRadius,
             onKey: { interaction.handle($0) },
             onScroll: { interaction.step(by: $0, from: .scroll) },
             onHover: {
