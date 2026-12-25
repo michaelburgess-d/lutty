@@ -4570,7 +4570,10 @@
         "automation validate",
         "composite layout slot set",
         "composite layout style apply",
-        "composite regions set"
+        "composite regions set",
+        "composite annotation add",
+        "composite annotation edit",
+        "composite annotation remove"
       ],
       "status": "covered",
       "history": "n/a",
@@ -6296,7 +6299,11 @@
         "composite layout style apply",
         "composite regions detect",
         "composite regions list",
-        "composite regions set"
+        "composite regions set",
+        "composite annotation list",
+        "composite annotation add",
+        "composite annotation edit",
+        "composite annotation remove"
       ],
       "status": "covered",
       "history": "n/a",
@@ -9225,6 +9232,26 @@
     },
     {
       "id": "composite regions set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "composite annotation list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "composite annotation add",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "composite annotation edit",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "composite annotation remove",
       "inCapabilities": true,
       "inCLIdoc": true
     },

@@ -35,6 +35,14 @@ enum CompositeCommands {
             return try await regionsList(command)
         case "composite regions set":
             return try await regionsSet(command)
+        case "composite annotation list":
+            return try annotationList(command)
+        case "composite annotation add":
+            return try annotationAdd(command)
+        case "composite annotation edit":
+            return try annotationEdit(command)
+        case "composite annotation remove":
+            return try annotationRemove(command)
         case "composite new":
             return try await newProject(command)
         case "composite source":
@@ -759,7 +767,7 @@ enum CompositeCommands {
         }
     }
 
-    private static func emitCompositeWorkflowStep(_ step: AutomationCompositeStep, to rawPath: String) throws -> String {
+    static func emitCompositeWorkflowStep(_ step: AutomationCompositeStep, to rawPath: String) throws -> String {
         try emitCompositeWorkflowSteps([step], to: rawPath)
     }
 
@@ -873,7 +881,7 @@ enum CompositeCommands {
         return OptionalUpdate(value: rect)
     }
 
-    private static func parseNormalizedRect(_ raw: String, label: String) throws -> CompositeRect {
+    static func parseNormalizedRect(_ raw: String, label: String) throws -> CompositeRect {
         let parts = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard parts.count == 4,
               let x = Double(parts[0]), x.isFinite,
@@ -2906,7 +2914,7 @@ enum CompositeCommands {
         )
     }
 
-    private static func loadProject(at rawPath: String) throws -> (project: CompositeProject, url: URL) {
+    static func loadProject(at rawPath: String) throws -> (project: CompositeProject, url: URL) {
         let url = URL(fileURLWithPath: WorkspaceState.path(rawPath))
         do {
             return (try CompositeProject.load(from: url), url)
@@ -2917,7 +2925,7 @@ enum CompositeCommands {
         }
     }
 
-    private static func saveProject(_ project: CompositeProject, to url: URL) throws {
+    static func saveProject(_ project: CompositeProject, to url: URL) throws {
         do {
             try project.save(to: url)
         } catch let error as CompositeProjectError {

@@ -145,6 +145,7 @@ struct CompositeAnnotationsTimelineTrack: View {
                 .gesture(timingDrag(for: annotation, mode: .trimStart))
                 .accessibilityLabel("\(title), start time")
                 .accessibilityValue(LuttyTimeFormat.tenths(masterStart))
+                .optionTooltip("\(title) Start", detail: "Drag to change when this callout appears.")
 
             // Trailing trim handle (end time)
             Rectangle()
@@ -155,6 +156,7 @@ struct CompositeAnnotationsTimelineTrack: View {
                 .gesture(timingDrag(for: annotation, mode: .trimEnd))
                 .accessibilityLabel("\(title), end time")
                 .accessibilityValue(LuttyTimeFormat.tenths(masterEnd))
+                .optionTooltip("\(title) End", detail: "Drag to change when this callout ends.")
         }
         .frame(width: barW, height: barH, alignment: .leading)
         .offset(x: barX)

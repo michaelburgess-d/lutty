@@ -95,8 +95,11 @@ struct CompositeProjectTests {
 
         let url = dir.appendingPathComponent("project.json")
         try project.save(to: url)
+        let savedJSONText = try String(contentsOf: url, encoding: .utf8)
+        #expect(!savedJSONText.contains("\"annotations\""), "Unedited project JSON must omit empty annotations")
         let loaded = try CompositeProject.load(from: url)
         #expect(loaded == project)
+        #expect(loaded.annotations.isEmpty)
         #expect(loaded.layout(forID: "custom-duo") == customLayout)
         #expect(loaded.layout(forID: "presenter")?.number == 1)
         #expect(loaded.scene(at: 1.5)?.id == "s1")
@@ -201,6 +204,84 @@ struct CompositeProjectTests {
         try removedSlides.validate()
         #expect(removedSlides.source(forID: "slides") == nil)
         #expect(removedSlides.scenes.allSatisfy { $0.focusSourceID != "slides" && $0.secondarySourceID != "slides" })
+
+        // Timed teaching annotations: automatic step numbering in time order, single-step remove+renumber+undo,
+        // and source-removal cleanup.
+        let stepLate = CompositeAnnotation.makeDefault(
+            id: "step-late",
+            kind: .step,
+            anchor: .source(sourceID: "scr"),
+            startSeconds: 8.0,
+            durationSeconds: 2.0,
+            label: "Finish"
+        )
+        let stepEarly = CompositeAnnotation.makeDefault(
+            id: "step-early",
+            kind: .step,
+            anchor: .source(sourceID: "scr"),
+            startSeconds: 1.0,
+            durationSeconds: 2.0,
+            label: "Start"
+        )
+        let stepMid = CompositeAnnotation.makeDefault(
+            id: "step-mid",
+            kind: .step,
+            anchor: .canvas,
+            startSeconds: 4.0,
+            durationSeconds: 2.0,
+            label: "Middle"
+        )
+        let withSteps = initial
+            .addingAnnotation(stepLate)
+            .addingAnnotation(stepEarly)
+            .addingAnnotation(stepMid)
+        try withSteps.validate()
+        #expect(withSteps.annotationsOrderedByTime.map(\.id) == ["step-early", "step-mid", "step-late"])
+        #expect(withSteps.annotation(forID: "step-early")?.stepNumber == 1)
+        #expect(withSteps.annotation(forID: "step-mid")?.stepNumber == 2)
+        #expect(withSteps.annotation(forID: "step-late")?.stepNumber == 3)
+
+        // Removing step 1 renumbers the remaining steps in the same mutation and undoes in one Undo step.
+        final class AnnotationProjectBox: @unchecked Sendable {
+            var project: CompositeProject
+            init(_ project: CompositeProject) { self.project = project }
+        }
+        let box = AnnotationProjectBox(withSteps)
+        let undoManager = UndoManager()
+        undoManager.groupsByEvent = false
+        let beforeDelete = box.project
+        undoManager.beginUndoGrouping()
+        undoManager.setActionName("Delete Step")
+        undoManager.registerUndo(withTarget: box) { target in
+            target.project = beforeDelete
+        }
+        undoManager.endUndoGrouping()
+        box.project = box.project.removingAnnotation(id: "step-early")
+        try box.project.validate()
+        #expect(box.project.annotations.count == 2)
+        #expect(box.project.annotation(forID: "step-mid")?.stepNumber == 1)
+        #expect(box.project.annotation(forID: "step-late")?.stepNumber == 2)
+
+        undoManager.undo()
+        #expect(box.project == withSteps)
+        #expect(box.project.annotation(forID: "step-early")?.stepNumber == 1)
+        #expect(box.project.annotation(forID: "step-mid")?.stepNumber == 2)
+        #expect(box.project.annotation(forID: "step-late")?.stepNumber == 3)
+
+        // Moving step-late earlier renumbers all three in time order.
+        let movedEarlier = withSteps.updatingAnnotation(id: "step-late") { item in
+            item.startSeconds = 0.5
+            item.endSeconds = 2.5
+        }
+        #expect(movedEarlier.annotation(forID: "step-late")?.stepNumber == 1)
+        #expect(movedEarlier.annotation(forID: "step-early")?.stepNumber == 2)
+        #expect(movedEarlier.annotation(forID: "step-mid")?.stepNumber == 3)
+
+        // Removing a source removes annotations anchored to it and renumbers remaining canvas steps.
+        let withoutScr = withSteps.removingSource(id: "scr")
+        try withoutScr.validate()
+        #expect(withoutScr.annotations.map(\.id) == ["step-mid"])
+        #expect(withoutScr.annotation(forID: "step-mid")?.stepNumber == 1)
     }
     // MARK: Title cards
 
