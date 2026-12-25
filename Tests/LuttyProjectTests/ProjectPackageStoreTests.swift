@@ -256,6 +256,14 @@ struct ProjectPackageStoreTests {
             let subDir = externalDir.appending(path: "Second", directoryHint: .isDirectory)
             let photo2 = subDir.appending(path: "clip.png") // Deliberate basename collision!
             let styleURL = externalDir.appending(path: "MyLook.cube")
+            // Used by the Reel and the Composite, but not in the list of files.
+            let song = externalDir.appending(path: "song.m4a")
+            let screen = externalDir.appending(path: "Take/screen.mov")
+            for file in [song, screen] {
+                try FileManager.default.createDirectory(
+                    at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("sound".utf8).write(to: file)
+            }
 
             try Self.writeTinyPNG(at: photo1, rgba: (200, 80, 60, 255))
             try Self.writeTinyPNG(at: photo2, rgba: (60, 120, 220, 255))
@@ -272,6 +280,13 @@ struct ProjectPackageStoreTests {
             var batch = LibraryMutationBatch()
             batch.setEdit(LibrarySnapshot.Edit(look: "editorial-film", strength: 0.9), forFilePath: photo1.path)
             try await opened.libraryStore.saveMutations(batch)
+            var options = UnifyOptions()
+            options.audio.soundtrack = song
+            try ProjectPackageStore.saveUnifyState(
+                ProjectUnifyState(commit: UnifyCommit(files: [photo1], options: options)), in: packageURL)
+            try ProjectPackageStore.saveCompositeProject(CompositeProject(
+                name: "Archive", sources: [CompositeSource(id: "screen", path: "screen.mov", role: .screen)],
+                sourceSessionDirectory: screen.deletingLastPathComponent().path), in: packageURL)
 
             // Dry run must not create media/ or styles/ or mutate disk.
             let dryRun = try await ProjectPackageStore.consolidateMedia(
@@ -282,7 +297,7 @@ struct ProjectPackageStoreTests {
                 dryRun: true
             )
             #expect(dryRun.dryRun == true)
-            #expect(dryRun.copiedMediaCount == 2)
+            #expect(dryRun.copiedMediaCount == 4)
             #expect(dryRun.copiedStyleCount == 1)
             #expect(dryRun.bytesCopied > 0)
             #expect(!FileManager.default.fileExists(atPath: packageURL.appending(path: "media").path))
@@ -296,7 +311,7 @@ struct ProjectPackageStoreTests {
                 dryRun: false
             )
             #expect(result.dryRun == false)
-            #expect(result.copiedMediaCount == 2)
+            #expect(result.copiedMediaCount == 4)
             #expect(result.copiedStyleCount == 1)
             #expect(result.updatedManifest.mediaStorageMode == .managed)
             #expect(result.updatedManifest.mediaItems[0].packageRelativePath == "media/clip.png")
@@ -311,6 +326,12 @@ struct ProjectPackageStoreTests {
             let reopened = try await ProjectPackageStore.open(at: packageURL)
             #expect(reopened.resolvedMedia.count == 2)
             #expect(reopened.resolvedMedia.allSatisfy { $0.tier == .packageRelative })
+            #expect(reopened.unifyState?.commit.files.map(\.lastPathComponent) == ["clip.png"])
+            for path in [reopened.unifyState?.commit.options.audio.soundtrack?.path,
+                         reopened.compositeProject?.sources.first?.path] {
+                let copied = try #require(path)
+                #expect(try Data(contentsOf: URL(fileURLWithPath: copied)) == Data("sound".utf8))
+            }
 
             let consolidatedKey = LibraryPathKey.normalizedFilePath(
                 packageURL.appending(path: "media/clip.png").standardizedFileURL.path

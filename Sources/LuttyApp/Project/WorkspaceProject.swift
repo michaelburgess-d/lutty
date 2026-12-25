@@ -433,6 +433,7 @@ extension Workspace {
         let mountID = UUID()
         projectSession.mountID = mountID
         projectSession.relinks = ProjectPathRemap()
+        projectSession.relinkedFiles = [:]
         projectSession.activeLibraryStore = opened.libraryStore
         projectSession.lockHandle = lock
         projectSession.activeProject = ActiveProject(
@@ -2040,6 +2041,49 @@ extension Workspace {
         guard let project = projectSession.activeProject, !project.isReadOnly,
               let sidecars = currentProjectSidecars() else { return }
         try ProjectSidecarWriter.shared.write(sidecars, to: project.packageURL)
+        // With the edits written too, nothing names a relinked file by its old path any more.
+        guard sidecars.manifest.pendingMoves != nil, !hasDirtyLibrary else { return }
+        var manifest = sidecars.manifest
+        manifest.pendingMoves = nil
+        try ProjectSidecarWriter.shared.writeManifest(manifest, to: project.packageURL)
+        projectSession.activeProject?.manifest.pendingMoves = nil
+    }
+
+    // MARK: Relinked files
+
+    /// Lists relinked files in the project and writes that, before anything else is changed. If Lutty stops before the
+    /// edits, Reel and Composite are saved, opening the project finishes the move. Returns `false`, having said why and
+    /// with nothing changed, when it can't be written.
+    func saveRelinkedList(_ moves: ProjectPathRemap, doing: String, _ change: (inout ProjectManifest) -> Void) -> Bool {
+        guard let project = projectSession.activeProject else { return true }
+        syncManifestFromWorkspace()
+        guard var manifest = projectSession.activeProject?.manifest else { return true }
+        change(&manifest)
+        manifest.pendingMoves = (manifest.pendingMoves ?? ProjectPathRemap()).followed(by: moves)
+        do {
+            try ProjectSidecarWriter.shared.writeManifest(manifest, to: project.packageURL)
+        } catch {
+            report(error, doing: doing, unaffected: "The project and its saved edits are unchanged.")
+            return false
+        }
+        projectSession.activeProject?.manifest = manifest
+        return true
+    }
+
+    /// Saves everything that names a relinked file, so the project has nothing left to finish.
+    func finishSavingRelinkedFiles() {
+        scheduleLibraryWrite()
+        guard hasActiveProject else { return }
+        let mountID = projectSession.mountID
+        Task { @MainActor [weak self] in
+            guard let self, await flushLibrary() else { return }
+            await projectSession.prepareMediaRefs(for: media)
+            guard projectSession.mountID == mountID, canAutosaveProject else { return }
+            syncManifestFromWorkspace()
+            syncProjectExportConfigurationFromWorkspace()
+            // When this fails, the autosave that follows says so.
+            try? persistProjectSidecarsNow()
+        }
     }
 
     /// Whether an autosave may write now. While the project's media is copied in, its files are being rewritten; it

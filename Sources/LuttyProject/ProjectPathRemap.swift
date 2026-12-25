@@ -37,7 +37,14 @@ public struct ProjectPathRemap: Codable, Equatable, Sendable {
     public func followed(by next: ProjectPathRemap) -> ProjectPathRemap {
         var combined = next.files
         for (old, new) in files { combined[old] = next.newPath(for: new) ?? new }
-        return ProjectPathRemap(files: combined, packageMove: packageMove ?? next.packageMove)
+        guard let packageMove else { return ProjectPathRemap(files: combined, packageMove: next.packageMove) }
+        // Moved twice. A single file that left the package the second time is known by its first place too.
+        for (old, new) in next.files where old.hasPrefix(packageMove.to + "/") {
+            let first = packageMove.from + old.dropFirst(packageMove.to.count)
+            if files[first] == nil { combined[first] = new }
+        }
+        let end = next.packageMove.flatMap { $0.from == packageMove.to ? $0.to : nil } ?? packageMove.to
+        return ProjectPathRemap(files: combined, packageMove: PackageMove(from: packageMove.from, to: end))
     }
 
     /// The way back for the single files. When two old paths went to the same new one, a path in `preferred` wins.
@@ -80,6 +87,11 @@ public struct ProjectPathRemap: Codable, Equatable, Sendable {
         for index in next.sources.indices where !next.sources[index].path.hasPrefix("/") {
             if let path = newPath(for: next.sources[index].resolvedURL(relativeTo: folder).path) {
                 next.sources[index].path = path
+            }
+        }
+        for index in next.sources.indices where next.sources[index].pointerLogPath?.hasPrefix("/") == false {
+            if let log = next.sources[index].resolvedPointerLogURL(relativeTo: folder), let path = newPath(for: log.path) {
+                next.sources[index].pointerLogPath = path
             }
         }
         return try updated(next) ?? (next == composite ? nil : next)

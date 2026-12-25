@@ -2144,6 +2144,21 @@ final class CompositeWorkspace: ObservableObject {
         sourceWaveforms.removeValue(forKey: sourceID)
     }
 
+    /// Uses `file` wherever the project uses `source`'s own file, which can't be found.
+    func replaceMissingFile(of source: CompositeSource, with file: URL) {
+        let missing = resolvedURL(for: source).path
+        let file = file.standardizedFileURL.path
+        commit("Find File") { proj in
+            for index in proj.sources.indices where resolvedURL(for: proj.sources[index]).path == missing {
+                proj.sources[index].path = file
+            }
+        }
+        sourceWaveforms = sourceWaveforms.filter { id, _ in
+            project.sources.first { $0.id == id }.map { resolvedURL(for: $0).path != file } ?? true
+        }
+        probeAllSources()
+    }
+
     func setSourceRole(id sourceID: String, role: CompositeSourceRole) {
         guard let idx = project.sources.firstIndex(where: { $0.id == sourceID }) else { return }
         suggestedRoleSourceIDs.remove(sourceID)

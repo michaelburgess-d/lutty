@@ -388,15 +388,18 @@ public enum ProjectPackageStore: Sendable {
         try validateNotSymlinkIfPresent(at: editsURL, expectDirectory: false)
         let libraryStore = LibraryStore(file: editsURL, isReadOnly: readOnly)
 
-        let remap = ProjectPathRemap(
+        // Files relinked just before the project closed, which its edits may not have followed yet.
+        let relinked = manifest.pendingMoves ?? ProjectPathRemap()
+        let remap = relinked.followed(by: ProjectPathRemap(
             files: ProjectPathResolver.pathRemapping(from: resolvedMedia),
             packageMove: packageMove
-        )
+        ))
         var remappedEditCount = 0
 
         let originalManifest = manifest
         manifest.mediaItems = resolvedMedia.map(\.updatedRef)
         manifest.packagePath = storedPackagePath(standardizedPackage)
+        manifest.pendingMoves = nil
         if var folderRef = manifest.linkedFolder, let newFolderURL = resolvedLinkedFolder {
             let newFolderPath = LibraryPathKey.normalizedFolderPath(newFolderURL.path)
             let oldFolderPath = LibraryPathKey.normalizedFolderPath(folderRef.absolutePath)
@@ -431,6 +434,7 @@ public enum ProjectPackageStore: Sendable {
             isReadOnly: readOnly
         )
         do {
+            if !relinked.isEmpty { try relinked.applyRelink(to: &opened) }
             try remap.apply(to: &opened)
         } catch {
             throw ProjectError.ioFailed("Could not update where this project’s files are: \(error.localizedDescription)")
@@ -464,8 +468,8 @@ public enum ProjectPackageStore: Sendable {
             }
 
             // Last, because it records where the paths written above are.
-            if manifest != originalManifest {
-                try saveManifest(manifest, in: standardizedPackage)
+            if opened.manifest != originalManifest {
+                try saveManifest(opened.manifest, in: standardizedPackage)
             }
         }
         opened.remappedEditCount = remappedEditCount
@@ -779,13 +783,26 @@ public enum ProjectPackageStore: Sendable {
             in: stagingURL
         )
 
-        let replaced = overwrite ? try setAside(standardizedDestination) : nil
-        do {
-            try FileManager.default.moveItem(at: stagingURL, to: standardizedDestination)
-        } catch {
-            putBack(replaced, at: standardizedDestination)
-            throw ProjectError.ioFailed("Could not publish project to '\(standardizedDestination.lastPathComponent)': \(error.localizedDescription)")
+        // Media is copied in before the copy takes its place, so a full disk or a crash halfway leaves whatever is at
+        // the destination alone.
+        var movesInStaging = ProjectPathRemap()
+        var movedEditsInStaging = 0
+        if consolidateMedia {
+            let staged = try await open(at: stagingURL, readOnly: false)
+            do {
+                let consolidation = try await Self.consolidateMedia(
+                    in: stagingURL, libraryStore: staged.libraryStore, stylePaths: [], includeStyles: includeStyles)
+                movesInStaging = staged.pathRemap.followed(by: consolidation.pathRemap)
+                movedEditsInStaging = staged.remappedEditCount + consolidation.pathRemap.files.count
+            } catch {
+                await staged.libraryStore.retire()
+                throw error
+            }
+            await staged.libraryStore.checkpointAndClose()
         }
+        try Task.checkCancellation()
+
+        let replaced = try publish(stagingURL, at: standardizedDestination, overwrite: overwrite)
         stagingPublished = true
 
         var opened: OpenedProjectPackage
@@ -796,25 +813,8 @@ public enum ProjectPackageStore: Sendable {
             throw error
         }
         opened.replacedPackageURL = replaced
-        if consolidateMedia {
-            do {
-                let consolidation = try await Self.consolidateMedia(
-                    in: standardizedDestination,
-                    libraryStore: opened.libraryStore,
-                    stylePaths: [],
-                    includeStyles: includeStyles,
-                    dryRun: false
-                )
-                opened.manifest = consolidation.updatedManifest
-                try consolidation.pathRemap.apply(to: &opened)
-                opened.pathRemap = opened.pathRemap.followed(by: consolidation.pathRemap)
-                opened.resolvedMedia = ProjectPathResolver.resolve(
-                    mediaRefs: consolidation.updatedManifest.mediaItems, packageURL: standardizedDestination)
-            } catch {
-                await discardCopy(opened)
-                throw error
-            }
-        }
+        opened.pathRemap = movesInStaging.followed(by: opened.pathRemap)
+        opened.remappedEditCount += movedEditsInStaging
         if !keepsReplaced { finishReplacing(&opened) }
         return opened
     }
@@ -846,6 +846,34 @@ public enum ProjectPackageStore: Sendable {
         }
         finishReplacing(&project)
         return project
+    }
+
+    /// Puts a finished package at `destination`. With `overwrite` it trades places with a project already there in one
+    /// step, so there is a whole project at that address at every moment. Returns where the old one is now.
+    private static func publish(_ staged: URL, at destination: URL, overwrite: Bool) throws -> URL? {
+        if overwrite, FileStatIdentity.stat(at: destination) != nil {
+            let aside = destination.deletingLastPathComponent().appending(
+                path: ".lutty-replaced-\(UUID().uuidString).tmp", directoryHint: .isDirectory)
+            let swapped = staged.withUnsafeFileSystemRepresentation { from in
+                destination.withUnsafeFileSystemRepresentation { to in
+                    from.flatMap { from in to.map { renamex_np(from, $0, UInt32(RENAME_SWAP)) } } ?? -1
+                }
+            }
+            if swapped == 0 {
+                do { try FileManager.default.moveItem(at: staged, to: aside) } catch { return staged }
+                return aside
+            }
+        }
+        // Some disks can't swap two folders.
+        let replaced = overwrite ? try setAside(destination) : nil
+        do {
+            try FileManager.default.moveItem(at: staged, to: destination)
+        } catch {
+            putBack(replaced, at: destination)
+            throw ProjectError.ioFailed(
+                "Could not publish project to '\(destination.lastPathComponent)': \(error.localizedDescription)")
+        }
+        return replaced
     }
 
     /// Moves the project at `destination` out of the way, if there is one. `putBack` returns it.
@@ -957,6 +985,28 @@ public enum ProjectPackageStore: Sendable {
         var updatedRefs: [ProjectMediaRef] = []
         updatedRefs.reserveCapacity(manifest.mediaItems.count)
 
+        /// Copies one file in, and returns where it goes.
+        func copyIn(_ sourceFileURL: URL) throws -> (url: URL, name: String) {
+            try Task.checkCancellation()
+            let fileName = uniqueFileName(for: sourceFileURL.lastPathComponent, avoidingLowercased: &usedMediaNames)
+            let destURL = mediaDir.appending(path: fileName).standardizedFileURL
+            let fileBytes = regularFileSize(at: sourceFileURL)
+            if !dryRun {
+                try ensureNonSymlinkDirectory(at: mediaDir)
+                copies.append(destURL)
+                do {
+                    try FileManager.default.copyItem(at: sourceFileURL, to: destURL)
+                } catch {
+                    throw ProjectError.ioFailed(
+                        "Could not copy '\(sourceFileURL.lastPathComponent)' into project media: \(error.localizedDescription)"
+                    )
+                }
+            }
+            copiedMediaCount += 1
+            bytesCopied += fileBytes
+            return (destURL, fileName)
+        }
+
         for ref in manifest.mediaItems {
             let resolved = ProjectPathResolver.resolve(
                 mediaRef: ref,
@@ -974,25 +1024,8 @@ public enum ProjectPackageStore: Sendable {
                 continue
             }
 
-            let fileName = uniqueFileName(
-                for: sourceFileURL.lastPathComponent,
-                avoidingLowercased: &usedMediaNames
-            )
+            let (destURL, fileName) = try copyIn(sourceFileURL)
             let packageRel = "\(ProjectPackageLayout.mediaDirectoryName)/\(fileName)"
-            let destURL = mediaDir.appending(path: fileName).standardizedFileURL
-            let fileBytes = regularFileSize(at: sourceFileURL)
-
-            if !dryRun {
-                try ensureNonSymlinkDirectory(at: mediaDir)
-                copies.append(destURL)
-                do {
-                    try FileManager.default.copyItem(at: sourceFileURL, to: destURL)
-                } catch {
-                    throw ProjectError.ioFailed(
-                        "Could not copy '\(sourceFileURL.lastPathComponent)' into project media: \(error.localizedDescription)"
-                    )
-                }
-            }
 
             var updated = ref
             updated.packageRelativePath = packageRel
@@ -1013,9 +1046,13 @@ public enum ProjectPackageStore: Sendable {
             if !oldResolvedPath.isEmpty, oldResolvedPath != newNormalizedPath {
                 pathMapping[oldResolvedPath] = newNormalizedPath
             }
+        }
 
-            copiedMediaCount += 1
-            bytesCopied += fileBytes
+        // The music under a Reel, a Composite's sources and a scene's pictures needn't be in the list of files.
+        for file in try filesNamedBySidecars(in: standardizedPackage) {
+            let path = LibraryPathKey.normalizedFilePath(file.path)
+            guard pathMapping[path] == nil else { continue }
+            pathMapping[path] = LibraryPathKey.normalizedFilePath(try copyIn(file).url.path)
         }
 
         if includeStyles && !stylePaths.isEmpty {
@@ -1060,9 +1097,14 @@ public enum ProjectPackageStore: Sendable {
 
         if !dryRun {
             if !pathMapping.isEmpty {
+                // Closed after this, the project finishes the move when it is opened again.
+                var moving = manifest
+                moving.pendingMoves = ProjectPathRemap(files: pathMapping)
+                try saveManifest(moving, in: standardizedPackage)
                 do {
                     _ = try await libraryStore.remapFilePaths(pathMapping)
                 } catch {
+                    try saveManifest(original, in: standardizedPackage)
                     throw ProjectError.ioFailed("Could not remap edits after consolidating media: \(error.localizedDescription)")
                 }
 
@@ -1830,6 +1872,7 @@ public enum ProjectPackageStore: Sendable {
         }
 
         for entry in entries {
+            try Task.checkCancellation()
             let name = entry.lastPathComponent
             if isRoot {
                 if excludedRootNames.contains(name) { continue }
@@ -1916,7 +1959,7 @@ public enum ProjectPackageStore: Sendable {
         }
         if let composite = try readOptionalCompositeProject(
             from: packageURL.appending(path: ProjectPackageLayout.compositeProjectFileName)
-        ), let updated = try remap.updated(composite) {
+        ), let updated = try remap.updated(composite, relativeTo: compositeFolder(of: composite, in: packageURL)) {
             try saveCompositeProject(updated, in: packageURL)
         }
         if let state: ProjectRecordState = try readOptionalJSON(
@@ -1926,6 +1969,51 @@ public enum ProjectPackageStore: Sendable {
         ), let updated = try remap.updated(state) {
             try saveRecordState(updated, in: packageURL)
         }
+    }
+
+    /// The folder a Composite's sources are named from when they aren't full paths: the take they came from.
+    static func compositeFolder(of composite: CompositeProject?, in packageURL: URL) -> URL {
+        guard let folder = composite?.sourceSessionDirectory, folder.hasPrefix("/") else { return packageURL }
+        return URL(fileURLWithPath: folder, isDirectory: true)
+    }
+
+    /// Files outside the package that its Reel, Composite and Record setup use, other than styles, in a steady order.
+    private static func filesNamedBySidecars(in packageURL: URL) throws -> [URL] {
+        var named: Set<String> = []
+        func collect(_ value: LibraryJSONValue) {
+            switch value {
+            case .string(let text):
+                if text.hasPrefix("/") {
+                    named.insert(text)
+                } else if text.hasPrefix("file:///"), let url = URL(string: text) {
+                    named.insert(url.path)
+                } else if text.hasPrefix("{"),
+                          let nested = try? JSONDecoder().decode(LibraryJSONValue.self, from: Data(text.utf8)) {
+                    collect(nested)
+                }
+            case .array(let items): items.forEach(collect)
+            case .object(let fields): fields.values.forEach(collect)
+            case .bool, .int, .double, .null: break
+            }
+        }
+        for name in [ProjectPackageLayout.unifyStateFileName, ProjectPackageLayout.compositeProjectFileName,
+                     ProjectPackageLayout.recordStateFileName] {
+            if let json: LibraryJSONValue = try readOptionalJSON(
+                LibraryJSONValue.self, from: packageURL.appending(path: name), fileName: name) { collect(json) }
+        }
+        if let composite = try readOptionalCompositeProject(
+            from: packageURL.appending(path: ProjectPackageLayout.compositeProjectFileName)) {
+            let folder = compositeFolder(of: composite, in: packageURL)
+            for source in composite.sources {
+                named.insert(source.resolvedURL(relativeTo: folder).path)
+                if let log = source.resolvedPointerLogURL(relativeTo: folder) { named.insert(log.path) }
+            }
+        }
+        let inside = LibraryPathKey.normalizedFolderPath(packageURL.path) + "/"
+        let styleExtensions = Cube.supportedExtensions.subtracting(["png"])
+        return Set(named.map(LibraryPathKey.normalizedFilePath)).filter { path in
+            !path.hasPrefix(inside) && !styleExtensions.contains((path as NSString).pathExtension.lowercased())
+        }.sorted().map { URL(fileURLWithPath: $0) }.filter { regularFileSizeIfPresent(at: $0) != nil }
     }
 
     private static func makeSeededCompositeProject(name: String, mediaURLs: [URL]) -> CompositeProject {

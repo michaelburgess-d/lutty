@@ -166,6 +166,9 @@ public struct UnresolvedProjectMedia: Equatable, Sendable {
         loading.remove(key)
     }
 
+    /// A file the project lists that isn't on disk, such as one whose relinking was undone.
+    public mutating func markMissing(_ url: URL) { addMissing(LibraryPathKey.normalizedFilePath(url.path)) }
+
     private mutating func addMissing(_ path: String) {
         if !missing.contains(path) { missing.append(path) }
     }
