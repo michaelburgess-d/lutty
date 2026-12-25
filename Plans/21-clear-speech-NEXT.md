@@ -6,6 +6,8 @@ Use existing processing and separate music tracks. Do not require a transcriptio
 
 ## Steps
 
+**Steps 1 and 2 are written.** Music follows speech in Video, Reel and Composite, and **Level Dialogue** sets the shot volumes in one undoable step. Protecting music or applause by hand, and a list of clipped sections, are left out until someone needs them.
+
 1. Build a speech activity envelope from the chosen dialogue source, with manual protection for music or applause. Apply attack, hold and release to the music bus in edited time. Allow independent audio crossfade lengths and equal-power or linear fades without moving the picture cut. Constrain overlaps to available audio handles and explain any shortening.
 2. Offer **Level dialogue** with before/after loudness, gain limits, true-peak headroom and a list of unusually quiet or clipped sections. Measure speech only, avoiding gain boosts in silence. Present editable suggestions using [140](140-volume-for-each-shot-NEXT.md) where appropriate. Keep dialogue levelling separate from final programme normalisation.
 3. Evaluate a selected room-tone sample, conservative noise reduction and dereverberation against current Clearer Speech. Include dry/wet audition and a bypass. Compare speech clarity, pumping and consonant loss on real rooms before exposing experimental processing.

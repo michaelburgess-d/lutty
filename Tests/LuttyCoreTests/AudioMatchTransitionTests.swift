@@ -233,5 +233,36 @@ struct AudioMatchTransitionMediaTests {
         #expect(silenced)
         keys.append(try key(silent))
         #expect(Set(keys).count == keys.count)
+
+        // TimelineTimeMap profiling caches through AnalysisCache and invalidates when edited timing changes.
+        let trimA = TimelineTimeMap(
+            segments: [
+                TimelineSegment(
+                    kind: .clip,
+                    startTime: .zero,
+                    endTime: CMTime(value: 4, timescale: 10),
+                    sourceStartTime: CMTime(value: 2, timescale: 10),
+                    sourceEndTime: CMTime(value: 6, timescale: 10)
+                ),
+            ],
+            sourceDuration: duration
+        )
+        let trimB = TimelineTimeMap(
+            segments: [
+                TimelineSegment(
+                    kind: .clip,
+                    startTime: .zero,
+                    endTime: CMTime(value: 4, timescale: 10),
+                    sourceStartTime: .zero,
+                    sourceEndTime: CMTime(value: 4, timescale: 10)
+                ),
+            ],
+            sourceDuration: duration
+        )
+        let firstMap = try await AudioMatchProfiler.profile(url: source, timeMap: trimA, cache: cache)
+        let cachedMap = try await AudioMatchProfiler.profile(url: source, timeMap: trimA, cache: cache)
+        let changedMap = try await AudioMatchProfiler.profile(url: source, timeMap: trimB, cache: cache)
+        #expect(!firstMap.cacheHit && cachedMap.cacheHit && cachedMap.profile == firstMap.profile)
+        #expect(!changedMap.cacheHit && changedMap.profile != firstMap.profile)
     }
 }

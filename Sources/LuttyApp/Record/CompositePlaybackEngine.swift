@@ -85,6 +85,8 @@ final class CompositePlaybackEngine: ObservableObject {
     @Published private(set) var playbackRate: Double = 1.0
     @Published private(set) var isLoading = false
     @Published private(set) var loadError: String?
+    /// Whether some sound still plays without its edits, for long enough to say so.
+    @Published private(set) var isPreparingSound = false
     @Published private(set) var halfScaleActive = false
     @Published private(set) var activeSceneID: String?
 
@@ -262,8 +264,15 @@ final class CompositePlaybackEngine: ObservableObject {
     private let teardownBox = TeardownBox()
     private var playAnchorHostTime: CFTimeInterval = 0
     private var playAnchorMasterTime: Double = 0
-    /// The sound of clips whose cuts have a transition, which the picture players can't mix.
+    /// The sound of clips with edits, which the picture players can't play.
     private let editedSound = CompositeEditedSoundPlayer()
+    /// Set while the music doesn't follow the speech yet.
+    var isMeasuringSpeech = false {
+        didSet { if isMeasuringSpeech != oldValue { updatePreparingSound() } }
+    }
+    private var preparingSoundTask: Task<Void, Never>?
+    /// Why a source's file couldn't be opened.
+    private var sourceError: String? { didSet { showError() } }
 
     weak var metalView: CompositeCanvasMTKView?
 
@@ -281,9 +290,29 @@ final class CompositePlaybackEngine: ObservableObject {
             guard let self, self.isPlaying, self.playbackRate > 0 else { return }
             self.syncPlayersDuringPlayback(at: self.currentTime)
         }
-        editedSound.onFailure = { [weak self] text in
-            guard let self, self.loadError == nil else { return }
-            self.loadError = text
+        editedSound.onFailureChange = { [weak self] in self?.showError() }
+        editedSound.onPreparingChange = { [weak self] in self?.updatePreparingSound() }
+    }
+
+    /// Shows a file that can't be opened before a sound that can't be played.
+    private func showError() {
+        let shown = sourceError ?? editedSound.failure
+        if loadError != shown { loadError = shown }
+    }
+
+    private func updatePreparingSound() {
+        guard editedSound.isPreparing || isMeasuringSpeech else {
+            preparingSoundTask?.cancel()
+            preparingSoundTask = nil
+            if isPreparingSound { isPreparingSound = false }
+            return
+        }
+        guard preparingSoundTask == nil else { return }
+        preparingSoundTask = Task { [weak self] in
+            // Most sounds are ready at once, and the message shouldn't flash.
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            self?.isPreparingSound = true
         }
     }
 
@@ -320,7 +349,7 @@ final class CompositePlaybackEngine: ObservableObject {
             currentTime = 0
             if halfScaleActive { halfScaleActive = false }
             if activeSceneID != nil { activeSceneID = nil }
-            if loadError != nil { loadError = nil }
+            sourceError = nil
             requestRedraw()
             return
         }
@@ -488,8 +517,13 @@ final class CompositePlaybackEngine: ObservableObject {
         loadTask = nil
         if isLoading { isLoading = false }
 
+        // A file that couldn't be opened is tried again below, so an old message never outlives its source.
+        sourceError = nil
+
         if channelsNeedingLoad.isEmpty && stillsNeedingLoad.isEmpty && cardImagesNeedingLoad.isEmpty && !layoutAssetsNeedLoad {
-            if !isPlaying {
+            if isPlaying, playbackRate > 0 {
+                syncPlayersDuringPlayback(at: currentTime)
+            } else if !isPlaying {
                 syncPlayersForScrub(at: currentTime)
             }
             bumpThumbnailRevision()
@@ -498,7 +532,6 @@ final class CompositePlaybackEngine: ObservableObject {
         }
 
         if !isLoading { isLoading = true }
-        if loadError != nil { loadError = nil }
 
         let engineRef = engine
         let voicesSnapshot = voicesByID
@@ -603,8 +636,7 @@ final class CompositePlaybackEngine: ObservableObject {
             }
 
             if self.isLoading { self.isLoading = false }
-            let shownError = firstError ?? self.editedSound.failure
-            if self.loadError != shownError { self.loadError = shownError }
+            self.sourceError = firstError
             if self.isPlaying {
                 self.syncPlayersDuringPlayback(at: self.currentTime)
             } else {
@@ -1538,7 +1570,7 @@ final class CompositePlaybackEngine: ObservableObject {
         if let voice {
             channel.audioActive = true
             channel.audioVolume = Float(min(2.0, max(0.0, voice.baseGain)))
-            channel.player.isMuted = false
+            channel.player.isMuted = editedSound.carries(voice.sourceID)
             channel.player.volume = channel.audioVolume
         } else {
             channel.audioActive = false

@@ -44,7 +44,7 @@ Not in this round: the 30-minute recording check and the camera, drone and phone
 - **Implementation and research:** `delegate_task` to `antigravity_gemini_200` (gemini-200), model `gemini-4-neon`, `thought_level: high`. If it runs out of quota, use the same model on `antigravity` (gemini-80).
 - **Code review:** the same model at `thought_level: xhigh`, once per milestone, on the whole milestone diff. One round of fixes, then merge.
 - **UI design and UI review:** `delegate_task` to `claudeAgent_claude_mjb`, model `claude-opus-5-6`, `effort: high`. One design brief before building a new surface, against `Docs/UX-CRITERIA.md` and `Docs/DESIGN-GUIDE.md`. Only for new or redesigned screens, one review of real screenshots. **Only the coordinator opens Lutty**, including the hidden `lutty_ui.py` copies, and only on a merged, tested build. It sends you the screenshots. Say in your report which screens you need.
-- If both Gemini accounts are out of quota, tell the coordinator. Don't switch models.
+- **If both Gemini accounts are out of quota, use Claude Opus 5.6 high** (`claudeAgent_claude_mjb`, `claude-opus-5-6`, `effort: high`) for writing and code review, so work never stops (owner, 25 December 2026). Keep it to one writer per stream, plus a review that is holding up a READY, because the managers share that account. Start new work on gemini-200 again as soon as it resets.
 
 ## Keep moving
 

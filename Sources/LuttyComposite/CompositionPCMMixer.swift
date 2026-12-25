@@ -44,6 +44,13 @@ public struct CompositionGainEnvelope: Equatable, Hashable, Codable, Sendable {
             .map(\.element)
     }
 
+    /// Creates a piecewise-linear gain envelope directly from a shared `SpeechDuckingEnvelope`.
+    public init(_ speechEnvelope: SpeechDuckingEnvelope) {
+        self.init(keyframes: speechEnvelope.knots.map {
+            CompositionGainKeyframe(timeSeconds: $0.timeSeconds, gain: $0.gain)
+        })
+    }
+
     /// Evaluates the linear gain at `masterTimeSeconds`.
     /// Empty envelopes return `1.0`; times outside the keyframe span hold the nearest endpoint.
     public func gain(at masterTimeSeconds: Double) -> Double {
@@ -97,7 +104,7 @@ public struct CompositionAudioVoice: Equatable, Sendable {
     public let gainEnvelope: CompositionGainEnvelope
     /// Constant linear trim multiplied with `gainEnvelope` and fades (default `1.0`).
     public let baseGain: Double
-    /// Pre-measured loudness normalization linear gain passed to `AudioExportRenderer` (default `1.0`).
+    /// Linear gain passed to `AudioExportRenderer` (default `1.0`). With Normalise Loudness on, the mixer measures its own.
     public let normalizedGain: Double
     /// Linear fade-in duration in seconds from the start of the voice's master span.
     public let fadeInDuration: Double
@@ -635,11 +642,14 @@ public final class CompositionAudioMixer: CompositionAudioProvider, @unchecked S
                 sourceChannels: sourceChannels,
                 layoutData: sourceLayout
             )
+            let normalizedGain = voice.audioEdits.normalizeLoudness
+                ? try await AudioVoiceGain.gain(of: track, in: asset, url: voice.url, timeMap: voice.timeMap, edits: voice.audioEdits)
+                : voice.normalizedGain
             // Per-voice DSP & channel upmix/downmix via `AudioExportRenderer`;
             // master true-peak limiting runs once on the final summed stereo bus.
             let renderer = try AudioExportRenderer(
                 edits: voice.audioEdits,
-                gain: voice.normalizedGain,
+                gain: normalizedGain,
                 delivery: delivery,
                 channelLabels: channelLabels,
                 limits: false,
