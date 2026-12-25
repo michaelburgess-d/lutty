@@ -2,6 +2,7 @@ import CoreMedia
 import Darwin
 import Foundation
 import LuttyCore
+import LuttyFoundation
 import LuttyUnify
 import LuttyComposite
 import LuttyProject
@@ -577,6 +578,9 @@ enum ProjectCommands {
     private static func mediaRelink(_ command: Invocation, projectPath: String) async throws -> [String: Any] {
         let rawOld = command.arguments[0]
         let oldNormalized = LibraryPathKey.normalizedFilePath(WorkspaceState.path(rawOld))
+        if VirtualCopyKey.isCopy(oldNormalized) {
+            throw CLIError.failed("E_MEDIA", "A virtual copy can’t be relinked on its own. Relink its file instead.")
+        }
         let newNormalized = LibraryPathKey.normalizedFilePath(WorkspaceState.path(command.arguments[1]))
         let newURL = URL(fileURLWithPath: newNormalized)
 
@@ -1085,7 +1089,7 @@ enum ProjectCommands {
                 settings: spec.presetSettings
             )
             guard !formats.isEmpty else {
-                throw CLIError.failed("E_EXPORT", "Preset '\(spec.presetID)' does not support \(sourceURL.lastPathComponent).")
+                throw CLIError.failed("E_EXPORT", "Preset '\(spec.presetID)' does not support \(sourceURL.itemName).")
             }
             if explicitOutputFileURL != nil, formats.count > 1 {
                 throw CLIError.usage("Preset '\(spec.presetID)' writes multiple files; use --destination DIR instead of a single OUTPUT file.")
@@ -1118,7 +1122,7 @@ enum ProjectCommands {
                     } else {
                         rawDest = destinationDirURL.appending(path: "\(baseStem).\(ext)")
                     }
-                    targetURL = overwrite ? rawDest : names.allocate(rawDest)
+                    targetURL = names.allocate(rawDest, overwritingExisting: overwrite)
                 }
 
                 let published = try await runProductionExportWithOverwrite(

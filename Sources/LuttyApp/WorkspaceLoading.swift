@@ -4,6 +4,7 @@ import Combine
 import Darwin
 import ImageIO
 import LuttyCore
+import LuttyFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 import LuttyGeneration
@@ -1220,7 +1221,7 @@ extension Workspace {
         exportReelCover = grade.reelCover != nil
         ensureTextTokenMetadata(for: url)
         // A missing style file keeps its loaded tables; say so rather than replacing the warning with the file name.
-        status = styleWarning ?? missingStyleWarning(for: grade) ?? url.lastPathComponent
+        status = styleWarning ?? missingStyleWarning(for: grade) ?? url.itemName
         if isVideo { loadVideo(url) } else { loadStill(url) }
     }
 

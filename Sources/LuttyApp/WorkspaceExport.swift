@@ -4,6 +4,7 @@ import Combine
 import Darwin
 import ImageIO
 import LuttyCore
+import LuttyFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 import LuttyUnify
@@ -265,7 +266,7 @@ extension Workspace {
         let packageURL = activeProject?.packageURL
         let isScratch = activeProject?.isScratch ?? true
         let scoped = exportScopedURLs(for: scope)
-        let scopedFiles = scoped.map { ProjectExportScopedFile(name: $0.lastPathComponent, isVideo: GradeEngine.isVideo($0)) }
+        let scopedFiles = scoped.map { ProjectExportScopedFile(name: $0.itemName, isVideo: GradeEngine.isVideo($0)) }
         let set = selectedExportSet
         let setOutputs = set.map { exportSetCompatibleOutputCount($0, in: scoped) } ?? 0
         let targetURL = scope == .current ? (selection ?? media.first) : (scoped.first ?? selection ?? media.first)
