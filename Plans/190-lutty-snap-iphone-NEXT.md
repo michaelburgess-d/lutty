@@ -79,7 +79,7 @@ Snap remembers the last 200 items shared, with their look, shape and trim, in **
 Each stage ends with something the owner can use or decide on.
 
 **0. Prove it.** Throwaway code, two questions:
-1. Does `LuttyCore` build for iOS and draw one look on one iPhone photo as the Mac does? The main risk is its Core Image kernels, which are written as text. Apple deprecated that in iOS 12, and whether iOS still runs all of them needs a real phone. Run all of about 72 of them on the phone, because one look can pass while others fail. If any fail, bring forward the compiled kernels already approved in `DECISIONS.md` section 2.
+1. Does `LuttyCore` build for iOS and draw one look on one iPhone photo as the Mac does? The main risk is its Core Image kernels, which are written as text. Apple deprecated that in iOS 12, and whether iOS still runs all of them needs a real phone. Run all of about 72 of them on the phone, because one look can pass while others fail. If any fail, bring forward the compiled kernels already approved in `DECISIONS.md` section 4.
 2. How long does a 15-second 4K HDR clip take on the phone, and how hot does it get?
 
 **1. Snap and send.** Newest photo, looks, Auto, strength, Share, Save to Photos. Opening from the Action button, using an App Shortcut. Record what was shared from here on, so that items from the trial can be found again when **Sent** arrives in stage 3.
@@ -120,7 +120,7 @@ The Sony part starts after the two-week trial, if it goes well. It adds one more
 - **Awkward input:** Portrait, Live, 48 megapixels, a sideways clip, slow motion, Dolby Vision, an item only in iCloud with no signal, a photo the phone is still processing, and full storage.
 - **Interrupted:** a call, a locked phone or another app during an export. Coming back finds the same item and choices.
 - **Everyone:** VoiceOver, large text, and every swipe has a button.
-- **Bounded tests only** for crop, trim times, private tags and the Sent list. The Mac's limit of 720 tests stands.
+- **Bounded tests only** for crop, trim times, private tags and the Sent list. Tests have a time limit, not a number limit.
 
 ## Done when
 
@@ -131,4 +131,4 @@ The Sony part starts after the two-week trial, if it goes well. It adds one more
 
 ## Sources
 
-Read on 25 December 2026: Apple on [free and paid accounts](https://developer.apple.com/support/compare-memberships/), [limited Photos access](https://developer.apple.com/documentation/photokit/delivering-an-enhanced-privacy-experience-in-your-photos-app), [asking before changing Photos](https://developer.apple.com/documentation/photokit/requesting-changes-to-the-photo-library), [kernels written as text](https://developer.apple.com/documentation/coreimage/cicolorkernel/init(source:)) and [how an App Intent opens an app](https://developer.apple.com/documentation/appintents/intentmodes); developer reports of the [120 MB limit](https://developer.apple.com/forums/thread/115259); WhatsApp on [HD photos and videos](https://faq.whatsapp.com/759301289012856/). Earlier research is in [snap-and-share](sony-a7c2/research/snap-and-share.md).
+Read on 25 December 2026: Apple on [free and paid accounts](https://developer.apple.com/support/compare-memberships/), [limited Photos access](https://developer.apple.com/documentation/photokit/delivering-an-enhanced-privacy-experience-in-your-photos-app), [asking before changing Photos](https://developer.apple.com/documentation/photokit/requesting-changes-to-the-photo-library), [kernels written as text](https://developer.apple.com/documentation/coreimage/cicolorkernel/init(source:)) and [how an App Intent opens an app](https://developer.apple.com/documentation/appintents/intentmodes); developer reports of the [120 MB limit](https://developer.apple.com/forums/thread/115259); WhatsApp on [HD photos and videos](https://faq.whatsapp.com/759301289012856/). Earlier Sony notes are in [sony-a7c2/README.md](sony-a7c2/README.md) and [iphone-app.md](sony-a7c2/iphone-app.md).

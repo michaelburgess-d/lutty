@@ -41,7 +41,7 @@ BUILD = ROOT / ".build" / "ui-capture"
 DYLIB = BUILD / "libLuttyUICapture.dylib"
 AX = BUILD / "lutty-ax"
 SESSION = BUILD / "session.json"
-DEFAULT_APP = Path("/Volumes/Shared/lutty/Lutty.app")
+DEFAULT_APP = ROOT / "dist" / "Lutty.app"
 DEFAULT_OUT = BUILD / "capture"
 
 
@@ -973,7 +973,7 @@ class Tour:
                  "with [disabled], [✓] and shortcuts. ax/ holds the accessibility tree for each state, including",
                  "every control's tooltip (h=) and value (v=). Camera and microphone report 'not determined'.",
                  "crops/ holds full-resolution crops of the inspector column and the tray for each state.",
-                 "Every shot is the normal 1710x1073-point window; '--expanded-pN' states page through the",
+                 "Every shot is the 1440x900-point window unless --window says otherwise; '--expanded-pN' states page through the",
                  "inspector with every section (and nested sub-section) open.", "",
                  "| State | What | Screenshot | Menus |", "|---|---|---|---|"]
         for m in self.manifest:
