@@ -575,6 +575,10 @@ Photos gives the edited version of a photo and the still of a Live Photo. Screen
 
 macOS gives access to Photos to the app that started the command, such as the terminal. If that app gives no reason for reading Photos, macOS refuses and the command ends with `E_PHOTOS_ACCESS`. Use `--from iphone`, or choose Photos on the Camera page.
 
+Without a terminal, these commands never wait for the permission question: until access has been given, they end at once with `E_PHOTOS_ACCESS`. If macOS shares only selected photos, `photos list` says `"access": "limited"`.
+
+`camera latest --from photos|iphone` uses the HEIC or JPEG beside a RAW file from another maker, such as ProRAW DNG. If there is only such a RAW file, it stops before copying. `photos fetch` copies it.
+
 Errors specific to these commands: `E_PHOTOS_ACCESS`, `E_PHOTOS`, `E_NO_IPHONE`, `E_IPHONE_LOCKED` and `E_IPHONE`. They can also give `E_NO_PHOTO` and `E_DISCONNECTED`.
 
 With any `LUTTY_CAMERA` value, a made-up roll stands in for Photos and the iPhone. `LUTTY_PHOTOS=refused` makes Photos refuse access and the iPhone locked.
