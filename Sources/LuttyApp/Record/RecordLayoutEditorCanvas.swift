@@ -17,6 +17,8 @@ struct RecordLayoutStudioToolbar: View {
     var onDoneStudio: (() -> Void)? = nil
     /// Off where the inspector's Scene section already shows every layout, so there is one place to choose.
     var showsLayoutMenu = true
+    /// Optional Composite workspace whose draft comparison and change-review controls mount in the trailing strip.
+    var compositeDraft: CompositeWorkspace? = nil
     /// Optional Composite teaching callout placement handler (Highlight, Arrow, Step).
     var onAddAnnotation: ((CompositeAnnotationKind) -> Void)? = nil
 
@@ -185,6 +187,10 @@ struct RecordLayoutStudioToolbar: View {
                                detail: studio.isLocked(selectedID) ? "Let the selected part move again." : "Keep the selected part where it is.")
             }
         } trailing: {
+            if let compositeDraft {
+                CompositeDraftToolbarControls(composite: compositeDraft)
+            }
+
             if let paused = previewPaused, let toggle = onTogglePreviewPaused {
                 PreviewTopStripButton(
                     paused ? "Resume" : "Pause",

@@ -20,7 +20,7 @@ from .fixtures import (
     write_solid_rgba_png,
     write_tone_wav,
 )
-from .harness import CLI, ROOT, cli_path, probe, scenario
+from .harness import CLI, ROOT, cli_path, digest, probe, scenario
 
 
 @scenario(name="record_cli", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("record",))
@@ -1619,6 +1619,86 @@ def composite_cli(cli, root):
     # Duplicate camera audio must not appear alongside voice in planned audio voices
     voice_ids = [v["sourceID"] for v in handover_plan["audioVoices"]]
     assert voice_ids == ["voice"], handover_plan["audioVoices"]
+
+    # 9b. composite draft --session FOLDER: improved draft preserves originals, layout, cues, and lists changes
+    draft_take_dir = root / "Draft Take"
+    shutil.copytree(take_dir, draft_take_dir)
+    # Place the layout cue (0.60 s) and mark (0.80 s) inside the spoken span so both scenes survive leading trim.
+    draft_manifest = json.loads((draft_take_dir / "session.json").read_text())
+    draft_manifest["cues"] = [
+        {"kind": {"kind": "layout", "number": 3}, "clockNanoseconds": 1600000000},
+        {"kind": {"kind": "content-start", "index": 0}, "clockNanoseconds": 1700000000},
+        {"kind": {"kind": "mark"}, "clockNanoseconds": 1800000000},
+    ]
+    (draft_take_dir / "session.json").write_text(json.dumps(draft_manifest))
+    # Replace voice.wav with 0.45 s silence + 0.70 s 440 Hz tone + 0.45 s silence (1.6 s total)
+    subprocess.run(
+        [
+            "ffmpeg", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=0.45",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=0.70",
+            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=0.45",
+            "-filter_complex", "[0:a][1:a][2:a]concat=n=3:v=0:a=1[a]",
+            "-map", "[a]",
+            "-c:a", "pcm_s16le",
+            str(draft_take_dir / "voice.wav"),
+        ],
+        check=True,
+        timeout=30,
+    )
+    original_digests = {
+        name: digest(draft_take_dir / name)
+        for name in ("camera.mov", "screen.mov", "voice.wav", "session.json")
+    }
+
+    draft_proj = root / "draft.composite.json"
+    draft_preview = cli.call(
+        "composite", "draft", draft_proj,
+        "--session", draft_take_dir,
+        "--changes-only",
+        without_workspace=True,
+    )
+    assert draft_preview["written"] is False and not draft_proj.exists(), draft_preview
+    preview_kinds = {c["kind"] for c in draft_preview["changes"]}
+    assert {"speech-cleanup", "trim-leading-silence", "trim-trailing-silence"} <= preview_kinds, draft_preview
+
+    draft_wf = root / "draft.luttyworkflow"
+    draft_res = cli.call(
+        "composite", "draft", draft_proj,
+        "--session", draft_take_dir,
+        "--emit-workflow", draft_wf,
+        without_workspace=True,
+    )
+    assert draft_res["written"] is True and draft_proj.is_file() and draft_wf.is_file(), draft_res
+    for name, before_sha in original_digests.items():
+        assert digest(draft_take_dir / name) == before_sha, f"original take file modified: {name}"
+    d_sources = {s["id"]: s for s in draft_res["project"]["sources"]}
+    assert d_sources["voice"]["audioEdits"]["voiceMode"] == "isolate", d_sources["voice"]
+    assert d_sources["voice"]["audioEdits"]["normalizeLoudness"] is True, d_sources["voice"]
+    assert d_sources["voice"].get("trimStartSeconds", 0) > 0, d_sources["voice"]
+    assert d_sources["voice"].get("trimEndSeconds", 0) > d_sources["voice"]["trimStartSeconds"], d_sources["voice"]
+    assert [s["layoutID"] for s in draft_res["project"]["scenes"]] == ["presenter", "side-by-side"], draft_res["project"]["scenes"]
+    assert len(draft_res["project"]["marks"]) == 1, draft_res["project"]["marks"]
+
+    draft_wf_check = cli.call("automation", "validate", draft_wf, without_workspace=True)
+    assert len(draft_wf_check["compositeSteps"]) == 1, draft_wf_check
+
+    draft_plan = cli.call("composite", "plan", draft_proj, without_workspace=True)
+    assert [v["sourceID"] for v in draft_plan["audioVoices"]] == ["voice"], draft_plan["audioVoices"]
+    assert draft_plan["durationSeconds"] < handover_plan["durationSeconds"], (draft_plan, handover_plan)
+
+    draft_no_trim = root / "draft-no-trim.composite.json"
+    no_trim_res = cli.call(
+        "composite", "draft", draft_no_trim,
+        "--session", draft_take_dir,
+        "--disable", "trim-leading-silence,trim-trailing-silence",
+        without_workspace=True,
+    )
+    no_trim_kinds = {c["kind"] for c in no_trim_res["changes"]}
+    assert "speech-cleanup" in no_trim_kinds, no_trim_res
+    assert "trim-leading-silence" not in no_trim_kinds and "trim-trailing-silence" not in no_trim_kinds, no_trim_res
+    nt_sources = {s["id"]: s for s in no_trim_res["project"]["sources"]}
+    assert nt_sources["voice"].get("trimStartSeconds") is None and nt_sources["voice"].get("trimEndSeconds") is None, nt_sources["voice"]
 
     # 10. view page record --section composite|capture|stream
     view_comp = cli.call("view", "page", "record", "--section", "composite")

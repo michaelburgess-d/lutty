@@ -82,6 +82,16 @@ struct CompositeTransitionSoundMediaTests {
                 #expect(abs(decibels + 19) < 0.4, "At a level of \(baseGain) the tone is at \(decibels) dB")
             }
         }
+        // The clip's highest gain and a 200% level add up, 18 dB in all.
+        var boosted = AudioEdits()
+        boosted.gainDB = AudioEdits.gainRange.upperBound
+        let boost = try #require(try await CompositeEditedSound.load(
+            url: tone, timeMap: nil, audioEdits: CompositeEditedSound.previewEdits(boosted, baseGain: 2), waitsForRenderer: true))
+        for samples in [try await exportedSound(tone, timeMap: nil, audioEdits: boosted, baseGain: 2),
+                        try await previewedSound(boost, frames: 40_000)] {
+            let change = 20 * log10(level(samples[9_600..<38_400]) / (0.05 / 2.squareRoot()))
+            #expect(abs(change - 18) < 0.4, "Both gains changed the sound by \(change) dB")
+        }
         #expect(CompositeEditedSound.isNeeded(timeMap: nil, audioEdits: normalised))
         #expect(CompositeEditedSound.isNeeded(timeMap: nil, audioEdits: AudioEdits(), baseGain: 1.5))
         #expect(CompositeEditedSound.isNeeded(timeMap: plain, audioEdits: AudioEdits()))

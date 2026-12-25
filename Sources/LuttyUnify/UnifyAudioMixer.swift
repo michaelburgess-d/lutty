@@ -10,7 +10,7 @@ import os
 final class UnifyAudioMixer {
     static let rate = 48_000.0
     static let chunkFrames = 4_096
-    static let duckGain = pow(10, -9.5 / 20)
+    static let duckGain = UnifyPlan.musicDuckGain
 
     let totalFrames: Int
     private(set) var position = 0
@@ -353,27 +353,7 @@ final class UnifyAudioMixer {
     /// Builds a stateless speech-driven ducking envelope when at least one playing clip carries
     /// measured speech ranges; returns nil when ducking is off or speech ranges are unavailable.
     private static func makeDuckEnvelope(for clips: [ClipVoice], ducks: Bool) -> SpeechDuckingEnvelope? {
-        guard ducks, clips.contains(where: { $0.segment.speechRanges != nil }) else { return nil }
-        var ranges: [SpeechActivityRange] = []
-        for voice in clips {
-            let segment = voice.segment
-            if let localRanges = segment.speechRanges {
-                for range in localRanges {
-                    let start = max(segment.start, segment.start + range.start)
-                    let end = min(segment.end, segment.start + range.end)
-                    if end > start {
-                        ranges.append(SpeechActivityRange(start: start, end: end))
-                    }
-                }
-            } else if segment.end > segment.start {
-                ranges.append(SpeechActivityRange(start: segment.start, end: segment.end))
-            }
-        }
-        return SpeechDuckingEnvelope(
-            speechRanges: ranges,
-            duckGain: Self.duckGain,
-            parameters: .default
-        )
+        UnifyPlan.speechDuckEnvelope(for: clips.map(\.segment), ducks: ducks)
     }
 
     /// Frames between decisions to duck the music.
@@ -833,5 +813,36 @@ private final class LoopingStream {
         pendingOffset = 0
         pendingFrame = 0
         finished = false
+    }
+}
+
+public extension UnifyPlan {
+    /// Linear soundtrack attenuation applied while speech or clip audio ducks the music (−9.5 dB).
+    static let musicDuckGain: Double = pow(10, -9.5 / 20)
+
+    /// Builds a stateless speech-driven soundtrack ducking envelope when `ducks` is on and at least one
+    /// audible segment carries measured speech ranges; returns `nil` when ducking is off or no speech
+    /// ranges were measured (in which case playback falls back to clip-presence ducking).
+    static func speechDuckEnvelope(for audibleSegments: [Segment], ducks: Bool) -> SpeechDuckingEnvelope? {
+        guard ducks, audibleSegments.contains(where: { $0.speechRanges != nil }) else { return nil }
+        var ranges: [SpeechActivityRange] = []
+        for segment in audibleSegments {
+            if let localRanges = segment.speechRanges {
+                for range in localRanges {
+                    let start = max(segment.start, segment.start + range.start)
+                    let end = min(segment.end, segment.start + range.end)
+                    if end > start {
+                        ranges.append(SpeechActivityRange(start: start, end: end))
+                    }
+                }
+            } else if segment.end > segment.start {
+                ranges.append(SpeechActivityRange(start: segment.start, end: segment.end))
+            }
+        }
+        return SpeechDuckingEnvelope(
+            speechRanges: ranges,
+            duckGain: Self.musicDuckGain,
+            parameters: .default
+        )
     }
 }

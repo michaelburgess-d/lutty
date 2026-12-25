@@ -45,6 +45,8 @@ enum CompositeCommands {
             return try annotationRemove(command)
         case "composite new":
             return try await newProject(command)
+        case "composite draft":
+            return try await draftProject(command)
         case "composite source":
             return try await mutateSource(command)
         case "composite sources add-selection":
@@ -771,7 +773,7 @@ enum CompositeCommands {
         try emitCompositeWorkflowSteps([step], to: rawPath)
     }
 
-    private static func emitCompositeWorkflowSteps(_ steps: [AutomationCompositeStep], to rawPath: String) throws -> String {
+    static func emitCompositeWorkflowSteps(_ steps: [AutomationCompositeStep], to rawPath: String) throws -> String {
         let url = URL(fileURLWithPath: WorkspaceState.path(rawPath))
         let workflow: AutomationWorkflow
         if FileManager.default.fileExists(atPath: url.path) {
@@ -2962,7 +2964,7 @@ enum CompositeCommands {
         )
     }
 
-    private static func effectiveBaseDirectory(for project: CompositeProject, projectURL: URL) -> URL {
+    static func effectiveBaseDirectory(for project: CompositeProject, projectURL: URL) -> URL {
         if let sessionDir = project.sourceSessionDirectory,
            !sessionDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return URL(fileURLWithPath: sessionDir, isDirectory: true).standardizedFileURL
@@ -2970,7 +2972,7 @@ enum CompositeCommands {
         return projectURL.deletingLastPathComponent().standardizedFileURL
     }
 
-    private static func requireNotDirectory(_ url: URL) throws {
+    static func requireNotDirectory(_ url: URL) throws {
         var isDir: ObjCBool = false
         if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
             throw CLIError.failed("E_IO", "Cannot overwrite directory at '\(url.path)'.")
@@ -3032,7 +3034,7 @@ enum CompositeCommands {
         }
     }
 
-    private static func requireReadableFile(_ path: String) throws {
+    static func requireReadableFile(_ path: String) throws {
         var info = stat()
         guard stat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, FileManager.default.isReadableFile(atPath: path) else {
             throw CLIError.failed("E_MEDIA", "Source file is missing or unreadable: \(path).")
@@ -3567,7 +3569,7 @@ enum CompositeCommands {
         return entries
     }
 
-    private static func mapProjectError(_ error: CompositeProjectError) -> CLIError {
+    static func mapProjectError(_ error: CompositeProjectError) -> CLIError {
         switch error {
         case .ioFailed:
             return .failed("E_IO", error.localizedDescription)

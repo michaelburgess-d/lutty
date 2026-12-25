@@ -5289,7 +5289,11 @@ final class RecordWorkspace: ObservableObject {
         section = .composite
         let customized = hasCustomizedActiveLayout ? activeLayout : nil
         Task { @MainActor [weak self] in
-            await self?.composite.openFromSession(at: directory, preferredLayout: customized)
+            await self?.composite.openFromSession(
+                at: directory,
+                preferredLayout: customized,
+                autoPlayAndImproveDraft: true
+            )
         }
     }
 
@@ -5313,7 +5317,11 @@ final class RecordWorkspace: ObservableObject {
         section = .composite
         let customized = hasCustomizedActiveLayout ? activeLayout : nil
         Task { @MainActor [weak self] in
-            await self?.composite.openFromSession(at: directory, preferredLayout: customized)
+            await self?.composite.openFromSession(
+                at: directory,
+                preferredLayout: customized,
+                autoPlayAndImproveDraft: true
+            )
         }
     }
 

@@ -208,6 +208,18 @@ final class CompositeWorkspace: ObservableObject {
     @Published var exportError: String?
     @Published private(set) var notice: String?
 
+    // Ephemeral draft improvement, Compare Original, and Review Changes state (Plan 178 item 2; never saved/exported)
+    @Published var isImprovingDraft = false
+    @Published var isComparingOriginal = false
+    @Published var draftBaselineProject: CompositeProject?
+    @Published var draftAnalysisNotice: String?
+    @Published var draftAnalysisDidFail = false
+    var pendingDraftProposal: (proposal: CompositeDraftProposal, baseline: CompositeProject)?
+    var draftAnalysisGeneration: UInt64 = 0
+    var draftAnalysisTask: Task<Void, Never>? {
+        didSet { teardownBag.track("draftImprove", task: draftAnalysisTask) }
+    }
+
     // Single-recording Regions editing & detection state (Plan 81)
     @Published private(set) var isEditingRegions = false
     @Published private(set) var isDetectingRegions = false
@@ -262,7 +274,7 @@ final class CompositeWorkspace: ObservableObject {
     private var focusRegionOriginal: CompositeRect?
     private var offsetDragBaselineProject: CompositeProject?
     var annotationDragBaselineProject: CompositeProject?
-    private let teardownBag = KeyedTaskBag()
+    let teardownBag = KeyedTaskBag()
     private var waveformLoadTask: Task<Void, Never>? {
         didSet { teardownBag.track("waveformLoad", task: waveformLoadTask) }
     }
@@ -272,6 +284,7 @@ final class CompositeWorkspace: ObservableObject {
     private struct SpeechAnalysisKey: Equatable, Sendable {
         let primaryVoiceID: String
         let urlPath: String
+        let fingerprint: SourceFingerprint?
         let trimStartSeconds: Double?
         let trimEndSeconds: Double?
         let durationSeconds: Double?
@@ -520,6 +533,7 @@ final class CompositeWorkspace: ObservableObject {
         }
         guard applied > 0 else { return }
         takeBackAutomationSteps()
+        if isComparingOriginal { isComparingOriginal = false }
         syncHistoryFlags()
         replan(notifyPersistence: true)
         readFoundFiles(since: sources)
@@ -553,6 +567,7 @@ final class CompositeWorkspace: ObservableObject {
             recordedSteps.append(undoneSteps.removeLast())
             onAutomationStep?(step.step)
         }
+        if isComparingOriginal { isComparingOriginal = false }
         syncHistoryFlags()
         replan(notifyPersistence: true)
         readFoundFiles(since: sources)
@@ -599,10 +614,11 @@ final class CompositeWorkspace: ObservableObject {
 
     /// Edits that share a `joining` key within a second of each other become one undo step, so typing a word or
     /// dragging a slider doesn't fill the history. Typing on a title card is one step however long it takes.
-    private func commit(_ label: String, joining key: String? = nil, _ mutate: (inout CompositeProject) -> Void) {
+    func commit(_ label: String, joining key: String? = nil, _ mutate: (inout CompositeProject) -> Void) {
         var next = project
         mutate(&next)
         guard next != project else { return }
+        if isComparingOriginal { isComparingOriginal = false }
 
         let now = ProcessInfo.processInfo.systemUptime
         let isRecent = titleTyping != nil || now - (lastJoinedEdit?.at ?? 0) < 1
@@ -658,6 +674,7 @@ final class CompositeWorkspace: ObservableObject {
         exportTask = nil
         exportJobID = nil
         cancelRegionEditing()
+        resetDraftReviewState()
         if isEditingFocusRegion { cancelFocusRegionEditing() }
         endTitleTyping()
         selectedAnnotationID = nil
@@ -702,6 +719,10 @@ final class CompositeWorkspace: ObservableObject {
 
     func dismissNotice() {
         notice = nil
+    }
+
+    func setNotice(_ message: String?) {
+        notice = message
     }
 
     /// The export under way, for the header on both Compose and Export.
@@ -1099,8 +1120,13 @@ final class CompositeWorkspace: ObservableObject {
 
     /// Loads a finished Capture take from disk via `CompositeProject.fromSession(at:)` into Composite,
     /// optionally applying a customized Layout Studio `preferredLayout` carried over from Capture.
-    func openFromSession(at takeDirectory: URL, preferredLayout: CompositeLayout? = nil) async {
+    func openFromSession(
+        at takeDirectory: URL,
+        preferredLayout: CompositeLayout? = nil,
+        autoPlayAndImproveDraft: Bool = false
+    ) async {
         cancelRegionEditing()
+        resetDraftReviewState()
         pause()
         notice = nil
         exportError = nil
@@ -1140,6 +1166,9 @@ final class CompositeWorkspace: ObservableObject {
             }
             onSuccess?("open the take in Composite")
             notice = "Loaded \(loaded.name) (\(loaded.sources.count) sources, \(loaded.scenes.count) \(loaded.scenes.count == 1 ? "scene" : "scenes"))."
+            if autoPlayAndImproveDraft {
+                startImmediateDraftPlaybackAndImprovement()
+            }
         } catch {
             planError = FailureText.plainReason(for: error)
             onFailure?(FailureText(doing: "open the take in Composite", unaffected: "The take is unchanged.", error: error), false)
@@ -1150,6 +1179,7 @@ final class CompositeWorkspace: ObservableObject {
     func loadSavedProject(_ saved: CompositeProject) {
         guard (try? saved.validate()) != nil else { return }
         cancelRegionEditing()
+        resetDraftReviewState()
         pause()
         loadedProjectDirectory = nil
         history.clear()
@@ -1178,6 +1208,7 @@ final class CompositeWorkspace: ObservableObject {
         titleTypingStart?.history.updateSnapshots(movedSnapshot)
         offsetDragBaselineProject = offsetDragBaselineProject.map(moved)
         studioDragBaselineProject = studioDragBaselineProject.map(moved)
+        draftBaselineProject = draftBaselineProject.map(moved)
         let relinked = moved(project)
         guard relinked != project else { return }
         project = relinked
@@ -2519,7 +2550,7 @@ final class CompositeWorkspace: ObservableObject {
         notice = "Applied \(label)."
     }
 
-    private func emitAutomationStep(_ title: String, change: AutomationCompositeStep.Change, id: UUID = UUID()) {
+    func emitAutomationStep(_ title: String, change: AutomationCompositeStep.Change, id: UUID = UUID()) {
         guard !isReplayingAutomation else { return }
         let step = AutomationCompositeStep(id: id, title: title, change: change)
         recordedSteps.removeAll { $0.step.id == id }
@@ -2595,6 +2626,7 @@ final class CompositeWorkspace: ObservableObject {
         baseDirectoryOverride: URL? = nil
     ) {
         guard !isExporting else { return }
+        if isComparingOriginal { setCompareOriginal(false) }
         guard let targetPlan = planOverride ?? plan, targetPlan.duration > .zero else {
             exportError = "Add a source or title card before exporting."
             return
@@ -2800,17 +2832,32 @@ final class CompositeWorkspace: ObservableObject {
                 let editsSnapshot = edits
                 let baseSnapshot = baseDirectory
                 speechActivityTask = Task { [weak self] in
-                    let measured = (try? await CompositeAnalysis.measurePrimaryVoiceSpeechRanges(
-                        for: projectSnapshot,
-                        sourceDurations: durationsSnapshot,
-                        sourceEdits: editsSnapshot,
-                        baseDirectory: baseSnapshot
-                    )) ?? [:]
+                    let result: CompositeAnalysis.PrimaryVoiceSpeechResult
+                    do {
+                        result = try await CompositeAnalysis.measurePrimaryVoiceSpeech(
+                            for: projectSnapshot,
+                            sourceDurations: durationsSnapshot,
+                            sourceEdits: editsSnapshot,
+                            baseDirectory: baseSnapshot
+                        )
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        result = .failed
+                    }
                     guard !Task.isCancelled, let self, self.primaryVoiceSpeechKey == speechKey else { return }
                     self.playback.isMeasuringSpeech = false
-                    guard !measured.isEmpty else { return }
-                    self.primaryVoiceSpeechRanges = measured
-                    self.replan(notifyPersistence: false)
+                    switch result {
+                    case .measured(let measured):
+                        guard !measured.isEmpty else { return }
+                        self.primaryVoiceSpeechRanges = measured
+                        self.replan(notifyPersistence: false)
+                    case .failed:
+                        // Clear the key and stale ranges so a later change tries again,
+                        // without calling replan() here (which would retry in a loop).
+                        self.primaryVoiceSpeechKey = nil
+                        self.primaryVoiceSpeechRanges = [:]
+                    }
                 }
             }
         }
@@ -2823,8 +2870,9 @@ final class CompositeWorkspace: ObservableObject {
             )
             plan = compiled
             planError = nil
+            let playbackPlan = effectivePlaybackPlan(for: compiled, sourceEdits: edits)
             playback.update(
-                plan: compiled,
+                plan: playbackPlan,
                 sourceEdits: edits,
                 baseDirectory: baseDirectory,
                 tokenContext: tokenContext
@@ -2858,10 +2906,12 @@ final class CompositeWorkspace: ObservableObject {
               !source.isStillImage else {
             return nil
         }
+        let url = resolvedURL(for: source)
         let durationSeconds = sourceDurations[primaryVoiceID]?.seconds ?? source.durationSeconds
         return SpeechAnalysisKey(
             primaryVoiceID: primaryVoiceID,
-            urlPath: resolvedURL(for: source).path,
+            urlPath: url.path,
+            fingerprint: SourceFingerprint(url),
             trimStartSeconds: source.trimStartSeconds,
             trimEndSeconds: source.trimEndSeconds,
             durationSeconds: durationSeconds,
@@ -3669,6 +3719,7 @@ final class CompositeWorkspace: ObservableObject {
             )
         }
         if project != before {
+            recordPresetDraftBaseline(before)
             emitAutomationStep(
                 "Apply \(preset.displayName) Preset",
                 change: .cleanupPreset(

@@ -483,7 +483,79 @@ struct CompositeRenderTestsMedia {
         #expect(level(440, before) < 0.02 && level(440, during) > 0.2)
         #expect(abs(20 * log10(level(220, during) / level(220, before)) + 12) < 1.5)
 
-        // 4. Timed teaching annotation parity across preview, Save Frame (renderFrame), and movie export:
+        // 4. Measured speech-driven ducking in Composite export: speech-like voice (4 Hz modulated 1 kHz)
+        // with a long pause lets the 220 Hz music recover during the pause and lowers it during speech.
+        let speechVoiceURL = try await makeAudioClip(in: dir, name: "speech-voice", channels: 1, seconds: 3.4) { frame, _ in
+            let t = Double(frame) / 48_000.0
+            guard t < 1.0 || t >= 2.5 else { return 0 }
+            let envelope = 0.05 + 0.95 * 0.5 * (1.0 - cos(2.0 * .pi * 4.0 * t))
+            return Float(0.35 * envelope * sin(2.0 * .pi * 1_000.0 * t))
+        }
+        let longMusicURL = try await makeAudioClip(in: dir, name: "long-music", channels: 2, seconds: 3.4) { frame, _ in
+            Float(0.30 * sin(2.0 * .pi * 220.0 * Double(frame) / 48_000.0))
+        }
+        let speechProject = CompositeProject(
+            id: "media-speech-duck",
+            name: "Measured Speech Ducking Export Test",
+            sources: [
+                CompositeSource(id: "cam", path: cameraURL.path, role: .camera, offsetSeconds: 0, durationSeconds: 0.6, hasAudio: false),
+                CompositeSource(id: "scr", path: screenURL.path, role: .screen, offsetSeconds: 0, durationSeconds: 0.6, hasAudio: false),
+                CompositeSource(id: "bg", path: bgURL.path, role: .background, isStillImage: true),
+                CompositeSource(id: "voice", path: speechVoiceURL.path, role: .voice, offsetSeconds: 0.0, durationSeconds: 3.4, hasAudio: true),
+                CompositeSource(id: "music", path: longMusicURL.path, role: .music, offsetSeconds: 0.0, durationSeconds: 3.4, hasAudio: true, audioGain: 0.8),
+            ],
+            scenes: [
+                CompositeScene(id: "s1", startSeconds: 0, layoutID: "presenter", focusSourceID: "scr"),
+            ],
+            audio: CompositeAudioSettings(
+                primaryVoiceSourceID: "voice",
+                musicDuckDB: -12.0,
+                fadeInSeconds: 0.02,
+                fadeOutSeconds: 0.02,
+                ceilingDB: AudioTruePeak.defaultCeilingDB
+            ),
+            output: CompositeOutputSettings(
+                width: 64,
+                height: 36,
+                frameRate: .rate24,
+                container: .mp4,
+                codec: .h264,
+                dynamicRange: .sdr,
+                videoBitrate: 2_000_000,
+                audioCodec: .aac,
+                audioBitrate: 128_000,
+                endPolicy: .holdLastFrame
+            )
+        )
+        let speechProbes = try await CompositeRender.probeSourceMetadata(for: speechProject)
+        let speechPlan = try CompositePlanner.plan(speechProject, sourceDurations: speechProbes.compactMapValues(\.duration))
+        let speechExportURL = dir.appendingPathComponent("composite-speech-duck.mp4")
+        _ = try await CompositeRender.export(plan: speechPlan, to: speechExportURL)
+        let speechDecoded = try await decodeAudio(speechExportURL)
+        func speechLevel(_ frequency: Double, _ range: Range<Int>) -> Double {
+            let left = speechDecoded.channel(0)
+            let sum = range.reduce(into: (0.0, 0.0)) { sum, frame in
+                let angle = 2 * .pi * frequency * Double(frame) / 48_000
+                sum.0 += Double(left[frame]) * cos(angle)
+                sum.1 += Double(left[frame]) * sin(angle)
+            }
+            return 2 * hypot(sum.0, sum.1) / Double(range.count)
+        }
+        let firstSpeech = 16_800..<38_400
+        let pauseWindow = 98_400..<109_440
+        let secondSpeech = 129_600..<151_200
+        try #require(speechDecoded.frames >= secondSpeech.upperBound)
+        let musicPause = speechLevel(220, pauseWindow)
+        let musicSpeech1 = speechLevel(220, firstSpeech)
+        let musicSpeech2 = speechLevel(220, secondSpeech)
+        #expect(musicPause > 0.15)
+        #expect(abs(20 * log10(musicSpeech1 / musicPause) + 12) < 1.5)
+        #expect(abs(20 * log10(musicSpeech2 / musicPause) + 12) < 1.5)
+        #expect(speechLevel(1_000, pauseWindow) < 0.02)
+        #expect(speechLevel(1_000, firstSpeech) > 0.05)
+        #expect(speechLevel(1_000, secondSpeech) > 0.05)
+
+        // 5. Timed teaching annotation parity across preview, Save Frame (renderFrame), and movie export:
         //    exact pixel match at first visible sample and last visible sample, and nothing just outside.
         let timedCallout = CompositeAnnotation(
             id: "hl-parity",

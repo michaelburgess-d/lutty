@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import LuttyCore
 
 /// Finds the window someone chose, even after its app or the Mac has restarted.
 public enum ChosenWindow {

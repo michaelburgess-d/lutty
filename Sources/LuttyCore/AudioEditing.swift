@@ -361,7 +361,10 @@ public enum AudioEditing {
     private static func playbackSession(for carrier: AVAsset, retimed: RetimedPlayback, edits: AudioEdits, levels: ShotLevels,
                                         analysis: LoudnessAnalysis?, measuredGain: Double?, waitsForRenderer: Bool, startingAt: CMTime)
         async throws -> (mix: AVAudioMix, session: PlaybackSession)? {
-        guard edits.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
+        // A Composite level over 100% comes on top of the clip's own gain, so the sum can be above the clip's limit.
+        var checked = edits
+        checked.gainDB = min(checked.gainDB, AudioEdits.gainRange.upperBound)
+        guard checked.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
         let tracks = try await carrier.loadTracks(withMediaType: .audio)
         guard !tracks.isEmpty else { return nil }
         let primary = try await primaryTrack(in: carrier)
