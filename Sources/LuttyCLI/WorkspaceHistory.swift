@@ -1195,6 +1195,42 @@ struct WorkspaceHistory: Codable {
         }
     }
 
+    /// Whether an entry can undo and redo cleanly against a project package's `edits.sqlite` and sidecars.
+    /// Relinks move references across `project.json`, `edits.sqlite`, and every sidecar under `ProjectRelink`, so
+    /// undoing them through `WorkspaceState` alone would leave those files out of step; a Composite step with no prior
+    /// `composite.json` cannot delete the sidecar on undo.
+    private static func isSupportedInProject(_ entry: Entry) -> Bool {
+        switch entry.kind {
+        case .field(_, let patches, _):
+            !patches.isEmpty
+        case .compound(_, _, let patches, _, let removedLooks):
+            !patches.isEmpty || !removedLooks.isEmpty
+        case .recordAttachments:
+            true
+        case .compositeProject(_, _, let patch):
+            patch.effectiveWorkspaceBefore != nil
+        case .relink:
+            false
+        }
+    }
+
+    func isValidForProject(listedFiles: Set<String>) -> Bool {
+        guard !isEmpty else { return false }
+        let allEntries = applied + undone
+        guard allEntries.allSatisfy(Self.isSupportedInProject) else { return false }
+        return allEntries.allSatisfy { entry in
+            entry.files.allSatisfy { listedFiles.contains($0) }
+        }
+    }
+
+    func preparedForProject(listedFiles: Set<String>) -> WorkspaceHistory? {
+        var copy = self
+        copy.applied = copy.applied.filter(Self.isSupportedInProject)
+        copy.undone = copy.undone.filter(Self.isSupportedInProject)
+        guard copy.isValidForProject(listedFiles: listedFiles) else { return nil }
+        return copy
+    }
+
     private static let compoundCommands: Set<String> = [
         "edit reset", "edit recipe", "edit copy-from", "edit enhance", "edit snapshot restore",
         "look apply", "look select", "look remove",

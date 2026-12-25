@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import LuttyCore
 import LuttyComposite
@@ -214,6 +215,24 @@ enum ProjectWorkspaceBridge {
 
     /// Set once a command has read a project that is open in Lutty, whose latest edits may not be saved yet.
     @MainActor static var readLastSaved = false
+    /// Set when a project edit succeeded but updating `cli-history.json` failed and the command result is not a dictionary.
+    @MainActor static var historyWriteWarning: String?
+
+    static let historyFileName = "cli-history.json"
+    static let maximumHistoryBytes = 4 * 1024 * 1024
+
+    private struct StoredProjectHistory: Codable {
+        static let currentSchemaVersion = 1
+
+        let schemaVersion: Int
+        let history: WorkspaceHistory
+    }
+
+    private enum LoadedProjectHistory {
+        case absent
+        case loaded(WorkspaceHistory, encoded: Data)
+        case dropped
+    }
 
     /// Opens a project that something else has the lock of. All of it is read again if any of it was saved meanwhile, so
     /// that the edits and the other files belong together.
@@ -247,6 +266,13 @@ enum ProjectWorkspaceBridge {
     static func hydrateWorkspaceState(
         from opened: OpenedProjectPackage
     ) async throws -> (state: WorkspaceState, snapshot: LibrarySnapshot) {
+        let hydrated = try await hydrateWorkspaceStateWithHistory(from: opened)
+        return (hydrated.state, hydrated.snapshot)
+    }
+
+    private static func hydrateWorkspaceStateWithHistory(
+        from opened: OpenedProjectPackage
+    ) async throws -> (state: WorkspaceState, snapshot: LibrarySnapshot, loadedHistory: LoadedProjectHistory) {
         let snapshot: LibrarySnapshot
         do {
             snapshot = try await opened.libraryStore.loadSnapshot()
@@ -435,28 +461,36 @@ enum ProjectWorkspaceBridge {
             }
             if !record.attachments.isEmpty {
                 var attachments = WorkspaceState.RecordAttachmentsState()
-                for (slotKey, ref) in record.attachments {
+                var indexedOverlays: [(Int, String)] = []
+                for (slotKey, ref) in record.attachments.sorted(by: { $0.key < $1.key }) {
                     let resolved = ProjectPathResolver.resolve(
                         mediaRef: ref,
                         packageURL: opened.packageURL,
                         checkSymlinkEscape: true
                     )
-                    let path = resolved.resolvedURL?.path ?? ref.absolutePath
+                    let path = LibraryPathKey.normalizedFilePath(resolved.resolvedURL?.path ?? ref.absolutePath)
                     switch slotKey {
                     case "background": attachments.background = path
                     case "content1": attachments.content1 = path
                     case "content2": attachments.content2 = path
                     default:
                         if slotKey.hasPrefix("overlay:") {
-                            attachments.overlays.append(path)
+                            let index = Int(slotKey.dropFirst("overlay:".count)) ?? Int.max
+                            indexedOverlays.append((index, path))
                         }
                     }
                 }
+                attachments.overlays = indexedOverlays.sorted { $0.0 < $1.0 }.map(\.1)
                 state.recordAttachments = attachments
             }
         }
 
-        return (state, snapshot)
+        let loadedHistory = loadProjectHistory(from: opened.packageURL, listedFiles: Set(state.files))
+        if case .loaded(let history, _) = loadedHistory {
+            state.history = history
+        }
+
+        return (state, snapshot, loadedHistory)
     }
 
     // MARK: - Persistence (WorkspaceState -> OpenedProjectPackage)
@@ -753,41 +787,258 @@ enum ProjectWorkspaceBridge {
                 nextRecord.streamDisplayPreset = stream.preset
                 nextRecord.streamRecordToo = stream.recordToo
             }
-            if let attachments = updated.recordAttachments {
+            if updated.recordAttachments != previous.recordAttachments {
                 var refs: [String: ProjectMediaRef] = [:]
-                if let bg = attachments.background {
-                    refs["background"] = ProjectPathResolver.makeMediaRef(
-                        for: URL(fileURLWithPath: bg),
-                        packageURL: opened.packageURL,
-                        roleHint: "background"
-                    )
-                }
-                if let c1 = attachments.content1 {
-                    refs["content1"] = ProjectPathResolver.makeMediaRef(
-                        for: URL(fileURLWithPath: c1),
-                        packageURL: opened.packageURL,
-                        roleHint: "content1"
-                    )
-                }
-                if let c2 = attachments.content2 {
-                    refs["content2"] = ProjectPathResolver.makeMediaRef(
-                        for: URL(fileURLWithPath: c2),
-                        packageURL: opened.packageURL,
-                        roleHint: "content2"
-                    )
-                }
-                for (index, overlay) in attachments.overlays.enumerated() {
-                    refs["overlay:\(index)"] = ProjectPathResolver.makeMediaRef(
-                        for: URL(fileURLWithPath: overlay),
-                        packageURL: opened.packageURL,
-                        roleHint: "overlay"
-                    )
+                if let attachments = updated.recordAttachments {
+                    if let bg = attachments.background {
+                        refs["background"] = ProjectPathResolver.makeMediaRef(
+                            for: URL(fileURLWithPath: bg),
+                            packageURL: opened.packageURL,
+                            roleHint: "background"
+                        )
+                    }
+                    if let c1 = attachments.content1 {
+                        refs["content1"] = ProjectPathResolver.makeMediaRef(
+                            for: URL(fileURLWithPath: c1),
+                            packageURL: opened.packageURL,
+                            roleHint: "content1"
+                        )
+                    }
+                    if let c2 = attachments.content2 {
+                        refs["content2"] = ProjectPathResolver.makeMediaRef(
+                            for: URL(fileURLWithPath: c2),
+                            packageURL: opened.packageURL,
+                            roleHint: "content2"
+                        )
+                    }
+                    for (index, overlay) in attachments.overlays.enumerated() {
+                        refs["overlay:\(index)"] = ProjectPathResolver.makeMediaRef(
+                            for: URL(fileURLWithPath: overlay),
+                            packageURL: opened.packageURL,
+                            roleHint: "overlay"
+                        )
+                    }
                 }
                 nextRecord.attachments = refs
             }
             try ProjectPackageStore.saveRecordState(nextRecord, in: opened.packageURL)
             opened.recordState = nextRecord
         }
+    }
+
+    // MARK: - Persisted CLI History Journal
+
+    private static func loadProjectHistory(
+        from packageURL: URL,
+        listedFiles: Set<String>
+    ) -> LoadedProjectHistory {
+        let fileURL = packageURL.standardizedFileURL.appending(path: historyFileName)
+        let fd = fileURL.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { errno = EINVAL; return -1 }
+            return Darwin.open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
+        }
+        if fd < 0 {
+            return errno == ENOENT ? .absent : .dropped
+        }
+        defer { _ = Darwin.close(fd) }
+
+        var info = Darwin.stat()
+        guard Darwin.fstat(fd, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_size >= 0,
+              info.st_size <= maximumHistoryBytes else {
+            return .dropped
+        }
+
+        var data = Data()
+        if info.st_size > 0 {
+            data.reserveCapacity(Int(info.st_size))
+        }
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while data.count <= maximumHistoryBytes {
+            let requested = min(maximumHistoryBytes + 1 - data.count, buffer.count)
+            let count = Darwin.read(fd, &buffer, requested)
+            if count == 0 {
+                break
+            }
+            if count < 0 {
+                if errno == EINTR { continue }
+                return .dropped
+            }
+            data.append(contentsOf: buffer.prefix(count))
+        }
+        guard data.count <= maximumHistoryBytes,
+              let stored = try? JSONDecoder().decode(StoredProjectHistory.self, from: data),
+              stored.schemaVersion == StoredProjectHistory.currentSchemaVersion,
+              stored.history.isValidForProject(listedFiles: listedFiles),
+              let canonical = try? encodeProjectHistory(stored.history) else {
+            return .dropped
+        }
+        return .loaded(stored.history, encoded: canonical)
+    }
+
+    private static func encodeProjectHistory(_ history: WorkspaceHistory) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        var data = try encoder.encode(
+            StoredProjectHistory(schemaVersion: StoredProjectHistory.currentSchemaVersion, history: history)
+        )
+        data.append(0x0A)
+        guard data.count <= maximumHistoryBytes else {
+            throw ProjectError.ioFailed("CLI history exceeds the 4 MiB limit.")
+        }
+        return data
+    }
+
+    private static func validateNotSymlinkRegularFile(at url: URL) throws -> Bool {
+        var st = Darwin.stat()
+        let rc = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { errno = EINVAL; return -1 }
+            return Darwin.lstat(path, &st)
+        }
+        if rc != 0 {
+            let code = errno
+            if code == ENOENT { return false }
+            let reason = String(cString: strerror(code))
+            throw ProjectError.ioFailed("Could not inspect '\(url.lastPathComponent)': \(reason).")
+        }
+        let fileType = st.st_mode & S_IFMT
+        if fileType == S_IFLNK {
+            throw ProjectError.symlinkRejected(url.path)
+        }
+        guard fileType == S_IFREG else {
+            throw ProjectError.ioFailed("'\(url.lastPathComponent)' is not a regular file.")
+        }
+        return true
+    }
+
+    private static func writeProjectHistory(_ data: Data, in packageURL: URL) throws {
+        let directory = packageURL.standardizedFileURL
+        let destination = directory.appending(path: historyFileName)
+        _ = try validateNotSymlinkRegularFile(at: destination)
+
+        let tempURL = directory.appending(path: ".lutty-\(historyFileName)-\(UUID().uuidString).tmp")
+        let fd = tempURL.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { errno = EINVAL; return -1 }
+            return Darwin.open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+        }
+        guard fd >= 0 else {
+            let reason = String(cString: strerror(errno))
+            throw ProjectError.ioFailed("Could not create temporary file for '\(historyFileName)': \(reason).")
+        }
+
+        var closed = false
+        var published = false
+        defer {
+            if !closed { _ = Darwin.close(fd) }
+            if !published {
+                _ = tempURL.withUnsafeFileSystemRepresentation { path in
+                    path.map { Darwin.unlink($0) } ?? 0
+                }
+            }
+        }
+
+        if Darwin.fchmod(fd, mode_t(0o600)) != 0 {
+            let reason = String(cString: strerror(errno))
+            throw ProjectError.ioFailed("Could not set permissions on '\(historyFileName)': \(reason).")
+        }
+
+        try data.withUnsafeBytes { rawBuffer in
+            guard let base = rawBuffer.baseAddress else { return }
+            var written = 0
+            while written < rawBuffer.count {
+                let count = Darwin.write(fd, base.advanced(by: written), rawBuffer.count - written)
+                if count < 0 {
+                    let code = errno
+                    if code == EINTR { continue }
+                    let reason = String(cString: strerror(code))
+                    throw ProjectError.ioFailed("Could not write '\(historyFileName)': \(reason).")
+                }
+                written += count
+            }
+        }
+
+        if Darwin.fsync(fd) != 0 {
+            let code = errno
+            if code != EINVAL && code != ENOTSUP {
+                let reason = String(cString: strerror(code))
+                throw ProjectError.ioFailed("Could not flush '\(historyFileName)': \(reason).")
+            }
+        }
+
+        if Darwin.close(fd) != 0 {
+            closed = true
+            let reason = String(cString: strerror(errno))
+            throw ProjectError.ioFailed("Could not close '\(historyFileName)': \(reason).")
+        }
+        closed = true
+
+        _ = try validateNotSymlinkRegularFile(at: destination)
+        let renamed = tempURL.withUnsafeFileSystemRepresentation { src in
+            destination.withUnsafeFileSystemRepresentation { dst -> Int32 in
+                guard let src, let dst else { errno = EINVAL; return -1 }
+                return Darwin.rename(src, dst)
+            }
+        }
+        guard renamed == 0 else {
+            let reason = String(cString: strerror(errno))
+            throw ProjectError.ioFailed("Could not publish '\(historyFileName)': \(reason).")
+        }
+        published = true
+    }
+
+    private static func removeProjectHistory(in packageURL: URL) throws {
+        let destination = packageURL.standardizedFileURL.appending(path: historyFileName)
+        guard try validateNotSymlinkRegularFile(at: destination) else { return }
+        let rc = destination.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { errno = EINVAL; return -1 }
+            return Darwin.unlink(path)
+        }
+        if rc != 0, errno != ENOENT {
+            let reason = String(cString: strerror(errno))
+            throw ProjectError.ioFailed("Could not remove '\(historyFileName)': \(reason).")
+        }
+    }
+
+    /// Saves or removes `cli-history.json` under the caller's exclusive lock.
+    /// Returns a warning if the journal alone could not be written, without losing the already-saved edit.
+    private static func persistProjectHistory(
+        updated: WorkspaceState,
+        loaded: LoadedProjectHistory,
+        in packageURL: URL
+    ) -> String? {
+        let prepared = updated.history?.preparedForProject(listedFiles: Set(updated.files))
+        do {
+            if let prepared {
+                let encoded = try encodeProjectHistory(prepared)
+                if case .loaded(_, let previousEncoded) = loaded, previousEncoded == encoded {
+                    return nil
+                }
+                try writeProjectHistory(encoded, in: packageURL)
+            } else {
+                switch loaded {
+                case .absent:
+                    return nil
+                case .loaded, .dropped:
+                    try removeProjectHistory(in: packageURL)
+                }
+            }
+            return nil
+        } catch {
+            return "The edit was saved, but CLI undo history could not be written: \(error.localizedDescription)"
+        }
+    }
+
+    private static func attachingHistoryWarning(_ warning: String?, to output: Any) async -> Any {
+        guard let warning else { return output }
+        if var dict = output as? [String: Any] {
+            var warnings = (dict["warnings"] as? [String]) ?? []
+            warnings.append(warning)
+            dict["warnings"] = warnings
+            return dict
+        }
+        await MainActor.run { historyWriteWarning = warning }
+        return output
     }
 
     // MARK: - Executing Existing CLI Commands Against --project
@@ -940,7 +1191,7 @@ enum ProjectWorkspaceBridge {
         var pendingAnalysis: (state: WorkspaceState, candidates: [String])?
         let result: Any = try await withLockedProject(at: projectPath, exclusive: true) { opened in
             try validateCommandKind(id, for: opened.manifest)
-            let (state, snapshot) = try await hydrateWorkspaceState(from: opened)
+            let (state, snapshot, loadedHistory) = try await hydrateWorkspaceStateWithHistory(from: opened)
             let operation = WorkspaceOperation(
                 command: command,
                 state: state,
@@ -951,6 +1202,10 @@ enum ProjectWorkspaceBridge {
             let (output, update) = try await operation.run()
             if var update {
                 if !id.hasPrefix("history "), command["dry-run"] == nil {
+                    // `edits.sqlite` does not store `autoBiasBaseline`, so keep recorded Auto deltas aligned with what reloads.
+                    for key in update.decisions.keys {
+                        update.decisions[key]?.autoBiasBaseline = nil
+                    }
                     try WorkspaceHistory.recording(command: command, output: output, before: state, after: &update)
                 }
                 var before = (state: state, snapshot: snapshot)
@@ -972,6 +1227,9 @@ enum ProjectWorkspaceBridge {
                 }
                 try await persistWorkspaceState(
                     update, previous: before.state, previousSnapshot: before.snapshot, into: &opened)
+                let historyWarning: String? = command["dry-run"] == nil
+                    ? persistProjectHistory(updated: update, loaded: loadedHistory, in: opened.packageURL)
+                    : nil
                 if ["media open", "media add", "media drop"].contains(id) {
                     let candidates = WorkspaceOperation.folderAnalysisCandidates(
                         command: command,
@@ -982,6 +1240,7 @@ enum ProjectWorkspaceBridge {
                         pendingAnalysis = (update, candidates)
                     }
                 }
+                return await attachingHistoryWarning(historyWarning, to: output)
             }
             return output
         }
@@ -1021,7 +1280,7 @@ enum ProjectWorkspaceBridge {
         if LuttyCLI.isReadOnlySnapshot(command) { return true }
         let id = command.command.id
         let batchExport = id == "export batch" || id == "automation run"
-        if id == "automation dry-run" || (id == "export carousel" && command["dry-run"] != nil) {
+        if id == "automation dry-run" || ((id == "export carousel" || id == "export run") && command["dry-run"] != nil) {
             return true
         }
         if id == "media info" || id == "export plan" || id == "automation preview"
@@ -1046,12 +1305,12 @@ enum ProjectWorkspaceBridge {
 
     /// Bridges commands that accept a `workspace: String?` file path (such as `unify *`, `composite *`,
     /// `stream status`, `record attach`) by hydrating the project into an ephemeral temp workspace file.
-    private static func runWithTempWorkspace<T>(
+    private static func runWithTempWorkspace(
         projectPath: String,
         commandID: String,
         mutating: Bool,
-        _ body: (String) async throws -> T
-    ) async throws -> T {
+        _ body: (String) async throws -> Any
+    ) async throws -> Any {
         let tempDir = FileManager.default.temporaryDirectory
             .appending(path: "lutty-project-bridge-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -1071,12 +1330,13 @@ enum ProjectWorkspaceBridge {
 
         return try await withLockedProject(at: projectPath, exclusive: true) { opened in
             try validateCommandKind(commandID, for: opened.manifest)
-            let (before, snapshot) = try await hydrateWorkspaceState(from: opened)
+            let (before, snapshot, loadedHistory) = try await hydrateWorkspaceStateWithHistory(from: opened)
             try WorkspaceLock(tempWorkspace.path).save(before)
             let result = try await body(tempWorkspace.path)
             let after = try WorkspaceLock.loadSnapshot(at: tempWorkspace)
             try await persistWorkspaceState(after, previous: before, previousSnapshot: snapshot, into: &opened)
-            return result
+            let historyWarning = persistProjectHistory(updated: after, loaded: loadedHistory, in: opened.packageURL)
+            return await attachingHistoryWarning(historyWarning, to: result)
         }
     }
 
