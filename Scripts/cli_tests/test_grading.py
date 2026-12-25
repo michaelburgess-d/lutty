@@ -431,6 +431,35 @@ def personal_auto_camera_tags(cli, root):
     assert "autoBias" not in cli.call("grade", "show", "--file", cam_a2)
     assert cli.call("grade", "show", "--file", cam_b1)["autoBias"] == tier_global
 
+    # Coverage 5: save-from --apply-here --include-fallback (undoable) and style auto applying/baselining My Auto
+    cli.call("media", "select", cam_a1)
+    cli.call("picture", "set", '{"warmth":0.30,"contrast":-0.10}')
+    applied_save = cli.call("auto", "bias", "save-from", "--apply-here", "--include-fallback")
+    assert applied_save["key"] == {"camera": {"make": "Apple", "model": "iPhone 17 Pro"}, "kind": "still"}
+    assert applied_save["offset"] == {"warmth": 0.3, "contrast": -0.1}
+    shown_after_apply = cli.call("grade", "show", "--file", cam_a1)
+    assert shown_after_apply["autoBias"] == {"warmth": 0.3, "contrast": -0.1}
+    assert "picture" not in shown_after_apply
+    listed_keys = [entry["key"] for entry in cli.call("auto", "bias", "list", without_workspace=True)["entries"]]
+    assert {"kind": "still"} in listed_keys
+    assert cli.call("history", "undo", "--scope", "styles")["edits"][0]["label"] == "Remember My Tweaks"
+    restored_a1 = cli.call("grade", "show", "--file", cam_a1)
+    assert "autoBias" not in restored_a1 and restored_a1["picture"]["warmth"] == 0.3
+
+    # style auto with Normalise Source off applies saved camera+kind offset and records baseline for save-from
+    cli.call("media", "select", cam_a2)
+    cli.call("grade", "auto", "off")
+    dry_style = cli.call("style", "auto", "--controls", "warmth", "--dry-run")["results"][0]
+    applied_style = cli.call("style", "auto", "--controls", "warmth")["results"][0]
+    assert applied_style["picture"] == dry_style["picture"]
+    raw_warmth = applied_style["estimate"]["adjustments"].get("warmth", 0.0)
+    styled_warmth = applied_style["picture"].get("warmth", 0.0)
+    assert abs((styled_warmth - raw_warmth) - 0.30) < 0.02, applied_style
+    cli.call("picture", "set", json.dumps({"warmth": round(styled_warmth + 0.15, 4)}))
+    from_style_auto = cli.call("auto", "bias", "save-from")
+    assert from_style_auto["key"] == {"camera": {"make": "Apple", "model": "iPhone 17 Pro"}, "kind": "still"}
+    assert abs(from_style_auto["offset"]["warmth"] - 0.45) < 0.02, from_style_auto
+
 
 @scenario(name="shot_match", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("grading",))
 def shot_match(cli, root):

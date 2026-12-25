@@ -688,7 +688,13 @@ extension Workspace {
                 let rawPicture = estimate.applying(to: next.picture, controls: controls, autoBias: nil)
                 next.picture = estimate.applying(to: next.picture, controls: controls, autoBias: autoBias)
                 if !self.personalAutoIsOn {
-                    self.personalAutoBaselines[asset] = PersonalAutoBaseline(picture: rawPicture, fromEnabling: true)
+                    let appliedBias = (autoBias != nil && next.picture != rawPicture) ? autoBias : nil
+                    self.personalAutoBaselines[asset] = PersonalAutoBaseline(
+                        picture: rawPicture,
+                        fromEnabling: true,
+                        appliedSliderBias: appliedBias,
+                        appliedSliderPicture: appliedBias != nil ? next.picture : nil
+                    )
                 }
                 guard next.picture != self.grade.picture else {
                     self.status = "\(label) (\(method.title)) found nothing to change."

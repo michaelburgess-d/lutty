@@ -527,6 +527,7 @@ extension Workspace {
         }
         scheduleLibraryWrite()
         refreshActiveShotMatchStale()
+        if direction == .undo { personalAutoDidUndo(affected: Set(application.grades.keys)) }
         let actionTitle: String = if application.entries.count == 1 {
             formattedEditHistoryAction(for: application.entries[0])
         } else if application.entries.count > 1 {
@@ -622,6 +623,7 @@ extension Workspace {
         }
         scheduleLibraryWrite()
         refreshActiveShotMatchStale()
+        personalAutoExternalGradesApplied(recordedChanges)
     }
 
     // MARK: - Linked Looks
