@@ -551,6 +551,7 @@ extension Workspace {
     }
 
     func dropFiles(_ urls: [URL]) -> Bool {
+        originalLocationNotices.clearActiveDrag()
         guard !urls.isEmpty else { return false }
         if frameFinderOpen, let subtitleURL = urls.first(where: {
             let ext = $0.pathExtension.lowercased()
@@ -1224,6 +1225,8 @@ extension Workspace {
         grade = resolvedGrade(for: url, includingSelection: false)
         exportReelCover = grade.reelCover != nil
         ensureTextTokenMetadata(for: url)
+        originalLocationNotices.clearActiveDrag()
+        mediaCatalog.prefetchMetadata(for: [url])
         // A missing style file keeps its loaded tables; say so rather than replacing the warning with the file name.
         status = styleWarning ?? missingStyleWarning(for: grade) ?? url.itemName
         if isVideo { loadVideo(url) } else { loadStill(url) }

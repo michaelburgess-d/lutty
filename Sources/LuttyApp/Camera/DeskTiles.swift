@@ -59,6 +59,7 @@ struct DeskFilmTile: View {
 
     let item: RollItem
     let mark: MediaMark
+    var showsCameraStars = true
     /// More than one for a burst that is shown as its best picture.
     let count: Int
     let isCurrent: Bool
@@ -146,7 +147,7 @@ struct DeskFilmTile: View {
         .contentShape(Rectangle())
     }
 
-    private var hasCameraStars: Bool { mark == .unmarked && (1...4).contains(item.rating) }
+    private var hasCameraStars: Bool { showsCameraStars && mark == .unmarked && (1...4).contains(item.rating) }
 
     @ViewBuilder private var badges: some View {
         if hasCameraStars || item.kind == .clip || isDone {

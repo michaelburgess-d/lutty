@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import ImageIO
+import LuttyFoundation
 import UniformTypeIdentifiers
 
 /// Reads parts of a file on a card. It never maps the file into memory: with a mapped file, pulling the card out
@@ -61,6 +62,17 @@ enum CardAccess {
         case EPERM, EACCES: .card(notAllowed)
         case ENOENT, ENOTDIR: .card("\(url.lastPathComponent) is no longer on the card.")
         default: .card(removed)
+        }
+    }
+}
+
+public extension CameraError {
+    /// True when the device disconnected or its card/volume disappeared mid-read.
+    var isDisconnectedOrRemoved: Bool {
+        switch self {
+        case .disconnected: true
+        case .card(let message): message == CardAccess.removed || message.hasSuffix("is no longer on the card.")
+        default: false
         }
     }
 }
@@ -235,11 +247,205 @@ struct TIFFReader {
     }
 }
 
-/// What a clip's metadata says about it. Sony writes the same XML beside the clip and inside it.
+/// Bounded reader for ISO BMFF (MP4/MOV) movie metadata: `mvhd` creation time (UTC) and duration, plus an embedded
+/// `covr` preview JPEG. Never reads media (`mdat`) payloads and never maps the file.
+struct MP4Header: Equatable, Sendable {
+    /// Seconds between 1904-01-01 00:00:00 UTC (MP4 epoch) and 1970-01-01 00:00:00 UTC (Unix epoch).
+    static let macEpochOffset: UInt64 = 2_082_844_800
+    private static let maxUnixSeconds: UInt64 = 4_102_444_800
+    private static let maxDurationSeconds: Double = 365 * 86_400
+    private static let maxTopLevelBoxes = 128
+    private static let maxChildBoxes = 256
+    private static let maxCoverBytes = 8 << 20
+    private static let metaChildTypes: Set<String> = ["hdlr", "ilst", "keys", "mhdr", "mdta"]
+
+    /// The creation time from `mvhd`, converted from UTC to this Mac's local wall clock.
+    var taken: CameraClock?
+    /// Duration from `mvhd`, in seconds.
+    var durationSeconds: Double?
+    /// Byte range of an embedded preview image (`covr/data` payload) inside the file.
+    var cover: Range<Int>?
+
+    private struct Box {
+        var type: String
+        var payloadStart: UInt64
+        var end: UInt64
+    }
+
+    init() {}
+
+    /// Reads `mvhd` and optionally `covr` from `file`. Damaged or half-written files produce an empty header rather than throwing.
+    init(_ file: CardFileReader, zone: TimeZone = .current, readCover: Bool = true) {
+        let limit = UInt64(max(0, file.size))
+        guard limit >= 8,
+              let moov = Self.findBox("moov", in: file, range: 0..<limit, maxBoxes: Self.maxTopLevelBoxes) else { return }
+        var remaining = Self.maxChildBoxes
+        var offset = moov.payloadStart
+        var hasMovieHeader = false
+        while offset + 8 <= moov.end, remaining > 0 {
+            remaining -= 1
+            guard let child = Self.readBox(in: file, at: offset, limit: moov.end) else { break }
+            switch child.type {
+            case "mvhd":
+                if !hasMovieHeader {
+                    hasMovieHeader = true
+                    readMovieHeader(in: file, box: child, zone: zone)
+                }
+            case "udta":
+                if readCover, cover == nil { readUserData(in: file, box: child) }
+            case "meta":
+                if readCover, cover == nil { readMeta(in: file, box: child) }
+            default:
+                break
+            }
+            if hasMovieHeader && (!readCover || cover != nil) { break }
+            offset = child.end
+        }
+    }
+
+    /// Reads and validates the embedded cover JPEG from an MP4 or `.LRF` file, if present and decodable.
+    static func cover(in file: CardFileReader) -> Data? {
+        let header = MP4Header(file)
+        guard let range = header.cover,
+              let data = try? file.bytes(at: range.lowerBound, count: range.count),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceCreateImageAtIndex(source, 0, nil) != nil else { return nil }
+        return data
+    }
+
+    private mutating func readMovieHeader(in file: CardFileReader, box: Box, zone: TimeZone) {
+        let length = box.end - box.payloadStart
+        let toRead = Int(min(length, 32))
+        guard toRead >= 20, box.payloadStart <= UInt64(Int.max),
+              let data = try? file.bytes(at: Int(box.payloadStart), count: toRead), data.count >= 20 else { return }
+        let version = data[data.startIndex]
+        let creation: UInt64
+        let timescale: UInt32
+        let duration: UInt64
+        if version == 0 {
+            creation = UInt64(Self.u32(data, at: 4))
+            timescale = Self.u32(data, at: 12)
+            duration = UInt64(Self.u32(data, at: 16))
+        } else if version == 1, data.count >= 32 {
+            creation = Self.u64(data, at: 4)
+            timescale = Self.u32(data, at: 20)
+            duration = Self.u64(data, at: 24)
+        } else {
+            return
+        }
+        if creation > Self.macEpochOffset {
+            let unix = creation - Self.macEpochOffset
+            if unix <= Self.maxUnixSeconds {
+                taken = CameraClock(photoDate: Date(timeIntervalSince1970: Double(unix)), zone: zone)
+            }
+        }
+        let isUnknownDuration = (version == 0 && duration == UInt64(UInt32.max))
+            || (version == 1 && duration == UInt64.max)
+        if timescale > 0, duration > 0, !isUnknownDuration {
+            let seconds = Double(duration) / Double(timescale)
+            if seconds.isFinite, seconds > 0, seconds <= Self.maxDurationSeconds {
+                durationSeconds = seconds
+            }
+        }
+    }
+
+    private mutating func readUserData(in file: CardFileReader, box: Box) {
+        guard let meta = Self.findBox("meta", in: file, range: box.payloadStart..<box.end, maxBoxes: Self.maxChildBoxes) else { return }
+        readMeta(in: file, box: meta)
+    }
+
+    private mutating func readMeta(in file: CardFileReader, box: Box) {
+        let length = box.end - box.payloadStart
+        guard length >= 8, box.payloadStart <= UInt64(Int.max),
+              let peek = try? file.bytes(at: Int(box.payloadStart), count: 8), peek.count == 8 else { return }
+        let firstSize = UInt64(Self.u32(peek, at: 0))
+        let firstType = String(decoding: peek[(peek.startIndex + 4)..<(peek.startIndex + 8)], as: UTF8.self)
+        // Standard ISO BMFF `meta` is a FullBox (4-byte version/flags before children); QuickTime `meta` may omit them.
+        let isQuickTimeMeta = Self.metaChildTypes.contains(firstType) && firstSize >= 8 && firstSize <= length
+        let childStart = isQuickTimeMeta ? box.payloadStart : box.payloadStart + 4
+        guard childStart + 8 <= box.end,
+              let ilst = Self.findBox("ilst", in: file, range: childStart..<box.end, maxBoxes: Self.maxChildBoxes),
+              let covr = Self.findBox("covr", in: file, range: ilst.payloadStart..<ilst.end, maxBoxes: Self.maxChildBoxes),
+              let dataBox = Self.findBox("data", in: file, range: covr.payloadStart..<covr.end, maxBoxes: Self.maxChildBoxes) else { return }
+        // `data` box payload begins with 4-byte type indicator and 4-byte locale before the image bytes.
+        guard dataBox.end - dataBox.payloadStart > 8 else { return }
+        let imageStart = dataBox.payloadStart + 8
+        let imageCount = dataBox.end - imageStart
+        guard imageCount > 100, imageCount <= UInt64(Self.maxCoverBytes),
+              imageStart <= UInt64(Int.max), dataBox.end <= UInt64(Int.max) else { return }
+        cover = Int(imageStart)..<Int(dataBox.end)
+    }
+
+    private static func findBox(_ wanted: String, in file: CardFileReader, range: Range<UInt64>, maxBoxes: Int) -> Box? {
+        var remaining = maxBoxes
+        var offset = range.lowerBound
+        while offset + 8 <= range.upperBound, remaining > 0 {
+            remaining -= 1
+            guard let box = readBox(in: file, at: offset, limit: range.upperBound) else { return nil }
+            if box.type == wanted { return box }
+            offset = box.end
+        }
+        return nil
+    }
+
+    private static func readBox(in file: CardFileReader, at offset: UInt64, limit: UInt64) -> Box? {
+        guard offset < limit, limit - offset >= 8, offset <= UInt64(Int.max) else { return nil }
+        guard let header = try? file.bytes(at: Int(offset), count: 8), header.count == 8 else { return nil }
+        let size32 = UInt64(u32(header, at: 0))
+        let type = String(decoding: header[(header.startIndex + 4)..<(header.startIndex + 8)], as: UTF8.self)
+        let headerSize: UInt64
+        let end: UInt64
+        if size32 == 0 {
+            headerSize = 8
+            end = limit
+        } else if size32 == 1 {
+            guard limit - offset >= 16, offset + 8 <= UInt64(Int.max),
+                  let ext = try? file.bytes(at: Int(offset + 8), count: 8), ext.count == 8 else { return nil }
+            let size64 = u64(ext, at: 0)
+            guard size64 >= 16 else { return nil }
+            let (sum, overflow) = offset.addingReportingOverflow(size64)
+            guard !overflow, sum <= limit else { return nil }
+            headerSize = 16
+            end = sum
+        } else {
+            guard size32 >= 8 else { return nil }
+            let (sum, overflow) = offset.addingReportingOverflow(size32)
+            guard !overflow, sum <= limit else { return nil }
+            headerSize = 8
+            end = sum
+        }
+        let payloadStart = offset + headerSize
+        guard payloadStart <= end, end > offset else { return nil }
+        return Box(type: type, payloadStart: payloadStart, end: end)
+    }
+
+    private static func u32(_ data: Data, at offset: Int) -> UInt32 {
+        let base = data.startIndex + offset
+        return (UInt32(data[base]) << 24)
+            | (UInt32(data[base + 1]) << 16)
+            | (UInt32(data[base + 2]) << 8)
+            | UInt32(data[base + 3])
+    }
+
+    private static func u64(_ data: Data, at offset: Int) -> UInt64 {
+        (UInt64(u32(data, at: offset)) << 32) | UInt64(u32(data, at: offset + 4))
+    }
+}
+
+/// What a clip's metadata says about it. Sony writes XML beside and inside the clip; DJI and standard MP4s store UTC
+/// creation time and duration in the `mvhd` box.
 struct ClipHeader: Equatable, Sendable {
     var taken: CameraClock?
+    var durationSeconds: Double?
     var isSLog3 = false
     var hasShotMarks = false
+
+    init(taken: CameraClock? = nil, durationSeconds: Double? = nil, isSLog3: Bool = false, hasShotMarks: Bool = false) {
+        self.taken = taken
+        self.durationSeconds = durationSeconds
+        self.isSLog3 = isSLog3
+        self.hasShotMarks = hasShotMarks
+    }
 
     init(xml: String) {
         func value(after text: String) -> Substring? {
@@ -252,22 +458,26 @@ struct ClipHeader: Equatable, Sendable {
         hasShotMarks = xml.range(of: "5F53686F744D61726B", options: .caseInsensitive) != nil || xml.contains("_ShotMark")
     }
 
-    /// Reads the sidecar if there is one, else the copy at the end of the clip.
-    static func read(clip: URL, sidecar: URL?) throws -> ClipHeader {
-        if let sidecar, let file = try? CardFileReader(sidecar), file.size < 8 << 20,
+    /// Reads the sidecar or Sony XML when expected, else the bounded MP4 `mvhd` header.
+    static func read(clip: URL, sidecar: URL?, preferMP4: Bool = false) throws -> ClipHeader {
+        if !preferMP4, let sidecar, let file = try? CardFileReader(sidecar), file.size < 8 << 20,
            let data = try? file.bytes(at: 0, count: file.size) {
             let header = ClipHeader(xml: String(decoding: data, as: UTF8.self))
             if header.taken != nil { return header }
         }
-        let file = try CardFileReader(clip), start = Data("<NonRealTimeMeta".utf8), end = Data("</NonRealTimeMeta>".utf8)
-        for length in [64 << 10, 1 << 20] where length == 64 << 10 || file.size > 64 << 10 {
-            let count = min(length, file.size)
-            let tail = try file.bytes(at: file.size - count, count: count)
-            if let from = tail.range(of: start), let to = tail.range(of: end, in: from.upperBound..<tail.endIndex) {
-                return ClipHeader(xml: String(decoding: tail[from.lowerBound..<to.upperBound], as: UTF8.self))
+        let file = try CardFileReader(clip)
+        if !preferMP4 {
+            let start = Data("<NonRealTimeMeta".utf8), end = Data("</NonRealTimeMeta>".utf8)
+            for length in [64 << 10, 1 << 20] where length == 64 << 10 || file.size > 64 << 10 {
+                let count = min(length, file.size)
+                let tail = try file.bytes(at: file.size - count, count: count)
+                if let from = tail.range(of: start), let to = tail.range(of: end, in: from.upperBound..<tail.endIndex) {
+                    return ClipHeader(xml: String(decoding: tail[from.lowerBound..<to.upperBound], as: UTF8.self))
+                }
             }
         }
-        return ClipHeader(xml: "")
+        let mp4 = MP4Header(file, readCover: false)
+        return ClipHeader(taken: mp4.taken, durationSeconds: mp4.durationSeconds)
     }
 }
 
@@ -275,6 +485,15 @@ struct ClipHeader: Equatable, Sendable {
 enum CardPreview {
     static let tileSize = 320
     static let screenSize = 1616
+
+    private final class GeneratorBox: @unchecked Sendable {
+        let generator: AVAssetImageGenerator
+        init(_ url: URL, maxSize: Int) {
+            generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: maxSize, height: maxSize)
+        }
+    }
 
     /// The JPEG the camera put inside the photo, else a reduced copy.
     static func screen(photo url: URL) throws -> Data {
@@ -286,12 +505,35 @@ enum CardPreview {
         return try reduce(try file.bytes(at: 0, count: file.size), to: screenSize, name: url.lastPathComponent)
     }
 
-    static func screen(clip url: URL) async throws -> Data {
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: screenSize, height: screenSize)
-        do { return try encode(try await generator.image(at: .zero).image) } catch let error as CameraError { throw error } catch {
+    /// Preview for a clip: embedded JPEG (`covr`) inside the MP4, else the companion `.LRF` (its `covr` or a frame),
+    /// else a bounded frame of the video. A damaged or half-written clip fails cleanly without hanging.
+    static func screen(clip url: URL, fallback lrf: URL? = nil, timeout: Duration = .seconds(5)) async throws -> Data {
+        if let cover = try await offThread({ MP4Header.cover(in: try CardFileReader(url)) }) { return cover }
+        if let lrf {
+            if let cover = try await offThread({ (try? CardFileReader(lrf)).flatMap(MP4Header.cover(in:)) }) { return cover }
+            if let frame = try? await videoFrame(of: lrf, timeout: timeout) { return frame }
             try Task.checkCancellation()
+        }
+        return try await videoFrame(of: url, timeout: timeout)
+    }
+
+    private static func videoFrame(of url: URL, timeout: Duration) async throws -> Data {
+        let box = GeneratorBox(url, maxSize: screenSize)
+        let gate = CancellableContinuationGate<Data>()
+        let work = Task.detached(priority: .userInitiated) {
+            do {
+                let image = try await box.generator.image(at: .zero).image
+                gate.resolve(.success(try encode(image)))
+            } catch {
+                gate.resolve(.failure(error))
+            }
+        }
+        do {
+            return try await gate.wait(within: timeout, or: CameraError.card("\(url.lastPathComponent) has no preview."))
+        } catch {
+            work.cancel()
+            box.generator.cancelAllCGImageGeneration()
+            if error is CancellationError { throw error }
             throw CameraError.card("\(url.lastPathComponent) has no preview.")
         }
     }

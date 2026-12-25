@@ -214,6 +214,7 @@ struct WorkspaceOperation {
                 info["aperture"] = metadata.aperture
                 info["focalLength"] = metadata.focalLength
                 info["pictureProfile"] = metadata.pictureProfile
+                info["cameraStabilisation"] = metadata.cameraStabilisation?.rawValue
                 info["bytes"] = metadata.fileSize
                 info["flags"] = metadata.flags.map(\.rawValue)
             }

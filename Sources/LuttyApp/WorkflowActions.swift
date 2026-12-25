@@ -706,7 +706,7 @@ enum CanonicalMediaThumbnailMenu {
             toolTip: menuTargets.count > 1
                 ? "Show the \(menuTargets.count) original files in Finder." : "Show the original file in Finder."
         ) {
-            NSWorkspace.shared.activateFileViewerSelecting(Array(Set(menuTargets.map(\.mediaFile))))
+            workspace.revealOriginalsInFinder(Array(menuTargets))
         }
         LuttyNativeMenu.addSeparator(to: menu)
         let removeProblem = workspace.removeFromProjectProblem(menuTargets)

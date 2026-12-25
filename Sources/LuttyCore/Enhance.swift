@@ -154,17 +154,21 @@ public enum Enhance {
         public var automaticLoudnessTarget: AudioEdits.LoudnessTarget
         public var styleAutoMethod: StyleAutoMethod
         public var autoBias: AutoBias?
+        /// Known in-camera stabilisation for `source`, when already read.
+        public var cameraStabilisation: CameraStabilisation?
 
         public init(steps: [EnhanceStep] = EnhanceStep.allCases,
                     declined: Set<EnhanceStep> = [],
                     automaticLoudnessTarget: AudioEdits.LoudnessTarget = .podcast,
                     styleAutoMethod: StyleAutoMethod = .standard,
-                    autoBias: AutoBias? = nil) {
+                    autoBias: AutoBias? = nil,
+                    cameraStabilisation: CameraStabilisation? = nil) {
             self.steps = steps
             self.declined = declined
             self.automaticLoudnessTarget = automaticLoudnessTarget
             self.styleAutoMethod = styleAutoMethod
             self.autoBias = autoBias
+            self.cameraStabilisation = cameraStabilisation
         }
 
         fileprivate var orderedSteps: [EnhanceStep] {
@@ -184,6 +188,7 @@ public enum Enhance {
         public var frameAdvice: @Sendable (URL, Grade, AutoFrameMode) async throws -> FrameAdvice
         public var measureLoudness: @Sendable (URL, TimelineEdits, AudioEdits) async throws -> LoudnessMeasurement
         public var hasAudioTrack: @Sendable (URL, TimelineEdits) async throws -> Bool
+        public var cameraStabilisation: @Sendable (URL) async -> CameraStabilisation?
 
         public init(
             estimateStyleControls: @escaping @Sendable (URL, Grade, StyleAutoMethod) async throws -> StyleAutoEstimate = { _, _, method in
@@ -192,7 +197,8 @@ public enum Enhance {
             },
             frameAdvice: @escaping @Sendable (URL, Grade, AutoFrameMode) async throws -> FrameAdvice,
             measureLoudness: @escaping @Sendable (URL, TimelineEdits, AudioEdits) async throws -> LoudnessMeasurement,
-            hasAudioTrack: (@Sendable (URL, TimelineEdits) async throws -> Bool)? = nil
+            hasAudioTrack: (@Sendable (URL, TimelineEdits) async throws -> Bool)? = nil,
+            cameraStabilisation: @escaping @Sendable (URL) async -> CameraStabilisation? = { await CameraStabilisation.read($0) }
         ) {
             self.estimateStyleControls = estimateStyleControls
             self.frameAdvice = frameAdvice
@@ -202,6 +208,7 @@ public enum Enhance {
                 if case .noAudio = result { return false }
                 return true
             }
+            self.cameraStabilisation = cameraStabilisation
         }
 
         public static func live(engine: GradeEngine) -> Self {
@@ -286,10 +293,17 @@ public enum Enhance {
 
         return orderedSteps.map { step in
             guard chosenSet.contains(step) else {
+                let summary: String = if step == .stabilise,
+                                         let outcome = knownByStep[step],
+                                         outcome.state == .unavailable {
+                    normaliseSummarySpelling(outcome.summary)
+                } else {
+                    offSummary(for: step)
+                }
                 return PlanLine(
                     step: step,
                     title: step.displayName,
-                    summary: offSummary(for: step),
+                    summary: summary,
                     isEnabled: false
                 )
             }
@@ -663,6 +677,14 @@ public enum Enhance {
                 return Proposal(grade: next, outcome: .init(step, .applied, "Enabled background noise reduction and 80 Hz rumble filter."))
 
             case .stabilise:
+                if await analyzers.cameraStabilisation(source) != nil {
+                    try Task.checkCancellation()
+                    return Proposal(
+                        grade: grade,
+                        outcome: .init(step, .unavailable, CameraStabilisation.alreadyStabilisedNotice)
+                    )
+                }
+                try Task.checkCancellation()
                 next.stabilisation.enabled = true
                 next.stabilisation.mode = .smooth
                 next.stabilisation.strength = StabilisationSettings.defaultStrength
@@ -762,6 +784,9 @@ public enum Enhance {
         case .stabilise:
             if grade.stabilisation.enabled {
                 return .init(step, .ok, "Video stabilisation is already on.")
+            }
+            if options.cameraStabilisation != nil {
+                return .init(step, .unavailable, CameraStabilisation.alreadyStabilisedNotice)
             }
         }
         if options.declined.contains(step) {

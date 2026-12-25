@@ -26,6 +26,8 @@ public struct CameraHardware: Sendable {
     /// Before macOS hands over a camera it asks once whether Lutty may use removable volumes. Until the person
     /// answers, and after a refusal, it lists no camera and gives no reason. The bus still shows it.
     public let cameraOnUSB: @Sendable () -> String?
+    /// The display name of a Sony camera on the USB bus, or nil if none is connected.
+    public let sonyOnUSB: @Sendable () -> String?
     /// Apple Photos and an iPhone on a cable.
     public let photos: PhotoSources
 
@@ -35,23 +37,45 @@ public struct CameraHardware: Sendable {
         guard let value = environment["LUTTY_CAMERA"], !value.isEmpty else {
             connector = ImageCaptureConnector.shared
             watcher = CameraWatcher(connector: .shared)
-            cameraOnUSB = Self.findOnUSB
+            cameraOnUSB = { Self.findOnUSB(onlySony: false) }
+            sonyOnUSB = { Self.findOnUSB(onlySony: true) }
             photos = .real
             return
         }
         let parts = value.split(separator: ":", maxSplits: 1).map(String.init)
-        let folder = parts.count == 2 ? URL(filePath: parts[1], directoryHint: .isDirectory) : nil
+        let folders: [URL] = parts.count == 2
+            ? parts[1].split(separator: ":").map { URL(filePath: String($0), directoryHint: .isDirectory) }
+            : []
+        let folder = folders.first
         let link: CameraLink? = switch parts[0] {
         case "simulated": .remote
-        case "simulated-storage": folder.map(CameraLink.storage)
+        case "simulated-storage", "simulated-drone": folders.isEmpty ? nil : .storage(folders)
         case "simulated-streaming": .streaming(deviceID: "simulated")
         case "simulated-transfer": .transferOnly
         default: nil
         }
-        if case .storage(let url) = link { watcher = SimulatedWatcher(link, name: url.lastPathComponent) } else {
+        if case .storage(let urls) = link {
+            if parts[0] == "simulated-drone" {
+                let device = CardMaker.usbDevice(vendor: CardMaker.djiVendor, productID: CardMaker.djiAvata2Product,
+                                                 sonyProductName: environment["LUTTY_CAMERA_USB_PRODUCT"])
+                watcher = SimulatedWatcher(link, name: device?.name ?? "DJI Avata 2", capabilities: device?.maker.capabilities ?? .dji)
+            } else if let maker = CardMaker.recognise(urls), maker == .dji {
+                watcher = SimulatedWatcher(link, name: maker.readerName, capabilities: maker.capabilities)
+            } else {
+                watcher = SimulatedWatcher(link, name: urls.first?.lastPathComponent ?? "Camera card")
+            }
+        } else if parts[0] == "simulated-cards" {
+            let list = folders.enumerated().map { index, url in
+                let maker = CardMaker.recognise(url)
+                return FoundCamera(key: "simulated-\(index)", name: maker?.readerName ?? url.lastPathComponent,
+                                   link: .storage([url]), capabilities: maker?.capabilities ?? .sony)
+            }
+            watcher = SimulatedWatcher(found: list)
+        } else {
             watcher = SimulatedWatcher(link)
         }
         cameraOnUSB = { value == "simulated-blocked" ? "Sony A7C II" : nil }
+        sonyOnUSB = { value == "simulated-blocked" ? "Sony A7C II" : nil }
         let photosAccess: PhotosAccess = switch environment["LUTTY_PHOTOS"] {
         case "refused": .refused
         case "limited": .limited
@@ -66,15 +90,19 @@ public struct CameraHardware: Sendable {
         })
     }
 
-    private static func findOnUSB() -> String? {
+    private static func findOnUSB(onlySony: Bool = false) -> String? {
         var devices: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"), &devices) == KERN_SUCCESS else { return nil }
         defer { IOObjectRelease(devices) }
         while case let device = IOIteratorNext(devices), device != 0 {
             defer { IOObjectRelease(device) }
             func property(_ name: String) -> Any? { IORegistryEntryCreateCFProperty(device, name as CFString, nil, 0)?.takeRetainedValue() }
-            if let name = CardVolumeSource.camera(vendor: property("idVendor") as? Int, product: property("USB Product Name") as? String) {
-                return name
+            guard let vendor = property("idVendor") as? Int else { continue }
+            if onlySony, vendor != CardMaker.sonyVendor { continue }
+            let productID = property("idProduct") as? Int
+            let sonyProductName = vendor == CardMaker.sonyVendor ? property("USB Product Name") as? String : nil
+            if let found = CardMaker.usbDevice(vendor: vendor, productID: productID, sonyProductName: sonyProductName) {
+                return found.name
             }
         }
         return nil
@@ -101,8 +129,7 @@ extension SimulatedCamera {
 
     /// Two photos and a clip. The JPEGs are real pictures. The RAW and the clip have the right size only.
     static func demoStock() -> [Stock] {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "lutty-simulated-camera-\(getpid())", directoryHint: .isDirectory)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = ProcessTempFolder.folder(prefix: ProcessTempFolder.simulatedCameraPrefix)
         let start: UInt64 = 1_797_900_000_000
         func entry(_ name: String, _ second: UInt64, _ kinds: [CardFile.Kind], _ change: (inout RollItem) -> Void = { _ in }) -> Stock {
             let taken = CameraClock(milliseconds: start + second * 1000)
@@ -124,7 +151,7 @@ extension SimulatedCamera {
 
     /// Three photos and a clip, as an iPhone names them. The clip has the right size only.
     static func phoneStock() -> [Stock] {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "lutty-simulated-iphone-\(getpid())", directoryHint: .isDirectory)
+        let folder = ProcessTempFolder.folder(prefix: ProcessTempFolder.simulatedCameraPrefix).appending(path: "iphone", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return (1...4).map { number in
             let name = "IMG_200\(number)", isClip = number == 3

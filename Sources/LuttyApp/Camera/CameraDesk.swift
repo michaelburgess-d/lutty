@@ -44,14 +44,6 @@ final class CameraDesk: ObservableObject {
         case camera = "Camera", photos = "Photos", iPhone = "iPhone"
 
         var id: Self { self }
-        /// For the words that name it: "Nothing changes on the card."
-        var place: String {
-            switch self {
-            case .camera: "on the card"
-            case .photos: "in Photos"
-            case .iPhone: "on the iPhone"
-            }
-        }
     }
 
     /// What Photos or the iPhone needs before there is anything to show. Always ready for a camera.
@@ -110,6 +102,8 @@ final class CameraDesk: ObservableObject {
     @Published private(set) var isLimitedPhotos = false
     @Published private(set) var screen = DeskScreen.connect
     @Published private(set) var presence: CameraPresence?
+    /// Capabilities of the attached device, kept while its roll remains on screen after unplugging.
+    @Published private(set) var activeCapabilities: SourceCapabilities?
     @Published private(set) var connection = Connection.none
     @Published private(set) var listing = Listing.reading
     @Published private(set) var roll = DeskRoll()
@@ -174,6 +168,8 @@ final class CameraDesk: ObservableObject {
     private var renderNumber = 0
     /// Counts deliveries and stops so stale progress updates can never re-enter `.running`.
     private var deliveryNumber = 0
+    /// The destination of the delivery currently running, which may differ from the saved photo destination.
+    private var activeDestination: DeskDestination?
     /// True once the person explicitly picked a crop in this visit.
     private var hasChosenCrop = false
     /// Only for profiling.
@@ -294,7 +290,15 @@ final class CameraDesk: ObservableObject {
         let arrived = list.filter { !previous.contains($0.id) }
         presences = list
         arrivals.update(list)
-        if case .arrived(let presence) = notice, gone.contains(presence.id) { notice = nil }
+        if case .arrived(let presence) = notice {
+            if gone.contains(presence.id) {
+                notice = nil
+                noticeRoll = nil
+            } else if let updated = list.first(where: { $0.id == presence.id }), updated != presence {
+                notice = .arrived(updated)
+                countNew(on: updated)
+            }
+        }
         if isOpen { adapt(arrived: arrived) }
         react()
     }
@@ -353,8 +357,8 @@ final class CameraDesk: ObservableObject {
     @Published private(set) var noticeRoll: DeskRoll?
     private func countNew(on presence: CameraPresence) {
         noticeRoll = nil
-        guard case .storage(let volume) = presence.link else { return }
-        let roll = services.cardRoll(volume), history = services.history, marks = services.marks
+        guard case .storage(let volumes) = presence.link else { return }
+        let roll = services.cardRoll(volumes), history = services.history, marks = services.marks
         Task { [weak self] in
             var counted = DeskRoll()
             counted.choose(await marks.all().mapValues { $0 })
@@ -399,7 +403,7 @@ final class CameraDesk: ObservableObject {
             DeskShoot.folders.removeOld()
             DeskScoreStore.standard.trim()
         }
-        let target = wanted ?? DeskArrivals.best(presences)
+        let target = wanted.map { wanted in presences.first { $0.id == wanted.id } ?? wanted } ?? DeskArrivals.best(presences)
         if let target {
             source = .camera
             library = .ready
@@ -435,6 +439,7 @@ final class CameraDesk: ObservableObject {
         receiver.closePage()
         detach()
         presence = nil
+        activeCapabilities = nil
         screen = .connect
         source = .camera
         library = .ready
@@ -509,13 +514,16 @@ final class CameraDesk: ObservableObject {
 
     func tryAgain() {
         detach()
-        guard source == .camera else { return openLibrary() }
-        attach(DeskArrivals.best(presences) ?? presence)
+        switch source {
+        case .camera: attach(DeskArrivals.best(presences) ?? presence)
+        case .photos, .iPhone: openLibrary()
+        }
     }
 
     /// Changes the screen, or the session, to suit what is connected now.
     private func adapt(arrived: [CameraPresence]) {
-        if source != .camera {
+        switch source {
+        case .photos, .iPhone:
             // Only a newly arrived camera or card switches away from Photos or iPhone, and never changes the remembered source.
             guard let best = DeskArrivals.best(arrived), sourceLock == nil, library != .asking else { return }
             endCloseLook()
@@ -523,6 +531,7 @@ final class CameraDesk: ObservableObject {
             receiver.closePage()
             detach()
             presence = nil
+            activeCapabilities = nil
             clearPictures()
             hasActed = false
             autoChoice = nil
@@ -534,8 +543,28 @@ final class CameraDesk: ObservableObject {
             attach(best)
             tellIfIdle()
             return
+        case .camera:
+            break
         }
-        if let presence, presences.contains(presence) {
+        if let presence, let current = presences.first(where: { $0.id == presence.id }) {
+            if current != presence {
+                if case .storage(let volumes) = current.link, case .storage = presence.link {
+                    self.presence = current
+                    activeCapabilities = current.capabilities
+                    connection = .ready
+                    stopFetching()
+                    fetched = []
+                    stopDrawing()
+                    sources.use(card: services.cardRoll(volumes))
+                    read()
+                    if screen == .pick, case .failed = shown.stage { showCurrent() }
+                } else {
+                    detach()
+                    attach(current)
+                    tellIfIdle()
+                }
+                return
+            }
             // Something better may have joined, such as Remote Shoot after MTP.
             if let best = DeskArrivals.best(presences), best != presence, !screen.showsPictures { attach(best) }
             return
@@ -556,19 +585,23 @@ final class CameraDesk: ObservableObject {
         } else {
             presence = nil
             connection = .none
-            if receiver.isOn { screen = .pick } else if roll.items.isEmpty || !screen.showsPictures { screen = .connect }
+            if receiver.isOn { screen = .pick } else if roll.items.isEmpty || !screen.showsPictures {
+                screen = .connect
+                activeCapabilities = nil
+            }
             if screen == .pick { showCurrent() }
         }
     }
 
     private func attach(_ new: CameraPresence?) {
         presence = new
+        activeCapabilities = new?.capabilities
         screen = new?.screen(shooting: receiver.isOn ? false : nil) ?? (receiver.isOn ? .pick : .connect)
         switch new?.link {
         case .remote: openSession()
-        case .storage(let volume):
+        case .storage(let volumes):
             connection = .ready
-            sources.use(card: services.cardRoll(volume))
+            sources.use(card: services.cardRoll(volumes))
             read()
         default: connection = .none
         }
@@ -679,6 +712,7 @@ final class CameraDesk: ObservableObject {
         receiver.closePage()
         detach()
         presence = nil
+        activeCapabilities = nil
         clearPictures()
         hasActed = false
         autoChoice = nil
@@ -688,7 +722,10 @@ final class CameraDesk: ObservableObject {
         source = new
         services.defaults?.set(new.rawValue, forKey: Self.sourceKey)
         library = .ready
-        if new == .camera { attach(DeskArrivals.best(presences)) } else { openLibrary() }
+        switch new {
+        case .camera: attach(DeskArrivals.best(presences))
+        case .photos, .iPhone: openLibrary()
+        }
         tellIfIdle()
     }
 
@@ -729,9 +766,18 @@ final class CameraDesk: ObservableObject {
 
     // MARK: - Screens
 
-    var canSwitchScreen: Bool { presence != nil && (screen.showsPictures || screen == .needsRemote) }
-    /// The camera whose card is on screen has gone.
-    var isCardGone: Bool { source == .camera && presence == nil && sources.card != nil }
+    /// What the active source can do and what it is called.
+    var capabilities: SourceCapabilities {
+        switch source {
+        case .camera: presence?.capabilities ?? activeCapabilities ?? .sony
+        case .photos: .photos
+        case .iPhone: .iPhone
+        }
+    }
+
+    var canSwitchScreen: Bool { presence != nil && capabilities.canShoot && (screen.showsPictures || screen == .needsRemote) }
+    /// The device whose card is on screen has gone.
+    var isCardGone: Bool { presence == nil && sources.card != nil && activeCapabilities != nil }
 
     func show(shooting: Bool) {
         guard let presence else { return }
@@ -767,11 +813,11 @@ final class CameraDesk: ObservableObject {
     // MARK: - Receiving
 
     /// Setting up changes the camera, so it needs the cable and Remote Shoot.
-    var canSetUpReceiving: Bool { session != nil && connection == .ready }
-    var canReceiveWithoutCable: Bool { source == .camera && presence == nil && receiver.isSetUp && screen.showsPictures }
+    var canSetUpReceiving: Bool { session != nil && connection == .ready && capabilities.hasCameraSettings }
+    var canReceiveWithoutCable: Bool { capabilities.hasConnectionHelp && presence == nil && receiver.isSetUp && screen.showsPictures }
 
     /// The card cannot be read because the camera sends its photos instead.
-    var offersReceiving: Bool { receiver.isSetUp && canSetUpReceiving }
+    var offersReceiving: Bool { capabilities.hasCameraSettings && receiver.isSetUp && canSetUpReceiving }
 
     /// Only ever on the person's own press.
     func startReceiving() {
@@ -791,7 +837,7 @@ final class CameraDesk: ObservableObject {
     }
 
     func receivingChanged() {
-        guard isOpen, source == .camera, presence == nil, receiver.state == .off, roll.items.isEmpty, screen == .pick else { return }
+        guard isOpen, capabilities.hasConnectionHelp, presence == nil, receiver.state == .off, roll.items.isEmpty, screen == .pick else { return }
         screen = .connect
     }
 
@@ -872,6 +918,7 @@ final class CameraDesk: ObservableObject {
         }
         selection.settle(in: rows)
         choose(selection)
+        drawNear()
         workAhead()
     }
 
@@ -1204,6 +1251,7 @@ final class CameraDesk: ObservableObject {
         drawNear()
         if isLookingClosely { lookClosely() }
         let isMounted = isMounted || sources.isReceived(item.id)
+        let opensClipsInLutty = capabilities.opensClipsInLutty
         pictureTask = Task { [weak self, pictures, proofs] in
             let slow = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(2))
@@ -1230,8 +1278,10 @@ final class CameraDesk: ObservableObject {
                     if let self, !Task.isCancelled, shown.id == item.id { shown.isInCloud = true }
                     return
                 }
-                // The delivered file settles what is seen. A clip is too big to fetch over the cable just to look at.
-                guard (item.kind == .photo && item.canOpen) || isMounted else { return }
+                // The delivered file settles what is seen. A clip is too big to fetch over the cable just to look at, and
+                // a drone clip already shows its 720p embedded preview without holding a file handle on the volume.
+                let opensClipInPlace = isMounted && (!opensClipsInLutty || item.isSLog3)
+                guard (item.kind == .photo && item.canOpen) || (item.kind == .clip && opensClipInPlace) else { return }
                 try await Task.sleep(for: .milliseconds(180))
                 guard let file = try await source.files(item, .quick, progress: { _ in }).first else { return }
                 let seconds = try await pictures.open(file, key: item.id)
@@ -1482,9 +1532,27 @@ final class CameraDesk: ObservableObject {
     /// The pictures the solid button hands over: this visit's five-star ones. Older ones only while they are on screen.
     var toStyle: [RollItem] { screen == .pick && (pile == .picks || roll.newFiveStarCount > 0) ? starred : [] }
 
+    /// The items in Pick that the quick delivery button acts on.
+    var targetItems: [RollItem] {
+        screen == .pick ? selection.targets.sorted { roll.place($0) < roll.place($1) }.compactMap { roll[$0] } : []
+    }
+
+    /// True when Return on the current selection opens clips directly in Lutty (copying and verifying first).
+    var opensSelectedClipDirectly: Bool {
+        screen == .pick && !isConfirmingCrop && capabilities.opensClipsInLutty
+            && !targetItems.isEmpty && targetItems.allSatisfy { $0.kind == .clip }
+    }
+
+    /// The destination shown on the quick button and pressed by Return when not styling.
+    var primaryDestination: DeskDestination {
+        screen == .pick && !isConfirmingCrop
+            ? DeskDestination.primary(chosen: destination, targets: targetItems, capabilities: capabilities)
+            : destination
+    }
+
     /// The solid button is **Style 42 Photos** as soon as one picture has five stars. A crop that was just shown is
-    /// copied first, because that is what Return was announced to do.
-    var isStyling: Bool { !toStyle.isEmpty && !isConfirmingCrop }
+    /// copied first, because that is what Return was announced to do. On a drone, clips still open directly in Lutty.
+    var isStyling: Bool { !toStyle.isEmpty && !isConfirmingCrop && !opensSelectedClipDirectly }
 
     var styleTitle: String {
         let items = toStyle
@@ -1513,9 +1581,12 @@ final class CameraDesk: ObservableObject {
 
     func deliver(_ wanted: DeskDestination) {
         guard !work.isRunning, screen.showsPictures, library == .ready, targetCount > 0 else { return }
+        let keepsPhotoDestination = opensSelectedClipDirectly && wanted == .openInLutty
+        let allClips = screen == .pick && !targetItems.isEmpty && targetItems.allSatisfy { $0.kind == .clip }
+        let deliveryCapabilities = capabilities
         act()
         let previousCrop = destination.crop
-        choose(wanted)
+        if !keepsPhotoDestination { choose(wanted) }
         if wanted.crop == nil, previousCrop != nil, !hasChosenCrop, crop == previousCrop {
             crop = .none
             recipeChanged()
@@ -1527,11 +1598,12 @@ final class CameraDesk: ObservableObject {
             work = .done("This is the crop. Press Return to copy.")
             return
         }
-        let jobs = screen == .shoot ? shoot.jobs() : selection.targets.sorted { roll.place($0) < roll.place($1) }.compactMap { roll[$0] }.compactMap(job)
+        let jobs = screen == .shoot ? shoot.jobs() : targetItems.compactMap(job)
         guard !jobs.isEmpty else { return }
         deliveryNumber += 1
         let run = deliveryNumber
-        let delivery = DeskDelivery(jobs: jobs, destination: wanted, write: services.write)
+        activeDestination = wanted
+        let delivery = DeskDelivery(jobs: jobs, destination: wanted, sourceCapabilities: deliveryCapabilities, write: services.write)
         work = .running(delivery.progressText(0), nil)
         workTask = Task { [weak self] in
             let outcome = await delivery.run { [weak self] text, fraction in
@@ -1540,12 +1612,14 @@ final class CameraDesk: ObservableObject {
             }
             guard let self, self.deliveryNumber == run, !Task.isCancelled else { return }
             self.workTask = nil
-            await complete(outcome, wanted, count: jobs.count)
+            self.activeDestination = nil
+            await complete(outcome, wanted, count: jobs.count, isClip: allClips)
         }
     }
 
     func stopWork() {
         deliveryNumber += 1
+        activeDestination = nil
         workTask?.cancel()
         workTask = nil
         if work.isRunning { work = .idle }
@@ -1553,11 +1627,11 @@ final class CameraDesk: ObservableObject {
 
     /// Pictures are being copied to this Mac, or wait for the camera to come back. Quitting asks first.
     var isCopyingOriginals: Bool {
-        (work.isRunning && destination.takesOriginals) || handover.progress != nil
+        (work.isRunning && (activeDestination ?? primaryDestination).takesOriginals) || handover.progress != nil
     }
 
     func stopCopyingOriginals() {
-        if work.isRunning, destination.takesOriginals { stopWork() }
+        if work.isRunning, (activeDestination ?? primaryDestination).takesOriginals { stopWork() }
         handover.stop()
     }
 
@@ -1574,9 +1648,9 @@ final class CameraDesk: ObservableObject {
         try await sources.card?.copy(item, .all, into: folder, progress: progress)
     }
 
-    private func complete(_ outcome: DeskDelivery.Outcome, _ destination: DeskDestination, count: Int) async {
+    private func complete(_ outcome: DeskDelivery.Outcome, _ destination: DeskDestination, count: Int, isClip: Bool = false) async {
         let files = outcome.files
-        let doing = destination.doing(count: count)
+        let doing = destination.doing(count: count, isClip: isClip)
         guard !files.isEmpty else {
             fail(destination, FailureText(doing: doing, reason: outcome.failure ?? "Nothing was copied."))
             return
@@ -1788,7 +1862,7 @@ final class CameraDesk: ObservableObject {
         case .receive: startReceiving()
         case .openCopied: handover.openNow()
         case .style: style()
-        case .deliver: deliver(destination)
+        case .deliver: deliver(primaryDestination)
         case .backToPick: show(shooting: false)
         case .privacySettings: openPrivacySettings()
         case .photosSettings: openPhotosSettings()

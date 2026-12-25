@@ -18,7 +18,13 @@ extension CameraCommands {
     // MARK: Detect
 
     static func detect(_ c: Invocation) async throws -> Any {
-        let found = await CameraHardware.current.watcher.found(within: .seconds(try timeout(c)))
+        let seconds = try timeout(c)
+        let found = try await cancellable {
+            let watcher = CameraHardware.current.watcher
+            let list = await watcher.found(within: .seconds(seconds), keepWaiting: { _ in watcher.isCheckingVolumes })
+            try Task.checkCancellation()
+            return list
+        }
         var result: [String: Any] = ["count": found.count, "connections": found.map(presenceJSON)]
         if found.isEmpty {
             if let name = CameraHardware.current.cameraOnUSB() {
@@ -33,16 +39,25 @@ extension CameraCommands {
         return result
     }
 
+    private static func volumePath(_ volume: URL) -> String {
+        var path = volume.path(percentEncoded: false)
+        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+        return path
+    }
+
     private static func presenceJSON(_ presence: CameraPresence) -> [String: Any] {
         var row: [String: Any] = ["name": presence.name]
         switch presence.link {
         case .remote:
             row["mode"] = "remote"
             row["next"] = "Every camera command works."
-        case .storage(let volume):
+        case .storage(let volumes):
             row["mode"] = "storage"
-            row["volume"] = volume.path(percentEncoded: false)
-            row["next"] = "camera latest reads this card. To control the camera, choose Remote Shoot (PC Remote) on it."
+            if let first = volumes.first { row["volume"] = volumePath(first) }
+            if volumes.count > 1 { row["volumes"] = volumes.map(volumePath) }
+            row["next"] = presence.capabilities.hasConnectionHelp
+                ? "camera card and camera latest read this card. To control the camera, choose Remote Shoot (PC Remote) on it."
+                : "camera card and camera latest read this card, or open the Camera page in Lutty."
         case .streaming:
             row["mode"] = "streaming"
             row["next"] = "The camera is a webcam now, so record commands can use it. \(chooseRemote)"
@@ -141,10 +156,12 @@ extension CameraCommands {
                 found = try await choice.fetch(from: try await PhotosCommands.roll(from, kind: .photo),
                                                called: from.words, hasCameraStars: false)
             } catch { throw failure(error) }
-        } else if let volume = try await cardVolume(c) {
+        } else if let card = try await cardSource(c) {
             source = "card"
             notRestored = []
-            do { found = try await choice.fetch(from: VolumeRoll(volume: volume)) } catch { throw failure(error) }
+            found = try await cancellable {
+                try await choice.fetch(from: VolumeRoll(volumes: card.volumes), hasCameraStars: card.hasCameraStars)
+            }
         } else {
             source = "camera"
             (found, notRestored) = try await withSession(c) { session, _ in try await choice.fetch(from: RemoteRoll(session: session)) }
@@ -169,25 +186,90 @@ extension CameraCommands {
         return result
     }
 
-    /// The card to read, or nil for a camera in Remote Shoot mode.
-    private static func cardVolume(_ c: Invocation) async throws -> URL? {
+    /// A mounted card (one or more volumes) chosen with `--card` or detected automatically.
+    struct MountedCard: Sendable {
+        var name: String
+        var volumes: [URL]
+        var hasCameraStars: Bool
+        var hasProtection: Bool
+        var hasShotMarks: Bool
+
+        var volumePaths: [String] { volumes.map(CameraCommands.volumePath) }
+
+        func report(_ fields: [String: Any]) -> Report {
+            var result: [String: Any] = ["source": "card", "card": name, "volumes": volumePaths]
+            for (key, value) in fields { result[key] = value }
+            return Report(result)
+        }
+    }
+
+    /// The mounted card to read, or nil for a camera in Remote Shoot mode.
+    static func cardSource(_ c: Invocation) async throws -> MountedCard? {
         if let path = c["card"] {
             let volume = url(path)
             var isFolder: ObjCBool = false
             guard FileManager.default.fileExists(atPath: volume.path, isDirectory: &isFolder), isFolder.boolValue else {
                 throw CLIError.failed("E_CARD", "\(path) is not a mounted card.")
             }
-            return volume
+            let maker = CardMaker.recognise(volume)
+            let isDJI = maker == .dji
+            return MountedCard(
+                name: maker?.readerName ?? volume.lastPathComponent,
+                volumes: [volume],
+                hasCameraStars: maker?.capabilities.hasCameraStars ?? true,
+                hasProtection: !isDJI,
+                hasShotMarks: !isDJI
+            )
         }
-        let found = await CameraHardware.current.watcher.found(within: .seconds(try timeout(c)), grace: .milliseconds(200))
+        let seconds = try timeout(c)
+        let found = try await cancellable {
+            let watcher = CameraHardware.current.watcher
+            let sonyOnUSB = CameraHardware.current.sonyOnUSB()
+            let list = await watcher.found(
+                within: .seconds(seconds),
+                grace: .milliseconds(600),
+                stopEarly: { $0.contains { $0.link == .remote } },
+                keepWaiting: { list in
+                    if watcher.isCheckingVolumes { return true }
+                    if let sonyName = sonyOnUSB, !Self.containsSony(list, named: sonyName) { return true }
+                    return false
+                }
+            )
+            try Task.checkCancellation()
+            return list
+        }
         guard let best = DeskArrivals.best(found) else { throw failure(CameraError.notFound) }
         switch best.link {
         case .remote: return nil
-        case .storage(let volume):
+        case .storage(let volumes):
             let cards = found.filter { if case .storage = $0.link { true } else { false } }
-            guard cards.count == 1 else { throw CLIError.usage("Several cards are mounted. Choose one with --card VOLUME.") }
-            return volume
+            guard cards.count == 1 else {
+                let names = cards.map { presence -> String in
+                    guard case .storage(let urls) = presence.link else { return presence.name }
+                    let paths = urls.map(volumePath).joined(separator: ", ")
+                    return "\(presence.name) (\(paths))"
+                }.joined(separator: "; ")
+                throw CLIError.usage("Several cards are connected: \(names). Choose one with --card VOLUME.")
+            }
+            let maker = CardMaker.recognise(volumes)
+            let isDJI = maker == .dji || !best.capabilities.hasCameraStars
+            return MountedCard(
+                name: best.name,
+                volumes: volumes,
+                hasCameraStars: best.capabilities.hasCameraStars,
+                hasProtection: !isDJI,
+                hasShotMarks: !isDJI
+            )
         case .streaming, .transferOnly: throw failure(CameraError.unsupported("The camera is in another USB mode. \(chooseRemote)"))
+        }
+    }
+
+    private static func containsSony(_ list: [CameraPresence], named sonyName: String) -> Bool {
+        list.contains { presence in
+            switch presence.link {
+            case .remote, .streaming, .transferOnly: true
+            case .storage: presence.name == sonyName
+            }
         }
     }
 

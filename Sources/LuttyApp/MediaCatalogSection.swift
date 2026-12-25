@@ -271,6 +271,8 @@ final class MediaCatalog: ObservableObject {
     /// out under load; the next full read for a sort, group or filter tries them again.
     private var visibleFailed: Set<URL> = []
     private var visibleTask: Task<Void, Never>?
+    /// Single cancellable prefetch task for the currently selected file's header metadata, replaced on each selection.
+    private var prefetchTask: Task<Void, Never>?
 
     func metadata(for url: URL) -> MediaMetadata? { entries[url] }
 
@@ -367,6 +369,8 @@ final class MediaCatalog: ObservableObject {
         task = nil
         visibleTask?.cancel()
         visibleTask = nil
+        prefetchTask?.cancel()
+        prefetchTask = nil
         visibleFailed = []
         listed = wanted
         let removed = entries.keys.filter { !wanted.contains($0) || (retryFailed && !needed) }
@@ -589,6 +593,62 @@ final class MediaCatalog: ObservableObject {
         guard added else { return }
         // The list order does not depend on the catalog here (no full read is running or needed), so only the
         // badges redraw. A later sort, group or filter revalidates these entries by fingerprint.
+        revision &+= 1
+        sectionCache = nil
+        badgeRevision &+= 1
+    }
+
+    /// Reads lightweight header metadata for the currently selected file off the main actor so
+    /// location notices and tooltips know immediately without reading files during a drag.
+    /// Cancels and replaces any earlier in-flight selection prefetch.
+    func prefetchMetadata(for urls: [URL]) {
+        prefetchTask?.cancel()
+        prefetchTask = nil
+        let pending = urls.filter { url in
+            listed.contains(url) && entries[url] == nil && !unreadable.contains(url) && !visibleFailed.contains(url)
+                && !MediaFormats.isMatroska(url)
+                && (MediaFormats.isVideo(url) || MediaFormats.isStill(url))
+        }
+        guard !pending.isEmpty else { return }
+        let batch = Array(pending.prefix(64))
+        let generation = generation
+        prefetchTask = Task { [weak self] in
+            let read = Task.detached(priority: .utility) { await MediaBadgeRead.read(batch) }
+            let result = await withTaskCancellationHandler(operation: { await read.value },
+                                                           onCancel: { read.cancel() })
+            guard !Task.isCancelled else { return }
+            self?.applyPrefetched(generation, result)
+        }
+    }
+
+    /// Stores header metadata read on demand for currently listed files without re-sorting the library list.
+    func adoptBackgroundMetadata(_ results: [URL: MediaMetadata], fingerprints prints: [URL: UnifyFileFingerprint]) {
+        guard !results.isEmpty else { return }
+        var added = false
+        for (url, metadata) in results where listed.contains(url) && entries[url] == nil {
+            provisionalURLs.remove(url)
+            entries[url] = metadata
+            if let print = prints[url] { fingerprints[url] = print }
+            added = true
+        }
+        guard added else { return }
+        revision &+= 1
+        sectionCache = nil
+        badgeRevision &+= 1
+    }
+
+    private func applyPrefetched(_ generation: Int, _ result: MediaBadgeRead) {
+        guard generation == self.generation else { return }
+        prefetchTask = nil
+        visibleFailed.formUnion(result.requested.filter { listed.contains($0) && result.results[$0] == nil })
+        var added = false
+        for (url, metadata) in result.results where listed.contains(url) && entries[url] == nil {
+            provisionalURLs.remove(url)
+            entries[url] = metadata
+            fingerprints[url] = result.fingerprints[url]
+            added = true
+        }
+        guard added else { return }
         revision &+= 1
         sectionCache = nil
         badgeRevision &+= 1

@@ -179,11 +179,13 @@ extension WorkspaceOperation {
             let autoBias = try AutoBiasCommands.resolveBias(
                 for: source, input: supportedInput, entries: biasEntries, cameras: cameras
             )
+            let cameraStabilisation = GradeEngine.isVideo(source) ? await CameraStabilisation.read(source) : nil
             let options = Enhance.Options(
                 steps: requested,
                 declined: record.declined,
                 styleAutoMethod: styleAutoMethod,
-                autoBias: autoBias
+                autoBias: autoBias,
+                cameraStabilisation: cameraStabilisation
             )
             items.append(Item(file: file, source: source, revision: revision, record: record, requested: requested,
                               original: original, grade: grade, options: options))
@@ -200,9 +202,18 @@ extension WorkspaceOperation {
             let (file, source, original, requested, options) = (item.file, item.source, item.original, item.requested, item.options)
             var record = item.record
             let isVideo = GradeEngine.isVideo(source)
-            let known = Enhance.status(for: item.grade, source: source, options: options)
+            let offered = Enhance.offeredSteps(video: isVideo)
+            let statusOptions = Enhance.Options(
+                steps: offered,
+                declined: options.declined,
+                automaticLoudnessTarget: options.automaticLoudnessTarget,
+                styleAutoMethod: options.styleAutoMethod,
+                autoBias: options.autoBias,
+                cameraStabilisation: options.cameraStabilisation
+            )
+            let known = Enhance.status(for: item.grade, source: source, options: statusOptions)
             let plan: [[String: Any]] = Enhance.planLines(
-                offered: Enhance.offeredSteps(video: isVideo),
+                offered: offered,
                 chosen: requested,
                 video: isVideo,
                 loudnessTarget: options.automaticLoudnessTarget,

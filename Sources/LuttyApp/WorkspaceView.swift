@@ -109,7 +109,10 @@ struct WorkspaceView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .bottom) {
-                    ExportSuccessBanner()
+                    VStack(spacing: 8) {
+                        OriginalLocationNoticeBanner(center: workspace.originalLocationNotices)
+                        ExportSuccessBanner()
+                    }
                 }
                 .overlay(alignment: isLeft ? .topLeading : .topTrailing) {
                     // With no inspector to cover, the guide lies over the edge where it would be.
@@ -691,7 +694,12 @@ private struct WorkspaceLifecycleModifier: ViewModifier {
                     navigation.usesFullSizeContentView = fullSize
                 }
             })
-            .dropDestination(for: URL.self) { urls, _ in workspace.dropFiles(urls) }
+            .dropDestination(for: URL.self) { urls, _ in
+                workspace.originalLocationNotices.clearActiveDrag()
+                return workspace.dropFiles(urls)
+            } isTargeted: { targeted in
+                workspace.originalLocationNotices.handleWindowDragTargeting(targeted)
+            }
             .sheet(item: pasteSpecialRequest) { request in
                 PasteSpecialSheet(workspace: workspace, request: request)
             }
