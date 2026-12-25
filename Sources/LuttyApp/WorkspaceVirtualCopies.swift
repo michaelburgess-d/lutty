@@ -9,6 +9,8 @@ import LuttyProject
 extension Workspace {
     static let createVirtualCopyLabel = "Create Virtual Copy…"
     static let createVirtualCopyDetail = "Add a second version of this file with its own edit. The file itself isn’t copied."
+    static let createVirtualCopyFromSnapshotLabel = "Create Virtual Copy from Snapshot…"
+    static let createVirtualCopyFromSnapshotDetail = "Make a new copy starting from this snapshot’s edit. The current edit stays as it is."
     static let renameVirtualCopyLabel = "Rename Virtual Copy…"
     static let renameVirtualCopyDetail = "Give this virtual copy a new name. Its edit and the original file stay the same."
 
@@ -21,6 +23,17 @@ extension Workspace {
             action: "Create Copy",
             initial: freeVirtualCopyName(for: file)
         ) { createVirtualCopy(of: file, named: $0) }
+    }
+
+    /// Asks for a name, then makes a copy starting from `snapshot`'s edit.
+    func askForVirtualCopy(of file: URL, from snapshot: EditSnapshot) {
+        guard virtualCopyProblem(file) == nil else { return }
+        promptForVirtualCopyName(
+            title: "Create a virtual copy from “\(snapshot.name)”",
+            detail: "The copy starts with this snapshot’s edit, and the current edit stays as it is. The file itself isn’t copied.",
+            action: "Create Copy",
+            initial: snapshot.name
+        ) { createVirtualCopy(of: file, named: $0, from: snapshot) }
     }
 
     /// Asks for a new name, then renames the copy.
@@ -231,9 +244,10 @@ extension Workspace {
         if changedVisible { picturesChanged() }
     }
 
-    /// Makes a copy that starts with the edit `file` has now, and selects it. Undo deletes it. Returns what went wrong.
+    /// Makes a copy that starts with `snapshot`'s edit (or the edit `file` has now), and selects it. Undo deletes it.
+    /// Returns what went wrong.
     @discardableResult
-    func createVirtualCopy(of file: URL, named name: String? = nil) -> String? {
+    func createVirtualCopy(of file: URL, named name: String? = nil, from snapshot: EditSnapshot? = nil) -> String? {
         if let problem = virtualCopyProblem(file) { return problem }
         LuttyOpenEdits.finish()
         finishPendingRetouchCommits()
@@ -249,7 +263,16 @@ extension Workspace {
         let sourceKey = LibraryPathKey.normalizedFilePath(source.path)
         let key = VirtualCopyKey.path(copying: sourceKey, id: UUID())
         let url = URL(fileURLWithPath: key)
-        var edit = libraryEdit(resolvedGrade(for: file), bookmark: librarySlice.edits[sourceKey]?.bookmark)
+        let startingGrade: Grade
+        if let snapshot {
+            var restored = savedGrade(snapshot.edit, for: file)
+            restored.layerStyles = importedLayerStyles
+            restored.timeline.rippleDelete = resolvedGrade(for: file).timeline.rippleDelete
+            startingGrade = restored
+        } else {
+            startingGrade = resolvedGrade(for: file)
+        }
+        var edit = libraryEdit(startingGrade, bookmark: librarySlice.edits[sourceKey]?.bookmark)
         edit.virtualCopy = copy
         librarySlice.edits[key] = edit
         pendingLibraryMutations.setEdit(edit, forFilePath: key)
@@ -266,7 +289,8 @@ extension Workspace {
                            label: "Create Virtual Copy")
         scheduleLibraryWrite()
         select(url)
-        status = "Made “\(url.itemName)”. It has its own edit, and uses the same file."
+        let warning = snapshot != nil ? missingStyleWarning(for: startingGrade) : nil
+        status = warning ?? "Made “\(url.itemName)”. It has its own edit, and uses the same file."
         luttyAnnounce(status)
         return nil
     }

@@ -607,6 +607,25 @@ def virtual_copies(cli, root):
     assert copies() == [] and photo.exists() and exposure(photo) == 0.5
     assert [item["name"] for item in call("media", "list")["items"]] == ["copied.png"]
 
+    # Creating a copy from a snapshot starts with the snapshot's edit and leaves the original untouched.
+    warmth = lambda file: call("picture", "show", "--file", file)["picture"]["warmth"]
+    call("picture", "set", '{"warmth":0.4}', "--file", photo)
+    call("edit", "snapshot", "create", "--name", "Warm Look", "--file", photo)
+    call("picture", "set", '{"warmth":-0.25,"exposure":1}', "--file", photo)
+    call("media", "copy", "create", "--from-snapshot", "Missing", "--file", photo, expected=("E_INVALID", 1))
+    from_snap = call("media", "copy", "create", "--from-snapshot", "Warm Look", "--file", photo)["copies"]
+    assert len(from_snap) == 1 and from_snap[0]["name"] == "Warm Look"
+    snap_copy = from_snap[0]["file"]
+    assert (exposure(snap_copy), warmth(snap_copy)) == (0.5, 0.4)
+    assert (exposure(photo), warmth(photo)) == (1, -0.25)
+    named_snap = call("media", "copy", "create", "--name", "Warm Alt", "--from-snapshot", "Warm Look", "--file", photo)["copies"]
+    alt_copy = [c["file"] for c in named_snap if c["name"] == "Warm Alt"][0]
+    assert (exposure(alt_copy), warmth(alt_copy)) == (0.5, 0.4)
+    assert "lutty-vc" not in (project / "project.json").read_text()
+    call("media", "copy", "delete", "--name", "Warm Look", "--file", photo)
+    call("media", "copy", "delete", "--name", "Warm Alt", "--file", photo)
+    assert copies() == [] and (exposure(photo), warmth(photo)) == (1, -0.25)
+
     # CLI history undo of a relink rewrites virtual copy paths in history, so undoing the copy's edit still works.
     alt_moved = root / "alt-moved.png"
     shutil.copyfile(photo, alt_moved)

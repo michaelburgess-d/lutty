@@ -18,16 +18,40 @@ extension WorkspaceOperation {
         if id == "media copy list" { return (reply(), nil) }
         let copies = state.virtualCopyPaths(of: file).compactMap { path in state.virtualCopies?[path].map { (path, $0) } }
         if id == "media copy create" {
+            let from = try state.item(command["file"])
+            let startingDecision: Decision
+            let suggestedName: String?
+            if let snapshotName = command["from-snapshot"] {
+                guard let snapshot = state.snapshots(for: from).named(snapshotName) else {
+                    throw CLIError.failed("E_INVALID", "This file has no snapshot called “\(snapshotName)”.")
+                }
+                let restoreCommand = try Invocation(
+                    Command.byID["edit snapshot restore"]!,
+                    tokens: ["--name", snapshot.name, "--file", from][...]
+                )
+                var restoreOp = WorkspaceOperation(command: restoreCommand, state: state)
+                _ = try restoreOp.editSnapshots()
+                startingDecision = restoreOp.state.decision(from)
+                suggestedName = snapshot.name
+            } else {
+                startingDecision = state.decision(from)
+                suggestedName = nil
+            }
             let taken = copies.map(\.1.name)
             let copy: VirtualCopy
             do {
-                copy = try VirtualCopy(name: command["name"] ?? VirtualCopy.freeName(taken: taken), taken: taken)
+                if let explicit = command["name"] {
+                    copy = try VirtualCopy(name: explicit, taken: taken)
+                } else if let suggestedName, let fromSnapshot = try? VirtualCopy(name: suggestedName, taken: taken) {
+                    copy = fromSnapshot
+                } else {
+                    copy = try VirtualCopy(name: VirtualCopy.freeName(taken: taken), taken: taken)
+                }
             } catch {
                 throw CLIError.failed("E_INVALID", error.localizedDescription)
             }
-            let from = try state.item(command["file"])
             let path = VirtualCopyKey.path(copying: file, id: UUID())
-            state.decisions[path] = state.decision(from)
+            state.decisions[path] = startingDecision
             if let defaults = state.inheritedDefaults?[from] { state.inheritedDefaults?[path] = defaults }
             state.virtualCopies = (state.virtualCopies ?? [:]).merging([path: copy]) { $1 }
             state.showVirtualCopies()
