@@ -1297,7 +1297,7 @@ extension WorkspaceOperation {
             throw CLIError.pending("export.settings")
         }
         var singleSplitMetadata: (split: [String: Any], warnings: [String])?
-        if jobs.count == 1, let splitJob = jobs.first, let splitOutputs = splitJob.carouselSplitOutputs,
+        if jobs.count == 1, let splitJob = jobs.first, splitJob.carouselSplitOutputs != nil,
            let decision = splitJob.recipe?.decision {
             let plan = try await ProductionExport.plan(
                 source: URL(fileURLWithPath: splitJob.file),
@@ -1315,10 +1315,10 @@ extension WorkspaceOperation {
             (job.carouselSplitOutputs ?? [job.output]).map { URL(fileURLWithPath: $0).deletingLastPathComponent() }
         })
         for folder in folders { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
-        state.jobs += jobs
         if !batch && !quickExport && jobs.contains(where: { $0.status != "failed" }) && jobs.allSatisfy({ $0.carouselSplitOutputs == nil }) {
+            let pendingLastExport: QuickExportConfiguration
             if isSetExport {
-                state.lastExport = QuickExportConfiguration(
+                pendingLastExport = QuickExportConfiguration(
                     preset: preset.id,
                     aspect: aspect,
                     location: location == "include",
@@ -1328,7 +1328,7 @@ extension WorkspaceOperation {
                     exportSetMembers: resolvedMembers.map(\.member)
                 )
             } else {
-                state.lastExport = QuickExportConfiguration(
+                pendingLastExport = QuickExportConfiguration(
                     preset: preset.id,
                     aspect: aspect,
                     location: location == "include",
@@ -1336,7 +1336,11 @@ extension WorkspaceOperation {
                     destination: chosenDirectory
                 )
             }
+            for index in jobs.indices where jobs[index].status != "failed" {
+                jobs[index].pendingLastExport = pendingLastExport
+            }
         }
+        state.jobs += jobs
         var result: [String: Any] = ["jobs": try json(jobs), "outputs": [String](), "failures": initialFailures, "skipped": skipped]
         if let mixedPhotoMember { result["photoPreset"] = try json(mixedPhotoMember.preset) }
         if let mixedVideoMember { result["videoPreset"] = try json(mixedVideoMember.preset) }
