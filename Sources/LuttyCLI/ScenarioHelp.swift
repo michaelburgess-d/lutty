@@ -1,0 +1,335 @@
+import Foundation
+import LuttyCore
+
+/// Worked command-line examples for whole-job scenarios, reached via `lutty-cli help <topic>` and `lutty-cli help examples`.
+enum ScenarioHelp {
+    struct Example: Sendable {
+        let id: String
+        let scenario: String
+        let aliases: [String]
+        let title: String
+        let summary: String
+        let text: String
+        let commands: [String]
+
+        init(
+            id: String,
+            scenario: String,
+            aliases: [String] = [],
+            title: String,
+            summary: String,
+            text: String,
+            commands: [String]
+        ) {
+            self.id = id
+            self.scenario = scenario
+            self.aliases = aliases
+            self.title = title
+            self.summary = summary
+            self.text = text
+            self.commands = commands
+        }
+    }
+
+    static let all: [Example] = [
+        trimAndSend,
+        snapAndSend,
+        teachLive,
+    ]
+
+    static func matching(_ topic: String) -> Example? {
+        let normalized = topic.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return all.first {
+            $0.id == normalized
+                || $0.scenario.lowercased() == normalized
+                || $0.aliases.contains(normalized)
+        }
+    }
+
+    /// Validates that every command listed in `ScenarioHelp` matches a ready `Command` and parses via `Invocation`.
+    static func validateCommands(for guideIDs: Set<String>? = nil) -> [TutorialCheckProblem] {
+        var problems: [TutorialCheckProblem] = []
+        for example in all {
+            if let guideIDs, !guideIDs.contains(example.id) { continue }
+            for commandLine in example.commands {
+                let rawTokens = splitShellTokens(commandLine)
+                guard rawTokens.first == "lutty-cli" else {
+                    problems.append(.init(guide: example.id, message: "ScenarioHelp command must start with 'lutty-cli': \(commandLine)"))
+                    continue
+                }
+                var tokens = rawTokens.dropFirst()
+                var validPrefix = true
+                while let head = tokens.first {
+                    if head == "--json" {
+                        tokens.removeFirst()
+                    } else if head == "--project" || head == "--workspace" {
+                        tokens.removeFirst()
+                        guard let path = tokens.popFirst(), !path.hasPrefix("--") else {
+                            problems.append(.init(guide: example.id, message: "ScenarioHelp command has malformed \(head): \(commandLine)"))
+                            validPrefix = false
+                            break
+                        }
+                    } else {
+                        break
+                    }
+                }
+                guard validPrefix else { continue }
+                guard let spec = Command.match(tokens) else {
+                    problems.append(.init(guide: example.id, message: "ScenarioHelp command is unknown: \(commandLine)"))
+                    continue
+                }
+                if spec.status == "planned" {
+                    problems.append(.init(guide: example.id, message: "ScenarioHelp command is planned, not ready: \(commandLine)"))
+                    continue
+                }
+                let operands = tokens.dropFirst(spec.nameWords)
+                let invocation: Invocation
+                do {
+                    invocation = try Invocation(spec, tokens: operands)
+                } catch let error as CLIError {
+                    problems.append(.init(guide: example.id, message: "ScenarioHelp command failed option parsing (\(error.details.1)): \(commandLine)"))
+                    continue
+                } catch {
+                    problems.append(.init(guide: example.id, message: "ScenarioHelp command failed option parsing: \(commandLine)"))
+                    continue
+                }
+                if spec.id == "record plan" {
+                    let hasSource = ["camera", "microphone", "display", "window", "app"].contains { invocation[$0] != nil }
+                    if !hasSource || invocation["folder"] == nil {
+                        problems.append(.init(guide: example.id, message: "ScenarioHelp record plan must pass a source flag and --folder: \(commandLine)"))
+                    }
+                    if let display = invocation["display"], UInt32(display) == nil {
+                        problems.append(.init(guide: example.id, message: "ScenarioHelp record plan --display must be an unsigned integer: \(commandLine)"))
+                    }
+                } else if spec.id == "camera receive", invocation["seconds"] == nil {
+                    problems.append(.init(guide: example.id, message: "ScenarioHelp camera receive requires --seconds: \(commandLine)"))
+                }
+                if let preset = invocation["preset"], ExportPresetCatalog.definition(for: preset) == nil {
+                    problems.append(.init(guide: example.id, message: "ScenarioHelp command has unknown --preset '\(preset)': \(commandLine)"))
+                }
+                if let target = invocation["target"],
+                   !["whatsapp", "whatsapp-hd", "instagram-feed", "instagram-story", "full-size"].contains(target) {
+                    problems.append(.init(guide: example.id, message: "ScenarioHelp command has unknown --target '\(target)': \(commandLine)"))
+                }
+                if let aspect = invocation["aspect"],
+                   aspect != "original", aspect != "free",
+                   FrameCrop(rawValue: aspect) == nil, FrameCrop.parseRatio(aspect) == nil {
+                    problems.append(.init(guide: example.id, message: "ScenarioHelp command has unknown --aspect '\(aspect)': \(commandLine)"))
+                }
+                if spec.id == "project init", let kind = invocation["kind"],
+                   !["edit", "reel", "composite", "stream"].contains(kind) {
+                    problems.append(.init(guide: example.id, message: "ScenarioHelp command has unknown --kind '\(kind)': \(commandLine)"))
+                }
+            }
+        }
+        return problems
+    }
+
+    private static func splitShellTokens(_ line: String) -> [String] {
+        var result: [String] = []
+        var current = ""
+        var inDoubleQuotes = false
+        for character in line {
+            if character == "\"" {
+                inDoubleQuotes.toggle()
+            } else if character.isWhitespace && !inDoubleQuotes {
+                if !current.isEmpty {
+                    result.append(current)
+                    current = ""
+                }
+            } else {
+                current.append(character)
+            }
+        }
+        if !current.isEmpty { result.append(current) }
+        return result
+    }
+
+    static var topicList: String {
+        all.map(\.id).joined(separator: " | ")
+    }
+
+    static var overviewHelp: String {
+        let body = all.map(\.text).joined(separator: "\n\n")
+        return """
+        Worked examples — whole jobs in lutty-cli
+        Run lutty-cli --json help <name> for machine-readable commands and notes.
+        Topics: \(topicList)
+
+        \(body)
+        """
+    }
+
+    static var overviewGuide: [String: Any] {
+        [
+            "topics": all.map(\.id),
+            "examples": all.map(guide(for:)),
+        ]
+    }
+
+    static func guide(for example: Example) -> [String: Any] {
+        [
+            "id": example.id,
+            "scenario": example.scenario,
+            "title": example.title,
+            "summary": example.summary,
+            "guide": example.text,
+            "commands": example.commands,
+        ]
+    }
+
+    static let trimAndSend = Example(
+        id: "trim-and-send",
+        scenario: "S2",
+        title: "Trim & Send a Clip",
+        summary: "Trim both ends of a clip, apply a look and export a WhatsApp-sized MP4.",
+        text: """
+        Trim & Send a Clip (S2) — trim both ends, apply a look and export for WhatsApp
+        Run lutty-cli --json help trim-and-send for machine-readable steps.
+
+        1. Create a project and select the clip
+          lutty-cli project init ./Clip.luttyproj --kind edit
+          lutty-cli --project ./Clip.luttyproj media add ./clip.mov
+          lutty-cli --project ./Clip.luttyproj media select ./clip.mov
+
+        2. Inspect the clip and trim both ends (positive delta trims the start, negative trims the end)
+          lutty-cli --project ./Clip.luttyproj timeline list
+          lutty-cli --project ./Clip.luttyproj timeline trim 0 --edge leading --delta 2.0
+          lutty-cli --project ./Clip.luttyproj timeline trim 0 --edge trailing --delta -3.0
+
+        3. Apply a look and export a WhatsApp-sized MP4 (location omitted by default)
+          lutty-cli --project ./Clip.luttyproj look select warm
+          lutty-cli --project ./Clip.luttyproj export run ./out --preset whatsapp --scope current
+
+        Sending to WhatsApp (in the app or Finder)
+          WhatsApp isn’t in the Mac’s Share menu: click Show in Finder on the export card (the MP4 is
+          already selected), press ⌘C, then press ⌘V in the chat. Use Share… for Messages, Mail or AirDrop.
+
+        Variants
+          Longer clip: use --preset whatsapp-480p (854 × 480 targeting 16 MB).
+          Check the output before handing over: lutty-cli export inspect ./out/clip__whatsapp.mp4
+          Remove a middle mistake instead of ends: timeline split START, timeline split END, timeline delete ID.
+          iPhone HDR and Sony S-Log3 clips are colour-managed automatically; sideways clips export upright.
+          Agents prepare drafts and never send files or delete originals.
+        """,
+        commands: [
+            "lutty-cli project init ./Clip.luttyproj --kind edit",
+            "lutty-cli --project ./Clip.luttyproj media add ./clip.mov",
+            "lutty-cli --project ./Clip.luttyproj media select ./clip.mov",
+            "lutty-cli --project ./Clip.luttyproj timeline list",
+            "lutty-cli --project ./Clip.luttyproj timeline trim 0 --edge leading --delta 2.0",
+            "lutty-cli --project ./Clip.luttyproj timeline trim 0 --edge trailing --delta -3.0",
+            "lutty-cli --project ./Clip.luttyproj look select warm",
+            "lutty-cli --project ./Clip.luttyproj export run ./out --preset whatsapp --scope current",
+        ]
+    )
+
+    static let snapAndSend = Example(
+        id: "snap-and-send",
+        scenario: "S1",
+        aliases: ["s1c"],
+        title: "Snap & Send (Sony Photo at the Mac)",
+        summary: "Finish the newest Sony photo with a look and WhatsApp size in one command, or style and crop any photo file.",
+        text: """
+        Snap & Send (S1c) — newest Sony photo, look, crop and WhatsApp JPEG
+        Run lutty-cli --json help snap-and-send for machine-readable steps.
+
+        Equipment needed for the camera route: a Sony camera (tested on A7C II) over USB in
+        Remote Shoot (PC Remote) or Mass Storage mode, or its card in a reader.
+
+        1. Check the camera or card, then finish the newest photo in one command
+          lutty-cli camera detect
+          lutty-cli camera latest ./share --look warm --target whatsapp
+          Five-star photos come first; if none has five stars, the newest photo is used.
+          Auto Adjust is on for RAW and off for camera JPEGs unless you pass --auto auto (or tone, off; see lutty-cli camera latest --help for all modes).
+          Location, serial number, owner name and maker notes are stripped automatically.
+
+        2. Useful camera variants
+          WhatsApp HD (4096 px): lutty-cli camera latest ./share --look warm --target whatsapp-hd
+          Instagram 4:5 crop:    lutty-cli camera latest ./share --look warm --target instagram-feed
+          Ignore stars (newest): lutty-cli camera latest ./share --look warm --newest --raw
+          From a mounted card:   lutty-cli camera latest ./share --card /Volumes/Untitled --look warm
+          One-time Wi-Fi/hotspot setup (USB once on the same network):
+            lutty-cli camera receive setup
+            lutty-cli camera receive ./incoming --seconds 600
+            lutty-cli camera receive off
+
+        3. Without a camera (any photo file on disk, matching the Snap & Send tutorial)
+          lutty-cli project init ./Photo.luttyproj --kind edit
+          lutty-cli --project ./Photo.luttyproj media add ./photo.ARW
+          lutty-cli --project ./Photo.luttyproj media select ./photo.ARW
+          lutty-cli --project ./Photo.luttyproj look select warm
+          lutty-cli --project ./Photo.luttyproj picture crop --aspect 4:5
+          lutty-cli --project ./Photo.luttyproj export run ./share --preset whatsapp --scope current
+
+        Notes
+          WhatsApp isn’t in the Mac’s Share menu: in the app’s Camera page (⇧⌘K), press ⌘C to copy a
+          1600 px WhatsApp photo straight to the clipboard, then ⌘V in WhatsApp. After an ordinary Export,
+          click Show in Finder (the file is selected), press ⌘C and press ⌘V in WhatsApp. Use Share… for
+          Messages, Mail or AirDrop.
+          Agents never delete originals, empty cards or send messages on your behalf.
+        """,
+        commands: [
+            "lutty-cli camera detect",
+            "lutty-cli camera latest ./share --look warm --target whatsapp",
+            "lutty-cli camera receive setup",
+            "lutty-cli camera receive ./incoming --seconds 600",
+            "lutty-cli project init ./Photo.luttyproj --kind edit",
+            "lutty-cli --project ./Photo.luttyproj media add ./photo.ARW",
+            "lutty-cli --project ./Photo.luttyproj media select ./photo.ARW",
+            "lutty-cli --project ./Photo.luttyproj look select warm",
+            "lutty-cli --project ./Photo.luttyproj picture crop --aspect 4:5",
+            "lutty-cli --project ./Photo.luttyproj export run ./share --preset whatsapp --scope current",
+        ]
+    )
+
+    static let teachLive = Example(
+        id: "teach-live",
+        scenario: "S6",
+        title: "Teach on Zoom or Teams",
+        summary: "Run a pre-class check of cameras, microphones, permissions, virtual display readiness and meeting-app steps without going on air.",
+        text: """
+        Teach on Zoom or Teams (S6) — pre-class check, setup and meeting-app steps
+        Run lutty-cli --json help teach-live for machine-readable steps.
+        Nothing here goes on air or starts a recording.
+
+        1. Check cameras, microphones, screen targets and macOS permissions before class
+          lutty-cli record devices
+          Look under permissions for camera, microphone and screen; report only what is missing.
+
+        2. Check Stream output sizes, virtual display support and current configuration
+          lutty-cli stream sizes
+          lutty-cli stream status
+          1080p (1920 × 1080) at 30 fps keeps 14-point code readable in Screen layout (use about 18-point beside a camera).
+
+        3. Get the exact sharing and audio steps for the meeting app
+          lutty-cli stream help zoom
+          lutty-cli stream help teams
+          Also supports meet, slack and other.
+          In Zoom, leave "Optimize for video clip" off when sharing code or a screen — turn it on
+          only for a full-screen video clip (it can blur small text).
+
+        4. Create a Live Stream project (or check a dry-run recording plan without recording)
+          lutty-cli project init ./Class.luttyproj --kind stream --name "Tuesday Class"
+          lutty-cli record plan --display 1 --folder ./Sessions --name "Tuesday Class"
+          Replace 1 with a display ID from lutty-cli record devices (or pass --camera or --microphone).
+
+        Live keys, rehearsal & fallback (in the app)
+          Off-air rehearsal: 1–9 switch layouts, N cycles focus.
+          On air from any app: ⌃⌥1–9 layouts, ⌃⌥⇥ Next Focus, ⌃⌥M Mark, ⌃⌥⌫ Redo from Here, ⌃⌥. Stop.
+          Voice always goes through Zoom or Teams’ own microphone; mute there, never in Lutty.
+          Run the 15-minute rehearsal checklist in Help › Teach on Zoom or Teams with a second device before your first class.
+          If anything fails mid-class, click Go Off Air and share your screen directly in Zoom or Teams.
+          Agents prepare checks before class and never change anything while on air or start a recording unasked.
+        """,
+        commands: [
+            "lutty-cli record devices",
+            "lutty-cli stream sizes",
+            "lutty-cli stream status",
+            "lutty-cli stream help zoom",
+            "lutty-cli stream help teams",
+            "lutty-cli project init ./Class.luttyproj --kind stream --name \"Tuesday Class\"",
+            "lutty-cli record plan --display 1 --folder ./Sessions --name \"Tuesday Class\"",
+        ]
+    )
+}

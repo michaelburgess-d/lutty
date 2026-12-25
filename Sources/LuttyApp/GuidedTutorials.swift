@@ -190,12 +190,32 @@ enum TutorialTarget: Hashable {
     case saveCustomStyle
     /// A saved Custom Style applied from the Style Library. Mark the newest Custom Style tile.
     case applyCustomStyle
+    // Whole-job scenario tutorials
+    /// Trimmed the start of a clip (`Q` or dragging the left edge).
+    case trimStart
+    /// Trimmed the end of a clip (`W` or dragging the right edge).
+    case trimEnd
+    /// Revealed a finished export in Finder (`Show in Finder` or the Reveal Output shortcut).
+    case revealExport
+    /// Chose a meeting app under Record › Stream › Connect to….
+    case streamConnectApp
+    /// Chose an Output Display size preset under Record › Stream › Output Display.
+    case streamDisplayPreset
+    /// Toggled the preview-only Safe Area guide on Record › Stream.
+    case streamSafeArea
+    /// Rehearsed switching Stream layouts off air (`1`–`9` or the Layout picker).
+    case streamLayout
+    /// Rehearsed cycling Stream focus off air (`N` or the Focus button).
+    case streamFocus
+    /// Toggled Record while on air off air under Record › Stream › Layout & Recording.
+    case streamRecordToo
 
     var area: TutorialArea {
         switch self {
         // A section reached from a grouped title, such as Workflows under Batch, has no rail icon of its own.
         case .tab(let page): page.railPage == page ? .rail : .window
-        case .play, .scrub, .split, .speed, .freeze, .select, .reelAdd: .preview
+        case .play, .scrub, .split, .speed, .freeze, .select, .reelAdd, .trimStart, .trimEnd,
+             .streamSafeArea, .streamLayout, .streamFocus: .preview
         case .addMoment: .preview // VIDEO tutorials (round 2): Add Moment sits beside the timeline.
         case .pause: .window
         // MEDIA, PROJECTS & EXPORT tutorials: the project menu, the Project Hub and Enhance sit on the stage; the
@@ -215,7 +235,8 @@ enum TutorialTarget: Hashable {
             false
         // MEDIA, PROJECTS & EXPORT tutorials: project steps close and reopen the library, and the ranking chip
         // stays while other files are shown.
-        case .closeProject, .newProject, .saveProject, .openProject, .clearSimilar:
+        case .closeProject, .newProject, .saveProject, .openProject, .clearSimilar, .revealExport,
+             .streamConnectApp, .streamDisplayPreset, .streamSafeArea, .streamLayout, .streamFocus, .streamRecordToo:
             false
         default:
             true
@@ -247,6 +268,9 @@ enum TutorialTarget: Hashable {
         // MEDIA, PROJECTS & EXPORT tutorials: save panels, the Project Hub's kind cards and scrolling list, and
         // Enhance's popovers need the rest of the window.
         case .closeProject, .newProject, .saveProject, .openProject, .enhance, .enhanceResult: false
+        // Whole-job scenario tutorials: scrubbing before Q/W, edge drags, Show in Finder, and Stream off-air rehearsal keys need the window.
+        case .trimStart, .trimEnd, .revealExport,
+             .streamConnectApp, .streamDisplayPreset, .streamSafeArea, .streamLayout, .streamFocus, .streamRecordToo: false
         default: true
         }
     }
@@ -356,6 +380,16 @@ extension TutorialTarget {
         case .lensCorrection: .init(.lensCorrection)
         case .saveCustomStyle: .init(.saveCustomStyle)
         case .applyCustomStyle: .init(.applyCustomStyle)
+        // Whole-job scenario tutorials
+        case .trimStart: .init(.trimStart)
+        case .trimEnd: .init(.trimEnd)
+        case .revealExport: .init(.revealExport)
+        case .streamConnectApp: .init(.streamConnectApp)
+        case .streamDisplayPreset: .init(.streamDisplayPreset)
+        case .streamSafeArea: .init(.streamSafeArea)
+        case .streamLayout: .init(.streamLayout)
+        case .streamFocus: .init(.streamFocus)
+        case .streamRecordToo: .init(.streamRecordToo)
         }
     }
 
@@ -491,6 +525,16 @@ extension TutorialTarget {
         case .lensCorrection: self = .lensCorrection
         case .saveCustomStyle: self = .saveCustomStyle
         case .applyCustomStyle: self = .applyCustomStyle
+        // Whole-job scenario tutorials
+        case .trimStart: self = .trimStart
+        case .trimEnd: self = .trimEnd
+        case .revealExport: self = .revealExport
+        case .streamConnectApp: self = .streamConnectApp
+        case .streamDisplayPreset: self = .streamDisplayPreset
+        case .streamSafeArea: self = .streamSafeArea
+        case .streamLayout: self = .streamLayout
+        case .streamFocus: self = .streamFocus
+        case .streamRecordToo: self = .streamRecordToo
         }
     }
 }
@@ -505,6 +549,9 @@ extension TutorialGuide {
     var requiredProjectKind: ProjectKind {
         if self == .unify {
             return .reel
+        }
+        if self == .teachLive {
+            return .stream
         }
         if steps.contains(where: { $0.requiredPage == "record" }) {
             return .composite
@@ -546,6 +593,8 @@ final class GuidedTutorials: ObservableObject {
         var pendingExports: [UUID] = []
         /// A Batch export reveals this folder on completion instead of the first file.
         var exportFolder: URL?
+        /// The finished output remembered when a tutorial has a step after Export (such as Show in Finder).
+        var exportedOutput: URL?
         /// The Unify export the final step waits for.
         var pendingReel: URL?
         var exportError: String?
@@ -687,6 +736,12 @@ final class GuidedTutorials: ObservableObject {
                 current.recentSamples = [sample]
                 if !current.samples.contains(sample) { current.samples.append(sample) }
             }
+        }
+        if current.step.action.kind == .export,
+           current.index + 1 < current.steps.count,
+           current.steps[current.index + 1].action.kind == .revealExport {
+            current.skippedSteps.append(current.steps[current.index + 1].title)
+            current.index += 1
         }
         if current.index >= current.steps.count - 1 {
             run = current
@@ -861,12 +916,21 @@ final class GuidedTutorials: ObservableObject {
 
     /// Checks one export job the tutorial waits for. `TutorialCoach` calls it whenever a pending job's status changes.
     func checkExport(_ job: AppExportJob) {
-        guard let current = run, current.pendingExports.contains(job.id) else { return }
+        guard var current = run, current.pendingExports.contains(job.id) else { return }
         switch job.status {
         case .done:
             let remaining = current.pendingExports.filter { $0 != job.id }
             if remaining.isEmpty {
-                complete(output: current.exportFolder ?? job.destination)
+                let output = current.exportFolder ?? job.destination
+                if current.index < current.steps.count - 1 {
+                    current.pendingExports = []
+                    current.exportFolder = nil
+                    current.exportedOutput = output
+                    current.index += 1
+                    run = current
+                } else {
+                    complete(output: output)
+                }
             } else {
                 run?.pendingExports = remaining
             }
@@ -897,10 +961,10 @@ final class GuidedTutorials: ObservableObject {
         }
     }
 
-    /// Completes a tutorial that writes no file, such as Workflows. It acts only on the last step.
+    /// Completes a tutorial whose final step does not wait on a render (such as Workflows or Show in Finder).
     func finish() {
         guard let run, run.index == run.steps.count - 1 else { return }
-        complete(output: nil)
+        complete(output: run.exportedOutput)
     }
 
     private func complete(output: URL?) {
@@ -949,8 +1013,21 @@ extension Workspace {
     ///   `Save / Don’t Save / Cancel`; returning `false` when cancelled so the tutorial does not start.
     @discardableResult
     func prepareTutorialProjectIfNeeded(for guide: TutorialGuide) async -> Bool {
+        if guide == .teachLive {
+            if projectSession.activeProject?.kind == .stream {
+                tutorials.markTutorialScratchProjectActive(false)
+                tutorials.clearPreviousProjectBeforeTutorial()
+                return true
+            }
+            guard let created = await createProject(kind: .stream, name: nil),
+                  projectSession.activeProject?.manifest.id == created else { return false }
+            tutorials.markTutorialScratchProjectActive(false)
+            tutorials.clearPreviousProjectBeforeTutorial()
+            return true
+        }
         let targetKind = guide.requiredProjectKind
         if tutorials.isUsingTutorialScratchProject,
+           isPracticeProject,
            let current = projectSession.activeProject,
            current.isScratch,
            current.manifest.id == tutorials.practiceProjectID,

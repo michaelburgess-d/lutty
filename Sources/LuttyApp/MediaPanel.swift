@@ -547,6 +547,8 @@ struct MediaPanel: View {
                         MediaExampleTileGrid(workspace: workspace, urls: examples, guidedExample: guidedExample)
                     }
                 }
+                TutorialStartLink(guide: .trimAndSend, workspace: workspace)
+                TutorialStartLink(guide: .snapAndSend, workspace: workspace)
             }
         }
     }

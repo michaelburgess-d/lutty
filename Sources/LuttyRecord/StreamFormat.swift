@@ -397,11 +397,11 @@ public struct StreamConnectGuide: Codable, Equatable, Hashable, Sendable {
         case .zoom:
             steps = [
                 "In Zoom, open Share and select \"\(target)\".",
-                "Turn on \"Optimize for video clip\" when the layout has a moving face or video, and turn it off for static slides.",
+                "Leave \"Optimize for video clip\" off when sharing code or a screen — turn it on only for a full-screen video clip.",
                 "Tick \"Share sound\" if your composition includes content with audio."
             ]
             notes = [
-                "Toggle \"Optimize for video clip\" on for motion/camera layouts and off when presenting crisp static slides."
+                "Leave \"Optimize for video clip\" off when sharing code or a screen (it can blur small text); turn it on only for a full-screen video clip."
             ]
         case .teams:
             steps = [

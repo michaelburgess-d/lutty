@@ -2083,7 +2083,7 @@ def stream_cli(cli, root):
         assert isinstance(guide["cameraTip"], str) and guide["cameraTip"].strip(), guide
         assert isinstance(guide["notes"], list) and guide["notes"], guide
         if app == "zoom":
-            assert any("Optimize for video clip" in step for step in guide["steps"]), guide
+            assert any("Optimize for video clip" in step and "off" in step for step in guide["steps"]), guide
         if app == "teams":
             assert any("Include sound" in step for step in guide["steps"]), guide
 

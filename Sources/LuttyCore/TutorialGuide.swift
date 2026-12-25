@@ -7,6 +7,7 @@ public enum TutorialGroup: String, CaseIterable, Identifiable, Codable, Sendable
     case fixPart = "fix-part"
     case manyFiles = "many-files"
     case automate = "automate"
+    case recordAndStream = "record-stream"
 
     public var id: Self { self }
 
@@ -18,6 +19,7 @@ public enum TutorialGroup: String, CaseIterable, Identifiable, Codable, Sendable
         case .fixPart: "Fix Part of a Picture"
         case .manyFiles: "Many Files"
         case .automate: "Automate"
+        case .recordAndStream: "Record & Stream"
         }
     }
 
@@ -54,6 +56,8 @@ public enum TutorialGroup: String, CaseIterable, Identifiable, Codable, Sendable
             return .manyFiles
         case "automation", "workflows", "workflow":
             return .automate
+        case "record-stream", "record-and-stream", "record", "stream", "teach", "live", "zoom", "teams":
+            return .recordAndStream
         default:
             return nil
         }
@@ -274,6 +278,25 @@ public struct TutorialAction: Hashable, Sendable {
         case saveCustomStyle = "save-custom-style"
         /// Applied a saved Custom Style from the Style Library.
         case applyCustomStyle = "apply-custom-style"
+        // Whole-job scenario tutorials
+        /// Trimmed the start of a clip (`Q` or dragging the left edge).
+        case trimStart = "trim-start"
+        /// Trimmed the end of a clip (`W` or dragging the right edge).
+        case trimEnd = "trim-end"
+        /// Revealed a finished export in Finder (`Show in Finder` or the Reveal Output shortcut).
+        case revealExport = "reveal-export"
+        /// Chose a meeting app under Record › Stream › Connect to….
+        case streamConnectApp = "stream-connect-app"
+        /// Chose an Output Display size preset under Record › Stream › Output Display.
+        case streamDisplayPreset = "stream-display-preset"
+        /// Toggled the preview-only Safe Area guide on Record › Stream.
+        case streamSafeArea = "stream-safe-area"
+        /// Rehearsed switching Stream layouts off air (`1`–`9` or the Layout picker).
+        case streamLayout = "stream-layout"
+        /// Rehearsed cycling Stream focus off air (`N` or the Focus button).
+        case streamFocus = "stream-focus"
+        /// Toggled Record while on air off air under Record › Stream › Layout & Recording.
+        case streamRecordToo = "stream-record-too"
     }
 
     public let kind: Kind
@@ -335,6 +358,10 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
     case adjustPhoto = "adjust-photo"
     case customStyle = "custom-style"
     case straightenLens = "straighten-lens"
+    // Whole-job scenario tutorials
+    case trimAndSend = "trim-and-send"
+    case snapAndSend = "snap-and-send"
+    case teachLive = "teach-live"
 
     public var id: Self { self }
 
@@ -411,6 +438,10 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .adjustPhoto: "Adjust Light & Colour"
         case .customStyle: "Save Your Own Style"
         case .straightenLens: "Straighten & Fix the Lens"
+        // Whole-job scenario tutorials
+        case .trimAndSend: "Trim & Send a Clip"
+        case .snapAndSend: "Snap & Send"
+        case .teachLive: "Teach on Zoom or Teams"
         }
     }
 
@@ -450,6 +481,10 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .adjustPhoto: "slider.horizontal.3"
         case .customStyle: "square.and.arrow.down.on.square"
         case .straightenLens: "perspective"
+        // Whole-job scenario tutorials
+        case .trimAndSend: "scissors"
+        case .snapAndSend: "camera"
+        case .teachLive: "antenna.radiowaves.left.and.right"
         }
     }
 
@@ -488,6 +523,10 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .adjustPhoto: "Auto Adjust, fine-tune and compare"
         case .customStyle: "Turn your adjustments into a reusable style"
         case .straightenLens: "Level, fix perspective and correct the lens"
+        // Whole-job scenario tutorials
+        case .trimAndSend: "Trim both ends, add a look and send for WhatsApp"
+        case .snapAndSend: "Sony photo: look, crop and send for WhatsApp"
+        case .teachLive: "Set up your own class, check layouts and learn the live keys"
         }
     }
 
@@ -510,6 +549,20 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .copyEdits, .findSimilar: .manyFiles
         // PICTURE tutorials (round 2)
         case .adjustPhoto, .customStyle, .straightenLens: .photos
+        // Whole-job scenario tutorials
+        case .trimAndSend: .video
+        case .snapAndSend: .photos
+        case .teachLive: .recordAndStream
+        }
+    }
+
+    /// Matching `HelpTopic.id` for guides that ship with a full scenario help page.
+    public var helpTopicID: String? {
+        switch self {
+        case .trimAndSend: "trim-and-send"
+        case .snapAndSend: "snap-and-send"
+        case .teachLive: "teach-live"
+        default: nil
         }
     }
 
@@ -565,7 +618,10 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .copyEdits: .batch
         case .batch: .unify
         case .unify: .workflows
-        case .workflows: nil
+        case .workflows: .trimAndSend
+        case .trimAndSend: .snapAndSend
+        case .snapAndSend: .teachLive
+        case .teachLive: nil
         }
     }
 
@@ -605,6 +661,10 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .adjustPhoto: "You opened the Sony RAW sample, let Auto Adjust set its light and colour, fine-tuned a Light and a Colour slider, compared the photo before and after, and exported it. Next, open Auto Adjust’s menu to choose the Subtle or Levels method, or right-click any slider for Auto on just that control."
         case .customStyle: "You warmed the Sony RAW sample, saved the adjustments as your own Custom Style, opened a video clip and applied the same style to it from the Style Library. Next, click Custom above the styles to see only your styles, double-click one to stack it on a look, or right-click it to rename or delete it."
         case .straightenLens: "You opened the Sony RAW sample on Styles › Frame, straightened it, corrected its perspective and lens, compared the photo before and after, and exported it. Next, try Auto Frame to level and recompose in one click, or Rotate and Flip under Crop & Framing."
+        // Whole-job scenario tutorials
+        case .trimAndSend: "You trimmed both ends with Q and W, applied Warm, exported a WhatsApp MP4 and revealed it in Finder. Press ⌘C, then ⌘V in WhatsApp (or click Share… for Messages, Mail or AirDrop). Open Full Help for finer cuts and Quick Export (⌘E)."
+        case .snapAndSend: "You styled the Sony RAW sample, cropped to 4:5, exported a 1600 px WhatsApp JPEG and revealed it in Finder — press ⌘C, then ⌘V in WhatsApp. With a real Sony camera, press ⇧⌘K for Camera and ⌘C directly. Open Full Help for Wi-Fi setup and CLI."
+        case .teachLive: "Your Stream setup is ready and kept. When you are ready to rehearse or teach, choose your camera and screen under Sources, press Go On Air, share \"Lutty Stream\" in Zoom or Teams, and leave Zoom’s \"Optimize for video clip\" off. Open Full Help for live keys and the 15-minute rehearsal."
         }
     }
 
@@ -643,6 +703,10 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .adjustPhoto: Self.adjustPhotoSteps
         case .customStyle: Self.customStyleSteps
         case .straightenLens: Self.straightenLensSteps
+        // Whole-job scenario tutorials
+        case .trimAndSend: Self.trimAndSendSteps
+        case .snapAndSend: Self.snapAndSendSteps
+        case .teachLive: Self.teachLiveSteps
         }
     }
 
@@ -1012,6 +1076,43 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.export), on: "export", "Export your photo", "Click Export to render the sample. This writes a separate file.")
     ]
 
+    // Whole-job scenario tutorials
+    private static let trimAndSendSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click Media in the rail (or press ⌘1) to find the sample clip."),
+        .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Open the sample clip", "Click the highlighted Lavender clip under Examples. On your own clips, drop a file on the window or press ⇧⌘I."),
+        .init(.init(.trimStart), on: "media", "Trim the start", "Click the timeline ruler where the good part begins and press Q to trim everything before the playhead — or drag the shot’s left edge right."),
+        .init(.init(.trimEnd), on: "media", "Trim the end", "Click further along the ruler where it should end and press W to trim everything after the playhead — or drag the shot’s right edge left."),
+        .init(.init(.tab, "looks"), "Open Styles", "Click Styles in the rail (or press ⌘2) to give the clip a look."),
+        .init(.init(.style, StockLook.warm.rawValue), on: "looks", "Apply Warm", "Click Warm once to give the clip warmer colour. Hold ⇧` to compare before and after."),
+        .init(.init(.tab, "export"), "Open Export", "Click Export in the rail (or press ⌘9) to choose a WhatsApp size."),
+        .init(.init(.preset, "whatsapp"), on: "export", "Choose WhatsApp", "Click WhatsApp under Social & Messaging to size the clip for WhatsApp (1280 px MP4 targeting 16 MB). For a longer clip, choose WhatsApp 480p."),
+        .init(.init(.export), on: "export", "Export your clip", "Click Export (or press ⌘↩). Lutty writes a separate MP4 sized for WhatsApp and leaves the original untouched."),
+        .init(.init(.revealExport), on: "export", "Show in Finder to copy for WhatsApp", "Click Show in Finder on the finished export card — the MP4 is already selected. Press ⌘C, then ⌘V in WhatsApp (WhatsApp isn’t in the Mac’s Share menu; use Share… for Messages, Mail or AirDrop).")
+    ]
+
+    private static let snapAndSendSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media (no camera needed)", "Click Media (or press ⌘1) to practise without a camera. With a Sony camera or card connected, press ⇧⌘K for Camera instead."),
+        .init(.init(.example, TutorialExampleKind.photo.rawValue), on: "media", samples: ["Sony-RX100V-Flower"], "Open the Sony RAW sample", "Click the highlighted Sony RX100 V RAW photo under Examples. On the Camera page, your newest five-star photo (or newest photo) opens first by itself."),
+        .init(.init(.tab, "looks"), "Open Styles", "Click Styles in the rail (or press ⌘2) to give the photo a look."),
+        .init(.init(.style, StockLook.warm.rawValue), on: "looks", "Apply Warm", "Click Warm once. On the Camera page your last look is already on, ↑ and ↓ switch looks, and A toggles Auto Adjust."),
+        .init(.init(.tab, "picture"), "Open Frame", "Click Frame in the Look | TouchUp | Frame title (or press ⌃3) to crop the photo."),
+        .init(.init(.crop, FrameCrop.portrait.rawValue), on: "picture", "Choose a 4:5 crop", "Click 4:5 under Aspect Ratio. It applies in one click; click Edit Crop (or press C) when you want to reframe by hand."),
+        .init(.init(.tab, "export"), "Open Export", "Click Export in the rail (or press ⌘9) to size the photo for WhatsApp."),
+        .init(.init(.preset, "whatsapp"), on: "export", "Choose WhatsApp", "Click WhatsApp under Social & Messaging for a clean 1600 px sRGB JPEG with location stripped."),
+        .init(.init(.export), on: "export", "Export for WhatsApp", "Click Export (or press ⌘↩). Lutty writes a separate WhatsApp JPEG and leaves the RAW untouched."),
+        .init(.init(.revealExport), on: "export", "Show in Finder to copy for WhatsApp", "Click Show in Finder on the finished export card — the JPEG is already selected. Press ⌘C, then ⌘V in WhatsApp (or on the Camera page, press ⌘C directly). Use Share… for Messages, Mail or AirDrop.")
+    ]
+
+    private static let teachLiveSteps: [TutorialStep] = [
+        .init(.init(.tab, "record"), "Open Stream", "This is your own setup — what you choose here is kept. Click Stream in the rail (or press ⌘5). This guide never goes on air or starts a recording on its own, and needs no camera or microphone."),
+        .init(.init(.streamConnectApp), on: "record", "Choose your meeting app", "Under Connect to…, choose Zoom, Microsoft Teams, Google Meet or Slack huddles (or re-choose your current one / click Skip Step to keep it). In Zoom, leave \"Optimize for video clip\" off when sharing code or a screen — turn it on only for a full-screen video clip."),
+        .init(.init(.streamDisplayPreset), on: "record", "Check Output Display", "Under Output Display, choose Full HD (1920×1080) or HD (1280×720) — or re-choose your current preset / click Skip Step to keep it. Full HD keeps 14-point code readable in Screen layout (use about 18-point beside a camera). Automatic (Virtual Display) falls back to a second monitor or Output Window."),
+        .init(.init(.streamSafeArea), on: "record", "Check the Safe Area guide", "Click Safe Area in the top strip (or toggle Show safe-area guide) to preview 5% and 10% margins so faces and code stay clear of meeting buttons — or click Skip Step if you already like how it’s set. Preview-only; never sent on air."),
+        .init(.init(.streamLayout), on: "record", "Check your layouts", "Press 1–9 (or open Layout in the top strip) to try Presenter (1), Side by Side (3) and Screen (4) — or re-choose your current layout / click Skip Step to keep it. While live in another app, live keys ⌃⌥1–9 switch layouts without leaving your editor."),
+        .init(.init(.streamFocus), on: "record", "Try cycling focus", "Press N (or click Focus in the top strip) to cycle which source leads the layout — or click Skip Step to leave it as it is. While live in another app, ⌃⌥⇥ cycles focus and ⌃⌥M marks a moment for after class."),
+        .init(.init(.streamRecordToo), on: "record", "Record while on air (optional)", "Under Layout & Recording, toggle Record while on air if you want Lutty to record each source to its own file when you later go on air — or click Skip Step to keep your current setting. When you are ready to rehearse or teach, press Go On Air at the top of Stream.")
+    ]
+
     /// Counts a matching event once and leaves unrelated events untouched. Count-valued steps (`select`, `reel-add`)
     /// match by plain equality: the app emits the step's own count once that many samples are in place.
     public func index(after current: Int, event: TutorialAction) -> Int {
@@ -1062,9 +1163,10 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         )
     }
 
-    /// Validates that every guide's metadata, steps, target pages, typed action values, and samples resolve cleanly.
+    /// Validates that every guide's metadata, steps, target pages, typed action values, samples, and Help topic links resolve cleanly.
     public static func checkIntegrity(guides: [TutorialGuide] = allCases) -> [TutorialCheckProblem] {
         var problems: [TutorialCheckProblem] = []
+        let helpTopicIDs = Set(HelpTopic.allHelpTopics.map(\.id))
         for guide in guides {
             problems.append(contentsOf: checkGuideIntegrity(
                 guideID: guide.rawValue,
@@ -1073,6 +1175,16 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
                 recap: guide.recap,
                 steps: guide.steps
             ))
+            if let topicID = guide.helpTopicID, !helpTopicIDs.contains(topicID) {
+                problems.append(.init(guide: guide.rawValue, message: "Unknown helpTopicID '\(topicID)'."))
+            }
+        }
+        if guides.count == allCases.count {
+            for topic in HelpTopic.allHelpTopics {
+                if let tutorialID = topic.tutorialID, TutorialGuide(rawValue: tutorialID) == nil {
+                    problems.append(.init(guide: tutorialID, message: "Help topic '\(topic.id)' references unknown tutorialID '\(tutorialID)'."))
+                }
+            }
         }
         return problems
     }
@@ -1218,6 +1330,16 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
             case .autoAdjust, .adjustLight, .adjustColour, .straighten, .perspective, .lensCorrection,
                  .saveCustomStyle, .applyCustomStyle:
                 break
+            // Whole-job scenario tutorials
+            case .trimStart, .trimEnd, .revealExport,
+                 .streamConnectApp, .streamDisplayPreset, .streamSafeArea, .streamLayout, .streamFocus, .streamRecordToo:
+                if let stray = value {
+                    problems.append(.init(guide: guideID, step: stepNumber, message: "Action '\(step.action.kind.rawValue)' must not carry a value ('\(stray)')."))
+                }
+                if step.action.kind == .revealExport,
+                   !steps[..<index].contains(where: { $0.action.kind == .export }) {
+                    problems.append(.init(guide: guideID, step: stepNumber, message: "Action 'reveal-export' requires an earlier 'export' step."))
+                }
             case .play, .scrub, .split, .applyCrop, .exportScope, .export, .apply, .batchExport,
                  .reelDraft, .reelExport, .record, .pause, .saveWorkflow, .runWorkflow,
                  .openMatchPicker, .selectMatchReference, .adjustMatchStrength, .stabilise, .speed, .freeze,

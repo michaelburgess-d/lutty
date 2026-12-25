@@ -22,6 +22,7 @@ struct ExportSuccessNotice: Identifiable {
 @MainActor
 final class ExportSuccessCenter: ObservableObject {
     static let shared = ExportSuccessCenter()
+    static let didRevealNotification = Notification.Name("LuttyExportDidReveal")
 
     @Published private(set) var current: ExportSuccessNotice?
     /// How long the export-complete toast stays visible before fading out. Read at `show` time.
@@ -111,11 +112,13 @@ final class ExportSuccessCenter: ObservableObject {
         let existing = outputs.filter { FileManager.default.fileExists(atPath: $0.path) }
         if !existing.isEmpty {
             NSWorkspace.shared.activateFileViewerSelecting(existing)
+            NotificationCenter.default.post(name: Self.didRevealNotification, object: nil)
             return
         }
         if let parent = outputs.first?.deletingLastPathComponent(),
            FileManager.default.fileExists(atPath: parent.path) {
             NSWorkspace.shared.activateFileViewerSelecting([parent])
+            NotificationCenter.default.post(name: Self.didRevealNotification, object: nil)
         }
     }
 
