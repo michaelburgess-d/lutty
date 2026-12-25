@@ -1,6 +1,6 @@
 # 146 · Edit for Me in Reel
 
-**NEXT · L.** Offer an editable first cut inside the existing Reel storyboard. Leave the current styles, manual order, Beat Sync and direct export intact. Do not wait for the [advanced editor](150-multi-clip-editor-DEFER.md).
+**NEXT · L.** Offer an editable first cut inside the existing Reel storyboard. Leave the current styles, manual order, Beat Sync and direct export intact. Do not wait for the deferred multi-clip editor (Plan 150).
 
 ## Experience
 

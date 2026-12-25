@@ -1,6 +1,6 @@
 # Task-based entry points and UX review
 
-The 6 December review and December overhaul have landed. Start from the current [UX criteria](../Docs/UX-CRITERIA.md), [design guide](../Docs/DESIGN-GUIDE.md) and [hands-on list](ux-overhaul/FOLLOWUPS.md). The first deliverable is a measured baseline on the merged app.
+The 6 December review and December overhaul have landed. Start from the current [UX criteria](../Docs/UX-CRITERIA.md), [design guide](../Docs/DESIGN-GUIDE.md) and [hands-on list](../Docs/OPEN_ISSUES.md). The first deliverable is a measured baseline on the merged app.
 
 ## Protect the common paths
 
@@ -16,7 +16,7 @@ Measure launch to first useful picture, required choices, actions to first resul
 | Turn a talk into clips | [Clip review](121-lesson-to-clips-NEXT.md) for an existing take. |
 | Find a frame | Existing Find Frames window with the selected video and current playhead. |
 
-Use shortcuts into existing project kinds from the Hub, command palette and contextual menus. Show only available destinations. Keep recent projects, Open and drag-and-drop prominent. Reveal advanced options in place after the first result. Preserve relaunch settings, selection, history and cancellation when switching tasks. No new startup questionnaire, project conversion or automatic model download. [Advanced multi-clip work](150-multi-clip-editor-DEFER.md) gets its own tab if built.
+Use shortcuts into existing project kinds from the Hub, command palette and contextual menus. Show only available destinations. Keep recent projects, Open and drag-and-drop prominent. Reveal advanced options in place after the first result. Preserve relaunch settings, selection, history and cancellation when switching tasks. No new startup questionnaire, project conversion or automatic model download. Advanced multi-clip work (Plan 150, deferred) gets its own tab if built.
 
 ## Review and delivery
 
