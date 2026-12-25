@@ -4,6 +4,11 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **Drafts on the Project Hub** — Agents can leave projects in a Drafts folder with what was asked and decided. Open, keep or discard them from the Project Hub, with Undo.
+- **Replace Screen** — Replace the picture of a passage with another video and keep the sound and length.
+- **Replace Voice** — Replace the sound of a passage with a file or a new recording. The rest of the clip's sound stays as it was.
+- **Virtual copy names** — Copies show as "photo-1.jpg · Warm" everywhere.
+- **Transcribe** — Says when Dictation is off and opens the setting. It is disabled for clips without sound.
 - **Exports that stop are retried** — A queued command-line export that stops making progress is tried once more, then fails and names the file and stage.
 - **Choose the file to export** — `export run` and `export quick` take `--file`, and quick export works with a project.
 - **Export check on the result card** — The card, Activity and export queue show what the check found, or say that the file wasn't checked. File > Show Last Export Report opens the latest report.
