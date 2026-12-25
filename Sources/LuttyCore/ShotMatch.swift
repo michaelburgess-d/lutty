@@ -691,6 +691,28 @@ public struct ShotMatchInput: Sendable {
     }
 }
 
+/// Limits and scene-similarity thresholds for Match Light (`.light` reference mode).
+public enum ShotMatchLightLimits {
+    /// Clouds or shade against sun are within ~1.5 stops; larger jumps mean different light, not drift.
+    public static let maxExposureEV: Double = 1.5
+    /// Covers camera auto white balance drift and sun-to-shade shifts without repainting the scene.
+    public static let maxWarmth: Double = 0.6
+    /// A grey object near grass picks up green bounce light, so tint is capped tightly.
+    public static let maxTint: Double = 0.15
+
+    /// Past 2.5 stops of raw exposure difference, the two pictures were not taken in the same light.
+    public static let sceneMismatchExposureEV: Double = 2.5
+    /// Past 1.2 warmth (tungsten against daylight), the illuminants belong to different scenes.
+    public static let sceneMismatchWarmth: Double = 1.2
+    /// Past 0.5 raw tint difference, neutral areas disagree too sharply to share the same light.
+    public static let sceneMismatchTint: Double = 0.5
+    /// At least a quarter of the two pictures' colour distributions must overlap after exposure and white balance.
+    public static let minColourOverlap: Double = 0.25
+
+    /// Shared reason reported by the app and CLI when Match Light leaves a file untouched.
+    public static let differentSceneReason = "its scene is too different"
+}
+
 /// Full solver output including diagnostics (cache hit status, face counts, timing).
 public struct ShotMatchResult: Sendable {
     public let layer: ShotMatchLayer
@@ -699,6 +721,8 @@ public struct ShotMatchResult: Sendable {
     public let targetCacheHit: Bool
     public let referenceCacheHit: Bool
     public let elapsedMilliseconds: Double
+    /// Non-nil when Match Light left this file untouched because its scene is too different.
+    public let skippedReason: String?
 
     public init(
         layer: ShotMatchLayer,
@@ -706,7 +730,8 @@ public struct ShotMatchResult: Sendable {
         referenceFacesDetected: Int,
         targetCacheHit: Bool,
         referenceCacheHit: Bool,
-        elapsedMilliseconds: Double
+        elapsedMilliseconds: Double,
+        skippedReason: String? = nil
     ) {
         self.layer = layer
         self.targetFacesDetected = targetFacesDetected
@@ -714,6 +739,7 @@ public struct ShotMatchResult: Sendable {
         self.targetCacheHit = targetCacheHit
         self.referenceCacheHit = referenceCacheHit
         self.elapsedMilliseconds = elapsedMilliseconds
+        self.skippedReason = skippedReason
     }
 }
 

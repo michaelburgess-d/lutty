@@ -215,7 +215,7 @@ public struct ShotMatchAutomation: Codable, Equatable, Sendable {
         }
         let matcher = ShotMatcher(engine: engine(), cache: cache)
         do {
-            var resolved = try await matcher.match(
+            let solved = try await matcher.matchWithResult(
                 target: ShotMatchInput(url: targetURL, grade: targetGrade, shotSectionID: shotSectionID),
                 reference: ShotMatchInput(
                     url: refURL,
@@ -227,6 +227,10 @@ public struct ShotMatchAutomation: Codable, Equatable, Sendable {
                 options: recorded.options,
                 skinAwareMode: recorded.options.skinAware ? .on : .off
             )
+            if let skippedReason = solved.skippedReason {
+                return (nil, "Match Light left this file as before: \(skippedReason).")
+            }
+            var resolved = solved.layer
             // Preserve any user fine-tune deltas recorded on top of the solved baseline.
             resolved.parameters.exposureEVDelta = recorded.parameters.exposureEVDelta
             resolved.parameters.warmthDelta = recorded.parameters.warmthDelta
