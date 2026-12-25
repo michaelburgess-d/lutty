@@ -5,13 +5,31 @@ Four T3 threads each take one part of the [roadmap](README.md) in their own work
 | Stream | Branch | Work, in order | Owns |
 |---|---|---|---|
 | **Shoot** | `stream/shoot` | [149](149-finish-shoot-NEXT.md) first version (Picks, Look, Share; optional Reel from existing Unify styles) → [153](153-linked-looks-NEXT.md) → [151](151-selective-colour-NEXT.md) | `LuttyApp/Finish`, `Camera`, `Cull*`, Styles and Picture panels, `ShotMatch*`, `LuttyUnify` |
-| **Recording** | `stream/recording` | [140](140-volume-for-each-shot-NEXT.md) stages 0–3 → [21](21-clear-speech-NEXT.md) steps 1–2 → [141](141-edited-sources-and-sync-NEXT.md) "Fix sound first" → [178](178-finish-recording-NEXT.md) first delivery | `LuttyAudio`, `LuttyComposite`, `LuttyRecord`, `LuttyTimeline`, `TimelineEdits`, `Audio*` in Core and App, `Record` and Composite UI, audio code in `ProductionExport` |
+| **Recording** | `stream/recording` | [140](140-volume-for-each-shot-NEXT.md) stages 1–3 → [21](21-clear-speech-NEXT.md) steps 1–2 → [141](141-edited-sources-and-sync-NEXT.md) "Fix sound first" → [178](178-finish-recording-NEXT.md) first delivery | `LuttyAudio`, `LuttyComposite`, `LuttyRecord`, `LuttyTimeline`, `TimelineEdits`, `Audio*` in Core and App, `Record` and Composite UI, audio code in `ProductionExport` |
 | **Collections** | `stream/collections` | [179](179-make-collection-NEXT.md) first version → [Find Frames hand-off](frame-finder/implementation.md) → [180](180-book-proofs-NEXT.md) PDF proof → [143](143-shoot-search-NEXT.md) coverage and search across a collection | `LuttySemantic`, `LuttyApp/FrameFinder`, new collection code (its own module if that keeps builds small) |
 | **Protect** | `stream/protect` | [99](99-robustness-performance-and-code-quality-pass-NEXT.md) "First work" (save, move, recover; then Inspect the delivered file) → [144](144-masks-and-portraits-NEXT.md) parts 1–2 → [142](142-automation-and-cli-NEXT.md) "Close the gaps" and open-project reads → [123](123-edit-snapshots-and-virtual-copies-NEXT.md) | `LuttyProject`, `LuttyWorkflow`, `SmartMask*`, `MaskTrackStore`, video and output code in `ProductionExport`, export jobs, `Workspace` save, open and relink |
 
 Not in this round: the 30-minute recording check and the camera, drone and phone checks need the owner. Drift correction waits for that recording. Plans 92, 119, 121, 124 and the rest follow once a stream finishes its list.
 
 **Files everyone touches** (`Workspace.swift`, `WorkspaceView.swift`, `CommandPalette.swift`, `LuttyCLI.swift`, `WorkspaceHistory.swift`, `cli-parity.json`, `Package.swift`): add small local edits, put new code in new files, never reorganise. To change a file another stream owns in more than a few lines, message that stream's thread with the exact signature you need, then carry on with something else.
+
+## Build the simplest version first
+
+`DECISIONS.md` says to choose the simplest correct design, because Lutty has no users yet. The plans ask for far more. For a first version build saved project state, normal Undo, a plain CLI command and one bounded check.
+
+**Leave out for now**, whatever the plan says: draft manifests with revisions and approval states, refusing or invalidating stale approvals, before/after proofs for every change, rules for redacting external manifests, comparing editions, MCP adapters, checkpoint and backup systems, benchmark shoots, labelled query sets and soak runs. Keep what protects against lost edits, overwritten files and wrong output.
+
+## What the plans get wrong · checked 25 December 2026
+
+- **140:** stage 0 is done. Transitions survive trims, and preview loudness includes them. The wait for the UX overhaul is over. Many audio and timeline files moved out of `LuttyCore`.
+- **149:** [188](188-pick-look-send-NEXT.md) is its first version and has shipped: `LuttyApp/Finish`, `LuttyCore/Finish`, Cull piles, camera stars, RAW and JPEG pairs, crops around faces. Extend Style & Send. Don't build a second screen. What is left is matching by light and camera, carousel and Reel from the picks, and more than one destination.
+- **99:** relinking already updates Reels and Composites (`LuttyProject/LibraryRelink.swift`), and copying media waits for files to load. Left: undoing a relink, relinking from Composite, interrupted and cancelled saves, and output inspection. Ignore its rules about older versions and format backups.
+- **142:** shot grading, clearing the selection and clearing remembered Auto already work from the CLI. Some notes in `cli-parity.json` still say otherwise. Left: recording Composite scene and title edits, and reading an open project.
+- **144:** an export already warns when a mask finds nothing at all (`MaskTrackStore.findsAnything`). Part 1 is only about masks missing for part of a clip.
+- **123:** use `Sources/LuttyProject/` for storage, and `Sources/LuttyAppServices/MediaStackTile.swift`.
+- **Find Frames:** `frame-finder/README.md` is the old specification. Use `lutty-cli help frames` and the code. Only "Planned hand-off to Collections" is still to build.
+
+`Docs/DESIGN.md` lines 1–609 describe an early draft of the app. Don't rely on them, and search `Docs/CLI.md` rather than reading all of it.
 
 ## Who does what
 
