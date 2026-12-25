@@ -5,10 +5,12 @@ import PackageDescription
 
 let package = Package(
     name: "Lutty",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v14), .iOS("26.0")],
     products: [
         .executable(name: "Lutty", targets: ["LuttyApp"]),
         .executable(name: "lutty-cli", targets: ["LuttyCLI"]),
+        // For Lutty Snap (iPhone/LuttySnap).
+        .library(name: "LuttyCore", targets: ["LuttyCore"]),
     ],
     targets: [
         .target(

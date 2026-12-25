@@ -1,6 +1,6 @@
 # 190 · Lutty Snap for iPhone photos and clips
 
-**NEXT. Nothing is built.** Style, trim and share what the iPhone just took, without a Mac. This is the first part of Lutty Snap (owner, 25 December 2026) and serves [S1, S2 and S3](scenarios/README.md). Photos sent by the Sony come later and have [their own plan](sony-a7c2/iphone-app.md).
+**NEXT. Written, not yet on a phone.** Style, trim and share what the iPhone just took, without a Mac. This is the first part of Lutty Snap (owner, 25 December 2026) and serves [S1, S2 and S3](scenarios/README.md). Photos sent by the Sony come later and have [their own plan](sony-a7c2/iphone-app.md).
 
 ## What the owner does
 
@@ -45,7 +45,7 @@ The earlier plan was to bake looks into `.cube` files on the Mac. That doesn't w
 
 `QuickDelivery` already does most of the photo job: it opens a photo, applies a grade, crops around faces, and writes a 1600 px JPEG with only a short list of safe tags. So **build `LuttyCore` for iOS and call it**.
 
-A text search of `LuttyCore` and the modules below it is encouraging. Nothing imports AppKit. Mac-only calls turned up in four files: `FolderWatcher`, `FFmpegCall`, `EditorLabels` and `ModelStore`. No one has compiled it for iOS, which stage 0 settles.
+**It builds.** On 25 December 2026 `LuttyCore` and the four modules below it compiled against iOS rules with small changes to 14 files: eight missing `import CoreAudio` lines, two home folder calls, and `#if os(macOS)` around FFmpeg, Spotlight and the folder watcher. This used Mac Catalyst, which runs on the Mac, so it doesn't prove that a phone draws the same picture.
 
 **If it won't build in reasonable time,** move the still renderer, looks, Auto and crop into a smaller module that both apps use. Don't write a second renderer.
 

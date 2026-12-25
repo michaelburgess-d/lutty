@@ -229,6 +229,15 @@ public final class FinishPictures: Sendable {
         return try draw(render(developed, with: prepared))
     }
 
+    /// One moment of a clip as it will be exported, in seconds of the original. It shows where a trim starts or ends.
+    public func drawFrame(_ clip: URL, with grade: Grade, at sourceSeconds: Double) async throws -> CGImage {
+        let decoded = try await decodeVideoFrame(clip, grade, at: sourceSeconds)
+        try Task.checkCancellation()
+        let prepared = try await prepare(clip, grade)
+        try Task.checkCancellation()
+        return try draw(render(try holdVideo(decoded, longEdge: Self.largeLongEdge), with: prepared))
+    }
+
     /// The photo or video frame as its slide of a carousel, drawn by the export itself.
     public func drawSlide(_ photo: URL, with grade: Grade, frame: CarouselFrame) async throws -> CGImage {
         let developed = try await large(photo, grade)
@@ -366,13 +375,18 @@ public final class FinishPictures: Sendable {
     }
 
     /// Decodes the middle playable frame of a clip after `grade.timeline` edits through the same input path as the viewer and export.
-    private func decodeVideoFrame(_ photo: URL, _ grade: Grade) async throws -> DecodedVideo {
+    /// `sourceSeconds` asks for another moment.
+    private func decodeVideoFrame(_ photo: URL, _ grade: Grade, at sourceSeconds: Double? = nil) async throws -> DecodedVideo {
         let input = grade.input.supported(for: photo)
         let asset = try await MediaFormats.prepareVideoAsset(photo)
         try Task.checkCancellation()
         let info = try await GradeEngine.videoInfo(asset)
         try Task.checkCancellation()
-        let point = Self.representativePoint(in: grade.timeline, sourceDuration: info.duration)
+        var point = Self.representativePoint(in: grade.timeline, sourceDuration: info.duration)
+        if let sourceSeconds, sourceSeconds.isFinite {
+            let time = min(max(0, sourceSeconds), info.duration)
+            point = (time, time, max(0, time - 0.1), info.duration, nil)
+        }
         let frame: (image: CIImage, time: Double, hasHDRTransfer: Bool)
         do {
             frame = try await engine.videoFrameWithHDR(from: asset, at: point.sourceTime, input: input)
