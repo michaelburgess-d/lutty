@@ -35,7 +35,8 @@ extension FinishScreen {
         return ShortcutGuide(title: "Shortcuts in Style & Send", listing: entries.map { entry in
             var chords = entry.chords
             if leavesWithEscape, entry.action == .leave { chords = (FinishKey.entry(for: .back)?.chords ?? []) + chords }
-            return ScreenKey(id: entry.id, title: title(of: entry), group: entry.group.rawValue, row: row(of: entry), chords: chords)
+            return ScreenKey(id: entry.id, title: title(of: entry), group: entry.group == .photos ? noun.title(for: 2) : entry.group.rawValue,
+                             row: row(of: entry), chords: chords)
         })
     }
 
@@ -43,8 +44,9 @@ extension FinishScreen {
     private func title(of entry: FinishKey.Entry) -> String {
         switch entry.action {
         case .main: solidTitle ?? entry.title
-        case .move(.up, _) where large != nil: "Previous Photo"
-        case .move(.down, _) where large != nil: "Next Photo"
+        case .move(.left, extending: false), .move(.right, extending: false): "\(entry.title) \(noun.title(for: 1))"
+        case .move(.up, _) where large != nil: "Previous \(noun.title(for: 1))"
+        case .move(.down, _) where large != nil: "Next \(noun.title(for: 1))"
         case .large where large != nil: "Back to All"
         case .make(let make) where large != nil: "Show as \(make.framingTitle)"
         case .back:
@@ -60,7 +62,9 @@ extension FinishScreen {
 
     /// The large view has no rows above or below, so all four arrows do the same there.
     private func row(of entry: FinishKey.Entry) -> String? {
-        if large != nil, case .move = entry.action { return FinishKey.entry(for: .move(.left, extending: false))?.row }
+        if case .move(let direction, extending: false) = entry.action, large != nil || direction == .left || direction == .right {
+            return "Previous or Next \(noun.title(for: 1))"
+        }
         if large != nil, case .make = entry.action { return nil }
         return entry.row
     }
@@ -68,7 +72,7 @@ extension FinishScreen {
     private var solidTitle: String? {
         switch solidButton {
         case .openCull: "Open Cull"
-        case .next: "Next Photo"
+        case .next: "Next \(noun.title(for: 1))"
         case .done: "Done"
         case .copy: "Copy"
         case .showInFinder: "Show in Finder"

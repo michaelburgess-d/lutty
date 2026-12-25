@@ -379,10 +379,13 @@ public enum FinishNoun: Equatable, Sendable {
     /// "1 photo", "42 files".
     public func counted(_ count: Int) -> String { "\(count) \(word(for: count))" }
 
-    fileprivate func titled(_ count: Int) -> String {
+    /// "Photo" for one, "Files" for more.
+    public func title(for count: Int) -> String {
         let word = word(for: count)
-        return "\(count) \(word.prefix(1).uppercased())\(word.dropFirst())"
+        return word.prefix(1).uppercased() + word.dropFirst()
     }
+
+    fileprivate func titled(_ count: Int) -> String { "\(count) \(title(for: count))" }
 
     private func word(for count: Int) -> String {
         switch self {
@@ -445,18 +448,22 @@ public enum FinishWork: Int, Sendable {
     public var isHeavy: Bool { self == .exact || self == .check }
 }
 
-/// The order of the work: what is on screen, then crops that wait for it, then the next rows, then the rest.
+/// The order of the work: what is on screen, then crops that wait for it, then the next rows, then the rest. On screen
+/// each tile is drawn as soon as it can be, so that none waits until all of them have been looked at.
 public enum FinishQueue {
     public struct Need<ID: Sendable>: Sendable {
         public var id: ID
         public var work: FinishWork
         /// Its crop cannot be saved before the people in it are found.
         public var isAwaited: Bool
+        /// Its tile has no picture yet.
+        public var isBlank: Bool
 
-        public init(_ id: ID, _ work: FinishWork, isAwaited: Bool = false) {
+        public init(_ id: ID, _ work: FinishWork, isAwaited: Bool = false, isBlank: Bool = false) {
             self.id = id
             self.work = work
             self.isAwaited = isAwaited
+            self.isBlank = isBlank
         }
     }
 
@@ -475,7 +482,14 @@ public enum FinishQueue {
     }
 
     private static func rank<ID>(_ need: Need<ID>, isVisible: Bool, isNear: Bool) -> Int {
-        if isVisible, need.work != .check { return need.work == .exact ? 3 : need.work.rawValue }
+        if isVisible {
+            switch need.work {
+            case .redraw: return 0
+            case .quick: return 1
+            case .exact: return need.isBlank ? 1 : 3
+            case .check: break
+            }
+        }
         if need.isAwaited, need.work == .quick { return 2 }
         return (isNear ? 4 : 8) + need.work.rawValue
     }
@@ -554,10 +568,10 @@ public struct FinishKey: Equatable, Sendable {
     }
 
     public static let list: [Entry] = [
-        .init(id: "finish.previous", title: "Previous Photo", group: .photos, action: .move(.left, extending: false),
-              chords: [.init("left")], row: "Previous or Next Photo"),
-        .init(id: "finish.next", title: "Next Photo", group: .photos, action: .move(.right, extending: false),
-              chords: [.init("right")], row: "Previous or Next Photo"),
+        .init(id: "finish.previous", title: "Previous", group: .photos, action: .move(.left, extending: false),
+              chords: [.init("left")], row: "Previous or Next"),
+        .init(id: "finish.next", title: "Next", group: .photos, action: .move(.right, extending: false),
+              chords: [.init("right")], row: "Previous or Next"),
         .init(id: "finish.rowAbove", title: "Row Above", group: .photos, action: .move(.up, extending: false),
               chords: [.init("up")], row: "Row Above or Below"),
         .init(id: "finish.rowBelow", title: "Row Below", group: .photos, action: .move(.down, extending: false),

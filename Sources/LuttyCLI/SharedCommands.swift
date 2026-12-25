@@ -1,10 +1,15 @@
+import Darwin
 import Foundation
+import os
 import LuttyCore
+import LuttyFoundation
 import LuttyProject
 
 /// Implements the `shared` CLI commands (`shared list`, `shared show`, `shared open`, `shared remove`)
 /// and records completed CLI exports and camera deliveries into the shared app-global history store.
 enum SharedCommands {
+    static let copyWorkerFlag = "--shared-copy-worker"
+    static let copyWorkerArguments = [copyWorkerFlag]
     static func run(_ command: Invocation, project: String?) async throws -> Any {
         switch command.command.id {
         case "shared list":
@@ -24,8 +29,10 @@ enum SharedCommands {
 
     private static func list() async -> [String: Any] {
         let entries = await SharedHistoryStore.shared.resolvedEntries()
+        let totalCopyBytes = await SharedHistoryStore.shared.totalCopiesBytes()
         return [
             "count": entries.count,
+            "totalCopyBytes": totalCopyBytes,
             "items": entries.map(summaryJSON),
         ]
     }
@@ -36,7 +43,9 @@ enum SharedCommands {
             throw CLIError.failed("E_NOT_FOUND", "No shared item matches '\(command.arguments[0])'.")
         }
         let resolved = await SharedHistoryStore.shared.resolveForOpen(item)
+        let totalCopyBytes = await SharedHistoryStore.shared.totalCopiesBytes()
         var result = summaryJSON(resolved)
+        result["totalCopyBytes"] = totalCopyBytes
         result["edit"] = try json(item.edit.withoutBookmark())
         return result
     }
@@ -53,7 +62,20 @@ enum SharedCommands {
         guard resolved.hasOriginalOnThisMac else {
             throw CLIError.failed("E_MEDIA", "The original for this shared item is not on this Mac.")
         }
-        guard let originalURL = resolved.resolvedOriginalURL else {
+        let originalURL: URL
+        let restoredFromCopy: Bool
+        if let found = resolved.resolvedOriginalURL {
+            originalURL = found
+            restoredFromCopy = false
+        } else if let copyURL = resolved.keptCopyURL {
+            do {
+                let restored = try SharedOriginalCopies.restoreFromKeptCopy(item: item, copyURL: copyURL)
+                originalURL = restored.url
+                restoredFromCopy = true
+            } catch {
+                throw CLIError.failed("E_MEDIA", error.localizedDescription)
+            }
+        } else {
             let reason = resolved.isOriginalUnmountedVolume
                 ? "The original file is on a drive or card that is not connected."
                 : "The original file could not be found. It may have been moved or deleted."
@@ -104,20 +126,65 @@ enum SharedCommands {
         } catch {
             throw ProjectWorkspaceBridge.mapProjectError(error)
         }
+        // The project it was shared from needs the old place to relink the file. Until then, the next try finds the
+        // file that was just put back.
+        if restoredFromCopy, !resolved.projectMayListOldPlace {
+            _ = try? await SharedHistoryStore.shared.updateOriginal(id: item.id, url: originalURL)
+        }
 
         return [
             "id": item.id.uuidString,
             "projectPath": opened.packageURL.path,
             "projectID": opened.manifest.id.uuidString,
             "originalPath": originalURL.path,
+            "restoredFromCopy": restoredFromCopy,
             "edit": try json(editToSave),
         ]
     }
 
     private static func remove(_ command: Invocation) async throws -> [String: Any] {
-        let id = try parseID(command.arguments[0])
+        let removeCopy = command["copy"] != nil
+        let removeAllCopies = command["copies"] != nil
+        if removeCopy && removeAllCopies {
+            throw CLIError.usage("Use either --copy or --copies, not both.")
+        }
+        if removeAllCopies {
+            guard command.arguments.isEmpty else {
+                throw CLIError.usage("Use --copies without an ID, or pass an ID with --copy.")
+            }
+            let cleared: Int
+            do {
+                cleared = try await SharedHistoryStore.shared.removeAllCopies()
+            } catch {
+                throw CLIError.failed("E_OPERATION", error.localizedDescription)
+            }
+            let remainingBytes = await SharedHistoryStore.shared.totalCopiesBytes()
+            return [
+                "removedCopies": cleared,
+                "totalCopyBytes": remainingBytes,
+            ]
+        }
+        guard let rawID = command.arguments.first else {
+            throw CLIError.usage(command.command.usage)
+        }
+        let id = try parseID(rawID)
         guard await SharedHistoryStore.shared.item(id: id) != nil else {
-            throw CLIError.failed("E_NOT_FOUND", "No shared item matches '\(command.arguments[0])'.")
+            throw CLIError.failed("E_NOT_FOUND", "No shared item matches '\(rawID)'.")
+        }
+        if removeCopy {
+            let removedCopy: Bool
+            do {
+                removedCopy = try await SharedHistoryStore.shared.removeCopy(id: id)
+            } catch {
+                throw CLIError.failed("E_OPERATION", error.localizedDescription)
+            }
+            let remainingBytes = await SharedHistoryStore.shared.totalCopiesBytes()
+            return [
+                "id": id.uuidString,
+                "removed": false,
+                "removedCopy": removedCopy,
+                "totalCopyBytes": remainingBytes,
+            ]
         }
         do {
             _ = try await SharedHistoryStore.shared.remove(id: id)
@@ -136,11 +203,11 @@ enum SharedCommands {
     /// `export batch`, `export split`, `export carousel`) into `SharedHistoryStore`. Never throws.
     static func recordCompletedJob(_ job: WorkspaceState.Job, outputs: [URL]) async {
         guard let recipe = job.recipe, !outputs.isEmpty else { return }
-        let sourceURL = URL(fileURLWithPath: job.file).standardizedFileURL
+        let sourceURL = URL(fileURLWithPath: job.file).mediaFile.standardizedFileURL
         let presetID = recipe.preset
         let presetTitle = (try? Preset.named(presetID))?.title ?? presetID
         let edit = ProjectWorkspaceBridge.libraryEdit(from: recipe.decision, preserving: nil)
-        _ = await SharedHistoryStore.recordShareOffMain(
+        let saved = await SharedHistoryStore.recordShareOffMain(
             store: .shared,
             source: sourceURL,
             outputs: outputs,
@@ -150,6 +217,7 @@ enum SharedCommands {
             projectID: job.projectID,
             projectPath: job.projectPath
         )
+        await kickCopyWorker(for: saved)
     }
 
     /// Records a completed `project export` Photo & Video output into `SharedHistoryStore`. Never throws.
@@ -162,11 +230,12 @@ enum SharedCommands {
         projectPath: String
     ) async {
         guard !outputs.isEmpty else { return }
+        let realSource = source.mediaFile.standardizedFileURL
         let presetTitle = (try? Preset.named(presetID))?.title ?? presetID
         let edit = ProjectWorkspaceBridge.libraryEdit(from: decision, preserving: nil)
-        _ = await SharedHistoryStore.recordShareOffMain(
+        let saved = await SharedHistoryStore.recordShareOffMain(
             store: .shared,
-            source: source,
+            source: realSource,
             outputs: outputs,
             edit: edit,
             destinationID: presetID,
@@ -174,6 +243,7 @@ enum SharedCommands {
             projectID: projectID,
             projectPath: projectPath
         )
+        await kickCopyWorker(for: saved)
     }
 
     /// Records a completed `camera latest` photo into `SharedHistoryStore`. Never throws or fails the command.
@@ -183,10 +253,11 @@ enum SharedCommands {
         decision: Decision,
         target: QuickDelivery.Target
     ) async {
+        let realSource = source.mediaFile.standardizedFileURL
         let edit = ProjectWorkspaceBridge.libraryEdit(from: decision, preserving: nil)
-        _ = await SharedHistoryStore.recordShareOffMain(
+        let saved = await SharedHistoryStore.recordShareOffMain(
             store: .shared,
-            source: source,
+            source: realSource,
             outputs: [output],
             edit: edit,
             destinationID: target.rawValue,
@@ -194,6 +265,70 @@ enum SharedCommands {
             projectID: nil,
             projectPath: nil
         )
+        await kickCopyWorker(for: saved)
+    }
+
+    /// Runs the detached `--shared-copy-worker` process in its own session, reading pending copies from
+    /// `shared.json` without taking any file paths in `argv`.
+    static func runCopyWorker() async {
+        _ = Darwin.signal(SIGHUP, SIG_IGN)
+        _ = Darwin.setpriority(PRIO_PROCESS, 0, 10)
+        _ = await Task.detached(priority: .background) {
+            await SharedOriginalCopies.drainPending(in: .shared)
+        }.value
+    }
+
+    /// Launches a detached `--shared-copy-worker` in its own session (no paths in `argv`) so copying
+    /// never delays or compares large files in the foreground; falls back inline only if spawning fails.
+    private static func kickCopyWorker(for saved: SharedItem?) async {
+        guard let saved, saved.pendingCopy else { return }
+        if !spawnDetachedCopyWorker() {
+            await SharedOriginalCopies.drainPending(in: .shared)
+        }
+    }
+
+    /// Workers this command started. One export can start many, and each stays in the process table until it is collected.
+    private static let workers = OSAllocatedUnfairLock(initialState: Set<pid_t>())
+
+    private static func spawnDetachedCopyWorker() -> Bool {
+        workers.withLock { running in running = running.filter { Darwin.waitpid($0, nil, WNOHANG) == 0 } }
+        let executableURL = Bundle.main.executableURL
+            ?? URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+        let executablePath = executableURL.path
+
+        var actions: posix_spawn_file_actions_t? = nil
+        guard Darwin.posix_spawn_file_actions_init(&actions) == 0 else { return false }
+        defer { _ = Darwin.posix_spawn_file_actions_destroy(&actions) }
+        guard Darwin.posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) == 0,
+              Darwin.posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0) == 0,
+              Darwin.posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0 else {
+            return false
+        }
+
+        var attr: posix_spawnattr_t? = nil
+        guard Darwin.posix_spawnattr_init(&attr) == 0 else { return false }
+        defer { _ = Darwin.posix_spawnattr_destroy(&attr) }
+        let spawnFlags = Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT)
+        guard Darwin.posix_spawnattr_setflags(&attr, spawnFlags) == 0 else { return false }
+
+        let argvStrings = [executablePath] + copyWorkerArguments
+        var argv: [UnsafeMutablePointer<CChar>?] = argvStrings.map { strdup($0) }
+        argv.append(nil)
+        defer { for ptr in argv { free(ptr) } }
+
+        let envStrings = ProcessInfo.processInfo.environment.map { "\($0.key)=\($0.value)" }
+        var envp: [UnsafeMutablePointer<CChar>?] = envStrings.map { strdup($0) }
+        envp.append(nil)
+        defer { for ptr in envp { free(ptr) } }
+
+        var pid: pid_t = 0
+        let rc = executablePath.withCString { execPath in
+            Darwin.posix_spawn(&pid, execPath, &actions, &attr, argv, envp)
+        }
+        guard rc == 0 else { return false }
+        let worker = pid
+        workers.withLock { _ = $0.insert(worker) }
+        return true
     }
 
     // MARK: - Helpers
@@ -254,6 +389,9 @@ enum SharedCommands {
             "projectPath": item.projectPath ?? NSNull(),
             "projectAvailable": resolved.resolvedProjectURL != nil,
             "thumbnailPath": resolved.thumbnailURL?.path ?? NSNull(),
+            "hasKeptCopy": resolved.hasKeptCopy,
+            "keptCopyPath": resolved.keptCopyURL?.path ?? NSNull(),
+            "keptCopyBytes": resolved.keptCopyBytes ?? NSNull(),
         ]
     }
 }

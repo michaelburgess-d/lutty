@@ -54,6 +54,7 @@ extension Workspace {
         if collectionsLoaded {
             collections.commitPendingGesture()
         }
+        FinishScreen.loaded?.saveOrder()
         if clipsLoaded {
             clips.commitPendingGesture()
         }
@@ -146,6 +147,8 @@ extension Workspace {
         // So does the finishing screen (Finish/FinishScreen.swift).
         if let finish = FinishScreen.loaded, finish.isOpen, event.type == .keyDown, NSApp.modalWindow == nil,
            let window = event.window, window === finish.window, window.attachedSheet == nil { return finish.handle(event) }
+        // Letting go of ← or → ends moving files there.
+        if event.type == .keyUp, [123, 124].contains(event.keyCode) { FinishScreen.loaded?.saveOrder() }
         // Escape and ⌘Return finish a title being typed on the picture.
         if TextCanvasEditor.ownsKey(event) { return false }
         // Escape during a drag on a timeline, or with the cutting tool out, only puts that back.

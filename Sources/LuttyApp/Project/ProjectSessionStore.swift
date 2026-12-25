@@ -88,6 +88,7 @@ final class ProjectSessionStore {
     var drafts: [ProjectDraftSummary] = []
     var hubRefreshToken: UInt64 = 0
     var sharedItems: [ResolvedSharedItem] = []
+    var sharedCopiesBytes: Int64 = 0
     var sharedScrollToken: UUID? = nil
     var recoverableScratchProjects: [ScratchProjectSummary] = []
     /// Hides the Hub's unsaved-projects banner until the next launch.

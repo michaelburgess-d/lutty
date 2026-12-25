@@ -78,7 +78,7 @@ final class FinishScreen: ObservableObject {
     var lightTask: Task<Void, Never>?
     /// How many photos still wait for their crop.
     @Published private(set) var placing = 0
-    /// Return was pressed before the crops were placed.
+    /// Return was pressed before the crops were placed, the light was matched or the capture times were read.
     @Published var isExportWaiting = false
     private var waitsForSelected = false
     /// What the last press did, beside the buttons.
@@ -118,7 +118,10 @@ final class FinishScreen: ObservableObject {
     private var noteTask: Task<Void, Never>?
     private var isRefreshing = false
     private var observers: Set<AnyCancellable> = []
-    /// Capture metadata read off the main actor so Style & Send starts in corrected chronological order.
+    /// Files moved with a key that may still be held down. The grid shows them there already.
+    private var heldMove: (files: [URL], label: String, coalescingKey: String?)?
+    private var holdTask: Task<Void, Never>?
+    /// Capture metadata read off the main actor, for the order of files from several cameras.
     private var metadataCache: [URL: MediaMetadata] = [:]
     private var metadataUnreadable: Set<URL> = []
     private var metadataTask: Task<Void, Never>?
@@ -271,6 +274,7 @@ final class FinishScreen: ObservableObject {
 
     /// Stops drawing, and keeps what is known.
     private func rest() {
+        saveOrder()
         observers = []
         visible = []
         near = []
@@ -319,7 +323,7 @@ final class FinishScreen: ObservableObject {
 
     // MARK: - The set
 
-    var isReading: Bool { !workspace.libraryMarksLoaded || (isReadingDates && photos.isEmpty) }
+    var isReading: Bool { !workspace.libraryMarksLoaded }
     func metadata(for url: URL) -> MediaMetadata? { metadataCache[url] }
     /// The grid: every photo, or the ones worth a second look.
     var shown: [URL] { checking.map { list in photos.filter(Set(list).contains) } ?? photos }
@@ -350,34 +354,26 @@ final class FinishScreen: ObservableObject {
         isRefreshing = true
         Task { [weak self] in
             self?.isRefreshing = false
-            if self?.isOpen == true { self?.refresh() }
+            // `saveOrder` comes back here once a key held down is let go.
+            if self?.isOpen == true, self?.heldMove == nil { self?.refresh() }
         }
     }
 
     /// Takes over the set and the edits as the project has them now.
     func refresh() {
         guard isOpen || !pending.isEmpty else { return }
+        saveOrder()
         let wasSingle = isSingle
-        var missingDates: [URL] = []
         if isOpen, workspace.libraryMarksLoaded {
-            missingDates = picksNeedingDates(in: workspace.pickedMedia)
+            // The tiles don't wait for the dates. A file goes last until its date is read, and then takes its place.
+            let missingDates = picksNeedingDates(in: workspace.pickedMedia)
             if !missingDates.isEmpty {
                 startReadingDates(missingDates)
-                // Before any tiles are shown, wait for capture dates so the initial order is chronological.
-                // Once tiles are already showing, keep them visible and editable until the new ones' dates arrive.
-                if photos.isEmpty { return }
             } else if isReadingDates {
                 isReadingDates = false
             }
         }
-        let waiting = Set(missingDates).subtracting(photos)
-        let now: [URL] = if !workspace.libraryMarksLoaded {
-            []
-        } else if waiting.isEmpty {
-            workspace.finishPicks
-        } else {
-            workspace.finishPicks.filter { !waiting.contains($0) }
-        }
+        let now = workspace.libraryMarksLoaded ? workspace.finishPicks : []
         if isOpen, now != photos {
             let before = shown
             photos = now
@@ -731,13 +727,15 @@ final class FinishScreen: ObservableObject {
 
     // MARK: - The order
 
-    /// Not while only some are shown, where a move would jump past ones that nobody sees.
-    var canReorder: Bool { large == nil && checking == nil && photos.count > 1 && !isReading }
+    /// Not while only some are shown, where a move would jump past ones that nobody sees, and not while the capture
+    /// times are read, because a move saves the order of all of them.
+    var canReorder: Bool { large == nil && checking == nil && photos.count > 1 && !isReading && !isReadingDates }
 
-    /// Moves what is selected, or `photo` when that isn't part of it.
+    /// Moves what is selected, or `photo` when that isn't part of it. Without `photo` it is a key, which can be held down.
     func reorder(_ step: FinishReorder, _ photo: URL? = nil) {
         let isStep = step != .first
-        reorder(photo, label: isStep ? "Move" : "Move to Front", coalescingKey: isStep ? "finish.reorder" : nil) {
+        reorder(photo, label: isStep ? "Move" : "Move to Front", coalescingKey: isStep ? "finish.reorder" : nil,
+                isHeld: isStep && photo == nil) {
             step.applied(to: $0, moving: $1)
         }
     }
@@ -747,7 +745,8 @@ final class FinishScreen: ObservableObject {
         reorder(photo, label: "Move") { FinishReorder.dropping($1, on: target, in: $0) }
     }
 
-    private func reorder(_ photo: URL?, label: String, coalescingKey: String? = nil, _ order: ([URL], Set<URL>) -> [URL]) {
+    private func reorder(_ photo: URL?, label: String, coalescingKey: String? = nil, isHeld: Bool = false,
+                         _ order: ([URL], Set<URL>) -> [URL]) {
         guard canReorder else { return }
         if let photo, !selection.selected.contains(photo) {
             selection.select(photo)
@@ -755,11 +754,33 @@ final class FinishScreen: ObservableObject {
         }
         let moved = photos.filter(selection.selected.contains), new = order(photos, Set(moved))
         guard new != photos, let first = moved.first, let place = new.firstIndex(of: first) else { return }
-        workspace.reorderFinish(new, moved: moved, label: label, coalescingKey: coalescingKey)
-        // The rest follows from the undo list, once for a key held down.
+        if !isHeld || heldMove?.files != moved { saveOrder() }
         photos = new
+        heldMove = (moved, label, coalescingKey)
+        if isHeld { saveOrderSoon() } else { saveOrder() }
         say(moved.count == 1 ? "Moved to \(place + 1) of \(new.count)"
             : "Moved \(moved.count) to \(place + 1)–\(place + moved.count) of \(new.count)")
+    }
+
+    /// Usually `saveOrder` comes first, when the key is let go. This is for a release that Lutty never sees, so it waits
+    /// longer than the key takes to start repeating.
+    private func saveOrderSoon() {
+        holdTask?.cancel()
+        holdTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(min(3, NSEvent.keyRepeatDelay) + 0.2))
+            if !Task.isCancelled { self?.saveOrder() }
+        }
+    }
+
+    /// Saves files moved with a key as one step to undo, and brings everything else up to date with their new order.
+    func saveOrder() {
+        guard let move = heldMove else { return }
+        heldMove = nil
+        holdTask?.cancel()
+        // Never into another project.
+        guard preparedProject == workspace.activeProject?.id else { return }
+        workspace.reorderFinish(photos, moved: move.files, label: move.label, coalescingKey: move.coalescingKey)
+        refreshSoon()
     }
 
     func toggleChecking() {
@@ -958,7 +979,7 @@ final class FinishScreen: ObservableObject {
             return nil
         }
         guard isOpen || work == .quick else { return nil }
-        return .init(photo, work, isAwaited: pending[photo] != nil)
+        return .init(photo, work, isAwaited: pending[photo] != nil, isBlank: state.drawn == nil)
     }
 
     private enum Outcome: Sendable {
@@ -1099,7 +1120,8 @@ final class FinishScreen: ObservableObject {
     /// Sends the whole set, or only what is selected.
     func export(selectedOnly: Bool = false) {
         guard !isSending else { return }
-        guard pending.isEmpty, lightMatch == nil else {
+        // The capture times decide the order of the slides and the shots.
+        guard pending.isEmpty, lightMatch == nil, !isReadingDates else {
             isExportWaiting = true
             waitsForSelected = selectedOnly
             return
@@ -1150,6 +1172,8 @@ final class FinishScreen: ObservableObject {
     }
 
     func perform(_ action: FinishCommand, isRepeat: Bool = false) {
+        // Whatever else is pressed comes after the move.
+        if action != .reorder(.earlier), action != .reorder(.later) { saveOrder() }
         switch action {
         case .make, .exportSelected, .openReel, .reorder, .matchLight: guard canRun(action) else { return }
         default: break
