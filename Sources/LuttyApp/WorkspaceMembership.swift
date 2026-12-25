@@ -131,6 +131,7 @@ extension Workspace {
         batchSelection.subtract(files)
         removedMedia += media.filter { files.contains($0) && !removedMedia.contains($0) }
         media.removeAll(where: files.contains)
+        if clipsLoaded { clips.purgeRemovedMedia(files) }
         for file in files { projectSession.unresolvedMedia.forget(file) }
     }
 }

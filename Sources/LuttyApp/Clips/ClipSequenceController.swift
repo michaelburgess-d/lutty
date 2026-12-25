@@ -80,7 +80,6 @@ final class ClipSequenceController: ObservableObject {
     @Published var exportError: String?
     @Published var lastExportCompletion: ExportCompletion?
     private var exportTask: Task<Void, Never>?
-    private var exportingFilmGeneration: Int?
     private var projectGeneration = 0, filmGeneration = 0
 
     init(workspace: Workspace) {
@@ -111,7 +110,9 @@ final class ClipSequenceController: ObservableObject {
             ? includedClips.count * activeSequence.shapes.count
             : plannedClips.count { $0.problem == nil }
     }
-    var isExportingActiveFilm: Bool { exporting && exportingFilmGeneration == filmGeneration }
+    var isExportingActiveFilm: Bool {
+        exporting && filmURL != nil && filmURL?.standardizedFileURL == exportingFilmURL?.standardizedFileURL
+    }
     var canExport: Bool { !exporting && !finding && filmURL != nil && !includedClips.isEmpty && readyExportCount > 0 }
     var videoPresets: [ExportPresetDefinition] { ExportPresetCatalog.presets(for: .video).filter { $0.id != "poster-frame" } }
     var selectedPresetTitle: String { ExportPresetCatalog.definition(for: presetID)?.title ?? "Original" }
@@ -250,10 +251,34 @@ final class ClipSequenceController: ObservableObject {
             if remapped != current { filmURL = remapped; changed = true }
         }
         if let ret = returnFilmURL { returnFilmURL = moves.newURL(for: ret).standardizedFileURL }
+        if let exportingURL = exportingFilmURL { exportingFilmURL = moves.newURL(for: exportingURL).standardizedFileURL }
         guard changed else { return }
         filmGeneration += 1; clearPosters()
         if isOpen { loadFilmInfo(); loadSubtitleInfo(); scheduleVisiblePosters(); schedulePlanRefresh() }
         workspace?.scheduleProjectSidecarSave()
+    }
+
+    func purgeRemovedMedia(_ files: Set<URL>) {
+        guard !files.isEmpty else { return }
+        let removedPaths = Set(files.map { CanonicalPath.standardized($0.path) })
+        if let pending = liveSequence, removedPaths.contains(pending.path) {
+            discardLiveGesture()
+        }
+        let storeChanged = store.purge(paths: removedPaths)
+        if let current = filmURL, removedPaths.contains(CanonicalPath.standardized(current.path)) {
+            cancelFilmScopedTasks()
+            filmGeneration += 1
+            filmURL = nil
+            resetFilmState()
+            isOpen = false
+        }
+        if let ret = returnFilmURL, removedPaths.contains(CanonicalPath.standardized(ret.path)) {
+            returnFilmURL = nil
+        }
+        if storeChanged {
+            hasStoredClips = true
+            workspace?.scheduleProjectSidecarSave()
+        }
     }
 
     func fileEditsChanged() { if isOpen { schedulePlanRefresh() } }
@@ -296,6 +321,12 @@ final class ClipSequenceController: ObservableObject {
     private func applyHistory(isUndo: Bool) -> String? {
         commitPendingGesture()
         cancelFind()
+        if let workspace {
+            let present = Set(workspace.media.map { CanonicalPath.standardized($0.path) })
+            while let nextPath = isUndo ? store.undoPath : store.redoPath, !present.contains(nextPath) {
+                store.purge(paths: [nextPath])
+            }
+        }
         guard let step = isUndo ? store.undoStep() : store.redoStep() else { return nil }
         hasStoredClips = true
         let switchedFilm = step.path != canonicalFilmPath
@@ -865,14 +896,15 @@ final class ClipSequenceController: ObservableObject {
     func startExport() {
         commitPendingGesture()
         guard let workspace, let filmURL, let folder = resolvedExportDirectory, canExport else { return }
+        let exportFilm = filmURL.standardizedFileURL
         let initialSequence = activeSequence
         let requestedCaptions = initialSequence.captions
         let options = ClipExportOptions(preset: presetID)
         let plannedFileTotal = plannedClips.isEmpty ? includedClips.count * initialSequence.shapes.count : plannedClips.count
         let project = projectGeneration, filmGen = filmGeneration
         exportError = nil; lastExportCompletion = nil; exportedCount = 0; exportTotal = plannedFileTotal
-        exportFraction = 0; exporting = true; exportingFilmGeneration = filmGen; exportingFilmURL = filmURL
-        let filmName = filmURL.lastPathComponent
+        exportFraction = 0; exporting = true; exportingFilmURL = exportFilm
+        let filmName = exportFilm.lastPathComponent
         let jobID = workspace.jobs.start(
             "Export Clips from \(filmName)", kind: .export, detail: folder.lastPathComponent, outputURL: folder,
             scope: filmName, sourceDestination: .exportQueue, cancellation: { [weak self] in self?.cancelExport() }
@@ -887,7 +919,7 @@ final class ClipSequenceController: ObservableObject {
                        let inspected = self.subtitleSource, !self.checkingSubtitles {
                         subtitlesAvailable = inspected.isAvailable
                     } else {
-                        let inspected = await ClipCaptions.inspect(film: filmURL)
+                        let inspected = await ClipCaptions.inspect(film: exportFilm)
                         try Task.checkCancellation()
                         if let self, self.projectGeneration == project, self.filmGeneration == filmGen,
                            self.subtitleSource == nil {
@@ -902,18 +934,23 @@ final class ClipSequenceController: ObservableObject {
                     }
                 }
 
-                var grade = self?.preparedGrade(for: filmURL) ?? workspace.resolvedGrade(for: filmURL)
+                var grade = self?.preparedGrade(for: exportFilm) ?? workspace.resolvedGrade(for: exportFilm)
                 if grade.textOverlays.contains(where: { TextTokens.containsTokens($0.content) }),
-                   workspace.cachedTextTokenMetadata(for: filmURL) == nil {
-                    _ = await workspace.readTextTokenMetadata([filmURL])
+                   workspace.cachedTextTokenMetadata(for: exportFilm) == nil {
+                    _ = await workspace.readTextTokenMetadata([exportFilm])
                     try Task.checkCancellation()
-                    grade = self?.preparedGrade(for: filmURL) ?? workspace.resolvedGrade(for: filmURL)
+                    grade = self?.preparedGrade(for: exportFilm) ?? workspace.resolvedGrade(for: exportFilm)
                 }
 
                 let progress: @Sendable (Int, Int, Double) async -> Void = { [weak self] done, count, fraction in
-                    await self?.exportProgressed(done, of: count, fraction: fraction, job: jobID, project: project, filmGen: filmGen)
+                    await self?.exportProgressed(done, of: count, fraction: fraction, job: jobID, project: project)
                 }
                 let result = try await ClipExport.run(sequence, grade: grade, to: folder, options: options, progress: progress)
+                try Task.checkCancellation()
+                guard let self, self.projectGeneration == project else {
+                    workspace.jobs.finish(jobID, state: .cancelled, detail: "Cancelled")
+                    return
+                }
                 let captionsReadFailed = requestedCaptions && !captionsUnavailable
                     && !result.saved.isEmpty
                     && result.saved.allSatisfy { $0.captionsFile == nil }
@@ -922,7 +959,7 @@ final class ClipSequenceController: ObservableObject {
                 let completion = ExportCompletion(
                     folder: folder, saved: result.saved, failed: result.failed, captionsOmitted: captionsOmitted
                 )
-                self?.exportEnded(completion, project: project, filmGen: filmGen)
+                self.exportEnded(completion, project: project)
                 let count = result.saved.count
                 let captionCount = result.saved.count { $0.captionsFile != nil }
                 let noun = count == 1 ? "file" : "files"
@@ -946,33 +983,37 @@ final class ClipSequenceController: ObservableObject {
                 workspace.succeeded(doing: "export the clip sequence")
                 luttyAnnounce("\(detail) in \(folder.lastPathComponent)")
             } catch {
-                self?.exportEnded(nil, project: project, filmGen: filmGen)
+                let matchedActiveFilm = self?.isExportingActiveFilm == true
+                self?.exportEnded(nil, project: project)
                 if FailureText.isCancellation(error) || Task.isCancelled {
                     workspace.jobs.finish(jobID, state: .cancelled, detail: "Cancelled")
-                } else {
-                    if let self, self.projectGeneration == project, self.filmGeneration == filmGen {
+                } else if let self, self.projectGeneration == project {
+                    if matchedActiveFilm {
                         self.exportError = FailureText.plainReason(for: error)
                     }
                     workspace.report(error, doing: "export the clip sequence",
                                      unaffected: "Your clip sequence and film are unchanged.", job: jobID)
+                } else {
+                    workspace.jobs.finish(jobID, state: .cancelled, detail: "Cancelled")
                 }
             }
         }
     }
 
-    private func exportProgressed(_ done: Int, of count: Int, fraction: Double, job: UUID, project: Int, filmGen: Int) {
+    private func exportProgressed(_ done: Int, of count: Int, fraction: Double, job: UUID, project: Int) {
         let clamped = fraction.isFinite ? min(1, max(0, fraction)) : 0
-        if project == projectGeneration && filmGen == filmGeneration {
+        if project == projectGeneration && isExportingActiveFilm {
             exportedCount = done; exportTotal = count; exportFraction = clamped
         }
         let unit = count == 1 ? "file" : "files"
         workspace?.jobs.updateFraction(job, fraction: clamped, detail: count > 0 ? "Exporting \(done) of \(count) \(unit)" : "Exporting")
     }
 
-    private func exportEnded(_ completion: ExportCompletion?, project: Int, filmGen: Int) {
+    private func exportEnded(_ completion: ExportCompletion?, project: Int) {
         guard project == projectGeneration else { return }
-        exporting = false; exportTask = nil; exportingFilmGeneration = nil; exportingFilmURL = nil
-        if filmGen == filmGeneration {
+        let matchedActiveFilm = isExportingActiveFilm
+        exporting = false; exportTask = nil; exportingFilmURL = nil
+        if matchedActiveFilm {
             lastExportCompletion = completion
             if isOpen { schedulePlanRefresh() }
         }
@@ -998,7 +1039,7 @@ final class ClipSequenceController: ObservableObject {
     func cancelAllTasks() {
         projectGeneration += 1; filmGeneration += 1; cancelFilmScopedTasks()
         gestureCommitTask?.cancel(); gestureCommitTask = nil; exportTask?.cancel(); exportTask = nil
-        exporting = false; exportingFilmGeneration = nil; exportingFilmURL = nil
+        exporting = false; exportingFilmURL = nil
         exportedCount = 0; exportTotal = 0; exportFraction = 0
     }
 

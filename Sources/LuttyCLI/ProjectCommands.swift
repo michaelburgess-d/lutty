@@ -542,11 +542,17 @@ enum ProjectCommands {
                     throw CLIError.failed("E_MEDIA", opened.manifest.kind == .reel
                         ? problem + " Add --from-reel to do both." : problem)
                 }
+                let removedSet = Set(removedPaths)
                 opened.manifest.mediaItems.removeAll { removedIDs.contains($0.id) }
                 // The linked folder would bring them back. Their edits stay saved, for when they are added again.
                 opened.manifest.removedMedia += removed
                 if let currentID = opened.manifest.viewState.selectedMediaID, removedIDs.contains(currentID) {
                     opened.manifest.viewState.selectedMediaID = opened.manifest.mediaItems.first?.id
+                }
+                if case .string(let clipsPath) = opened.manifest.viewState.unknownFields["clipsFilmPath"],
+                   removedSet.contains(LibraryPathKey.normalizedFilePath(clipsPath)) {
+                    opened.manifest.viewState.unknownFields["clipsFilmPath"] = nil
+                    opened.manifest.viewState.unknownFields["clipsOpen"] = nil
                 }
                 opened.manifest.modifiedAt = Date()
                 try ProjectPackageStore.saveManifest(opened.manifest, in: opened.packageURL)
@@ -561,7 +567,6 @@ enum ProjectCommands {
                 }
 
                 if var unify = opened.unifyState {
-                    let removedSet = Set(removedPaths)
                     let filtered = unify.commit.files.filter {
                         !removedSet.contains(LibraryPathKey.normalizedFilePath($0.path))
                     }
@@ -570,6 +575,11 @@ enum ProjectCommands {
                         try ProjectPackageStore.saveUnifyState(unify, in: opened.packageURL)
                         opened.unifyState = unify
                     }
+                }
+
+                if var clips = opened.clips, clips.purge(paths: removedSet) {
+                    try ProjectPackageStore.saveClipSequences(clips, in: opened.packageURL)
+                    opened.clips = clips
                 }
             }
 

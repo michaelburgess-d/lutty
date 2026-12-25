@@ -155,6 +155,7 @@ struct ClipSequenceInspector: View {
                 .luttyDisabled(reason: findDisabledReason)
             ruleSlider("After", "Change Lead-Out", sequence.rules.leadOut, 0...5, 0.1, 0.4,
                        "Seconds kept after each clip", "Seconds of footage kept after each found clip.", "leadOut") { $0.leadOut = $1 }
+                .luttyDisabled(reason: findDisabledReason)
             ruleSlider("Shortest clip", "Change Shortest Clip", sequence.rules.minimumLength, 0.5...30, 0.5, 2.0,
                        "Shortest clip length", "Clips shorter than this are joined onto a neighbour or left out.",
                        "minimumLength") { $0.minimumLength = $1 }

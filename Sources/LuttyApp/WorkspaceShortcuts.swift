@@ -915,7 +915,7 @@ extension Workspace {
         if page == .unify, !isCompositeActive, action.scope == .video { return "Only playback controls work on Reel" }
         return switch action {
         case .focusSearch: collectionsActive ? "Add pictures to this collection first" : "Needs media in the library"
-        case .findSimilar: selection == nil ? "Needs selected media" : nil
+        case .findSimilar: clipsActive ? "Not available in Clip Sequence" : (selection == nil ? "Needs selected media" : nil)
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
             "Needs selected media on the Media tab"
         case .markPick, .markReject, .clearMark:
@@ -995,7 +995,7 @@ extension Workspace {
              .previousInGroup, .nextInGroup:
             shortcutContext.cullShortcutUnavailableReason(action)
         case .quickLookOriginal:
-            selection == nil ? "Needs selected media" : nil
+            clipsActive ? "Not available in Clip Sequence" : (selection == nil ? "Needs selected media" : nil)
         case .matchToReference: shotMatchState.isRunning ? "Wait for the current match to finish"
             : selection == nil ? "Needs selected media" : "Move the playhead onto a shot"
         case .toggleMatchReference:
