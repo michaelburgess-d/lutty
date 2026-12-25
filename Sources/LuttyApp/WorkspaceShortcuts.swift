@@ -170,7 +170,6 @@ extension Workspace {
             perform(step)
             return true
         }
-        if clipsActive, clips.handleKey(event) { return true }
         guard let match = shortcuts.match(event, in: shortcutContext) else { return false }
         switch (match.command, match.phase) {
         // The brush's own canvas pans, and may see the key after this.

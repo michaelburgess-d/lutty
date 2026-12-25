@@ -93,6 +93,24 @@ struct MediaPlacesTests {
             == "2 of these 4 originals include where they were taken. \(exportTail)")
     }
 
+    /// A drone clip's position and serial number are in a data track, so the notice must not depend on finding a place.
+    @Test(arguments: [("djmd", true), ("tmcd", false)])
+    func droneClipsAreKnownByTheirDataTrack(_ track: String, _ expected: Bool) async throws {
+        func box(_ type: String, _ payload: Data) -> Data {
+            var size = UInt32(8 + payload.count).bigEndian
+            return Data(bytes: &size, count: 4) + Data(type.utf8) + payload
+        }
+        let entry = Data([0, 0, 0, 0, 0, 0, 0, 1]) + box(track, Data(count: 8))
+        let media = box("mdia", box("minf", box("stbl", box("stsd", entry))))
+        let film = FileManager.default.temporaryDirectory.appending(path: "lutty-drone-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: film) }
+        try (box("ftyp", Data("isom0000".utf8)) + box("moov", box("trak", media))).write(to: film)
+
+        #expect(MP4Location.hasDroneTrack(film) == expected)
+        let notice = try #require(MediaPlaces.originalLocationNotice(located: 0, total: 1, drone: 1))
+        #expect(notice.contains("serial number") && notice.contains("exported copy"))
+    }
+
     enum Interruption: CaseIterable { case clearingNames, turningOffAndOn }
 
     @Test(arguments: Interruption.allCases)

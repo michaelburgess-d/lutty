@@ -138,8 +138,10 @@ def _check_titles_and_cards(cli, root):
         "language": "en-GB",
         "tokens": [
             {"text": "Okay", "startSeconds": 0.2, "endSeconds": 0.5, "confidence": 0.96},
-            {"text": "light", "startSeconds": 0.6, "endSeconds": 0.9, "confidence": 0.96},
-            {"text": "matters.", "startSeconds": 1.0, "endSeconds": 1.4, "confidence": 0.96},
+            {"text": "plan", "startSeconds": 0.6, "endSeconds": 0.9, "confidence": 0.96},
+            {"text": "B.", "startSeconds": 1.0, "endSeconds": 1.1, "confidence": 0.96},
+            {"text": "Move", "startSeconds": 1.2, "endSeconds": 1.4, "confidence": 0.96},
+            {"text": "it", "startSeconds": 1.4, "endSeconds": 1.5, "confidence": 0.96},
             {"text": "Closer.", "startSeconds": 3.0, "endSeconds": 3.4, "confidence": 0.96},
         ],
     }))
@@ -147,12 +149,12 @@ def _check_titles_and_cards(cli, root):
     _pcall(cli, project, "transcript", "analyze", "--file", film, "--language", "en-GB", env_overrides=spoken)
     renamed = call("titles", film, env_overrides=spoken)
     assert renamed["source"] == "transcript", renamed
-    assert titles_now() == ["Light matters", "Soft light", ""], renamed
+    assert titles_now() == ["Plan B", "Soft light", ""], renamed
 
     # With neither, it says so and changes nothing.
     subtitles.rename(folder / "elsewhere.srt")
     call("titles", film, expected=("E_NO_SPEECH", 1))
-    assert titles_now() == ["Light matters", "Soft light", ""]
+    assert titles_now() == ["Plan B", "Soft light", ""]
 
     # The title card is off until asked for, is saved in the project, and can be undone.
     assert call("options", film)["titleCard"] is False

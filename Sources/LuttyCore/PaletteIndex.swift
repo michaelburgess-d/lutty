@@ -100,7 +100,7 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
         HelpTopic(
             id: "batch",
             title: "Batch Edits & Export",
-            summary: "Apply styles, recipes, or Enhance across many selected files and export carousels or folders in one pass.",
+            summary: "Run Enhance, Copied Edits, a Recipe or Match on many selected files, then send them to Export together.",
             keywords: ["batch", "bulk", "carousel", "multi file", "apply edits", "queue"]
         ),
         HelpTopic(
@@ -196,7 +196,7 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
                 ),
                 Section(
                     heading: "Other destinations and variants",
-                    body: "Open the menu beside Copy for WhatsApp for Copy for WhatsApp HD (4096 px), Copy for Instagram (4:5), Copy for Instagram Story (9:16), Share… (for AirDrop, Messages and Mail — WhatsApp isn’t in the Mac’s Share menu), Save to Photos, Import (⌘S) or Open in Lutty (⌘O). To style several shots together, press P to give each five stars and press ↩ (Style N Photos). Delivered photos strip GPS location, serial number and owner name by default."
+                    body: "Open the menu beside Copy for WhatsApp for Copy for WhatsApp HD (a 4096 px JPEG), Copy for Instagram (4:5), Copy for Instagram Story (9:16), Share… (for AirDrop, Messages and Mail — WhatsApp isn’t in the Mac’s Share menu), Save to Photos, Import (⌘S) or Open in Lutty (⌘O). To style several shots together, press P to give each five stars and press ↩ (Style N Five-Star Photos). Delivered photos strip GPS location, serial number and owner name by default."
                 ),
                 Section(
                     heading: "Another route: Export and Show in Finder",
@@ -229,7 +229,7 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
             sections: [
                 Section(
                     heading: "Before class (setup and rehearsal)",
-                    body: "Open a Live Stream project (press ⌘5 to return to Stream at any time). Your display size, pointer guard and meeting app are remembered; check your camera, screen and layout under Sources and Layout & Recording before class. The readiness bar at the top flags missing permissions or unplugged devices before class starts. Under Output Display, choose Full HD (1920×1080) at 30 fps so 14-point code stays readable in Screen layout (use about 18-point code beside a camera), keep Pointer Guard on, and use Safe Area (preview-only) to check margins. Try switching layouts with 1–9 and cycling focus with N before going on air."
+                    body: "Open a Live Stream project (press ⌘5 to return to Stream at any time). Your display size, pointer guard and meeting app are remembered; check your camera, screen and layout under Sources and Layout & Recording before class. The readiness bar at the top flags missing permissions or unplugged devices before class starts. Under Output Display, choose Full HD (1920×1080) at 30 fps so 14-point code stays readable in Screen layout (use about 18-point code beside a camera), leave Keep pointer out of virtual display turned on, and use Safe Area (preview-only) to check margins. Try switching layouts with 1–9 and cycling focus with N before going on air."
                 ),
                 Section(
                     heading: "Going live in Zoom, Teams, Meet or Slack",
@@ -241,7 +241,7 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
                 ),
                 Section(
                     heading: "Record while teaching",
-                    body: "Before going on air, turn on Record while on air under Layout & Recording, choose your recording microphone and check the Save folder. Going on air then records each source to its own file and going off air stops and saves the take. Muting the recording mic (M on Record) silences only the recording, never your meeting. Turn on macOS Focus (Do Not Disturb) so notifications never appear on a shared screen."
+                    body: "Before going on air, turn on Record while on air under Layout & Recording, choose your Recording mic and check Folder. Going on air then records each source to its own file and going off air stops and saves the take. Muting the recording mic (M on Record) silences only the recording, never your meeting. Turn on macOS Focus (Do Not Disturb) so notifications never appear on a shared screen."
                 ),
                 Section(
                     heading: "15-minute rehearsal before your first class",
@@ -293,7 +293,7 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
                 ),
                 Section(
                     heading: "Location and serial number",
-                    body: "Finished files from Export and Copy for WhatsApp leave out where you flew and the drone’s serial number. The original keeps both. Dragging an original out of Lutty, copying it in Finder or sending a project that contains its media shares them too. Lutty does not warn about this for Avata 2 clips yet, so send the finished file instead."
+                    body: "Finished files from Export and Copy for WhatsApp leave out where you flew and the drone’s serial number. The original keeps both. Dragging an original out of Lutty, copying it in Finder or sending a project that contains its media shares them too. Lutty reminds you when you drag one out of Media or show it in Finder. Send the finished file instead."
                 ),
                 Section(
                     heading: "If something goes wrong",
@@ -361,7 +361,7 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
                 ),
                 Section(
                     heading: "Quickest route — Style & Send",
-                    body: "In Media, press ⌥C for Cull. Press P (or 5) for five stars, X to reject, and 1, 2 or 3 to switch between Five Stars, To Review and All. Use Five Stars for the Best of Each Burst and Reject Blurred and Screenshots in the inspector to clear obvious duds. Click Style N Photos to open Style & Send: choose a look, press M for Match Light so every shot fits the one you styled, drag or press ⌥← and ⌥→ to order slides (slide 01 is the cover), press 1, 2 or 3 to turn Files, Carousel or Reel on or off, then press ↩ to export. Location is left out by default."
+                    body: "In Media, press ⌥C for Cull. Press P (or 5) for five stars, X to reject, and 1, 2 or 3 to switch between ★5, To Review and All. Use Five Stars for the Best of Each Burst and Reject Blurred and Screenshots in the inspector to clear obvious duds. Click Style N Photos to open Style & Send: choose a look, select the shot you styled and press M for Match Light to match the others taken in the same light, drag or press ⌥← and ⌥→ to order slides (slide 01 is the cover), press 1, 2 or 3 to turn Files, Carousel or Reel on or off, then press ↩ to export. Location is left out by default."
                 ),
                 Section(
                     heading: "In the main editor (and mixed carousels)",
@@ -377,7 +377,7 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
                 ),
                 Section(
                     heading: "If something goes wrong",
-                    body: "Carousel export says it needs two or more files? Open Files at the top of Export and choose Selected files or Five-star files. Different shapes getting cropped? Under Carousel › When shapes differ, choose Fit whole picture, Blurred backdrop or Matte colour so nothing important is cut off. Shot Match left a file unchanged? Two very different scenes are skipped rather than forced; style that one by hand or press ⌘Z to undo."
+                    body: "Carousel export says it needs two or more files? Open Files at the top of Export and choose Selected files or Five-star files. Different shapes getting cropped? Under Carousel › When shapes differ, choose Fit Whole Picture, Blurred Backdrop or Matte Colour so nothing important is cut off. Shot Match left a file unchanged? Two very different scenes are skipped rather than forced; style that one by hand or press ⌘Z to undo."
                 ),
                 Section(
                     heading: "What agents can do",
@@ -421,7 +421,7 @@ public struct HelpTopic: Identifiable, Hashable, Sendable {
                 ),
                 Section(
                     heading: "What agents can do",
-                    body: "An agent can create a Reel project (lutty-cli project init --kind reel), trim clips or keep moments (lutty-cli timeline trim, media moments keep-only), list templates (lutty-cli unify styles), preview a dry-run plan (lutty-cli unify plan) and render the finished MP4 (lutty-cli unify run) for you to review. Run lutty-cli help one-video-many-clips for the worked example. Agents never delete originals or send files."
+                    body: "An agent can create a Reel project (lutty-cli project init Reel.luttyproj --kind reel), trim clips or keep moments (lutty-cli timeline trim, media moments keep-only), list templates (lutty-cli unify styles), preview a dry-run plan (lutty-cli unify plan) and render the finished MP4 (lutty-cli unify run) for you to review. Run lutty-cli help one-video-many-clips for the worked example. Agents never delete originals or send files."
                 ),
             ],
             tutorialID: "one-video-many-clips"

@@ -371,6 +371,7 @@ struct ClipSequenceInspector: View {
                     Spacer(minLength: 4)
                     Button("Choose…") { clips.chooseDestinationDirectoryPanel() }
                         .buttonStyle(LuttyButtonStyle(compact: true))
+                        .fixedSize()
                         .optionTooltip("Choose Folder", detail: "Choose where exported clips are saved.")
                         .accessibilityIdentifier("lutty.clips.export.chooseFolder")
                 }
