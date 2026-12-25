@@ -4,6 +4,14 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **Clip Sequences** — Make Clip Sequence… turns a long video into numbered clips, with shapes, captions beside each clip and a chapter list.
+- **Clip titles from what is said** — Suggest Titles names each clip in a Clip Sequence from its first sentence, using a saved transcript or subtitles, and keeps the titles you typed.
+- **Title cards on clips** — Turn on Title Card to open each exported clip with its title, in a choice of five styles that fit every shape.
+- **Contents file** — Save a table of your clips, their times and file names for Numbers or Excel.
+- **Page styles in Collections** — Save a page set-up under a name and use it again, add credits, and find photos by the words in them.
+- **DJI drones** — The Camera page recognises a DJI drone or its card and shows flight previews at once. Clips the drone already steadied aren't stabilised twice, and Lutty tells you when an original holds a location. `lutty-cli camera card` works with any recognised mounted card.
+- **Two more whole-job tutorials** — Fly, Pick, Share takes a drone flight to WhatsApp, and Turn a Share into a Post makes a Reel from a clip you sent. Both work on sample clips.
+- **Clearer guides** — Whole Jobs lead Help › By Job, and Media has a Guides menu. The last card says only what was done, the teaching guide skips a step already done, and Cancel leaves everything as it was.
 - **Drafts on the Project Hub** — Agents can leave projects in a Drafts folder with what was asked and decided. Open, keep or discard them from the Project Hub, with Undo.
 - **Replace Screen** — Replace the picture of a passage with another video and keep the sound and length.
 - **Replace Voice** — Replace the sound of a passage with a file or a new recording. The rest of the clip's sound stays as it was.
