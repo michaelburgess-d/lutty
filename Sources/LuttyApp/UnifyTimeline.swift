@@ -222,6 +222,10 @@ struct UnifyTimelineTools: View {
     private var shot: some View {
         let url = unify.inspectedShotURL
         let kept = url.map { unify.isKept($0) } ?? false
+        let swapPool = workspace.unifySwapPool
+        let swapUnavailable = unify.inspectedSegment.map {
+            unify.swapShotUnavailableReason(forSegmentIndex: $0, fallbackPool: swapPool)
+        } ?? "Select a shot on the timeline first."
         let index = url.flatMap { unify.selection.firstIndex(of: $0) }
         let ordered = unify.options.order == .given
         let needsShot = "Select a shot on the timeline first."
@@ -240,6 +244,19 @@ struct UnifyTimelineTools: View {
                 if let url { unify.toggleKeep(url) }
             }
             .accessibilityIdentifier("lutty.unify.timeline.keep")
+
+            LuttyToolButton(
+                "Swap",
+                title: "Swap Shot",
+                systemImage: "arrow.triangle.2.circlepath",
+                detail: "Replace this shot with the next best Moment or unused file without moving other shots. Press again to cycle.",
+                unavailable: swapUnavailable
+            ) {
+                if let segIndex = unify.inspectedSegment {
+                    unify.swapShot(atSegmentIndex: segIndex, fallbackPool: swapPool)
+                }
+            }
+            .accessibilityIdentifier("lutty.unify.timeline.swap")
 
             LuttyToolButton(
                 "Earlier",
@@ -1157,6 +1174,17 @@ struct UnifyNLETimelineView: View {
                 checked: isKept
             ) {
                 unify.toggleKeep(url)
+            }
+            let swapPool = workspace.unifySwapPool
+            let swapUnavailable = unify.swapShotUnavailableReason(forSegmentIndex: segIndex, fallbackPool: swapPool)
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Swap Shot",
+                symbol: "arrow.triangle.2.circlepath",
+                enabled: swapUnavailable == nil,
+                toolTip: swapUnavailable ?? "Replace this shot with the next best Moment or unused file."
+            ) {
+                unify.swapShot(atSegmentIndex: segIndex, fallbackPool: swapPool)
             }
             LuttyNativeMenu.addSeparator(to: menu)
             LuttyNativeMenu.addItem(to: menu, title: "Move to Start", enabled: canReorder && !isFirst) {

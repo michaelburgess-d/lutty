@@ -68,10 +68,29 @@ struct UnifyPlanner {
         var effectiveRanges: [ClosedRange<Double>?] = ranges
 
         for (position, index) in order.enumerated() {
-            let clamped = Self.clampedShot(shotConfigs[position], for: items[index], trimmedRange: ranges[position])
+            let shot = shotConfigs[position]
+            let item = items[index]
+            let clamped = Self.clampedShot(shot, for: item, trimmedRange: ranges[position])
             explicitStarts[position] = clamped.explicitStart
             effectiveRanges[position] = clamped.effectiveRange
             fixedDurations[position] = clamped.fixedDuration
+
+            // Highlights without Edit for Me uses a clip's best known Moment whole, without starting analysis.
+            if options.style == .highlights, !options.fullClips,
+               item.kind == .clip, clamped.explicitStart == nil, clamped.fixedDuration == nil,
+               let baseRange = ranges[position], let moment = item.bestMoment, moment.overlaps(baseRange) {
+                let fitted = moment.clamped(to: baseRange)
+                let momentLength = fitted.upperBound - fitted.lowerBound
+                if momentLength >= 0.4 {
+                    explicitStarts[position] = fitted.lowerBound
+                    effectiveRanges[position] = fitted
+                    if let target = recipe.targetSeconds, momentLength > target {
+                        fixedDurations[position] = target
+                    } else {
+                        fixedDurations[position] = momentLength
+                    }
+                }
+            }
         }
 
         func itemDurations(scale: Double) -> [Double] {

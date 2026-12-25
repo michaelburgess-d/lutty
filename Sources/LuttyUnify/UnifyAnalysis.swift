@@ -200,11 +200,69 @@ public extension Unify {
         } else {
             speechRanges = nil
         }
+        let knownMoments = await knownMoments(for: source, duration: clip.duration)
         return UnifyItem(url: url, kind: .clip, width: Int(crop.width), height: Int(crop.height),
                          duration: clip.duration, fps: clip.fps, hasAudio: hasAudio,
                          meanLuma: lumas.reduce(0, +) / Double(lumas.count),
                          captureDate: await videoDate(clip.original, url: url), hasEdits: hasEdits,
-                         activity: activity, speechRanges: speechRanges)
+                         activity: activity, speechRanges: speechRanges, knownMoments: knownMoments)
+    }
+
+    /// Known Moments on a clip's edited timeline from saved Moments, cached Moment analysis, and camera shot marks.
+    /// Never starts a Moment analysis.
+    package static func knownMoments(for source: UnifySource, duration: Double) async -> [UnifyKnownMoment] {
+        guard duration.isFinite, duration > 0,
+              let time = await UnifyEditedTime.of(source.url, timeline: source.grade.timeline, duration: duration) else {
+            return []
+        }
+        let cached = MomentAnalyzer.cachedResult(
+            for: source.url,
+            committed: source.moments,
+            timeline: source.grade.timeline,
+            inputProfile: source.grade.input
+        )
+        let suggested = cached?.suggested ?? ShotMarkMoments.suggestions(for: source.url, timeline: source.grade.timeline)
+        var saved: [UnifyKnownMoment] = []
+        var auto: [UnifyKnownMoment] = []
+        for moment in ClipMoments.resolve(committed: source.moments, suggested: suggested) {
+            let ranges = time.ranges(from: moment.sourceStart, to: moment.sourceEnd)
+            let score = moment.score.isFinite ? moment.score : 0.5
+            switch moment.state {
+            case .kept:
+                for range in ranges where range.upperBound - range.lowerBound >= 0.4 {
+                    saved.append(UnifyKnownMoment(start: range.lowerBound, end: range.upperBound, isSaved: true, score: score))
+                }
+            case .suggested:
+                for range in ranges where range.upperBound - range.lowerBound >= 0.4 {
+                    auto.append(UnifyKnownMoment(start: range.lowerBound, end: range.upperBound, isSaved: false, score: score))
+                }
+            case .dismissed:
+                break
+            }
+        }
+        saved.sort { lhs, rhs in
+            let leftLen = lhs.end - lhs.start
+            let rightLen = rhs.end - rhs.start
+            if abs(leftLen - rightLen) > 1e-6 { return leftLen > rightLen }
+            return lhs.start < rhs.start
+        }
+        auto.sort { lhs, rhs in
+            if abs(lhs.score - rhs.score) > 1e-6 { return lhs.score > rhs.score }
+            let leftLen = lhs.end - lhs.start
+            let rightLen = rhs.end - rhs.start
+            if abs(leftLen - rightLen) > 1e-6 { return leftLen > rightLen }
+            return lhs.start < rhs.start
+        }
+        var ordered: [UnifyKnownMoment] = []
+        for candidate in saved + auto {
+            let overlapsExisting = ordered.contains { existing in
+                let overlap = min(existing.end, candidate.end) - max(existing.start, candidate.start)
+                let shortest = min(existing.end - existing.start, candidate.end - candidate.start)
+                return shortest > 0 && overlap > shortest * 0.5
+            }
+            if !overlapsExisting { ordered.append(candidate) }
+        }
+        return ordered
     }
 
     /// Speech-active ranges on the clip's edited timeline via Match Audio's cached profiler,

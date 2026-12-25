@@ -4,8 +4,36 @@ import LuttyCore
 import LuttyFoundation
 
 // Edit for Me makes a first cut in two steps, which the app and the CLI both use:
-// `editForMePool` leaves out the files it can rule out without opening their pictures, and `editForMe` chooses, orders
-// and fits the rest once they are measured. It only uses what Lutty already knows, so it never downloads or analyses.
+// `editForMePool` leaves out the files it can rule out without opening their pictures, and `editForMe` finds missing
+// Moments for clips in the pool, then chooses, orders and fits the rest once they are measured.
+
+/// Progress reported while Edit for Me finds Moments for clips that do not have them yet.
+public struct UnifyEditProgress: Equatable, Sendable {
+    public var completed: Int
+    public var total: Int
+    public var currentFile: String?
+
+    public init(completed: Int, total: Int, currentFile: String? = nil) {
+        self.completed = completed
+        self.total = total
+        self.currentFile = currentFile
+    }
+}
+
+/// One replacement choice for a shot in a Reel: another Moment from the same recording, or another file from the pool.
+public struct UnifyShotAlternative: Codable, Equatable, Sendable {
+    public var file: String
+    public var start: Double?
+    public var duration: Double
+    public var reason: String?
+
+    public init(file: String, start: Double? = nil, duration: Double, reason: String? = nil) {
+        self.file = file
+        self.start = start
+        self.duration = duration
+        self.reason = reason
+    }
+}
 
 /// What a client knows about a file. Nil means nobody has looked, so Edit for Me does.
 public struct UnifyEditEvidence: Equatable, Sendable {
@@ -49,6 +77,8 @@ public struct UnifyEditCandidate: Equatable, Sendable {
     /// The parts someone saved in Moments, and those Lutty suggested.
     public var savedMoments: [ClosedRange<Double>] = []
     public var suggestedMoments: [ClosedRange<Double>] = []
+    /// Optional detector scores parallel to `suggestedMoments` (0...1).
+    public var suggestedMomentScores: [Double] = []
     /// Where a new shot starts inside the clip.
     public var cuts: [Double] = []
     /// Camera shake and faces for each `binSeconds`, 0 to 1. NaN where nothing was measured.
@@ -72,6 +102,8 @@ public struct UnifyEditForMeResult: Equatable, Sendable {
     public var items: [UnifyItem]
     public var plan: UnifyPlan
     public var notice: String?
+    /// Replacement choices for each shot in `items` (same order as `items`).
+    public var alternatives: [[UnifyShotAlternative]] = []
 }
 
 // MARK: - Gathering
@@ -122,11 +154,26 @@ public extension Unify {
     }
 
     /// Makes the cut from the files of `pool` that could be measured. Others are left out, unless the shot is kept.
+    /// Clips in `pool` that have no Moments yet are analysed first off the main actor using `MomentAnalyzer` and its cache.
     static func editForMe(_ pool: UnifyEditPool, items: [UnifyItem], options: UnifyOptions,
                           soundtrack: UnifySoundtrack?,
-                          itemIssues: [UnifyPlan.ItemIssue] = []) async throws -> UnifyEditForMeResult {
+                          itemIssues: [UnifyPlan.ItemIssue] = [],
+                          progress: (@Sendable (UnifyEditProgress) async -> Void)? = nil) async throws -> UnifyEditForMeResult {
+        let candidates = try await editForMeCandidates(pool, items: items, options: options,
+                                                       findMissingMoments: true, progress: progress)
+        return try editForMe(candidates, options: options, soundtrack: soundtrack, itemIssues: itemIssues)
+    }
+
+    /// Builds `UnifyEditCandidate`s for `pool`, optionally finding missing Moments off the main actor first.
+    package static func editForMeCandidates(
+        _ pool: UnifyEditPool,
+        items: [UnifyItem],
+        options: UnifyOptions,
+        findMissingMoments: Bool,
+        progress: (@Sendable (UnifyEditProgress) async -> Void)? = nil
+    ) async throws -> [UnifyEditCandidate] {
         let measured = Dictionary(items.map { ($0.url.standardizedFileURL.path, $0) }) { first, _ in first }
-        var candidates: [UnifyEditCandidate] = []
+        var entries: [(source: UnifySource, item: UnifyItem, known: UnifyEditPool.Known, path: String)] = []
         for source in pool.sources {
             try Task.checkCancellation()
             let path = source.url.standardizedFileURL.path
@@ -136,11 +183,63 @@ public extension Unify {
                 }
                 continue
             }
-            var candidate = UnifyEditCandidate(item: item, mark: known.mark, stars: known.stars, cull: known.cull)
-            if item.kind == .clip { await candidate.readSignals(grade: source.grade, saved: known.moments) }
+            entries.append((source: source, item: item, known: known, path: path))
+        }
+
+        var analyzedMoments: [String: MomentAnalyzer.Result] = [:]
+        if findMissingMoments {
+            let clipEntries = entries.filter { entry in
+                entry.item.kind == .clip
+                    && !entry.known.moments.moments.contains(where: { $0.state == .kept })
+            }
+            if !clipEntries.isEmpty {
+                var needsAnalysis: [(source: UnifySource, item: UnifyItem, known: UnifyEditPool.Known, path: String)] = []
+                let lookups = clipEntries.map { (url: $0.source.url, inputProfile: $0.source.grade.input) }
+                try MomentAnalyzer.visitCachedSignals(for: lookups) { index, signals in
+                    if signals == nil { needsAnalysis.append(clipEntries[index]) }
+                }
+                if !needsAnalysis.isEmpty {
+                    let total = needsAnalysis.count
+                    for (index, entry) in needsAnalysis.enumerated() {
+                        try Task.checkCancellation()
+                        await progress?(UnifyEditProgress(
+                            completed: index,
+                            total: total,
+                            currentFile: entry.source.url.lastPathComponent
+                        ))
+                        do {
+                            let result = try await MomentAnalyzer.analyze(
+                                url: entry.source.url,
+                                committed: entry.known.moments,
+                                timeline: entry.source.grade.timeline,
+                                inputProfile: entry.source.grade.input,
+                                force: false
+                            )
+                            analyzedMoments[entry.path] = result
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            // A clip whose analysis fails still gets the choice it gets today.
+                        }
+                        try Task.checkCancellation()
+                        await progress?(UnifyEditProgress(completed: index + 1, total: total, currentFile: nil))
+                    }
+                }
+            }
+        }
+
+        var candidates: [UnifyEditCandidate] = []
+        for entry in entries {
+            try Task.checkCancellation()
+            var candidate = UnifyEditCandidate(item: entry.item, mark: entry.known.mark,
+                                               stars: entry.known.stars, cull: entry.known.cull)
+            if entry.item.kind == .clip {
+                await candidate.readSignals(grade: entry.source.grade, saved: entry.known.moments,
+                                            precomputed: analyzedMoments[entry.path])
+            }
             candidates.append(candidate)
         }
-        return try editForMe(candidates, options: options, soundtrack: soundtrack, itemIssues: itemIssues)
+        return candidates
     }
 
     /// Makes the cut. Pure and deterministic: the same input always gives the same cut.
@@ -148,21 +247,86 @@ public extension Unify {
                           itemIssues: [UnifyPlan.ItemIssue] = []) throws -> UnifyEditForMeResult {
         try UnifyFirstCut(options: options).make(from: candidates, soundtrack: soundtrack, itemIssues: itemIssues)
     }
+
+    /// Ordered replacement choices for the shot at `shotIndex` in `reel`, drawing from other Moments on the same
+    /// recording and other usable files in `pool`.
+    static func swapAlternatives(
+        forShotAt shotIndex: Int,
+        in reel: [UnifyEditCandidate],
+        pool: [UnifyEditCandidate],
+        options: UnifyOptions,
+        plan: UnifyPlan? = nil
+    ) -> [UnifyShotAlternative] {
+        UnifyFirstCut(options: options).swapAlternatives(forShotAt: shotIndex, in: reel, pool: pool, plan: plan)
+    }
+
+    /// Applies one swap choice at `shotIndex` (0-based among shots in play order) without moving or changing the
+    /// length of any other shot, marking the new shot as kept.
+    static func applySwap(
+        at shotIndex: Int,
+        to alternative: UnifyShotAlternative,
+        in files: [URL],
+        options: UnifyOptions,
+        plan: UnifyPlan
+    ) -> UnifyCommit {
+        let shotSegments = plan.segments.filter { $0.kind == .photo || $0.kind == .clip }
+        guard shotSegments.indices.contains(shotIndex) else { return UnifyCommit(files: files, options: options) }
+        var nextFiles = shotSegments.compactMap { segment -> URL? in
+            if let item = segment.item, files.indices.contains(item) { return files[item] }
+            return segment.source.map { URL(fileURLWithPath: $0) }
+        }
+        guard nextFiles.count == shotSegments.count else { return UnifyCommit(files: files, options: options) }
+        var nextOptions = options
+        nextOptions.order = .given
+        // Preserve every other shot's current planned range and duration so no other shot moves or changes length.
+        for (index, segment) in shotSegments.enumerated() where index != shotIndex {
+            let url = nextFiles[index]
+            var settings = nextOptions.shotSettings(for: url) ?? UnifyShotSettings()
+            if settings.duration == nil { settings.duration = segment.duration }
+            if segment.kind == .clip, settings.sourceStart == nil { settings.sourceStart = segment.sourceStart }
+            if settings.reason == nil { settings.reason = segment.reason }
+            nextOptions.setShotSettings(settings, for: url)
+        }
+        let replacedURL = nextFiles[shotIndex]
+        let replacementURL = URL(fileURLWithPath: alternative.file).standardizedFileURL
+        nextFiles[shotIndex] = replacementURL
+        if replacedURL.standardizedFileURL.path != replacementURL.path {
+            nextOptions.setShotSettings(nil, for: replacedURL)
+        }
+        let newSettings = UnifyShotSettings(
+            kept: true,
+            sourceStart: alternative.start,
+            duration: alternative.duration,
+            reason: alternative.reason
+        )
+        nextOptions.setShotSettings(newSettings, for: replacementURL)
+        return UnifyCommit(files: nextFiles, options: nextOptions)
+    }
 }
 
 extension UnifyEditCandidate {
-    /// Reads what is cached about a clip and moves it from the file's own time to the edited timeline.
-    fileprivate mutating func readSignals(grade: Grade, saved: ClipMoments) async {
+    /// Reads what is cached about a clip (or `precomputed` if just analysed) and moves it from the file's own time
+    /// to the edited timeline.
+    fileprivate mutating func readSignals(grade: Grade, saved: ClipMoments,
+                                          precomputed: MomentAnalyzer.Result? = nil) async {
         guard let duration = item.duration, duration.isFinite, duration > 0,
               let time = await UnifyEditedTime.of(item.url, timeline: grade.timeline, duration: duration) else { return }
-        let cached = MomentAnalyzer.cachedResult(for: item.url, committed: saved, timeline: grade.timeline,
-                                                 inputProfile: grade.input)
-        for moment in ClipMoments.resolve(committed: saved, suggested: cached?.suggested ?? []) {
+        let cached = precomputed ?? MomentAnalyzer.cachedResult(for: item.url, committed: saved,
+                                                                timeline: grade.timeline, inputProfile: grade.input)
+        let suggested = cached?.suggested ?? ShotMarkMoments.suggestions(for: item.url, timeline: grade.timeline)
+        for moment in ClipMoments.resolve(committed: saved, suggested: suggested) {
             let ranges = time.ranges(from: moment.sourceStart, to: moment.sourceEnd)
+            let score = moment.score.isFinite ? moment.score : 0.5
             switch moment.state {
-            case .kept: savedMoments += ranges
-            case .suggested: suggestedMoments += ranges
-            case .dismissed: break
+            case .kept:
+                savedMoments += ranges
+            case .suggested:
+                for range in ranges {
+                    suggestedMoments.append(range)
+                    suggestedMomentScores.append(score)
+                }
+            case .dismissed:
+                break
             }
         }
         if let visual = cached?.signals.visual, visual.binDuration > 0 {
@@ -291,10 +455,13 @@ private struct UnifyFirstCut {
         /// The part of a clip the shot stays inside, whatever its length.
         var part: ClosedRange<Double>?
         var isSavedMoment = false
+        /// True when `part` is a whole Moment (saved or suggested) and must not be cut to fit `target` unless it alone
+        /// exceeds `target`.
+        var isWholeMoment = false
         /// Shake, faces or a suggested Moment ruled out the rest of the clip.
         var isMeasuredPart = false
         var score = 0.0
-        /// How far the length may go to fit the target. All three are the same for a kept shot.
+        /// How far the length may go to fit the target. All three are the same for a kept shot or a whole Moment <= target.
         var shortest: Double
         var natural: Double
         var longest: Double
@@ -302,9 +469,17 @@ private struct UnifyFirstCut {
         var date: Date? { candidate.item.captureDate }
     }
 
+    struct MomentOption {
+        var range: ClosedRange<Double>
+        var isSaved: Bool
+        var score: Double
+    }
+
     struct Part {
         var range: ClosedRange<Double>
         var isSavedMoment = false
+        var isWholeMoment = false
+        var momentScore = 0.0
         var isMeasured = false
     }
 
@@ -340,14 +515,121 @@ private struct UnifyFirstCut {
         var next = options
         next.order = .given
         next.shots = [:]
-        for (shot, length) in zip(shots, fittedLengths(of: shots)) {
+        let fitted = fittedLengths(of: shots)
+        for (shot, length) in zip(shots, fitted) {
             let path = shot.candidate.path
             next.shots[path] = shot.isKept ? (shot.keptSettings ?? options.shots[path]) : settings(for: shot, length: length)
         }
         let items = shots.map(\.candidate.item)
         let plan = try Unify.plan(items: items, options: next, soundtrack: soundtrack, itemIssues: itemIssues)
+        let shotAlternatives = shots.indices.map { index in
+            alternativesForShot(at: index, in: shots, lengths: fitted, savedSettings: next.shots, pool: files)
+        }
         return UnifyEditForMeResult(commit: UnifyCommit(files: items.map(\.url), options: next), items: items, plan: plan,
-                                    notice: notice(for: shots, reached: plan.duration))
+                                    notice: notice(for: shots, reached: plan.duration), alternatives: shotAlternatives)
+    }
+
+    func swapAlternatives(
+        forShotAt shotIndex: Int,
+        in reel: [UnifyEditCandidate],
+        pool: [UnifyEditCandidate],
+        plan: UnifyPlan?
+    ) -> [UnifyShotAlternative] {
+        guard reel.indices.contains(shotIndex) else { return [] }
+        let shotSegments = plan?.segments.filter { $0.kind == .photo || $0.kind == .clip } ?? []
+        var allCandidates: [UnifyEditCandidate] = []
+        var seen: Set<String> = []
+        for candidate in reel + pool where seen.insert(candidate.path).inserted {
+            allCandidates.append(candidate)
+        }
+        let shots: [Shot] = reel.enumerated().map { index, candidate in
+            let seg = shotSegments.indices.contains(index) ? shotSegments[index] : nil
+            let dur = seg?.duration ?? options.shots[candidate.path]?.duration
+                ?? (candidate.item.kind == .clip ? min(candidate.item.duration ?? recipe.maxClipSeconds, recipe.maxClipSeconds) : recipe.photoSeconds)
+            var shot = Shot(candidate: candidate, isKept: seg?.kept ?? (options.shots[candidate.path]?.kept == true),
+                            shortest: dur, natural: dur, longest: dur)
+            if candidate.item.kind == .clip {
+                let start = seg?.sourceStart ?? options.shots[candidate.path]?.sourceStart ?? 0
+                shot.part = start...(start + dur)
+            }
+            return shot
+        }
+        var currentSettings: [String: UnifyShotSettings] = options.shots
+        for (index, candidate) in reel.enumerated() where shotSegments.indices.contains(index) {
+            let seg = shotSegments[index]
+            var entry = currentSettings[candidate.path] ?? UnifyShotSettings()
+            if entry.duration == nil { entry.duration = seg.duration }
+            if seg.kind == .clip, entry.sourceStart == nil { entry.sourceStart = seg.sourceStart }
+            currentSettings[candidate.path] = entry
+        }
+        return alternativesForShot(at: shotIndex, in: shots, lengths: shots.map(\.natural),
+                                   savedSettings: currentSettings, pool: allCandidates)
+    }
+
+    private func alternativesForShot(
+        at index: Int,
+        in shots: [Shot],
+        lengths: [Double],
+        savedSettings: [String: UnifyShotSettings],
+        pool: [UnifyEditCandidate]
+    ) -> [UnifyShotAlternative] {
+        guard shots.indices.contains(index) else { return [] }
+        let current = shots[index]
+        let currentPath = current.candidate.path
+        let otherShots = shots.enumerated().filter { $0.offset != index }.map(\.element)
+        let otherPaths = Set(otherShots.map(\.candidate.path))
+
+        var rankedChoices: [(shot: Shot, alternative: UnifyShotAlternative)] = []
+
+        // 1. Other Moments from the same recording that don't overlap the current shot.
+        if current.candidate.item.kind == .clip,
+           let trimmed = try? UnifyPlanner.trimmedRange(current.candidate.item, trim: options.trim) {
+            let curStart = savedSettings[currentPath]?.sourceStart ?? current.part?.lowerBound ?? trimmed.lowerBound
+            let curLength = savedSettings[currentPath]?.duration ?? lengths[index]
+            let curRange = curStart...(curStart + max(0, curLength))
+            let moments = allMoments(of: current.candidate, in: trimmed)
+            for moment in moments where !Self.rangesSignificantlyOverlap(moment.range, curRange) {
+                let shot = shotForMoment(moment, of: current.candidate)
+                let chosen = settings(for: shot, length: shot.natural)
+                let alt = UnifyShotAlternative(
+                    file: currentPath,
+                    start: chosen.sourceStart,
+                    duration: chosen.duration ?? shot.natural,
+                    reason: chosen.reason
+                )
+                rankedChoices.append((shot: shot, alternative: alt))
+            }
+        }
+
+        // 2. Other usable files from the pool that are not in the rest of the Reel.
+        for candidate in pool where candidate.path != currentPath && !otherPaths.contains(candidate.path) {
+            guard let shot = newShot(candidate) else { continue }
+            if otherShots.contains(where: { isCopy(shot, of: $0) }) { continue }
+            let chosen = settings(for: shot, length: shot.natural)
+            let alt = UnifyShotAlternative(
+                file: candidate.path,
+                start: candidate.item.kind == .clip ? chosen.sourceStart : nil,
+                duration: chosen.duration ?? shot.natural,
+                reason: chosen.reason
+            )
+            rankedChoices.append((shot: shot, alternative: alt))
+        }
+
+        rankedChoices.sort { lhs, rhs in
+            if abs(lhs.shot.score - rhs.shot.score) > 1e-6 { return lhs.shot.score > rhs.shot.score }
+            if lhs.alternative.file != rhs.alternative.file {
+                return playsBefore(lhs.shot, rhs.shot)
+            }
+            return (lhs.alternative.start ?? 0) < (rhs.alternative.start ?? 0)
+        }
+        return rankedChoices.map(\.alternative)
+    }
+
+    private static func rangesSignificantlyOverlap(_ a: ClosedRange<Double>, _ b: ClosedRange<Double>) -> Bool {
+        let overlap = min(a.upperBound, b.upperBound) - max(a.lowerBound, b.lowerBound)
+        let shortest = min(length(a), length(b))
+        guard shortest > 0 else { return false }
+        return overlap > shortest * 0.25
     }
 
     // MARK: Shots
@@ -388,27 +670,144 @@ private struct UnifyFirstCut {
                         longest: min(UnifyOptions.photoSecondsRange.upperBound, max(photo * 1.5, photo + 1.5)))
         var shake = 0.0
         var hasFaces = candidate.cull?.faces.isEmpty == false
+        var suggestedMomentBonus = 0.0
         if candidate.item.kind == .clip {
             // A clip without a usable length is left out, and doesn't stop the rest.
             guard let range = try? UnifyPlanner.trimmedRange(candidate.item, trim: options.trim),
                   let part = bestPart(of: candidate, in: range) else { return nil }
             shot.part = part.range
             shot.isSavedMoment = part.isSavedMoment
+            shot.isWholeMoment = part.isWholeMoment
             shot.isMeasuredPart = part.isMeasured
             let available = Self.length(part.range)
-            shot.natural = naturalLength(of: part.range)
-            shot.shortest = min(shot.natural, UnifyPlanner.minimumFittedClip)
-            shot.longest = options.fullClips ? available : min(available, max(shot.natural, recipe.maxClipSeconds * 1.5))
+            if part.isWholeMoment {
+                // Whole Moments play from start to end without capping to maxClipSeconds or cutting to fit target.
+                // Only a Moment longer than the whole target may be shortened.
+                if available <= target + 1e-6 {
+                    shot.shortest = available
+                    shot.natural = available
+                    shot.longest = available
+                } else {
+                    shot.natural = target
+                    shot.longest = target
+                    shot.shortest = min(target, UnifyPlanner.minimumFittedClip)
+                }
+                if !part.isSavedMoment {
+                    suggestedMomentBonus = 0.2 * min(1, max(0, part.momentScore))
+                }
+            } else {
+                shot.natural = naturalLength(of: part.range)
+                shot.shortest = min(shot.natural, UnifyPlanner.minimumFittedClip)
+                shot.longest = options.fullClips ? available : min(available, max(shot.natural, recipe.maxClipSeconds * 1.5))
+            }
             let shown = bestWindow(of: shot.natural, in: part.range, of: candidate).range
             shake = Self.mean(candidate.shake, seconds: candidate.binSeconds, over: shown) ?? 0
             hasFaces = Self.showsFaces(candidate, over: shown)
         }
         let quality = Double(candidate.cull?.compositeScore ?? 0.5)
         shot.score = quality.isFinite ? quality : 0.5
-        shot.score += 0.07 * Double(candidate.stars) - 0.3 * shake
+        shot.score += 0.07 * Double(candidate.stars) - 0.3 * shake + suggestedMomentBonus
         if shot.isSavedMoment { shot.score += 0.3 }
         if hasFaces { shot.score += 0.15 }
         return shot
+    }
+
+    private func shotForMoment(_ moment: MomentOption, of candidate: UnifyEditCandidate) -> Shot {
+        let available = Self.length(moment.range)
+        let shortest: Double
+        let natural: Double
+        let longest: Double
+        if available <= target + 1e-6 {
+            shortest = available
+            natural = available
+            longest = available
+        } else {
+            natural = target
+            longest = target
+            shortest = min(target, UnifyPlanner.minimumFittedClip)
+        }
+        var shot = Shot(
+            candidate: candidate,
+            part: moment.range,
+            isSavedMoment: moment.isSaved,
+            isWholeMoment: true,
+            isMeasuredPart: true,
+            shortest: shortest,
+            natural: natural,
+            longest: longest
+        )
+        let shown = bestWindow(of: shot.natural, in: moment.range, of: candidate).range
+        let shake = Self.mean(candidate.shake, seconds: candidate.binSeconds, over: shown) ?? 0
+        let hasFaces = Self.showsFaces(candidate, over: shown)
+        let quality = Double(candidate.cull?.compositeScore ?? 0.5)
+        shot.score = quality.isFinite ? quality : 0.5
+        shot.score += 0.07 * Double(candidate.stars) - 0.3 * shake
+        if moment.isSaved {
+            shot.score += 0.3
+        } else {
+            shot.score += 0.2 * min(1, max(0, moment.score))
+        }
+        if hasFaces { shot.score += 0.15 }
+        return shot
+    }
+
+    /// All distinct Moments (saved first, then suggested ranked best first) clamped to `range`.
+    private func allMoments(of candidate: UnifyEditCandidate, in range: ClosedRange<Double>) -> [MomentOption] {
+        guard Self.length(range) >= 0.4 else { return [] }
+        let minLength = min(0.5, min(Self.shortestPart, Self.length(range)))
+        var saved: [MomentOption] = []
+        var suggested: [MomentOption] = []
+        if candidate.savedMoments.isEmpty && candidate.suggestedMoments.isEmpty && !candidate.item.knownMoments.isEmpty {
+            for moment in candidate.item.knownMoments where moment.range.overlaps(range) {
+                let clamped = moment.range.clamped(to: range)
+                guard Self.length(clamped) >= minLength else { continue }
+                if moment.isSaved {
+                    saved.append(MomentOption(range: clamped, isSaved: true, score: 1.0))
+                } else {
+                    suggested.append(MomentOption(range: clamped, isSaved: false, score: min(1, max(0, moment.score))))
+                }
+            }
+        }
+        for moment in candidate.savedMoments where moment.overlaps(range) {
+            let clamped = moment.clamped(to: range)
+            guard Self.length(clamped) >= minLength else { continue }
+            saved.append(MomentOption(range: clamped, isSaved: true, score: 1.0))
+        }
+        saved.sort { lhs, rhs in
+            let diff = Self.length(lhs.range) - Self.length(rhs.range)
+            if abs(diff) > 1e-6 { return diff > 0 }
+            return lhs.range.lowerBound < rhs.range.lowerBound
+        }
+
+        let clipShake = Self.clipShakeMean(of: candidate)
+        for (index, moment) in candidate.suggestedMoments.enumerated() where moment.overlaps(range) {
+            let clamped = moment.clamped(to: range)
+            guard Self.length(clamped) >= minLength else { continue }
+            let explicitScore: Double? = candidate.suggestedMomentScores.indices.contains(index)
+                ? candidate.suggestedMomentScores[index] : nil
+            let fallbackScore: Double
+            if let explicitScore, explicitScore.isFinite {
+                fallbackScore = min(1, max(0, explicitScore))
+            } else {
+                let signalRating = rate(candidate, over: clamped, fallbackShake: clipShake).rating
+                fallbackScore = min(1, max(0, 0.5 + 0.5 * signalRating))
+            }
+            suggested.append(MomentOption(range: clamped, isSaved: false, score: fallbackScore))
+        }
+        suggested.sort { lhs, rhs in
+            if abs(lhs.score - rhs.score) > 1e-6 { return lhs.score > rhs.score }
+            let diff = Self.length(lhs.range) - Self.length(rhs.range)
+            if abs(diff) > 1e-6 { return diff > 0 }
+            return lhs.range.lowerBound < rhs.range.lowerBound
+        }
+
+        var distinct: [MomentOption] = []
+        for option in saved + suggested {
+            if !distinct.contains(where: { Self.rangesSignificantlyOverlap($0.range, option.range) }) {
+                distinct.append(option)
+            }
+        }
+        return distinct
     }
 
     private static func length(_ range: ClosedRange<Double>) -> Double { range.upperBound - range.lowerBound }
@@ -417,17 +816,19 @@ private struct UnifyFirstCut {
         options.fullClips ? Self.length(part) : min(Self.length(part), recipe.maxClipSeconds)
     }
 
-    /// The part of a clip to show: the longest saved Moment, or the best shot in it that isn't badly shaky.
+    /// The part of a clip to show: its best Moment (whole), or the best shot in it that isn't badly shaky.
     private func bestPart(of candidate: UnifyEditCandidate, in range: ClosedRange<Double>) -> Part? {
         guard Self.length(range) >= 0.4 else { return nil }
         let shortest = min(Self.shortestPart, Self.length(range))
-        var saved: ClosedRange<Double>?
-        for moment in candidate.savedMoments where moment.overlaps(range) {
-            let part = moment.clamped(to: range)
-            let longestYet = saved.map { Self.length($0) } ?? 0
-            if Self.length(part) >= min(0.5, shortest), Self.length(part) > longestYet + 1e-6 { saved = part }
+        if let bestMoment = allMoments(of: candidate, in: range).first {
+            return Part(
+                range: bestMoment.range,
+                isSavedMoment: bestMoment.isSaved,
+                isWholeMoment: true,
+                momentScore: bestMoment.score,
+                isMeasured: true
+            )
         }
-        if let saved { return Part(range: saved, isSavedMoment: true) }
 
         // Split at the cuts, and leave out what is badly shaky.
         var gaps: [(start: Double, end: Double)] = candidate.cuts

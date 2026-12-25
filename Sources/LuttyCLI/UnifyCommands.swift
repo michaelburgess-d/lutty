@@ -181,15 +181,21 @@ enum UnifyCommands {
                                           beforeRead: id == "unify run" ? UnifyCommands.tagReadTestPause : nil)
             try Task.checkCancellation()
             let decisions = files.map { state?.decision($0) ?? Decision(file: $0) }
-            let sources = try zip(files, decisions).map { file, decision in
+            let moments = files.map { state?.moments(for: $0) ?? ClipMoments() }
+            let sources = try files.indices.map { index in
+                let file = files[index]
+                let decision = decisions[index]
                 try Task.checkCancellation()
                 do {
-                    return UnifySource(url: URL(fileURLWithPath: file), grade: try decision.grade(library: library))
+                    return UnifySource(
+                        url: URL(fileURLWithPath: file),
+                        grade: try decision.grade(library: library),
+                        moments: moments[index]
+                    )
                 } catch {
                     throw CLIError.failed("E_LOOK", "Could not load the saved grade for \(file). \(error.localizedDescription)")
                 }
             }
-            let moments = files.map { state?.moments(for: $0) ?? ClipMoments() }
             let enhanceDeclines = files.map { state?.enhanceRecord(for: $0).declined ?? [] }
             var evidence: [String: UnifyEditEvidence] = [:]
             if editForMe {
@@ -263,7 +269,8 @@ enum UnifyCommands {
                                                          enhanceDeclined: enhanceDeclines[index])
                     skippedMoments += applied.skippedMomentOperations
                     warnings += applied.warnings.map { "\(source.url.lastPathComponent): \($0)" }
-                    graded.append(UnifySource(url: source.url, grade: try applied.decision.grade(library: library)))
+                    graded.append(UnifySource(url: source.url, grade: try applied.decision.grade(library: library),
+                                              moments: moments[index]))
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
@@ -479,6 +486,24 @@ enum UnifyCommands {
         if let edit = resolved.editForMe {
             result["editForMe"] = true
             if let notice = edit.notice { result["notice"] = notice }
+            var shotAlternatives: [[String: Any]] = []
+            for segment in plan.segments where segment.kind == .photo || segment.kind == .clip {
+                guard let itemIndex = segment.item,
+                      edit.alternatives.indices.contains(itemIndex),
+                      let source = segment.source else { continue }
+                let choices: [[String: Any]] = edit.alternatives[itemIndex].map { alt in
+                    var entry: [String: Any] = ["file": alt.file, "duration": alt.duration]
+                    if let start = alt.start { entry["start"] = start }
+                    if let reason = alt.reason { entry["reason"] = reason }
+                    return entry
+                }
+                shotAlternatives.append([
+                    "index": segment.index,
+                    "file": source,
+                    "alternatives": choices,
+                ])
+            }
+            result["alternatives"] = shotAlternatives
         }
         var keptShots: [[String: Any]] = []
         var reasons: [[String: Any]] = []
@@ -524,6 +549,7 @@ enum UnifyCommands {
             var item = item
             item.removeValue(forKey: "activity")
             item.removeValue(forKey: "speechRanges")
+            item.removeValue(forKey: "knownMoments")
             if let rate = item["fps"] as? Double { item.merge(frameRate(rate)) { $1 } }
             return item
         }

@@ -837,6 +837,7 @@ private struct UnifyStatusStrip: View {
 
     private var hasAnyContent: Bool {
         planningError != nil || previewError != nil || frameError != nil
+            || unify.isEditingForMe
             || unify.editForMeNotice != nil
             || unify.activeOrientationMismatch != nil
             || !failedURLs.isEmpty
@@ -884,6 +885,10 @@ private struct UnifyStatusStrip: View {
                     )
                 }
 
+                if unify.isEditingForMe {
+                    editForMeProgressRow
+                }
+
                 if let notice = unify.editForMeNotice {
                     LuttyBanner(
                         severity: .info,
@@ -921,6 +926,50 @@ private struct UnifyStatusStrip: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("lutty.unify.statusStrip")
         }
+    }
+
+    private var editForMeProgressRow: some View {
+        let progress = unify.editForMeProgress
+        let title: String = if let progress, progress.total > 0 {
+            if let file = progress.currentFile, !file.isEmpty {
+                "Finding Moments (\(min(progress.completed + 1, progress.total)) of \(progress.total)) · \(file)"
+            } else {
+                "Finding Moments (\(min(progress.completed + 1, progress.total)) of \(progress.total))"
+            }
+        } else {
+            "Editing for Me…"
+        }
+        return HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.mini)
+            Text(title)
+                .font(LuttyTheme.secondaryFont.monospacedDigit())
+                .foregroundStyle(LuttyTheme.primary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if let progress, progress.total > 0 {
+                ProgressView(value: Double(progress.completed), total: Double(progress.total))
+                    .progressViewStyle(.linear)
+                    .frame(maxWidth: 110)
+            }
+            Spacer(minLength: 4)
+            Button("Cancel") {
+                unify.cancelEditForMe()
+            }
+            .buttonStyle(LuttyButtonStyle(compact: true))
+            .font(LuttyTheme.captionFont.weight(.medium))
+            .optionTooltip("Cancel Edit for Me", detail: "Stops finding Moments and leaves your reel unchanged.")
+            .accessibilityIdentifier("lutty.unify.statusStrip.cancelEditForMe")
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(LuttyTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
+        .overlay {
+            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                .strokeBorder(LuttyTheme.accent.opacity(0.28), lineWidth: 1)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.unify.statusStrip.editForMeProgress")
     }
 
     private func orientationMismatchPill(_ mismatch: UnifyWorkspace.OrientationMismatch) -> some View {

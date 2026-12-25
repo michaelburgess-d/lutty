@@ -287,6 +287,23 @@ def saved_grades(cli, root):
     assert resilient["inputs"] == [str(bright)], resilient
     assert not resilient.get("itemIssues") and not resilient["plan"].get("itemIssues"), resilient
 
+    # `unify plan --edit-for-me` lists each shot's alternatives (file, start?, duration, reason)
+    # so an agent can swap a shot through `--options` shots.
+    alt_plan = cli.call("unify", "plan", clip, bright, "--edit-for-me",
+                        "--options", dumps({"targetSeconds": 2.5, "transition": "cut"}))
+    assert alt_plan["inputs"] == [str(bright)] and alt_plan.get("alternatives"), alt_plan
+    first_alts = alt_plan["alternatives"][0]["alternatives"]
+    clip_alt = next(entry for entry in first_alts if entry["file"] == str(clip))
+    assert clip_alt["duration"] > 0 and "start" in clip_alt, clip_alt
+    swapped_opts = dumps({
+        "targetSeconds": 2.5,
+        "transition": "cut",
+        "shots": {clip_alt["file"]: {"kept": True, "sourceStart": clip_alt["start"], "duration": clip_alt["duration"]}},
+    })
+    swapped_plan = cli.call("unify", "plan", clip_alt["file"], "--options", swapped_opts)
+    swapped_seg = swapped_plan["plan"]["segments"][0]
+    assert swapped_seg["source"] == str(clip) and abs(swapped_seg["duration"] - clip_alt["duration"]) < 1e-4, swapped_seg
+
 
 @scenario(name="unify-frame", tier="full", needs_samples=False, needs_ffmpeg=True, tags=("unify",), legacy_suite="extension")
 def frame(cli, root):

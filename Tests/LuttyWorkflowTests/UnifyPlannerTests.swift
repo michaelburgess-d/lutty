@@ -184,6 +184,95 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     subTenth.setShotSettings(UnifyShotSettings(kept: true, duration: 0.05), for: photos(1)[0].url)
     let subTenthPlan = try Unify.plan(items: photos(1), options: subTenth)
     #expect(near(subTenthPlan.segments[0].duration, 0.05, 1e-6))
+
+    // Whole Moments: a Moment longer than maxClipSeconds is used whole, the weakest shot is dropped rather than
+    // cutting into a Moment, and only a Moment longer than the whole target may be shortened.
+    var wholeOpts = UnifyOptions(style: .highlights)
+    wholeOpts.transition = .cut
+    wholeOpts.maxClipSeconds = 4
+    wholeOpts.targetSeconds = 15
+    var longMomentA = UnifyEditCandidate(item: clip("moment-a", duration: 20), stars: 5)
+    longMomentA.suggestedMoments = [3...10] // 7 s > maxClipSeconds (4 s)
+    longMomentA.suggestedMomentScores = [0.9]
+    var longMomentB = UnifyEditCandidate(item: clip("moment-b", duration: 20), stars: 4)
+    longMomentB.suggestedMoments = [5...12] // 7 s > maxClipSeconds (4 s)
+    longMomentB.suggestedMomentScores = [0.8]
+    var weakMomentC = UnifyEditCandidate(item: clip("moment-c", duration: 20), stars: 1)
+    weakMomentC.suggestedMoments = [2...8] // 6 s; 7 + 7 + 6 = 20 > 15 -> must drop weakMomentC instead of cutting
+    weakMomentC.suggestedMomentScores = [0.3]
+    let wholeCut = try Unify.editForMe([longMomentA, longMomentB, weakMomentC], options: wholeOpts)
+    #expect(Set(wholeCut.items.map(\.url)) == Set([longMomentA.item.url, longMomentB.item.url]))
+    #expect(wholeCut.plan.segments.allSatisfy { near($0.duration, 7, 1e-6) })
+    let segA = try #require(wholeCut.plan.segments.first(where: { $0.source == longMomentA.item.url.path }))
+    #expect(near(segA.sourceStart ?? -1, 3, 1e-6) && near(segA.duration, 7, 1e-6))
+
+    var hugeTarget = wholeOpts
+    hugeTarget.targetSeconds = 10
+    var giantMoment = UnifyEditCandidate(item: clip("giant", duration: 25))
+    giantMoment.suggestedMoments = [2...18] // 16 s > target (10 s) -> allowed to shorten to target
+    giantMoment.suggestedMomentScores = [0.9]
+    let shortenedGiant = try Unify.editForMe([giantMoment], options: hugeTarget)
+    #expect(near(shortenedGiant.plan.segments[0].duration, 10, 1e-6))
+    #expect((shortenedGiant.plan.segments[0].sourceStart ?? -1) >= 2 - 1e-6)
+
+    // Highlights without Edit for Me uses a clip's best known Moment whole, without capping to maxClipSeconds.
+    let knownClip = UnifyItem(
+        url: URL(fileURLWithPath: "/media/known-moment.mov"),
+        kind: .clip,
+        width: 1920,
+        height: 1080,
+        duration: 20,
+        fps: 30,
+        knownMoments: [UnifyKnownMoment(start: 4, end: 11, isSaved: false, score: 0.85)]
+    )
+    let highlightsPlan = try Unify.plan(items: [knownClip], options: UnifyOptions(style: .highlights))
+    #expect(near(highlightsPlan.segments[0].sourceStart ?? -1, 4, 1e-6))
+    #expect(near(highlightsPlan.segments[0].duration, 7, 1e-6))
+
+    // Swap Shot: replaces only the chosen shot, preserves other shots' order and length, marks the swapped shot kept,
+    // and cycling goes through every alternative (another Moment on the same clip and unused pool files) and comes round.
+    var multiMoment = UnifyEditCandidate(item: clip("multi-m", duration: 30), stars: 5)
+    multiMoment.suggestedMoments = [2...7, 15...21]
+    multiMoment.suggestedMomentScores = [0.9, 0.7]
+    let swapPhotoA = UnifyEditCandidate(item: photo("swap-a"), stars: 5)
+    let swapPhotoB = UnifyEditCandidate(item: photo("swap-b"), stars: 2)
+    var swapOpts = UnifyOptions(style: .slideshow)
+    swapOpts.transition = .cut
+    swapOpts.targetSeconds = 10
+    let swapStart = try Unify.editForMe([swapPhotoA, multiMoment, swapPhotoB], options: swapOpts)
+    let clipIdx = try #require(swapStart.items.firstIndex(where: { $0.url == multiMoment.item.url }))
+    let photoIdx = 1 - clipIdx
+    let alts = swapStart.alternatives[clipIdx]
+    #expect(alts.count == 2)
+    #expect(alts.contains(where: { $0.file == multiMoment.item.url.path && near($0.start ?? -1, 15, 1e-6) && near($0.duration, 6, 1e-6) }))
+    #expect(alts.contains(where: { $0.file == swapPhotoB.item.url.path }))
+    let originalChoice = UnifyShotAlternative(
+        file: multiMoment.item.url.path,
+        start: swapStart.plan.segments[clipIdx].sourceStart,
+        duration: swapStart.plan.segments[clipIdx].duration,
+        reason: swapStart.plan.segments[clipIdx].reason
+    )
+    let ring = [originalChoice] + alts
+    let otherURLBefore = swapStart.items[photoIdx].url
+    let otherDurBefore = swapStart.plan.segments[photoIdx].duration
+    let swap1 = Unify.applySwap(at: clipIdx, to: ring[1], in: swapStart.commit.files,
+                                options: swapStart.commit.options, plan: swapStart.plan)
+    let swap1Items = swap1.files.map { url in
+        [swapPhotoA.item, multiMoment.item, swapPhotoB.item].first(where: { $0.url == url })!
+    }
+    let swap1Plan = try Unify.plan(items: swap1Items, options: swap1.options)
+    #expect(swap1.files[photoIdx] == otherURLBefore && near(swap1Plan.segments[photoIdx].duration, otherDurBefore, 1e-6))
+    #expect(swap1Plan.segments[clipIdx].kept == true)
+    #expect(swap1Plan.segments[clipIdx].source == ring[1].file && near(swap1Plan.segments[clipIdx].duration, ring[1].duration, 1e-6))
+    let swap2 = Unify.applySwap(at: clipIdx, to: ring[2], in: swap1.files, options: swap1.options, plan: swap1Plan)
+    let swap2Items = swap2.files.map { url in
+        [swapPhotoA.item, multiMoment.item, swapPhotoB.item].first(where: { $0.url == url })!
+    }
+    let swap2Plan = try Unify.plan(items: swap2Items, options: swap2.options)
+    #expect(swap2Plan.segments[clipIdx].source == ring[2].file)
+    let swapWrap = Unify.applySwap(at: clipIdx, to: ring[0], in: swap2.files, options: swap2.options, plan: swap2Plan)
+    #expect(swapWrap.files[clipIdx].path == originalChoice.file)
+    #expect(near(swapWrap.options.shotSettings(for: swapWrap.files[clipIdx])?.sourceStart ?? -1, originalChoice.start ?? -2, 1e-6))
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func unifyOrdersByDateAndShufflesDeterministically() throws {
