@@ -29,6 +29,18 @@ enum CompositeCommands {
             return try layoutStyleList(command)
         case "composite layout style apply":
             return try layoutStyleApply(command)
+        case "composite theme list":
+            return try CompositeThemeCommands.list()
+        case "composite theme show":
+            return try CompositeThemeCommands.show(command)
+        case "composite theme save":
+            return try CompositeThemeCommands.save(command, workspace: workspace)
+        case "composite theme rename":
+            return try CompositeThemeCommands.rename(command)
+        case "composite theme remove":
+            return try CompositeThemeCommands.remove(command)
+        case "composite theme apply":
+            return try await CompositeThemeCommands.apply(command, workspace: workspace)
         case "composite regions detect":
             return try await regionsDetect(command)
         case "composite regions list":
