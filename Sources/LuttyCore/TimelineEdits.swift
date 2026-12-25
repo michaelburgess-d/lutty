@@ -1365,7 +1365,8 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
     /// marking every non-retained span `.remove` (ripple-deleted) while preserving existing speed rates.
     /// Returns `false` if no retained range overlaps visible footage or the resulting timeline is unchanged.
     @discardableResult
-    public mutating func keepOnly(sourceRanges: [Range<CMTime>], sourceDuration: CMTime) -> Bool {
+    public mutating func keepOnly(sourceRanges: [Range<CMTime>], sourceDuration: CMTime,
+                                  makeID: () -> UUID = { UUID() }) -> Bool {
         guard TimelineTimeMath.isTimelineTime(sourceDuration), sourceDuration > .zero else { return false }
         let clamped: [Range<CMTime>] = sourceRanges.compactMap { range in
             guard TimelineTimeMath.isTimelineTime(range.lowerBound),
@@ -1512,8 +1513,8 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             } else if let reuse = piece.reuseID, usedIDs.insert(reuse).inserted {
                 id = reuse
             } else {
-                var fresh = UUID()
-                while !usedIDs.insert(fresh).inserted { fresh = UUID() }
+                var fresh = makeID()
+                while !usedIDs.insert(fresh).inserted { fresh = makeID() }
                 id = fresh
             }
             var built = Section(id: id, start: piece.start.seconds, startTime: piece.start,

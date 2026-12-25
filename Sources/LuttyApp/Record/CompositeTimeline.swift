@@ -485,7 +485,8 @@ struct CompositeTimeline: View {
                 .fill(LuttyTheme.canvas)
                 .overlay { RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius).strokeBorder(LuttyTheme.divider) }
 
-            ForEach(Array(plannedScenes.enumerated()), id: \.element.sceneID) { _, planned in
+            // After a cut one scene can be shown twice, so its ID alone doesn't tell the bars apart.
+            ForEach(Array(plannedScenes.enumerated()), id: \.offset) { _, planned in
                 let startSec = max(0, min(totalDuration, planned.startTime.seconds))
                 let endSec = max(startSec, min(totalDuration, planned.endTime.seconds))
                 let x = CGFloat(NLETimelineGeometry.x(forTime: startSec, pixelsPerSecond: pixelsPerSecond))
@@ -690,12 +691,7 @@ struct CompositeTimeline: View {
             }
             return source.isStillImage ? totalDuration : 0
         }()
-        let editedDuration: Double = {
-            guard !source.isStillImage, rawDuration > 0 else { return rawDuration }
-            let tStart = min(rawDuration, max(0, source.trimStartSeconds ?? 0))
-            let tEnd = min(rawDuration, source.trimEndSeconds ?? rawDuration)
-            return tEnd > tStart ? (tEnd - tStart) : rawDuration
-        }()
+        let editedDuration = source.playedSeconds(ofDuration: rawDuration)
         let baseStart = max(0, source.offsetSeconds)
         let baseEnd = min(totalDuration, max(baseStart, source.offsetSeconds + editedDuration))
         let startSec: Double = {

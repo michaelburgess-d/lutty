@@ -1402,7 +1402,8 @@ enum CompositeCommands {
                             isPresenter: isPresenter
                         ),
                         trimStartSeconds: sibling?.trimStartSeconds,
-                        trimEndSeconds: sibling?.trimEndSeconds
+                        trimEndSeconds: sibling?.trimEndSeconds,
+                        removedRanges: sibling?.removedRanges ?? []
                     )
 
                     project.ignoreRegions.remove(at: iIdx)

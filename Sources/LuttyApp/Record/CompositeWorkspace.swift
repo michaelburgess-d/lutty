@@ -254,6 +254,7 @@ final class CompositeWorkspace: ObservableObject {
         let fingerprint: SourceFingerprint?
         let trimStartSeconds: Double?
         let trimEndSeconds: Double?
+        let removedRanges: [CompositeRemovedRange]
         let durationSeconds: Double?
         let timeMap: TimelineTimeMap?
     }
@@ -2839,6 +2840,7 @@ final class CompositeWorkspace: ObservableObject {
             fingerprint: SourceFingerprint(url),
             trimStartSeconds: source.trimStartSeconds,
             trimEndSeconds: source.trimEndSeconds,
+            removedRanges: source.removedRanges,
             durationSeconds: durationSeconds,
             timeMap: edits[primaryVoiceID]?.timeMap
         )
@@ -3402,6 +3404,7 @@ final class CompositeWorkspace: ObservableObject {
             let preservedOffset = existingRecordingSources.first?.offsetSeconds ?? 0
             let preservedTrimStart = existingRecordingSources.compactMap(\.trimStartSeconds).first
             let preservedTrimEnd = existingRecordingSources.compactMap(\.trimEndSeconds).first
+            let preservedCuts = existingRecordingSources.first?.removedRanges ?? []
             let preservedInputProfile = existingRecordingSources.compactMap(\.inputProfile).first
             let existingCarrier = existingRecordingSources.first(where: { $0.hasAudio && $0.audioDuplicateOfSourceID == nil })
                 ?? existingRecordingSources.first(where: \.hasAudio)
@@ -3423,6 +3426,7 @@ final class CompositeWorkspace: ObservableObject {
                 src.offsetSeconds = preservedOffset
                 src.trimStartSeconds = preservedTrimStart
                 src.trimEndSeconds = preservedTrimEnd
+                src.removedRanges = preservedCuts
                 if let preservedInputProfile {
                     src.inputProfile = preservedInputProfile
                 }

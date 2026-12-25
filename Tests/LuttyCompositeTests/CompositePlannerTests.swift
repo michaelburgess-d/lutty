@@ -98,6 +98,93 @@ struct CompositePlannerTests {
             #expect(camera.width == camera.height, "\(width)x\(height)")
             #expect((abs(camera.midX - Double(width) / 2) <= 2) == isCentred, "\(width)x\(height)")
         }
+
+        try cutKeepsEveryRecordingInStep()
+        try cutRecordingKeepsShowingTheRightRegion()
+    }
+
+    /// One cut through a take whose screen started a second late and whose camera is already trimmed.
+    private func cutKeepsEveryRecordingInStep() throws {
+        let take = CompositeProject(
+            id: "take", name: "Take",
+            sources: [
+                CompositeSource(id: "cam", path: "/cam.mov", role: .camera, durationSeconds: 30, hasAudio: true, trimStartSeconds: 2),
+                CompositeSource(id: "scr", path: "/scr.mov", role: .screen, offsetSeconds: 1, durationSeconds: 28),
+                CompositeSource(id: "late", path: "/late.mov", role: .content, offsetSeconds: 14, durationSeconds: 5),
+                CompositeSource(id: "music", path: "/music.m4a", role: .music, durationSeconds: 28),
+            ],
+            scenes: [
+                CompositeScene(id: "a", startSeconds: 0, layoutID: "presenter", focusSourceID: "scr", cameraSourceID: "cam"),
+                CompositeScene(id: "b", startSeconds: 11, layoutID: "screen", focusSourceID: "scr"),
+                CompositeScene(id: "c", startSeconds: 13, layoutID: "presenter", focusSourceID: "scr", cameraSourceID: "cam"),
+            ]
+        )
+        // The camera already has a cut of its own from Video, 4–6 s in. That replaces the project's trim.
+        let length = TimelineEdits.roundedTime(30)
+        var video = TimelineEdits()
+        try #require(video.keepOnly(sourceRanges: [.zero..<TimelineEdits.roundedTime(4), TimelineEdits.roundedTime(6)..<length],
+                                    sourceDuration: length))
+        for edits in [[:], ["cam": CompositeSourceEditOverrides(timeMap: video.timeMap(sourceDuration: length), timeline: video)]] {
+            func shown(_ project: CompositeProject, at time: Double) throws -> [String: Double] {
+                let plan = try CompositePlanner.plan(project, sourceEdits: edits)
+                #expect(try CompositePlanner.plan(project, sourceEdits: edits) == plan)
+                return Dictionary(uniqueKeysWithValues: project.sources.compactMap { source in
+                    plan.clock.sampleTime(for: SourceSlotID(source.id), at: TimelineEdits.roundedTime(time))
+                        .map { (source.id, ($0.sourceTime.seconds * 1000).rounded() / 1000) }
+                })
+            }
+            let once = try CompositePlanner.removing([10..<15], from: take, sourceEdits: edits)
+            #expect(try shown(once, at: 9) == shown(take, at: 9))
+            var after = try shown(take, at: 17)
+            after["music"] = 12 // Music plays on.
+            #expect(try shown(once, at: 12) == after)
+            #expect(once.scenes.map(\.id) == ["a", "c"])
+            #expect(once.scenes.map(\.startSeconds) == [0, 10])
+            let voice = try #require(try CompositePlanner.plan(once, sourceEdits: edits).audioVoices.first { $0.sourceID == "cam" })
+            #expect(voice.timeMap == (try CompositePlanner.plan(once, sourceEdits: edits)).clock.source(for: "cam")?.timeMap)
+
+            // A second cut is measured on what plays after the first, and two at once give the same as one by one.
+            let twice = try CompositePlanner.removing([4..<6], from: once, sourceEdits: edits)
+            after["music"] = 10
+            #expect(try shown(twice, at: 10) == after)
+            #expect(try CompositePlanner.removing([4..<6, 10..<15], from: take, sourceEdits: edits) == twice)
+            #expect(try JSONDecoder().decode(CompositeProject.self, from: JSONEncoder().encode(twice)) == twice)
+            #expect(throws: (any Error).self) { try CompositePlanner.removing([0..<60], from: take, sourceEdits: edits) }
+        }
+    }
+
+    /// A recording of a class: gallery, then code, then a learner, then code again. Cuts move the code earlier.
+    private func cutRecordingKeepsShowingTheRightRegion() throws {
+        let spans = [("s1", 0.0, 10.0), ("s2", 10, 20), ("s3", 20, 30), ("s4", 30, 40)]
+        var project = CompositeProject(
+            id: "class", name: "Class",
+            sources: spans.map { id, start, end in
+                CompositeSource(id: id, path: "/class.mp4", role: .screen, durationSeconds: 40,
+                                region: CompositeSourceRegion(rect: .full, startSeconds: start, endSeconds: end))
+            },
+            scenes: spans.map { id, start, _ in
+                CompositeScene(id: "scene-" + id, startSeconds: start, layoutID: "screen", focusSourceID: id)
+            }
+        )
+        func shown(cutting removed: [Range<Double>]) throws -> [String?] {
+            var timeline = TimelineEdits()
+            let kept = stride(from: 0.0, to: 40, by: 1).filter { second in !removed.contains { $0.contains(second) } }
+                .map { TimelineEdits.roundedTime($0)..<TimelineEdits.roundedTime($0 + 1) }
+            let length = TimelineEdits.roundedTime(40)
+            if kept.count < 40 { try #require(timeline.keepOnly(sourceRanges: kept, sourceDuration: length)) }
+            let edit = CompositeSourceEditOverrides(timeMap: timeline.timeMap(sourceDuration: length))
+            let plan = try CompositePlanner.plan(
+                project, sourceEdits: Dictionary(uniqueKeysWithValues: project.sources.map { ($0.id, edit) }))
+            #expect(plan.duration == TimelineEdits.roundedTime(Double(kept.count)))
+            return stride(from: 0.5, to: Double(kept.count), by: 5).map {
+                plan.frameState(at: TimelineEdits.roundedTime($0))?.slotSamples[.focus]?.sourceID
+            }
+        }
+        #expect(try shown(cutting: []) == ["s1", "s1", "s2", "s2", "s3", "s3", "s4", "s4"])
+        #expect(try shown(cutting: [0..<5, 15..<30]) == ["s1", "s2", "s4", "s4"])
+        // A stretch whose scene was deleted stays hidden, wherever cuts move it.
+        project.scenes.removeAll { $0.id == "scene-s3" }
+        #expect(try shown(cutting: [0..<5]) == ["s1", "s2", "s2", nil, nil, "s4", "s4"])
     }
 
     @Test func audioPlanningSuppressesDuplicatesDefaultsSecondaryOffAndDucksMusic() throws {
