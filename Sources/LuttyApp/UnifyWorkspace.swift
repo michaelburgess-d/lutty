@@ -175,6 +175,8 @@ final class UnifyWorkspace: ObservableObject {
     private(set) var didAutoRevealAfterFirstAdd = false
     /// Signature of an orientation-mismatch suggestion the user dismissed in the storyboard header.
     @Published private var dismissedOrientationMismatchKey: String?
+    /// The shape chosen in Style & Send. No other is suggested while the reel has it.
+    var settledCanvas: UnifyOptions.Canvas?
     /// This Reel project was started empty since it was opened.
     private var startedEmpty = false
     /// The empty reel offers its shape. True for a new project until something is in it, and again if that is undone.
@@ -693,7 +695,7 @@ final class UnifyWorkspace: ObservableObject {
 
     /// Reports when a strict majority of clips in the reel clash with the active canvas orientation.
     var activeOrientationMismatch: OrientationMismatch? {
-        guard let prepared,
+        guard let prepared, options.canvas != settledCanvas,
               let mismatch = UnifyPlan.orientationMismatch(items: prepared.items, canvas: options.canvas)
         else { return nil }
         let clipsArePortrait = mismatch.suggestedCanvas.isPortrait
@@ -1371,6 +1373,19 @@ final class UnifyWorkspace: ObservableObject {
                 }
             }
         }
+    }
+
+    /// The Reel where `file` is on screen, as it will be exported. Nil while the plan is on its way.
+    func picture(of file: URL) async -> CGImage? {
+        let path = file.standardizedFileURL.path
+        guard canRender, let prepared, let item = prepared.keys.firstIndex(where: { $0.url.standardizedFileURL.path == path }),
+              let segment = prepared.plan.segments.first(where: { $0.item == item }) else { return nil }
+        let engine = engine
+        let drawing = Task.detached(priority: .userInitiated) {
+            try? await Self.frame(prepared.sources, prepared.plan, prepared.options, at: prepared.plan.posterTime(for: segment.index),
+                                  longEdge: 1600, engine: engine)
+        }
+        return await withTaskCancellationHandler { await drawing.value } onCancel: { drawing.cancel() }
     }
 
     private nonisolated static func frame(_ sources: [UnifySource], _ plan: UnifyPlan, _ options: UnifyOptions,
@@ -2381,6 +2396,7 @@ extension UnifyWorkspace {
     /// hover, draft, shuttle, and export work, then clears the selection, storyboard, history, issues, and
     /// export rows so nothing from the previous project can render or export in the next one.
     func resetForProjectSwitch() {
+        settledCanvas = nil
         pausePlayback()
         for export in exports where export.state.isActive {
             cancelExport(export.id)

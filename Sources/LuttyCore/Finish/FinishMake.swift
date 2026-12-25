@@ -27,6 +27,15 @@ public enum FinishMake: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// One file of it, as the large view shows it.
+    public var framingTitle: String {
+        switch self {
+        case .files: "File"
+        case .carousel: "Slide"
+        case .reel: "Reel"
+        }
+    }
+
     /// With fewer files than this it cannot be made.
     public var minimum: Int { self == .files ? 1 : CarouselBatchPlan.minimumSlideCount }
 }
@@ -56,10 +65,21 @@ public struct FinishMakes: Equatable, Sendable {
     }
 }
 
+public extension CarouselBatchOptions {
+    /// How Style & Send makes one slide. A picture cropped to the shape of the slide fills it, and any other is shown whole.
+    static func finishSlide(_ source: URL, _ grade: Grade, frame: CarouselFrame, extraSettings: [String: String] = [:])
+        -> (preset: String, settings: [String: String], fills: Bool) {
+        let ratio = CGFloat(frame.width) / CGFloat(frame.height), fills = grade.finishCrop.map { $0.shape.ratio == ratio } ?? false
+        let made = CarouselBatchOptions(frame: frame, aspect: fills ? "set" : "keep").presetAndSettings(for: source, extraSettings: extraSettings)
+        return (made.preset, made.settings, fills)
+    }
+}
+
 public extension FinishWords {
-    /// The solid button: "Export 12 + Carousel + Reel".
-    static func export(_ makes: [FinishMake], count: Int) -> String {
-        "Export " + makes.map { $0 == .files ? "\(count)" : $0.title }.joined(separator: " + ")
+    /// The solid button: "Export 12 + Carousel + Reel", or "Export 12 × 2" for two destinations.
+    /// "Export All 12" while some are selected, because it still sends every one.
+    static func export(_ makes: [FinishMake], count: Int, destinations: Int = 1, hasSelection: Bool = false) -> String {
+        "Export " + makes.map { $0 == .files ? (hasSelection ? "All " : "") + (destinations > 1 ? "\(count) × \(destinations)" : "\(count)") : $0.title }.joined(separator: " + ")
     }
 
     /// The same as a sentence says it: "12 files, a carousel and a Reel".

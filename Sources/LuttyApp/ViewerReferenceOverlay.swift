@@ -198,6 +198,7 @@ struct ViewerReferenceOverlay: View {
                                                        set: { workspace.setMatchReferenceMode($0) })) {
                     Text("Graded").tag(ShotMatchReference.Mode.graded)
                     Text("Source").tag(ShotMatchReference.Mode.source)
+                    Text("Before Its Look").tag(ShotMatchReference.Mode.light)
                 }
                 .pickerStyle(.inline)
                 .disabled(workspace.shotMatchState.isRunning)

@@ -109,7 +109,7 @@ struct Command {
               values: ["lut", "rendering"]),
         .init("grade auto MODE", 1...1),
         .init("grade analyze [--file PATH]", values: ["file"]),
-        .init("grade match apply --reference PATH [--reference-time S] [--reference-mode graded|source] [--file PATH | --scope SCOPE] [--shot ID|INDEX] [--strength N] [--tone-strength N] [--color-strength N] [--skin-aware|--no-skin-aware] [--skin-protection N] [--dry-run] [--no-cache]",
+        .init("grade match apply --reference PATH [--reference-time S] [--reference-mode graded|source|light] [--file PATH | --scope SCOPE] [--shot ID|INDEX] [--strength N] [--tone-strength N] [--color-strength N] [--skin-aware|--no-skin-aware] [--skin-protection N] [--dry-run] [--no-cache]",
               values: ["reference", "reference-time", "reference-mode", "file", "scope", "shot", "strength", "tone-strength", "color-strength", "skin-protection"],
               flags: ["skin-aware", "no-skin-aware", "dry-run", "no-cache"], nameWords: 3),
         .init("grade match show [--file PATH] [--shot ID|INDEX]", values: ["file", "shot"], nameWords: 3),

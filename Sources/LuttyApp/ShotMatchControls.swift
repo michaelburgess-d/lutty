@@ -92,7 +92,11 @@ enum ShotMatchFormat {
     }
 
     static func modeTitle(_ mode: ShotMatchReference.Mode) -> String {
-        mode == .graded ? "Graded" : "Source"
+        switch mode {
+        case .graded: "Graded"
+        case .source: "Source"
+        case .light: "Before Its Look"
+        }
     }
 
     static func referenceName(_ reference: ShotMatchReference) -> String {
@@ -566,6 +570,7 @@ struct MatchLayerCard: View {
                                                            set: { workspace.setMatchReferenceMode($0) })) {
                         Text("Graded").tag(ShotMatchReference.Mode.graded)
                         Text("Source").tag(ShotMatchReference.Mode.source)
+                        Text("Before Its Look").tag(ShotMatchReference.Mode.light)
                     }
                     .pickerStyle(.inline)
                     .disabled(!hasReferenceFile || workspace.shotMatchState.isRunning)

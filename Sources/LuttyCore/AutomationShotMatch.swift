@@ -198,7 +198,7 @@ public struct ShotMatchAutomation: Codable, Equatable, Sendable {
         }
         let resolvedRefGrade: Grade
         switch recorded.reference.referenceMode {
-        case .graded:
+        case .graded, .light:
             guard let saved = referenceGrade?(refURL) else {
                 return keepingRecorded("the reference “\(name)” has no saved edits here.")
             }
