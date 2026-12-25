@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 /// Start a local tool with literal arguments, drain both pipes and bound their retained data.
 package final class FFmpegCall: @unchecked Sendable {
@@ -16,9 +17,42 @@ package final class FFmpegCall: @unchecked Sendable {
         }
     }
 
+    private static let activeCalls = OSAllocatedUnfairLock(initialState: [ObjectIdentifier: FFmpegCall]())
+
     private var stopReason: StopReason?
     private var started = false
     private var exited = false
+
+    private var isRunningChild: Bool {
+        lock.withLock { started && !exited && process.isRunning }
+    }
+
+    private static func register(_ call: FFmpegCall) {
+        activeCalls.withLock { $0[ObjectIdentifier(call)] = call }
+    }
+
+    private static func unregister(_ call: FFmpegCall) {
+        activeCalls.withLock { $0[ObjectIdentifier(call)] = nil }
+    }
+
+    /// Terminates any active FFmpeg child processes started by this process (SIGTERM, then SIGKILL
+    /// after `gracePeriod`) so an abandoned attempt cannot keep writing during a retry or after exit.
+    package static func terminateActiveCalls(gracePeriod: Duration = .milliseconds(300)) async {
+        let calls = activeCalls.withLock { Array($0.values) }
+        guard !calls.isEmpty else { return }
+        for call in calls { call.stop(.cancelled) }
+        let deadline = SuspendingClock.now + gracePeriod
+        while calls.contains(where: \.isRunningChild) && SuspendingClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        let remaining = calls.filter(\.isRunningChild)
+        guard !remaining.isEmpty else { return }
+        for call in remaining { call.forceKill() }
+        let killDeadline = SuspendingClock.now + .milliseconds(150)
+        while remaining.contains(where: \.isRunningChild) && SuspendingClock.now < killDeadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
 
     package static func run(_ executable: URL, arguments: [String], title: String,
                     timeout: Duration? = nil, captureStandardError: Bool = false) async throws -> Data {
@@ -69,6 +103,8 @@ package final class FFmpegCall: @unchecked Sendable {
         }
 
         if !started, let reason = lock.withLock({ stopReason }) { throw reason.error }
+        Self.register(self)
+        defer { Self.unregister(self) }
         let stopped: @Sendable () -> Bool = { self.lock.withLock { self.stopReason != nil } }
         let output = PipeReader(standardOutput.fileHandleForReading, limit: 2 * 1024 * 1024, stopped: stopped)
         let diagnostics = PipeReader(standardError.fileHandleForReading, limit: 16 * 1024,
@@ -106,8 +142,14 @@ package final class FFmpegCall: @unchecked Sendable {
         }
         guard child > 0 else { return }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) { [self] in
-            lock.withLock {
-                if !exited && process.isRunning { _ = kill(child, SIGKILL) }
+            forceKill()
+        }
+    }
+
+    private func forceKill() {
+        lock.withLock {
+            if started && !exited && process.isRunning {
+                _ = kill(process.processIdentifier, SIGKILL)
             }
         }
     }

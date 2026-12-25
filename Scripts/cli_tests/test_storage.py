@@ -270,6 +270,24 @@ def queue_worker_killed(cli, root):
     assert len(slow_res["outputs"]) == 1 and Path(slow_res["outputs"][0]).stat().st_size > 0, slow_res
     assert not list(slow_exports.glob(".lutty-*")), list(slow_exports.glob(".lutty-*"))
 
+    # A stage that emits no progress callbacks while growing a staged file past the stall limit succeeds.
+    grow_dir = root / "stall-growing-file"
+    grow_exports = grow_dir / "exports"
+    grow_queue = type(cli)(cli.binary, grow_dir / "workspace.json")
+    grow_queue.call("workspace", "init")
+    grow_queue.call("media", "add", stall_source)
+    grow_res = grow_queue.call(
+        "export", "run", grow_exports, "--preset", "custom",
+        "--settings", '{"format":"png","longEdge":64}',
+        env_overrides={
+            "LUTTY_TEST_EXPORT_STALL_SECONDS": "0.3",
+            "LUTTY_TEST_EXPORT_STALL_MODE": "growing-file",
+        },
+    )
+    assert grow_res["failures"] == 0 and grow_res["jobs"][0]["status"] == "done", grow_res
+    assert len(grow_res["outputs"]) == 1 and Path(grow_res["outputs"][0]).stat().st_size > 0, grow_res
+    assert not list(grow_exports.glob(".lutty-*")), list(grow_exports.glob(".lutty-*"))
+
 
 @scenario(name="queue-staging-space", tier="full", needs_samples=False, needs_ffmpeg=False, tags=("storage", "queue"), legacy_suite="extension")
 def queue_staging_space(cli, root):

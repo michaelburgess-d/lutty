@@ -18,11 +18,25 @@ enum ExportQueue {
         let abandonedWork: Bool
     }
 
+    private struct WatchedDirectory: Sendable {
+        let url: URL
+        let maxDepth: Int
+    }
+
+    private struct FileStamp: Equatable, Sendable {
+        let device: Int64
+        let inode: UInt64
+        let size: Int64
+        let mtimeSec: Int
+        let mtimeNsec: Int
+    }
+
     /// Tracks the last sign of life on a clock that pauses while the Mac sleeps.
     private final class ExportProgressTracker: Sendable {
         private struct State {
             var lastActivity: SuspendingClock.Instant = .now
             var stage: String = "preparing"
+            var generation: UInt64 = 0
         }
 
         private let state = OSAllocatedUnfairLock(initialState: State())
@@ -31,14 +45,87 @@ enum ExportQueue {
             state.withLock { data in
                 data.lastActivity = .now
                 data.stage = stage
+                data.generation &+= 1
             }
         }
 
-        func stalledStage(after limit: Duration) -> String? {
+        func recordFileProgress() {
             state.withLock { data in
-                SuspendingClock.now - data.lastActivity >= limit ? data.stage : nil
+                data.lastActivity = .now
             }
         }
+
+        func status() -> (elapsed: Duration, stage: String, generation: UInt64) {
+            state.withLock { data in
+                (SuspendingClock.now - data.lastActivity, data.stage, data.generation)
+            }
+        }
+    }
+
+    private static func watchedDirectories(for job: WorkspaceState.Job, staging: ExportStaging) -> [WatchedDirectory] {
+        var dirs = [WatchedDirectory(url: staging.url, maxDepth: 2)]
+        let source = URL(fileURLWithPath: job.file).mediaFile
+        if MediaFormats.isMatroska(source), let mkvDir = MatroskaMedia.defaultPreparationDirectory {
+            dirs.append(WatchedDirectory(url: mkvDir, maxDepth: 0))
+        }
+        return dirs
+    }
+
+    /// Snapshots regular files in `directories` without following symlinks, so file growth or mtime
+    /// changes count as progress during stages that cannot emit incremental callbacks.
+    private static func snapshotFiles(in directories: [WatchedDirectory]) -> [String: FileStamp] {
+        var result: [String: FileStamp] = [:]
+        for (index, dir) in directories.enumerated() {
+            let rootfd = open(dir.url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard rootfd >= 0 else { continue }
+            defer { close(rootfd) }
+            collectFileStamps(in: rootfd, prefix: "\(index)", depth: 0, maxDepth: dir.maxDepth, into: &result)
+        }
+        return result
+    }
+
+    private static func collectFileStamps(in dirfd: Int32, prefix: String, depth: Int, maxDepth: Int,
+                                          into result: inout [String: FileStamp]) {
+        let duplicate = dup(dirfd)
+        guard duplicate >= 0 else { return }
+        guard let directory = fdopendir(duplicate) else {
+            close(duplicate)
+            return
+        }
+        defer { closedir(directory) }
+        while let entry = readdir(directory) {
+            let name = withUnsafeBytes(of: entry.pointee.d_name) { bytes in
+                String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+            }
+            guard !name.isEmpty, name != ".", name != ".." else { continue }
+            var info = stat()
+            guard fstatat(dirfd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { continue }
+            let kind = info.st_mode & S_IFMT
+            let key = "\(prefix)/\(name)"
+            if kind == S_IFREG {
+                result[key] = FileStamp(
+                    device: Int64(info.st_dev),
+                    inode: UInt64(info.st_ino),
+                    size: Int64(info.st_size),
+                    mtimeSec: info.st_mtimespec.tv_sec,
+                    mtimeNsec: info.st_mtimespec.tv_nsec
+                )
+            } else if kind == S_IFDIR, depth < maxDepth {
+                let child = openat(dirfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                if child >= 0 {
+                    defer { close(child) }
+                    collectFileStamps(in: child, prefix: key, depth: depth + 1, maxDepth: maxDepth, into: &result)
+                }
+            }
+        }
+    }
+
+    private static func hasFileProgress(from previous: [String: FileStamp], to current: [String: FileStamp]) -> Bool {
+        for (path, stamp) in current {
+            guard let old = previous[path] else { return true }
+            if old != stamp { return true }
+        }
+        return false
     }
 
     /// Races the export task against cancellation and the stall watchdog without awaiting a stuck call.
@@ -159,7 +246,9 @@ enum ExportQueue {
         while let job = claimed { claimed = try await run(job, store: store, hadAbandonedWork: &hadAbandonedWork) }
         if hadAbandonedWork {
             // An abandoned AVFoundation call may still sit blocked on a reader queue and hold
-            // process teardown; exit directly after queue state is saved and the lease released.
+            // process teardown; ensure no FFmpeg child survives, then exit directly after
+            // queue state is saved and the lease released.
+            await FFmpegCall.terminateActiveCalls()
             close(lease)
             fflush(nil)
             Darwin._exit(0)
@@ -189,6 +278,7 @@ enum ExportQueue {
             let outcome = await encode(job, at: staged, in: staging, store: store, stallLimit: limit, attempt: attempt)
             if outcome.abandonedWork { hadAbandonedWork = true }
             if case let .failure(stall as ExportStallError) = outcome.result {
+                await FFmpegCall.terminateActiveCalls()
                 staging.discardAbandoned()
                 if isCancelledInWorkspace(jobID: job.id, workspace: store.workspace) {
                     return try beginPublication(job, result: .failure(CancellationError()), to: destination,
@@ -269,6 +359,7 @@ enum ExportQueue {
         jobID: String,
         store: ExportQueueStore,
         stallLimit: Duration,
+        watchedDirectories: [WatchedDirectory],
         work: @escaping @Sendable (@escaping @Sendable (String) -> Void) async -> Result<T, Error>
     ) async -> AttemptOutcome<T> {
         let workspace = store.workspace
@@ -300,10 +391,26 @@ enum ExportQueue {
             }
         }
         let monitorTask = Task.detached(priority: .utility) {
+            var baseline: [String: FileStamp]?
+            var baselineGeneration: UInt64 = .max
             while !Task.isCancelled {
-                if let stage = tracker.stalledStage(after: stallLimit) {
-                    coordinator.abort(ExportStallError(stage: stage))
-                    return
+                let status = tracker.status()
+                if status.generation != baselineGeneration {
+                    baseline = nil
+                    baselineGeneration = status.generation
+                }
+                if status.elapsed >= stallLimit / 2, baseline == nil {
+                    baseline = Self.snapshotFiles(in: watchedDirectories)
+                }
+                if status.elapsed >= stallLimit {
+                    let current = Self.snapshotFiles(in: watchedDirectories)
+                    if let previous = baseline, Self.hasFileProgress(from: previous, to: current) {
+                        baseline = current
+                        tracker.recordFileProgress()
+                    } else {
+                        coordinator.abort(ExportStallError(stage: status.stage))
+                        return
+                    }
                 }
                 try? await Task.sleep(for: pollInterval)
             }
@@ -321,6 +428,7 @@ enum ExportQueue {
 
         // Cancellation can wake the observer just before the writer reports a full disk.
         if case let .failure(error) = first, error is CancellationError, !coordinator.isWorkDone {
+            await FFmpegCall.terminateActiveCalls()
             let deadline = SuspendingClock.now + .milliseconds(150)
             while !coordinator.isWorkDone && SuspendingClock.now < deadline {
                 try? await Task.sleep(for: .milliseconds(10))
@@ -337,7 +445,9 @@ enum ExportQueue {
     private static func encode(_ job: WorkspaceState.Job, at staged: URL, in staging: ExportStaging,
                                store: ExportQueueStore, stallLimit: Duration,
                                attempt: Int) async -> AttemptOutcome<ExportRunner.Output> {
-        await runObservedAttempt(jobID: job.id, store: store, stallLimit: stallLimit) { onActivity in
+        let watched = watchedDirectories(for: job, staging: staging)
+        return await runObservedAttempt(jobID: job.id, store: store, stallLimit: stallLimit,
+                                        watchedDirectories: watched) { onActivity in
             await ExportRunner.result(for: job, at: staged, in: staging, attempt: attempt,
                                       stallLimit: stallLimit, onActivity: onActivity)
         }
@@ -358,13 +468,16 @@ enum ExportQueue {
                                             writing: ExportFailure.Storage(destination: primary).scratchParent,
                                             store: store).next
             }
-            let outcome = await runObservedAttempt(jobID: job.id, store: store, stallLimit: limit) { onActivity in
+            let watched = watchedDirectories(for: job, staging: staging)
+            let outcome = await runObservedAttempt(jobID: job.id, store: store, stallLimit: limit,
+                                                   watchedDirectories: watched) { onActivity in
                 await ExportRunner.stageCarouselSplit(for: job, outputs: outputs, in: staging, attempt: attempt,
                                                       stallLimit: limit, onActivity: onActivity)
             }
             if outcome.abandonedWork { hadAbandonedWork = true }
             let stagedResult = outcome.result
             if case let .failure(stall as ExportStallError) = stagedResult {
+                await FFmpegCall.terminateActiveCalls()
                 staging.discardAbandoned()
                 if isCancelledInWorkspace(jobID: job.id, workspace: store.workspace) {
                     return try beginPublication(job, result: .failure(CancellationError()), to: primary,

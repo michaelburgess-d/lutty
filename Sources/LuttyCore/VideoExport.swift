@@ -201,6 +201,7 @@ struct ExportVideoSource {
     func write(to destination: URL, in staging: ExportStaging, configuration: ProductionExport.Configuration, plan: ProductionExport.Plan,
                grade: Grade, engine: GradeEngine, loudness: AudioEditing.LoudnessAnalysis?, includeLocation: Bool,
                audioCalibration: inout AudioCalibrationCache, stallTimeout: Duration = .seconds(45),
+               usesExternalFinalizingWatchdog: Bool = false,
                progress: (@Sendable (ProductionExport.Progress) async -> Void)?,
                onActivity: (@Sendable (String) -> Void)? = nil) async throws -> (audioTracks: Int, warnings: [String]) {
         let end = exportEnd(configuration: configuration)
@@ -692,7 +693,7 @@ struct ExportVideoSource {
                 }
             }
         }
-        try await finalizing.wait(timeout: stallTimeout, phase: "finalizing")
+        try await finalizing.wait(timeout: usesExternalFinalizingWatchdog ? nil : stallTimeout, phase: "finalizing")
         if sound.contains(where: { $0.plan.verifiesAAC }) {
             _ = try staging.verifiedFile(destination)
             // The picture is input/track 1. Audio inputs are added directly after it.
@@ -1987,14 +1988,16 @@ package final class ExportPumpState: @unchecked Sendable {
         return shouldAbort
     }
 
-    package func wait(timeout: Duration, phase: String) async throws {
-        let monitor = Task.detached {
-            while !Task.isCancelled {
-                if self.failIfStalled(timeout: timeout, phase: phase) { return }
-                try? await Task.sleep(for: min(.milliseconds(50), timeout))
+    package func wait(timeout: Duration?, phase: String) async throws {
+        let monitor = timeout.map { limit in
+            Task.detached {
+                while !Task.isCancelled {
+                    if self.failIfStalled(timeout: limit, phase: phase) { return }
+                    try? await Task.sleep(for: min(.milliseconds(50), limit))
+                }
             }
         }
-        defer { monitor.cancel() }
+        defer { monitor?.cancel() }
         try await withTaskCancellationHandler {
             try await wait()
         } onCancel: {

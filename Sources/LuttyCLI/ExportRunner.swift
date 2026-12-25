@@ -173,6 +173,23 @@ enum ExportRunner {
                 onActivity("loudness measurement")
                 try await Task.sleep(for: tick)
             }
+        case "growing-file":
+            onActivity("finalising")
+            let file = staging.url.appending(path: "growing.tmp")
+            FileManager.default.createFile(atPath: file.path, contents: Data())
+            do {
+                let handle = try FileHandle(forWritingTo: file)
+                defer { try? handle.close() }
+                let tick = min(Duration.milliseconds(50), max(Duration.milliseconds(10), stallLimit / 4))
+                let deadline = SuspendingClock.now + stallLimit * 3
+                let chunk = Data(repeating: 0x41, count: 64)
+                while SuspendingClock.now < deadline {
+                    try Task.checkCancellation()
+                    try handle.write(contentsOf: chunk)
+                    try await Task.sleep(for: tick)
+                }
+            }
+            try? FileManager.default.removeItem(at: file)
         default:
             break
         }
