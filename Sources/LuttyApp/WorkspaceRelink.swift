@@ -129,17 +129,20 @@ extension Workspace {
         }
         editHistory.record(accepted.map { EditHistoryRelinkChange(from: $0.move.missing, to: $0.move.replacement) },
                            label: accepted.count == 1 ? "Relink File" : "Relink \(accepted.count) Files")
-        // Taking a file off the screen while its edits move leaves nothing selected.
-        if selection == nil, let shown {
-            let place = accepted.lazy.compactMap {
-                VirtualCopyKey.relinkedURL(for: shown.standardizedFileURL, from: $0.move.missing, to: $0.move.replacement)
-            }.first ?? shown
-            if media.contains(place) { select(place) }
-        }
+        showAgain(shown, after: accepted.map(\.move))
         finishSavingRelinkedFiles()
         succeeded(doing: doing)
         result.relinked = accepted.map(\.move.replacement)
         return result
+    }
+
+    /// Taking a file off the screen while its edits move leaves nothing selected. This selects it again, where it is now.
+    func showAgain(_ shown: URL?, after moves: [ProjectRelink.Move]) {
+        guard selection == nil, let shown else { return }
+        let place = moves.lazy.compactMap {
+            VirtualCopyKey.relinkedURL(for: shown.standardizedFileURL, from: $0.missing, to: $0.replacement)
+        }.first ?? shown
+        if media.contains(place) { select(place) }
     }
 
     /// Relinks tray files that were moved or renamed while the project was open, when the project can still find them.
@@ -343,6 +346,11 @@ extension Workspace {
             let movedKey = LibraryPathKey.normalizedFilePath(moved.path)
             if let name = updated.edit.virtualCopy?.name { VirtualCopyNames.set(name, for: movedKey) }
             loadedLibraryFiles.insert(movedKey)
+        }
+        // Any of them can name the file as the reference of its Shot Match.
+        for (copy, saved) in projectSession.deletedVirtualCopies {
+            guard let edit = try? relink.pathRemap.updated(saved.edit) else { continue }
+            projectSession.deletedVirtualCopies[copy]?.edit = edit
         }
         editHistory.relink(from: missing, to: replacement)
         if let decision = decisions.removeValue(forKey: missing) {

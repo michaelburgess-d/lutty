@@ -667,6 +667,8 @@ extension Workspace {
         var changed = false
         var collision: String?
         var unresolved: [URL] = []
+        let shown = selection
+        var moves: [ProjectRelink.Move] = []
 
         for path in activePaths {
             let missing = URL(fileURLWithPath: path).standardizedFileURL
@@ -696,6 +698,7 @@ extension Workspace {
                     }
                 } else {
                     applyRelink(missing, to: canonicalReplacement, bookmark: plan.targetBookmarks[targetKey])
+                    moves.append(.init(missing: missing, replacement: canonicalReplacement))
                     forgetUnresolved(missing, relinkedTo: canonicalReplacement)
                     changed = true
                 }
@@ -708,6 +711,7 @@ extension Workspace {
         }
 
         workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
+        showAgain(shown, after: moves)
         return (Self.mergeMissingFileURLs(unresolved, []), changed, collision)
     }
 

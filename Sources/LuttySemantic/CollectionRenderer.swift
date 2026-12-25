@@ -36,7 +36,7 @@ extension CollectionSource {
 /// Turns files and frame picks into pictures a collection can hold.
 public enum CollectionIntake {
     public static func photo(_ file: URL, showsEdits: Bool = true) throws -> CollectionAddition {
-        // Collections hold files, so a virtual copy adds the photo it is a version of.
+        try requireOwnEdits(file, showsEdits: showsEdits)
         let file = file.mediaFile
         guard MediaFormats.isStill(file) else {
             throw LuttyError.message("\(file.lastPathComponent) is not a photo.")
@@ -47,6 +47,7 @@ public enum CollectionIntake {
 
     /// The frames nearest these times in the original film.
     public static func frames(_ film: URL, at times: [Double], showsEdits: Bool = false) async throws -> [CollectionAddition] {
+        try requireOwnEdits(film, showsEdits: showsEdits)
         let source = try filmSource(film)
         let timeline = try await VideoFrameTimeline.load(from: film)
         let duration = await timeline.duration
@@ -65,6 +66,7 @@ public enum CollectionIntake {
     /// reviewed with. `picks` chooses some of them by ID.
     public static func picks(_ film: URL, grade: Grade?, plan input: FramePlan,
                              picks ids: Set<Int>? = nil) async throws -> [CollectionAddition] {
+        try requireOwnEdits(film, showsEdits: input.options.edited)
         let plan = try FrameFinder.named(input, source: film)
         if let ids, ids.isEmpty || !ids.isSubset(of: plan.picks.map(\.id)) {
             throw LuttyError.message("Those frames are not in this saved selection.")
@@ -129,6 +131,13 @@ public enum CollectionIntake {
             }
         }
         return try CollectionRevision.of(source.url)
+    }
+
+    /// Collections hold files and draw each with the file's own edits, so a virtual copy would show the original's
+    /// instead. Without edits the two are the same picture.
+    private static func requireOwnEdits(_ item: URL, showsEdits: Bool) throws {
+        guard showsEdits, VirtualCopyKey.isCopy(item.path) else { return }
+        throw LuttyError.message("Collections can’t show a virtual copy’s edits yet, so “\(item.itemName)” was left out.")
     }
 
     private static func filmSource(_ film: URL) throws -> CollectionSource {
