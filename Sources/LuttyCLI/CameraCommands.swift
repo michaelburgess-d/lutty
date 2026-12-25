@@ -930,7 +930,7 @@ enum CameraCommands {
           Remote Shooting (PC Remote). Close Photos, Image Capture and other camera apps.
           One program can hold the camera at a time. Run one camera command at a time.
           macOS needs up to 10 seconds between two camera commands, so the second one waits.
-          Every command takes --timeout S, how long to look for the camera (default 20).
+          Every command except receive DIR and help takes --timeout S, how long to look for the camera (default 20).
 
         What Lutty changes
           live, shoot, record, focus and looks send put every setting back when they end,

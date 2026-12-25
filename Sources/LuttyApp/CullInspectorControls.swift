@@ -143,6 +143,7 @@ struct CullInspectorControls: View {
             .optionTooltip(title, detail: "Gives your five-star pictures a look and a crop, and sends them.",
                            action: .styleAndSend)
             .accessibilityIdentifier("lutty.cull.style")
+            .tutorialTarget(.cullSelectPicks)
     }
 
     // MARK: Bursts and bad pictures
