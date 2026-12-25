@@ -518,6 +518,12 @@ def virtual_copies(cli, root):
     # The project's list of files names only real ones.
     assert "lutty-vc" not in (project / "project.json").read_text()
 
+    # A collection would show the original's edits in place of the copy's, so it takes the picture only without edits.
+    call("collection", "create", "Set")
+    call("collection", "add", "Set", copy, expected=("E_COLLECTION", 1))
+    plain = call("collection", "add", "Set", copy, "--edits", "off")["pictures"]
+    assert [item["file"] for item in plain] == [cli_path(photo)], plain
+
     # Each version exports its own picture under its own name, with the darker picture named "IMG_0001 - Dark".
     call("media", "select", photo, copy)
     out = root / "out"
