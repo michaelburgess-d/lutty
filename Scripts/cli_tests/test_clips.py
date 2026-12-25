@@ -250,7 +250,7 @@ def clips(cli, root):
 
     # Timeline gaps inside a clip are preserved in exported duration and caption timing.
     call("set", film, 1, "--start", "0.25", "--end", "2.25", "--title", "Gapped")
-    _pcall(cli, project, "select", film)
+    _pcall(cli, project, "media", "select", film)
     _pcall(cli, project, "timeline", "split", "1.0")
     _pcall(cli, project, "timeline", "split", "1.5")
     segs = _pcall(cli, project, "timeline", "list")["segments"]

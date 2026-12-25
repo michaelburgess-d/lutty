@@ -50,7 +50,7 @@ final class ClipSequenceController: ObservableObject {
     @Published private(set) var posterRevision = 0
     private var posterCache: [PosterKey: CGImage] = [:], posterOrder: [PosterKey] = []
     private var visibleClipIDs: Set<UUID> = [], posterTasks: [UUID: Task<Void, Never>] = [:], failedPosters: Set<PosterKey> = []
-    private var posterAssetTask: Task<AVAsset?, Never>?
+    private var posterAssetTask: Task<AVURLAsset?, Never>?
     private var filmInfoTask: Task<Void, Never>?
     private var subtitleTask: Task<Void, Never>?
     private var chapterActionTask: Task<Void, Never>?
@@ -757,16 +757,16 @@ final class ClipSequenceController: ObservableObject {
         canonicalFilmPath.map { PosterKey(path: $0, tenthSecond: Int((max(0, (clip.start + clip.end) / 2) * 10).rounded())) }
     }
 
-    private nonisolated static func extractPoster(from assetTask: Task<AVAsset?, Never>, at seconds: Double) async -> CGImage? {
+    private nonisolated static func extractPoster(from assetTask: Task<AVURLAsset?, Never>, at seconds: Double) async -> CGImage? {
         guard let asset = await assetTask.value, !Task.isCancelled else { return nil }
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true; generator.maximumSize = CGSize(width: 240, height: 136)
         return try? await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image
     }
 
-    private func sharedPosterAssetTask(for url: URL) -> Task<AVAsset?, Never> {
+    private func sharedPosterAssetTask(for url: URL) -> Task<AVURLAsset?, Never> {
         if let existing = posterAssetTask { return existing }
-        let task = Task<AVAsset?, Never> {
+        let task = Task<AVURLAsset?, Never> {
             try? await MediaFormats.prepareVideoAsset(url)
         }
         posterAssetTask = task
