@@ -9,14 +9,16 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 - **Don't share a tidied class recording.** With Hide Others on, learners' faces and names can still appear full size. Being fixed on `stream/recording`.
 - **Cutting a break out of a class** can leave minutes of black picture, reported as a success. Being fixed on `stream/recording`.
 - **Cutting one file of a take** puts camera and screen out of step, without a warning. Being fixed on `stream/recording`.
-- **An unsaved Live Stream project can close without asking,** and lose its slides, content and layout. Save the project before a class. Being fixed on `stream/recording`.
-- **The shared screen can freeze on air** while Lutty says all is well. Being fixed on `stream/recording`.
-- **The Zoom advice is wrong.** Leave "Optimize for video clip" off when sharing code.
-- **A failed export can report success** to the command line, and one export never ended. Being fixed on `stream/protect`.
-- **The command line can't undo** looks, Auto or light and colour changes it made in a project. Being fixed on `stream/protect`.
+- **An export that stops making progress** never ends by itself. Being fixed on `stream/protect`.
 - **Drone clips:** Lutty offers to stabilise clips the drone already steadied, which makes them worse. Silent clips are marked down when finding Moments. Originals dragged out of Media still hold the location and serial number.
-- **WhatsApp exports of 60 fps clips look soft,** because every frame is kept in a small file. Being fixed on `stream/shoot`.
 - **Style & Send orders two cameras by file name,** not by the time taken. Being fixed on `stream/shoot`.
+
+## Photos, iPhone and Copy for WhatsApp (Plan 191) · 25 December 2026
+
+- **Photos and iPhone sources:** check on a real iPhone and Photos library. The list is in [Plan 191](../Plans/191-iphone-to-mac-NEXT.md).
+- **HDR** of edited and slow-motion clips from Photos is unproven, and a ProRAW photo without a JPEG or HEIC can be imported but not opened.
+- **Copy for WhatsApp** hasn't been pasted into WhatsApp itself. A large JPEG is read on the main thread, which can make Lutty pause.
+- **`export run --copy`** leaves out Reel covers, and `export quick` after a run with mixed settings remembers only the first file's.
 
 ## Style & Send: files, carousel and Reel (Plan 149) · 25 December 2026
 
@@ -47,6 +49,15 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 - **No test covers** undo within half a second, interrupted drags or switching clips during a drag.
 - **Preview not compared:** exports of clips without shot volumes are identical to v2.2.0, but the preview was not compared.
 
+## Live classes, drafts and callouts · 25 December 2026
+
+- **Not tried on real hardware:** losing a camera or screen on air, changing displays, sleep and wake. By hand: attach slides in a new Live Stream project and press ⌘W, which should ask to save; on air, unplug the camera and plug it in; on air, sleep and wake the Mac.
+- **Callouts** don't show in Composite thumbnails, which also show the original while comparing. One exactly at the trim start stays put when the trim is turned off. Selecting a scene doesn't clear a selected callout.
+- **All Sources** with Screen set to None records the main display.
+- **Attached slides** aren't cleared when switching projects.
+- **A missing overlay picture** still counts as ready in Stream, and makes it redraw every frame.
+- **`lutty-cli --workflow --workspace`** doesn't pass Video edits to the draft step. Fixed with the take cutting still to come.
+
 ## Level Dialogue, ducking and Composite sound (Plans 21 and 141) · 25 December 2026
 
 - **Needs a person listening:** nobody has heard any of this yet. Noise taken for speech could dip the music.
@@ -68,11 +79,19 @@ All are described in [what to fix first](../Plans/scenarios/investigation.md), w
 
 - **Moving a file and moving it back strands its edits.** If the file moves while its project is open and is later put back, it opens with no edits or snapshots and no warning. They are still in the project, filed under the other path. Being fixed on `stream/protect`.
 - **A file moved while its project is open isn't found:** Check Missing Media says nothing is missing and the file won't open. `lutty-cli project media status` does find it. Being fixed on `stream/protect`.
-- **Record attachments:** relinking in an open project doesn't change them.
-- **Relinking from the command line** doesn't match `/private` aliases, or names that differ only in upper and lower case.
-- **Not checked after export:** Reel covers, GIF and WebP. The quick check of an MKV doesn't decode its sound, and can take up to 35 seconds.
+- **MKV quick check:** doesn't decode the sound, and can take up to 35 seconds.
+- **Late-start mask tracks made before this version** can show as not fully tracked until they are tracked again. Exports handle them.
+- **Replacing a project on a disk that can't swap files:** a crash between the two renames leaves the old project as a hidden `.lutty-replaced-*.tmp` beside it. Nothing restores it yet.
+- **Undoing a relink** can point another file's Shot Match at the wrong file if it already used the replacement. The picture stays the same until it is matched again.
+- **Relinking many files at once** reads every edit once per file, so it is slow in a large project.
+- **Collections** can't show a virtual copy's edits. They refuse it and say so.
+- **Takes recorded as separate files:** ordinary timeline cuts still put one file out of step with the others. Transcript cuts refuse, unless the file was copied out of its take's folder.
+- **Two exports at once** can leave the older one's preset as the one Quick Export repeats.
+- **Quick export with `--project`** says no previous export is saved. Use `export run`.
+- **Undoing Unlink Look** links the files again even if their looks have since been changed separately.
+- **A virtual copy can be lost through History:** jump back to before it was made while its original is out of the project, then jump forward again. Fixed in Protect's next batch.
+- **Transcript editing, virtual copies, following moved files and undo between commands** haven't been tried by a person in the app.
 - **Very large photos** are decoded in full to check them, on the shared thread pool.
-- **Putting a replaced file back** after a failed delivery is not atomic.
 - **Reports** are lost when Lutty quits.
 - **Needs a person:** Escape in the Activity popover, quitting and then cancelling, read-only projects, and originals on a disconnected disk.
 
@@ -96,11 +115,12 @@ These need a person:
 - **A long Spot Heal stroke across strong edges looks wrong:** on the RX100 flower photo, a stroke from the window across the leaf to the pot copies from flower petals or leaf edges, and a strong contrast style still shows some blue at its end. Healing no longer makes colours far more vivid than either place (`RetouchKernels.healedColor`), but one source for the whole stroke (`resolveSpotHealOffset`) can't suit it. Choosing a source for each part of a long stroke would. Small spots are fine.
 - **First tiles in Style & Send can still shift slightly:** a RAW with Camera RAW (linear) input and Auto on can change by up to 10 levels of 255 when the exact picture arrives. Other tiles keep their colours.
 - **Quicker Cull steps, for a person to try:** Shift-click a range straight after marking, and stop on a photo with Auto on, which now arrives about 0.6 s after stopping.
-- **Choosing on a real card is untested:** scoring, fetching ahead, pulling the card out and Style Photos were only tried on a pretend one, in neither USB mode.
+- **Choosing on a real card is untested:** time to the first picture, scoring over the cable, fetching ahead, pulling the card out and Style Photos were only tried on a pretend one, in neither USB mode.
+- **VoiceOver in Cull, Camera and Style & Send:** names, hints and keys were checked by script, not by a person.
 
-## UX overhaul (branch `experiment/ux-overhaul`) · 22 December 2026
+## UX overhaul · 22 December 2026
 
-Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md), and the audits and plan in `Plans/ux-overhaul/`.
+Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md).
 
 **Known gaps**
 - **Reels refuse retimed clips** — A clip with a speed change, freeze frame, Silent shot or changed frame rate can't join a Reel, in the export too. The app and CLI say why.
@@ -117,9 +137,16 @@ Criteria are in [UX-CRITERIA.md](UX-CRITERIA.md), and the audits and plan in `Pl
 - **Quitting during a long media copy** waits for the copy to finish.
 - **Volume for each shot** is planned separately ([Plan 140](../Plans/140-volume-for-each-shot-NEXT.md)).
 
-**Not checked**
-- Nobody has clicked through the finished app. The list is in [FOLLOWUPS.md](../Plans/ux-overhaul/FOLLOWUPS.md).
-- How fast a draft Reel renders.
+**Not checked (nobody has clicked through the finished app)**
+- **Focus and buttons:** the focus ring inside button styles, tooltips on disabled controls, controls dimmed twice, `⌃Return` on tiles, section-header popovers attached to a `Menu`, style previews on keyboard focus.
+- **Values:** Return inside the speed popover (Done is the default button), focus after typing, "Black Point" with Auto and `↺` showing.
+- **Timeline:** trimming in and out with linked audio, Escape mid-drag, bringing trimmed footage back, `B` held across both lanes, a shot about 30 pt wide, a trim beside a dissolve, Split Here's position, holding an arrow key on a shot edge (reloads the timeline at each step), and losing the key release while `B` is held.
+- **Typing on the picture:** a wrapped, outlined title at Fit and 200%, `{date}` as one unit, Space, `B` and Delete while typing, each way to finish followed by one `⌘Z`, and all four card fields.
+- **Reels:** Play on a new Reel, an edit while playing, scrubbing and looping, the Live chip when narrow, the skipped-frames notice, Full-Quality Preview, and how fast a draft Reel renders.
+- **Projects:** `⌘W` with a panel in front, Space under Full Keyboard Access, Escape in Full Screen Preview, cancelling and quitting a tutorial, the Batch tutorial from start to finish.
+- **Export and menu bar:** retrying and cancelling part of an export run, a read-only export folder, dropping several files on the menu bar icon with Enhance & Export, Share when the save panel stays open.
+- **Failures:** the failure line, its popover and a fading result at narrow and wide widths; the Spending Limits sheet when the limits can't be read.
+- **Speed:** scrolling dense lists and a long timeline.
 
 **Needs hardware or hands**
 - A camera or microphone unplugged mid-take; closing the output window on air; the notification fallback on an unsigned build; menu bar redraw rate in a long recording.
@@ -141,6 +168,7 @@ Plans and evidence are in `Plans/sony-a7c2/`. How to run the camera checks: `Pla
 - Pulling the cable during a copy, ejecting while the card is being read, and sleep and wake.
 - One photo having the same ID by USB, on the card and over Wi-Fi when the camera and Mac are in different time zones.
 - Protected photos, and any clip with a real Shot Mark.
+- Opening Lutty from the cable alone using Image Capture's "Connecting this camera opens" option (try before building a background helper).
 
 **Built, but seen only with a simulated camera**
 
@@ -203,7 +231,7 @@ Plans and evidence are in `Plans/sony-a7c2/`. How to run the camera checks: `Pla
 - **Multi shows HDR as SDR** – Its cells are drawn as plain images (`MultiPreviewPlayback.swift`).
 - **Shot detection finds hard cuts only**, not dissolves (`ShotDetection.swift`).
 
-**Needs a person at the app** (as well as the list in `Plans/ux-overhaul/FOLLOWUPS.md`)
+**Needs a person at the app**
 
 - **Find Frames:** the four-way comparison, dragging on the timeline, pinned replacements, and an edited selection against the same one from the CLI (`FrameFinderController.swift`).
 - **Project files:** double-click and Dock drop of a `.luttyproj`, drops on the Hub, and the Save As, Duplicate, Consolidate and Rename panels (`WorkspaceProject.swift`).

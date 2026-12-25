@@ -33,6 +33,7 @@ class TestInfoPlist(unittest.TestCase):
         self.assertEqual(plist["LSMinimumSystemVersion"], "14.0")
         self.assertTrue(plist["NSHighResolutionCapable"])
         self.assertIn("NSPhotoLibraryAddUsageDescription", plist)
+        self.assertIn("NSPhotoLibraryUsageDescription", plist)
         self.assertIn("NSCameraUsageDescription", plist)
         self.assertIn("NSMicrophoneUsageDescription", plist)
         self.assertIn("NSLocalNetworkUsageDescription", plist)

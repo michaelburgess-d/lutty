@@ -1,6 +1,6 @@
 # 147 · Reliable colour without setup
 
-**NEXT.** Let the user choose the destination and see its expected appearance. Keep the current rendering as the baseline. [Advanced mastering](182-advanced-mastering-DEFER.md) has a separate research plan.
+**NEXT.** Let the user choose the destination and see its expected appearance. Keep the current rendering as the baseline. Advanced mastering (Plan 182, deferred) is separate work.
 
 ## Work in order
 

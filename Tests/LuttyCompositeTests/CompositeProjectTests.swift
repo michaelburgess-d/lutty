@@ -95,8 +95,11 @@ struct CompositeProjectTests {
 
         let url = dir.appendingPathComponent("project.json")
         try project.save(to: url)
+        let savedJSONText = try String(contentsOf: url, encoding: .utf8)
+        #expect(!savedJSONText.contains("\"annotations\""), "Unedited project JSON must omit empty annotations")
         let loaded = try CompositeProject.load(from: url)
         #expect(loaded == project)
+        #expect(loaded.annotations.isEmpty)
         #expect(loaded.layout(forID: "custom-duo") == customLayout)
         #expect(loaded.layout(forID: "presenter")?.number == 1)
         #expect(loaded.scene(at: 1.5)?.id == "s1")
@@ -201,6 +204,76 @@ struct CompositeProjectTests {
         try removedSlides.validate()
         #expect(removedSlides.source(forID: "slides") == nil)
         #expect(removedSlides.scenes.allSatisfy { $0.focusSourceID != "slides" && $0.secondarySourceID != "slides" })
+
+        // Timed teaching annotations: step numbers follow time order through every edit,
+        // and a source's callouts go with it.
+        let stepLate = CompositeAnnotation.makeDefault(
+            id: "step-late",
+            kind: .step,
+            anchor: .source(sourceID: "scr"),
+            startSeconds: 8.0,
+            durationSeconds: 2.0,
+            label: "Finish"
+        )
+        let stepEarly = CompositeAnnotation.makeDefault(
+            id: "step-early",
+            kind: .step,
+            anchor: .source(sourceID: "scr"),
+            startSeconds: 1.0,
+            durationSeconds: 2.0,
+            label: "Start"
+        )
+        let stepMid = CompositeAnnotation.makeDefault(
+            id: "step-mid",
+            kind: .step,
+            anchor: .canvas,
+            startSeconds: 4.0,
+            durationSeconds: 2.0,
+            label: "Middle"
+        )
+        let withSteps = initial
+            .addingAnnotation(stepLate)
+            .addingAnnotation(stepEarly)
+            .addingAnnotation(stepMid)
+        try withSteps.validate()
+        func steps(_ project: CompositeProject, _ clock: MultiSourceTimelineClock? = nil) -> [String?] {
+            project.placedAnnotations(clock: clock).map { placed in placed.stepNumber.map { "\($0) \(placed.id)" } }
+        }
+        #expect(steps(withSteps) == ["1 step-early", "2 step-mid", "3 step-late"])
+        #expect(steps(withSteps.removingAnnotation(id: "step-early")) == ["1 step-mid", "2 step-late"])
+        let movedEarlier = withSteps.updatingAnnotation(id: "step-late") { item in
+            item.startSeconds = 0.5
+            item.endSeconds = 2.5
+        }
+        #expect(steps(movedEarlier) == ["1 step-late", "2 step-early", "3 step-mid"])
+        let withoutScr = withSteps.removingSource(id: "scr")
+        try withoutScr.validate()
+        #expect(steps(withoutScr) == ["1 step-mid"])
+
+        // The recording's own edits move its callouts: 0...4 plays at double speed, 4...6 is cut, the rest follows.
+        func at(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 600) }
+        let clock = MultiSourceTimelineClock(sources: [CompositionSourceTimeline(
+            slotID: "scr",
+            timeMap: TimelineTimeMap(segments: [
+                TimelineSegment(kind: .clip, rationalRate: RationalRate(numerator: 2, denominator: 1),
+                                startTime: .zero, endTime: at(2), sourceStartTime: .zero, sourceEndTime: at(4)),
+                TimelineSegment(kind: .clip, startTime: at(2), endTime: at(6), sourceStartTime: at(6), sourceEndTime: at(10)),
+            ], sourceDuration: at(20)),
+            masterOffset: at(1)
+        )])
+        let withCut = withSteps.addingAnnotation(.makeDefault(
+            id: "step-cut", kind: .step, anchor: .source(sourceID: "scr"), startSeconds: 4.5, durationSeconds: 1
+        ))
+        let placed = withCut.placedAnnotations(clock: clock)
+        let early = try #require(placed.first { $0.id == "step-early" })
+        #expect(abs(early.startSeconds - 1.5) < 1e-6 && abs(early.endSeconds - 2.5) < 1e-6)
+        let late = try #require(placed.first { $0.id == "step-late" })
+        #expect(abs(late.startSeconds - 5) < 1e-6 && abs(late.endSeconds - 7) < 1e-6)
+        #expect(steps(withCut, clock).compactMap(\.self) == ["1 step-early", "2 step-mid", "3 step-late"])
+        #expect(placed.first { $0.id == "step-cut" }?.isShown == false)
+        // Dragging a bar goes back through the same map.
+        #expect(abs(withCut.anchorSeconds(for: .source(sourceID: "scr"), atMasterSeconds: 1.5, clock: clock) - 1) < 1e-6)
+        #expect(abs(withCut.anchorSeconds(for: .source(sourceID: "scr"), atMasterSeconds: 5, clock: clock) - 8) < 1e-6)
     }
     // MARK: Title cards
 

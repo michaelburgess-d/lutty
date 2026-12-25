@@ -3,6 +3,7 @@ import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
+import LuttyFoundation
 import os
 import VideoToolbox
 
@@ -74,7 +75,7 @@ public enum ContentComplexity {
     /// run a constant-quality probe (for example on a Mac without hardware constant-quality support).
     static func multiplier(source: URL, timeline: TimelineEdits, asset: AVAsset,
                            efficientCodec: Bool) async -> Double? {
-        let values = try? source.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        let values = try? source.mediaFile.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
         let key = Key(path: source.standardizedFileURL.path, modified: values?.contentModificationDate,
                       size: values?.fileSize, timeline: String(describing: timeline), efficient: efficientCodec)
         if let cached = cache.withLock({ $0[key] }) { return cached }
@@ -242,7 +243,7 @@ public enum ContentComplexity {
 
     /// Combines keyframe and inter-frame sizes as a 30-frame GOP would.
     private static func gopBitsPerPixel(_ url: URL, pixels: Double) async throws -> Double? {
-        let asset = AVURLAsset(url: url)
+        let asset = AVURLAsset(url: url.mediaFile)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { return nil }
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)

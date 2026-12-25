@@ -18,6 +18,7 @@ final class MomentsController: ObservableObject {
     @Published private(set) var paused = false
     @Published private(set) var completedCount = 0
     @Published private(set) var totalCount = 0
+    @Published private(set) var pauseDetail: String?
     @Published var playMomentsOnly = false
     @Published private(set) var revision = 0
 
@@ -315,6 +316,7 @@ final class MomentsController: ObservableObject {
         running = false
         paused = false
         currentPauseReason = nil
+        pauseDetail = nil
         if !restarting && wasRunning && workspace?.folderAnalyzeSetting == true {
             workspace?.scheduleFolderAnalyze()
         }
@@ -336,6 +338,7 @@ final class MomentsController: ObservableObject {
         running = true
         paused = false
         currentPauseReason = nil
+        pauseDetail = nil
         completedCount = 0
         totalCount = videos.count
 
@@ -358,10 +361,10 @@ final class MomentsController: ObservableObject {
         }
 
         let jobTitle = specs.count == 1
-            ? "Find Moments · \(specs[0].url.lastPathComponent)"
+            ? "Find Moments · \(specs[0].url.itemName)"
             : "Find Moments (\(specs.count) clips)"
         let jobScope = specs.count == 1
-            ? specs[0].url.lastPathComponent
+            ? specs[0].url.itemName
             : "\(specs.count) clips"
         let dedupKey = specs.count == 1
             ? "moments:\(specs[0].url.standardizedFileURL.path)"
@@ -483,6 +486,7 @@ final class MomentsController: ObservableObject {
             self.running = false
             self.paused = false
             self.currentPauseReason = nil
+            self.pauseDetail = nil
             self.analysisTask = nil
 
             let summary: String
@@ -490,14 +494,14 @@ final class MomentsController: ObservableObject {
                 summary = "Cancelled"
                 job?.finish(state: .cancelled)
             } else if failedCount == specs.count {
-                summary = "Could not analyse moments for \(specs.count == 1 ? specs[0].url.lastPathComponent : "these clips")."
+                summary = "Could not analyse moments for \(specs.count == 1 ? specs[0].url.itemName : "these clips")."
                 job?.finish(state: .failed, detail: summary)
                 self.workspace?.status = summary
             } else {
                 if specs.count == 1 {
                     let count = self.activeSuggestions(for: specs[0].url).count
                     summary = count == 0
-                        ? "No automatic moments found in \(specs[0].url.lastPathComponent)."
+                        ? "No automatic moments found in \(specs[0].url.itemName)."
                         : (count == 1 ? "Found 1 moment." : "Found \(count) moments.")
                 } else {
                     summary = "Analysed \(specs.count - failedCount) of \(specs.count) clips (\(totalFound) suggested moments)."
@@ -516,21 +520,29 @@ final class MomentsController: ObservableObject {
 
     private func applyPauseState(_ state: BackgroundAnalysisGate.PauseState) {
         let shouldBePaused = state.isPaused
-        let stateChanged = paused != shouldBePaused || currentPauseReason != state.reason
+        let previousReason = currentPauseReason
+        let stateChanged = paused != shouldBePaused || currentPauseReason != state.reason || pauseDetail != state.statusLine
         paused = shouldBePaused
         currentPauseReason = state.reason
+        pauseDetail = state.statusLine
         guard let delayedJob else { return }
         if let reason = state.reason {
             delayedJob.markPaused(reason: reason)
-        } else if state.exportBusy {
-            delayedJob.update(detail: "Paused while exporting", completed: completedCount, total: totalCount)
+        } else if let busyDetail = state.statusLine {
+            if previousReason != nil {
+                delayedJob.markResumed(detail: busyDetail)
+            }
+            delayedJob.update(detail: busyDetail, completed: completedCount, total: totalCount)
         } else if stateChanged {
-            delayedJob.markResumed(detail: jobDetailText())
+            let detail = jobDetailText()
+            delayedJob.markResumed(detail: detail)
+            delayedJob.update(detail: detail, completed: completedCount, total: totalCount)
         }
     }
 
     private func jobDetailText() -> String {
         if let currentPauseReason { return currentPauseReason.statusLine }
+        if let pauseDetail { return pauseDetail }
         if paused { return "Paused while exporting" }
         return "\(completedCount) of \(totalCount)"
     }

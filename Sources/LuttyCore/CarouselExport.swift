@@ -408,7 +408,7 @@ public struct CarouselBatchPlan: Equatable, Sendable {
         slides.reserveCapacity(total)
         for (offset, item) in eligible.enumerated() {
             let index = offset + 1
-            let stem = item.source.deletingPathExtension().lastPathComponent
+            let stem = item.source.itemStem
             let destination = options.numberPrefix
                 ? names.allocateNumbered(in: directory, index: index, total: total, stem: stem, ext: item.ext)
                 : names.allocate(directory.appending(path: "\(stem).\(item.ext)"))

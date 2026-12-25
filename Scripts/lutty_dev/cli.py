@@ -621,7 +621,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_test.add_argument("--with-ui", action="store_true", help="Include GUI tests in full CLI suite.")
     p_test.add_argument("--timeout", type=int, help="Timeout in seconds (default: 300).")
     p_test.add_argument("--dry-run", action="store_true", help="Print commands without running tests.")
-    p_test.add_argument("extra", nargs=argparse.REMAINDER, help="Extra pass-through test arguments.")
+    # No REMAINDER here: it would swallow every flag after the mode, such as `test fast --changed`.
+    p_test.epilog = "Unknown flags, and everything after `--`, go to the test runner."
 
     # --- release ---
     p_rel = sub.add_parser("release", help="Verified local, ~/Shared/lutty, and GitHub release pipeline.")
@@ -720,9 +721,15 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    passthrough: list[str] = []
+    if "test" in raw_argv and "--" in raw_argv:
+        split = raw_argv.index("--")
+        raw_argv, passthrough = raw_argv[:split], raw_argv[split + 1 :]
     args, unknown = parser.parse_known_args(raw_argv)
-    if unknown:
-        if args.command in {"test", "probe", "bench"}:
+    if args.command == "test":
+        args.extra = [*unknown, *passthrough]
+    elif unknown:
+        if args.command in {"probe", "bench"}:
             args.extra = [*unknown, *(args.extra or [])]
         else:
             parser.error(f"unrecognized arguments: {' '.join(unknown)}")

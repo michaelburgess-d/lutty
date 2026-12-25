@@ -103,6 +103,144 @@ struct CompositeRenderTests {
         #expect(bar.r < 90 && bar.g < 90 && bar.b < 100)
         #expect(rim.r > 180 && rim.g < 80)
         #expect(outside.r > 210 && outside.g > 210 && outside.b > 210)
+
+        // 5. Source-anchored annotation stays on its exact source spot through focusRegion crop and layout change,
+        //    and hides when its source is not on screen.
+        let unborderedLayout = CompositeLayout(
+            id: "test-focus-clean",
+            name: "Clean Focus",
+            number: 1,
+            slots: [
+                CompositeSlot(id: "focus", role: .focus, frame: .full, shape: .rectangle, fit: .fill, zOrder: 0),
+            ]
+        )
+        let highlight = CompositeAnnotation(
+            id: "hl-1",
+            kind: .highlight,
+            anchor: .source(sourceID: "scr"),
+            startSeconds: 0.0,
+            endSeconds: 2.0,
+            rect: CompositeRect(x: 0.65, y: 0.25, width: 0.20, height: 0.20),
+            fadeInSeconds: 0.0,
+            fadeOutSeconds: 0.0,
+            style: CompositeAnnotationStyle(colorHex: "#FFFF00", strokeWidthFraction: 0.03, fillOpacity: 1.0)
+        )
+        let activeContext = CompositeAnnotationRenderContext(
+            annotations: [CompositePlacedAnnotation(highlight)],
+            masterTimeSeconds: 0.5,
+            slotBindings: [.focus: .init(sourceID: "scr", sourceTimeSeconds: 0.5)],
+            frameDurationSeconds: 1.0 / 30.0
+        )
+
+        // Full frame: the middle of the callout is yellow.
+        let fullAnnotated = CompositeRenderer.compose(
+            layout: unborderedLayout,
+            sources: [.focus: splitSource],
+            canvas: canvas,
+            annotationContext: activeContext
+        )
+        let fullAnnotatedPx = RenderedPixels(fullAnnotated, canvas: canvas, engine: engine)
+        let fullSpot = fullAnnotatedPx[0.75, 0.35]
+        #expect(fullSpot.r > 180 && fullSpot.g > 180 && fullSpot.b < 80)
+
+        // Cropped via focusRegion (right half x: 0.5...1.0): source u=0.75 maps to canvas x=0.50!
+        let croppedAnnotated = CompositeRenderer.compose(
+            layout: unborderedLayout,
+            sources: [.focus: splitSource],
+            canvas: canvas,
+            focusRegions: [.focus: CompositeRect(x: 0.5, y: 0.0, width: 0.5, height: 1.0)],
+            annotationContext: activeContext
+        )
+        let croppedAnnotatedPx = RenderedPixels(croppedAnnotated, canvas: canvas, engine: engine)
+        let reprojectedSpot = croppedAnnotatedPx[0.50, 0.35]
+        let oldSpotAfterCrop = croppedAnnotatedPx[0.85, 0.35]
+        #expect(reprojectedSpot.r > 180 && reprojectedSpot.g > 180 && reprojectedSpot.b < 80)
+        #expect(oldSpotAfterCrop.g > 180 && oldSpotAfterCrop.r < 80)
+
+        // Layout change: slot moves to right half (x: 0.5, w: 0.5, h: 1.0, fit: .fit).
+        // Source (0.75, 0.35 top-left) inside an 80x80 source fitted into 40x80 (centered vertically at y: 20...60)
+        // lands at canvas x = 40 + 0.75*40 = 70 (0.875), y = 20 + 0.35*40 = 34 (0.425).
+        let shiftedLayout = CompositeLayout(
+            id: "test-right-half",
+            name: "Right Half",
+            number: 2,
+            slots: [
+                CompositeSlot(
+                    id: "focus",
+                    role: .focus,
+                    frame: CompositeRect(x: 0.5, y: 0.0, width: 0.5, height: 1.0),
+                    shape: .rectangle,
+                    fit: .fit,
+                    zOrder: 0
+                ),
+            ]
+        )
+        let shiftedAnnotated = CompositeRenderer.compose(
+            layout: shiftedLayout,
+            sources: [.focus: splitSource],
+            canvas: canvas,
+            annotationContext: activeContext
+        )
+        let shiftedPx = RenderedPixels(shiftedAnnotated, canvas: canvas, engine: engine)
+        let shiftedSpot = shiftedPx[0.875, 0.425]
+        let emptyLeft = shiftedPx[0.25, 0.50]
+        #expect(shiftedSpot.r > 180 && shiftedSpot.g > 180 && shiftedSpot.b < 80)
+        #expect(emptyLeft.r < 20 && emptyLeft.g < 20 && emptyLeft.b < 20)
+
+        // Hidden when source is not bound in the scene; empty annotations render identically to nil.
+        let hiddenContext = CompositeAnnotationRenderContext(
+            annotations: [CompositePlacedAnnotation(highlight)],
+            masterTimeSeconds: 0.5,
+            slotBindings: [:],
+            frameDurationSeconds: 1.0 / 30.0
+        )
+        let baselineClean = RenderedPixels(
+            CompositeRenderer.compose(layout: unborderedLayout, sources: [.focus: splitSource], canvas: canvas),
+            canvas: canvas,
+            engine: engine
+        )
+        let hiddenClean = RenderedPixels(
+            CompositeRenderer.compose(
+                layout: unborderedLayout,
+                sources: [.focus: splitSource],
+                canvas: canvas,
+                annotationContext: hiddenContext
+            ),
+            canvas: canvas,
+            engine: engine
+        )
+        #expect(hiddenClean == baselineClean)
+
+        // A half-size preview draws a callout at half its size, small text included.
+        let labelled = CompositeAnnotationRenderContext(
+            annotations: [
+                CompositePlacedAnnotation(CompositeAnnotation(
+                    id: "step", kind: .step, anchor: .canvas, startSeconds: 0, endSeconds: 2,
+                    rect: CompositeRect(x: 0.2, y: 0.4, width: 0.1, height: 0.2), label: "Open Settings",
+                    fadeInSeconds: 0, fadeOutSeconds: 0
+                ), stepNumber: 1),
+            ],
+            masterTimeSeconds: 0.5,
+            slotBindings: [:]
+        )
+        /// The box around everything drawn, as shares of the picture.
+        func drawnBox(width: Double, height: Double) -> CGRect {
+            let size = CGRect(x: 0, y: 0, width: width, height: height)
+            let pixels = RenderedPixels(
+                CompositeRenderer.compose(layout: unborderedLayout, sources: [:], canvas: size, annotationContext: labelled),
+                canvas: size, engine: engine
+            ).all
+            var box = CGRect.null
+            for (index, pixel) in pixels.enumerated() where pixel.r + pixel.g + pixel.b > 45 {
+                box = box.union(CGRect(x: index % Int(width), y: index / Int(width), width: 1, height: 1))
+            }
+            return CGRect(x: box.minX / width, y: box.minY / height, width: box.width / width, height: box.height / height)
+        }
+        let full = drawnBox(width: 1280, height: 720)
+        let half = drawnBox(width: 640, height: 360)
+        #expect(full.width > 0.15)
+        #expect(abs(full.minX - half.minX) < 0.005 && abs(full.width - half.width) < 0.008, "\(full) \(half)")
+        #expect(abs(full.minY - half.minY) < 0.008 && abs(full.height - half.height) < 0.012, "\(full) \(half)")
     }
 
     @Test func titleCardDrawsItsBackgroundTokensAndAlignment() throws {
@@ -447,5 +585,86 @@ struct CompositeRenderTestsMedia {
         #expect(speechLevel(1_000, pauseWindow) < 0.02)
         #expect(speechLevel(1_000, firstSpeech) > 0.05)
         #expect(speechLevel(1_000, secondSpeech) > 0.05)
+
+        // 5. Timed teaching annotation parity across preview, Save Frame (renderFrame), and movie export:
+        //    exact pixel match at first visible sample and last visible sample, and nothing just outside.
+        let timedCallout = CompositeAnnotation(
+            id: "hl-parity",
+            kind: .highlight,
+            anchor: .source(sourceID: "scr"),
+            startSeconds: 6.0 / 30.0,
+            endSeconds: 12.0 / 30.0,
+            rect: CompositeRect(x: 0.15, y: 0.15, width: 0.70, height: 0.70),
+            fadeInSeconds: 0.05,
+            fadeOutSeconds: 0.05,
+            style: CompositeAnnotationStyle(colorHex: "#FFFF00", strokeWidthFraction: 0.04, fillOpacity: 0.95)
+        )
+        let annotatedProject = project.addingAnnotation(timedCallout)
+        let annotatedPlan = try CompositePlanner.plan(annotatedProject, sourceDurations: durations)
+
+        func previewPixels(at t: CMTime, using activePlan: CompositePlan) throws -> RenderedPixels {
+            let state = try #require(activePlan.frameState(at: t))
+            let camFrame = try #require(try pool.frame(for: "cam", at: t))
+            let scrFrame = try #require(try pool.frame(for: "scr", at: t))
+            let ctx = CompositeAnnotationRenderContext.make(
+                plan: activePlan,
+                slotSamples: state.slotSamples,
+                masterTime: t
+            )
+            let composed = CompositeRenderer.compose(
+                layout: state.scene.layout,
+                sources: [.camera: camFrame, .focus: scrFrame, .background: bgCI],
+                canvas: canvas,
+                focusRegions: state.scene.focusRegionsByRole,
+                annotationContext: ctx
+            )
+            return RenderedPixels(composed, canvas: canvas, engine: engine)
+        }
+
+        let tBefore = CMTime(value: 5, timescale: 30)
+        let tFirst = CMTime(value: 6, timescale: 30)
+        let tPeak = CMTime(value: 9, timescale: 30)
+        let tLast = CMTime(value: 11, timescale: 30)
+        let tAfter = CMTime(value: 12, timescale: 30)
+
+        let baselineAtBefore = RenderedPixels(try await CompositeRender.renderFrame(plan: plan, at: tBefore, engine: engine), canvas: canvas, engine: engine)
+        let baselineAtFirst = RenderedPixels(try await CompositeRender.renderFrame(plan: plan, at: tFirst, engine: engine), canvas: canvas, engine: engine)
+        let baselineAtLast = RenderedPixels(try await CompositeRender.renderFrame(plan: plan, at: tLast, engine: engine), canvas: canvas, engine: engine)
+        let baselineAtAfter = RenderedPixels(try await CompositeRender.renderFrame(plan: plan, at: tAfter, engine: engine), canvas: canvas, engine: engine)
+
+        let offlineBefore = RenderedPixels(try await CompositeRender.renderFrame(plan: annotatedPlan, at: tBefore, engine: engine), canvas: canvas, engine: engine)
+        let offlineFirst = RenderedPixels(try await CompositeRender.renderFrame(plan: annotatedPlan, at: tFirst, engine: engine), canvas: canvas, engine: engine)
+        let offlineLast = RenderedPixels(try await CompositeRender.renderFrame(plan: annotatedPlan, at: tLast, engine: engine), canvas: canvas, engine: engine)
+        let offlineAfter = RenderedPixels(try await CompositeRender.renderFrame(plan: annotatedPlan, at: tAfter, engine: engine), canvas: canvas, engine: engine)
+
+        let previewBefore = try previewPixels(at: tBefore, using: annotatedPlan)
+        let previewFirst = try previewPixels(at: tFirst, using: annotatedPlan)
+        let previewLast = try previewPixels(at: tLast, using: annotatedPlan)
+        let previewAfter = try previewPixels(at: tAfter, using: annotatedPlan)
+
+        #expect(offlineBefore == previewBefore && offlineBefore == baselineAtBefore, "Nothing drawn just before start")
+        #expect(offlineFirst == previewFirst && offlineFirst != baselineAtFirst, "First visible sample must match preview and draw callout")
+        #expect(offlineLast == previewLast && offlineLast != baselineAtLast, "Last visible sample must match preview and draw callout")
+        #expect(offlineAfter == previewAfter && offlineAfter == baselineAtAfter, "Nothing drawn at or after end")
+
+        let annotatedExportURL = dir.appendingPathComponent("composite-annotated-out.mp4")
+        let annotatedExportResult = try await CompositeRender.export(plan: annotatedPlan, to: annotatedExportURL)
+        #expect(annotatedExportResult.videoFramesWritten == 18)
+
+        let annotatedOutPool = try await CompositionSourceReaderPool.open(
+            sources: [CompositionSourceDescriptor(slotID: "out", url: annotatedExportURL)],
+            engine: engine
+        )
+        defer { annotatedOutPool.close() }
+        let decodedPeak = try #require(try annotatedOutPool.frame(for: "out", at: tPeak))
+        let decodedBefore = try #require(try annotatedOutPool.frame(for: "out", at: tBefore))
+        let decodedAfter = try #require(try annotatedOutPool.frame(for: "out", at: tAfter))
+
+        let peakCenter = RenderedPixels(decodedPeak, canvas: canvas, engine: engine)[0.54, 0.50]
+        let beforeCenter = RenderedPixels(decodedBefore, canvas: canvas, engine: engine)[0.54, 0.50]
+        let afterCenter = RenderedPixels(decodedAfter, canvas: canvas, engine: engine)[0.54, 0.50]
+        #expect(peakCenter.r > 150 && peakCenter.g > 150 && peakCenter.b < 110, "Exported peak sample must show yellow highlight")
+        #expect(beforeCenter.g > beforeCenter.r + 50, "Exported sample before start must remain unannotated green")
+        #expect(afterCenter.g > afterCenter.r + 50, "Exported sample at end must remain unannotated green")
     }
 }

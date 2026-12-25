@@ -175,7 +175,7 @@ enum MediaVersionsCommands {
            seconds.isFinite, seconds > 0 {
             return CMTime(seconds: seconds, preferredTimescale: 600)
         }
-        let asset = AVURLAsset(url: url)
+        let asset = AVURLAsset(url: url.mediaFile)
         if let loaded = try? await asset.load(.duration), loaded.isNumeric, loaded > .zero {
             return loaded
         }

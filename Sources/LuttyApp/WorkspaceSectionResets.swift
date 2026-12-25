@@ -459,7 +459,7 @@ extension Workspace {
     // MARK: - Export
 
     var isExportOutputSettingsDefault: Bool {
-        exportAspect == .keep
+        exportAspect == defaultExportAspectForCurrentPreset
             && exportFill == .color
             && exportFillColor == "000000"
             && abs(exportMatteWidth - ProductionExport.defaultMatteWidth) < 1e-9
@@ -500,7 +500,8 @@ extension Workspace {
 
     func resetExportOutputSettings() {
         let defaultLocation = activeExportBaseTarget.defaultIncludeLocation
-        exportAspect = .keep
+        exportFramingIsAutomatic = true
+        exportAspect = defaultExportAspectForCurrentPreset
         exportFill = .color
         exportFillColor = "000000"
         exportMatteWidth = ProductionExport.defaultMatteWidth

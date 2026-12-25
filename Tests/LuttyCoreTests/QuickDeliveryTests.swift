@@ -186,11 +186,15 @@ struct QuickDeliveryTests {
                     let videoPreset = destination.preset(for: crop, isVideo: true)
                     let videoExts = try ProductionExport.outputExtensions(source: clip, preset: videoPreset.id, settings: videoPreset.settings)
                     #expect(videoExts == ["mp4"], "\(destination) \(String(describing: crop)) -> \(videoPreset)")
+                    if destination == .whatsApp {
+                        #expect(videoPreset.id == "whatsapp", "Style & Send WhatsApp video must use 720p whatsapp preset")
+                    }
                     let stillPreset = destination.preset(for: crop, isVideo: false)
                     let stillExts = try ProductionExport.outputExtensions(source: large, preset: stillPreset.id, settings: stillPreset.settings)
                     #expect(stillExts == ["jpg"], "\(destination) \(String(describing: crop)) -> \(stillPreset)")
                 }
             }
+            #expect(FinishDestination.whatsApp.detail.contains("720p") && !FinishDestination.whatsApp.detail.contains("480p"))
             #expect(FinishNoun.of(photos: 3, videos: 0) == .photos)
             #expect(FinishNoun.of(photos: 0, videos: 2) == .videos)
             #expect(FinishNoun.of(photos: 2, videos: 1) == .files)

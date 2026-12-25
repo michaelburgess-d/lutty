@@ -79,7 +79,9 @@ enum ExportRunner {
             let written = try staging.verifiedFile(output)
             var metadata = ["locationPolicy": recipe.location, "actualBytes": String(written.size)]
             if !warnings.isEmpty {
-                metadata["audioLoudnessWarning"] = warnings.joined(separator: "\n")
+                let joined = warnings.joined(separator: "\n")
+                metadata["warnings"] = joined
+                metadata["audioLoudnessWarning"] = joined
             }
             return .success(Output(metadata: metadata, identity: identity, deliveries: [delivery]))
         } catch {

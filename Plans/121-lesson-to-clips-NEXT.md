@@ -30,7 +30,7 @@ The valuable unit of a two-hour lesson is rarely the two hours. It is the twelve
 
 - A `ClipSequence` is a lightweight document (source identity + ordered ranges + titles + trim rules + export set) stored in the project beside the source's edit, referencing source time only. Rendering resolves each clip through the source's *existing* grade, timeline and audio edits first, then applies the clip's trim and cards — so improving the master grade and re-running updates every clip.
 - Title detection is analysis, cached through the shared analysis store (Plan 00): transcript segmentation from Plan 20, OCR via Vision, Moments from Plan 54. Each detector is optional; the plan states which evidence each clip's title came from.
-- Vertical variants reuse per-aspect crop variants and [Plan 72](72-unify-comic-split-screen-DEFER.md)/Unify framing where present; a subject-centred AutoFrame suggestion is offered per clip but never applied silently.
+- Vertical variants reuse per-aspect crop variants and Plan 72 (deferred)/Unify framing where present; a subject-centred AutoFrame suggestion is offered per clip but never applied silently.
 
 ## Implementation
 

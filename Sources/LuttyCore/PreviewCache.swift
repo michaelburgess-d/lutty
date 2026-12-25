@@ -2,6 +2,7 @@ import CoreImage
 import CryptoKit
 import Darwin
 import Foundation
+import LuttyFoundation
 import ImageIO
 import Metal
 
@@ -17,7 +18,7 @@ public struct PreviewCache: Sendable {
 
         /// Include the complete rendering recipe in variant for graded or cropped previews.
         public init(source: URL, variant: String, longEdge: Int, time: Double? = nil) throws {
-            let url = source.resolvingSymlinksInPath().standardizedFileURL
+            let url = source.mediaFile.resolvingSymlinksInPath().standardizedFileURL
             let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
             let values = [url.path,
                           (attributes[.systemNumber] as? NSNumber)?.stringValue ?? "",

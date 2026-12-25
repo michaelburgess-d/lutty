@@ -2,6 +2,7 @@
 @preconcurrency import CoreMedia
 import Foundation
 import LuttyAudio
+import LuttyFoundation
 
 /// Measures speech-only loudness and true peak per shot on a clip's original (unlevelled) audio
 /// and suggests conservative per-shot volumes (`Section.gainDB`) so speaking shots sit at a
@@ -450,7 +451,7 @@ public enum DialogueLevelling {
             throw LuttyError.message("Clip URL must be a local file URL.")
         }
 
-        let standardized = url.standardizedFileURL
+        let standardized = url.mediaFile.standardizedFileURL
         var unlevelled = timeline.withoutShotVolumes
         unlevelled.rippleDelete = true
 
