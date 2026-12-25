@@ -1022,7 +1022,8 @@ private struct MediaPatch: Sendable {
     }
 
     func apply(_ direction: EditDirection, to grade: inout Grade) -> Bool {
-        guard deltas.allSatisfy({ $0.field.value(in: grade) == (direction == .undo ? $0.after : $0.before) }) else {
+        // A file that comes back with an old look loses its link outside history, which must not block undo.
+        guard deltas.allSatisfy({ $0.field == .lookLink || $0.field.value(in: grade) == (direction == .undo ? $0.after : $0.before) }) else {
             return false
         }
         for delta in deltas {

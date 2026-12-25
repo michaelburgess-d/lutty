@@ -210,7 +210,7 @@ struct EditHistoryTests {
         _ = try linked.replay(.undo)
         #expect(files.allSatisfy { linked.grades[$0]?.lookLink == joined[asset]?.lookLink } && joined[asset]?.lookLink != nil)
 
-        // Finding 2: localising a shared layer detaches that file in the same step and spreads nothing.
+        // Localising a shared layer detaches that file in the same step and spreads nothing.
         let groupID = try #require(linked.grades[asset]?.lookLink)
         let beforeMask = try #require(linked.grades[other])
         var afterMask = beforeMask
@@ -236,7 +236,7 @@ struct EditHistoryTests {
         }
         #expect(timedSpread.isEmpty && timedBatch[0].after.lookLink == nil)
 
-        // Finding 3 (core): propagating rewrites an in-batch member whose own grade did not change (e.g. moments only).
+        // Propagating rewrites an in-batch member whose own grade did not change (e.g. moments only).
         let moment = try makeMoments()
         let beforeLead = try #require(linked.grades[asset])
         var afterLead = beforeLead
@@ -260,7 +260,7 @@ struct EditHistoryTests {
         #expect(try linked.replay(.undo).grades.count == 3)
         #expect(linked.grades[other]?.styleLayers.first?.strength == 1)
 
-        // Finding 4: applying keeps each local layer after the same number of shared layers (or after the last one).
+        // Applying keeps each local layer after the same number of shared layers (or after the last one).
         var targetOrder = Grade()
         targetOrder.styleLayers = [
             StyleLayerDecision(name: "Top", styleKey: "cool", mask: .brush),
@@ -279,7 +279,7 @@ struct EditHistoryTests {
         oneShared.styleLayers = [StyleLayerDecision(name: "New1", styleKey: "warm")]
         #expect(LinkedLooks.applying(from: oneShared, to: targetOrder).styleLayers.map(\.name) == ["Top", "New1", "Mid", "Bot"])
 
-        // Finding 5: a target local layer sharing an id with an incoming shared layer gets a fresh id.
+        // A target local layer sharing an id with an incoming shared layer gets a fresh id.
         let collidingID = UUID()
         var incomingColliding = Grade()
         incomingColliding.styleLayers = [StyleLayerDecision(id: collidingID, name: "Shared", styleKey: "warm")]
@@ -291,7 +291,7 @@ struct EditHistoryTests {
         #expect(resolvedCollision.styleLayers.first(where: { $0.name == "Shared" })?.id == collidingID)
         #expect(resolvedCollision.styleLayers.first(where: { $0.name == "Masked" })?.id != collidingID)
 
-        // Finding 6: styles and lookLink changes on the same file conflict in both directions.
+        // Styles and lookLink changes on the same file conflict in both directions.
         var conflictSession = Session()
         var styledOnly = Grade()
         styledOnly.styleLayers = [StyleLayerDecision(name: "Warm", styleKey: "warm")]
@@ -303,6 +303,10 @@ struct EditHistoryTests {
                                                 label: "Link Look", scope: .styles)
         #expect(!conflictSession.history.availability(.undo, scope: .styles, target: styleFirst).canApply)
         #expect(conflictSession.history.availability(.undo, scope: .styles, target: linkSecond).canApply)
+        // A file that came back with an old look has lost its link since, and undo still works.
+        conflictSession.grades[asset]?.lookLink = nil
+        #expect(try conflictSession.replay(.undo).grades.count == 1)
+        #expect(conflictSession.grades[asset]?.styleLayers == styledOnly.styleLayers)
         var reverseConflict = Session()
         var linkedOnly = Grade()
         linkedOnly.lookLink = groupID
@@ -314,7 +318,7 @@ struct EditHistoryTests {
                                    label: "Style", scope: .styles)
         #expect(!reverseConflict.history.availability(.undo, scope: .styles, target: linkFirst).canApply)
 
-        // Finding 7: returning files with stale shared looks lose their link; reloaded copies of the same style match.
+        // Returning files with stale shared looks lose their link; reloaded copies of the same style match.
         let lutURL = FileManager.default.temporaryDirectory.appending(path: "lutty-linked-\(UUID().uuidString).cube")
         defer { try? FileManager.default.removeItem(at: lutURL) }
         try """
