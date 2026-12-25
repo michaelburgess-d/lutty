@@ -18,6 +18,7 @@ final class MomentsController: ObservableObject {
     @Published private(set) var paused = false
     @Published private(set) var completedCount = 0
     @Published private(set) var totalCount = 0
+    @Published private(set) var pauseDetail: String?
     @Published var playMomentsOnly = false
     @Published private(set) var revision = 0
 
@@ -315,6 +316,7 @@ final class MomentsController: ObservableObject {
         running = false
         paused = false
         currentPauseReason = nil
+        pauseDetail = nil
         if !restarting && wasRunning && workspace?.folderAnalyzeSetting == true {
             workspace?.scheduleFolderAnalyze()
         }
@@ -336,6 +338,7 @@ final class MomentsController: ObservableObject {
         running = true
         paused = false
         currentPauseReason = nil
+        pauseDetail = nil
         completedCount = 0
         totalCount = videos.count
 
@@ -483,6 +486,7 @@ final class MomentsController: ObservableObject {
             self.running = false
             self.paused = false
             self.currentPauseReason = nil
+            self.pauseDetail = nil
             self.analysisTask = nil
 
             let summary: String
@@ -516,21 +520,29 @@ final class MomentsController: ObservableObject {
 
     private func applyPauseState(_ state: BackgroundAnalysisGate.PauseState) {
         let shouldBePaused = state.isPaused
-        let stateChanged = paused != shouldBePaused || currentPauseReason != state.reason
+        let previousReason = currentPauseReason
+        let stateChanged = paused != shouldBePaused || currentPauseReason != state.reason || pauseDetail != state.statusLine
         paused = shouldBePaused
         currentPauseReason = state.reason
+        pauseDetail = state.statusLine
         guard let delayedJob else { return }
         if let reason = state.reason {
             delayedJob.markPaused(reason: reason)
-        } else if state.exportBusy {
-            delayedJob.update(detail: "Paused while exporting", completed: completedCount, total: totalCount)
+        } else if let busyDetail = state.statusLine {
+            if previousReason != nil {
+                delayedJob.markResumed(detail: busyDetail)
+            }
+            delayedJob.update(detail: busyDetail, completed: completedCount, total: totalCount)
         } else if stateChanged {
-            delayedJob.markResumed(detail: jobDetailText())
+            let detail = jobDetailText()
+            delayedJob.markResumed(detail: detail)
+            delayedJob.update(detail: detail, completed: completedCount, total: totalCount)
         }
     }
 
     private func jobDetailText() -> String {
         if let currentPauseReason { return currentPauseReason.statusLine }
+        if let pauseDetail { return pauseDetail }
         if paused { return "Paused while exporting" }
         return "\(completedCount) of \(totalCount)"
     }

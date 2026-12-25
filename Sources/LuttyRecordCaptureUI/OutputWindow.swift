@@ -105,6 +105,12 @@ package final class StreamOutputWindowController {
 
     package var isOpen: Bool { window != nil }
 
+    /// True when the active output window is still open and on screen (or miniaturised) after waking from sleep.
+    package var isOutputWindowPresent: Bool {
+        guard let window else { return false }
+        return window.isVisible || window.isMiniaturized
+    }
+
     deinit {
         teardownBox.tearDownFromDeinit()
     }

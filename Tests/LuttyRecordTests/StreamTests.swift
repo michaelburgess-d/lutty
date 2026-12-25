@@ -286,5 +286,22 @@ struct StreamTests {
         // The notice names the screen or window in plain words.
         let notice = ScreenFeedNotice(sourceName: "VS Code — App.swift", reason: "Screen sharing was stopped.")
         #expect(notice.message == "VS Code — App.swift stopped showing. Screen sharing was stopped.")
+
+        // After waking while on air, missing outputs go off air with the matching off-air notice.
+        let virtualRoute = StreamOutputRoute.virtualDisplay(
+            displayID: 81_001, name: "Lutty Stream", size: .fullHD, frameRate: .fps30
+        )
+        #expect(UnexpectedOffAir.afterWake(route: virtualRoute, onlineDisplayIDs: [81_001], outputWindowOpen: true) == nil)
+        #expect(UnexpectedOffAir.afterWake(route: virtualRoute, onlineDisplayIDs: [], outputWindowOpen: true) == .virtualDisplayClosed)
+        #expect(UnexpectedOffAir.afterWake(route: virtualRoute, onlineDisplayIDs: [81_001], outputWindowOpen: false) == .virtualDisplayClosed)
+
+        let realRoute = StreamOutputRoute.realDisplay(displayID: 81_002, name: "Studio Display", actualSize: .qhd)
+        #expect(UnexpectedOffAir.afterWake(route: realRoute, onlineDisplayIDs: [81_002], outputWindowOpen: true) == nil)
+        #expect(UnexpectedOffAir.afterWake(route: realRoute, onlineDisplayIDs: [], outputWindowOpen: true)
+            == .outputFailed("Studio Display isn’t connected."))
+
+        let windowRoute = StreamOutputRoute.outputWindow(size: .fullHD)
+        #expect(UnexpectedOffAir.afterWake(route: windowRoute, onlineDisplayIDs: [], outputWindowOpen: true) == nil)
+        #expect(UnexpectedOffAir.afterWake(route: windowRoute, onlineDisplayIDs: [], outputWindowOpen: false) == .outputWindowClosed)
     }
 }

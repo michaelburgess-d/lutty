@@ -174,6 +174,31 @@ public enum CaptureDeviceResolver {
         return Resolution(deviceID: nil,
                           missing: MissingDevice(stream: stream, id: wantedID, name: knownNames[wantedID]))
     }
+
+    /// Resolves a live device refresh. While on air, the camera never switches to another device unasked —
+    /// even when no explicit camera choice was saved yet.
+    public static func resolveRefresh(
+        _ stream: RecordStreamKind,
+        currentID: String?,
+        missingID: String?,
+        neverChosen: Bool,
+        isOnAir: Bool,
+        connected: [RecordCaptureDeviceDescriptor],
+        knownNames: [String: String] = [:]
+    ) -> Resolution {
+        if let missingID {
+            return resolve(stream, wantedID: missingID, wantsNone: false, connected: connected, knownNames: knownNames)
+        }
+        if stream == .camera, isOnAir {
+            guard let currentID else { return Resolution(deviceID: nil, missing: nil) }
+            return resolve(stream, wantedID: currentID, wantsNone: false, connected: connected, knownNames: knownNames)
+        }
+        if neverChosen {
+            return resolve(stream, wantedID: nil, wantsNone: false, connected: connected, knownNames: knownNames)
+        }
+        guard let currentID else { return Resolution(deviceID: nil, missing: nil) }
+        return resolve(stream, wantedID: currentID, wantsNone: false, connected: connected, knownNames: knownNames)
+    }
 }
 
 // MARK: - A source lost during a take

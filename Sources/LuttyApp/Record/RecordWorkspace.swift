@@ -629,17 +629,25 @@ private enum RecordStartRequest {
     case quickCapture(QuickCaptureMode, CGWindowID?)
 }
 
-/// Lets views that outlive the Record tab, such as the top strip, notice when recording is first used.
+/// Lets views and background work outside the Record tab observe live state without loading `RecordWorkspace`.
 @MainActor
 final class LiveRecordLink: ObservableObject {
     static let shared = LiveRecordLink()
     private(set) weak var record: RecordWorkspace?
+    /// Non-nil while Lutty is on air or recording. Reading this never instantiates `RecordWorkspace`.
+    @Published private(set) var pauseReason: LiveActivityPause?
     private init() {}
 
     fileprivate func attach(_ record: RecordWorkspace) {
         self.record = record
+        update(from: record)
         // A view can be what creates the workspace, so tell the others after that update has finished.
         Task { @MainActor in self.objectWillChange.send() }
+    }
+
+    func update(from record: RecordWorkspace) {
+        let next = LiveActivityPause.current(isOnAir: record.stream.isOnAir, recording: record.liveState.recording)
+        if pauseReason != next { pauseReason = next }
     }
 }
 
@@ -812,6 +820,7 @@ final class RecordWorkspace: ObservableObject {
             if !loadingSetup {
                 stream.syncFromRecordState()
             }
+            LiveRecordLink.shared.update(from: self)
             refreshMonitors()
             MenuBarCompanion.shared.refreshFromRecord()
         }
@@ -1254,6 +1263,8 @@ final class RecordWorkspace: ObservableObject {
     private let screenSharingPicker = RecordScreenSharingPickerController()
     private let globalHotKeys = RecordGlobalHotKeys()
     private let cleanupStorage = CleanupStorage()
+    private var sleepHandler: DeskSleep?
+    private var holdsRecordingSleepGuard = false
     private var coordinator: RecordLiveCaptureCoordinator?
     private var activePlan: RecordPlan?
     /// The take number the coordinator gave the recording, once it started.
@@ -1325,6 +1336,14 @@ final class RecordWorkspace: ObservableObject {
             .sink { [weak self] _ in
                 self?.objectWillChange.send()
                 MenuBarCompanion.shared.refreshFromRecord()
+            }
+            .store(in: &streamCancellables)
+        cameraPreview.$failure.removeDuplicates().dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] failure in
+                MainActor.assumeIsolated {
+                    self?.stream.handleCameraPreviewFailure(failure)
+                }
             }
             .store(in: &streamCancellables)
         composite.onOutputChanged = { [weak self] output in
@@ -1404,6 +1423,17 @@ final class RecordWorkspace: ObservableObject {
 
     private var hasSelectedScreen: Bool {
         screen == .picker ? pickerScreenFilter != nil : screen != .none
+    }
+
+    /// What kind of screen target is currently chosen (display, window, or application), or `nil` when none is.
+    var selectedScreenTargetKind: RecordDeviceMetadata.ScreenTargetKind? {
+        switch screen {
+        case .none: nil
+        case .picker: pickerScreenFilter?.targetKind
+        case .display: .display
+        case .window: .window
+        case .application: .application
+        }
     }
 
     var hasAnySource: Bool { cameraID != nil || microphoneID != nil || hasSelectedScreen }
@@ -1688,7 +1718,7 @@ final class RecordWorkspace: ObservableObject {
 
     /// On a fresh setup with no user override yet, matches layout to chosen sources (UX-111).
     private func autoMatchLayoutIfNeeded() {
-        guard !hasUserChosenLayout, !hasCustomizedActiveLayout else { return }
+        guard !hasUserChosenLayout, !hasCustomizedActiveLayout, !stream.isOnAir, phase == .idle else { return }
         let target: String
         if cameraID != nil && !hasSelectedScreen {
             target = "camera"
@@ -3358,31 +3388,50 @@ final class RecordWorkspace: ObservableObject {
     }
 
     /// Lists cameras and microphones again, keeping each choice. A chosen device that has gone is never replaced:
-    /// `missingDevices` says so until it returns. A recording in progress keeps its devices (its fault shows instead).
+    /// `missingDevices` says so until it returns. A recording in progress keeps its devices unless on air after
+    /// its recorded camera ended, in which case the returning camera can feed the live broadcast again.
     func refreshDevices(saved: RecordPreferences? = nil) {
         devicesLoaded = true
         cameras = discovery.devices(for: .camera).filter(\.isConnected)
         microphones = discovery.devices(for: .microphone).filter(\.isConnected)
         RecordDevicePreferenceStore.rememberDeviceNames(cameras + microphones)
-        guard phase == .idle || phase == .review || saved != nil else { return }
+        let canResolveAll = phase == .idle || phase == .review || saved != nil
+        let canResolveLiveCamera = !canResolveAll && stream.isOnAir && recordedCameraEnded
+        guard canResolveAll || canResolveLiveCamera else { return }
         let names = RecordDevicePreferenceStore.deviceNames
         let camera = resolveDevice(.camera, saved: saved.map(\.camera), current: cameraID, in: cameras, names: names)
-        let microphone = resolveDevice(.microphone, saved: saved.map(\.microphone), current: microphoneID,
-                                       in: microphones, names: names)
         let before = missingDevices
-        var missing: [RecordStreamKind: MissingDevice] = [:]
+        var missing = before
         missing[.camera] = camera.missing
-        missing[.microphone] = microphone.missing
+        let microphone: CaptureDeviceResolver.Resolution?
+        if canResolveAll {
+            let resolvedMic = resolveDevice(.microphone, saved: saved.map(\.microphone), current: microphoneID,
+                                            in: microphones, names: names)
+            missing[.microphone] = resolvedMic.missing
+            microphone = resolvedMic
+        } else {
+            microphone = nil
+        }
+        if before[.camera] != nil, missing[.camera] == nil {
+            dismissedNoticeIDs.remove(RecordNotice.missingID(.camera))
+        }
         if missing != before { missingDevices = missing }
+        // Tell Stream before clearing `cameraID` so readiness and notices update together without double announcements.
+        if saved == nil, stream.isOnAir, let lostCamera = missing[.camera], lostCamera != before[.camera] {
+            dismissedNoticeIDs.remove(RecordNotice.missingID(.camera))
+            stream.cameraLostWhileOnAir(lostCamera)
+        }
         resolvingDevices = true
         if cameraID != camera.deviceID { cameraID = camera.deviceID }
-        if microphoneID != microphone.deviceID { microphoneID = microphone.deviceID }
+        if let microphone, microphoneID != microphone.deviceID { microphoneID = microphone.deviceID }
         resolvingDevices = false
         // At launch the notice in Record is enough. A device that goes while Lutty is open is said at once.
         guard saved == nil else { return }
-        for stream in [RecordStreamKind.camera, .microphone] {
-            guard let device = missing[stream], device != before[stream] else { continue }
-            announceMissing(stream, device.message)
+        let streamsToReport: [RecordStreamKind] = canResolveAll ? [.camera, .microphone] : [.camera]
+        for kind in streamsToReport {
+            guard let device = missing[kind], device != before[kind] else { continue }
+            if kind == .camera, stream.isOnAir { continue }
+            announceMissing(kind, device.message)
         }
     }
 
@@ -3396,17 +3445,22 @@ final class RecordWorkspace: ObservableObject {
     private func resolveDevice(_ stream: RecordStreamKind, saved: String??, current: String?,
                                in devices: [RecordCaptureDeviceDescriptor],
                                names: [String: String]) -> CaptureDeviceResolver.Resolution {
+        if let saved {
+            let wantsNone = saved == RecordPreferences.none
+            return CaptureDeviceResolver.resolve(stream, wantedID: wantsNone ? nil : saved, wantsNone: wantsNone,
+                                                 connected: devices, knownNames: names)
+        }
         let preferences = LuttySettings.shared.record
         let neverChosen = (stream == .camera ? preferences.camera : preferences.microphone) == nil
-        let wanted: String?
-        if let saved {
-            wanted = saved
-        } else {
-            wanted = missingDevices[stream]?.id ?? (neverChosen ? nil : current ?? RecordPreferences.none)
-        }
-        let wantsNone = wanted == RecordPreferences.none
-        return CaptureDeviceResolver.resolve(stream, wantedID: wantsNone ? nil : wanted, wantsNone: wantsNone,
-                                             connected: devices, knownNames: names)
+        return CaptureDeviceResolver.resolveRefresh(
+            stream,
+            currentID: current,
+            missingID: missingDevices[stream]?.id,
+            neverChosen: neverChosen,
+            isOnAir: self.stream.isOnAir,
+            connected: devices,
+            knownNames: names
+        )
     }
 
     /// Picking a device replaces the missing one as the person's choice.
@@ -3682,38 +3736,45 @@ final class RecordWorkspace: ObservableObject {
                 }
             })
         }
-        // Forced sleep (lid close or Apple Menu › Sleep) interrupts hardware; finalize cleanly before sleep.
+        // Forced sleep (lid close or Apple Menu › Sleep) interrupts hardware; hold sleep back until files finish.
+        sleepHandler = DeskSleep { [weak self] in
+            await self?.finishRecordingForSleep()
+        }
         let workspaceCenter = NSWorkspace.shared.notificationCenter
         cleanupStorage.addWorkspaceObserver(workspaceCenter.addObserver(
-            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                switch self.phase {
-                case .recording:
-                    Task { @MainActor [weak self] in
-                        await self?.stopRecording(
-                            interruption: RecordInterruption(
-                                reason: .systemSleep,
-                                detail: "The Mac went to sleep."))
-                    }
-                case .starting:
-                    let startupTask = self.flowTask
-                    Task { @MainActor [weak self] in
-                        await startupTask?.value
-                        guard let self, self.phase == .recording else { return }
-                        await self.stopRecording(
-                            interruption: RecordInterruption(
-                                reason: .systemSleep,
-                                detail: "The Mac went to sleep."))
-                    }
-                case .preparing, .countdown:
-                    self.cancelCountdown()
-                default:
-                    break
-                }
+                self?.stream.verifyOutputAfterWake()
             }
         })
+    }
+
+    /// Stops and finishes an active recording before macOS completes a forced sleep.
+    /// Invoked via `DeskSleep`, which holds sleep back until this returns (up to macOS's 30-second limit).
+    private func finishRecordingForSleep() async {
+        switch phase {
+        case .recording:
+            await stopRecording(
+                interruption: RecordInterruption(
+                    reason: .systemSleep,
+                    detail: "The Mac went to sleep."))
+        case .starting:
+            let startupTask = flowTask
+            await startupTask?.value
+            if phase == .recording {
+                await stopRecording(
+                    interruption: RecordInterruption(
+                        reason: .systemSleep,
+                        detail: "The Mac went to sleep."))
+            }
+        case .finalising:
+            await stopTask?.value
+        case .preparing, .countdown:
+            cancelCountdown()
+        case .idle, .review:
+            break
+        }
     }
 
     // MARK: Live meter and camera preview
@@ -3787,6 +3848,7 @@ final class RecordWorkspace: ObservableObject {
             screenAuthorizedOrPicker: screenAuthorizedOrPicker,
             streamPreviewActive: section == .stream,
             streamOnAir: stream.isOnAir,
+            recordedCameraEnded: recordedCameraEnded,
             recordedScreenEnded: recordedScreenEnded
         )
         let decision = RecordMonitorPolicy.evaluate(input)
@@ -3881,6 +3943,26 @@ final class RecordWorkspace: ObservableObject {
         if (decision.camera == .run || decision.screen == .run) && (stream.isOnAir || section == .stream) {
             stream.attachPreviewTaps()
         }
+    }
+
+    /// Whether the take being recorded has lost its camera. The take's own capture feeds Stream until then.
+    private(set) var recordedCameraEnded = false
+
+    /// Whether Stream gets the camera from the live preview, rather than from the take being recorded.
+    var previewOwnsCameraFeed: Bool {
+        switch phase {
+        case .idle, .review: true
+        case .recording, .finalising: recordedCameraEnded
+        case .preparing, .countdown, .starting: false
+        }
+    }
+
+    /// Why the camera can't be changed now. While on air, a lost recorded camera can be replaced for the broadcast.
+    var cameraSetupLockedReason: String? {
+        if stream.isOnAir, recordedCameraEnded, phase == .recording || phase == .finalising {
+            return nil
+        }
+        return setupLockedReason
     }
 
     /// Whether the take being recorded has lost its screen. The take's own capture feeds Stream until then.
@@ -4453,6 +4535,7 @@ final class RecordWorkspace: ObservableObject {
     private func beginCapture() async {
         phase = .starting
         faults = []
+        recordedCameraEnded = false
         recordedScreenEnded = false
         acknowledgedFaultIDs = []
         resetMutedSpeech()
@@ -4575,7 +4658,8 @@ final class RecordWorkspace: ObservableObject {
             frozenCameraFrame = nil
             frozenScreenFrame = nil
             phase = .recording
-            beginSleepGuard()
+            holdsRecordingSleepGuard = true
+            syncSleepGuard()
             let cueProfile = LuttySettings.shared.record.globalCues ?? RecordGlobalCueProfile()
             globalHotKeys.start(profile: cueProfile) { [weak self] action in
                 self?.handleGlobalCue(action)
@@ -4672,7 +4756,8 @@ final class RecordWorkspace: ObservableObject {
                 }.value
             }
             self.coordinator = nil
-            self.endSleepGuard()
+            self.holdsRecordingSleepGuard = false
+            self.syncSleepGuard()
             self.pickerExclusionForRecording = false
             self.updatePickerWindowExclusion()
             self.controls.hide()
@@ -4759,6 +4844,8 @@ final class RecordWorkspace: ObservableObject {
             await activeStop.value
         }
         stream.goOffAirSynchronously()
+        holdsRecordingSleepGuard = false
+        syncSleepGuard()
         reviewPlayback.pause()
         reviewPlayer?.pause()
         composite.pause()
@@ -4910,6 +4997,11 @@ final class RecordWorkspace: ObservableObject {
         }
         MenuBarCompanion.shared.refreshFromRecord()
         controls.refresh()
+        if !recordedCameraEnded, !live.contains(.camera),
+           let cameraFault = faults.last(where: { $0.stream == .camera }) {
+            recordedCameraEnded = true
+            handleRecordedCameraEnded(reason: cameraFault.reason)
+        }
         if !recordedScreenEnded, !live.contains(.screen), faults.contains(where: { $0.stream == .screen }) {
             recordedScreenEnded = true
             stream.recordedScreenEnded()
@@ -4921,6 +5013,25 @@ final class RecordWorkspace: ObservableObject {
                                              detail: "Every source stopped."),
             message: "Every source stopped recording, so Lutty ended the take"
                 + (cause.map { ": \(Self.interruptionText($0))." } ?? "."))
+    }
+
+    /// Removes a camera lost mid-recording from what people see on air and remembers it in `missingDevices`.
+    private func handleRecordedCameraEnded(reason: RecordInterruptionReason?) {
+        guard stream.isOnAir else { return }
+        let lostID = cameraID
+        let lostName = selectedCamera?.name ?? lostID.flatMap { RecordDevicePreferenceStore.deviceNames[$0] }
+        cameras = discovery.devices(for: .camera).filter(\.isConnected)
+        if let lostID {
+            let missing = MissingDevice(stream: .camera, id: lostID, name: lostName)
+            missingDevices[.camera] = missing
+            dismissedNoticeIDs.remove(RecordNotice.missingID(.camera))
+            stream.recordedCameraEnded(missing: missing, reason: reason)
+            resolvingDevices = true
+            cameraID = nil
+            resolvingDevices = false
+        } else {
+            stream.recordedCameraEnded(missing: missingDevices[.camera], reason: reason)
+        }
     }
 
     /// Keep Recording: the person has seen the problem. The take still counts as having one.
@@ -5030,11 +5141,20 @@ final class RecordWorkspace: ObservableObject {
         observedBytesPerMinute = bestRate.isFinite && bestRate > 0 ? bestRate : nil
     }
 
-    private func beginSleepGuard() {
+    func syncSleepGuard() {
+        LiveRecordLink.shared.update(from: self)
+        if let reason = SleepGuardPolicy.reason(isRecording: holdsRecordingSleepGuard, isOnAir: stream.isOnAir) {
+            beginSleepGuard(reason: reason)
+        } else {
+            endSleepGuard()
+        }
+    }
+
+    private func beginSleepGuard(reason: String) {
         guard !cleanupStorage.hasSleepActivity() else { return }
         let activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .idleSystemSleepDisabled, .idleDisplaySleepDisabled],
-            reason: "Lutty is recording")
+            reason: reason)
         cleanupStorage.setSleepActivity(activity)
     }
 
@@ -5893,6 +6013,7 @@ extension RecordWorkspace {
     /// previews. Never stops an active recording — project close blocks on that first.
     func resetForProjectSwitch() {
         stream.goOffAirSynchronously()
+        syncSleepGuard()
         stream.stopContentPlayback()
         stream.detachPreviewTaps()
         composite.pause()

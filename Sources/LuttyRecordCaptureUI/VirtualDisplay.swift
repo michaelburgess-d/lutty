@@ -602,6 +602,27 @@ package final class StreamDisplayBackend: StreamDisplayProvider, @unchecked Send
         }
     }
 
+    /// Returns all currently online display IDs (physical and virtual) that have non-empty bounds.
+    package func onlineDisplayIDsWithValidBounds() -> Set<CGDirectDisplayID> {
+        var displayCount: UInt32 = 0
+        guard CGGetOnlineDisplayList(0, nil, &displayCount) == .success, displayCount > 0 else {
+            return []
+        }
+        var buffer = [CGDirectDisplayID](repeating: 0, count: Int(displayCount))
+        var retrievedCount: UInt32 = 0
+        guard CGGetOnlineDisplayList(displayCount, &buffer, &retrievedCount) == .success else {
+            return []
+        }
+        var ids: Set<CGDirectDisplayID> = []
+        for displayID in buffer.prefix(Int(retrievedCount)) {
+            let bounds = CGDisplayBounds(displayID)
+            if !bounds.isEmpty, bounds.width > 0, bounds.height > 0 {
+                ids.insert(displayID)
+            }
+        }
+        return ids
+    }
+
     // MARK: - Private Helpers
 
     private func destroyActiveVirtualDisplay() {

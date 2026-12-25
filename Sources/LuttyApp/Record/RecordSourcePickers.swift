@@ -36,7 +36,7 @@ struct RecordDevicePicker: View {
                 choices: [LuttyChoice(RecordPreferences.none, "None")]
                     + [missing].compactMap { $0 }.map { LuttyChoice($0.id, "\($0.name ?? "Your last \(stream.sourceTitle.lowercased())") (not connected)") }
                     + devices.map { LuttyChoice($0.id, $0.name) },
-                disabledReason: record.setupLockedReason)
+                disabledReason: device == .camera ? record.cameraSetupLockedReason : record.setupLockedReason)
             if chosen != nil, !allowed {
                 RecordPermissionRow(record: record, stream: stream, showsButton: asksForAccess)
             }

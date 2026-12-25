@@ -333,7 +333,7 @@ struct MediaPanel: View {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
                     Text(moments.paused
-                         ? "Paused while playing or exporting"
+                         ? (moments.pauseDetail ?? "Paused while playing or exporting")
                          : "Analysing moments \(moments.completedCount) of \(moments.totalCount)…")
                         .font(LuttyTheme.secondaryFont)
                         .foregroundStyle(LuttyTheme.secondary)
