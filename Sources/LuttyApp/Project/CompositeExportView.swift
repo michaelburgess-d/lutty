@@ -428,8 +428,8 @@ struct CompositeExportView: View {
             LuttyBanner(
                 severity: .warning,
                 message: missing.count == 1
-                    ? "1 source file is missing. Put it back where it was, or remove the source and add it again."
-                    : "\(missing.count) source files are missing. Put them back where they were, or remove those sources and add them again.",
+                    ? "1 source file is missing. Find it in Sources, or remove that source."
+                    : "\(missing.count) source files are missing. Find them in Sources, or remove those sources.",
                 actionTitle: "Open Sources",
                 action: {
                     workspace.openCompositeTab()

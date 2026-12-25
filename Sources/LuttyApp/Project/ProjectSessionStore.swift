@@ -101,6 +101,8 @@ final class ProjectSessionStore {
     /// Missing files relinked since this project opened. Opening a project takes a moment, so its Reel and Composite may
     /// only be read after one of them.
     @ObservationIgnored var relinks = ProjectPathRemap()
+    /// What Undo and Redo need to put a relinked file back, by the path of the missing one.
+    @ObservationIgnored var relinkedFiles: [String: RelinkedFile] = [:]
     /// What failed while this project was open, in the words given to `FailureText`. It is over once the project closes.
     @ObservationIgnored var failedActions: Set<String> = []
     /// Files the project lists that aren't in the Media Tray, so saving doesn't drop them.
@@ -222,6 +224,7 @@ final class ProjectSessionStore {
         unresolvedMedia = UnresolvedProjectMedia()
         mountID = UUID()
         relinks = ProjectPathRemap()
+        relinkedFiles = [:]
         activeProject = nil
         preparedMediaRefs = nil
     }

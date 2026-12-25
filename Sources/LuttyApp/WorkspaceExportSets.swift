@@ -368,6 +368,7 @@ extension Workspace {
             exportJobs[index].status = .waiting
             exportJobs[index].error = nil
             exportJobs[index].remaining = nil
+            exportJobs[index].deliveries = []
         }
         ensureExportGroupBackgroundJob(groupID)
         syncExportGroupBackgroundJob(groupID, allowFractionDecrease: true)
@@ -421,6 +422,8 @@ extension Workspace {
                 }
             }
             let allOutputs = doneJobs.flatMap { [$0.destination] + ($0.coverOutput.map { [$0] } ?? []) }
+            let allDeliveries = doneJobs.flatMap(\.deliveries)
+            let allExportWarnings = doneJobs.flatMap(\.warnings)
             let primaryOutputURL = allOutputs.first
             let totalBytes = doneJobs.compactMap(\.actualBytes).reduce(Int64(0), +)
             let warningCount = doneJobs.reduce(0) { $0 + $1.warnings.count }
@@ -499,7 +502,9 @@ extension Workspace {
                 remaining: effectiveRemaining,
                 outputURL: finalState == .completed ? primaryOutputURL : nil,
                 attachment: attachment,
-                actions: actions
+                actions: actions,
+                deliveries: allDeliveries,
+                exportWarnings: allExportWarnings
             )
         } else if summary.renderingCount > 0 {
             let detail = activeDetail.map { "\(summary.statusText) · \($0)" } ?? summary.statusText

@@ -198,6 +198,8 @@ enum PaletteCommand: Sendable {
     case goToTime
     /// Runs a Media › Collections command.
     case collection(CollectionPaletteCommand)
+    /// Opens the Activity delivery report for the most recent completed export.
+    case inspectLastExport
 }
 
 struct PaletteMediaSource: Equatable, Sendable {
@@ -642,7 +644,7 @@ extension Workspace {
             return [.openFolder, .importMedia, .importStyles, .fullScreenPreview, .openSegmentSpeed, .pasteEditsSpecial, .showHistory, .focusSearch,
                     .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch, .openModels, .openCamera, .styleAndSend].contains(action)
         case .recentFolder, .control, .inspectorSection, .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew,
-             .findFrames, .goToTime:
+             .findFrames, .goToTime, .inspectLastExport:
             // A jump needs the palette gone to show the control, setting or help view it opens.
             return true
         case .collection(let command):
@@ -862,6 +864,8 @@ extension Workspace {
             case .repeatPicture:
                 collections.repeatPlacement()
             }
+        case .inspectLastExport:
+            inspectLastExport()
         }
         return nil
     }
@@ -1238,6 +1242,8 @@ extension Workspace {
                 guard collectionsActive, collections.currentPlacement != nil else { return "Select a picture in Collections first" }
                 return nil
             }
+        case .inspectLastExport:
+            return jobs.latestInspectableExportJobID == nil ? "Export a file first" : nil
         }
     }
 
@@ -1488,6 +1494,18 @@ extension Workspace {
             )
             entries.append((entry, .collection(command)))
         }
+        let inspectLastExportEntry = PaletteEntry(
+            id: "action.inspectLastExport",
+            kind: .action,
+            title: "Inspect Last Export",
+            keywords: [
+                "inspect last export", "inspect", "check export", "delivery report", "see report",
+                "verify export", "fault", "activity",
+            ],
+            suggestedAction: "Open",
+            disabledReason: paletteUnavailableReason(.inspectLastExport)
+        )
+        entries.append((inspectLastExportEntry, .inspectLastExport))
 
         externalViewer.refreshDisplays()
         let secondaryDisplays = externalViewer.availableSecondaryDisplays

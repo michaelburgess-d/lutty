@@ -316,6 +316,7 @@ struct LuttyCLI {
             return try AutomationCommands.setGraph(command)
         case "export presets": return try ExportPresetCommands.list(command)
         case "export preset": return try ExportPresetCommands.show(command)
+        case "export inspect": return try await DeliveryCommands.inspect(command, workspace: workspace)
         case "tutorial list", "tutorial show", "tutorial check", "tutorial verify": return try TutorialCommands.run(command)
         case "docs generate": return try DocsCommands.run(command)
         case "updates list", "updates show": return try UpdatesCommands.run(command)
@@ -515,7 +516,7 @@ struct LuttyCLI {
              "recipe list", "recipe show", "recipe rename", "recipe remove",
              "automation list", "automation inspect", "automation export", "automation validate",
              "automation graph inspect", "automation graph templates", "automation graph set",
-             "export presets", "export preset", "docs generate", "ui screenshot":
+             "export presets", "export preset", "export inspect", "docs generate", "ui screenshot":
             return true
         default:
             return false

@@ -41,6 +41,7 @@ enum ExportRunner {
     struct Output: Sendable {
         let metadata: [String: String]
         let identity: UnifyFileIdentity
+        let deliveries: [DeliveryRecord]
     }
 
     static func result(for job: WorkspaceState.Job, at output: URL,
@@ -53,6 +54,7 @@ enum ExportRunner {
             try staging.requireUnused(output)
             let identity: UnifyFileIdentity
             var warnings: [String] = []
+            let delivery: DeliveryRecord
             if recipe.preset == "prototype", !grade.timeline.changesPlayback, grade.shotGrades.isEmpty {
                 let render = Render()
                 let prepared = try await render.prepare(grade, source: job.file)
@@ -62,12 +64,15 @@ enum ExportRunner {
                     let frame = try await render.frame(job.file, at: nil, grade: prepared)
                     identity = try render.write(render.graded(frame, with: prepared), to: output.path)
                 }
+                delivery = try await .beforeDelivery(of: output, expecting: DeliveryExpectation(
+                    kind: GradeEngine.isVideo(source) ? .video : .still))
             } else {
                 let published = try await ProductionExport.runVerified(
                     source: source, grade: grade, destination: output, preset: recipe.preset, aspect: recipe.aspect,
                     includeLocation: recipe.location == "include", settings: recipe.settings)
                 identity = published.identity
                 warnings = published.warnings
+                delivery = published.delivery
             }
             try staging.recordWritten(output, expected: identity)
             let written = try staging.verifiedFile(output)
@@ -75,7 +80,7 @@ enum ExportRunner {
             if !warnings.isEmpty {
                 metadata["audioLoudnessWarning"] = warnings.joined(separator: "\n")
             }
-            return .success(Output(metadata: metadata, identity: identity))
+            return .success(Output(metadata: metadata, identity: identity, deliveries: [delivery]))
         } catch {
             return .failure(error)
         }
@@ -115,7 +120,8 @@ enum ExportRunner {
             if !staged.warnings.isEmpty {
                 metadata["warnings"] = staged.warnings.joined(separator: "\n")
             }
-            return .success(StagedSplitOutput(output: Output(metadata: metadata, identity: first.identity), staged: staged))
+            return .success(StagedSplitOutput(output: Output(
+                metadata: metadata, identity: first.identity, deliveries: staged.slides.map(\.delivery)), staged: staged))
         } catch {
             return .failure(error)
         }

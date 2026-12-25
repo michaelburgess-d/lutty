@@ -6,8 +6,6 @@
 
 **Left:** crops and Fill, side-by-side comparison, a facing-page preview, suggested sequences, section breaks, copying looks back to the project, and collection steps in Automation.
 
-**When `stream/protect` is on main:** write the collections file in `ProjectSidecars.writeFinishingMoves` too, include files that only a collection names in `filesNamedBySidecars`, and check that `ProjectPathRemap.updated` still covers collections.
-
 ## First useful version
 
 1. **Gather.** Create a named collection from selected photos, checked frame picks or a saved extraction manifest. Add more films and photographs later. Reuse [Find Frames](frame-finder/implementation.md) and [143](143-shoot-search-NEXT.md). A manual selection works without indexing or inference.

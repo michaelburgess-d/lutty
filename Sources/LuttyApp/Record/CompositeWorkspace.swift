@@ -183,6 +183,8 @@ final class CompositeWorkspace: ObservableObject {
     @Published private(set) var isExporting = false
     @Published private(set) var exportProgress: Double = 0
     @Published var lastExportURL: URL?
+    @Published var lastExportDelivery: DeliveredFile?
+    @Published var lastCompletedExportJobID: UUID?
     @Published var exportError: String?
     @Published private(set) var notice: String?
 
@@ -462,6 +464,7 @@ final class CompositeWorkspace: ObservableObject {
         guard steps > 0 else { return }
         lastJoinedEdit = nil
         var applied = 0
+        let sources = project.sources
         for _ in 0..<steps {
             guard let entry = history.undo(current: currentHistorySnapshot) else { break }
             if !undoLabelStack.isEmpty { undoLabelStack.removeLast() }
@@ -477,6 +480,7 @@ final class CompositeWorkspace: ObservableObject {
         guard applied > 0 else { return }
         syncHistoryFlags()
         replan(notifyPersistence: true)
+        readFoundFiles(since: sources)
         notice = nil
     }
 
@@ -488,6 +492,7 @@ final class CompositeWorkspace: ObservableObject {
         guard steps > 0 else { return }
         lastJoinedEdit = nil
         var applied = 0
+        let sources = project.sources
         for _ in 0..<steps {
             guard let entry = history.redo(current: currentHistorySnapshot) else { break }
             if !redoLabelStack.isEmpty { redoLabelStack.removeLast() }
@@ -503,7 +508,17 @@ final class CompositeWorkspace: ObservableObject {
         guard applied > 0 else { return }
         syncHistoryFlags()
         replan(notifyPersistence: true)
+        readFoundFiles(since: sources)
         notice = nil
+    }
+
+    /// Undoing or redoing Find File… gives a source another file.
+    private func readFoundFiles(since before: [CompositeSource]) {
+        let paths = Dictionary(before.map { ($0.id, $0.path) }) { first, _ in first }
+        let changed = project.sources.filter { source in paths[source.id].map { $0 != source.path } ?? false }
+        guard !changed.isEmpty else { return }
+        for source in changed { sourceWaveforms.removeValue(forKey: source.id) }
+        probeAllSources()
     }
 
     private func recordHistorySnapshot(_ snapshot: HistorySnapshot, title: String) {
@@ -555,6 +570,8 @@ final class CompositeWorkspace: ObservableObject {
         endTitleTyping()
         pause()
         lastExportURL = nil
+        lastExportDelivery = nil
+        lastCompletedExportJobID = nil
         exportError = nil
         retryLastExport = nil
         notice = nil
@@ -579,6 +596,8 @@ final class CompositeWorkspace: ObservableObject {
     func dismissLastExportStatus() {
         if exportError != nil { onSuccess?("export the video") }
         lastExportURL = nil
+        lastExportDelivery = nil
+        lastCompletedExportJobID = nil
         exportError = nil
         retryLastExport = nil
     }
@@ -2144,6 +2163,21 @@ final class CompositeWorkspace: ObservableObject {
         sourceWaveforms.removeValue(forKey: sourceID)
     }
 
+    /// Uses `file` wherever the project uses `source`'s own file, which can't be found.
+    func replaceMissingFile(of source: CompositeSource, with file: URL) {
+        let missing = resolvedURL(for: source).path
+        let file = file.standardizedFileURL.path
+        commit("Find File") { proj in
+            for index in proj.sources.indices where resolvedURL(for: proj.sources[index]).path == missing {
+                proj.sources[index].path = file
+            }
+        }
+        sourceWaveforms = sourceWaveforms.filter { id, _ in
+            project.sources.first { $0.id == id }.map { resolvedURL(for: $0).path != file } ?? true
+        }
+        probeAllSources()
+    }
+
     func setSourceRole(id sourceID: String, role: CompositeSourceRole) {
         guard let idx = project.sources.firstIndex(where: { $0.id == sourceID }) else { return }
         suggestedRoleSourceIDs.remove(sourceID)
@@ -2558,7 +2592,10 @@ final class CompositeWorkspace: ObservableObject {
                         }
                     }
                 )
+                let delivered = DeliveredFile(url: outputURL, record: result.delivery)
                 self.exportProgress = 1.0
+                self.lastExportDelivery = delivered
+                self.lastCompletedExportJobID = jobID
                 self.lastExportURL = outputURL
                 self.onSuccess?("export the video")
                 self.notice = nil
@@ -2568,7 +2605,8 @@ final class CompositeWorkspace: ObservableObject {
                     detail: outputURL.lastPathComponent,
                     outputURL: outputURL,
                     attachment: attachment,
-                    actions: actions
+                    actions: actions,
+                    deliveries: [delivered]
                 )
             case .failure(let error):
                 if error is CancellationError {

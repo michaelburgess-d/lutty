@@ -24,11 +24,14 @@ public struct ExportRunReport: Equatable, Sendable {
     public let onlyFile: String?
     /// The folder every finished file is in. Nil when they are in more than one.
     public let folder: String?
+    /// Actionable findings reported by delivery checks across the finished files.
+    public let findingsCount: Int
 
-    public init(outputs: [URL], done: Int, failures: [Failure], cancelled: Int) {
+    public init(outputs: [URL], done: Int, failures: [Failure], cancelled: Int, findingsCount: Int = 0) {
         self.done = done
         self.failures = failures
         self.cancelled = cancelled
+        self.findingsCount = max(0, findingsCount)
         onlyFile = done == 1 && failures.isEmpty && cancelled == 0 ? outputs.first?.lastPathComponent : nil
         let folders = Set(outputs.map { $0.deletingLastPathComponent().standardizedFileURL })
         folder = folders.count == 1 ? folders.first.map(\.lastPathComponent).flatMap { $0.isEmpty || $0 == "/" ? nil : $0 } : nil
@@ -57,6 +60,9 @@ public struct ExportRunReport: Equatable, Sendable {
     public var detail: String {
         var parts: [String] = []
         if done > 0, let folder { parts.append("In “\(folder)”.") }
+        if done > 0, findingsCount > 0 {
+            parts.append(findingsCount == 1 ? "1 thing to check." : "\(findingsCount) things to check.")
+        }
         if let first = failures.first {
             let reason = Self.sentence(first.reason)
             switch (outcome, failures.count) {

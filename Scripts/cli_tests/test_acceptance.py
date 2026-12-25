@@ -164,6 +164,12 @@ def relink(cli, root):
     cli.call("history", "undo")
     assert cli.call("picture", "show", "--file", replacement)["picture"]["warmth"] == 0
     assert cli.call("grade", "show", "--file", replacement)["crop"] == "4:5"
+    # Relinked to another file instead, there is nothing left to redo that names the first one.
+    cli.call("history", "undo")
+    other = root / "other.ARW"
+    shutil.copy(replacement, other)
+    cli.call("workspace", "relink", original, other)
+    assert cli.call("history", "list")["redo"] == []
 
 
 @scenario(name="embedded-poster-and-video-poster", tier="full", needs_samples=True, needs_ffprobe=True, tags=("media",), legacy_suite="extension")

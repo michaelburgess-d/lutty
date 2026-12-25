@@ -436,6 +436,7 @@ struct Command {
               flags: ["strip-gps"]),
         .init("export queue"),
         .init("export wait JOB... [--seconds SECONDS]", 1...10_000, values: ["seconds"]),
+        .init("export inspect FILE_OR_JOB [--full [--seconds N]]", 1...1, values: ["seconds"], flags: ["full"]),
         .init("export cancel JOB", 1...1),
         .init("export retry JOB", 1...1),
         .init("cache stats"),

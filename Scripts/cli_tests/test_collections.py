@@ -104,7 +104,17 @@ def collections(cli, root):
     gone = cli_path(film)
     film.unlink()
     assert "missing" in {s["state"] for s in call("show", "Autumn")["sources"]}
+    # Relinked by the project, the collection uses the new file. One it uses already can't take the place of another.
+    _pcall(cli, project, "project", "media", "relink", gone, other, expected=("E_MEDIA", 1))
+    call("move", "Autumn", 4, "--to", 3)
     _pcall(cli, project, "project", "media", "relink", gone, moved)
     _, _, relinked = export("relinked")
+    assert relinked[0] == before[0] and relinked[3] == before[2]
+    # A step from before the relink still undoes, and doesn't bring the missing file back.
+    call("undo")
+    shown = call("show", "Autumn")
+    assert [p["file"] for p in shown["pictures"]] == [cli_path(f) for f in (moved, photo, moved, other)], shown
+    assert {s["state"] for s in shown["sources"]} == {"ready"}, shown
+    _, _, relinked = export("relinked-undone")
     assert relinked[0] == before[0] and relinked[2] == before[2]
     assert json.loads((project / "collections.json").read_text())["schemaVersion"] == 1

@@ -33,11 +33,22 @@ public struct ProjectPathRemap: Codable, Equatable, Sendable {
 
     public var isEmpty: Bool { files.isEmpty && packageMove == nil }
 
+    /// Whether making the single files' moves twice ends where making them once does. It doesn't when one file goes to
+    /// where another left.
+    public var isSafeToRepeat: Bool { files.values.allSatisfy { (files[$0] ?? $0) == $0 } }
+
     /// This move followed by `next`.
     public func followed(by next: ProjectPathRemap) -> ProjectPathRemap {
         var combined = next.files
         for (old, new) in files { combined[old] = next.newPath(for: new) ?? new }
-        return ProjectPathRemap(files: combined, packageMove: packageMove ?? next.packageMove)
+        guard let packageMove else { return ProjectPathRemap(files: combined, packageMove: next.packageMove) }
+        // Moved twice. A single file that left the package the second time is known by its first place too.
+        for (old, new) in next.files where old.hasPrefix(packageMove.to + "/") {
+            let first = packageMove.from + old.dropFirst(packageMove.to.count)
+            if files[first] == nil { combined[first] = new }
+        }
+        let end = next.packageMove.flatMap { $0.from == packageMove.to ? $0.to : nil } ?? packageMove.to
+        return ProjectPathRemap(files: combined, packageMove: PackageMove(from: packageMove.from, to: end))
     }
 
     /// The way back for the single files. When two old paths went to the same new one, a path in `preferred` wins.
@@ -66,7 +77,9 @@ public struct ProjectPathRemap: Codable, Equatable, Sendable {
 
     /// `value` with every path in it updated, or nil when none of them moved. It goes through JSON so that a path
     /// added to a model later is not forgotten here.
-    public func updated<Value: Codable>(_ value: Value) throws -> Value? {
+    public func updated<Value: Codable>(_ value: Value) throws -> Value? { try updatedPaths(value) }
+
+    private func updatedPaths<Value: Codable>(_ value: Value) throws -> Value? {
         guard !isEmpty else { return nil }
         let json = try JSONDecoder().decode(LibraryJSONValue.self, from: JSONEncoder().encode(value))
         guard let next = moved(json) else { return nil }
@@ -76,13 +89,28 @@ public struct ProjectPathRemap: Codable, Equatable, Sendable {
     /// The same for a Composite, whose sources may be named by their place in `folder`, the take they came from.
     public func updated(_ composite: CompositeProject, relativeTo folder: URL?) throws -> CompositeProject? {
         guard !isEmpty else { return nil }
-        var next = composite
+        var next = try updated(composite) ?? composite
         for index in next.sources.indices where !next.sources[index].path.hasPrefix("/") {
             if let path = newPath(for: next.sources[index].resolvedURL(relativeTo: folder).path) {
                 next.sources[index].path = path
             }
         }
-        return try updated(next) ?? (next == composite ? nil : next)
+        for index in next.sources.indices where next.sources[index].pointerLogPath?.hasPrefix("/") == false {
+            if let log = next.sources[index].resolvedPointerLogURL(relativeTo: folder), let path = newPath(for: log.path) {
+                next.sources[index].pointerLogPath = path
+            }
+        }
+        return next == composite ? nil : next
+    }
+
+    /// The same for a Record setup. What else would find a file at its old place goes, or it would be found there first.
+    public func updated(_ state: ProjectRecordState) throws -> ProjectRecordState? {
+        guard var next: ProjectRecordState = try updatedPaths(state) else { return nil }
+        for (key, ref) in next.attachments where ref.absolutePath != state.attachments[key]?.absolutePath {
+            next.attachments[key]?.siblingRelativePath = nil
+            next.attachments[key]?.bookmarkData = nil
+        }
+        return next
     }
 
     private func moved(_ value: LibraryJSONValue) -> LibraryJSONValue? {
