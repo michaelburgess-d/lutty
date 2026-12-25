@@ -2162,7 +2162,7 @@ final class UnifyWorkspace: ObservableObject {
                         detail: message,
                         attachment: ActivityAttachment(),
                         actions: ActivityRowActions(onDismiss: { [weak self] in self?.dismissExport(id) }),
-                        namesReason: false,
+                        namesReason: error is DeliveryFault,
                         failedAction: action
                     )
                 case let .needsAttention(message, url):

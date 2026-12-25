@@ -363,18 +363,43 @@ extension Workspace {
 /// What the last export came to, under the Export button: what was made, and Show in Finder, Share or Retry.
 struct ExportRunResultRow: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var jobs: BackgroundJobs
     let result: ExportRunResult
+
+    init(workspace: Workspace, result: ExportRunResult) {
+        self.workspace = workspace
+        self.jobs = workspace.jobs
+        self.result = result
+    }
 
     var body: some View {
         let report = result.report
-        let hasFindings = result.findingsCount > 0
-        let iconName = (report.outcome == .done && hasFindings)
-            ? "exclamationmark.triangle.fill"
-            : ExportRunStyle.icon(report.outcome)
-        let iconTint = (report.outcome == .done && hasFindings)
-            ? LuttyTheme.warning
-            : ExportRunStyle.tint(report.outcome)
-        let shareable = ShareButton.shareableOutputs(finished: true, outputs: result.outputs)
+        let activityJob = result.activityJobID.flatMap { id in
+            jobs.entries.first(where: { $0.id == id })
+        }
+        let hasFault = activityJob?.deliveryHasFault ?? false
+        let hasFindings: Bool = if let activityJob {
+            activityJob.deliveryHasFault || activityJob.deliveryWarningCount > 0
+        } else {
+            result.findingsCount > 0
+        }
+        let iconName: String = if report.outcome == .done && hasFault {
+            "xmark.octagon.fill"
+        } else if report.outcome == .done && hasFindings {
+            "exclamationmark.triangle.fill"
+        } else {
+            ExportRunStyle.icon(report.outcome)
+        }
+        let iconTint: Color = if report.outcome == .done && hasFault {
+            LuttyTheme.error
+        } else if report.outcome == .done && hasFindings {
+            LuttyTheme.warning
+        } else {
+            ExportRunStyle.tint(report.outcome)
+        }
+        let shareable = ShareButton.shareableOutputs(finished: true, outputs: result.outputs) {
+            activityJob?.cachedDeliveredFileExists($0) ?? FileManager.default.fileExists(atPath: $0.path)
+        }
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: iconName)
@@ -399,9 +424,6 @@ struct ExportRunResultRow: View {
             }
             LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                 if !result.outputs.isEmpty {
-                    let activityJob = result.activityJobID.flatMap { id in
-                        workspace.jobs.entries.first(where: { $0.id == id })
-                    }
                     let missing = activityJob?.allDeliveredFilesMissing ?? shareable.isEmpty
                     LuttyIconButton(title: "Show in Finder", systemImage: "folder",
                                     detail: result.outputs.count == 1 ? "Selects the exported file."

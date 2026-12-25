@@ -197,6 +197,7 @@ enum ExportQueue {
                     let allPresent = outputs.allSatisfy { UnifyObservedFile.regularFile(at: $0).map { $0.size > 0 } ?? false }
                     if allPresent, ExportPublication.matches(receipt, at: primary) {
                         state[index].stagedIdentity = receipt
+                        state[index].deliveries = published.slides.map(\.delivery)
                         state[index].status = "done"
                         clearSpacePause(for: job, in: &state, at: index)
                     } else {
@@ -265,6 +266,7 @@ enum ExportQueue {
                 let receipt = ExportPublication.receipt(for: identity)
                 if ExportPublication.matches(receipt, at: destination) {
                     state[index].stagedIdentity = receipt
+                    state[index].deliveries = output.deliveries.map { $0.published(at: destination) }
                     state[index].status = "done"
                     clearSpacePause(for: job, in: &state, at: index)
                     published = true

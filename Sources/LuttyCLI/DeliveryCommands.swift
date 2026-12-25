@@ -41,6 +41,9 @@ enum DeliveryCommands {
     /// `seconds` ends a full scan early. What it found by then comes back as a cancelled report.
     private static func report(on url: URL, expecting expectation: DeliveryExpectation?, full: Bool,
                                seconds: Double?) async throws -> DeliveryReport {
+        guard !["gif", "webp"].contains(url.pathExtension.lowercased()) else {
+            throw CLIError.failed("E_MEDIA", "Lutty checks photos, video and sound that it can export, not \(url.pathExtension.uppercased()) files.")
+        }
         let expected = expectation ?? DeliveryExpectation(kind: MediaFormats.isStill(url) ? .still
             : MediaFormats.isVideo(url) ? .video : .audio)
         guard full else { return try await DeliveryInspector.quick(url, expecting: expected) }
@@ -52,6 +55,6 @@ enum DeliveryCommands {
             }
         }
         defer { limit?.cancel() }
-        return try await scan.value
+        return try await withTaskCancellationHandler { try await scan.value } onCancel: { scan.cancel() }
     }
 }

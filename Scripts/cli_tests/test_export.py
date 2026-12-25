@@ -1881,3 +1881,14 @@ def export_inspect(cli, root):
     [paused] = cli.call("export", "run", root / "pause", "--preset", "custom")["jobs"]
     [meant] = cli.call("export", "inspect", paused["id"], "--full")["files"]
     assert meant["report"]["outcome"] == "passed", meant
+
+    # Sound that goes on after the picture ends is how the clip is, not a fault in its export.
+    outro = root / "outro.mov"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=1", "-f", "lavfi", "-i", "sine=duration=3",
+           "-c:v", "prores_ks", "-profile:v", "4444", "-c:a", "pcm_s16le", outro)
+    cli.call("media", "add", outro)
+    cli.call("media", "select", outro)
+    [longer] = cli.call("export", "run", root / "outro", "--preset", "custom")["jobs"]
+    assert longer["deliveries"][0]["report"]["outcome"] == "passed", longer
+    # A format that Lutty reads but doesn't write is played through as well.
+    assert "decode" not in checks(cli.call("export", "inspect", outro, "--full", without_workspace=True), "failure")

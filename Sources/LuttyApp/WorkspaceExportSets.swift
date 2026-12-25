@@ -503,8 +503,8 @@ extension Workspace {
                 outputURL: finalState == .completed ? primaryOutputURL : nil,
                 attachment: attachment,
                 actions: actions,
-                deliveries: finalState == .completed ? allDeliveries : [],
-                exportWarnings: finalState == .completed ? allExportWarnings : []
+                deliveries: allDeliveries,
+                exportWarnings: allExportWarnings
             )
         } else if summary.renderingCount > 0 {
             let detail = activeDetail.map { "\(summary.statusText) · \($0)" } ?? summary.statusText

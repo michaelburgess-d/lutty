@@ -104,17 +104,6 @@ extension DeliveryInspector {
             )
         }
 
-        // Animated GIF full scan: check every frame in bounded memory (video timing/sound checks do not apply)
-        if expectation.kind == .video && isGIFFile(url, expectedContainer: expectation.container) {
-            return await fullGIFScan(
-                url: url,
-                quickReport: quickReport,
-                initialSnapshot: initialSnapshot,
-                stallTimeout: stallTimeout,
-                progress: progress
-            )
-        }
-
         // MKV full scan: prepare AVFoundation-readable copy when FFmpeg is installed
         var preparedMKV: MediaFormats.PreparedVideo?
         var scanURL = url
@@ -265,7 +254,7 @@ extension DeliveryInspector {
                 bytes: quickReport.bytes,
                 revision: quickReport.revision,
                 inspectedAt: Date(),
-                existingFindings: findings,
+                existingFindings: findings + partialState.snapshot().findings,
                 existingCoverage: coverage
             )
         } catch {
@@ -464,7 +453,7 @@ extension DeliveryInspector {
         )
     }
 
-    // MARK: - Full Still & GIF Scans
+    // MARK: - Full Still Scan
 
     private static func fullStillScan(
         url: URL,
@@ -574,126 +563,6 @@ extension DeliveryInspector {
         )
     }
 
-    private static func fullGIFScan(
-        url: URL,
-        quickReport: DeliveryReport,
-        initialSnapshot: DeliveryReport.FileRevisionSnapshot,
-        stallTimeout: Duration,
-        progress: (@Sendable (Double) -> Void)?
-    ) async -> DeliveryReport {
-        var findings = quickReport.findings
-        var coverage = quickReport.coverage.filter { $0.check != .decode }
-        let checkedFramesLock = OSAllocatedUnfairLock(initialState: (checked: 0, total: 0))
-
-        do {
-            let outcome: (checked: Int, total: Int, failed: Bool) = try await DeliveryReadGuard.run(
-                timeout: stallTimeout,
-                cancelDrainLimit: .milliseconds(250)
-            ) { guardState in
-                let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
-                guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
-                    return (0, 0, true)
-                }
-                let total = CGImageSourceGetCount(source)
-                checkedFramesLock.withLock { $0.total = total }
-                guard total > 0 else { return (0, 0, true) }
-                let options: [CFString: Any] = [kCGImageSourceShouldCacheImmediately: true]
-                var checked = 0
-                for index in 0..<total {
-                    try Task.checkCancellation()
-                    let ok = autoreleasepool { () -> Bool in
-                        guard let img = CGImageSourceCreateImageAtIndex(source, index, options as CFDictionary),
-                              img.width > 0, img.height > 0 else { return false }
-                        return true
-                    }
-                    guardState.recordProgress()
-                    if !ok { return (checked, total, true) }
-                    checked += 1
-                    checkedFramesLock.withLock { $0.checked += 1 }
-                    if checked % 10 == 0 || checked == total {
-                        progress?(0.05 + 0.95 * (Double(checked) / Double(total)))
-                    }
-                }
-                return (checked, total, false)
-            }
-            if outcome.failed {
-                findings.append(DeliveryFinding.make(
-                    .cannotPlay,
-                    severity: .failure,
-                    message: "A frame in the GIF could not be opened.",
-                    expected: "All \(DeliveryFormatting.frameCount(outcome.total)) readable",
-                    actual: "\(DeliveryFormatting.integer(outcome.checked)) of \(DeliveryFormatting.frameCount(outcome.total)) readable"
-                ))
-                coverage.append(DeliveryCheckResult(
-                    check: .decode,
-                    status: .failed,
-                    coverage: "\(DeliveryFormatting.integer(outcome.checked)) of \(DeliveryFormatting.frameCount(outcome.total)) checked",
-                    sampledCount: outcome.checked,
-                    totalCount: outcome.total
-                ))
-            } else {
-                coverage.append(DeliveryCheckResult(
-                    check: .decode,
-                    status: .passed,
-                    coverage: "\(DeliveryFormatting.integer(outcome.checked)) of \(DeliveryFormatting.frameCount(outcome.total)) checked",
-                    sampledCount: outcome.checked,
-                    totalCount: outcome.total
-                ))
-            }
-        } catch is CancellationError {
-            let state = checkedFramesLock.withLock { $0 }
-            let text = state.total > 0
-                ? "Picture checked to frame \(DeliveryFormatting.integer(state.checked)) of \(DeliveryFormatting.integer(state.total))."
-                : "Picture not checked."
-            coverage.append(DeliveryCheckResult(
-                check: .decode,
-                status: .incomplete,
-                coverage: text,
-                sampledCount: state.checked > 0 ? state.checked : nil,
-                totalCount: state.total > 0 ? state.total : nil
-            ))
-            return DeliveryReport(
-                mode: .full,
-                outcome: DeliveryReport.resolveOutcome(findings: findings, coverage: coverage, wasCancelled: true),
-                findings: findings,
-                coverage: coverage,
-                bytes: quickReport.bytes,
-                revision: quickReport.revision,
-                inspectedAt: Date()
-            )
-        } catch is DeliveryTimeoutError {
-            return timeoutReport(
-                mode: .full,
-                bytes: quickReport.bytes,
-                revision: quickReport.revision,
-                inspectedAt: Date(),
-                existingFindings: findings,
-                existingCoverage: coverage
-            )
-        } catch {
-            findings.append(DeliveryFinding.make(
-                .cannotPlay,
-                severity: .failure,
-                message: "The GIF could not be checked completely.",
-                expected: "Readable GIF frames",
-                actual: "Could not read all frames"
-            ))
-            coverage.append(DeliveryCheckResult(check: .decode, status: .failed, coverage: "GIF check failed"))
-        }
-
-        appendRevisionStabilityIfChanged(at: url, initial: initialSnapshot, findings: &findings, coverage: &coverage)
-        progress?(1)
-        return DeliveryReport(
-            mode: .full,
-            outcome: DeliveryReport.resolveOutcome(findings: findings, coverage: coverage),
-            findings: findings,
-            coverage: coverage,
-            bytes: quickReport.bytes,
-            revision: quickReport.revision,
-            inspectedAt: Date()
-        )
-    }
-
     // MARK: - Full Video Scan (Bounded Memory)
 
     private struct FullMediaScanResult: Sendable {
@@ -765,7 +634,10 @@ extension DeliveryInspector {
         let isProRes = detectedCodec?.canonical.hasPrefix("prores") == true
 
         let reader = try AVAssetReader(asset: asset)
-        let preferredSettings: [String: Any] = if isProRes {
+        let preferredSettings: [String: Any] = if detectedCodec?.canonical == "prores-4444" {
+            // Its own formats have no plane of brightness to read.
+            [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)]
+        } else if isProRes {
             GradeEngine.videoPixelSettings(for: formatDescriptions, pixelFormat422: true)
         } else {
             [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)]
@@ -1552,15 +1424,6 @@ extension DeliveryInspector {
                     actual: DeliveryFormatting.decibels(measuredPeak, unit: "dBTP")
                 ))
             }
-        } else if let measuredPeak = maxTruePeakDB, measuredPeak > 0.0 {
-            peakStatus = .warning
-            result.findings.append(DeliveryFinding.make(
-                .truePeakHigh,
-                severity: .warning,
-                message: "The loudest sound reaches \(DeliveryFormatting.decibels(measuredPeak, unit: "dBTP")), above full scale.",
-                expected: "At most 0.0 dBTP",
-                actual: DeliveryFormatting.decibels(measuredPeak, unit: "dBTP")
-            ))
         }
         let peakLabel = maxTruePeakDB.map { DeliveryFormatting.decibels($0, unit: "dBTP") } ?? "Silent"
         result.coverage.append(DeliveryCheckResult(

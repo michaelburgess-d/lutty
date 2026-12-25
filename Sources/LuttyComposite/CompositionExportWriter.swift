@@ -374,7 +374,7 @@ public enum CompositionExportPipeline {
             audioFramesWritten: audioFramesWrittenLock.withLock { $0 },
             fileSizeBytes: verified.size,
             receipt: ExportPublication.receipt(for: identity),
-            delivery: record
+            delivery: record.published(at: destination)
         )
     }
 

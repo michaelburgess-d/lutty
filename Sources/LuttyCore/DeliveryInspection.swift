@@ -175,14 +175,16 @@ public struct DeliveryExpectation: Codable, Equatable, Sendable {
 }
 
 public extension DeliveryExpectation {
-    /// Builds a `DeliveryExpectation` from a resolved export plan, timeline edits, and audio edits.
+    /// Builds a `DeliveryExpectation` from a resolved export plan, the shots as they were written, and audio edits.
+    /// The picture is meant to end at `pictureEnd` when the sound goes on for longer.
     static func plan(
         _ plan: ProductionExport.Plan,
         isVideo: Bool,
-        audioTracks: Int,
-        timeline: TimelineEdits,
-        sourceDuration: Double?,
-        audio: AudioEdits
+        audioTracks: Int = 0,
+        segments: [TimelineSegment] = [],
+        transitions: [ResolvedTransitionSpan] = [],
+        pictureEnd: Double? = nil,
+        audio: AudioEdits = AudioEdits()
     ) -> DeliveryExpectation {
         let normalizedWidth = plan.width > 0 ? plan.width : nil
         let normalizedHeight = plan.height > 0 ? plan.height : nil
@@ -212,8 +214,6 @@ public extension DeliveryExpectation {
             )
         }
 
-        let validSourceDuration = sourceDuration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
-        let segments: [TimelineSegment] = validSourceDuration.map { timeline.segments(sourceDuration: $0) } ?? []
         let timelineDuration: Double? = segments.last.map(\.end).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         let effectiveDuration: Double? = plan.duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? timelineDuration
 
@@ -248,26 +248,21 @@ public extension DeliveryExpectation {
             }
         }
 
-        if let validSourceDuration {
-            let transitions = timeline.resolvedTransitions(sourceDuration: validSourceDuration)
-            for span in transitions where span.effectiveDuration > 0 {
-                let window = DeliveryRange(
-                    start: max(0, span.windowStartEditedTime),
-                    end: max(0, span.windowEndEditedTime)
-                )
-                guard !window.isEmpty else { continue }
-                if span.transition.kind == .dipBlack {
-                    black.append(window)
-                }
-            }
+        for span in transitions where span.effectiveDuration > 0 && span.transition.kind == .dipBlack {
+            let window = DeliveryRange(
+                start: max(0, span.windowStartEditedTime),
+                end: max(0, span.windowEndEditedTime)
+            )
+            if !window.isEmpty { black.append(window) }
+        }
+        if let pictureEnd, let effectiveDuration, pictureEnd < effectiveDuration {
+            let tail = DeliveryRange(start: pictureEnd, end: effectiveDuration)
+            black.append(tail)
+            still.append(tail)
         }
 
-        let retimedAllSilent = timeline.hasRetimeEdits
-            && !segments.isEmpty
-            && segments.allSatisfy { $0.isGap || $0.isFreeze || $0.audioMode == .mute }
-
         let expectedAudioTracks: Int
-        if plan.audioMode == .none || audio.removed || retimedAllSilent {
+        if plan.audioMode == .none || audio.removed {
             expectedAudioTracks = 0
         } else {
             expectedAudioTracks = max(0, audioTracks)
@@ -281,9 +276,10 @@ public extension DeliveryExpectation {
         let normalizedBlack = DeliveryRange.normalized(black, clampedTo: effectiveDuration)
         let normalizedStill = DeliveryRange.normalized(still, clampedTo: effectiveDuration)
 
-        let expectedLoudnessTarget = expectedAudioTracks > 0 ? plan.loudnessTarget : nil
+        // A volume change comes after the loudness is matched, and moves it on purpose.
+        let expectedLoudnessTarget = expectedAudioTracks > 0 && audio.gainDB == 0 ? plan.loudnessTarget : nil
         let expectedCeilingDB: Double? = if expectedLoudnessTarget != nil {
-            AudioTruePeak.ceilingDB(aacBitrate: plan.audioBitrate, channels: plan.audioMode.channelCount ?? 2)
+            AudioTruePeak.ceilingDB(aacBitrate: plan.audioBitrate, channels: plan.audioMode.channelCount ?? 1)
         } else {
             nil
         }
@@ -304,7 +300,7 @@ public extension DeliveryExpectation {
             silentRanges: normalizedSilent,
             blackRanges: normalizedBlack,
             stillRanges: normalizedStill,
-            knowsIntendedRanges: validSourceDuration != nil,
+            knowsIntendedRanges: !segments.isEmpty,
             loudnessTarget: expectedLoudnessTarget,
             truePeakCeilingDB: expectedCeilingDB
         )

@@ -130,19 +130,19 @@ package struct ActiveDeliveryScan: Equatable, Sendable {
 }
 
 package extension BackgroundJob {
-    /// True when this completed export has delivered-file findings that have not yet been opened.
+    /// True when this finished export has delivered-file findings that have not yet been opened.
     var hasUnopenedDeliveryFindings: Bool {
-        state == .completed && deliveries.contains { $0.hasUnopenedFindings }
+        !state.isInFlight && deliveries.contains { $0.hasUnopenedFindings }
     }
 
-    /// True when any unchanged delivered file in this completed export has a structural fault.
+    /// True when any unchanged delivered file in this finished export has a structural fault.
     var deliveryHasFault: Bool {
-        state == .completed && deliveries.contains { $0.fileState == .unchanged && $0.hasFault }
+        !state.isInFlight && deliveries.contains { $0.fileState == .unchanged && $0.hasFault }
     }
 
     /// Warning count across unchanged delivered files (counting findings directly, never `outcome`).
     var deliveryWarningCount: Int {
-        guard state == .completed else { return 0 }
+        guard !state.isInFlight else { return 0 }
         return deliveries.reduce(0) { total, file in
             file.fileState == .unchanged ? total + file.warningCount : total
         }
@@ -150,20 +150,27 @@ package extension BackgroundJob {
 
     /// Total actionable findings (faults + warnings) across unchanged delivered files.
     var deliveryFindingsAlertCount: Int {
-        guard state == .completed else { return 0 }
+        guard !state.isInFlight else { return 0 }
         return deliveries.reduce(0) { total, file in
             file.fileState == .unchanged ? total + file.findingAlertCount : total
         }
     }
 
-    /// True when all delivered files for this completed export are known to be missing on disk.
+    /// True when all delivered files for this finished export are known to be missing on disk.
     var allDeliveredFilesMissing: Bool {
-        state == .completed && !deliveries.isEmpty && deliveries.allSatisfy { $0.fileState == .missing }
+        !state.isInFlight && !deliveries.isEmpty && deliveries.allSatisfy { $0.fileState == .missing }
     }
 
     /// True when any delivered file has changed on disk since it was last checked.
     var hasReplacedDeliveredFile: Bool {
-        state == .completed && deliveries.contains { $0.fileState == .replaced }
+        !state.isInFlight && deliveries.contains { $0.fileState == .replaced }
+    }
+
+    /// Returns whether `url` is present on disk according to cached `deliveries` state, or `nil` if `url` is not tracked.
+    func cachedDeliveredFileExists(_ url: URL) -> Bool? {
+        let standardized = url.standardizedFileURL
+        guard let file = deliveries.first(where: { $0.url == standardized }) else { return nil }
+        return file.fileState != .missing
     }
 
     /// True when the row's action button should read "Inspect" (opens the report and starts a full scan)
@@ -246,9 +253,9 @@ package extension BackgroundJob {
 }
 
 extension BackgroundJobs {
-    /// Most recent completed export job that has at least one delivered file to inspect.
+    /// Most recent finished export job that has at least one delivered file to inspect.
     package var latestInspectableExportJobID: UUID? {
-        entries.first { $0.state == .completed && !$0.deliveries.isEmpty }?.id
+        entries.first { !$0.state.isInFlight && !$0.deliveries.isEmpty }?.id
     }
 
     /// Requests Activity to open straight to the delivery report for `jobID`, optionally starting a full scan.
@@ -279,10 +286,10 @@ extension BackgroundJobs {
         let states: [URL: DeliveredFile.FileState]
     }
 
-    /// Refreshes on-disk `applies(to:)` state off the main thread for one export job (or every completed export job).
+    /// Refreshes on-disk `applies(to:)` state off the main thread for one export job (or every finished export job).
     package func refreshDeliveryFileStates(for jobID: UUID? = nil) {
         let targets: [(jobID: UUID, files: [(url: URL, report: DeliveryReport)])] = entries.compactMap { job in
-            guard job.state == .completed, !job.deliveries.isEmpty else { return nil }
+            guard !job.state.isInFlight, !job.deliveries.isEmpty else { return nil }
             if let jobID, job.id != jobID { return nil }
             return (job.id, job.deliveries.map { ($0.url, $0.record.report) })
         }
@@ -338,7 +345,7 @@ extension BackgroundJobs {
     package func startFullDeliveryScan(for exportJobID: UUID) {
         guard activeDeliveryScans[exportJobID] == nil else { return }
         guard let exportJob = entries.first(where: { $0.id == exportJobID }),
-              exportJob.state == .completed,
+              !exportJob.state.isInFlight,
               !exportJob.deliveries.isEmpty else { return }
 
         let targets = exportJob.deliveries.map { (url: $0.url, expectation: $0.record.expectation) }
@@ -408,6 +415,7 @@ extension BackgroundJobs {
         var anyMissing = false
         var anyChanged = false
         var anyFault = false
+        var totalFailures = 0
         var totalWarnings = 0
         var anyIncomplete = false
 
@@ -566,9 +574,11 @@ extension BackgroundJobs {
                 job.deliveries[fileIndex].findingsOpened = hasFindings ? isVisibleNow : true
             }
 
-            if report.outcome == .failed || report.findings.contains(where: { $0.severity == .failure }) {
+            let failureCount = report.findings.count(where: { $0.severity == .failure })
+            if report.outcome == .failed || failureCount > 0 {
                 anyFault = true
             }
+            totalFailures += failureCount
             totalWarnings += report.findings.count(where: { $0.severity == .warning })
             if report.outcome == .incomplete {
                 anyIncomplete = true
@@ -617,7 +627,9 @@ extension BackgroundJobs {
             analysisJobID,
             state: finalState,
             detail: notificationDetail,
-            outputURL: outputURL
+            outputURL: outputURL,
+            findingsCount: anyCancelled ? 0 : (totalFailures + totalWarnings),
+            hasDeliveryFault: !anyCancelled && anyFault
         )
         luttyAnnounce(announcement, urgent: anyFault, group: "inspection")
     }

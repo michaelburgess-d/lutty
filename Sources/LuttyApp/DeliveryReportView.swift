@@ -31,6 +31,7 @@ struct DeliveryReportView: View {
         @Published var expandedCheckKeys: Set<String> = []
         @Published var showsCoverage = false
         @Published var activeJump: DeliveryPlaybackJump? = nil
+        var isVisible = true
     }
 
     @MainActor
@@ -99,14 +100,17 @@ struct DeliveryReportView: View {
         .frame(width: 400, alignment: .leading)
         .background(LuttyTheme.inspector)
         .onAppear {
+            viewState.isVisible = isPopoverVisible
             Task { @MainActor in
                 backButtonFocused = true
             }
         }
         .onDisappear {
+            viewState.isVisible = false
             viewState.activeJump = nil
         }
         .onChange(of: isPopoverVisible) { _, visible in
+            viewState.isVisible = visible
             if !visible {
                 viewState.activeJump = nil
             }
@@ -260,20 +264,61 @@ struct DeliveryReportView: View {
         if entry.deliveryHasFault {
             return ("A file has a fault.", "Export it again before you share it.", true)
         }
+        let unchanged = entry.deliveries.filter { $0.fileState == .unchanged }
+        let warnings = entry.deliveryWarningCount
+        if unchanged.contains(where: \.hasTimeout) && warnings == 0 {
+            return (
+                "The check took too long to finish.",
+                "Make sure the disk is connected, then inspect again.",
+                false
+            )
+        }
         if let cancelledFile = entry.deliveries.last(where: { $0.cancelledScan != nil }),
            let cancelledText = cancelledFile.cancelledCoverageSummary {
             return ("Inspection cancelled.", cancelledText, false)
         }
-        let warnings = entry.deliveryWarningCount
         if warnings > 0 {
-            let allFull = entry.deliveries.allSatisfy { $0.fileState != .unchanged || $0.isFullScanned }
+            let allFull = unchanged.allSatisfy(\.isFullScanned)
             let latest = entry.deliveries.map(\.record.report.inspectedAt).max() ?? Date()
             let coverage = allFull ? "Whole files inspected at \(Self.clockTime(latest))." : "Quick check only."
             return ("\(DeliveredFile.thingsToCheckPhrase(warnings)).", coverage, false)
         }
+        let missingCount = entry.deliveries.count(where: { $0.fileState == .missing })
+        if missingCount > 0 {
+            let headline = missingCount == 1
+                ? "A file has been moved or deleted."
+                : "\(missingCount) files have been moved or deleted."
+            let detail = missingCount == 1
+                ? "Put it back, or export it again."
+                : "Put them back, or export them again."
+            return (headline, detail, false)
+        }
+        let replacedCount = entry.deliveries.count(where: { $0.fileState == .replaced })
+        if replacedCount > 0 {
+            let headline = replacedCount == 1
+                ? "A file has changed since it was checked."
+                : "\(replacedCount) files have changed since they were checked."
+            let detail = replacedCount == 1
+                ? "Inspect it again to see results for this version."
+                : "Inspect them again to see results for this version."
+            return (headline, detail, false)
+        }
         if entry.deliveries.allSatisfy({ $0.fileState == .unchanged && $0.isFullScanned && $0.record.report.outcome == .passed }) {
             let latest = entry.deliveries.map(\.record.report.inspectedAt).max() ?? Date()
             return ("No problems found.", "Whole files inspected at \(Self.clockTime(latest)).", false)
+        }
+        if entry.deliveries.contains(where: \.isPartlyChecked) {
+            return ("Partly checked.", "Some checks could not run on these files.", false)
+        }
+        if entry.deliveries.allSatisfy(\.isNotChecked) {
+            return (
+                "Not checked.",
+                "Inspect plays through every file to look for black, frozen or silent parts.",
+                false
+            )
+        }
+        if entry.deliveries.contains(where: \.isNotChecked) {
+            return ("Partly checked.", "Some checks could not run on these files.", false)
         }
         return (
             "No problems in the quick check.",
@@ -337,12 +382,35 @@ struct DeliveryReportView: View {
                 viewState.activeJump = nil
                 onShow()
             } label: {
-                Text("Show in Export")
+                Text(showDestinationTitle)
                     .font(LuttyTheme.captionFont.weight(.medium))
                     .lineLimit(1)
             }
             .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-            .optionTooltip("Show in Export", detail: "Open \(entry.resolvedSourceDestination.displayName).")
+            .optionTooltip(showDestinationTitle, detail: showDestinationTooltipDetail)
+        }
+    }
+
+    private var showDestinationTitle: String {
+        switch entry.resolvedSourceDestination {
+        case .unify: "Show in Reel"
+        case .recordComposite: "Show in Composite"
+        case .exportQueue: "Show in Export"
+        case .media, .mediaMoments, .mediaCull, .photos: "Show in Media"
+        case .generation: "Show in Cloud AI"
+        case .workflowLastRun: "Show in Workflows"
+        case .batchApply: "Show in Batch"
+        case .picture: "Show in Styles"
+        case .recordCapture: "Show in Record"
+        case .models: "Show in Settings"
+        }
+    }
+
+    private var showDestinationTooltipDetail: String {
+        switch entry.resolvedSourceDestination {
+        case .unify: "Open Reel."
+        case .recordComposite: "Open Composite."
+        default: "Open \(entry.resolvedSourceDestination.displayName)."
         }
     }
 
@@ -379,7 +447,7 @@ struct DeliveryReportView: View {
 
     @ViewBuilder
     private func multiFileSection(for file: DeliveredFile) -> some View {
-        let hasContent = file.fileState != .unchanged || !file.record.report.findings.isEmpty
+        let hasContent = file.fileState != .unchanged || !Self.displayFindings(for: file).isEmpty
         if hasContent {
             VStack(alignment: .leading, spacing: 6) {
                 Text(file.url.lastPathComponent)
@@ -410,9 +478,19 @@ struct DeliveryReportView: View {
         }
     }
 
+    private static func displayFindings(for file: DeliveredFile) -> [DeliveryFinding] {
+        var combined = file.record.report.findings
+        if let partial = file.cancelledScan?.report.findings {
+            for finding in partial where !combined.contains(finding) {
+                combined.append(finding)
+            }
+        }
+        return combined
+    }
+
     @ViewBuilder
     private func fileFindingsGroups(for file: DeliveredFile, filePrefix: String) -> some View {
-        let findings = file.record.report.findings
+        let findings = Self.displayFindings(for: file)
         let problems = Self.orderedFindings(findings.filter { $0.severity == .failure })
         let toCheck = Self.orderedFindings(findings.filter { $0.severity == .warning })
         let notes = Self.orderedFindings(findings.filter { $0.severity == .note })
@@ -609,14 +687,19 @@ struct DeliveryReportView: View {
     private func requestJump(to range: DeliveryRange, in file: DeliveredFile) {
         let jobID = entry.id
         let targetURL = file.url
+        let state = viewState
         Task { @MainActor in
             let currentState = await jobs.checkDeliveryFileState(for: jobID, url: targetURL)
+            guard state.isVisible, jobs.visibleDeliveryReportJobID == jobID else {
+                state.activeJump = nil
+                return
+            }
             guard currentState == .unchanged else {
-                viewState.activeJump = nil
+                state.activeJump = nil
                 return
             }
             onPauseMainPlayback()
-            viewState.activeJump = DeliveryPlaybackJump(url: targetURL, range: range)
+            state.activeJump = DeliveryPlaybackJump(url: targetURL, range: range)
         }
     }
 
@@ -672,7 +755,7 @@ struct DeliveryReportView: View {
         case .passed: LuttyTheme.secondary
         case .warning: LuttyTheme.warning
         case .failed: LuttyTheme.error
-        case .incomplete, .notChecked: LuttyTheme.muted
+        case .incomplete, .notChecked: LuttyTheme.secondary
         }
         let statusWord: String = switch result.status {
         case .passed: "Passed"
@@ -686,7 +769,8 @@ struct DeliveryReportView: View {
             Text(Self.checkDisplayName(result.check))
                 .font(LuttyTheme.captionFont.weight(.medium))
                 .foregroundStyle(LuttyTheme.primary)
-                .frame(width: 92, alignment: .leading)
+                .frame(width: 112, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
             Text(result.coverage.isEmpty ? statusWord : result.coverage)
                 .font(LuttyTheme.captionFont.monospacedDigit())
                 .foregroundStyle(tint)

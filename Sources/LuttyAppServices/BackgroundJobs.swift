@@ -1038,13 +1038,11 @@ package final class BackgroundJobs: ObservableObject {
         if let attachment { job.attachment = attachment }
         if state == .completed {
             if let outputURL { job.outputURL = outputURL }
-            job.deliveries = deliveries
-            job.exportWarnings = exportWarnings
         } else {
             job.outputURL = nil
-            job.deliveries = []
-            job.exportWarnings = []
         }
+        job.deliveries = deliveries
+        job.exportWarnings = exportWarnings
         let effectiveOutputURL = job.outputURL
         updated.insert(job, at: 0)
         clearHandlers(for: id)
@@ -1111,7 +1109,9 @@ package final class BackgroundJobs: ObservableObject {
         _ id: UUID,
         state: BackgroundJob.State,
         detail: String?,
-        outputURL: URL?
+        outputURL: URL?,
+        findingsCount: Int = 0,
+        hasDeliveryFault: Bool = false
     ) {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         var job = entries.remove(at: index)
@@ -1125,7 +1125,9 @@ package final class BackgroundJobs: ObservableObject {
             state: state,
             detail: detail,
             outputURL: outputURL,
-            remainingActiveCount: activeCount
+            remainingActiveCount: activeCount,
+            findingsCount: findingsCount,
+            hasDeliveryFault: hasDeliveryFault
         )
     }
 
@@ -1142,7 +1144,9 @@ package final class BackgroundJobs: ObservableObject {
     private func retained(_ items: [BackgroundJob]) -> [BackgroundJob] {
         var recent = 0
         return items.filter { item in
-            if item.state.isInFlight || item.hasUnopenedDeliveryFindings { return true }
+            if item.state.isInFlight || item.hasUnopenedDeliveryFindings || activeDeliveryScans[item.id] != nil {
+                return true
+            }
             recent += 1
             return recent <= recentLimit
         }

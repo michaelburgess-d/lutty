@@ -37,9 +37,16 @@ struct JobsStatusItem: View {
     }
 
     /// With no room for a word, the symbol says what the number counts.
-    static func compactSymbol(activeCount: Int, pausedCount: Int, failedCount: Int, readyCount: Int) -> String {
+    static func compactSymbol(
+        activeCount: Int,
+        pausedCount: Int,
+        failedCount: Int,
+        readyCount: Int,
+        toCheckCount: Int = 0
+    ) -> String {
         if activeCount > 0 { return "list.bullet.clipboard" }
         if readyCount > 0 { return "arrow.down.circle" }
+        if toCheckCount > 0 { return "exclamationmark.triangle" }
         if pausedCount > 0 { return "pause.circle" }
         return failedCount > 0 ? "exclamationmark.triangle" : "list.bullet.clipboard"
     }
@@ -49,10 +56,14 @@ struct JobsStatusItem: View {
         pausedCount: Int,
         failedCount: Int,
         readyCount: Int = 0,
+        toCheckCount: Int = 0,
         compact: Bool
     ) -> String {
         if activeCount > 0 && readyCount > 0 {
             return compact ? "\(activeCount)" : "\(activeCount) · \(readyCount) ready"
+        }
+        if activeCount > 0 && toCheckCount > 0 {
+            return compact ? "\(activeCount)" : "\(activeCount) · \(toCheckCount) to check"
         }
         if activeCount > 0 && pausedCount > 0 {
             return compact ? "\(activeCount)" : "\(activeCount) · \(pausedCount) paused"
@@ -62,6 +73,9 @@ struct JobsStatusItem: View {
         }
         if readyCount > 0 {
             return compact ? "\(readyCount)" : "\(readyCount) ready"
+        }
+        if toCheckCount > 0 {
+            return compact ? "\(toCheckCount)" : "\(toCheckCount) to check"
         }
         if pausedCount > 0 {
             return compact ? "\(pausedCount)" : "\(pausedCount) paused"
@@ -75,6 +89,7 @@ struct JobsStatusItem: View {
     var body: some View {
         let activeCount = jobs.activeCount
         let readyCount = jobs.readyDownloadCount
+        let toCheckCount = jobs.entries.count(where: { $0.hasUnopenedDeliveryFindings })
         let pausedCount = jobs.entries.count(where: { $0.state.isPaused && $0.attachment?.isReadyDownload != true })
         let failedCount = jobs.failedCount
         let note = Self.badgeNote(
@@ -82,10 +97,13 @@ struct JobsStatusItem: View {
             pausedCount: pausedCount,
             failedCount: failedCount,
             readyCount: readyCount,
+            toCheckCount: toCheckCount,
             compact: compact
         )
         let symbolTint: Color? = if activeCount > 0 || readyCount > 0 || presentation.visible {
             LuttyTheme.accent
+        } else if toCheckCount > 0 {
+            LuttyTheme.warning
         } else if failedCount > 0 {
             LuttyTheme.error
         } else if pausedCount > 0 {
@@ -95,6 +113,8 @@ struct JobsStatusItem: View {
         }
         let noteTint: Color? = if activeCount > 0 || readyCount > 0 {
             LuttyTheme.accent
+        } else if toCheckCount > 0 {
+            LuttyTheme.warning
         } else if failedCount > 0 {
             LuttyTheme.error
         } else if pausedCount > 0 {
@@ -104,12 +124,16 @@ struct JobsStatusItem: View {
         }
         let detail: String = if activeCount > 0 && readyCount > 0 {
             "\(activeCount) active · \(readyCount) ready to download · Click to open Activity."
+        } else if activeCount > 0 && toCheckCount > 0 {
+            "\(activeCount) active · \(toCheckCount) to check · Click to open Activity."
         } else if activeCount > 0 && pausedCount > 0 {
             "\(activeCount) active · \(pausedCount) paused · Click to open Activity."
         } else if activeCount > 0 {
             "\(activeCount) active · Click to open Activity."
         } else if readyCount > 0 {
             "\(readyCount) ready to download · Click to open Activity."
+        } else if toCheckCount > 0 {
+            "\(toCheckCount) to check · Click to open Activity."
         } else if pausedCount > 0 {
             "\(pausedCount) paused · Click to open Activity."
         } else if failedCount > 0 {
@@ -119,12 +143,16 @@ struct JobsStatusItem: View {
         }
         let accessibilityValue: String = if activeCount > 0 && readyCount > 0 {
             "\(activeCount) active, \(readyCount) ready"
+        } else if activeCount > 0 && toCheckCount > 0 {
+            "\(activeCount) active, \(toCheckCount) to check"
         } else if activeCount > 0 && pausedCount > 0 {
             "\(activeCount) active, \(pausedCount) paused"
         } else if activeCount > 0 {
             "\(activeCount) active"
         } else if readyCount > 0 {
             "\(readyCount) ready"
+        } else if toCheckCount > 0 {
+            "\(toCheckCount) to check"
         } else if pausedCount > 0 {
             "\(pausedCount) paused"
         } else if failedCount > 0 {
@@ -135,7 +163,8 @@ struct JobsStatusItem: View {
         StatusItem(
             id: "jobs",
             symbol: compact ? Self.compactSymbol(activeCount: activeCount, pausedCount: pausedCount,
-                                                 failedCount: failedCount, readyCount: readyCount)
+                                                 failedCount: failedCount, readyCount: readyCount,
+                                                 toCheckCount: toCheckCount)
                 : "list.bullet.clipboard",
             title: "Activity",
             note: note,
@@ -208,6 +237,13 @@ struct JobsStatusItem: View {
     }
 
     private func closeReport(returningFocusTo jobID: UUID) {
+        let filter = presentation.selectedFilter
+        if let job = jobs.entries.first(where: { $0.id == jobID }),
+           filter.matches(job),
+           Self.isRecent(job),
+           !presentation.isRecentExpanded(for: filter) {
+            presentation.recentExpandedOverrides[filter] = true
+        }
         presentation.openReportJobID = nil
         jobs.visibleDeliveryReportJobID = nil
         Task { @MainActor in
@@ -217,6 +253,7 @@ struct JobsStatusItem: View {
 
     private func routeToSource(_ destination: BackgroundJob.SourceDestination) {
         presentation.visible = false
+        jobs.visibleDeliveryReportJobID = nil
         if case .models = destination, let openModels {
             openModels()
         } else if let openSource {
@@ -297,6 +334,7 @@ struct JobsStatusItem: View {
                 onShow: { routeToSource(reportJob.resolvedSourceDestination) },
                 onPauseMainPlayback: { onPauseMainPlayback?() }
             )
+            .id(reportID)
         } else {
             activityListTray
         }
@@ -892,7 +930,7 @@ private struct JobRow: View {
     @ViewBuilder
     private var rowInlinePills: some View {
         if isExportCategory {
-            if entry.state == .completed && !entry.deliveries.isEmpty {
+            if !entry.state.isInFlight && !entry.deliveries.isEmpty {
                 if activeDeliveryScan == nil && !entry.allDeliveredFilesMissing && !entry.hasReplacedDeliveredFile {
                     if entry.deliveryHasFault {
                         LuttyStatusPill(
@@ -1005,31 +1043,6 @@ private struct JobRow: View {
                     .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
                     .optionTooltip("Share…", detail: "Share the exported file.")
                 }
-                if !entry.deliveries.isEmpty {
-                    let startsScan = entry.showsInspectAction(activeScan: activeDeliveryScan)
-                    Button {
-                        onOpenReport(startsScan)
-                    } label: {
-                        Text(startsScan ? "Inspect" : "See Report")
-                            .font(LuttyTheme.captionFont.weight(.medium))
-                            .lineLimit(1)
-                    }
-                    .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
-                    .focused(focusedReportJobID, equals: entry.id)
-                    .optionTooltip(
-                        startsScan ? "Inspect" : "See Report",
-                        detail: startsScan
-                            ? "Plays through the whole file to look for faults."
-                            : "Shows what was checked."
-                    )
-                    .accessibilityLabel(
-                        startsScan ? "Inspect \(deliveryDisplayName)" : "See report, \(deliveryDisplayName)"
-                    )
-                    .accessibilityValue(
-                        startsScan ? "" : entry.deliveryReportAccessibilityValue(activeScan: activeDeliveryScan)
-                    )
-                    .accessibilityIdentifier(startsScan ? "lutty.activity.inspect" : "lutty.activity.report.open")
-                }
             } else if attachment?.canRetry == true, let onRetry = actions?.onRetry {
                 Button(action: onRetry) {
                     Label("Retry", systemImage: "arrow.clockwise")
@@ -1038,6 +1051,32 @@ private struct JobRow: View {
                 }
                 .buttonStyle(LuttyButtonStyle(prominent: true, compact: true))
                 .optionTooltip("Retry", detail: "Run \(entry.title) again.")
+            }
+
+            if !entry.deliveries.isEmpty {
+                let startsScan = entry.showsInspectAction(activeScan: activeDeliveryScan)
+                Button {
+                    onOpenReport(startsScan)
+                } label: {
+                    Text(startsScan ? "Inspect" : "See Report")
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .lineLimit(1)
+                }
+                .buttonStyle(LuttyButtonStyle(prominent: false, compact: true))
+                .focused(focusedReportJobID, equals: entry.id)
+                .optionTooltip(
+                    startsScan ? "Inspect" : "See Report",
+                    detail: startsScan
+                        ? "Plays through the whole file to look for faults."
+                        : "Shows what was checked."
+                )
+                .accessibilityLabel(
+                    startsScan ? "Inspect \(deliveryDisplayName)" : "See report, \(deliveryDisplayName)"
+                )
+                .accessibilityValue(
+                    startsScan ? "" : entry.deliveryReportAccessibilityValue(activeScan: activeDeliveryScan)
+                )
+                .accessibilityIdentifier(startsScan ? "lutty.activity.inspect" : "lutty.activity.report.open")
             }
 
             Spacer(minLength: 0)

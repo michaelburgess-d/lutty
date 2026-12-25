@@ -122,7 +122,7 @@ extension Unify {
         await progress?(1)
         let result = UnifyResult(url: destination, duration: plan.duration, frameCount: plan.frameCount,
                                  width: plan.width, height: plan.height, hasAudio: mixer != nil, fileSize: movie.size,
-                                 delivery: delivery)
+                                 delivery: delivery.published(at: destination))
         return (result, published)
     }
 }

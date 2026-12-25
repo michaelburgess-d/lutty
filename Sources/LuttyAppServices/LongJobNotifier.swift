@@ -29,6 +29,7 @@ package final class LongJobNotifier {
         package let outputURL: URL?
         package let duration: TimeInterval
         package let findingsCount: Int
+        package let hasDeliveryFault: Bool
 
         package init(
             id: UUID,
@@ -38,7 +39,8 @@ package final class LongJobNotifier {
             detail: String?,
             outputURL: URL?,
             duration: TimeInterval,
-            findingsCount: Int = 0
+            findingsCount: Int = 0,
+            hasDeliveryFault: Bool = false
         ) {
             self.id = id
             self.title = title
@@ -48,6 +50,7 @@ package final class LongJobNotifier {
             self.outputURL = outputURL
             self.duration = duration
             self.findingsCount = findingsCount
+            self.hasDeliveryFault = hasDeliveryFault
         }
     }
 
@@ -170,6 +173,8 @@ package final class LongJobNotifier {
         detail: String?,
         outputURL: URL?,
         remainingActiveCount: Int,
+        findingsCount: Int? = nil,
+        hasDeliveryFault: Bool? = nil,
         now: Date = .now
     ) {
         let start = startedAt.removeValue(forKey: job.id) ?? batchStartedAt ?? now
@@ -182,7 +187,8 @@ package final class LongJobNotifier {
             detail: detail,
             outputURL: outputURL,
             duration: duration,
-            findingsCount: job.deliveryFindingsAlertCount
+            findingsCount: findingsCount ?? job.deliveryFindingsAlertCount,
+            hasDeliveryFault: hasDeliveryFault ?? job.deliveryHasFault
         ))
 
         guard remainingActiveCount == 0 else { return }
@@ -385,9 +391,7 @@ package final class LongJobNotifier {
             switch job.kind {
             case .export, .composite, .unify:
                 let title = "\(job.kind.rawValue) Finished"
-                let checkSuffix = job.findingsCount > 0
-                    ? " — \(DeliveredFile.thingsToCheckPhrase(job.findingsCount))"
-                    : ""
+                let checkSuffix = deliveryCheckSuffix(for: [job], singleFile: true)
                 if let folder = folderDisplayName(for: job.outputURL) {
                     return NotificationPayload(
                         title: title,
@@ -395,7 +399,7 @@ package final class LongJobNotifier {
                         outputURL: outputURL
                     )
                 }
-                if job.findingsCount > 0 {
+                if !checkSuffix.isEmpty {
                     return NotificationPayload(
                         title: title,
                         body: "\(job.title)\(checkSuffix)",
@@ -418,10 +422,7 @@ package final class LongJobNotifier {
             switch onlyKind {
             case .export, .composite, .unify:
                 let title = "\(onlyKind.rawValue) Finished"
-                let totalFindings = completed.reduce(0) { $0 + $1.findingsCount }
-                let checkSuffix = totalFindings > 0
-                    ? " — \(DeliveredFile.thingsToCheckPhrase(totalFindings))"
-                    : ""
+                let checkSuffix = deliveryCheckSuffix(for: completed, singleFile: false)
                 if let folder = folderDisplayName(for: outputURL) {
                     return NotificationPayload(
                         title: title,
@@ -441,9 +442,10 @@ package final class LongJobNotifier {
                     outputURL: outputURL
                 )
             case .analysis:
+                let checkSuffix = deliveryCheckSuffix(for: completed, singleFile: false)
                 return NotificationPayload(
                     title: "Analysis Finished",
-                    body: "Finished \(completed.count) analysis jobs",
+                    body: "Finished \(completed.count) analysis jobs\(checkSuffix)",
                     outputURL: outputURL
                 )
             case .generation:
@@ -461,11 +463,28 @@ package final class LongJobNotifier {
             }
         }
 
+        let checkSuffix = deliveryCheckSuffix(for: completed, singleFile: false)
         return NotificationPayload(
             title: "\(completed.count) Jobs Finished",
-            body: "Finished \(completed.count) background jobs",
+            body: "Finished \(completed.count) background jobs\(checkSuffix)",
             outputURL: outputURL
         )
+    }
+
+    private nonisolated static func deliveryCheckSuffix(
+        for outcomes: [JobOutcome],
+        singleFile: Bool
+    ) -> String {
+        if outcomes.contains(where: \.hasDeliveryFault) {
+            return singleFile
+                ? " — the file has a fault. Export it again."
+                : " — a file has a fault. Export it again."
+        }
+        let totalFindings = outcomes.reduce(0) { $0 + $1.findingsCount }
+        if totalFindings > 0 {
+            return " — \(DeliveredFile.thingsToCheckPhrase(totalFindings))"
+        }
+        return ""
     }
 
     private nonisolated static func buildFailurePayload(

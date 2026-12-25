@@ -412,8 +412,7 @@ extension ProductionExport {
         }
         let verified = try stagedFiles.map { try folder.verifiedFile($0) }
         try Task.checkCancellation()
-        var expectation = DeliveryExpectation.plan(initialPlan, isVideo: false, audioTracks: 0, timeline: TimelineEdits(),
-                                                   sourceDuration: nil, audio: AudioEdits())
+        var expectation = DeliveryExpectation.plan(initialPlan, isVideo: false)
         expectation.width = split.slideWidth
         expectation.height = split.slideHeight
         var slides: [StagedCarouselSlide] = []
@@ -441,7 +440,7 @@ extension ProductionExport {
             do {
                 let identity = try ExportPublication.publish(slide.stagedURL, expected: slide.identity, to: destination)
                 published.append(PublishedCarouselSlide(destination: destination, identity: identity, bytes: slide.bytes,
-                                                        delivery: slide.delivery))
+                                                        delivery: slide.delivery.published(at: destination)))
             } catch let publishError {
                 var remainingPaths: [String] = []
                 for earlier in published {

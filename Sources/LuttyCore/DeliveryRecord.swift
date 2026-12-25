@@ -21,6 +21,17 @@ public struct DeliveryRecord: Codable, Equatable, Sendable {
         }
         return DeliveryRecord(expectation: expectation, report: report)
     }
+
+    /// The same record for the file as it was just published. Some disks can't rename into place, so what is there is a
+    /// new copy of the one that was checked.
+    package func published(at destination: URL) -> DeliveryRecord {
+        guard !report.applies(to: destination), let copy = DeliveryReport.observeRevision(at: destination),
+              copy.size == report.bytes else { return self }
+        return DeliveryRecord(expectation: expectation, report: DeliveryReport(
+            mode: report.mode, outcome: report.outcome, findings: report.findings, coverage: report.coverage,
+            integratedLoudness: report.integratedLoudness, truePeak: report.truePeak, bytes: report.bytes,
+            revision: copy.revision, inspectedAt: report.inspectedAt))
+    }
 }
 
 /// An export stopped before delivery because its file can't be right.
@@ -28,5 +39,5 @@ public struct DeliveryFault: LocalizedError, Equatable, Sendable {
     public let title: String
     public let action: String
 
-    public var errorDescription: String? { "\(title). Nothing was saved, so an earlier file is unchanged. \(action)" }
+    public var errorDescription: String? { "\(title). Nothing was saved or replaced. \(action)" }
 }

@@ -70,12 +70,9 @@ public enum DeliveryInspector {
                             expecting: expectation,
                             timeout: timeout
                         )
-                    } else if isGIFFile(url, expectedContainer: expectation.container) {
-                        workResult = try await DeliveryReadGuard.run(timeout: timeout) { guardState in
-                            try inspectAnimatedGIFQuick(url: url, expecting: expectation, guardState: guardState)
-                        }
                     } else {
-                        workResult = try await DeliveryReadGuard.run(timeout: timeout) { guardState in
+                        // Finding a last frame that is held for long can mean reading back a long way.
+                        workResult = try await DeliveryReadGuard.run(timeout: timeout, limit: timeout * 2) { guardState in
                             let queue = MediaReaderQueue("delivery.quick.video")
                             return try await inspectNativeVideoQuickOnQueue(
                                 url: url,
@@ -311,15 +308,6 @@ public enum DeliveryInspector {
         return header[0] == 0x1A && header[1] == 0x45 && header[2] == 0xDF && header[3] == 0xA3
     }
 
-    static func isGIFFile(_ url: URL, expectedContainer: String?) -> Bool {
-        if url.pathExtension.lowercased() == "gif" || expectedContainer?.lowercased() == "gif" {
-            return true
-        }
-        guard let header = readLeadingBytes(url, count: 6), header.count == 6 else { return false }
-        let tag = String(decoding: header, as: UTF8.self)
-        return tag == "GIF87a" || tag == "GIF89a"
-    }
-
     static func readLeadingBytes(_ url: URL, count: Int) -> Data? {
         guard count > 0, let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
@@ -447,7 +435,9 @@ public enum DeliveryInspector {
         case "heif", "heic": "HEIF"
         case "png": "PNG"
         case "tiff", "tif": "TIFF"
-        default: raw
+        case "av01", "'av01'": "AV1"
+        case "vp09", "'vp09'": "VP9"
+        default: "another format"
         }
     }
 
@@ -718,99 +708,6 @@ public enum DeliveryInspector {
         return result
     }
 
-    private static func inspectAnimatedGIFQuick(
-        url: URL,
-        expecting expectation: DeliveryExpectation,
-        guardState: DeliveryReadGuard
-    ) throws -> InspectionAccumulation {
-        try Task.checkCancellation()
-        var result = InspectionAccumulation()
-        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary),
-              let typeID = CGImageSourceGetType(source) as String?,
-              UTType(typeID)?.conforms(to: .gif) == true else {
-            result.findings.append(DeliveryFinding.make(
-                .containerUnreadable,
-                severity: .failure,
-                message: "The file is not a readable GIF.",
-                expected: "GIF",
-                actual: "Unreadable file"
-            ))
-            result.coverage.append(DeliveryCheckResult(check: .container, status: .failed, coverage: "Could not read GIF"))
-            return result
-        }
-        let count = CGImageSourceGetCount(source)
-        guard count > 0 else {
-            result.findings.append(DeliveryFinding.make(
-                .cannotPlay,
-                severity: .failure,
-                message: "The GIF contains no frames.",
-                expected: "At least 1 frame",
-                actual: "None"
-            ))
-            result.coverage.append(DeliveryCheckResult(check: .decode, status: .failed, coverage: "0 frames"))
-            return result
-        }
-        guardState.recordProgress()
-
-        result.coverage.append(DeliveryCheckResult(check: .container, status: .passed, coverage: "File type: GIF"))
-
-        let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] ?? [:]
-        if let w = (props[kCGImagePropertyPixelWidth as String] as? NSNumber)?.intValue,
-           let h = (props[kCGImagePropertyPixelHeight as String] as? NSNumber)?.intValue,
-           w > 0, h > 0 {
-            if let expW = expectation.width, let expH = expectation.height, (w != expW || h != expH) {
-                result.findings.append(DeliveryFinding.make(
-                    .dimensionsWrong,
-                    severity: .failure,
-                    message: "The GIF is \(DeliveryFormatting.integer(w)) × \(DeliveryFormatting.integer(h)) px instead of \(DeliveryFormatting.integer(expW)) × \(DeliveryFormatting.integer(expH)) px.",
-                    expected: "\(DeliveryFormatting.integer(expW)) × \(DeliveryFormatting.integer(expH)) px",
-                    actual: "\(DeliveryFormatting.integer(w)) × \(DeliveryFormatting.integer(h)) px"
-                ))
-                result.coverage.append(DeliveryCheckResult(check: .dimensions, status: .failed, coverage: "\(w) × \(h) px"))
-            } else {
-                result.coverage.append(DeliveryCheckResult(check: .dimensions, status: .passed, coverage: "\(w) × \(h) px"))
-            }
-        }
-
-        let decodeOptions: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: 512,
-            kCGImageSourceShouldCacheImmediately: true,
-        ]
-        let firstOK = CGImageSourceCreateThumbnailAtIndex(source, 0, decodeOptions as CFDictionary) != nil
-        let lastIndex = count - 1
-        let lastOK = lastIndex == 0 ? firstOK : (CGImageSourceCreateThumbnailAtIndex(source, lastIndex, decodeOptions as CFDictionary) != nil)
-        let sampled = count > 1 ? 2 : 1
-        if firstOK && lastOK {
-            result.coverage.append(DeliveryCheckResult(
-                check: .decode,
-                status: .passed,
-                coverage: "\(sampled) of \(DeliveryFormatting.frameCount(count))",
-                sampledCount: sampled,
-                totalCount: count
-            ))
-        } else {
-            result.findings.append(DeliveryFinding.make(
-                .cannotPlay,
-                severity: .failure,
-                message: "The first or last frame of the GIF could not be opened.",
-                expected: "Readable first and last frames",
-                actual: "Could not open frame"
-            ))
-            result.coverage.append(DeliveryCheckResult(
-                check: .decode,
-                status: .failed,
-                coverage: "Could not read GIF frames",
-                sampledCount: 0,
-                totalCount: count
-            ))
-        }
-
-        // Video timing, colour tags, and sound do not apply to GIF files and are omitted from coverage.
-        return result
-    }
-
     private static func stillColorProfileMatches(
         expected: StillColorSpace,
         expectingHDR: Bool,
@@ -820,7 +717,7 @@ public enum DeliveryInspector {
         let candidates = [profileName, cgColorSpaceName].compactMap { $0?.lowercased() }
         guard !candidates.isEmpty else { return false }
         if expectingHDR {
-            return candidates.contains { $0.contains("p3") || $0.contains("hlg") || $0.contains("2020") }
+            return candidates.contains { $0.contains("hlg") || $0.contains("2100") || $0.contains("2020") }
         }
         switch expected {
         case .sRGB:
@@ -1861,6 +1758,12 @@ public enum DeliveryInspector {
                 status: .warning,
                 coverage: "Video format: HEVC \(depth)-bit"
             ))
+        } else if expectedCanonical == "hevc-10bit", detected.bitDepth == nil {
+            coverage.append(DeliveryCheckResult(
+                check: .codec,
+                status: .notChecked,
+                coverage: "Video format: HEVC. Its bit depth isn’t stated"
+            ))
         } else {
             coverage.append(DeliveryCheckResult(
                 check: .codec,
@@ -1935,7 +1838,7 @@ public enum DeliveryInspector {
         } else if p == "bt709" && t == "bt709" && m == "bt709" {
             actualSummary = "SDR (Rec.709)"
         } else {
-            actualSummary = [p, t, m].compactMap { $0 }.joined(separator: " / ")
+            actualSummary = describeColorTags(primaries: p, transfer: t, matrix: m)
         }
 
         guard let expectedDynamicRange else {
@@ -1985,12 +1888,19 @@ public enum DeliveryInspector {
         if transfer == (kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String) {
             return "HDR (PQ)"
         }
-        let parts: [String] = [
-            primaries.map { "primaries \($0)" },
-            transfer.map { "transfer \($0)" },
-            matrix.map { "matrix \($0)" },
-        ].compactMap { $0 }
-        return parts.joined(separator: ", ")
+        return describeColorTags(primaries: primaries, transfer: transfer, matrix: matrix)
+    }
+
+    /// Mixed tags by the names people know, whichever library read them.
+    private static func describeColorTags(primaries: String?, transfer: String?, matrix: String?) -> String {
+        func name(_ tag: String?) -> String {
+            let tag = tag?.lowercased() ?? ""
+            let known = [("hlg", "HLG"), ("b67", "HLG"), ("2084", "PQ"), ("srgb", "sRGB"), ("61966", "sRGB"), ("p3", "P3"),
+                         ("432", "P3"), ("709", "Rec.709"), ("2020", "Rec.2020"), ("601", "Rec.601"), ("170m", "Rec.601"),
+                         ("470bg", "Rec.601")]
+            return known.first { tag.contains($0.0) }?.1 ?? (tag.isEmpty ? "untagged" : "other")
+        }
+        return "\(name(primaries)) colours, \(name(transfer)) tone and \(name(matrix)) matrix"
     }
 
     // MARK: - Timing, Ranges & Boundary Checks
@@ -2631,7 +2541,7 @@ public enum DeliveryInspector {
                     actual: DeliveryFormatting.seconds(actualShort),
                     range: DeliveryRange(start: actualShort, end: expectedDuration)
                 ))
-            } else if abs(effectiveDuration - expectedDuration) > passTol {
+            } else if requiredVideoEnd > expectedDuration - passTol, abs(effectiveDuration - expectedDuration) > passTol {
                 if timingStatus == .passed { timingStatus = .warning }
                 findings.append(DeliveryFinding.make(
                     .lengthSlightlyDifferent,
@@ -2728,6 +2638,7 @@ struct DeliveryTimeoutError: Error, Sendable {}
 final class DeliveryReadGuard: Sendable {
     private struct State {
         var lastActivity: SuspendingClock.Instant = .now
+        let started: SuspendingClock.Instant = .now
         var finished = false
         var failure: Error?
         var continuation: CheckedContinuation<Void, Error>?
@@ -2750,10 +2661,11 @@ final class DeliveryReadGuard: Sendable {
         cont?.resume()
     }
 
-    private func fail(_ error: Error, ifIdleFor timeout: Duration? = nil) -> Bool {
+    private func fail(_ error: Error, ifIdleFor timeout: Duration? = nil, orRunningFor limit: Duration? = nil) -> Bool {
         let cont: CheckedContinuation<Void, Error>? = state.withLock { s in
             guard !s.finished else { return nil }
-            if let timeout, SuspendingClock.now - s.lastActivity < timeout {
+            if let timeout, SuspendingClock.now - s.lastActivity < timeout,
+               limit.map({ SuspendingClock.now - s.started < $0 }) ?? true {
                 return nil
             }
             s.failure = error
@@ -2769,11 +2681,11 @@ final class DeliveryReadGuard: Sendable {
         return state.withLock { $0.finished }
     }
 
-    private func wait(timeout: Duration) async throws {
+    private func wait(timeout: Duration, limit: Duration?) async throws {
         let pollInterval = min(Duration.milliseconds(50), max(Duration.milliseconds(5), timeout))
         let monitor = Task.detached(priority: .utility) { [self] in
             while !Task.isCancelled {
-                if self.fail(DeliveryTimeoutError(), ifIdleFor: timeout) { return }
+                if self.fail(DeliveryTimeoutError(), ifIdleFor: timeout, orRunningFor: limit) { return }
                 try? await Task.sleep(for: pollInterval)
             }
         }
@@ -2795,9 +2707,12 @@ final class DeliveryReadGuard: Sendable {
         }
     }
 
+    /// Stops after `timeout` without progress, or after `limit` whatever the progress. Cancelled, it gives the work a
+    /// moment to let go of the file.
     static func run<Value: Sendable>(
         timeout: Duration,
-        cancelDrainLimit: Duration = .zero,
+        limit: Duration? = nil,
+        cancelDrainLimit: Duration = .milliseconds(250),
         operation: @escaping @Sendable (DeliveryReadGuard) async throws -> Value
     ) async throws -> Value {
         try Task.checkCancellation()
@@ -2815,7 +2730,7 @@ final class DeliveryReadGuard: Sendable {
             }
         }
         do {
-            try await guardState.wait(timeout: timeout)
+            try await guardState.wait(timeout: timeout, limit: limit)
             try Task.checkCancellation()
         } catch is CancellationError {
             worker.cancel()
