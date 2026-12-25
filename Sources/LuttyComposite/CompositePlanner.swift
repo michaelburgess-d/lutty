@@ -891,6 +891,17 @@ public enum CompositePlanner {
         return nonMutedAudioSources.first?.id
     }
 
+    /// The voices of `plan` with the music following measured speech, as `plan(_:speechRanges:)` would have made them.
+    package static func audioVoices(
+        of plan: CompositePlan,
+        sourceEdits: [String: CompositeSourceEditOverrides],
+        speechRanges: [String: [SpeechActivityRange]]
+    ) -> [CompositePlannedAudioVoice] {
+        guard !speechRanges.isEmpty else { return plan.audioVoices }
+        return planAudioVoices(for: plan.project, clock: plan.clock, totalDuration: plan.duration,
+                               sourceEdits: sourceEdits, speechRanges: speechRanges)
+    }
+
     package static func hasDuckableMusic(in project: CompositeProject) -> Bool {
         guard project.audio.musicDuckDB.isFinite, project.audio.musicDuckDB < 0 else { return false }
         return project.sources.contains { source in

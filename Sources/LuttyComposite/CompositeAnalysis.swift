@@ -105,6 +105,8 @@ public enum CompositeAnalysis {
                 timeMap: timeMap,
                 cache: cache
             )
+            // The project says this is a voice. If none is recognised, the music goes down for all of it.
+            guard !result.profile.speechRanges.isEmpty else { return [:] }
             return [primaryVoiceID: result.profile.speechRanges]
         } catch is CancellationError {
             throw CancellationError()
