@@ -119,18 +119,6 @@ struct CompositeTransportBar: View {
 
             CompositeRemovePassageButton(composite: composite, playback: playback)
 
-            if composite.hasRemovedPassages {
-                LuttyToolButton(
-                    "Put Back",
-                    title: "Put Back Removed Passages",
-                    systemImage: "arrow.uturn.backward",
-                    detail: "Puts back every passage removed here. Your other edits stay.",
-                    rank: .extra,
-                    action: composite.restoreRemovedPassages
-                )
-                .accessibilityIdentifier("lutty.composite.timeline.restorePassages")
-            }
-
             if redoCount > 0 {
                 LuttyToolButton(
                     "Cut Back",

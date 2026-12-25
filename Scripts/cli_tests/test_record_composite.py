@@ -1530,7 +1530,7 @@ def composite_cli(cli, root):
     cli.call("timeline", "trim", "0", "--edge", "leading", "--delta", "0.2")
     mismatch_plan = cli.call("composite", "plan", take_proj)
     assert mismatch_plan["warnings"] == [
-        "Camera and Screen have different cuts, so they may be out of step. Use Remove Passage here to cut both."
+        "Camera and Screen were cut differently in Video, so they may be out of step. Undo those cuts, then use Remove Passage here."
     ], mismatch_plan
     cli.call("history", "undo")
     cleared_plan = cli.call("composite", "plan", take_proj)

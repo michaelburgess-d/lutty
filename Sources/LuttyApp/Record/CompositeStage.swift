@@ -198,7 +198,7 @@ struct CompositeStage: View {
                     VStack {
                         Spacer()
                         LuttyBanner(severity: .warning, message: warning,
-                                    dismissal: .whileTrue("Clears when every recording has matching Video edits."))
+                                    dismissal: .whileTrue("Clears when every recording has the same cuts."))
                             .frame(maxWidth: 520)
                             .padding(10)
                             .accessibilityIdentifier("lutty.composite.videoTimingWarning")

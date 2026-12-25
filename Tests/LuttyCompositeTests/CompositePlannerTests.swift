@@ -208,10 +208,11 @@ struct CompositePlannerTests {
 
         func cutEdit(keeping ranges: [Range<Double>], duration: CMTime) throws -> CompositeSourceEditOverrides {
             var timeline = TimelineEdits()
-            try #require(timeline.keepOnly(
+            let isCut = timeline.keepOnly(
                 sourceRanges: ranges.map { TimelineEdits.roundedTime($0.lowerBound)..<TimelineEdits.roundedTime($0.upperBound) },
                 sourceDuration: duration
-            ))
+            )
+            try #require(isCut)
             return CompositeSourceEditOverrides(timeMap: timeline.timeMap(sourceDuration: duration), timeline: timeline)
         }
 
@@ -221,9 +222,10 @@ struct CompositePlannerTests {
         colourAndVolume.picture.exposure = 0.5
         colourAndVolume.audio.gainDB = 3.0
         var shotVolTimeline = TimelineEdits()
-        _ = try #require(shotVolTimeline.split(at: TimelineEdits.roundedTime(5), sourceDuration: dur20))
+        _ = shotVolTimeline.split(at: TimelineEdits.roundedTime(5), sourceDuration: dur20)
         let firstSegID = try #require(shotVolTimeline.segments(sourceDuration: dur20).first?.id)
-        #expect(shotVolTimeline.setShotVolume(segmentID: firstSegID, gainDB: 3.0, sourceDuration: dur20))
+        let isLouder = shotVolTimeline.setShotVolume(segmentID: firstSegID, gainDB: 3.0, sourceDuration: dur20)
+        #expect(isLouder)
         colourAndVolume.timeline = shotVolTimeline
         let nonTimingOverride = CompositeSourceEditOverrides.from(grade: colourAndVolume, sourceDuration: dur20)
         #expect(nonTimingOverride.timeMap != nil)
@@ -236,7 +238,7 @@ struct CompositePlannerTests {
         // Single edited recording beside an unedited one warns with the exact message.
         let camCut = try cutEdit(keeping: [0..<5, 8..<20], duration: dur20)
         let warning = CompositePlanner.videoTimingMismatchWarning(for: take, sourceEdits: ["cam": camCut])
-        #expect(warning == "Camera and Screen have different cuts, so they may be out of step. Use Remove Passage here to cut both.")
+        #expect(warning == "Camera and Screen were cut differently in Video, so they may be out of step. Undo those cuts, then use Remove Passage here.")
 
         // Matching cut on Screen, accounting for its +1 s offset (native 4..<7 == master 5..<8), clears the warning.
         let scrMatchingCut = try cutEdit(keeping: [0..<4, 7..<19], duration: dur19)
@@ -268,12 +270,9 @@ struct CompositePlannerTests {
         )
         #expect(CompositePlanner.videoTimingMismatchWarning(for: singleFileRegions, sourceEdits: ["r1": camCut]) == nil)
 
-        // Composite's own Remove Passage cuts don't warn, and restoringRemovedPassages puts them all back.
+        // Composite's own Remove Passage cuts don't warn.
         let cutInComposite = try CompositePlanner.removing([5..<8], from: take)
-        #expect(cutInComposite.hasRemovedPassages)
         #expect(CompositePlanner.videoTimingMismatchWarning(for: cutInComposite, sourceEdits: [:]) == nil)
-        let restored = CompositePlanner.restoringRemovedPassages(in: cutInComposite)
-        #expect(!restored.hasRemovedPassages)
     }
 
     @Test func audioPlanningSuppressesDuplicatesDefaultsSecondaryOffAndDucksMusic() throws {

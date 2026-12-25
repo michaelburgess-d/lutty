@@ -208,8 +208,6 @@ enum PaletteCommand: Sendable {
     case compositeMarkPassageStart
     /// Removes the marked passage from every recording in Composite.
     case compositeRemovePassage
-    /// Restores every passage removed in Composite.
-    case compositeRestoreRemovedPassages
     /// Runs a Media › Collections command.
     case collection(CollectionPaletteCommand)
     /// Opens the Activity delivery report for the most recent completed export.
@@ -667,7 +665,7 @@ extension Workspace {
             return cropDraftNeedsConfirmation
         case .style, .recipe, .shellLayout, .externalViewerDisplay, .recordSteps, .selectPicks,
              .applyShotVolumeToAll, .resetAllShotVolumes, .levelDialogue,
-             .compositeMarkPassageStart, .compositeRemovePassage, .compositeRestoreRemovedPassages:
+             .compositeMarkPassageStart, .compositeRemovePassage:
             return false
         }
     }
@@ -866,8 +864,6 @@ extension Workspace {
             record.composite.markPassageStart()
         case .compositeRemovePassage:
             record.composite.removeMarkedPassage()
-        case .compositeRestoreRemovedPassages:
-            record.composite.restoreRemovedPassages()
         case .collection(let command):
             switch command {
             case .openCollections:
@@ -1263,9 +1259,6 @@ extension Workspace {
         case .compositeRemovePassage:
             guard isCompositeActive else { return "Only in Composite." }
             return record.composite.removePassageDisabledReason()
-        case .compositeRestoreRemovedPassages:
-            guard isCompositeActive else { return "Only in Composite." }
-            return record.composite.restoreRemovedPassagesDisabledReason()
         case .collection(let command):
             if !hasActiveProject { return "Open or start a project first" }
             if !supportsCollections { return "Collections need a Photo & Video or Reel project" }
@@ -1589,16 +1582,6 @@ extension Workspace {
             disabledReason: paletteUnavailableReason(.compositeRemovePassage)
         )
         entries.append((removePassageEntry, .compositeRemovePassage))
-
-        let restorePassagesEntry = PaletteEntry(
-            id: "action.compositeRestoreRemovedPassages",
-            kind: .action,
-            title: "Put Back Removed Passages",
-            keywords: ["composite", "put back", "restore", "removed", "passages", "cuts"],
-            suggestedAction: "Run",
-            disabledReason: paletteUnavailableReason(.compositeRestoreRemovedPassages)
-        )
-        entries.append((restorePassagesEntry, .compositeRestoreRemovedPassages))
 
         for command in CollectionPaletteCommand.allCases {
             let entry = PaletteEntry(

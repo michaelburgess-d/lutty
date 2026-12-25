@@ -1445,7 +1445,6 @@ final class CompositeWorkspace: ObservableObject {
     // MARK: - Remove Passage
 
     var hasCuttableRecordings: Bool { project.hasCuttableRecordings }
-    var hasRemovedPassages: Bool { project.hasRemovedPassages }
 
     func markPassageStartDisabledReason() -> String? {
         guard hasCuttableRecordings, duration > 0 else { return "Add a recording first." }
@@ -1458,10 +1457,6 @@ final class CompositeWorkspace: ObservableObject {
         let playhead = time ?? currentTime
         guard abs(playhead - mark) >= 0.01 else { return "Move the playhead to the end of the passage." }
         return nil
-    }
-
-    func restoreRemovedPassagesDisabledReason() -> String? {
-        hasRemovedPassages ? nil : "No passages have been removed."
     }
 
     func markPassageStart() {
@@ -1515,18 +1510,6 @@ final class CompositeWorkspace: ObservableObject {
             onStatusNotice?(reason)
             luttyAnnounce(reason, urgent: true, group: "composite.passage")
         }
-    }
-
-    func restoreRemovedPassages() {
-        guard hasRemovedPassages else { return }
-        let updated = CompositePlanner.restoringRemovedPassages(in: project)
-        commit("Put Back Removed Passages") { $0 = updated }
-        passageMarkStart = nil
-        let message = "Put back all removed passages. ⌘Z undoes it."
-        noticeSeverity = .info
-        notice = message
-        onStatusNotice?(message)
-        luttyAnnounce(message, group: "composite.passage")
     }
 
     private static func removedDurationText(_ seconds: Double) -> String {

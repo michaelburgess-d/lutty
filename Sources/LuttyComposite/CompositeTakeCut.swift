@@ -69,15 +69,6 @@ extension CompositePlanner {
         return next
     }
 
-    /// Puts back every passage removed in Composite, leaving each file's own Video edits as they are.
-    public static func restoringRemovedPassages(in project: CompositeProject) -> CompositeProject {
-        var next = project
-        for index in next.sources.indices {
-            next.sources[index].removedRanges = []
-        }
-        return next
-    }
-
     /// Returns a one-line warning when recordings of one take have different cuts or speeds of their own from Video,
     /// or `nil` when every recording's own edits map time the same way (allowing for offsets).
     ///
@@ -109,7 +100,7 @@ extension CompositePlanner {
         for i in recordings.indices {
             for j in (i + 1)..<recordings.count {
                 if !timingMapsMatch(recordings[i], mapA: maps[i], recordings[j], mapB: maps[j]) {
-                    return "\(names[i]) and \(names[j]) have different cuts, so they may be out of step. Use Remove Passage here to cut both."
+                    return "\(names[i]) and \(names[j]) were cut differently in Video, so they may be out of step. Undo those cuts, then use Remove Passage here."
                 }
             }
         }
@@ -273,11 +264,6 @@ public extension CompositeProject {
     /// True when at least one recording in the take can be cut by Remove Passage.
     var hasCuttableRecordings: Bool {
         sources.contains { !$0.isStillImage && $0.role != .music && $0.role != .background }
-    }
-
-    /// True when any recording in this project has passages removed in Composite.
-    var hasRemovedPassages: Bool {
-        sources.contains { !$0.removedRanges.isEmpty }
     }
 }
 
