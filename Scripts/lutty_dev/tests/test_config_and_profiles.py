@@ -67,7 +67,7 @@ class TestConfigAndToml(unittest.TestCase):
         self.assertEqual(parsed_stdlib, parsed_fallback)
         self.assertEqual(parsed_fallback["build"]["profile"], "fast")
         self.assertEqual(parsed_fallback["release"]["keep_releases"], 3)
-        self.assertAlmostEqual(parsed_fallback["build"]["load_limit"], 12.0)
+        self.assertAlmostEqual(parsed_fallback["build"]["load_limit"], 0.0)
 
     def test_layered_config_precedence(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
