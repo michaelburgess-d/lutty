@@ -360,7 +360,17 @@ def export_quick(cli, root):
     assert paused_res["outputs"] == [] and paused_res["jobs"][0]["status"] == "waiting", paused_res
     assert json.loads(cli.workspace.read_text())["state"]["lastExport"]["preset"] == "instagram-feed"
 
-    # --file exports the named item on export run and export quick without changing which file is current.
+    # Clear the simulated full-volume pause before testing --file exports.
+    wait_for_export_worker()
+    unpaused_state = json.loads(cli.workspace.read_text())
+    unpaused_state["state"].pop("pausedExportVolumes", None)
+    unpaused_state["state"]["jobs"] = [
+        job for job in unpaused_state["state"]["jobs"] if job["status"] != "waiting"
+    ]
+    cli.workspace.write_text(json.dumps(unpaused_state))
+
+    # --file exports the named item on export run and export quick without changing which file is current,
+    # and still saves lastExport when the job finishes.
     cli.call("media", "select", first)
     file_run_dir = root / "file-flag-run"
     file_run = cli.call(
@@ -375,6 +385,9 @@ def export_quick(cli, root):
     file_run_size = image_size(file_run_out)
     assert file_run_size["width"] == 40 and file_run_size["height"] == 20, file_run_size
     assert Path(cli.call("workspace", "status")["current"]).resolve() == first.resolve()
+    saved_after_file_run = json.loads(cli.workspace.read_text())["state"]["lastExport"]
+    assert saved_after_file_run["preset"] == "custom", saved_after_file_run
+    assert Path(saved_after_file_run["destination"]).resolve() == file_run_dir.resolve(), saved_after_file_run
 
     # export quick --file reuses lastExport for the named file while still leaving current unchanged.
     file_quick = cli.call("export", "quick", "--file", second)
