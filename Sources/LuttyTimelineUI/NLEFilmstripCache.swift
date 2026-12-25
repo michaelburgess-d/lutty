@@ -279,7 +279,7 @@ package actor NLEFilmstripCache {
 
     private static func generateStillThumbnail(url: URL) -> CGImage? {
         guard !Task.isCancelled else { return nil }
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        guard let source = CGImageSourceCreateWithURL(url.mediaFile as CFURL, nil) else { return nil }
         let maxDim = Int(max(thumbnailMaxSize.width, thumbnailMaxSize.height))
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,

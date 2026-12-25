@@ -5,6 +5,7 @@ import CoreImage
 import CoreMedia
 import Foundation
 import LuttyCore
+import LuttyFoundation
 import SwiftUI
 import LuttyProject
 
@@ -1111,7 +1112,7 @@ extension Workspace {
         case .file(let url, let frameTime, let shotSectionID):
             let standardized = url.standardizedFileURL
             guard standardized.isFileURL,
-                  FileManager.default.isReadableFile(atPath: standardized.path),
+                  FileManager.default.isReadableFile(atPath: standardized.mediaFile.path),
                   MediaFiles.isMedia(standardized) else {
                 return nil
             }
@@ -1132,7 +1133,7 @@ extension Workspace {
             if let defaultTargetURL, standardized == defaultTargetURL.standardizedFileURL {
                 stripTargetOwnShotMatch(from: &refGrade, targetShotID: targetShotID)
             }
-            let baseName = media.contains(standardized) ? mediaTitle(standardized) : standardized.lastPathComponent
+            let baseName = media.contains(standardized) ? mediaTitle(standardized) : standardized.itemName
             let name: String
             if isVideo, standardized == selection,
                let shotSectionID, let index = shotIndex(for: shotSectionID) {

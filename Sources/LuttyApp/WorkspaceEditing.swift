@@ -831,8 +831,9 @@ extension Workspace {
                 try Task.checkCancellation()
                 let (url, grade, originalMoments, declines, mark) = entry
                 do {
-                    guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
-                          FileManager.default.isReadableFile(atPath: url.path) else {
+                    let sourceFile = url.mediaFile
+                    guard try sourceFile.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
+                          FileManager.default.isReadableFile(atPath: sourceFile.path) else {
                         throw LuttyError.message("The source file is missing or unreadable.")
                     }
                     if checkSourceRevisions {

@@ -1440,7 +1440,7 @@ extension Workspace {
         guard !projectSession.isTransitioning, let project = projectSession.activeProject else { return }
         let selectedURLs: [URL]
         if let urls {
-            selectedURLs = urls
+            selectedURLs = VirtualCopyKey.mediaFiles(of: urls)
         } else if !batchSelection.isEmpty {
             selectedURLs = filesForNewProject(batchSelection, kind: kind)
         } else if let selection {
@@ -1503,8 +1503,9 @@ extension Workspace {
 
     /// An Edit project takes both files of a picture, and the others one file for each picture.
     private func filesForNewProject(_ chosen: Set<URL>, kind: ProjectKind) -> [URL] {
-        let files = kind == .mediaEdit ? picturePairs.covering(chosen) : chosen
-        return media.filter(files.contains)
+        let real = Set(chosen.map(\.mediaFile))
+        let files = kind == .mediaEdit ? picturePairs.covering(real) : real
+        return media.filter { !VirtualCopyKey.isCopy($0.path) && files.contains($0) }
     }
 
     /// Creates a new project of `kind` from the current Batch selection (or current file), copying

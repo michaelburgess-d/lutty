@@ -1201,7 +1201,7 @@ public enum ProjectPackageStore: Sendable {
 
         var seenPaths: Set<String> = []
         let canonicalURLs: [URL] = selectedURLs.compactMap { url in
-            let normalized = LibraryPathKey.normalizedFilePath(url.standardizedFileURL.path)
+            let normalized = LibraryPathKey.normalizedFilePath(url.mediaFile.standardizedFileURL.path)
             guard !normalized.isEmpty, seenPaths.insert(normalized).inserted else { return nil }
             return URL(fileURLWithPath: normalized)
         }
@@ -1238,10 +1238,11 @@ public enum ProjectPackageStore: Sendable {
             guard !canonicalURLs.isEmpty else { return }
             let paths = canonicalURLs.map(\.path)
             let parentFolders = Set(paths.map(LibraryPathKey.parentDirectoryPath(forFilePath:)))
-            let slice: LibraryFolderSlice
+            var slice: LibraryFolderSlice
             let folderDefaults: [String: LibrarySnapshot.FolderSettings]
             do {
                 slice = try await sourceLibraryStore.loadFiles(paths)
+                if kind != .mediaEdit { slice.removeVirtualCopies() }
                 folderDefaults = try await sourceLibraryStore.loadGlobalState().defaults
                     .filter { parentFolders.contains($0.key) }
             } catch {
